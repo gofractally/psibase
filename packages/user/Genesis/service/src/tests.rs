@@ -4,7 +4,10 @@ use crate::{
 use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
 use psibase::services::producers;
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens::{self, Address, AddressRow, Wrapper as Tokens, KIND_PENDING};
+use psibase::services::tokens::{
+    self, Address, AddressRow, Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags,
+    Wrapper as Tokens,
+};
 use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
 use psibase::tester::PRODUCER_ACCOUNT;
 use psibase::*;
@@ -51,7 +54,7 @@ fn waiting(chain: &Chain, token: u32, account: AccountNumber) -> Vec<AddressRow>
         account,
         token,
         Wrapper::SERVICE,
-        KIND_PENDING,
+        Kind::WAITING.0,
     )));
     // The handle is the range: a key is what follows it, and the handle's
     // end is the range's end.
@@ -71,8 +74,8 @@ fn waiting_address(row: &AddressRow) -> Address {
     Address {
         trustee: row.trustee,
         beneficiary: row.beneficiary,
-        kind: row.kind,
-        tag: format!("{:016x}{:016x}", row.tag_hi, row.tag_lo),
+        kind: Kind(row.kind),
+        tag: Tag(row.tag),
     }
 }
 
@@ -166,8 +169,10 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     // code, and holds none of the token (all of it was issued to this
     // service). Its rights over other accounts' addresses are given up.
     assert!(Accounts::push_from(&chain, PRODUCER_ACCOUNT).exists(ISSUER).get()?);
-    assert_eq!(row.flags & 7, 7);
-    assert_eq!((row.proxies, row.may_proxy), (0, 0));
+    let firm =
+        TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE | TokenSettings::UNCANCELLABLE;
+    assert!(row.flags.has(firm));
+    assert_eq!((row.proxies, row.may_proxy), (Proxies::NONE, Proxies::NONE));
 
     let vserver = VirtualServer::push_from(&chain, PRODUCER_ACCOUNT);
     assert!(vserver.is_billing_enabled().get()?);
@@ -246,8 +251,8 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
                 Quantity::new(100 * PSI),
                 "".into(),
                 vec![],
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             )
             .get()?;
     }
@@ -306,7 +311,7 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
             held[0].kind,
             held[0].amount
         ),
-        (Wrapper::SERVICE, carol, KIND_PENDING, 5 * PSI)
+        (Wrapper::SERVICE, carol, Kind::WAITING.0, 5 * PSI)
     );
     Tokens::push_from(&chain, carol).accept(token).get()?;
     Tokens::push_from(&chain, carol)
@@ -317,8 +322,8 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
             Quantity::new(5 * PSI),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()?;
     assert_eq!(balance(&chain, token, carol), 5 * PSI);
@@ -346,7 +351,11 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
         .getToken(token)
         .get()?
         .unwrap();
-    assert_eq!(psi.flags & 3, 3, "PSI is not unrecallable and unfreezable");
+    assert!(
+        psi.flags
+            .has(TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE),
+        "PSI is not unrecallable and unfreezable"
+    );
     assert_eq!(psi.issuer, Wrapper::SERVICE);
     for (who, address) in [
         (PRODUCER_ACCOUNT, Address::own(account!("vserver"))),

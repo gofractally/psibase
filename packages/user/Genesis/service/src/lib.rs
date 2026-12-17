@@ -68,7 +68,10 @@ pub mod service {
         producers::{self, Wrapper as Producers},
         sites::Wrapper as Sites,
         token_types::{Precision, Quantity, TokenName},
-        tokens::{Address, Wrapper as Tokens, KIND_UNISSUED, STATE_ACCEPT, STATE_ASK},
+        tokens::{
+            Address, Kind, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
+            STATE_ACCEPT, STATE_ASK,
+        },
         virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::*;
@@ -100,8 +103,8 @@ pub mod service {
                 Quantity::new(amount),
                 memo.into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             );
         }
     }
@@ -136,8 +139,8 @@ pub mod service {
         let token = as_issuer().createNamed(
             Precision::new(PRECISION).unwrap(),
             MAX_ISSUED.into(),
-            0,
-            0,
+            TokenSettings::NONE,
+            Proxies::NONE,
             TokenName::from_exact(TOKEN_NAME).unwrap(),
         );
         // All of it is issued, straight to this service: a transfer out of
@@ -147,30 +150,27 @@ pub mod service {
         Tokens::call().setState(token, STATE_ACCEPT);
         as_issuer().transfer(
             token,
-            Address {
-                trustee: ISSUER,
-                beneficiary: ISSUER,
-                kind: KIND_UNISSUED,
-                tag: String::new(),
-            },
+            // (What the issuer may still mint: `{issuer, issuer, 2}`.)
+            Address::held(ISSUER, ISSUER, Kind::UNISSUED),
             own(),
             MAX_ISSUED.into(),
             "initial issue".into(),
             Vec::new(),
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Tokens::call().setState(token, STATE_ASK);
         // THE NETWORK'S TOKEN IS BILLED IN, so its issuer gives up, for
         // good, every power an issuer has over other accounts' addresses:
-        // to transfer from them (0, unrecallable), to freeze them (1,
-        // unfreezable) and to cancel the issuance (2, uncancellable).
+        // to transfer from them (unrecallable), to freeze them
+        // (unfreezable) and to cancel the issuance (uncancellable).
         // `createNamed` with no proxy right gives a token that can never
         // be proxied. An issuer that kept any of these could halt the
         // chain; `init_billing` takes no token whose issuer kept one.
-        for setting in 0..=2u8 {
-            as_issuer().setTokenConf(token, setting, true);
-        }
+        as_issuer().setTokenConf(
+            token,
+            TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE | TokenSettings::UNCANCELLABLE,
+        );
         // THE TERMS PAGE (`/token/psi/terms` on the issuer's host): the
         // issuer is a plain account, so it names the token package's
         // `terms` service as the server of its host, and its own text is

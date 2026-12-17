@@ -112,7 +112,7 @@ pub mod service {
         only_tokens();
         let own = address.trustee == address.beneficiary
             && address.kind == tokens::Kind::NONE
-            && address.tag.is_empty();
+            && address.tag.is_none();
         if own {
             None
         } else {

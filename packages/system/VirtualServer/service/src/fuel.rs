@@ -129,9 +129,7 @@ pub fn balance(token: u32, address: Address) -> u64 {
     if address.trustee != crate::Wrapper::SERVICE {
         psibase::abort_message("billing reads only what it holds");
     }
-    let Some(key) = tokens::address_key(token, &address) else {
-        return 0;
-    };
+    let key = tokens::address_key(token, &address);
     let table = psibase::KvHandle::open_direct(
         psibase::DbId::Service,
         &psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE)),

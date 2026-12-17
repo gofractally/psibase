@@ -137,7 +137,7 @@ mod tests {
     const B: u64 = 11;
     const APP: u64 = 20;
     const OTHER: u64 = 21;
-    fn held(trustee: u64, beneficiary: u64, kind: u8, tag: u128) -> Addr {
+    fn held(trustee: u64, beneficiary: u64, kind: u8, tag: u64) -> Addr {
         Addr {
             trustee,
             beneficiary,

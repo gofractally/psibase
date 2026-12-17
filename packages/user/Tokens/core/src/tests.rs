@@ -419,9 +419,9 @@ fn packed_events_carry_their_readers_and_read_back() {
     // The largest event fits what a node carries.
     let largest = Event::Transferred {
         token: t,
-        from: Addr::tagged(1, 2, 3, u128::MAX),
+        from: Addr::tagged(1, 2, 3, u64::MAX),
         from_terms: u8::MAX,
-        to: Addr::tagged(4, 5, 6, u128::MAX),
+        to: Addr::tagged(4, 5, 6, u64::MAX),
         to_terms: u8::MAX,
         amount: u64::MAX,
         flags: flag::ALL,

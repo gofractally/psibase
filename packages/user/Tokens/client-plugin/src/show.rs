@@ -666,9 +666,9 @@ pub fn touches(
     activity: &api::Activity,
     address: &api::Address,
     kinds: (u8, u8),
-    tags: (&str, &str),
+    tags: (u64, u64),
 ) -> bool {
-    let is = |holder: &str, owner: &str, kind: u8, tag: &str| {
+    let is = |holder: &str, owner: &str, kind: u8, tag: u64| {
         holder == address.trustee
             && owner == address.beneficiary
             && kind == address.kind
@@ -942,16 +942,15 @@ pub fn arrival_sentence(state: &str, token: &str) -> String {
     }
 }
 
-/// `/token/<id>/<trustee>/<type>[/<tag>]`: the tag as the name it is,
-/// else its hex digits.
+/// `/token/<id>/<trustee>/<type>[/<tag>]`: the tag as it is shown
+/// (`api::tag_text`: the name it is, else its decimal digits), and no
+/// segment where there is none. `api::tag_of_text` reads the segment back.
 pub fn route(token: u32, address: &api::Address) -> String {
     let mut route = format!("/token/{token}/{}/{}", address.trustee, address.kind);
-    if !address.tag.is_empty() {
+    if address.tag != 0 {
         route.push('/');
-        route.push_str(&match api::name_of_tag(&address.tag) {
-            Some(name) => percent_encode(&name),
-            None => address.tag.clone(),
-        });
+        // (A name is letters, digits and hyphens: nothing to encode.)
+        route.push_str(&api::tag_text(address.tag));
     }
     route
 }
@@ -1104,7 +1103,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         };
         let detail = if fuel {
             "fuel".to_string()
-        } else if f.address.name.is_empty() && !f.address.tag.is_empty() {
+        } else if f.address.name.is_empty() && f.address.tag != 0 {
             format!("account type {} · tag {}", f.address.kind, f.address.tag)
         } else if !f.address.name.is_empty() {
             format!("account type {} · \"{}\"", f.address.kind, f.address.name)
@@ -1114,7 +1113,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         let custody = |kind: &str| api::Draft {
             account: keeper.clone(),
             type_text: f.address.kind.to_string(),
-            tag: f.address.tag.clone(),
+            tag: api::tag_text(f.address.tag),
             ..of(kind)
         };
         let mut actions = Vec::new();
@@ -1132,7 +1131,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         }
         // A keeper's own account, the one without a tag: adding to it and
         // taking part of it are forms.
-        if f.address.kind >= api::link::FIRST_KEEPER_KIND && f.address.tag.is_empty() {
+        if f.address.kind >= api::link::FIRST_KEEPER_KIND && f.address.tag == 0 {
             actions.push(action(
                 "Deposit more",
                 false,
@@ -1202,7 +1201,7 @@ pub fn waiting_shown(
         token: t.token_id,
         token_text: t.token_id.to_string(),
         account: other.to_string(),
-        tag: t.tag.clone(),
+        tag: api::tag_text(t.tag),
         ..api::Draft::of(kind)
     };
     let action = |label: &str, primary: bool, draft: api::Draft| api::RowAction {
@@ -1793,9 +1792,6 @@ pub struct GroupLine {
     pub beneficiary_proves: bool,
     /// For a payment that waits: what its sender wrote; empty otherwise.
     pub memo: String,
-    /// For a sub-account whose tag is not a name: the name this device
-    /// was told for it; empty: none.
-    pub told_name: String,
     /// For a payment that waits: it is in a transaction this plugin sent
     /// (`accept_all`) and has not left the picture yet. Nothing is
     /// offered on it meanwhile.
@@ -1873,10 +1869,10 @@ pub fn holding_name(address: &api::Address) -> String {
     } else {
         format!("type {}", address.kind)
     };
-    let tagged = match (address.tag.is_empty(), api::name_of_tag(&address.tag)) {
+    let tagged = match (address.tag == 0, api::name_of_tag(address.tag)) {
         (true, _) => "Holding".to_string(),
         (false, Some(name)) => name,
-        (false, None) => format!("Holding {}…", &address.tag[..8.min(address.tag.len())]),
+        (false, None) => format!("Holding {}", address.tag),
     };
     if kind.is_empty() {
         tagged
@@ -1941,7 +1937,7 @@ struct Sums {
 
 fn is_fuel_row(address: &api::Address, me: &str) -> bool {
     address.beneficiary == me
-        && address.tag.is_empty()
+        && address.tag == 0
         && crate::logic::is_fuel(&address.trustee, address.kind)
 }
 
@@ -2083,7 +2079,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         .iter()
         .map(|line| GroupLine {
             address: api::Address {
-                name: api::name_of_tag(&line.address.tag).unwrap_or_default(),
+                name: api::name_of_tag(line.address.tag).unwrap_or_default(),
                 ..line.address.clone()
             },
             ..line.clone()
@@ -2273,7 +2269,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             row.memo = line.memo.clone();
             let settle = |kind: &str, option: &str| api::Draft {
                 account: party.clone(),
-                tag: at.tag.clone(),
+                tag: api::tag_text(at.tag),
                 amount: line.amount.clone(),
                 option: option.to_string(),
                 ..of(kind)
@@ -2319,10 +2315,9 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         } else if mine {
             // A sub-account of the user's own: the words and actions of
             // the list of accounts (`account_row`).
-            let (name, named) = match (api::name_of_tag(&at.tag), line.told_name.is_empty()) {
-                (Some(name), _) => (name, true),
-                (None, false) => (line.told_name.clone(), true),
-                (None, true) => (format!("{}…", &at.tag[..8.min(at.tag.len())]), false),
+            let (name, named) = match api::name_of_tag(at.tag) {
+                Some(name) => (name, true),
+                None => (api::tag_text(at.tag), false),
             };
             let shown = account_row(AccountFacts {
                 me,
@@ -2419,7 +2414,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 let custody = |kind: &str| api::Draft {
                     account: at.trustee.clone(),
                     type_text: at.kind.to_string(),
-                    tag: at.tag.clone(),
+                    tag: api::tag_text(at.tag),
                     ..of(kind)
                 };
                 let between = |option: &str, from: &api::Address, to: &api::Address| api::Draft {
@@ -2448,7 +2443,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                     row.note = format!("only {other} moves it");
                 }
                 if spendable {
-                    let draft = if keeper && at.tag.is_empty() {
+                    let draft = if keeper && at.tag == 0 {
                         custody(api::draft::DEPOSIT)
                     } else {
                         between(api::between::DEPOSIT, &own, at)
@@ -2456,7 +2451,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                     row.actions.push(action("Deposit more", false, true, draft));
                 }
                 if may && has && !whole {
-                    let draft = if keeper && at.tag.is_empty() {
+                    let draft = if keeper && at.tag == 0 {
                         custody(api::draft::WITHDRAW)
                     } else {
                         out("")
@@ -2594,10 +2589,11 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             row.party.clone(),
             row.what != api::row::WAITING,
             row.address.kind,
-            row.address.tag.clone(),
+            row.address.tag,
         )
     };
-    subs.sort_by_key(|row| (row.address.kind, row.address.tag.clone()));
+    // (The user's own by kind and then as they are called: by name.)
+    subs.sort_by_key(|row| (row.address.kind, api::tag_text(row.address.tag)));
     for_you.sort_by_key(order);
     by_you.sort_by_key(order);
 

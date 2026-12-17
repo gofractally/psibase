@@ -74,4 +74,5 @@ impl FromStr for Precision {
     }
 }
 
-psio::async_graphql_scalar!(Precision, "Precision");
+// One scalar for both doors of a query service: its number.
+psio::async_graphql_scalar!(Precision, "Precision", pql);

@@ -20,7 +20,7 @@ use psibase_client_plugin::{envelope, Remote};
 use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Table};
 use std::collections::BTreeMap;
 use tokens::{Address, Wrapper as Service};
-use tokens::{Kind, Proxies, Terms, TokenSettings, TransferFlags};
+use tokens::{Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags};
 use tokens_core::kind;
 
 pub struct Tokens;
@@ -471,45 +471,35 @@ thread_local! {
 /// with a tag.
 fn is_sub(row: &HeldRow, me: &str) -> bool {
     row.custodian == me
-        && !row.tag.is_empty()
+        && row.tag != 0
         && matches!(row.kind, api::sub_account::KEPT | api::sub_account::PASSING)
 }
 
-/// A sub-account's tag: THE NAME ITSELF, its bytes padded with zeros to
-/// 16 (`api::tag_of_name`), as 32 hex digits. No hash: the name is read
-/// back from the ledger. A name that does not fit is refused in words.
-pub fn sub_tag(name: &str) -> Result<(String, String)> {
-    let tag =
-        api::tag_of_name(name).map_err(|why| Error::new(format!("a sub-account's name: {why}")))?;
-    Ok((name.to_string(), tag))
+/// A sub-account's name as a person typed it, and its tag: THE NAME'S
+/// 64-BIT CODE (`api::tag_of_name`: the coder of a token's name). No
+/// hash and nothing kept beside it: the name is read back from the tag
+/// on any device. What is typed is trimmed and LOWER-CASED first (a name
+/// has no capitals); what is then no name (a space inside, another
+/// script, a digit first, more than 18 characters, a code that does not
+/// fit 64 bits) is refused in words: `a sub-account's name: <why>`.
+pub fn sub_tag(name: &str) -> Result<(String, u64)> {
+    api::typed_name(name).map_err(|why| Error::new(format!("a sub-account's name: {why}")))
 }
 
-/// The tag an OLDER wallet gave the name: the first 16 bytes of
-/// SHA-256("psibase sub-account" || the name). Only to find what was made
-/// then; nothing is made under it any more.
-fn legacy_sub_tag(name: &str) -> String {
-    let mut bytes = b"psibase sub-account".to_vec();
-    bytes.extend_from_slice(name.trim().as_bytes());
-    let hash = psibase::sha256(&bytes);
-    let mut tag = [0u8; 16];
-    tag.copy_from_slice(&hash[..16]);
-    if tag == [0u8; 16] {
-        tag[15] = 1;
-    }
-    tag.iter().map(|b| format!("{b:02x}")).collect()
+/// A tag as a person typed it in a form, or as a row put it there
+/// (`api::tag_of_text`): nothing, a number's decimal digits, or a name
+/// (lower-cased as a sub-account's is).
+fn typed_tag(text: &str) -> Result<u64> {
+    api::typed_tag(text).map_err(Error::new)
 }
 
-/// How a sub-account is called: the name its tag IS; else the name this
-/// device was told for it (a tag of an older wallet); else its tag's first
-/// digits, and `false`.
-async fn sub_name(tag: &str) -> Result<(String, bool)> {
-    if let Some(name) = api::name_of_tag(tag) {
-        return Ok((name, true));
+/// How a sub-account is called: the name its tag is the code of; else
+/// the tag's number in decimal digits, and `false`.
+fn sub_name(tag: u64) -> (String, bool) {
+    match api::name_of_tag(tag) {
+        Some(name) => (name, true),
+        None => (api::tag_text(tag), false),
     }
-    Ok(match Table::<SubName>::new().get(&tag.to_string()).await? {
-        Some(named) => (named.name, true),
-        None => (format!("{}…", &tag[..8.min(tag.len())]), false),
-    })
 }
 
 /// The type of the user's sub-account of `token` with this tag, if it is
@@ -517,11 +507,11 @@ async fn sub_name(tag: &str) -> Result<(String, bool)> {
 /// service's `address(tokenId, trustee, beneficiary, kind, tag)`: one
 /// read by key). The address follows from the name
 /// (user.user.<type>.<tag>).
-async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>> {
+async fn sub_kind(me: AccountNumber, token: u32, tag: u64) -> Result<Option<u8>> {
     state::ready().await?;
     let owner = me.to_string();
     for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
-        let key = (token, owner.clone(), kind, tag.to_string());
+        let key = (token, owner.clone(), kind, tag);
         if Table::<HeldRow>::new().get(&key).await?.is_some() {
             return Ok(Some(kind));
         }
@@ -531,7 +521,6 @@ async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>
         return Ok(None);
     }
     // Asked of the service by its address: one read by key for each type.
-    logic::tag_value(tag).ok_or_else(|| Error::new("not a tag"))?;
     for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
         let query = format!(
             r#"query {{ address(tokenId: {token}, trustee: "{owner}", beneficiary: "{owner}", kind: {kind}, tag: "{tag}") {{ amount }} }}"#
@@ -556,25 +545,13 @@ async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>
 /// it was made (emptied, and gone from the chain), else it is not known.
 async fn sub_address(me: AccountNumber, token: u32, name: &str) -> Result<(String, Address)> {
     let (name, tag) = sub_tag(name)?;
-    // On the chain under the name; else under what an older wallet made
-    // of the name; else what this device recorded (emptied, and gone).
-    let old = legacy_sub_tag(&name);
-    let mut found = None;
-    for tag in [&tag, &old] {
-        if let Some(kind) = sub_kind(me, token, tag).await? {
-            found = Some((kind, tag.clone()));
-            break;
-        }
-    }
-    if found.is_none() {
-        for tag in [&tag, &old] {
-            if let Some(named) = Table::<SubName>::new().get(tag).await? {
-                found = Some((named.kind, tag.clone()));
-                break;
-            }
-        }
-    }
-    let Some((kind, tag)) = found else {
+    // On the chain under the name; else what this device recorded when
+    // it made it (emptied, and gone from the chain).
+    let kind = match sub_kind(me, token, tag).await? {
+        Some(kind) => Some(kind),
+        None => Table::<SubName>::new().get(&tag).await?.map(|made| made.kind),
+    };
+    let Some(kind) = kind else {
         return Err(Error::new(format!(
             "you have no sub-account called {name}: make it first"
         )));
@@ -585,7 +562,7 @@ async fn sub_address(me: AccountNumber, token: u32, name: &str) -> Result<(Strin
             trustee: me,
             beneficiary: me,
             kind: Kind(kind),
-            tag,
+            tag: Tag(tag),
         },
     ))
 }
@@ -915,8 +892,8 @@ fn place_address(place: &Place) -> api::Address {
         trustee: place.trustee.clone(),
         beneficiary: place.beneficiary.clone(),
         kind: place.kind,
-        tag: place.tag.clone(),
-        name: api::name_of_tag(&place.tag).unwrap_or_default(),
+        tag: place.tag,
+        name: api::name_of_tag(place.tag).unwrap_or_default(),
     }
 }
 
@@ -925,21 +902,18 @@ fn chain_address(place: &Place) -> Result<Address> {
         trustee: logic::account(&place.trustee)?,
         beneficiary: logic::account(&place.beneficiary)?,
         kind: Kind(place.kind),
-        tag: place.tag.clone(),
+        tag: Tag(place.tag),
     })
 }
 
 /// An address an app gave, as the chain writes it: both accounts are
-/// account names, the tag nothing or 32 hex digits.
+/// account names.
 fn place_of(address: &api::Address) -> Result<Place> {
-    let tag = logic::tag_value(&address.tag)
-        .map(logic::tag_text)
-        .ok_or_else(|| Error::new("an address's tag is nothing or 32 hex digits"))?;
     Ok(Place {
         trustee: logic::account(&address.trustee)?.to_string(),
         beneficiary: logic::account(&address.beneficiary)?.to_string(),
         kind: address.kind,
-        tag,
+        tag: address.tag,
     })
 }
 
@@ -1026,7 +1000,7 @@ async fn kept_permission(app: &str, token: u32, to: &Place) -> Result<Option<(Pe
         trustee: app.to_string(),
         beneficiary: app.to_string(),
         kind: 0,
-        tag: String::new(),
+        tag: 0,
     };
     if *to == own {
         let Some(row) = Table::<StandingRow>::new()
@@ -1069,8 +1043,8 @@ async fn give_payment_permission(
         to.trustee.as_str(),
         to.beneficiary.as_str(),
         to.kind,
-        to.tag.as_str(),
-    ) == (app.as_str(), app.as_str(), 0, "")
+        to.tag,
+    ) == (app.as_str(), app.as_str(), 0, 0)
     {
         return give_permission(&app, token, each, total, days).await;
     }
@@ -1258,8 +1232,8 @@ fn is_own(place: &Place, account: &str) -> bool {
         place.trustee.as_str(),
         place.beneficiary.as_str(),
         place.kind,
-        place.tag.as_str(),
-    ) == (account, account, 0, "")
+        place.tag,
+    ) == (account, account, 0, 0)
 }
 
 /// After a permission of `app` was removed: if none remains for that app,
@@ -1307,7 +1281,7 @@ async fn waiting_transfer(
     token: u32,
     creditor: &str,
     debitor: &str,
-    tag: &str,
+    tag: u64,
 ) -> Result<(Address, Waiting)> {
     let tag = logic::pending_tag(tag)?;
     let (creditor, debitor) = (logic::account(creditor)?, logic::account(debitor)?);
@@ -1315,7 +1289,7 @@ async fn waiting_transfer(
         token,
         creditor.to_string(),
         debitor.to_string(),
-        tag.clone(),
+        tag,
     );
     let row = Table::<Waiting>::new().get(&key).await?.ok_or_else(|| {
         Error::new("no such transfer is waiting (it may have been accepted or taken back)")
@@ -1325,7 +1299,7 @@ async fn waiting_transfer(
             trustee: creditor,
             beneficiary: debitor,
             kind: Kind(kind::WAITING),
-            tag,
+            tag: Tag(tag),
         },
         row,
     ))
@@ -1338,7 +1312,7 @@ async fn settle(
     token: u32,
     creditor: &str,
     debitor: &str,
-    tag: &str,
+    tag: u64,
     to: AccountNumber,
     memo_text: &str,
 ) -> Result<Receipt> {
@@ -1422,7 +1396,7 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
             token: w.token_id,
             creditor: &w.creditor,
             debitor: &w.debitor,
-            tag: &w.tag,
+            tag: w.tag,
             amount: &w.amount,
             frozen: w.frozen,
         }),
@@ -1450,7 +1424,7 @@ async fn readers_app() -> Result<String> {
 }
 
 /// The two places of a movement beyond their accounts: their types and tags.
-type Places = BTreeMap<String, ((u8, u8), (String, String))>;
+type Places = BTreeMap<String, ((u8, u8), (u64, u64))>;
 
 /// A page of the user's history, newest first, with the tokens it
 /// mentions and each row's places (by cursor). `fuel_use`: with what the
@@ -1508,9 +1482,7 @@ async fn history_page_of(
                 logic::account(&address.trustee)?,
                 logic::account(&address.beneficiary)?,
             );
-            let tag = logic::tag_value(&address.tag)
-                .map(logic::tag_text)
-                .ok_or_else(|| Error::new("not an escrow's tag"))?;
+            let tag = address.tag;
             query = query.replacen(
                 "history(",
                 &format!("history(trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\", ", address.kind),
@@ -1550,12 +1522,7 @@ async fn history_page_of(
                     other => other.to_string(),
                 };
                 let node = &edge["node"];
-                let tag = |name: &str| {
-                    let text = node[name].as_str().unwrap_or_default();
-                    logic::tag_value(text)
-                        .map(logic::tag_text)
-                        .unwrap_or_else(|| text.to_string())
-                };
+                let tag = |name: &str| logic::number_64_of(&node[name]);
                 let kind = |name: &str| node[name].as_u64().unwrap_or(0) as u8;
                 places.insert(
                     cursor,
@@ -1670,7 +1637,7 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
         ctx.balance = Some(show::from_units(0, token.precision));
     }
     let keeper = draft.account.trim();
-    let own_account = |tag: &str| {
+    let own_account = |tag: u64| {
         shown
             .held_for_me
             .iter()
@@ -1719,9 +1686,9 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
                 .map(|h| h.amount.clone());
         }
         kind::MOVE | kind::TAKE_OUT if !draft.name.is_empty() && draft.name != "-" => {
-            ctx.from_amount = api::tag_of_name(&draft.name)
+            ctx.from_amount = sub_tag(&draft.name)
                 .ok()
-                .and_then(|tag| own_account(&tag));
+                .and_then(|(_, tag)| own_account(tag));
         }
         _ => {}
     }
@@ -1738,7 +1705,7 @@ fn own_place(address: &api::Address) -> String {
     if address.is_own() {
         "your balance".to_string()
     } else {
-        api::name_of_tag(&address.tag)
+        api::name_of_tag(address.tag)
             .unwrap_or_else(|| format!("the account with the tag {}", address.tag))
     }
 }
@@ -1758,7 +1725,9 @@ fn account_key(me: &str, token: u32, address: &api::Address) -> Vec<u8> {
         key.extend_from_slice(&token.to_be_bytes());
     }
     key.push(address.kind);
-    key.extend_from_slice(address.tag.as_bytes());
+    // (As it is shown: its name where it is one, so that named ones are
+    // in the order of their names.)
+    key.extend_from_slice(api::tag_text(address.tag).as_bytes());
     key
 }
 
@@ -1864,11 +1833,11 @@ impl Tokens {
                     trustee: h.custodian.clone(),
                     beneficiary: me.clone(),
                     kind: h.kind,
-                    tag: h.tag.clone(),
-                    name: api::name_of_tag(&h.tag).unwrap_or_default(),
+                    tag: h.tag,
+                    name: api::name_of_tag(h.tag).unwrap_or_default(),
                 };
-                let (name, named) = match mine && !h.tag.is_empty() {
-                    true => sub_name(&h.tag).await?,
+                let (name, named) = match mine && h.tag != 0 {
+                    true => sub_name(h.tag),
                     false => (format!("account type {}", h.kind), true),
                 };
                 let row = show::account_row(show::AccountFacts {
@@ -1908,7 +1877,7 @@ impl Tokens {
         }
         // What a keeper holds: that keeper's deposit, or withdrawal.
         if to.trustee != user {
-            if !from.is_own() || !to.tag.is_empty() {
+            if !from.is_own() || to.tag != 0 {
                 return Err(Error::new(
                     "Into a keeper's account you deposit from your balance.",
                 ));
@@ -2283,7 +2252,7 @@ impl ApiHandler for Tokens {
             &address.trustee,
             &address.beneficiary,
             address.kind,
-            &address.tag,
+            address.tag,
         )?;
         let found =
             logic::address_from_json(&host::query(logic::address_query(token, &addr)).await?)?;
@@ -2355,7 +2324,7 @@ impl ApiHandler for Tokens {
             // node has no index by address yet), so a page may be short.
             if let Some(address) = &address {
                 let (kinds, tags) = places.get(&edge.cursor).cloned().unwrap_or_default();
-                if !show::touches(&edge.node, address, kinds, (&tags.0, &tags.1)) {
+                if !show::touches(&edge.node, address, kinds, tags) {
                     continue;
                 }
             }
@@ -2475,24 +2444,13 @@ impl ApiHandler for Tokens {
                 tag: line.tag,
                 name: String::new(),
             };
-            // A sub-account an older wallet made: the name this device was told.
-            let own_sub =
-                address.trustee == user && address.beneficiary == user && !address.tag.is_empty();
-            let told_name = match own_sub && api::name_of_tag(&address.tag).is_none() {
-                true => Table::<SubName>::new()
-                    .get(&address.tag)
-                    .await?
-                    .map(|named| named.name)
-                    .unwrap_or_default(),
-                false => String::new(),
-            };
             // THE PLUGIN'S PENDING STATE of a payment that waits for the user.
             let settling = address.kind == kind::WAITING
                 && state::is_settling(&Waiting {
                     token_id: token,
                     creditor: address.trustee.clone(),
                     debitor: address.beneficiary.clone(),
-                    tag: address.tag.clone(),
+                    tag: address.tag,
                     ..Default::default()
                 });
             group_lines.push(show::GroupLine {
@@ -2510,7 +2468,6 @@ impl ApiHandler for Tokens {
                 trustee_proves: line.trustee_proves,
                 beneficiary_proves: line.beneficiary_proves,
                 memo: line.memo,
-                told_name,
             });
         }
         // Accepted: the user's own balance has a row. Where it has none
@@ -2527,7 +2484,7 @@ impl ApiHandler for Tokens {
         }
         let kept = match kept_by_issuer {
             true => {
-                let at = logic::address(&user, &user, kind::NONE, "")?;
+                let at = logic::address(&user, &user, kind::NONE, 0)?;
                 Some(match host::query(logic::address_query(token, &at)).await {
                     Ok(answer) => logic::address_from_json(&answer)
                         .map(|found| found.amount)
@@ -2674,11 +2631,11 @@ impl ApiHandler for Tokens {
             kind::BURN => self.burn(d.token, d.amount, d.memo).await,
             kind::DEPOSIT => self.deposit(d.token, account, keeper_type()?, d.amount, d.memo).await,
             kind::DEPOSIT_FOR => self.deposit_for(d.token, account, d.beneficiary.trim().to_string(), keeper_type()?, d.amount, d.memo).await,
-            kind::WITHDRAW => self.withdraw(d.token, account, keeper_type()?, d.tag, d.amount).await,
-            kind::ACCEPT => self.accept(d.token, account, d.tag, d.memo).await,
+            kind::WITHDRAW => self.withdraw(d.token, account, keeper_type()?, typed_tag(&d.tag)?, d.amount).await,
+            kind::ACCEPT => self.accept(d.token, account, typed_tag(&d.tag)?, d.memo).await,
             kind::ACCEPT_ALL => self.accept_all(d.token).await,
-            kind::DECLINE => self.decline(d.token, account, d.tag, d.memo).await,
-            kind::CANCEL => self.cancel(d.token, account, d.tag, d.memo).await,
+            kind::DECLINE => self.decline(d.token, account, typed_tag(&d.tag)?, d.memo).await,
+            kind::CANCEL => self.cancel(d.token, account, typed_tag(&d.tag)?, d.memo).await,
             kind::TOKEN_STATE => self.set_token_state(d.token, d.option).await,
             kind::WATCH => {
                 let on = d.option == "on";
@@ -2741,7 +2698,7 @@ impl ApiHandler for Tokens {
             kind::BETWEEN => {
                 let deposit = matches!(d.option.as_str(), api::between::DEPOSIT | api::between::FUEL);
                 let user = host::user();
-                if deposit && d.to.trustee != user && d.to.tag.is_empty() && d.to.kind >= api::link::FIRST_KEEPER_KIND {
+                if deposit && d.to.trustee != user && d.to.tag == 0 && d.to.kind >= api::link::FIRST_KEEPER_KIND {
                     self.deposit(d.token, d.to.trustee, d.to.kind, d.amount, d.memo).await
                 } else {
                     self.transfer(d.token, d.from, d.to, d.amount, d.memo).await
@@ -2749,7 +2706,7 @@ impl ApiHandler for Tokens {
             }
             kind::ORDER => self.set_order(d.token, d.from, d.option.trim() == "on").await,
             kind::REVOKE_PAYMENT => {
-                let to = api::Address { name: api::name_of_tag(&d.to.tag).unwrap_or_default(), ..d.to.clone() };
+                let to = api::Address { name: api::name_of_tag(d.to.tag).unwrap_or_default(), ..d.to.clone() };
                 self.revoke_payment(account.clone(), d.token, d.to).await?;
                 Ok(said(format!("@{account} may no longer pay {token_name} to {} without asking", to.words()), &[&account]))
             }
@@ -2883,7 +2840,7 @@ impl ApiHandler for Tokens {
         &self,
         token: u32,
         creditor: String,
-        tag: String,
+        tag: u64,
         memo_text: String,
     ) -> Result<Receipt> {
         let me = signed_in()?;
@@ -2892,7 +2849,7 @@ impl ApiHandler for Tokens {
             token,
             &creditor,
             &me.to_string(),
-            &tag,
+            tag,
             me,
             &memo_text,
         )
@@ -2933,7 +2890,7 @@ impl ApiHandler for Tokens {
                     trustee: logic::account(creditor)?,
                     beneficiary: me,
                     kind: Kind(kind::WAITING),
-                    tag: logic::pending_tag(tag)?,
+                    tag: Tag(logic::pending_tag(*tag)?),
                 },
                 Address::own(me),
                 Quantity::new(units_of(amount, info.precision)?),
@@ -2942,7 +2899,7 @@ impl ApiHandler for Tokens {
                 TransferFlags::NONE,
                 Terms::NONE,
             ));
-            marks.push((*id, creditor.clone(), me.to_string(), tag.clone()));
+            marks.push((*id, creditor.clone(), me.to_string(), *tag));
             if !senders.contains(&creditor.as_str()) {
                 senders.push(creditor);
             }
@@ -2966,7 +2923,7 @@ impl ApiHandler for Tokens {
         &self,
         token: u32,
         creditor: String,
-        tag: String,
+        tag: u64,
         memo_text: String,
     ) -> Result<Receipt> {
         let me = signed_in()?;
@@ -2976,7 +2933,7 @@ impl ApiHandler for Tokens {
             token,
             &creditor,
             &me.to_string(),
-            &tag,
+            tag,
             back,
             &memo_text,
         )
@@ -2987,7 +2944,7 @@ impl ApiHandler for Tokens {
         &self,
         token: u32,
         debitor: String,
-        tag: String,
+        tag: u64,
         memo_text: String,
     ) -> Result<Receipt> {
         let me = signed_in()?;
@@ -2996,7 +2953,7 @@ impl ApiHandler for Tokens {
             token,
             &me.to_string(),
             &debitor,
-            &tag,
+            tag,
             me,
             &memo_text,
         )
@@ -3008,23 +2965,20 @@ impl ApiHandler for Tokens {
         token: u32,
         custodian: String,
         kind: u8,
-        tag: String,
+        tag: u64,
         amount: String,
     ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         // The escrow as the wallet listed it: its tag is part of which
-        // escrow it is, and empty names the one without.
-        let tag = logic::tag_value(&tag)
-            .map(logic::tag_text)
-            .ok_or_else(|| Error::new("not an escrow's tag"))?;
+        // escrow it is, and 0 names the one without.
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let from = Address {
             trustee: logic::account(&custodian)?,
             beneficiary: me,
             kind: Kind(kind),
-            tag,
+            tag: Tag(tag),
         };
         let action = Service::pack().transfer(
             token,
@@ -3072,7 +3026,7 @@ impl ApiHandler for Tokens {
             trustee: logic::account(&custodian)?,
             beneficiary: me,
             kind: Kind(kind),
-            tag: String::new(),
+            tag: Tag::NONE,
         };
         // THE DEPOSIT STATES THE TERMS IT EXPECTS: the escrow's terms as
         // read now (the row's, else the custodian's offer), which are
@@ -3182,7 +3136,7 @@ impl ApiHandler for Tokens {
             if !is_sub(&h, &me) {
                 continue;
             }
-            let (name, named) = sub_name(&h.tag).await?;
+            let (name, named) = sub_name(h.tag);
             out.edges.push(psibase_client_plugin::page::Edge {
                 cursor,
                 node: api::SubAccount {
@@ -3234,7 +3188,7 @@ impl ApiHandler for Tokens {
             if !is_sub(&h, &user) {
                 continue;
             }
-            let (name, named) = sub_name(&h.tag).await?;
+            let (name, named) = sub_name(h.tag);
             edges.push(api::SubAccount {
                 token: label(&tokens, h.token_id),
                 token_id: h.token_id,
@@ -3278,7 +3232,7 @@ impl ApiHandler for Tokens {
             trustee: me,
             beneficiary: me,
             kind: Kind(kind),
-            tag: tag.clone(),
+            tag: Tag(tag),
         };
         let transfer = Service::pack().transfer(
             token,
@@ -3311,7 +3265,7 @@ impl ApiHandler for Tokens {
         ));
         let receipt = finished(request, outcome, Some(did)).await?;
         Table::<SubName>::new()
-            .put(&SubName { tag, name, kind })
+            .put(&SubName { tag, kind })
             .await?;
         Ok(receipt)
     }
@@ -3411,25 +3365,10 @@ impl ApiHandler for Tokens {
     async fn name_sub_account(&self, token: u32, name: String) -> Result<bool> {
         own_view_only()?;
         let me = signed_in()?;
-        let (name, tag) = sub_tag(&name)?;
+        let (_, tag) = sub_tag(&name)?;
         // Its address follows from the name: asked for by that address.
-        // Under the name itself there is nothing to keep; under the tag
-        // an older wallet made of the name, the name is kept here.
-        if sub_kind(me, token, &tag).await?.is_some() {
-            return Ok(true);
-        }
-        let old = legacy_sub_tag(&name);
-        let Some(kind) = sub_kind(me, token, &old).await? else {
-            return Ok(false);
-        };
-        Table::<SubName>::new()
-            .put(&SubName {
-                tag: old,
-                name,
-                kind,
-            })
-            .await?;
-        Ok(true)
+        // There is nothing to keep: the name is read back from the tag.
+        Ok(sub_kind(me, token, tag).await?.is_some())
     }
 
     async fn set_offer(&self, token: u32, kind: u8, terms: Option<u8>) -> Result<Receipt> {
@@ -3469,8 +3408,8 @@ impl ApiHandler for Tokens {
         signed_in()?;
         let memo = memo(&memo_text)?;
         let (source, target) = (
-            logic::address(&from.trustee, &from.beneficiary, from.kind, &from.tag)?,
-            logic::address(&to.trustee, &to.beneficiary, to.kind, &to.tag)?,
+            logic::address(&from.trustee, &from.beneficiary, from.kind, from.tag)?,
+            logic::address(&to.trustee, &to.beneficiary, to.kind, to.tag)?,
         );
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
@@ -3514,7 +3453,7 @@ impl ApiHandler for Tokens {
             &address.trustee,
             &address.beneficiary,
             address.kind,
-            &address.tag,
+            address.tag,
         )?;
         let info = known_token(token).await?;
         let action = Service::pack().setOrder(token, Address::of(&at), on, None);
@@ -3543,7 +3482,7 @@ impl ApiHandler for Tokens {
         token: u32,
         beneficiary: String,
         kind: u8,
-        tag: String,
+        tag: u64,
         terms: api::EscrowTerms,
         order: bool,
     ) -> Result<Receipt> {
@@ -3556,7 +3495,7 @@ impl ApiHandler for Tokens {
             kept_at_zero: terms.kept_at_zero,
             all_or_nothing: terms.all_or_nothing,
         };
-        let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, &tag, &terms, order)?;
+        let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, tag, &terms, order)?;
         let info = known_token(token).await?;
         // One transaction: the trustee's own act opens the row, with its
         // standing order; where no order is wanted it is withdrawn again.
@@ -3695,7 +3634,7 @@ impl ApiHandler for Tokens {
             trustee: logic::account(&custodian)?,
             beneficiary: logic::account(&beneficiary)?,
             kind: Kind(kind),
-            tag: String::new(),
+            tag: Tag::NONE,
         };
         let action = Service::pack().transfer(
             token,
@@ -3915,7 +3854,7 @@ impl ApiHandler for Tokens {
                 &row.trustee,
                 &row.beneficiary,
                 row.kind,
-                &row.tag,
+                row.tag,
             )?));
         }
         let mut accounts = Vec::with_capacity(holders.len());
@@ -4062,7 +4001,7 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         let me = signed_in()?;
         let memo = memo(&memo_text)?;
-        let source = logic::address(&from.trustee, &from.beneficiary, from.kind, &from.tag)?;
+        let source = logic::address(&from.trustee, &from.beneficiary, from.kind, from.tag)?;
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let to = if destroy {
@@ -4113,7 +4052,7 @@ impl ApiHandler for Tokens {
             &address.trustee,
             &address.beneficiary,
             address.kind,
-            &address.tag,
+            address.tag,
         )?;
         let info = known_token(token).await?;
         let action = Service::pack().freeze(token, Address::of(&at), frozen);
@@ -4426,7 +4365,7 @@ impl ApiHandler for Tokens {
             }
             let sub = is_sub(&row, &user);
             let name = if sub {
-                sub_name(&row.tag).await?.0
+                sub_name(row.tag).0
             } else {
                 String::new()
             };
@@ -4810,7 +4749,7 @@ impl ApiHandler for Tokens {
                 trustee: user.clone(),
                 beneficiary: user.clone(),
                 kind: 0,
-                tag: String::new(),
+                tag: 0,
             }
         } else {
             place_of(&from)?
@@ -5111,7 +5050,7 @@ impl ApiHandler for Tokens {
             trustee: logic::account(&app)?,
             beneficiary: me,
             kind: Kind(logic::FUEL_KIND),
-            tag: String::new(),
+            tag: Tag::NONE,
         };
         let action = Service::pack().transfer(
             token,

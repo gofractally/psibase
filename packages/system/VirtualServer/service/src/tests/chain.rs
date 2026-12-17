@@ -903,7 +903,10 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
 
     let games = fuel_address(alice, Some("games"));
-    assert_eq!(games.tag.len(), 32);
+    // A reserve's tag is made from its name: never "no tag", the same
+    // for the same name, and another for another name.
+    assert!(!games.tag.is_none());
+    assert_eq!(games.tag, fuel_address(alice, Some("games")).tag);
     assert_ne!(games.tag, fuel_address(alice, Some("other")).tag);
     // Anybody pays into it.
     Tokens::push_from(&chain, PRODUCER_ACCOUNT)
@@ -1629,7 +1632,7 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
         trustee: alice,
         beneficiary: bob,
         kind,
-        tag: String::new(),
+        tag: psibase::services::tokens::Tag::NONE,
     };
     for kind in 16..32u8 {
         a.transfer(

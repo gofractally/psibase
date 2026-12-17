@@ -176,7 +176,8 @@ pub enum Event {
         /// standing order, 2 the beneficiary's, 4 frozen.
         orders: u8,
     },
-    // History, to the account, and to the token's issuer if it sees all
+    // To the account, and to the token's issuer if it sees all. (Not
+    // history: the acceptance is in the account's balance row.)
     /// `account` accepted `token`: it agreed to its issuer's terms, and
     /// holds a balance of it from now on. `issuer`: the token's issuer
     /// where the event is also for it (a token whose issuer sees all, or
@@ -261,11 +262,13 @@ pub enum Event {
 
 /// How many kinds of event there are. A service may have at most 56.
 pub const EVENT_COUNT: u8 = 18;
-/// The numbers of the events that are history; the rest are UI.
-pub const HISTORY: [u8; 7] = [0, 1, 2, 11, 12, 13, 17];
+/// The numbers of the events that are history; the rest are UI. (An
+/// acceptance, 11, is not: that an account accepted a token is in its
+/// balance row, and the event tells the pages.)
+pub const HISTORY: [u8; 6] = [0, 1, 2, 12, 13, 17];
 
 fn put_addr(w: &mut Writer, a: &Addr) {
-    w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
+    w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u64(a.tag);
 }
 
 fn get_addr(r: &mut Reader) -> Option<Addr> {
@@ -273,7 +276,7 @@ fn get_addr(r: &mut Reader) -> Option<Addr> {
         trustee: r.u64()?,
         beneficiary: r.u64()?,
         kind: r.u8()?,
-        tag: r.u128()?,
+        tag: r.u64()?,
     })
 }
 

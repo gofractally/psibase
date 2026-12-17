@@ -670,7 +670,9 @@ pub mod deposits {
             trustee: service,
             beneficiary: account,
             kind: KIND_DEPOSIT,
-            tag: format!("{:032x}", host.value as u128),
+            // The host's account number: one address for each host an
+            // account pays, and no two hosts share a number.
+            tag: psibase::services::tokens::Tag(host.value),
         }
     }
 }

@@ -26,14 +26,6 @@ fn acct(a: Account) -> AccountNumber {
     AccountNumber::new(a)
 }
 
-fn halves(tag: u128) -> (u64, u64) {
-    ((tag >> 64) as u64, tag as u64)
-}
-
-fn whole(hi: u64, lo: u64) -> u128 {
-    (u128::from(hi) << 64) | u128::from(lo)
-}
-
 macro_rules! table {
     ($self:ident, $table:ident) => {
         if $self.writable {
@@ -213,7 +205,6 @@ impl Ledger for Chain {
     }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
         // One get, by the whole key.
-        let (hi, lo) = halves(addr.tag);
         table!(self, AddressTable)
             .get_index_pk()
             .get(&(
@@ -221,8 +212,7 @@ impl Ledger for Chain {
                 token,
                 acct(addr.trustee),
                 addr.kind,
-                hi,
-                lo,
+                addr.tag,
             ))
             .map(|r| Row {
                 amount: r.amount,
@@ -233,7 +223,7 @@ impl Ledger for Chain {
     fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>, existed: bool) {
         // One put or one remove, by the whole key: the table has no
         // second index, so nothing is read to write it.
-        let (tag_hi, tag_lo) = halves(addr.tag);
+        let tag = addr.tag;
         let (beneficiary, trustee) = (acct(addr.beneficiary), acct(addr.trustee));
         let table = table!(self, AddressTable);
         match row {
@@ -243,14 +233,13 @@ impl Ledger for Chain {
                     trustee,
                     kind: addr.kind,
                     token,
-                    tag_hi,
-                    tag_lo,
+                    tag,
                     amount: r.amount,
                     terms: r.terms,
                     orders: r.orders,
                 })
                 .unwrap(),
-            None => table.erase(&(beneficiary, token, trustee, addr.kind, tag_hi, tag_lo)),
+            None => table.erase(&(beneficiary, token, trustee, addr.kind, tag)),
         }
         // The display index of what a trustee holds for somebody else:
         // written only when such a row is made or removed, which the
@@ -262,8 +251,7 @@ impl Ledger for Chain {
                 token,
                 beneficiary,
                 kind: addr.kind,
-                tag_hi,
-                tag_lo,
+                tag,
             };
             // Opened for writing only: an action may not read the
             // write-only database, and this one never does.
@@ -439,7 +427,13 @@ impl Ledger for Chain {
         // needs it checks it.
         psio::pjson::lazy::validate(data).is_ok()
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+    fn pending_tag(&mut self, about: &[u8]) -> u64 {
+        // THE SOURCE IS TEMPORARY: a later step gives every transfer a
+        // sequence number from the chain, and a waiting transfer's tag is
+        // then that number. Until then: the first 8 bytes of a hash of
+        // the transaction's id and the transfer's particulars (two
+        // waiting transfers of one sender to one receiver in one token
+        // have the same tag with odds of 1 in 2^64).
         // The id of the transaction is the hash of its packed form. There
         // is no cheaper way to learn it than asking for the transaction,
         // which is why this is paid only by a transfer that waits and
@@ -450,9 +444,12 @@ impl Ledger for Chain {
         material.extend_from_slice(&id);
         material.extend_from_slice(about);
         let hash = psibase::sha256(&material);
-        let tag = u128::from_le_bytes(hash[..16].try_into().unwrap());
-        // 0 means "no tag".
-        tag.max(1)
+        let mut first = [0u8; 8];
+        for (to, from) in first.iter_mut().zip(hash.iter()) {
+            *to = *from;
+        }
+        // 0 means "no tag": a zero result is not used.
+        u64::from_le_bytes(first).max(1)
     }
     fn emit(&mut self, audience: Audience, event: Event) {
         // Kept, so that history can be paged through later: a history
@@ -499,8 +496,8 @@ impl Ledger for Chain {
             d: n(to.beneficiary),
             from_kind: from.kind,
             to_kind: to.kind,
-            from_tag: crate::tag_text(from.tag),
-            to_tag: crate::tag_text(to.tag),
+            from_tag: crate::Tag(from.tag),
+            to_tag: crate::Tag(to.tag),
             amount,
             memo: memo.to_string(),
             data: data.to_vec(),
@@ -547,15 +544,12 @@ impl LedgerRead for Chain {
         let rows = index
             .range(stretch(
                 slice,
-                |(token, trustee, kind, tag)| {
-                    let (hi, lo) = halves(tag);
-                    (b, token, acct(trustee), kind, hi, lo)
-                },
-                (b, 0, LOWEST, 0, 0, 0),
-                (b, u32::MAX, HIGHEST, u8::MAX, u64::MAX, u64::MAX),
+                |(token, trustee, kind, tag)| (b, token, acct(trustee), kind, tag),
+                (b, 0, LOWEST, 0, 0),
+                (b, u32::MAX, HIGHEST, u8::MAX, u64::MAX),
             ))
             .map(|r| {
-                let key = (r.token, r.trustee.value, r.kind, whole(r.tag_hi, r.tag_lo));
+                let key = (r.token, r.trustee.value, r.kind, r.tag);
                 (
                     key,
                     Row {
@@ -577,18 +571,14 @@ impl LedgerRead for Chain {
         let rows = index
             .range(stretch(
                 slice,
-                |(token, beneficiary, kind, tag)| {
-                    let (hi, lo) = halves(tag);
-                    (t, token, acct(beneficiary), kind, hi, lo)
-                },
-                (t, 0, LOWEST, 0, 0, 0),
-                (t, u32::MAX, HIGHEST, u8::MAX, u64::MAX, u64::MAX),
+                |(token, beneficiary, kind, tag)| (t, token, acct(beneficiary), kind, tag),
+                (t, 0, LOWEST, 0, 0),
+                (t, u32::MAX, HIGHEST, u8::MAX, u64::MAX),
             ))
             .filter_map(|r| {
-                let tag = whole(r.tag_hi, r.tag_lo);
-                let addr = Addr::tagged(account, r.beneficiary.value, r.kind, tag);
+                let addr = Addr::tagged(account, r.beneficiary.value, r.kind, r.tag);
                 self.row(r.token, &addr)
-                    .map(|row| ((r.token, r.beneficiary.value, r.kind, tag), row))
+                    .map(|row| ((r.token, r.beneficiary.value, r.kind, r.tag), row))
             });
         take_rows(rows, slice.limit, slice.from_end)
     }

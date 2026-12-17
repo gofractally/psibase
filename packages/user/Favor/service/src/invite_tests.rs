@@ -607,7 +607,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
         trustee: waits[0].trustee,
         beneficiary: waits[0].beneficiary,
         kind: waits[0].kind,
-        tag: format!("{:016x}{:016x}", waits[0].tag_hi, waits[0].tag_lo),
+        tag: psibase::services::tokens::Tag(waits[0].tag),
     };
     let first = w.push(
         vec![
@@ -2069,7 +2069,7 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
         trustee: waits[0].trustee,
         beneficiary: waits[0].beneficiary,
         kind: waits[0].kind,
-        tag: format!("{:016x}{:016x}", waits[0].tag_hi, waits[0].tag_lo),
+        tag: psibase::services::tokens::Tag(waits[0].tag),
     };
     let first = w.push(
         vec![

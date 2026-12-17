@@ -3,12 +3,14 @@
 //! Each type is a GraphQL object on psio's engine (`psio::GraphqlObject`),
 //! answered as pql (`psibase::serve_pql`), its fields named in camelCase.
 
+use psibase::services::token_types::Precision;
 use psibase::services::tokens::{
-    Kind, KindName, Orders, Proxies, Terms, TokenSettings, TransferFlags,
+    Amount, Day, Kind, KindName, Orders, Proxies, Tag, Terms, TokenId, TokenSettings,
+    TransferData, TransferFlags, Volume,
 };
-use psibase::AccountNumber;
+use psibase::{AccountNumber, TimePointSec};
 use serde::Deserialize;
-use serde_aux::field_attributes::{deserialize_number_from_string, deserialize_string_from_number};
+use serde_aux::field_attributes::deserialize_number_from_string;
 use tokens::chain::Chain;
 use tokens_core::ledger::{Addr, Row};
 use tokens_core::view::{self, TokenInfo};
@@ -23,20 +25,36 @@ where
     deserialize_number_from_string::<u8, D>(deserializer).map(T::from)
 }
 
-fn name(account: u64) -> String {
-    AccountNumber::new(account).to_string()
+/// A tag from a stored event's column: the tag's bits as a signed number
+/// (`crate::stored_tag`), which the events reader gives bare or, beyond
+/// 2^53, as its digits.
+fn stored_tag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tag, D::Error> {
+    deserialize_number_from_string::<i64, D>(deserializer)
+        .map(|stored| Tag(crate::tag_of_stored(stored)))
 }
 
-/// A token's public details. Amounts are the stored integers as digits.
+/// A token's number from a stored event's column (a number, or its
+/// digits).
+fn stored_token<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TokenId, D::Error> {
+    deserialize_number_from_string::<u32, D>(deserializer).map(TokenId)
+}
+
+/// An amount from a stored event's column: a 64-bit number, which the
+/// events reader gives bare or as its digits.
+fn stored_amount<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Amount, D::Error> {
+    deserialize_number_from_string::<u64, D>(deserializer).map(Amount::new)
+}
+
+/// A token's public details.
 #[derive(psio::GraphqlObject)]
 pub struct Token {
-    /// The token's number: given when it is created, never changed and
-    /// never used again.
-    pub id: u32,
-    /// How many decimal places an amount of the token is shown with, 0
-    /// to 8: the amount "12345" of a token with precision 2 is shown as
-    /// 123.45. It changes no stored number.
-    pub precision: u8,
+    /// The token's number (`TokenId`): given when it is created, never
+    /// changed and never used again.
+    pub id: TokenId,
+    /// How many decimal places an amount of the token is shown with
+    /// (`Precision`, 0 to 8): the amount 12345 of a token with precision
+    /// 2 is shown as 123.45. It changes no stored number.
+    pub precision: Precision,
     /// The token's settings (`TokenSettings`, one byte; a number in an
     /// answer written as text): 1 unrecallable (the issuer moves funds only
     /// as any other party does), 2 unfreezable (the issuer no longer
@@ -56,24 +74,25 @@ pub struct Token {
     /// created; it only ever loses bits. 0: the token can never be
     /// routed to its issuer, and anyone may accept it.
     pub may_proxy: Proxies,
-    /// 0, or the issuance is cancelled and this is the time (seconds
-    /// since 1970) from which anyone may sweep what is left of it.
-    pub cancelled: u32,
+    /// Null, or the issuance is cancelled and this is the time from
+    /// which anyone may sweep what is left of it (`DateTime`: in
+    /// text an RFC 3339 time, `"2027-01-31T12:00:00Z"`; in binary the
+    /// seconds since 1970, 8 bytes).
+    pub cancelled: Option<TimePointSec>,
     /// The token's issuer: the account that created it, for good. Its
     /// service and its site are the token's terms.
-    pub issuer: String,
+    pub issuer: AccountNumber,
     /// What has been issued (minted) so far, what was later retired
-    /// included: a whole number of the token's smallest unit, as decimal
-    /// digits. What exists now is `issued` less `retired`.
-    pub issued: String,
+    /// included (`Amount`: a whole number of the token's smallest unit).
+    /// What exists now is `issued` less `retired`.
+    pub issued: Amount,
     /// What was destroyed: the amount at the retired address.
-    /// (The same unit and form as `issued`.)
-    pub retired: String,
+    pub retired: Amount,
     /// What is authorized: less `issued`, the amount at the unissued
     /// address.
     /// (The most that may ever be issued, fixed when the token is
-    /// created; the same unit and form as `issued`.)
-    pub max_issued: String,
+    /// created.)
+    pub max_issued: Amount,
     /// THE TOKEN'S ICON: the handle of its image in the content store
     /// (the Files app, `ipfs`), or null where the token has none. The
     /// scalar `ContentId`: the content id's text (59 characters) in a
@@ -97,17 +116,20 @@ pub struct Token {
 
 impl Token {
     pub fn new(id: u32, info: &TokenInfo) -> Token {
+        let issuer = AccountNumber::new(info.issuer);
         Token {
-            id,
-            precision: info.precision,
+            id: TokenId(id),
+            // (A stored precision is one the service took: 0 to 8.)
+            precision: Precision::new(info.precision).unwrap_or_else(|_| Precision::new(0).unwrap()),
             flags: TokenSettings(info.flags),
             proxies: Proxies(info.proxies),
             may_proxy: Proxies(info.may_proxy),
-            cancelled: info.cancelled,
-            issuer: name(info.issuer),
-            issued: info.issued.to_string(),
-            retired: info.retired.to_string(),
-            max_issued: info.max_issued.to_string(),
+            cancelled: (info.cancelled != 0)
+                .then(|| TimePointSec::from_ticks(i64::from(info.cancelled))),
+            issuer,
+            issued: Amount::new(info.issued),
+            retired: Amount::new(info.retired),
+            max_issued: Amount::new(info.max_issued),
             icon: info
                 .icon
                 .map(psibase::services::token_types::ContentId::new),
@@ -115,7 +137,7 @@ impl Token {
                 .name
                 .filter(|n| n.text().is_some())
                 .map(|n| psibase::services::token_types::TokenName::new(n.number())),
-            label: tokens_core::name::label(&name(info.issuer), info.name.as_ref(), id),
+            label: tokens_core::name::label(&issuer.to_string(), info.name.as_ref(), id),
         }
     }
 }
@@ -133,12 +155,12 @@ pub fn token_details(id: u32) -> Option<Token> {
 #[graphql(complex)]
 pub struct AddressRow {
     /// The number of the token the amount is of.
-    pub token_id: u32,
-    /// The account that holds the funds, by name.
-    pub trustee: String,
-    /// The account the funds are held for, by name. The same account as
+    pub token_id: TokenId,
+    /// The account that holds the funds.
+    pub trustee: AccountNumber,
+    /// The account the funds are held for. The same account as
     /// `trustee` for an account's own balance and its own pockets.
-    pub beneficiary: String,
+    pub beneficiary: AccountNumber,
     /// THE ADDRESS TYPE (`Kind`, one byte; a number in an answer written
     /// as text): 0 none, 1 a transfer that waits; from 16 up, the
     /// trustee's own number.
@@ -152,18 +174,17 @@ pub struct AddressRow {
     /// "retired"); null for a trustee's own kind (16 to 255), whose
     /// meaning is the trustee's to say.
     pub kind_name: Option<KindName>,
-    /// Empty, or 32 hex digits.
+    /// THE TAG (`Tag`): 0 for none.
     ///
     /// A tag tells apart addresses of the same two accounts and kind.
     /// For a transfer that waits, the token service makes it from the
     /// transaction and the transfer's particulars. An address of kind 0
     /// has none.
-    pub tag: String,
-    /// What is at the address: a whole number of the token's smallest
-    /// unit, as decimal digits ("12345"; the token's `precision` says
-    /// where the decimal point is shown). "0" for a row kept while it
-    /// is empty.
-    pub amount: String,
+    pub tag: Tag,
+    /// What is at the address (`Amount`: a whole number of the token's
+    /// smallest unit; the token's `precision` says where the decimal
+    /// point is shown). 0 for a row kept while it is empty.
+    pub amount: Amount,
     /// THE ROW'S TERMS (`Terms`, one byte; a number in an answer written
     /// as text): what the address is: 1 the trustee may withdraw, 2 the
     /// beneficiary may withdraw, 4 somebody other than the two may
@@ -185,13 +206,13 @@ pub struct AddressRow {
 impl AddressRow {
     pub fn new(token_id: u32, addr: &Addr, row: &Row) -> AddressRow {
         AddressRow {
-            token_id,
-            trustee: name(addr.trustee),
-            beneficiary: name(addr.beneficiary),
+            token_id: TokenId(token_id),
+            trustee: AccountNumber::new(addr.trustee),
+            beneficiary: AccountNumber::new(addr.beneficiary),
             kind: Kind(addr.kind),
             kind_name: Kind(addr.kind).name(),
-            tag: tokens::tag_text(addr.tag),
-            amount: row.amount.to_string(),
+            tag: Tag(addr.tag),
+            amount: Amount::new(row.amount),
             terms: Terms(row.terms),
             orders: Orders(row.orders),
         }
@@ -205,14 +226,14 @@ impl AddressRow {
     /// Read for each row that asks for it, as of the same request. Null
     /// only where the token's record is gone.
     fn token(&self) -> Option<Token> {
-        token_details(self.token_id)
+        token_details(self.token_id.0)
     }
 }
 
 /// A stored `transferred` event of the token service: one movement, with
 /// the memo and data of that transfer. `a` and `b` are the trustee and
 /// beneficiary of the address the funds left, `c` and `d` of the address
-/// they are at, with the two addresses' kinds and tags (a tag empty for
+/// they are at, with the two addresses' kinds and tags (a tag 0 for
 /// none). A mint has `from_kind` 2, a burn `to_kind` 3. A transfer that
 /// waited is two entries: the one that sent it has the temporary escrow
 /// as its destination (`to_kind` 1, `to_tag`), the one that ended it has
@@ -220,8 +241,8 @@ impl AddressRow {
 #[derive(Deserialize, psio::GraphqlObject)]
 pub struct Activity {
     /// The number of the token that moved.
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub token_id: u32,
+    #[serde(deserialize_with = "stored_token")]
+    pub token_id: TokenId,
     /// The TRUSTEE of the address the funds LEFT.
     pub a: AccountNumber,
     /// The BENEFICIARY of the address the funds LEFT. (`a` and `b` are
@@ -243,20 +264,18 @@ pub struct Activity {
     /// movement is a burn); from 16 up, the trustee's own.
     #[serde(deserialize_with = "named_byte")]
     pub to_kind: Kind,
-    /// The tag of the address the funds left: empty for none, else 32
-    /// hex digits.
-    pub from_tag: String,
-    /// The tag of the address the funds are at: empty for none, else 32
-    /// hex digits. The two events of one transfer that waited have the
-    /// same tag: the first as its `to_tag`, the second as its
-    /// `from_tag`.
-    pub to_tag: String,
-    /// The stored integer, as digits.
-    ///
-    /// What moved: a whole number of the token's smallest unit. Never a
-    /// balance.
-    #[serde(deserialize_with = "deserialize_string_from_number")]
-    pub amount: String,
+    /// The tag of the address the funds left: 0 for none.
+    #[serde(deserialize_with = "stored_tag")]
+    pub from_tag: Tag,
+    /// The tag of the address the funds are at: 0 for none. The two
+    /// events of one transfer that waited have the same tag: the first
+    /// as its `to_tag`, the second as its `from_tag`.
+    #[serde(deserialize_with = "stored_tag")]
+    pub to_tag: Tag,
+    /// What moved (`Amount`: a whole number of the token's smallest
+    /// unit). Never a balance.
+    #[serde(deserialize_with = "stored_amount")]
+    pub amount: Amount,
     /// The transfer's flags (`TransferFlags`, one byte).
     ///
     /// 1: the sender asked for a merkle event for this transfer. 2: the
@@ -269,13 +288,14 @@ pub struct Activity {
     /// The memo of this transfer: text for people, at most 80 bytes;
     /// empty for none. It is kept here and in no row.
     pub memo: String,
-    /// Hex of the pjson the transfer carried; empty for none.
+    /// The pjson the transfer carried (`TransferData`: its bytes; in an
+    /// answer written as text the list of their numbers); empty for
+    /// none.
     ///
-    /// At most 256 bytes before it is written as hex. It is for the
-    /// services and pages involved; the token service checks only that
-    /// it is well formed.
-    #[serde(deserialize_with = "bytes_as_hex")]
-    pub data: String,
+    /// At most 256 bytes. It is for the services and pages involved; the
+    /// token service checks only that it is well formed.
+    #[serde(deserialize_with = "stored_bytes")]
+    pub data: TransferData,
     /// The account whose act it was.
     ///
     /// A party of the address the funds left, or the token's issuer
@@ -284,37 +304,27 @@ pub struct Activity {
     pub by: AccountNumber,
 }
 
-/// A column of bytes as the events reader gives it (nothing for none, a
-/// string of hex, or the bytes as numbers), as hex.
-fn bytes_as_hex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+/// A column of bytes as the events reader gives it: nothing for none, a
+/// string of hex digits, or the bytes as numbers.
+fn stored_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TransferData, D::Error> {
     use serde::de::Error;
     match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::Null => Ok(String::new()),
-        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Null => Ok(TransferData::default()),
+        serde_json::Value::String(hex) => psio::hex::from_hex(&hex)
+            .map(TransferData)
+            .map_err(|_| D::Error::custom("not bytes: not hex digits")),
         serde_json::Value::Array(bytes) => bytes
             .iter()
-            .map(|b| b.as_u64().filter(|b| *b < 256).map(|b| format!("{b:02x}")))
-            .collect::<Option<String>>()
+            .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+            .collect::<Option<Vec<u8>>>()
+            .map(TransferData)
             .ok_or_else(|| D::Error::custom("not bytes")),
         other => Err(D::Error::custom(format!("not bytes: {other}"))),
     }
 }
 
-/// One acceptance, from the stored history: `account` accepted the
-/// token, agreeing to its issuer's terms.
-#[derive(Deserialize, psio::GraphqlObject)]
-pub struct Acceptance {
-    /// The number of the token that was accepted.
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub token_id: u32,
-    /// The account that accepted it. A token's issuer is among them:
-    /// creating a token is its issuer's acceptance of it.
-    pub account: AccountNumber,
-}
-
 /// A TOKEN'S PUBLIC TOTALS (gofractally/psibase#2470): how much it is
-/// used. Counts and amounts are the stored integers as digits (a volume
-/// outgrows 64 bits); amounts are in the token's smallest unit.
+/// used. Amounts and volumes are in the token's smallest unit.
 #[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
 pub struct TokenStats {
     /// Movements after which the funds were another account's, and how
@@ -322,32 +332,48 @@ pub struct TokenStats {
     ///
     /// The count: the movements in which the beneficiary changed. A
     /// transfer that waits is counted once, when it is sent.
-    pub transfers: String,
-    /// The sum of the amounts of those movements, in the token's
-    /// smallest unit (it can pass 64 bits).
-    pub volume: String,
+    pub transfers: u64,
+    /// The sum of the amounts of those movements (`Volume`: it can pass
+    /// 64 bits).
+    pub volume: Volume,
     /// Movements after which the same account's funds were in another's
     /// keeping (into an app's, or out of it), and how much.
     ///
     /// The count: the movements in which the beneficiary stayed and the
     /// trustee changed. Counted apart from `transfers`.
-    pub custody_moves: String,
-    /// The sum of the amounts of those movements, in the token's
-    /// smallest unit.
-    pub custody_volume: String,
+    pub custody_moves: u64,
+    /// The sum of the amounts of those movements (`Volume`).
+    pub custody_volume: Volume,
     /// The accounts whose own balance of the token is not zero.
     /// (What somebody else holds for an account is not counted.)
     pub holders: u32,
-    /// What has been issued and what has been retired.
-    pub issued: String,
-    /// What has been retired (destroyed), in the token's smallest unit.
-    pub retired: String,
-    /// The day these are the totals of: days since 1 January 1970.
+    /// What has been issued (`Amount`).
+    pub issued: Amount,
+    /// What has been retired (destroyed).
+    pub retired: Amount,
+    /// The day these are the totals of (`Day`: days since 1 January
+    /// 1970).
     ///
     /// From `tokenStats`: the day of the last movement that was
     /// counted, 0 before the first. From `tokenDays`: the day whose
     /// close the point is.
-    pub day: u32,
+    pub day: Day,
+}
+
+impl TokenStats {
+    /// A token's totals as of now, from its record and its totals row.
+    pub fn now(stats: &tokens_core::stats::Stats, totals: &tokens_core::ledger::Totals) -> TokenStats {
+        TokenStats {
+            transfers: stats.transfers,
+            volume: Volume(stats.volume),
+            custody_moves: stats.moves,
+            custody_volume: Volume(stats.moved),
+            holders: stats.holders,
+            issued: Amount::new(totals.issued),
+            retired: Amount::new(totals.retired),
+            day: Day(u32::from(stats.day)),
+        }
+    }
 }
 
 /// One point of a token's series: its totals at the close of `day`
@@ -365,21 +391,24 @@ pub fn days_from_rows(json: &str) -> Vec<TokenDay> {
         serde_json::Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    let digits = |row: &serde_json::Value, name: &str| {
-        text(row, name).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-    };
+    // (A stored number: its digits, bare or in a string.)
+    fn number<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
+        text.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?
+            .parse()
+            .ok()
+    }
     let mut points: Vec<TokenDay> = rows
         .iter()
         .filter_map(|row| {
             Some(TokenStats {
-                transfers: digits(row, "transfers")?,
-                volume: digits(row, "volume")?,
-                custody_moves: digits(row, "moves")?,
-                custody_volume: digits(row, "moved")?,
-                holders: digits(row, "holders")?.parse().ok()?,
-                issued: digits(row, "issued")?,
-                retired: digits(row, "retired")?,
-                day: digits(row, "day")?.parse().ok()?,
+                transfers: number(text(row, "transfers"))?,
+                volume: Volume(number(text(row, "volume"))?),
+                custody_moves: number(text(row, "moves"))?,
+                custody_volume: Volume(number(text(row, "moved"))?),
+                holders: number(text(row, "holders"))?,
+                issued: Amount::new(number(text(row, "issued"))?),
+                retired: Amount::new(number(text(row, "retired"))?),
+                day: Day(number(text(row, "day"))?),
             })
         })
         .collect();
@@ -402,18 +431,20 @@ mod stats_tests {
         let points = days_from_rows(rows);
         assert_eq!(
             points.iter().map(|p| p.day).collect::<Vec<_>>(),
-            [20000, 20002]
+            [Day(20000), Day(20002)]
         );
-        assert_eq!(points[1].volume, "340282366920938463463374607431768211455");
+        // A volume keeps every digit: it is one 128-bit number.
+        assert_eq!(points[1].volume, Volume(u128::MAX));
         assert_eq!(
             (
-                points[0].transfers.as_str(),
-                points[0].custody_moves.as_str(),
+                points[0].transfers,
+                points[0].custody_moves,
                 points[0].holders,
-                points[0].retired.as_str()
+                points[0].retired
             ),
-            ("3", "1", 2, "0")
+            (3, 1, 2, Amount::new(0))
         );
+        assert_eq!((points[0].volume, points[0].custody_volume), (Volume(170), Volume(40)));
         assert!(days_from_rows("not json").is_empty());
     }
 }

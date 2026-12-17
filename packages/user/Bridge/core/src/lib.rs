@@ -152,16 +152,27 @@ pub fn pool(bridge: Account) -> Addr {
     Addr::escrow(bridge, bridge, KIND_POOL)
 }
 
-/// The vault for one foreign chain: its tag is the first 16 bytes of the
+/// The vault for one foreign chain: its tag is the first 8 bytes of the
 /// chain's id.
 pub fn vault(bridge: Account, chain: &ChainId) -> Addr {
     Addr::tagged(bridge, bridge, KIND_VAULT, vault_tag(chain))
 }
 
-pub fn vault_tag(chain: &ChainId) -> u128 {
-    let mut first = [0u8; 16];
-    first.copy_from_slice(&chain[..16]);
-    u128::from_be_bytes(first)
+/// A vault's tag: the first 8 bytes of the chain's id, as a number (a
+/// tag is 64 bits, a chain id 256).
+///
+/// TWO CHAINS NEVER SHARE A VAULT, whatever their ids: the bridge keeps
+/// the chain each tag was first used for (`Chain::vault_chain`) and
+/// refuses a second chain under the same tag (`VaultTaken`). So what 64
+/// bits decide is only whether a chain can be SERVED here: two honest
+/// chains' ids share their first 8 bytes with odds of 1 in 2^64 for a
+/// pair; and whoever makes a chain can grind its id (about 2^64 tries
+/// for a chosen chain's tag) to have this bridge refuse one of the two,
+/// the later one. Never funds.
+pub fn vault_tag(chain: &ChainId) -> u64 {
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&chain[..8]);
+    u64::from_be_bytes(first)
 }
 
 /// A wrapped token's supply, as the invariant and the pages mean it: what
@@ -329,7 +340,7 @@ pub mod reason {
     pub const BAD_PRECISION: u8 = 9;
     /// A `Lock` that would mint past the wrapped token's maximum.
     pub const PAST_MAXIMUM: u8 = 10;
-    /// A chain whose id shares its vault's 16 bytes with another chain's.
+    /// A chain whose id shares its vault's 8 bytes with another chain's.
     pub const VAULT_TAKEN: u8 = 11;
     /// An alternative this version of the bridge cannot read.
     pub const UNKNOWN_ALTERNATIVE: u8 = 12;
@@ -579,8 +590,8 @@ pub trait Chain {
     fn heard(&self, local: Tid) -> Option<Heard>;
     fn put_heard(&mut self, local: Tid, heard: &Heard);
     /// The chain a vault's tag was first used for.
-    fn vault_chain(&self, tag: u128) -> Option<ChainId>;
-    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId);
+    fn vault_chain(&self, tag: u64) -> Option<ChainId>;
+    fn set_vault_chain(&mut self, tag: u64, chain: &ChainId);
     /// The void recorded from a notice accepted on `channel` for this
     /// chain's message `seq`. Kept for good: a notice can be sent again
     /// at any time.

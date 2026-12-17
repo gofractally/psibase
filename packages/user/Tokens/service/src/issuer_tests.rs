@@ -15,7 +15,7 @@
 use crate::tables::tables::*;
 use crate::{Address, OfferKey, Wrapper};
 use psibase::services::token_types::{Precision, Quantity};
-use psibase::services::tokens::{Kind, Orders, Proxies, Terms, TokenSettings, TransferFlags};
+use psibase::services::tokens::{Kind, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags};
 use psibase::*;
 use tokens_core::{kind, terms};
 
@@ -29,7 +29,7 @@ fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8) -> Address
         trustee,
         beneficiary,
         kind: Kind(kind),
-        tag: String::new(),
+        tag: Tag::NONE,
     }
 }
 
@@ -229,7 +229,7 @@ fn try_graphql(
 /// AN ISSUER THAT IS A SERVICE ANSWERS WHO MAY HOLD ITS TOKEN: the ACCEPT
 /// proxy, with a real contract on the issuer's account. Abort and
 /// continue; what is recorded in advance is not asked; the token's number
-/// is honoured; and the stored `accepted` event is read back.
+/// is honoured; and who accepted is read from state (the balance rows).
 #[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn an_issuers_service_approves_who_holds_its_token(
     chain: psibase::Chain,
@@ -313,33 +313,42 @@ fn an_issuers_service_approves_who_holds_its_token(
         "only the token service asks an issuer",
     );
 
-    // THE STORED HISTORY EVENT `accepted`, READ BACK. The issuer of a
-    // token that sees all reads every acceptance of it; an account its
-    // own; nobody another's.
+    // WHO ACCEPTED IS STATE, NOT HISTORY: an account that accepted has
+    // its own balance row, which the account reads (`address`) and, for
+    // a token whose issuer sees all, the issuer lists (`holders`). The
+    // stored `accepted` event and its query are gone.
     chain.finish_block();
-    let all = graphql(&chain, issuer, &format!("accepted(user: \"ti-approve\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
-    let who: Vec<&str> = all["data"]["accepted"]["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["node"]["account"].as_str())
-        .collect();
-    assert_eq!(who, ["ti-approve", "alice", "carol"], "{all}");
-    let own = graphql(&chain, alice, &format!("accepted(user: \"alice\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
-    assert_eq!(
-        own["data"]["accepted"]["edges"],
-        serde_json::json!([{ "node": { "tokenId": listed, "account": "alice" } }]),
-        "{own}"
-    );
-    let others = graphql(
+    let all = graphql(
         &chain,
-        bob,
-        &format!("accepted(user: \"bob\", tokenId: {listed}) {{ edges {{ node {{ account }} }} }}"),
+        issuer,
+        &format!("holders(user: \"ti-approve\", tokenId: {listed}) {{ edges {{ node {{ trustee }} }} }}"),
     );
-    assert_eq!(
-        others["data"]["accepted"]["edges"],
-        serde_json::json!([]),
-        "{others}"
+    let mut who: Vec<&str> = all["data"]["holders"]["edges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{all}"))
+        .iter()
+        .filter_map(|e| e["node"]["trustee"].as_str())
+        .collect();
+    who.sort();
+    assert_eq!(who, ["alice", "carol", "ti-approve"], "{all}");
+    let own = |user: AccountNumber| {
+        graphql(
+            &chain,
+            user,
+            &format!("address(tokenId: {listed}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"0\") {{ kind }}"),
+        )
+    };
+    assert_eq!(own(alice)["data"]["address"]["kind"], 0, "alice accepted");
+    assert!(own(bob)["data"]["address"].is_null(), "bob did not");
+    let gone = try_graphql(
+        &chain,
+        alice,
+        &format!("accepted(user: \"alice\", tokenId: {listed}) {{ edges {{ node {{ account }} }} }}"),
+    );
+    assert!(
+        gone.as_ref()
+            .map_or(true, |reply| reply["errors"][0]["message"].is_string()),
+        "there is no `accepted` to ask: {gone:?}"
     );
     Ok(())
 }
@@ -420,7 +429,7 @@ fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(
         trustee: alice,
         beneficiary: carol,
         kind: Kind(kind::WAITING),
-        tag: crate::tag_text((u128::from(waiting.tag_hi) << 64) | u128::from(waiting.tag_lo)),
+        tag: Tag(waiting.tag),
     };
     Wrapper::push_from(&chain, carol)
         .transfer(
@@ -646,13 +655,17 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
     let asked = graphql(
         &chain,
         alice,
-        &format!("address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }}"),
+        &format!("address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"0\") {{ amount }}"),
     );
-    assert_eq!(asked["data"]["address"]["amount"], "600000", "{asked}");
+    assert_eq!(
+        crate::tests::digits(&asked["data"]["address"]["amount"]),
+        "600000",
+        "{asked}"
+    );
     let peeked = try_graphql(
         &chain,
         bob,
-        &format!("address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }}"),
+        &format!("address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"0\") {{ amount }}"),
     );
     let told = match &peeked {
         Ok(reply) => reply
@@ -682,7 +695,7 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
             (
                 text(&n["a"]),
                 text(&n["c"]),
-                text(&n["amount"]),
+                crate::tests::digits(&n["amount"]),
                 n["flags"].as_u64().unwrap(),
                 text(&n["by"]),
             )
@@ -1826,13 +1839,14 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         .get()?;
     }
     let data = psio::pjson::to_pjson(&vec![7u32, 11]);
-    let tag = "000000000000000000000000000000a1".to_string();
+    // (A tag above what a signed 64-bit number holds, as half of all are.)
+    let tag = Tag(0xa100_0000_0000_00a1);
     let for_bob = held(hold, bob, kind::FIRST_FREE);
     let for_carol = Address {
         trustee: hold,
         beneficiary: carol,
         kind: Kind(kind::FIRST_FREE + 1),
-        tag: tag.clone(),
+        tag,
     };
     let elsewhere = held(escrow, bob, kind::FIRST_FREE);
     a.transfer(
@@ -1971,7 +1985,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         (
             Some("carol"),
             Some(k as u64 + 1),
-            Some(tag.as_str()),
+            Some(tag.0.to_string().as_str()),
             Some(12)
         ),
         "{row}"
@@ -1990,7 +2004,18 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
     let all = events("&after=0&limit=100").unwrap();
     assert_eq!(memos(&all), ["for bob", "ticket 7", "more"], "{all:#?}");
     assert_eq!(all[1]["d"], "carol");
-    assert_eq!(all[1]["to_tag"], tag);
+    // IN THESE ROWS A TAG IS THE STORED COLUMN: its bits as a signed
+    // number (bare, or its digits beyond 2^53), taken back with
+    // `tag_of_stored`. A side with no tag is 0.
+    let stored_tag = |value: &serde_json::Value| {
+        let stored: i64 = match value {
+            serde_json::Value::String(digits) => digits.parse().expect("a stored tag's digits"),
+            other => other.as_i64().expect("a stored tag is a number"),
+        };
+        Tag(r_tokens::tag_of_stored(stored))
+    };
+    assert_eq!(stored_tag(&all[1]["to_tag"]), tag, "{}", all[1]);
+    assert_eq!(stored_tag(&all[1]["from_tag"]), Tag::NONE, "{}", all[1]);
     let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
     let stored = all[1]["data"].as_str().map(str::to_ascii_lowercase);
     assert_eq!(
@@ -2017,8 +2042,19 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
     );
     // One token, one kind, one tag.
     assert_eq!(
-        memos(&events(&format!("&after=0&token={token}&kind={}&tag={tag}", k + 1)).unwrap()),
+        memos(&events(&format!("&after=0&token={token}&kind={}&tag={}", k + 1, tag.0)).unwrap()),
         ["ticket 7"]
+    );
+    // The same ticket with no token named: not from the index, the kind
+    // and the tag filtered (written into the condition as numbers).
+    assert_eq!(
+        memos(&events(&format!("&after=0&kind={}&tag={}", k + 1, tag.0)).unwrap()),
+        ["ticket 7"]
+    );
+    // A tag of 0 is the side with no tag.
+    assert_eq!(
+        memos(&events(&format!("&after=0&token={token}&kind={k}&tag=0")).unwrap()),
+        ["for bob", "more"]
     );
     assert_eq!(
         memos(&events(&format!("&after=0&token={token}&kind={k}")).unwrap()),

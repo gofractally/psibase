@@ -215,12 +215,8 @@ pub mod tables {
         pub kind: u8,
         /// The token the amount is of.
         pub token: u32,
-        /// The 16 bytes of the tag as two numbers; both 0 for none.
-        ///
-        /// The high 64 bits.
-        pub tag_hi: u64,
-        /// The low 64 bits.
-        pub tag_lo: u64,
+        /// The address's tag; 0 for none.
+        pub tag: u64,
         /// What is at the address, in the token's smallest unit. The sum
         /// of this over a token's rows is its `issued - retired`.
         pub amount: u64,
@@ -238,14 +234,13 @@ pub mod tables {
     }
     impl AddressRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
+        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64) {
             (
                 self.beneficiary,
                 self.token,
                 self.trustee,
                 self.kind,
-                self.tag_hi,
-                self.tag_lo,
+                self.tag,
             )
         }
     }
@@ -307,21 +302,18 @@ pub mod tables {
         pub beneficiary: AccountNumber,
         /// The address type.
         pub kind: u8,
-        /// The tag's high 64 bits; with `tag_lo`, both 0 for none.
-        pub tag_hi: u64,
-        /// The tag's low 64 bits.
-        pub tag_lo: u64,
+        /// The address's tag; 0 for none.
+        pub tag: u64,
     }
     impl ByTrusteeRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
+        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64) {
             (
                 self.trustee,
                 self.token,
                 self.beneficiary,
                 self.kind,
-                self.tag_hi,
-                self.tag_lo,
+                self.tag,
             )
         }
     }

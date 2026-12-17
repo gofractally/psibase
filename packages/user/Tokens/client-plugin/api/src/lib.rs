@@ -4,7 +4,9 @@
 //!
 //! - Amounts are decimal text with the token's places ("12.5000"): a view
 //!   never does arithmetic on precision.
-//! - Accounts and tags are text.
+//! - Accounts are text (their names). A tag is its number, a `u64`, 0
+//!   for none: it is text only where it is shown to a person or typed by
+//!   one ([`tag_text`], [`tag_of_text`]).
 //! - **Every list is a connection**: a [`Page`] in (`first` + `after`, or
 //!   `last` + `before`), a [`Connection`] out. No method returns "all".
 //! - A command replies when its transaction was applied, or with the
@@ -240,9 +242,9 @@ pub struct PendingTransfer {
     /// could not be read.
     pub memo: String,
     /// Which of several between the same two accounts: the temporary
-    /// escrow's tag, 32 hex digits. `accept`, `decline` and `cancel` take
-    /// it back as it is.
-    pub tag: String,
+    /// escrow's tag, a number (never 0). `accept`, `decline` and `cancel`
+    /// take it back as it is.
+    pub tag: u64,
     /// It waits for the user (true) or was sent by the user (false).
     pub incoming: bool,
     /// The token's issuer has frozen it: it is neither accepted nor sent
@@ -281,8 +283,8 @@ pub struct Held {
     /// The escrow's type (the address's `kind`): 16 and up are types the
     /// custodian gives a meaning; 0 is an escrow with no type.
     pub kind: u8,
-    /// The escrow's tag: empty, or 32 hex digits.
-    pub tag: String,
+    /// The escrow's tag; 0 for none.
+    pub tag: u64,
     /// The user, as the beneficiary, may take funds out of it (the
     /// escrow's terms have the beneficiary's withdraw bit).
     pub withdrawable: bool,
@@ -314,13 +316,12 @@ pub struct EscrowTerms {
 /// A sub-account: an amount of a token the user sets apart under a name,
 /// holding it for themselves. On the chain it is an escrow whose trustee
 /// and beneficiary are both the user, of a type of the user's own and a
-/// 16-byte tag (tokens keeps no names: "named sub-accounts became
-/// escrows"). THE NAME IS THE TAG ([`tag_of_name`]): its UTF-8 bytes,
-/// 1 to 16 of them, padded with zero bytes at the end. So the name is
-/// read back from the ledger on any device (`named` true). A tag that is
-/// not such a name (one made by an older wallet, which hashed the name;
-/// or by anything else) is listed by its hex digits (`named` false)
-/// unless this device was told its name then (`name_sub_account`).
+/// tag (tokens keeps no names: "named sub-accounts became escrows"). THE
+/// NAME IS THE TAG ([`tag_of_name`]): the tag is the 64-bit code of the
+/// name, the same code a token's name has. So the name is read back
+/// from the ledger on any device (`named` true). A tag that is no
+/// name's code (made by something other than the wallet) is listed by
+/// its number (`named` false).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct SubAccount {
     /// The token's number.
@@ -328,14 +329,13 @@ pub struct SubAccount {
     /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
-    /// What it is called: the name its tag is; else the name this device
-    /// was told for it; else the first 8 hex digits of its tag followed
-    /// by "…".
+    /// What it is called: the name its tag is the code of; else the
+    /// tag's number in decimal digits ([`tag_text`]).
     pub name: String,
     /// `name` is a real name (true), or only the tag's digits (false).
     pub named: bool,
-    /// 32 hex digits.
-    pub tag: String,
+    /// The tag: the name's code. Never 0.
+    pub tag: u64,
     /// What is in it, as decimal text with the token's places.
     pub amount: String,
     /// It stays (at 0) when emptied; otherwise it is gone with its last unit.
@@ -360,60 +360,103 @@ pub mod sub_account {
     pub const PASSING_TERMS: u8 = 0x01 | 0x02;
 }
 
-/// The most bytes of a name that is a tag.
-pub const MAX_NAME: usize = 16;
+/// The most characters of a name that is a tag.
+pub const MAX_NAME: usize = 18;
+
+/// What a name that is a tag may be, in words (a refusal).
+pub const NOT_A_NAME: &str =
+    "a name here is 1 to 18 lower-case letters, digits and hyphens, starting with a letter, with no two hyphens together (no capitals, spaces or other characters)";
+/// A name of the right shape whose code needs more than 64 bits (a
+/// refusal). Most names of 12 characters or fewer fit, and a longer one
+/// fits where its letters are common ones.
+pub const NAME_TOO_LONG: &str =
+    "that name is too long to store: a name is kept in 64 bits, and this one needs more; try a shorter one";
 
 /// Why a text is not a name that can be a tag, in words; `None`: it is one.
-/// The rule, the same wherever a name is a tag: UTF-8, 1 to 16 BYTES, no
-/// zero byte, printable characters only, no space at either end, compared
-/// exactly (no case folding).
+/// The rule, the same wherever a name is a tag: 1 to 18 characters `a`-`z`,
+/// `0`-`9` and `-`, a letter first, no two hyphens together, and a code
+/// that fits 64 bits (`psio::compress_name::name_to_number`: the coder of
+/// a token's name). Compared exactly: a capital letter is not a name's
+/// (the wallet lower-cases what a person types before it asks).
 pub fn name_refusal(name: &str) -> Option<String> {
-    if name.is_empty() {
-        return Some("a name has at least one character".to_string());
-    }
-    if name.len() > MAX_NAME {
-        return Some(format!(
-            "that name is {} bytes long: a name is stored on the chain as it is written, in 16 bytes at most (a letter with an accent, or an emoji, is more than one)",
-            name.len()
-        ));
-    }
-    if name
-        .chars()
-        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '))
-    {
-        return Some("a name has printable characters only".to_string());
-    }
-    if name.starts_with(' ') || name.ends_with(' ') {
-        return Some("a name has no space at its beginning or end".to_string());
-    }
-    None
-}
-
-/// The tag a name is: its bytes, then zero bytes up to 16, as 32 hex digits.
-pub fn tag_of_name(name: &str) -> std::result::Result<String, String> {
-    if let Some(why) = name_refusal(name) {
-        return Err(why);
-    }
-    let mut bytes = [0u8; MAX_NAME];
-    bytes[..name.len()].copy_from_slice(name.as_bytes());
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// The name a tag is, if it is one (32 hex digits that are a name's bytes
-/// padded with zeros at the end). None: shown as its hex digits.
-pub fn name_of_tag(tag: &str) -> Option<String> {
-    if tag.len() != 2 * MAX_NAME || !tag.is_ascii() {
+    if psio::compress_name::name_to_number(name) != 0 {
         return None;
     }
-    let bytes = (0..MAX_NAME)
-        .map(|i| u8::from_str_radix(&tag[2 * i..2 * i + 2], 16).ok())
-        .collect::<Option<Vec<u8>>>()?;
-    let end = bytes
-        .iter()
-        .rposition(|b| *b != 0)
-        .map_or(0, |last| last + 1);
-    let name = std::str::from_utf8(&bytes[..end]).ok()?;
-    (name_refusal(name).is_none() && !name.contains('\0')).then(|| name.to_string())
+    let shaped = !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.contains("--");
+    Some(if shaped { NAME_TOO_LONG } else { NOT_A_NAME }.to_string())
+}
+
+/// The tag a name is: the name's 64-bit code. `Err`: why the text is no
+/// such name ([`name_refusal`]).
+pub fn tag_of_name(name: &str) -> std::result::Result<u64, String> {
+    match name_refusal(name) {
+        Some(why) => Err(why),
+        None => Ok(psio::compress_name::name_to_number(name)),
+    }
+}
+
+/// The name a tag is, if it is one: the text the number decodes to, where
+/// that text's code is the number again. `None`: 0, and every number
+/// that is no name's code (shown as its digits: [`tag_text`]).
+pub fn name_of_tag(tag: u64) -> Option<String> {
+    let name = psio::compress_name::number_to_name(tag);
+    (tag != 0 && psio::compress_name::name_to_number(&name) == tag).then_some(name)
+}
+
+/// A TAG AS IT IS SHOWN TO A PERSON, the one rule for every page, link
+/// and terminal: nothing for no tag (0); the name it is the code of
+/// where it is one ("savings"); else its number in DECIMAL digits
+/// ("18369338455114121223"). Never hex. [`tag_of_text`] reads it back.
+pub fn tag_text(tag: u64) -> String {
+    match (tag, name_of_tag(tag)) {
+        (0, _) => String::new(),
+        (_, Some(name)) => name,
+        (_, None) => tag.to_string(),
+    }
+}
+
+/// A TAG AS A PERSON TYPED IT, or as a link has it ([`tag_text`] back):
+/// nothing is no tag (0); digits are the tag's number (written the one
+/// way: no sign, no leading zero, at most what 64 bits hold); anything
+/// else is a name, and the tag is its code. `Err`: why it is neither, in
+/// words.
+pub fn tag_of_text(text: &str) -> std::result::Result<u64, String> {
+    if text.is_empty() {
+        return Ok(0);
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return match text.parse::<u64>() {
+            Ok(tag) if tag.to_string() == text => Ok(tag),
+            _ => Err(format!(
+                "{text} is not a tag's number: a tag is a whole number up to 18446744073709551615, written without leading zeros"
+            )),
+        };
+    }
+    tag_of_name(text).map_err(|why| format!("a tag is a number or a name: {why}"))
+}
+
+/// A NAME AS A PERSON TYPED IT (a sub-account's), and its tag: what was
+/// typed is trimmed and LOWER-CASED (a name has no capitals, so "Savings"
+/// is the account "savings"), and is then a name or refused in words
+/// ([`name_refusal`]). The one reading for the plugin and for a form that
+/// says the problem before anything is sent.
+pub fn typed_name(typed: &str) -> std::result::Result<(String, u64), String> {
+    let name = typed.trim().to_lowercase();
+    let tag = tag_of_name(&name)?;
+    Ok((name, tag))
+}
+
+/// A TAG AS A PERSON TYPED IT in a form, or as a row put it there
+/// ([`tag_text`]): trimmed and lower-cased as a name is, then read by
+/// [`tag_of_text`] (nothing, a number, or a name).
+pub fn typed_tag(typed: &str) -> std::result::Result<u64, String> {
+    tag_of_text(&typed.trim().to_lowercase())
 }
 
 /// A tokens address, as text: the trustee holds for the beneficiary; an
@@ -428,9 +471,9 @@ pub struct Address {
     /// no type), 1 a transfer that waits, 2 unissued, 3 retired, 4 to 15
     /// reserved, 16 and up whatever its trustee means by it.
     pub kind: u8,
-    /// Empty, or 32 hex digits. A tag needs a type: an address of type 0
+    /// The tag; 0 for none. A tag needs a type: an address of type 0
     /// has none.
-    pub tag: String,
+    pub tag: u64,
     /// The tag as the name it is ([`name_of_tag`]); empty when it is not
     /// one. Written by the wallet's plugin; ignored where an app gives an
     /// address.
@@ -459,15 +502,15 @@ impl Address {
     /// Whether this is an account's own balance: the same account as
     /// trustee and beneficiary, type 0, no tag.
     pub fn is_own(&self) -> bool {
-        self.trustee == self.beneficiary && self.kind == 0 && self.tag.is_empty()
+        self.trustee == self.beneficiary && self.kind == 0 && self.tag == 0
     }
     /// In words. An own balance: `alice`. The same account as both, with
     /// a type: `alice's own holding of type 16 "savings"` (the tag as the
-    /// name it is, or ` tag <hex>` where it is no name, or nothing where
-    /// there is no tag). Two accounts: `what exchange holds for alice
+    /// name it is, or ` tag <number>` where it is no name, or nothing
+    /// where there is no tag). Two accounts: `what exchange holds for alice
     /// (type 16)`.
     pub fn words(&self) -> String {
-        let tag = match (self.tag.is_empty(), self.name.is_empty()) {
+        let tag = match (self.tag == 0, self.name.is_empty()) {
             (true, _) => String::new(),
             (false, false) => format!(" \"{}\"", self.name),
             (false, true) => format!(" tag {}", self.tag),
@@ -717,9 +760,9 @@ pub struct Activity {
     /// The type of the address the funds arrived at (1: a transfer that
     /// waits, 3: retired).
     pub to_kind: u8,
-    /// The tag of the waiting transfer this movement sent or ended; empty
+    /// The tag of the waiting transfer this movement sent or ended; 0
     /// for a movement of neither.
-    pub waiting_tag: String,
+    pub waiting_tag: u64,
     /// For a movement that ended a waiting transfer: what its sender said
     /// when it was sent. Empty otherwise, or where not known.
     pub sent_memo: String,
@@ -1196,7 +1239,10 @@ pub struct Draft {
     pub other: String,
     /// A keeper's type of account, as typed ("16").
     pub type_text: String,
-    /// An escrow's or a waiting transfer's tag (from a row).
+    /// An escrow's or a waiting transfer's tag, AS TEXT: a form's member
+    /// is what a person typed or a row gave ([`tag_text`] of the row's
+    /// tag: nothing, a name, or the number's decimal digits), and is read
+    /// with [`tag_of_text`].
     pub tag: String,
     /// A standing permission's limit for one payment, as typed.
     pub each: String,
@@ -1547,7 +1593,8 @@ pub struct AccountRow {
     /// heading where it changes.
     pub group: String,
     /// `/token/<id>/<trustee>/<type>[/<tag>]`: the account's fixed address
-    /// within the wallet (the tag is its name where it is one, else hex).
+    /// within the wallet (the tag as [`tag_text`] writes it: its name
+    /// where it is one, else its decimal digits; no segment for none).
     pub route: String,
     /// The amount as the token writes it, ungrouped ("1204.5000").
     pub amount: String,
@@ -1621,7 +1668,8 @@ pub struct Mark {
 pub struct GroupRow {
     /// The address the amount is at.
     pub address: Address,
-    /// `trustee/beneficiary/kind/tag`: the row's key among a token's rows.
+    /// `trustee/beneficiary/kind/tag`: the row's key among a token's rows
+    /// (the tag in decimal digits, `0` for none).
     pub key: String,
     /// What the row is: one of `row::*` ("balance", "sub", "waiting",
     /// "fuel", "holding").
@@ -2312,22 +2360,22 @@ interface! {
         ///
         /// The transfer must be one the plugin's tables hold; otherwise
         /// `no such transfer is waiting (it may have been accepted or
-        /// taken back)`. A tag that is not 32 hex digits: `Query failed:
-        /// not a waiting transfer`. Own view, signed in.
-        fn accept(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
+        /// taken back)`. A tag of 0: `Query failed: not a waiting
+        /// transfer`. Own view, signed in.
+        fn accept(token: u32, creditor: String, tag: u64, memo: String) -> Receipt;
         /// THE RECEIVER SENDS BACK a transfer that waits for them: all of
         /// it goes to its sender's balance. Arguments as `accept`. One
         /// action: `transfer(token, {creditor, user, 1, tag}, {creditor,
         /// creditor, 0}, the whole amount, memo, no data, 0, 0)`.
         /// Refusals as `accept`. Own view, signed in.
-        fn decline(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
+        fn decline(token: u32, creditor: String, tag: u64, memo: String) -> Receipt;
         /// THE SENDER TAKES BACK a transfer the user sent that still
         /// waits: all of it returns to the user's balance. `debitor`: who
         /// it was sent to. `tag`, `memo`: as `accept`. One action:
         /// `transfer(token, {user, debitor, 1, tag}, {user, user, 0}, the
         /// whole amount, memo, no data, 0, 0)`. Refusals as `accept`. Own
         /// view, signed in.
-        fn cancel(token: u32, debitor: String, tag: String, memo: String) -> Receipt;
+        fn cancel(token: u32, debitor: String, tag: u64, memo: String) -> Receipt;
         /// ACCEPTS THE TRANSFERS THAT WAIT FOR THE USER, IN ONE TRANSACTION:
         /// one transfer out of each waiting transfer's escrow into the
         /// user's balance, all applied or none. `token`: 0 for every
@@ -2352,15 +2400,13 @@ interface! {
         /// nothing. `token`: as `accept_all`. Own view.
         fn accept_all_form(token: u32) -> Form;
         /// Takes `amount` out of what `custodian` holds for the user
-        /// under its type `kind` and the tag `tag` (empty: the escrow
+        /// under its type `kind` and the tag `tag` (0: the escrow
         /// without a tag), into the user's balance. One action:
         /// `transfer(token, {custodian, user, kind, tag}, {user, user,
         /// 0}, amount, empty memo, no data, 0, 0)`. Whether the user may
         /// take it out, and whether only whole, is the escrow's terms,
-        /// which the service checks. A `tag` that is neither empty nor 32
-        /// hex digits is refused with `not an escrow's tag`. Own view,
-        /// signed in.
-        fn withdraw(token: u32, custodian: String, kind: u8, tag: String, amount: String) -> Receipt;
+        /// which the service checks. Own view, signed in.
+        fn withdraw(token: u32, custodian: String, kind: u8, tag: u64, amount: String) -> Receipt;
         /// Deposits `amount` from the user's balance into what
         /// `custodian` holds for the user under its type `kind` (the
         /// escrow without a tag), with `memo`. One action:
@@ -2595,9 +2641,8 @@ interface! {
         fn sub_move(token: u32, from: String, to: String, amount: String) -> Receipt;
         /// Says the name of a sub-account of `token` made elsewhere: true
         /// if the user has one whose tag is that name's (looked up by its
-        /// address); where the tag is one an older wallet made of the
-        /// name, the name is then kept on this device. False: the user
-        /// has none under `name`. No transaction. Own view, signed in.
+        /// address). False: the user has none under `name`. No
+        /// transaction. Own view, signed in.
         fn name_sub_account(token: u32, name: String) -> bool;
         /// What the user, as a trustee, offers for escrows of a type of
         /// their own (tokens's `setOffer`). `kind`: the type, 16 or more
@@ -2630,7 +2675,7 @@ interface! {
         /// false: the order is withdrawn again in the same transaction,
         /// which needs `kept_at_zero`, since an empty row with neither is
         /// not stored). Only a trustee opens an escrow in its own name.
-        /// `kind`: 16 or more. `tag`: empty, or 32 hex digits. Actions:
+        /// `kind`: 16 or more. `tag`: 0 for none. Actions:
         /// `setOrder(token, address, true, terms)`, and where `order` is
         /// false `setOrder(token, address, false, no terms)` after it.
         /// Refused before anything is sent: a kind below 16 (`Query
@@ -2641,7 +2686,7 @@ interface! {
         /// (`Query failed: an empty escrow stays only if it is kept at
         /// zero or has your standing order: choose one`). Own view,
         /// signed in.
-        fn set_up_escrow(token: u32, beneficiary: String, kind: u8, tag: String, terms: EscrowTerms, order: bool) -> Receipt;
+        fn set_up_escrow(token: u32, beneficiary: String, kind: u8, tag: u64, terms: EscrowTerms, order: bool) -> Receipt;
         /// Whether `custodian` would take a deposit of `token` from the
         /// signed-in user in its holding of type `kind` (16 and up), on
         /// what terms, and what it holds for them there now: one read at
@@ -3016,5 +3061,127 @@ pub mod events {
             /// stream ended): the new line. Not sent for every block.
             fn liveness_changed(liveness: Liveness);
         }
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_a_tag_is_the_names_64_bit_code_and_reads_back() {
+        let savings = tag_of_name("savings").unwrap();
+        // The code of a token's name: one coder for both.
+        assert_eq!(savings, psio::compress_name::name_to_number("savings"));
+        assert_ne!(savings, 0);
+        assert_eq!(name_of_tag(savings).as_deref(), Some("savings"));
+        for name in ["a", "rent-2027", "holiday-fund", "x9"] {
+            let tag = tag_of_name(name).unwrap();
+            assert_eq!(name_of_tag(tag).as_deref(), Some(name), "{name}");
+        }
+        // Two names are two tags.
+        assert_ne!(tag_of_name("savings").unwrap(), tag_of_name("saving").unwrap());
+    }
+
+    #[test]
+    fn what_is_no_such_name_is_refused_in_words() {
+        // Capitals, a space, another script, a digit or a hyphen first,
+        // two hyphens together, nothing, 19 characters.
+        for bad in [
+            "Savings",
+            "my savings",
+            "épargne",
+            "貯金",
+            "1st",
+            "-a",
+            "a--b",
+            "",
+            "abcdefghijklmnopqrs",
+            " a",
+        ] {
+            assert_eq!(tag_of_name(bad), Err(NOT_A_NAME.to_string()), "{bad:?}");
+        }
+        // The right shape, and a code that needs more than 64 bits.
+        assert_eq!(
+            tag_of_name("q9q9q9q9q9q9q9q9q9"),
+            Err(NAME_TOO_LONG.to_string())
+        );
+        assert_eq!(name_refusal("savings"), None);
+    }
+
+    #[test]
+    fn a_tag_is_shown_as_its_name_or_its_decimal_number_and_typed_back() {
+        // No tag is 0 and is shown as nothing.
+        assert_eq!(tag_text(0), "");
+        assert_eq!(tag_of_text(""), Ok(0));
+        // A name's code is shown as the name.
+        let savings = tag_of_name("savings").unwrap();
+        assert_eq!(tag_text(savings), "savings");
+        assert_eq!(tag_of_text("savings"), Ok(savings));
+        // A number that is no name's code: its decimal digits, never hex.
+        assert_eq!(name_of_tag(1), None);
+        assert_eq!(tag_text(1), "1");
+        assert_eq!(tag_of_text("1"), Ok(1));
+        // Every tag is shown one way and read back to itself.
+        for tag in [1, 7, 255, savings, 0xfeed_0000_0000_0007, u64::MAX - 1, u64::MAX] {
+            assert_eq!(tag_of_text(&tag_text(tag)), Ok(tag), "{tag}");
+        }
+        assert_eq!(name_of_tag(0), None);
+        // Not a tag: more than 64 bits hold, a leading zero, a sign, hex,
+        // capitals.
+        for bad in ["18446744073709551616", "007", "+1", "-1", "0x10", "Savings", "ff ff"] {
+            assert!(tag_of_text(bad).is_err(), "{bad}");
+        }
+        // (Digits are always the number: "0" is no tag.)
+        assert_eq!(tag_of_text("0"), Ok(0));
+    }
+
+    /// What a person types is trimmed and lower-cased before it is
+    /// read: a sub-account has one name whatever the capitals typed.
+    #[test]
+    fn a_typed_name_is_lower_cased_and_what_is_then_no_name_is_refused() {
+        let savings = tag_of_name("savings").unwrap();
+        for typed in ["savings", "Savings", "SAVINGS", "  savings ", "sAvInGs"] {
+            assert_eq!(typed_name(typed), Ok(("savings".to_string(), savings)), "{typed:?}");
+        }
+        // Not made a name by lower-casing: a space inside, another
+        // script, a digit first, two hyphens, nothing, 19 characters.
+        for typed in ["my savings", "Épargne", "貯金", "1st", "a--b", "", "   ", "abcdefghijklmnopqrs"] {
+            assert_eq!(typed_name(typed), Err(NOT_A_NAME.to_string()), "{typed:?}");
+        }
+        assert_eq!(typed_name("Q9q9q9q9q9q9q9q9q9"), Err(NAME_TOO_LONG.to_string()));
+        // A tag typed in a form: nothing, a number, or a name.
+        assert_eq!(typed_tag(""), Ok(0));
+        assert_eq!(typed_tag("  "), Ok(0));
+        assert_eq!(typed_tag(" 17293822569102704647 "), Ok(0xf000_0000_0000_0007));
+        assert_eq!(typed_tag("Savings"), Ok(savings));
+        for tag in [0, 7, savings, u64::MAX] {
+            assert_eq!(typed_tag(&tag_text(tag)), Ok(tag));
+        }
+        assert!(typed_tag("0xff").is_err() && typed_tag("ff ff").is_err());
+    }
+
+    #[test]
+    fn an_address_says_its_tag_as_the_name_it_is_or_as_its_number() {
+        let savings = tag_of_name("savings").unwrap();
+        let own = Address::own("alice");
+        assert!(own.is_own() && own.tag == 0);
+        assert_eq!(own.words(), "alice");
+        let named = Address {
+            trustee: "alice".into(),
+            beneficiary: "alice".into(),
+            kind: 16,
+            tag: savings,
+            name: "savings".into(),
+        };
+        assert!(!named.is_own());
+        assert_eq!(named.words(), "alice's own holding of type 16 \"savings\"");
+        let numbered = Address { tag: 7, name: String::new(), ..named.clone() };
+        assert_eq!(numbered.words(), "alice's own holding of type 16 tag 7");
+        // No tag: nothing is said of one.
+        assert_eq!(
+            Address::held("exchange", "alice", 16).words(),
+            "what exchange holds for alice (type 16)"
+        );
     }
 }

@@ -291,8 +291,8 @@ pub mod tokens_query {
             pub token_id: u32,
             pub beneficiary: AccountNumber,
             pub kind: u8,
-            /// Empty, or the 32 hex digits of the tag.
-            pub tag: String,
+            /// The address's tag; 0 for none.
+            pub tag: tokens::Tag,
             pub amount: u64,
             pub terms: u8,
             pub orders: u8,
@@ -314,7 +314,7 @@ pub mod tokens_query {
             pub token_id: u32,
             pub beneficiary: AccountNumber,
             pub kind: u8,
-            pub tag: String,
+            pub tag: tokens::Tag,
         }
 
         #[derive(
@@ -802,7 +802,7 @@ mod service {
                 token_id: gift.token,
                 beneficiary: gift.account,
                 kind: 0,
-                tag: "f".repeat(32),
+                tag: tokens::Tag(u64::MAX),
             };
             let page = held::Wrapper::call().heldBy(invite::SERVICE, Some(after), 8);
             let waits = page.rows.into_iter().find(|row| {

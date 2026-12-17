@@ -99,9 +99,9 @@ pub mod tables {
     }
 
     /// THE CHAIN A VAULT IS FOR. A vault's tag in the token service is
-    /// the first 16 bytes of a chain id (a tag is 16 bytes, a chain id
+    /// the first 8 bytes of a chain id (a tag is 8 bytes, a chain id
     /// 32, and a chain id can be ground). Written the first time a token
-    /// is locked for a chain; a second chain with the same 16 bytes is
+    /// is locked for a chain; a second chain with the same 8 bytes is
     /// refused. One row for each foreign chain.
     #[table(name = "VaultTable", index = 1)]
     #[derive(
@@ -117,14 +117,14 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct VaultRow {
-        pub tagHi: u64,
-        pub tagLo: u64,
+        /// The vault's tag: the chain id's first 8 bytes, as a number.
+        pub tag: u64,
         pub chain: Checksum256,
     }
     impl VaultRow {
         #[primary_key]
-        fn pk(&self) -> (u64, u64) {
-            (self.tagHi, self.tagLo)
+        fn pk(&self) -> u64 {
+            self.tag
         }
     }
 

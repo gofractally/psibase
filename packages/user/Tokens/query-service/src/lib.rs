@@ -11,9 +11,23 @@
 //! row a total: those would be reads of all of a list (the view sums what
 //! it holds); `pageInfo.hasNextPage` says there is more.
 //!
-//! Amounts are the stored integers, written as decimal digits in a
-//! string because a JSON number cannot hold a u64; the plugin formats
-//! them with the token's precision.
+//! EVERY VALUE WITH A MEANING HAS A NAMED TYPE in the schema, the same in
+//! an answer and in an argument: a token's number (`TokenId`), an amount
+//! (`Amount`: the stored integer; the plugin formats it with the token's
+//! precision), an account (`AccountNumber`), a token's name
+//! (`TokenName`), an address's type and tag (`Kind`, `Tag`), a row's bits
+//! (`Terms`, `Orders`), a token's (`TokenSettings`, `Proxies`,
+//! `Precision`), a time (`DateTime`), a day (`Day`). Each has a
+//! text form, which a query written as text is answered in, and a binary
+//! form, which a query sent as pql is answered in; both are said where
+//! the type is declared (`psibase::services::tokens`,
+//! `psibase::services::token_types`).
+//!
+//! EVERY FIELD THAT READS ONE THING BY ITS KEY HAS A LIST FORM that reads
+//! up to 100 by their keys, in the order asked, null where there is
+//! none: `tokens`, `addresses`, `tokensStats`, `tokensByName`,
+//! `holderStates`. What the single form refuses, the list form refuses
+//! whole: an entry is never answered null because it may not be read.
 //!
 //! One GraphQL schema, served as pql and nothing else (`psibase::serve_pql`):
 //! a client's host compiles the query text against the schema published at
@@ -25,7 +39,7 @@
 pub mod pages;
 mod types;
 
-/// The most ids one query takes, and the most rows one list returns.
+/// The most ids (or keys) one query takes, and the most rows one list returns.
 pub const MAX_IDS: usize = 100;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
@@ -87,6 +101,21 @@ pub fn not_held_use(kind: u8) -> String {
 pub const ONE_ADDRESS: &str =
     "any_address_0 = ? AND any_address_1 = ? AND any_address_2 = ? AND any_address_3 = ?";
 
+/// A tag as the stored `transferred` event's columns `from_tag` and
+/// `to_tag` have it: its 64 bits as a signed number (the stored history
+/// is read through SQLite, which has no unsigned 64-bit number; see the
+/// event's own description in the token service). A tag is written into
+/// a condition, or given as a parameter of an index, as the digits of
+/// this number.
+pub const fn stored_tag(tag: u64) -> i64 {
+    tag as i64
+}
+
+/// The tag a stored column's number is (`stored_tag` back).
+pub const fn tag_of_stored(stored: i64) -> u64 {
+    stored as u64
+}
+
 /// The one address whose activity is asked for, if one is: (trustee,
 /// beneficiary, type, tag). `user`, whose session asks, is one of the
 /// address's two accounts: the one that is not named. Nothing named is no
@@ -99,8 +128,8 @@ pub fn one_address(
     trustee: Option<psibase::AccountNumber>,
     beneficiary: Option<psibase::AccountNumber>,
     kind: Option<u8>,
-    tag: Option<&str>,
-) -> Result<Option<(psibase::AccountNumber, psibase::AccountNumber, u8, String)>, &'static str> {
+    tag: Option<u64>,
+) -> Result<Option<(psibase::AccountNumber, psibase::AccountNumber, u8, u64)>, &'static str> {
     if trustee.is_none() && beneficiary.is_none() && kind.is_none() && tag.is_none() {
         return Ok(None);
     }
@@ -109,15 +138,12 @@ pub fn one_address(
     if trustee != user && beneficiary != user {
         return Err("permission denied: an account's activity is told to its trustee and to its beneficiary; `user` has to be one of the two");
     }
-    let tag = tag.unwrap_or("");
-    if !(tag.is_empty() || (tag.len() == 32 && tag.bytes().all(|b| b.is_ascii_hexdigit()))) {
-        return Err("a tag is empty or 32 hex digits");
-    }
     Ok(Some((
         trustee,
         beneficiary,
         kind.unwrap_or(tokens_core::kind::NONE),
-        tag.to_ascii_lowercase(),
+        // No tag named is the address with no tag (0).
+        tag.unwrap_or(0),
     )))
 }
 
@@ -152,8 +178,8 @@ pub struct HeldRow {
     /// still waits for its receiver; from 16 up, what the trustee means
     /// by it.
     pub kind: psibase::services::tokens::Kind,
-    /// Empty, or the 32 hex digits of the tag.
-    pub tag: String,
+    /// The address's tag; 0 for none.
+    pub tag: psibase::services::tokens::Tag,
     /// What is at the address, in the token's smallest unit (a whole
     /// number; the token's `precision` says where the decimal point is
     /// shown). 0 for a row kept while it is empty.
@@ -189,9 +215,8 @@ pub struct HeldKey {
     pub token_id: u32,
     pub beneficiary: psibase::AccountNumber,
     pub kind: psibase::services::tokens::Kind,
-    /// Empty, or the 32 hex digits of the tag; anything else is refused
-    /// ("a tag is empty or 32 hex digits").
-    pub tag: String,
+    /// The tag; 0 for none.
+    pub tag: psibase::services::tokens::Tag,
 }
 
 /// A page of `heldBy`: rows in the list's order (token, beneficiary, kind,
@@ -235,12 +260,13 @@ pub fn events_of(
     trustee: &str,
     token: Option<u32>,
     kind: Option<u8>,
-    tag: Option<&str>,
+    tag: Option<u64>,
 ) -> (String, Vec<String>) {
     if let (Some(token), Some(kind), Some(tag)) = (token, kind, tag) {
+        // (An index's component takes a number as its digits.)
         return (
             format!("trustee_tag_0 = ? AND trustee_tag_1 = ? AND trustee_tag_2 = ? AND token_id = {token}"),
-            vec![trustee.to_string(), kind.to_string(), tag.to_ascii_lowercase()],
+            vec![trustee.to_string(), kind.to_string(), stored_tag(tag).to_string()],
         );
     }
     let mut params = vec![trustee.to_string()];
@@ -253,8 +279,9 @@ pub fn events_of(
             text.push_str(&format!(" AND {kind_column} = {kind}"));
         }
         if let Some(tag) = tag {
-            text.push_str(&format!(" AND {tag_column} = ?"));
-            params.push(tag.to_ascii_lowercase());
+            // (Written into the text, as the kind is and for the same
+            // reason; as the stored column has it, a signed number.)
+            text.push_str(&format!(" AND {tag_column} = {}", stored_tag(tag)));
         }
         text.push(')');
         text
@@ -272,12 +299,15 @@ pub fn events_of(
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, cursor};
-    use crate::types::{Activity, AddressRow, Token};
+    use crate::types::{Activity, AddressRow, Token, TokenStats};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
     use core::ops::Bound;
     use psibase::pql::EventConnection;
     use psibase::services::http_server;
-    use psibase::services::tokens::{Kind, Orders, Terms};
+    use psibase::services::token_types::TokenName;
+    use psibase::services::tokens::{
+        Address, HolderState, IssuerName, Kind, Orders, Tag, Terms, TokenId,
+    };
     use psibase::*;
     use psio::graphql::Connection;
     use tokens::chain::Chain;
@@ -321,6 +351,26 @@ mod service {
         view::read_token(chain, id).map(|info| Token::new(id, &info))
     }
 
+    /// A token's totals as of this request (`tokenStats`, `tokensStats`).
+    fn read_stats(chain: &Chain, id: u32) -> Option<TokenStats> {
+        let t = chain.token(id)?;
+        Some(TokenStats::now(&t.stats, &chain.totals(id)))
+    }
+
+    /// The refusal of a list form that names more keys than one query takes.
+    fn at_most(count: usize, what: &str) -> Answer<()> {
+        if count > MAX_IDS {
+            return Err(format!("at most 100 {what} per query"));
+        }
+        Ok(())
+    }
+
+    /// The refusal of `address` and `addresses` to an asker that is no
+    /// party of the address.
+    const NOT_A_PARTY: &str = "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all";
+    /// The refusal of `holder` and `holderStates`.
+    const NOT_THE_HOLDER: &str = "permission denied: what an issuer recorded for an account is told to that account and to the issuer";
+
     /// The root of the query schema, made once for each request.
     struct Query {
         /// WHO IS ASKING: the account of the session the request came
@@ -352,6 +402,55 @@ mod service {
             }
             Ok(())
         }
+
+        /// What is at one address of a token, for the account that is
+        /// asking: the one rule of `address` and `addresses`.
+        fn read_address(&self, chain: &Chain, token: u32, addr: &Addr) -> Answer<Option<AddressRow>> {
+            if addr.tag != 0 && addr.kind == tokens_core::kind::NONE {
+                return Err("not an address".into());
+            }
+            let asker = self.user.map(|user| user.value);
+            // A TOKEN WHOSE READS ARE PROXIED keeps its balances where its
+            // issuer says: the answer is the token service's own read,
+            // made for the asker (`readAs`), which asks the issuer. The
+            // row is the row as the issuer's books have it: its amount,
+            // terms and orders, and whether there is one (`exists`).
+            if let (Some(asker), true) = (
+                asker,
+                chain
+                    .token(token)
+                    .is_some_and(|t| t.proxies & tokens_core::proxy::READ != 0),
+            ) {
+                let address = tokens::Address::of(addr);
+                let held =
+                    tokens::Wrapper::call().readAs(token, AccountNumber::new(asker), address);
+                let row = tokens_core::ledger::Row {
+                    amount: held.amount.value,
+                    terms: held.terms.0,
+                    orders: held.orders.0,
+                };
+                return Ok(held.exists.then(|| AddressRow::new(token, addr, &row)));
+            }
+            if !asker.is_some_and(|asker| addr.has(asker) || sees_all(chain, token, asker)) {
+                return Err(NOT_A_PARTY.into());
+            }
+            Ok(chain
+                .at(token, addr)
+                .map(|row| AddressRow::new(token, addr, &row)))
+        }
+
+        /// What a token's issuer recorded for an account, for the account
+        /// that is asking: the one rule of `holder` and `holderStates`.
+        fn read_holder(&self, chain: &Chain, token: u32, account: AccountNumber) -> Answer<HolderState> {
+            let asker = self.user.map(|user| user.value);
+            let issues = |asker: u64| chain.token(token).is_some_and(|t| t.issuer == asker);
+            if !asker.is_some_and(|asker| asker == account.value || issues(asker)) {
+                return Err(NOT_THE_HOLDER.into());
+            }
+            let recorded = tokens_core::Holder::to_u8(chain.holder(token, account.value));
+            // (The three numbers a record has are the three states.)
+            Ok(HolderState::of(recorded).unwrap_or(HolderState::None))
+        }
     }
 
     // The query root, on psio's engine alone: each method is a field, its
@@ -378,8 +477,8 @@ mod service {
         /// without `tokenId` it is refused ("`trustee` needs `tokenId`").
         /// `first` with `after`, or `last` with `before`: the page (see
         /// `pages`); with neither `first` nor `last`, the first 100 rows.
-        /// A cursor here is `token/trustee/kind/tag` (`7/alice/16/`: the
-        /// tag empty or 32 hex digits).
+        /// A cursor here is `token/trustee/kind/tag` (`7/alice/16/0`: the
+        /// tag in decimal digits, 0 for none).
         ///
         /// Refusals: anybody but `user` ("permission denied: '<user>' must
         /// authorize your app to make this query. ..."); "give `first` or
@@ -392,7 +491,7 @@ mod service {
         fn mine(
             &self,
             user: AccountNumber,
-            tokenId: Option<u32>,
+            tokenId: Option<TokenId>,
             trustee: Option<AccountNumber>,
             first: Option<i32>,
             last: Option<i32>,
@@ -404,16 +503,16 @@ mod service {
                 cursor(&after, pages::row_from_cursor)?,
                 cursor(&before, pages::row_from_cursor)?,
             );
-            let within = match (tokenId, trustee.map(|trustee| trustee.value)) {
+            let within = match (tokenId.map(|id| id.0), trustee.map(|trustee| trustee.value)) {
                 // From after the last key a lower account could have (an
                 // account's number is never 0) to this trustee's last.
                 (Some(token), Some(trustee)) => (
-                    Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u128::MAX)),
-                    Bound::Included((token, trustee, u8::MAX, u128::MAX)),
+                    Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u64::MAX)),
+                    Bound::Included((token, trustee, u8::MAX, u64::MAX)),
                 ),
                 (Some(token), None) => (
                     Bound::Included((token, 0, 0, 0)),
-                    Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                    Bound::Included((token, u64::MAX, u8::MAX, u64::MAX)),
                 ),
                 (None, Some(_)) => return Err("`trustee` needs `tokenId`".into()),
                 (None, None) => (Bound::Unbounded, Bound::Unbounded),
@@ -452,7 +551,7 @@ mod service {
         fn heldByMe(
             &self,
             user: AccountNumber,
-            tokenId: Option<u32>,
+            tokenId: Option<TokenId>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
@@ -463,10 +562,10 @@ mod service {
                 cursor(&after, pages::row_from_cursor)?,
                 cursor(&before, pages::row_from_cursor)?,
             );
-            let within = match tokenId {
+            let within = match tokenId.map(|id| id.0) {
                 Some(token) => (
                     Bound::Included((token, 0, 0, 0)),
-                    Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                    Bound::Included((token, u64::MAX, u8::MAX, u64::MAX)),
                 ),
                 None => (Bound::Unbounded, Bound::Unbounded),
             };
@@ -489,9 +588,9 @@ mod service {
         }
 
         /// What is at one address of a token: what `trustee` holds for
-        /// `beneficiary` under a kind and a tag (the tag empty, or 32 hex
-        /// digits); an account's own balance is the address with the
-        /// account as both, kind 0 and no tag. Nothing if there is no
+        /// `beneficiary` under a kind and a tag (0 for none); an account's
+        /// own balance is the address with the account as both, kind 0
+        /// and tag 0. Nothing if there is no
         /// row. For its trustee and its beneficiary; and for the issuer
         /// of a token that was created letting its issuer see all, and
         /// of no other. As the service's own `getEscrow`; anybody else
@@ -500,17 +599,17 @@ mod service {
         /// Arguments, all required: `tokenId`; `trustee` and
         /// `beneficiary`, the two accounts of the address; `kind` (0
         /// none, 1 a transfer that waits, 2 unissued, 3 retired, from 16
-        /// up the trustee's own); `tag`, `""` for none. The unissued and
+        /// up the trustee's own); `tag`, 0 for none. The unissued and
         /// the retired address (the issuer as both accounts, no tag) are
         /// answered with the token's own numbers: what may still be
         /// issued, and what was destroyed.
         ///
         /// The answer is null where nothing is stored at the address;
         /// that is not a refusal, and not the same as a row kept at
-        /// amount "0".
+        /// amount 0.
         ///
-        /// Refusals: "a tag is empty or 32 hex digits"; "not an address"
-        /// (a tag with kind 0); and, for anybody who is not the trustee,
+        /// Refusals: "not an address" (a tag with kind 0); and, for
+        /// anybody who is not the trustee,
         /// the beneficiary or the issuer that sees all (a request with
         /// no session among them), "permission denied: an address is
         /// read by its trustee and its beneficiary, and by the issuer of
@@ -524,49 +623,51 @@ mod service {
         /// authorized"), not in the words above.
         fn address(
             &self,
-            tokenId: u32,
+            tokenId: TokenId,
             trustee: AccountNumber,
             beneficiary: AccountNumber,
             kind: Kind,
-            tag: String,
+            tag: Tag,
         ) -> Answer<Option<AddressRow>> {
-            let kind = kind.0;
-            let tag = tokens::tag_value(&tag).ok_or("a tag is empty or 32 hex digits")?;
-            let addr = Addr::tagged(trustee.value, beneficiary.value, kind, tag);
-            if tag != 0 && kind == tokens_core::kind::NONE {
-                return Err("not an address".into());
-            }
+            let addr = Addr::tagged(trustee.value, beneficiary.value, kind.0, tag.0);
+            self.read_address(&ledger(), tokenId.0, &addr)
+        }
+
+        /// WHAT IS AT UP TO 100 ADDRESSES OF ONE TOKEN, in the order
+        /// asked: `address` for each of `keys`, null where nothing is
+        /// stored at it. One read by key for each. (Addresses of several
+        /// tokens: this field once for each token, under aliases.)
+        ///
+        /// Arguments. `tokenId`: the token. `keys`: the addresses, each
+        /// an `Address` (`{trustee, beneficiary, kind, tag}`: in a query
+        /// written as text that object, `{trustee: "exchange",
+        /// beneficiary: "alice", kind: 16, tag: 0}`; in one sent as pql
+        /// its 25 bytes). An address given twice is answered twice; an
+        /// empty list with an empty list.
+        ///
+        /// THE SAME RULE AS `address`, FOR EVERY ENTRY: each is read for
+        /// the account that is asking, and one entry that account may
+        /// not read (it is neither party of it, nor the issuer that sees
+        /// all), or that is no address (a tag with kind 0), REFUSES THE
+        /// WHOLE FIELD, in `address`'s words. An entry is never answered
+        /// null because it may not be read: null says only that nothing
+        /// is stored there.
+        ///
+        /// Refusals: "at most 100 addresses per query"; "not an address";
+        /// "permission denied: an address is read by its trustee and its
+        /// beneficiary, and by the issuer of a token created to let its
+        /// issuer see all". (For a token that routes reads to its issuer
+        /// each entry is one call to the token service's `readAs`, and a
+        /// refusal is in the words of the service that refused.)
+        fn addresses(&self, tokenId: TokenId, keys: Vec<Address>) -> Answer<Vec<Option<AddressRow>>> {
+            at_most(keys.len(), "addresses")?;
             let chain = ledger();
-            let asker = self.user.map(|user| user.value);
-            // A TOKEN WHOSE READS ARE PROXIED keeps its balances where its
-            // issuer says: the answer is the token service's own read,
-            // made for the asker (`readAs`), which asks the issuer. The
-            // row is the row as the issuer's books have it: its amount,
-            // terms and orders, and whether there is one (`exists`).
-            if let (Some(asker), true) = (
-                asker,
-                chain
-                    .token(tokenId)
-                    .is_some_and(|t| t.proxies & tokens_core::proxy::READ != 0),
-            ) {
-                let address = tokens::Address::of(&addr);
-                let held =
-                    tokens::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
-                let row = tokens_core::ledger::Row {
-                    amount: held.amount.value,
-                    terms: held.terms.0,
-                    orders: held.orders.0,
-                };
-                return Ok(held.exists.then(|| AddressRow::new(tokenId, &addr, &row)));
-            }
-            if !asker.is_some_and(|asker| addr.has(asker) || sees_all(&chain, tokenId, asker)) {
-                return Err(
-                    "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all".into(),
-                );
-            }
-            Ok(chain
-                .at(tokenId, &addr)
-                .map(|row| AddressRow::new(tokenId, &addr, &row)))
+            keys.iter()
+                .map(|key| {
+                    let addr = Addr::tagged(key.trustee.value, key.beneficiary.value, key.kind.0, key.tag.0);
+                    self.read_address(&chain, tokenId.0, &addr)
+                })
+                .collect()
         }
 
         /// What `account` offers, as a trustee, for a kind of escrow in
@@ -583,8 +684,8 @@ mod service {
         /// may deposit, 32 the row stays when it is empty, 64 funds
         /// leave only as the whole amount); null where the account
         /// offers nothing for that kind in that token. Never refused.
-        fn offer(&self, tokenId: u32, account: AccountNumber, kind: Kind) -> Option<Terms> {
-            ledger().offer(account.value, tokenId, kind.0).map(Terms)
+        fn offer(&self, tokenId: TokenId, account: AccountNumber, kind: Kind) -> Option<Terms> {
+            ledger().offer(account.value, tokenId.0, kind.0).map(Terms)
         }
 
         /// A token's public details, by its number: what kind of token it
@@ -594,8 +695,21 @@ mod service {
         /// (never created, or cancelled and its record swept); a token
         /// that is cancelled and not yet swept is still answered, with
         /// `cancelled` not 0.
-        fn token(&self, tokenId: u32) -> Option<Token> {
-            read_token(&ledger(), tokenId)
+        fn token(&self, tokenId: TokenId) -> Option<Token> {
+            read_token(&ledger(), tokenId.0)
+        }
+
+        /// The public details of up to 100 tokens, in the order asked;
+        /// null where there is no such token.
+        ///
+        /// Public. The answer has one entry for each number in `ids`, in
+        /// the same order (a number given twice is answered twice). More
+        /// than 100 numbers is refused: "at most 100 tokens per query".
+        /// An empty list is answered with an empty list.
+        fn tokens(&self, ids: Vec<TokenId>) -> Answer<Vec<Option<Token>>> {
+            at_most(ids.len(), "tokens")?;
+            let chain = ledger();
+            Ok(ids.into_iter().map(|id| read_token(&chain, id.0)).collect())
         }
 
         /// A TOKEN'S PUBLIC TOTALS, as of now: transfers and their
@@ -605,24 +719,22 @@ mod service {
         ///
         /// These are totals since the token was created, not of a day;
         /// `day` is the day of the last movement that was counted (0
-        /// before the first). Amounts are in the token's smallest unit,
-        /// as decimal digits. Null where there is no token of that
+        /// before the first). Amounts are in the token's smallest unit.
+        /// Null where there is no token of that
         /// number. What counts as a transfer and what as a custody move
         /// is decided in `tokens_core::stats::counted`.
-        fn tokenStats(&self, tokenId: u32) -> Option<crate::types::TokenStats> {
+        fn tokenStats(&self, tokenId: TokenId) -> Option<TokenStats> {
+            read_stats(&ledger(), tokenId.0)
+        }
+
+        /// The public totals of up to 100 tokens (`tokenStats` for each),
+        /// in the order asked; null where there is no such token.
+        /// Public. More than 100 numbers is refused: "at most 100 tokens
+        /// per query". An empty list is answered with an empty list.
+        fn tokensStats(&self, ids: Vec<TokenId>) -> Answer<Vec<Option<TokenStats>>> {
+            at_most(ids.len(), "tokens")?;
             let chain = ledger();
-            let t = chain.token(tokenId)?;
-            let totals = chain.totals(tokenId);
-            Some(crate::types::TokenStats {
-                transfers: t.stats.transfers.to_string(),
-                volume: t.stats.volume.to_string(),
-                custody_moves: t.stats.moves.to_string(),
-                custody_volume: t.stats.moved.to_string(),
-                holders: t.stats.holders,
-                issued: totals.issued.to_string(),
-                retired: totals.retired.to_string(),
-                day: u32::from(t.stats.day),
-            })
+            Ok(ids.into_iter().map(|id| read_stats(&chain, id.0)).collect())
         }
 
         /// A TOKEN'S LAST DAYS: its totals at the close of each of the
@@ -640,7 +752,8 @@ mod service {
         /// has no point. The list is empty (not null) for a token none
         /// of whose days is closed yet, and for a token that does not
         /// exist. Each point's `day` is the day it is the close of.
-        fn tokenDays(&self, tokenId: u32, last: Option<i32>) -> Vec<crate::types::TokenDay> {
+        fn tokenDays(&self, tokenId: TokenId, last: Option<i32>) -> Vec<crate::types::TokenDay> {
+            let tokenId = tokenId.0;
             let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32);
             // (Numbers only are written into the text: nothing a caller typed.)
             let query = format!("SELECT * FROM \"history.tokens.dayclosed\" WHERE token_id = {tokenId} ORDER BY day DESC LIMIT {limit}");
@@ -656,29 +769,33 @@ mod service {
         /// `-`, a letter first; any other text is not a `TokenName` and
         /// the query is refused. Null where the issuer has no token of
         /// that name.
-        fn tokenByName(
-            &self,
-            issuer: AccountNumber,
-            name: psibase::services::token_types::TokenName,
-        ) -> Option<Token> {
+        fn tokenByName(&self, issuer: AccountNumber, name: TokenName) -> Option<Token> {
+            let chain = ledger();
             let named = tokens_core::name::TokenName::from_number(name.value)?;
-            let id = ledger().named(issuer.value, &named)?;
-            read_token(&ledger(), id)
+            let id = chain.named(issuer.value, &named)?;
+            read_token(&chain, id)
         }
 
-        /// The public details of up to 100 tokens, in the order asked;
-        /// null where there is no such token.
+        /// The tokens up to 100 issuers gave these names to
+        /// (`tokenByName` for each), in the order asked; null where the
+        /// issuer has no token of that name. Public. One read by key for
+        /// each, and one of the token it names.
         ///
-        /// Public. The answer has one entry for each number in `ids`, in
-        /// the same order (a number given twice is answered twice). More
-        /// than 100 numbers is refused: "at most 100 tokens per query".
-        /// An empty list is answered with an empty list.
-        fn tokens(&self, ids: Vec<u32>) -> Answer<Vec<Option<Token>>> {
-            if ids.len() > MAX_IDS {
-                return Err("at most 100 tokens per query".into());
-            }
+        /// `names`: each an `IssuerName` (`{issuer, name}`: in a query
+        /// written as text that object, `{issuer: "mybank", name:
+        /// "usd-savings"}`; in one sent as pql its 16 bytes). More than
+        /// 100 is refused: "at most 100 names per query". An empty list
+        /// is answered with an empty list.
+        fn tokensByName(&self, names: Vec<IssuerName>) -> Answer<Vec<Option<Token>>> {
+            at_most(names.len(), "names")?;
             let chain = ledger();
-            Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
+            Ok(names
+                .into_iter()
+                .map(|key| {
+                    let named = tokens_core::name::TokenName::from_number(key.name.value)?;
+                    read_token(&chain, chain.named(key.issuer.value, &named)?)
+                })
+                .collect())
         }
 
         /// The tokens `user` issues: those it created (a token's issuer
@@ -735,16 +852,18 @@ mod service {
         }
 
         /// What the issuer of a token has recorded for `account` in
-        /// advance of its accepting the token: 0 nothing, 1 approved, 2
-        /// rejected. For the account itself and the token's issuer (who
-        /// recorded it); anybody else is refused.
+        /// advance of its accepting the token (`HolderState`: `none`,
+        /// `approved`, `rejected`). For the account itself and the
+        /// token's issuer (who recorded it); anybody else is refused.
         ///
-        /// This is the issuer's record made with `allowHolder` (1) and
-        /// `denyHolder` (2) and removed with `forgetHolder`. Of the
-        /// service's rules only `accept` is decided by it (those three
-        /// and `sweep` read it to know what to change).
+        /// This is the issuer's record made with `allowHolder`
+        /// (`approved`) and `denyHolder` (`rejected`) and removed with
+        /// `forgetHolder`. Of the service's rules only `accept` is
+        /// decided by it (those three and `sweep` read it to know what
+        /// to change).
         /// It does not say whether the account holds the token, nor
-        /// whether it has accepted it: 0 is also the answer for a token
+        /// whether it has accepted it (that is its balance row: `mine`,
+        /// `address`): `none` is also the answer for a token
         /// that takes no such record, and for one that does not exist
         /// when the account itself asks.
         ///
@@ -752,18 +871,28 @@ mod service {
         /// request with no session among them): "permission denied: what
         /// an issuer recorded for an account is told to that account and
         /// to the issuer".
-        fn holder(&self, tokenId: u32, account: AccountNumber) -> Answer<u8> {
+        fn holder(&self, tokenId: TokenId, account: AccountNumber) -> Answer<HolderState> {
+            self.read_holder(&ledger(), tokenId.0, account)
+        }
+
+        /// What the issuer of a token has recorded for up to 100
+        /// accounts (`holder` for each), in the order asked. Every entry
+        /// has an answer (`none` where nothing is recorded): there is no
+        /// null here.
+        ///
+        /// THE SAME RULE AS `holder`, FOR EVERY ENTRY: the token's issuer
+        /// may ask about any account; anybody else only about itself, so
+        /// a list that names another account refuses the whole field
+        /// ("permission denied: what an issuer recorded for an account is
+        /// told to that account and to the issuer"). More than 100
+        /// accounts: "at most 100 accounts per query".
+        fn holderStates(&self, tokenId: TokenId, accounts: Vec<AccountNumber>) -> Answer<Vec<HolderState>> {
+            at_most(accounts.len(), "accounts")?;
             let chain = ledger();
-            let asker = self.user.map(|user| user.value);
-            let issues = |asker: u64| chain.token(tokenId).is_some_and(|t| t.issuer == asker);
-            if !asker.is_some_and(|asker| asker == account.value || issues(asker)) {
-                return Err(
-                    "permission denied: what an issuer recorded for an account is told to that account and to the issuer".into(),
-                );
-            }
-            Ok(tokens_core::Holder::to_u8(
-                chain.holder(tokenId, account.value),
-            ))
+            accounts
+                .into_iter()
+                .map(|account| self.read_holder(&chain, tokenId.0, account))
+                .collect()
         }
 
         /// THE HOLDERS OF A TOKEN, FOR ITS ISSUER, where the token was
@@ -775,7 +904,7 @@ mod service {
         ///
         /// Each node is the row of one account's own balance (trustee
         /// and beneficiary that account, kind 0, no tag), with its
-        /// amount, which may be "0": an account that accepted the token
+        /// amount, which may be 0: an account that accepted the token
         /// stays in the list when its balance is empty. What others hold
         /// for an account is not in this list. The list is read from a
         /// display index (`AcceptedTable`) written when an account
@@ -796,11 +925,12 @@ mod service {
         fn holders(
             &self,
             user: AccountNumber,
-            tokenId: u32,
+            tokenId: TokenId,
             first: Option<i32>,
             after: Option<String>,
         ) -> Answer<Connection<AddressRow>> {
             self.check_user_auth(user)?;
+            let tokenId = tokenId.0;
             let chain = ledger();
             if !sees_all(&chain, tokenId, user.value) {
                 return Err(crate::NOT_SEEN.into());
@@ -854,13 +984,14 @@ mod service {
         fn tokenHistory(
             &self,
             user: AccountNumber,
-            tokenId: u32,
+            tokenId: TokenId,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
         ) -> Answer<EventConnection<Activity>> {
             self.check_user_auth(user)?;
+            let tokenId = tokenId.0;
             if !sees_all(&ledger(), tokenId, user.value) {
                 return Err(crate::NOT_SEEN.into());
             }
@@ -874,62 +1005,6 @@ mod service {
             };
             EventQuery::new("history.tokens.transferred")
                 .condition(format!("token_id = {tokenId}"))
-                .first(first)
-                .last(last)
-                .before(before)
-                .after(after)
-                .pql()
-        }
-
-        /// THE STORED ACCEPTANCES OF A TOKEN (the history event
-        /// `accepted`): for the issuer of a token created to let its
-        /// issuer see all, every account that accepted it, in the order
-        /// they did; for anybody else, `user`'s own acceptance of it and
-        /// no other. Read from the index over the token.
-        ///
-        /// An account accepts a token once (`accept`: it agrees to the
-        /// issuer's terms, which is what lets it hold the token), so an
-        /// account that is not such an issuer gets one edge or none; the
-        /// edge's `block` says when. Creating a token is its issuer's
-        /// acceptance of it, and is stored like any other.
-        ///
-        /// Arguments. `user`: the account that is asking. `tokenId`.
-        /// Paging as `history`: `first` with `after`, or `last` with
-        /// `before`; with neither, the newest 50; at most 100 a page; a
-        /// cursor is the event's row number.
-        ///
-        /// Refusals: anybody but `user` ("permission denied: '<user>' must
-        /// authorize your app to make this query. ..."); "give `first` or
-        /// `last`, not both". A token `user` has not accepted, or one
-        /// that does not exist, is an empty page, not a refusal.
-        fn accepted(
-            &self,
-            user: AccountNumber,
-            tokenId: u32,
-            first: Option<i32>,
-            last: Option<i32>,
-            before: Option<String>,
-            after: Option<String>,
-        ) -> Answer<EventConnection<crate::types::Acceptance>> {
-            self.check_user_auth(user)?;
-            if first.is_some() && last.is_some() {
-                return Err("give `first` or `last`, not both".into());
-            }
-            let first = page_size(first);
-            let last = match (first, page_size(last)) {
-                (None, None) => Some(DEFAULT_PAGE),
-                (_, last) => last,
-            };
-            let query = EventQuery::new("history.tokens.accepted");
-            let query = if sees_all(&ledger(), tokenId, user.value) {
-                query.condition(format!("token_id = {tokenId}"))
-            } else {
-                query.condition_with_params(
-                    format!("token_id = {tokenId} AND account = ?"),
-                    vec![user.to_string()],
-                )
-            };
-            query
                 .first(first)
                 .last(last)
                 .before(before)
@@ -968,7 +1043,7 @@ mod service {
         /// `kind`, `tag`, the answer is the movements in and out of that
         /// one address of the token `tokenId` (which is then required):
         /// what `trustee` holds for `beneficiary` under the type `kind`
-        /// and the tag `tag` (empty, or 32 hex digits). `user` is one of
+        /// and the tag `tag` (absent or 0: no tag). `user` is one of
         /// the two accounts and need not be named again: for what an app
         /// holds for the user, `trustee` and `kind`; for the user's own
         /// balance, `kind: 0`; for an account the user named, `kind` and
@@ -1004,7 +1079,7 @@ mod service {
         /// `last`, not both"; an address `user` is no party of
         /// ("permission denied: an account's activity is told to its
         /// trustee and to its beneficiary; `user` has to be one of the
-        /// two"); "a tag is empty or 32 hex digits"; an address with no
+        /// two"); an address with no
         /// token ("an account's activity is of one token: give
         /// `tokenId`"). The reader of the stored history stops a query
         /// that would go through more than 5,000 stored rows: the query
@@ -1012,13 +1087,13 @@ mod service {
         fn history(
             &self,
             user: AccountNumber,
-            tokenId: Option<u32>,
+            tokenId: Option<TokenId>,
             withoutTrustee: Option<AccountNumber>,
             withoutKind: Option<Kind>,
             trustee: Option<AccountNumber>,
             beneficiary: Option<AccountNumber>,
             kind: Option<Kind>,
-            tag: Option<String>,
+            tag: Option<Tag>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
@@ -1035,9 +1110,9 @@ mod service {
             };
 
             if let Some((trustee, beneficiary, kind, tag)) =
-                crate::one_address(user, trustee, beneficiary, kind.map(|v| v.0), tag.as_deref())?
+                crate::one_address(user, trustee, beneficiary, kind.map(|v| v.0), tag.map(|v| v.0))?
             {
-                let Some(token) = tokenId else {
+                let Some(TokenId(token)) = tokenId else {
                     return Err("an account's activity is of one token: give `tokenId`".into());
                 };
                 return EventQuery::new("history.tokens.transferred")
@@ -1047,7 +1122,7 @@ mod service {
                             trustee.to_string(),
                             beneficiary.to_string(),
                             kind.to_string(),
-                            tag,
+                            crate::stored_tag(tag).to_string(),
                         ],
                     )
                     .first(first)
@@ -1064,7 +1139,7 @@ mod service {
             // the whole table. What follows it only filters those rows.
             let mut condition = String::from("any_account = ?");
             let mut params = vec![user.to_string()];
-            if let Some(token) = tokenId {
+            if let Some(TokenId(token)) = tokenId {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
             if let (Some(trustee), Some(kind)) = (withoutTrustee, withoutKind) {
@@ -1119,7 +1194,7 @@ mod service {
     /// It reads a display index that only a query may read, so it is
     /// called while a query is served (a trustee's query service
     /// answering a request), not from a transaction. Refusals abort the
-    /// action: `NOT_THE_TRUSTEE`; "a tag is empty or 32 hex digits".
+    /// action: `NOT_THE_TRUSTEE`.
     #[action]
     fn heldBy(
         trustee: AccountNumber,
@@ -1129,15 +1204,10 @@ mod service {
         asks_as(trustee);
         let limit = (limit as usize).min(MAX_IDS);
         let slice = match after {
-            Some(key) => {
-                let Some(tag) = tokens::tag_value(&key.tag) else {
-                    abort_message("a tag is empty or 32 hex digits");
-                };
-                tokens_core::ledger::Slice::after(
-                    (key.token_id, key.beneficiary.value, key.kind.0, tag),
-                    limit,
-                )
-            }
+            Some(key) => tokens_core::ledger::Slice::after(
+                (key.token_id, key.beneficiary.value, key.kind.0, key.tag.0),
+                limit,
+            ),
             None => tokens_core::ledger::Slice::first(limit),
         };
         let page = ledger().held_by(trustee.value, &slice);
@@ -1149,7 +1219,7 @@ mod service {
                     token_id,
                     beneficiary: AccountNumber::new(beneficiary),
                     kind: Kind(kind),
-                    tag: tokens::tag_text(tag),
+                    tag: Tag(tag),
                     amount: row.amount,
                     terms: Terms(row.terms),
                     orders: Orders(row.orders),
@@ -1175,6 +1245,11 @@ mod service {
     /// `flags`, `memo`, `data`, `by`). For a sender that is `trustee` or
     /// one of its sub-accounts, and nobody else.
     ///
+    /// IN THOSE ROWS `from_tag` AND `to_tag` ARE SIGNED: the tag's 64
+    /// bits as an `i64` (a bare number, or its digits in quotes beyond
+    /// 2^53), as the stored event has them. A reader takes the tag back
+    /// with `as u64` (`r_tokens::tag_of_stored`).
+    ///
     /// The columns: `a` and `b` are the trustee and the beneficiary of
     /// the address the funds left, `c` and `d` of the address they are
     /// at now; the kinds and tags are those two addresses'; `amount` is
@@ -1184,34 +1259,28 @@ mod service {
     ///
     /// Arguments. `token_id`, `kind`, `tag`: each absent for "any"; a
     /// kind and a tag are of the side on which `trustee` is the
-    /// trustee. `tag` is 32 hex digits (in either case; `""` is taken
-    /// and matches a side with no tag). `after`: a row number; the page
+    /// trustee. A `tag` of 0 matches a side with no tag. `after`: a
+    /// row number; the page
     /// has only rows with a greater one. `limit`: above 100 it is 100.
     /// There is no "more" in the answer: a page shorter than `limit` is
     /// the last.
     ///
     /// Like `heldBy` it is called while a query is served, not from a
-    /// transaction. Refusals abort the action: `NOT_THE_TRUSTEE`; "a tag
-    /// is empty or 32 hex digits".
+    /// transaction. Refusals abort the action: `NOT_THE_TRUSTEE`.
     #[action]
     fn eventsOf(
         trustee: AccountNumber,
         token_id: Option<u32>,
         kind: Option<psibase::services::tokens::Kind>,
-        tag: Option<String>,
+        tag: Option<psibase::services::tokens::Tag>,
         after: u64,
         limit: u32,
     ) -> String {
         let kind = kind.map(|kind| kind.0);
         asks_as(trustee);
-        if let Some(tag) = &tag {
-            if tokens::tag_value(tag).is_none() {
-                abort_message("a tag is empty or 32 hex digits");
-            }
-        }
         let limit = (limit as usize).min(MAX_IDS);
         let (condition, params) =
-            crate::events_of(&trustee.to_string(), token_id, kind, tag.as_deref());
+            crate::events_of(&trustee.to_string(), token_id, kind, tag.map(|tag| tag.0));
         let query = format!(
             "SELECT ROWID, * FROM \"history.tokens.transferred\" WHERE {condition} AND ROWID > {after} ORDER BY ROWID ASC LIMIT {limit}"
         );
@@ -1327,26 +1396,26 @@ mod tests {
             psibase::account!("bob"),
             psibase::account!("exchange"),
         );
-        let tag = "736176696e6773000000000000000000";
+        let tag = 0xf000_0000_0000_0007_u64;
         // Nothing named: the whole history, no address.
         assert_eq!(one_address(alice, None, None, None, None), Ok(None));
         // Her own balance, an account she named, and what an app holds for her.
         assert_eq!(
             one_address(alice, None, None, Some(0), None),
-            Ok(Some((alice, alice, 0, String::new())))
+            Ok(Some((alice, alice, 0, 0)))
         );
         assert_eq!(
             one_address(alice, None, None, Some(16), Some(tag)),
-            Ok(Some((alice, alice, 16, tag.to_string())))
+            Ok(Some((alice, alice, 16, tag)))
         );
         assert_eq!(
             one_address(alice, Some(exchange), None, Some(16), None),
-            Ok(Some((exchange, alice, 16, String::new())))
+            Ok(Some((exchange, alice, 16, 0)))
         );
         // A trustee asks about what it holds for one beneficiary.
         assert_eq!(
             one_address(exchange, None, Some(alice), Some(16), None),
-            Ok(Some((exchange, alice, 16, String::new())))
+            Ok(Some((exchange, alice, 16, 0)))
         );
         // Not about an address the asker is no party to.
         assert!(
@@ -1354,16 +1423,38 @@ mod tests {
                 .unwrap_err()
                 .starts_with("permission denied")
         );
-        // A tag is written one way, whatever case it was asked in.
+        // A tag of 0 is no tag, as none named is.
         assert_eq!(
-            one_address(alice, None, None, Some(16), Some(&tag.to_uppercase()))
-                .unwrap()
-                .unwrap()
-                .3,
-            tag
+            one_address(alice, None, None, Some(16), Some(0)),
+            one_address(alice, None, None, Some(16), None)
         );
-        assert!(one_address(alice, None, None, Some(16), Some("savings")).is_err());
         assert_eq!(ONE_ADDRESS.matches('?').count(), 4);
+    }
+
+    #[test]
+    fn a_tag_is_sought_in_the_stored_history_as_the_signed_number_of_its_bits() {
+        // Half of all tags are above what a signed number holds.
+        let tag = 0xf000_0000_0000_0007_u64;
+        assert_eq!(stored_tag(tag), -1152921504606846969);
+        assert_eq!(tag_of_stored(stored_tag(tag)), tag);
+        assert_eq!(tag_of_stored(stored_tag(u64::MAX)), u64::MAX);
+        assert_eq!(stored_tag(7), 7);
+        // One ticket: from the index, the tag a parameter, its digits.
+        let (condition, params) = events_of("escrow", Some(3), Some(16), Some(tag));
+        assert!(condition.starts_with("trustee_tag_0 = ?"), "{condition}");
+        assert_eq!(params, ["escrow", "16", "-1152921504606846969"]);
+        // Without a token: filtered, the tag written into the text as a
+        // number on each side (a parameter would be text, equal to none).
+        let (condition, params) = events_of("escrow", None, Some(16), Some(tag));
+        assert_eq!(params, ["escrow", "escrow", "escrow"]);
+        assert!(
+            condition.contains("from_tag = -1152921504606846969")
+                && condition.contains("to_tag = -1152921504606846969"),
+            "{condition}"
+        );
+        // A tag of 0 is asked for like any other: the side with no tag.
+        let (condition, _) = events_of("escrow", None, None, Some(0));
+        assert!(condition.contains("from_tag = 0") && condition.contains("to_tag = 0"));
     }
 
     #[test]

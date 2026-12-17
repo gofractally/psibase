@@ -445,12 +445,12 @@ mod service {
         /// (hex id), in the token's smallest unit, as decimal text.
         async fn vault(&self, token: u32, chain: String) -> async_graphql::Result<String> {
             let chain = chain_of(&chain)?;
-            // A chain whose id shares its first 16 bytes with the vault's
+            // A chain whose id shares its first 8 bytes with the vault's
             // chain has no vault: nothing is locked for it.
             let tag = bridge_core::vault_tag(&chain);
             let row = VaultTable::with_service(bridge::SERVICE)
                 .get_index_pk()
-                .get(&((tag >> 64) as u64, tag as u64));
+                .get(&tag);
             if row.map(|row| row.chain) != Some(chain) {
                 return Ok("0".into());
             }

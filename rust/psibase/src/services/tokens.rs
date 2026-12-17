@@ -31,11 +31,19 @@ use crate::AccountNumber;
 
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
 /// them for the beneficiary.
+///
+/// FIXED AND FINAL: two accounts, one byte and one 64-bit number, 25
+/// bytes in PSSZ with nothing before or between them (trustee 8,
+/// beneficiary 8, kind 1, tag 8, each little-endian), and no member is
+/// ever added (`definition_will_not_change`). It is what actions take,
+/// what events carry and what other services put in their own rows.
 #[derive(
     Debug,
     Clone,
+    Copy,
     PartialEq,
     Eq,
+    Hash,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -43,6 +51,7 @@ use crate::AccountNumber;
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct Address {
     pub trustee: AccountNumber,
     pub beneficiary: AccountNumber,
@@ -51,8 +60,9 @@ pub struct Address {
     /// [`Kind::RETIRED`]), or from [`Kind::FIRST_FREE`] up whatever the
     /// trustee means by it.
     pub kind: Kind,
-    /// Empty, or the 32 hex digits of a 16-byte tag.
-    pub tag: String,
+    /// Tells apart several addresses of one trustee, beneficiary and
+    /// kind: [`Tag::NONE`] (0) for none, else the trustee's own number.
+    pub tag: Tag,
 }
 
 impl Address {
@@ -62,7 +72,7 @@ impl Address {
             trustee: account,
             beneficiary: account,
             kind: Kind::NONE,
-            tag: String::new(),
+            tag: Tag::NONE,
         }
     }
 
@@ -77,8 +87,122 @@ impl Address {
             trustee,
             beneficiary,
             kind: kind.into(),
-            tag: String::new(),
+            tag: Tag::NONE,
         }
+    }
+
+    /// What `trustee` holds for `beneficiary` under `kind` and `tag`.
+    pub fn tagged(
+        trustee: AccountNumber,
+        beneficiary: AccountNumber,
+        kind: impl Into<Kind>,
+        tag: impl Into<Tag>,
+    ) -> Address {
+        Address {
+            trustee,
+            beneficiary,
+            kind: kind.into(),
+            tag: tag.into(),
+        }
+    }
+}
+
+// An address is also what a query names one by (the query service's
+// `addresses`): in a query sent as pql its 25 bytes, in one written as
+// text the object `{trustee: "alice", beneficiary: "bob", kind: 16,
+// tag: "7"}`.
+psio::graphql_scalar!(Address as "Address");
+
+/// THE TAG OF AN ADDRESS (`Address::tag`): one 64-bit number that tells
+/// apart several addresses of one trustee, beneficiary and kind. 0
+/// ([`Tag::NONE`]) is "no tag", and there is no other "none". A tag
+/// needs a kind other than 0.
+///
+/// The number is the trustee's to choose and the token service gives it
+/// no meaning: a counter, an id of the trustee's own, the code of a name
+/// ([`Tag::of_name`]: the wallet's named pockets), eight bytes of a hash.
+/// The one tag the token service makes itself is that of a transfer that
+/// waits (`Kind::WAITING`).
+///
+/// ITS FORMS. Binary (PSSZ, pql): 8 bytes, little-endian. In a key: 8
+/// bytes, big-endian. As text (JSON, a GraphQL query or answer written
+/// as text): its DECIMAL DIGITS IN A STRING, always (`"0"`,
+/// `"17293822569102704647"`), as an amount is written: most tags are
+/// above 2^53 (a name's code, a hash), which a JSON number does not hold
+/// for every reader, and a reader is never given sometimes a number and
+/// sometimes a string. Read from such a string (digits only, no sign, no
+/// leading zero but `"0"` itself). Never hex, and never a name: a page
+/// that shows a tag decides how. (A node that does not know this
+/// scalar's text form writes the bare number, with every digit.)
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Tag")]
+pub struct Tag(pub u64);
+
+impl psio::json::TextForm for Tag {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text).then(|| text.parse().ok()).flatten().map(Tag)
+    }
+}
+psio::json_text_form!(Tag);
+psio::async_graphql_scalar!(Tag, "Tag", pql);
+
+impl Tag {
+    /// No tag.
+    pub const NONE: Tag = Tag(0);
+
+    /// The number.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+    /// Whether this is "no tag" (0).
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+    /// The tag that is the 64-bit code of a name: a text of at most 18
+    /// characters `a`-`z`, `0`-`9` and `-`, a letter first, no two
+    /// hyphens together (`psio::compress_name::name_to_number`, the coder
+    /// of a token's name). `None`: the text is not such a name.
+    pub const fn of_name(name: &str) -> Option<Tag> {
+        match psio::compress_name::name_to_number(name) {
+            0 => None,
+            value => Some(Tag(value)),
+        }
+    }
+    /// The name this tag is the code of. `None`: it is no name's code
+    /// (0 among them): it is then shown as its number.
+    pub fn name(self) -> Option<String> {
+        let text = psio::compress_name::number_to_name(self.0);
+        (self.0 != 0 && psio::compress_name::name_to_number(&text) == self.0).then_some(text)
+    }
+}
+
+impl From<u64> for Tag {
+    fn from(value: u64) -> Tag {
+        Tag(value)
+    }
+}
+impl From<Tag> for u64 {
+    fn from(tag: Tag) -> u64 {
+        tag.0
     }
 }
 
@@ -148,7 +272,8 @@ pub fn label_of(token: u32, issuer: AccountNumber) -> String {
 
 /// A token's whole name as `getName` answers it: its issuer, and the name
 /// the issuer gave it. Shown as `issuer.name`, and as the name alone
-/// where the name is the issuer's account name.
+/// where the name is the issuer's account name. Fixed and final: 16
+/// bytes in PSSZ (the issuer's number, then the name's).
 #[derive(
     Debug,
     Clone,
@@ -161,15 +286,21 @@ pub fn label_of(token: u32, issuer: AccountNumber) -> String {
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct IssuerName {
     pub issuer: AccountNumber,
     pub name: TokenName,
 }
+// (What a query names a token by: `tokensByName`. In text the object
+// `{issuer: "mybank", name: "usd-savings"}`.)
+psio::graphql_scalar!(IssuerName as "IssuerName");
 
-/// The key of an offer, as `sweep` takes it.
+/// The key of an offer, as `sweep` takes it. Fixed and final: 9 bytes in
+/// PSSZ (the trustee's number, then the kind).
 #[derive(
     Debug,
     Clone,
+    Copy,
     PartialEq,
     Eq,
     psio::PsszPack,
@@ -179,6 +310,7 @@ pub struct IssuerName {
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct OfferKey {
     pub trustee: AccountNumber,
     /// The address type the offer is for: [`Kind::NONE`], or a trustee's
@@ -573,8 +705,7 @@ pub struct AddressRow {
     pub trustee: AccountNumber,
     pub kind: u8,
     pub token: u32,
-    pub tag_hi: u64,
-    pub tag_lo: u64,
+    pub tag: u64,
     pub amount: u64,
     pub terms: u8,
     pub orders: u8,
@@ -585,7 +716,6 @@ pub const ADDRESS_TABLE: u16 = 3;
 
 /// The key of an address's row within the service's table of address
 /// rows (the primary index, then beneficiary, token, trustee, kind, tag).
-/// `None`: the tag is not empty and not 32 hex digits.
 ///
 /// For a PRIVILEGED service that is a party of the address and reads the
 /// row itself, without entering the token service (billing reads a
@@ -596,31 +726,23 @@ pub const ADDRESS_TABLE: u16 = 3;
 /// copy of it against the service's when either is built: the billing
 /// service's chain tests are what hold it (they buy fuel through the
 /// service and read it back through this; a wrong key reads nothing).
-pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
-    let tag = if address.tag.is_empty() {
-        0
-    } else if address.tag.len() == 32 {
-        u128::from_str_radix(&address.tag, 16).ok()?
-    } else {
-        return None;
-    };
+pub fn address_key(token_id: u32, address: &Address) -> Vec<u8> {
     let mut key = psio::to_key(&0u8);
     key.extend_from_slice(&psio::to_key(&(
         address.beneficiary,
         token_id,
         address.trustee,
         address.kind.0,
-        (tag >> 64) as u64,
-        tag as u64,
+        address.tag.0,
     )));
-    Some(key)
+    key
 }
 
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
     use super::{
-        Address, Escrow, IssuerName, Kind, OfferKey, Proxies, Terms, TokenName, TokenRow,
+        Address, Escrow, IssuerName, Kind, OfferKey, Proxies, Tag, Terms, TokenName, TokenRow,
         TokenSettings, TransferFlags,
     };
     use crate::services::token_types::{Precision, Quantity};
@@ -952,7 +1074,9 @@ pub mod Service {
     /// One movement of funds, with its memo and data. `a` and `b` are the
     /// trustee and the beneficiary of the address the funds left, `c` and
     /// `d` of the address they are at now, with the kind and the tag of
-    /// each (a tag empty for none).
+    /// each. The two tags are written as SIGNED 64-bit numbers with the
+    /// tag's bits (see the service's own declaration for why): a reader
+    /// takes the tag back with `as u64`.
     #[event(history)]
     pub fn transferred(
         token_id: u32,
@@ -962,8 +1086,8 @@ pub mod Service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        from_tag: String,
-        to_tag: String,
+        from_tag: i64,
+        to_tag: i64,
         amount: u64,
         flags: u8,
         memo: String,
@@ -976,12 +1100,6 @@ pub mod Service {
     /// One change to a token itself: created, settings.
     #[event(history)]
     pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {
-        unimplemented!()
-    }
-
-    /// `account` accepted the token.
-    #[event(history)]
-    pub fn accepted(token_id: u32, account: AccountNumber) {
         unimplemented!()
     }
 
@@ -1014,8 +1132,8 @@ pub mod Service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        from_tag: String,
-        to_tag: String,
+        from_tag: Tag,
+        to_tag: Tag,
         amount: u64,
         memo: String,
         data: Vec<u8>,
@@ -1103,5 +1221,450 @@ pub mod issuer {
         fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Escrow> {
             unimplemented!()
         }
+    }
+}
+
+// ---------------------------------------------------------------------
+// THE NAMED VALUES OF THE QUERY SCHEMA (the query service `tokens+1` and
+// the wallet's client plugin, which answers the same schema): each has a
+// name in the schema, a meaning, a text form (JSON; a GraphQL query or
+// answer written as text) and a binary form (PSSZ; a query sent as pql).
+
+/// A TOKEN'S NUMBER: given by the token service when the token is
+/// created, counted up from 1, never changed and never used again. It is
+/// how every action, row and event names a token.
+///
+/// Text: the number (`7`). Binary: 4 bytes, little-endian; in a key, 4
+/// bytes big-endian.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct TokenId(pub u32);
+psio::async_graphql_scalar!(TokenId, "TokenId", pql);
+
+impl From<u32> for TokenId {
+    fn from(id: u32) -> TokenId {
+        TokenId(id)
+    }
+}
+impl From<TokenId> for u32 {
+    fn from(id: TokenId) -> u32 {
+        id.0
+    }
+}
+
+/// AN AMOUNT OF A TOKEN, as the ledger stores it: a whole number of the
+/// token's smallest unit. The token's `precision` says where the decimal
+/// point is shown (the amount 12345 of a token of precision 2 is shown
+/// as 123.45); it changes no stored number.
+///
+/// Text: its DECIMAL DIGITS IN A STRING, always (`"12345"`, `"0"`): a
+/// JSON number does not hold 64 bits, and a reader is never given
+/// sometimes a number and sometimes a string. Read from such a string
+/// (digits only, no sign, no leading zero but `"0"` itself) and from
+/// nothing else. Binary: 8 bytes, little-endian. (A node that does not
+/// know this scalar's text form writes the bare number, with every
+/// digit.)
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Amount")]
+pub struct Amount(pub u64);
+
+impl Amount {
+    pub const fn new(value: u64) -> Amount {
+        Amount(value)
+    }
+    /// The number.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for Amount {
+    fn from(value: u64) -> Amount {
+        Amount(value)
+    }
+}
+
+/// Decimal digits as a number is written once: no sign, no space, no
+/// leading zero but "0" itself.
+fn plain_digits(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text.len() == 1 || !text.starts_with('0'))
+}
+
+impl psio::json::TextForm for Amount {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Amount::new)
+    }
+}
+psio::json_text_form!(Amount);
+psio::async_graphql_scalar!(Amount, "Amount", pql);
+
+/// A SUM OF AMOUNTS that can pass 64 bits: a token's volume since it was
+/// created (every transfer's amount, added up), in the token's smallest
+/// unit.
+///
+/// Text: its DECIMAL DIGITS IN A STRING, always (`"2600"`,
+/// `"340282366920938463463374607431768211455"`), read from such a
+/// string and from nothing else. Binary: 16 bytes, little-endian. (A
+/// node that does not know this scalar's text form writes a JSON number,
+/// which does not keep the digits of a volume above 2^53.)
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Volume")]
+pub struct Volume(pub u128);
+
+impl psio::json::TextForm for Volume {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Volume)
+    }
+}
+psio::json_text_form!(Volume);
+psio::async_graphql_scalar!(Volume, "Volume", pql);
+
+/// A DAY: the number of days since 1 January 1970 (UTC), which is how
+/// the ledger dates a token's daily totals (a block's time in seconds,
+/// divided by 86,400).
+///
+/// Text: the number (`20804`). Binary: 4 bytes, little-endian.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct Day(pub u32);
+psio::async_graphql_scalar!(Day, "Day", pql);
+
+/// WHAT A TOKEN'S ISSUER HAS RECORDED FOR AN ACCOUNT in advance of its
+/// accepting the token (`allowHolder`, `denyHolder`, `forgetHolder`): the
+/// values [`HOLDER_NONE`], [`HOLDER_APPROVED`], [`HOLDER_REJECTED`] by
+/// name.
+///
+/// Text: its name (`"none"`, `"approved"`, `"rejected"`). Binary: one
+/// byte, its number (0, 1, 2); any other number is refused wherever one
+/// is read.
+#[repr(u8)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum HolderState {
+    /// 0: the issuer has recorded nothing for the account.
+    None = 0,
+    /// 1: approved (`allowHolder`): the account may accept the token.
+    Approved = 1,
+    /// 2: rejected (`denyHolder`): the account's `accept` is refused.
+    Rejected = 2,
+}
+psio::async_graphql_scalar!(HolderState, "HolderState", pql);
+
+impl HolderState {
+    /// The state a stored number is ([`HOLDER_NONE`] and the two
+    /// others). `None`: no state has that number.
+    pub const fn of(number: u8) -> Option<HolderState> {
+        match number {
+            HOLDER_NONE => Some(HolderState::None),
+            HOLDER_APPROVED => Some(HolderState::Approved),
+            HOLDER_REJECTED => Some(HolderState::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// THE PJSON A TRANSFER CARRIED (`transfer`'s `data`): at most 256
+/// bytes, for the services and pages involved; the token service checks
+/// only that it is well formed, and keeps it in the transfer's event and
+/// in no row. Empty for none.
+///
+/// Text: as bytes are written in JSON. The node's text door answers
+/// the list of the bytes' numbers (`[10, 31]`; `[]` for none); psio's
+/// interoperable JSON (`psio::to_ijson`) writes their hex digits
+/// (`"0a1f"`). Binary: the bytes, as a list of bytes is packed.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct TransferData(pub Vec<u8>);
+psio::async_graphql_scalar!(TransferData, "TransferData", pql);
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+
+    #[test]
+    fn an_amount_is_its_digits_in_text_always_and_eight_bytes_in_binary() {
+        for (amount, text) in [
+            (0u64, "\"0\""),
+            (12345, "\"12345\""),
+            // What a JSON number holds exactly, one above it, and the most.
+            (9007199254740991, "\"9007199254740991\""),
+            (9007199254740992, "\"9007199254740992\""),
+            (u64::MAX, "\"18446744073709551615\""),
+        ] {
+            assert_eq!(psio::to_json(&Amount::new(amount)), text);
+            assert_eq!(psio::to_ijson(&Amount::new(amount)), text);
+            assert_eq!(psio::from_json::<Amount>(text).unwrap(), Amount::new(amount));
+            assert_eq!(psio::to_pssz(&Amount::new(amount)), amount.to_le_bytes());
+        }
+        // Never a number, a sign, a space, a leading zero, a decimal
+        // point, hex, nothing, or more than 64 bits hold.
+        for bad in [
+            "7",
+            "\"+7\"",
+            "\"-7\"",
+            "\" 7\"",
+            "\"007\"",
+            "\"1.5\"",
+            "\"0x10\"",
+            "\"\"",
+            "\"18446744073709551616\"",
+        ] {
+            assert!(psio::from_json::<Amount>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_other_named_values_have_their_text_and_their_bytes() {
+        assert_eq!(psio::to_json(&TokenId(7)), "7");
+        assert_eq!(psio::to_pssz(&TokenId(7)), 7u32.to_le_bytes());
+        assert_eq!(psio::from_json::<TokenId>("7").unwrap(), TokenId(7));
+        // A volume: digits in a string whatever its size; 16 bytes.
+        for (volume, text) in [
+            (0u128, "\"0\""),
+            (2600, "\"2600\""),
+            (55340232221128654846, "\"55340232221128654846\""),
+            (u128::MAX, "\"340282366920938463463374607431768211455\""),
+        ] {
+            assert_eq!(psio::to_json(&Volume(volume)), text);
+            assert_eq!(psio::from_json::<Volume>(text).unwrap(), Volume(volume));
+            assert_eq!(psio::to_pssz(&Volume(volume)), volume.to_le_bytes());
+        }
+        for bad in ["2600", "\"2.6e3\"", "\"-1\"", "\"\"", "\"0x10\""] {
+            assert!(psio::from_json::<Volume>(bad).is_err(), "{bad}");
+        }
+        assert_eq!(psio::to_json(&Day(20804)), "20804");
+        assert_eq!(psio::to_pssz(&Day(20804)), 20804u32.to_le_bytes());
+        // A holder's state: its name in text, its number in binary.
+        for (state, text, number) in [
+            (HolderState::None, "\"none\"", HOLDER_NONE),
+            (HolderState::Approved, "\"approved\"", HOLDER_APPROVED),
+            (HolderState::Rejected, "\"rejected\"", HOLDER_REJECTED),
+        ] {
+            assert_eq!(psio::to_json(&state), text);
+            assert_eq!(psio::to_pssz(&state), [number]);
+            assert_eq!(HolderState::of(number), Some(state));
+            assert_eq!(psio::from_json::<HolderState>(text).unwrap(), state);
+        }
+        assert_eq!(HolderState::of(3), None);
+        assert!(psio::from_pssz::<HolderState>(&[3]).is_err());
+        // A transfer's data: hex in text.
+        let data = TransferData(vec![0x0a, 0x1f]);
+        // (In the interoperable JSON, which is what a query's answer is
+        // written in; psio's strict JSON writes bytes as a list.)
+        assert_eq!(psio::to_ijson(&data).to_lowercase(), "\"0a1f\"");
+        assert_eq!(psio::from_ijson::<TransferData>("\"0a1f\"").unwrap(), data);
+        assert_eq!(psio::to_ijson(&TransferData::default()), "\"\"");
+        assert_eq!(psio::to_pssz(&data), psio::to_pssz(&vec![0x0au8, 0x1f]));
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn account(text: &str) -> AccountNumber {
+        text.parse().unwrap()
+    }
+
+    /// The bytes every twin of `Address` must pack to (the service's own
+    /// type and the wallet's client API hold theirs to the same vector).
+    pub const VECTOR: [u8; 25] = [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // trustee
+        0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, // beneficiary
+        0x21, // kind
+        0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0xf8, // tag
+    ];
+
+    #[test]
+    fn an_address_is_25_bytes_fixed_and_reads_back() {
+        let address = Address {
+            trustee: AccountNumber::new(0x0807060504030201),
+            beneficiary: AccountNumber::new(0x1817161514131211),
+            kind: Kind(0x21),
+            tag: Tag(0xf837363534333231),
+        };
+        let packed = psio::to_pssz(&address);
+        // Two accounts, one byte, one number: nothing before or between.
+        assert_eq!(packed, VECTOR);
+        assert_eq!(psio::from_pssz::<Address>(&packed).unwrap(), address);
+        // The same size whatever it holds: an own balance too.
+        assert_eq!(psio::to_pssz(&Address::own(account("alice"))).len(), 25);
+        // One byte short or long is not an address.
+        assert!(psio::from_pssz::<Address>(&packed[..24]).is_err());
+        // In a list each takes exactly its 25 bytes (no offset, no size).
+        let list = psio::to_pssz(&vec![address, address]);
+        assert_eq!(
+            list.len() - psio::to_pssz(&Vec::<Address>::new()).len(),
+            50
+        );
+    }
+
+    #[test]
+    fn the_small_final_records_have_only_their_members_bytes() {
+        let key = OfferKey {
+            trustee: account("alice"),
+            kind: Kind::own(1),
+        };
+        assert_eq!(psio::to_pssz(&key).len(), 9);
+        let name = IssuerName {
+            issuer: account("alice"),
+            name: TokenName::from_exact("usd").unwrap(),
+        };
+        assert_eq!(psio::to_pssz(&name).len(), 16);
+    }
+
+    #[test]
+    fn a_tag_is_its_number_in_binary_and_its_digits_in_text() {
+        assert_eq!(psio::to_pssz(&Tag(7)), 7u64.to_le_bytes());
+        assert_eq!(psio::to_key(&Tag(7)), 7u64.to_be_bytes());
+        // In text: its decimal digits in a string, whatever its size.
+        for (tag, text) in [
+            (0u64, "\"0\""),
+            (7, "\"7\""),
+            (9007199254740993, "\"9007199254740993\""),
+            (u64::MAX, "\"18446744073709551615\""),
+        ] {
+            assert_eq!(psio::to_json(&Tag(tag)), text);
+            assert_eq!(psio::to_ijson(&Tag(tag)), text);
+            assert_eq!(psio::from_json::<Tag>(text).unwrap(), Tag(tag));
+        }
+        // No hex, no name, no empty text, no sign, no leading zero, no
+        // bare number, nothing above 64 bits: a tag in text is its digits.
+        for bad in [
+            "\"\"",
+            "\"ff\"",
+            "\"0x7\"",
+            "\"savings\"",
+            "\"-1\"",
+            "\"007\"",
+            "7",
+            "\"18446744073709551616\"",
+        ] {
+            assert!(psio::from_json::<Tag>(bad).is_err(), "{bad}");
+        }
+        // 0 is "none", and the only one.
+        assert!(Tag::NONE.is_none() && Tag::default() == Tag::NONE && !Tag(1).is_none());
+        assert_eq!(Address::own(account("alice")).tag, Tag::NONE);
+    }
+
+    #[test]
+    fn a_tag_of_a_name_is_the_names_code_and_shows_as_the_name() {
+        let savings = Tag::of_name("savings").unwrap();
+        assert_eq!(savings.0, psio::compress_name::name_to_number("savings"));
+        assert_eq!(savings.name().as_deref(), Some("savings"));
+        // Not names: capitals, a space, a digit first, 19 characters, nothing.
+        for bad in ["Savings", "my savings", "1st", "abcdefghijklmnopqrs", ""] {
+            assert_eq!(Tag::of_name(bad), None, "{bad}");
+        }
+        // A number that is no name's code has no name.
+        assert_eq!(Tag(1).name(), None);
+        assert_eq!(Tag::NONE.name(), None);
+    }
+
+    #[test]
+    fn the_key_of_an_address_row_ends_with_the_tag() {
+        let address = Address::tagged(account("vserver"), account("alice"), Kind::own(16), Tag(9));
+        let key = address_key(3, &address);
+        // table index, beneficiary, token, trustee, kind, tag.
+        assert_eq!(key.len(), 1 + 8 + 4 + 8 + 1 + 8);
+        assert_eq!(&key[key.len() - 8..], &9u64.to_be_bytes());
+        assert_ne!(key, address_key(3, &Address { tag: Tag(10), ..address }));
     }
 }

@@ -124,7 +124,7 @@ pub struct Node {
     /// person's history would list them: token, from, to, amount, memo.
     pub moved: Vec<(Tid, Addr, Addr, Amount, String)>,
     pub home_names: BTreeMap<Tid, u64>,
-    pub vaults: BTreeMap<u128, ChainId>,
+    pub vaults: BTreeMap<u64, ChainId>,
     /// What crossed, by (the other chain, the local token).
     pub totals: BTreeMap<(ChainId, Tid), crate::Totals>,
     pub events: Vec<Event>,
@@ -236,10 +236,10 @@ impl Chain for Node {
     fn day(&mut self) -> u32 {
         (self.now / DAY) as u32
     }
-    fn vault_chain(&self, tag: u128) -> Option<ChainId> {
+    fn vault_chain(&self, tag: u64) -> Option<ChainId> {
         self.vaults.get(&tag).copied()
     }
-    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
+    fn set_vault_chain(&mut self, tag: u64, chain: &ChainId) {
         assert!(
             self.vaults.insert(tag, *chain).is_none(),
             "a vault's chain is recorded once"
@@ -779,7 +779,7 @@ impl Node {
 
     /// What is locked of a token of this chain for `chain`.
     pub fn locked(&self, token: Tid, chain: &ChainId) -> Amount {
-        // (A chain whose id shares its first 16 bytes with the vault's
+        // (A chain whose id shares its first 8 bytes with the vault's
         // chain has no vault: nothing is locked for it.)
         if self.vaults.get(&vault_tag(chain)) != Some(chain) {
             return 0;

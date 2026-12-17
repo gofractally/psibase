@@ -17,7 +17,7 @@
 #![allow(non_snake_case)]
 
 use crate::{Address, Wrapper};
-use crate::{Kind, Terms, TransferFlags};
+use crate::{Kind, Tag, Terms, TransferFlags};
 use client_state_audit::{Budget, Faults, Host, Outcome, Report, Scenario, Step, Subsets};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::{account, AccountNumber, Chain, Memo, Push};
@@ -75,8 +75,17 @@ fn waiting(chain: &Chain, token: u32, sender: AccountNumber, receiver: AccountNu
         trustee: sender,
         beneficiary: receiver,
         kind: Kind(1),
-        tag: row["tag"].as_str().unwrap().to_string(),
+        tag: tag_of(&row["tag"]),
     }
+}
+
+/// A tag as an answer written as text has it: bare where a JSON number
+/// holds it exactly, else its decimal digits in quotes.
+fn tag_of(value: &serde_json::Value) -> Tag {
+    Tag(match value {
+        serde_json::Value::String(digits) => digits.parse().expect("a tag's digits"),
+        other => other.as_u64().expect("a tag is a number"),
+    })
 }
 
 /// The addresses of every transfer of `sender`'s that waits for `receiver`, as the chain lists them.
@@ -106,7 +115,7 @@ fn all_waiting(
             trustee: sender,
             beneficiary: receiver,
             kind: Kind(1),
-            tag: node["tag"].as_str().unwrap().to_string(),
+            tag: tag_of(&node["tag"]),
         })
         .collect()
 }
@@ -137,14 +146,17 @@ fn accept_all(
                     TOKENS,
                     &format!(
                         "query {{ address(tokenId: {token}, trustee: \"{sender}\", beneficiary: \"{receiver}\", kind: 1, tag: \"{}\") {{ amount }} }}",
-                        from.tag
+                        from.tag.0
                     ),
                     &login,
                 )
                 .unwrap();
-            let amount: u64 = reply["data"]["address"]["amount"]
-                .as_str()
-                .unwrap_or_else(|| panic!("no amount at {}: {reply}", from.tag))
+            assert!(
+                !reply["data"]["address"]["amount"].is_null(),
+                "no amount at {}: {reply}",
+                from.tag.0
+            );
+            let amount: u64 = crate::tests::digits(&reply["data"]["address"]["amount"])
                 .parse()
                 .unwrap();
             assert!(amounts.contains(&amount), "{amount} waits and was not sent");

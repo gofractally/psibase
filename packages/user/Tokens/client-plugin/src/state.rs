@@ -52,16 +52,16 @@ pub struct Waiting {
     pub token_id: u32,
     pub creditor: String,
     pub debitor: String,
-    pub tag: String,
+    pub tag: u64,
     pub amount: String,
     pub memo: String,
     pub frozen: bool,
 }
-table!(Waiting, transient, (u32, String, String, String), |row| (
+table!(Waiting, transient, (u32, String, String, u64), |row| (
     row.token_id,
     row.creditor.clone(),
     row.debitor.clone(),
-    row.tag.clone()
+    row.tag
 ));
 
 /// What another account holds for the user (not a waiting transfer).
@@ -70,17 +70,17 @@ pub struct HeldRow {
     pub token_id: u32,
     pub custodian: String,
     pub kind: u8,
-    pub tag: String,
+    pub tag: u64,
     pub amount: String,
     pub withdrawable: bool,
     pub whole_only: bool,
     pub frozen: bool,
 }
-table!(HeldRow as "Held", transient, (u32, String, u8, String), |row| (
+table!(HeldRow as "Held", transient, (u32, String, u8, u64), |row| (
     row.token_id,
     row.custodian.clone(),
     row.kind,
-    row.tag.clone()
+    row.tag
 ));
 
 /// One row: whether what the tables say is current.
@@ -156,18 +156,16 @@ table!(Reader, persistent, (String, String), |row| (
     row.app.clone()
 ));
 
-/// What this device recorded of a sub-account when it was made or named
-/// here, by its tag: its type (the chain forgets an emptied one), and its
-/// name. The name is needed only for a tag that is not the name itself
-/// (one an older wallet made by hashing the name): today the name IS the
-/// tag (`api::tag_of_name`) and is read back from the ledger.
+/// What this device recorded of a sub-account when it was made here, by
+/// its tag: its type, which the chain forgets when the sub-account is
+/// emptied and gone. (Its name is not kept: the tag is the name's code,
+/// `api::tag_of_name`, and the name is read back from it.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct SubName {
-    pub tag: String,
-    pub name: String,
+    pub tag: u64,
     pub kind: u8,
 }
-table!(SubName, persistent, String, |row| row.tag.clone());
+table!(SubName, persistent, u64, |row| row.tag);
 
 /// What another app asked that the user decides in the wallet's own view.
 /// Kept by the host, so that it is still there if the program (or a
@@ -211,11 +209,12 @@ pub struct Place {
     pub trustee: String,
     pub beneficiary: String,
     pub kind: u8,
-    pub tag: String,
+    pub tag: u64,
 }
 
 impl Place {
-    /// One text for a key: "trustee.beneficiary.kind.tag".
+    /// One text for a key: "trustee.beneficiary.kind.tag" (the tag in
+    /// decimal digits, 0 for none).
     pub fn key(&self) -> String {
         format!(
             "{}.{}.{}.{}",
@@ -322,7 +321,7 @@ struct State {
     /// events have taken the row away its mark is never read again (a
     /// waiting transfer's tag is its own, and does not come back); it is
     /// a few bytes that stay until the plugin is loaded anew.
-    settling: std::collections::BTreeSet<(u32, String, String, String)>,
+    settling: std::collections::BTreeSet<(u32, String, String, u64)>,
     /// The tokens the user issues are to be read again.
     issued_stale: bool,
     /// They were read at least once.
@@ -505,7 +504,7 @@ pub fn rows_by_token() -> BTreeMap<u32, Vec<(api::Address, String)>> {
                 trustee: logic::account_name(addr.trustee),
                 beneficiary: logic::account_name(addr.beneficiary),
                 kind: addr.kind,
-                tag: logic::tag_text(addr.tag),
+                tag: addr.tag,
                 name: String::new(),
             };
             rows.entry(*token)
@@ -564,7 +563,7 @@ fn waiting_row(line: &logic::PendingLine) -> Waiting {
         token_id: line.token_id,
         creditor: line.creditor.clone(),
         debitor: line.debitor.clone(),
-        tag: line.tag.clone(),
+        tag: line.tag,
         amount: line.amount.clone(),
         memo: line.memo.clone(),
         frozen: line.frozen,
@@ -576,7 +575,7 @@ fn held_row(line: &logic::HeldLine) -> HeldRow {
         token_id: line.token_id,
         custodian: line.custodian.clone(),
         kind: line.kind,
-        tag: line.tag.clone(),
+        tag: line.tag,
         amount: line.amount.clone(),
         withdrawable: line.withdrawable,
         whole_only: line.whole_only,
@@ -1206,13 +1205,13 @@ pub async fn watch(token: u32, on: bool) -> Result<()> {
 /// These waiting transfers are in a transaction that was just sent: each
 /// is `settling` from now, and the views are told (they read the list
 /// again from the plugin; nothing is asked of the node).
-pub fn settling_begins(rows: &[(u32, String, String, String)]) {
+pub fn settling_begins(rows: &[(u32, String, String, u64)]) {
     STATE.with(|s| s.borrow_mut().settling.extend(rows.iter().cloned()));
     told_of(rows);
 }
 
 /// Their transaction was not applied: they are as they were.
-pub fn settling_over(rows: &[(u32, String, String, String)]) {
+pub fn settling_over(rows: &[(u32, String, String, u64)]) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         for row in rows {
@@ -1229,12 +1228,12 @@ pub fn is_settling(row: &Waiting) -> bool {
             row.token_id,
             row.creditor.clone(),
             row.debitor.clone(),
-            row.tag.clone(),
+            row.tag,
         ))
     })
 }
 
-fn told_of(rows: &[(u32, String, String, String)]) {
+fn told_of(rows: &[(u32, String, String, u64)]) {
     let mut tokens: Vec<u32> = rows.iter().map(|row| row.0).collect();
     tokens.sort_unstable();
     tokens.dedup();

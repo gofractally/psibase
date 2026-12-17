@@ -62,7 +62,7 @@ pub struct MemLedger {
     pub transaction: u64,
     /// Where a waiting transfer's tag comes from. A test that plays
     /// against a real chain puts the chain's own tags here, in order.
-    pub tags: Vec<u128>,
+    pub tags: Vec<u64>,
     /// What counts as valid `data`. The chain asks psio whether it is
     /// pjson; this crate does not have psio, so by default anything that
     /// does not start with 0xff is taken to be. A test that plays against
@@ -83,7 +83,7 @@ pub struct MemLedger {
     /// transaction's id on a chain, and is another number every time a
     /// sequence is run; its place in this order is the same every time
     /// ([`MemLedger::rows_in_order`]).
-    pub tag_order: BTreeMap<u128, u64>,
+    pub tag_order: BTreeMap<u64, u64>,
     /// How many calls deep the action being run is, and the node's limit.
     pub depth: u32,
     /// How many writes there have been, and how many there had been
@@ -148,11 +148,12 @@ impl Default for MemLedger {
 
 /// What a waiting transfer's tag is in the model: a hash of the
 /// transaction and of what the transfer is about. Not the chain's.
-pub fn model_tag(transaction: u64, about: &[u8]) -> u128 {
-    let mut h: u128 = 0x6c62272e07bb014262b821756295c58d ^ u128::from(transaction);
-    for b in about {
-        h ^= u128::from(*b);
-        h = h.wrapping_mul(0x0000000001000000000000000000013b);
+pub fn model_tag(transaction: u64, about: &[u8]) -> u64 {
+    // (FNV-1a over the transaction's number and then the particulars.)
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in transaction.to_le_bytes().iter().chain(about) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
     }
     h | 1
 }
@@ -238,8 +239,8 @@ impl MemLedger {
     /// transaction ids and differ from one run to the next, so a choice
     /// by position among them is not the same choice every time.
     pub fn rows_in_order(&self, token: Tid) -> Vec<(Addr, Row)> {
-        let place = |tag: u128| match self.tag_order.get(&tag) {
-            Some(n) => (1u8, u128::from(*n)),
+        let place = |tag: u64| match self.tag_order.get(&tag) {
+            Some(n) => (1u8, *n),
             None => (0u8, tag),
         };
         let mut rows = self.rows_of(token);
@@ -554,7 +555,7 @@ impl Ledger for MemLedger {
     fn data_ok(&self, data: &[u8]) -> bool {
         (self.valid_data)(data)
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+    fn pending_tag(&mut self, about: &[u8]) -> u64 {
         let tag = if self.tags.is_empty() {
             model_tag(self.transaction, about)
         } else {
@@ -811,7 +812,7 @@ pub mod fuzz {
                 trustee: a,
                 beneficiary: account(r, c),
                 kind: r.below(20) as u8,
-                tag: r.below(3) as u128,
+                tag: r.below(3) as u64,
             },
         }
     }

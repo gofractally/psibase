@@ -13,7 +13,7 @@ use psibase::services::token_types::TokenName;
 /// is one byte on the chain and in a key, and has a name in this
 /// service's schema; its values and bits are documented on the type.
 pub use psibase::services::tokens::{
-    Kind, KindName, Orders, Proxies, Terms, TokenSettings, TransferFlags,
+    Kind, KindName, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags,
 };
 use psibase::AccountNumber;
 use tokens_core::ledger::Addr;
@@ -32,14 +32,22 @@ use tokens_core::ledger::Addr;
 /// The same address in two tokens is two rows.
 ///
 /// Refused as an address ("not an address"): an account number 0; a tag
-/// with kind 0; a kind from 4 to 15 (reserved); a tag that is not empty and not 32
-/// hex digits, or that is all zeros; kind 2 or 3 with two different
-/// accounts or with a tag.
+/// with kind 0; a kind from 4 to 15 (reserved); kind 2 or 3 with two
+/// different accounts or with a tag.
+///
+/// FIXED AND FINAL (`definition_will_not_change`): 25 bytes in PSSZ, with
+/// nothing before or between its members: the trustee's number (8 bytes),
+/// the beneficiary's (8), the kind (1), the tag (8), each little-endian.
+/// No member is ever added: other services keep it in their own rows and
+/// events. (`psibase::services::tokens::Address` is the same type as
+/// every caller has it; a test holds the two to the same bytes.)
 #[derive(
     Debug,
     Clone,
+    Copy,
     PartialEq,
     Eq,
+    Hash,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -47,6 +55,7 @@ use tokens_core::ledger::Addr;
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct Address {
     /// The account that keeps the funds. Only this account opens an
     /// address in its namespace (by its own transfer, its `setOrder`, or
@@ -73,13 +82,16 @@ pub struct Address {
     ///   it. This service gives these no meaning; the trustee's offer
     ///   (`setOffer`) or its opening transfer fixes the terms.
     pub kind: Kind,
-    /// Tells apart several addresses of one trustee, beneficiary and
-    /// kind: empty for none, or exactly 32 hex digits (16 bytes, not all
-    /// zero; either case is read, lower case is written). A tag needs a
-    /// kind other than 0. The tag of a waiting transfer is made by the
-    /// service (from the transaction's id and the transfer's own
-    /// particulars); every other tag is the trustee's choice.
-    pub tag: String,
+    /// THE TAG (`Tag`): one 64-bit number that tells apart several
+    /// addresses of one trustee, beneficiary and kind. 0 (`Tag::NONE`) is
+    /// "no tag"; there is no other "none". A tag needs a kind other than
+    /// 0. The tag of a waiting transfer is made by the service (the
+    /// first 8 bytes of a hash of the transaction's id and the transfer's
+    /// own particulars, until a later step gives every transfer a
+    /// sequence number, which is then its tag); every other tag is the
+    /// trustee's choice, and this service gives it no meaning. In text
+    /// (JSON) a tag is its decimal digits.
+    pub tag: Tag,
 }
 
 impl Address {
@@ -89,52 +101,29 @@ impl Address {
             trustee: account,
             beneficiary: account,
             kind: Kind::NONE,
-            tag: String::new(),
+            tag: Tag::NONE,
         }
     }
     /// The address as actions and events write it, from the rules' own
-    /// form (accounts as numbers, the tag as a 128-bit number).
+    /// form (the same four members as bare numbers).
     pub fn of(addr: &Addr) -> Address {
         Address {
             trustee: AccountNumber::new(addr.trustee),
             beneficiary: AccountNumber::new(addr.beneficiary),
             kind: Kind(addr.kind),
-            tag: tag_text(addr.tag),
+            tag: Tag(addr.tag),
         }
     }
-    /// The address in the rules' own form. `None`: the tag is not empty
-    /// and not 32 hex digits, or is 32 zeros (an action then aborts with
-    /// "not an address").
-    pub fn addr(&self) -> Option<Addr> {
-        Some(Addr {
+    /// The address in the rules' own form. (Every value of the type is
+    /// one; whether it is an address the rules take is theirs to say.)
+    pub const fn addr(&self) -> Addr {
+        Addr {
             trustee: self.trustee.value,
             beneficiary: self.beneficiary.value,
             kind: self.kind.0,
-            tag: tag_value(&self.tag)?,
-        })
+            tag: self.tag.0,
+        }
     }
-}
-
-/// A tag as text: empty for none, else 32 hex digits.
-pub fn tag_text(tag: u128) -> String {
-    if tag == 0 {
-        String::new()
-    } else {
-        format!("{tag:032x}")
-    }
-}
-
-/// A tag from its text: empty is 0 (no tag); else exactly 32 hex digits,
-/// most significant first. `None`: any other text, and 32 zeros (0 means
-/// "no tag" and is written as the empty text only).
-pub fn tag_value(text: &str) -> Option<u128> {
-    if text.is_empty() {
-        return Some(0);
-    }
-    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u128::from_str_radix(text, 16).ok().filter(|tag| *tag != 0)
 }
 
 impl From<Address> for psibase::services::tokens::Address {
@@ -208,6 +197,7 @@ impl From<psibase::services::tokens::Escrow> for Escrow {
 /// A TOKEN'S WHOLE NAME as `getName` answers it: its issuer, and the name
 /// the issuer gave it. Shown as `issuer.name`, and as the name alone
 /// where the name is its issuer's account name (`psi.psi` is `psi`).
+/// Fixed and final: 16 bytes in PSSZ (the issuer's number, the name's).
 #[derive(
     Debug,
     Clone,
@@ -220,6 +210,7 @@ impl From<psibase::services::tokens::Escrow> for Escrow {
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct IssuerName {
     /// The token's issuer: the account that created it.
     pub issuer: AccountNumber,
@@ -229,10 +220,12 @@ pub struct IssuerName {
 
 /// The key of one offer of a token (`setOffer`), as `sweep` takes it to
 /// remove the offer of a cancelled token. The token is `sweep`'s
-/// `token_id`.
+/// `token_id`. Fixed and final: 9 bytes in PSSZ (the trustee's number,
+/// the kind).
 #[derive(
     Debug,
     Clone,
+    Copy,
     PartialEq,
     Eq,
     psio::PsszPack,
@@ -242,6 +235,7 @@ pub struct IssuerName {
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct OfferKey {
     /// The account that made the offer.
     pub trustee: AccountNumber,
@@ -283,7 +277,7 @@ pub fn proof_key(token: u32, from_beneficiary: u64, to_beneficiary: u64) -> Vec<
 pub mod service {
     use crate::chain::Chain;
     use crate::tables::tables::*;
-    use crate::{Address, Kind, Orders, Proxies, Terms, TokenSettings, TransferFlags};
+    use crate::{Address, Kind, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags};
     use psibase::services::events;
     use psibase::services::token_types::{Precision, Quantity};
     use psibase::*;
@@ -310,10 +304,7 @@ pub mod service {
     }
 
     fn addr(address: &Address) -> Addr {
-        match address.addr() {
-            Some(addr) => addr,
-            None => abort_message(Error::BadAddress.message()),
-        }
+        address.addr()
     }
 
     /// What is at an address of a token, for `asker` (the one rule behind
@@ -335,8 +326,8 @@ pub mod service {
     /// Sets the service up: writes the settings row and declares, with the
     /// `events` service, the indexes of the stored history events
     /// (`transferred` by each of its four accounts, alone and with the
-    /// token; `transferred`, `tokenLog`, `dayclosed` by token; `accepted`
-    /// by token and by account). Run once at install. Anyone may call it;
+    /// token; `transferred`, `tokenLog`, `dayclosed` by token). Run once
+    /// at install. Anyone may call it;
     /// a second call does nothing. No event.
     #[action]
     fn init() {
@@ -367,8 +358,6 @@ pub mod service {
             add_index("tokenLog", 0);
             // A token's whole history, for an issuer that sees all.
             add_index("transferred", 0);
-            add_index("accepted", 0);
-            add_index("accepted", 1);
             // A token's days, for its series.
             add_index("dayclosed", 0);
         }
@@ -1443,12 +1432,7 @@ pub mod service {
     /// with flags 0 and terms 0.
     #[action]
     fn canReceive(token_id: u32, from: Address, to: Address) -> u8 {
-        match (from.addr(), to.addr()) {
-            (Some(from), Some(to)) => {
-                tokens_core::actions::can_receive(&mut reading(), token_id, &from, &to)
-            }
-            _ => 0,
-        }
+        tokens_core::actions::can_receive(&mut reading(), token_id, &from.addr(), &to.addr())
     }
 
     // The stored history, until the node's own history index is fed from
@@ -1468,10 +1452,19 @@ pub mod service {
     /// Columns: `token_id` the token; `a`, `b` trustee and beneficiary of
     /// the address the funds left; `c`, `d` trustee and beneficiary of
     /// the address they are at now; `from_kind`, `to_kind` the address
-    /// types; `from_tag`, `to_tag` the tags as text (empty, or 32 hex
-    /// digits); `amount` in the token's smallest unit; `flags` the
-    /// transfer's flags as sent (1 prove, 2 wait), or 128 for an
-    /// `issuerEvent`; `memo` and `data` as sent.
+    /// types; `from_tag`, `to_tag` the two tags (0 for none); `amount` in
+    /// the token's smallest unit; `flags` the transfer's flags as sent (1
+    /// prove, 2 wait), or 128 for an `issuerEvent`; `memo` and `data` as
+    /// sent.
+    ///
+    /// THE TWO TAG COLUMNS ARE SIGNED: each is the tag's 64 bits written
+    /// as an `i64` (`tag as i64`; a reader takes the tag back with `as
+    /// u64`). The stored history is read through SQLite, which has no
+    /// unsigned 64-bit number: an unsigned column from 2^63 up is read
+    /// back as a rounded floating-point number and cannot be sought by
+    /// its value, and half of all tags are that large. The same bits as
+    /// a signed number are read back and sought exactly. (This goes with
+    /// the stored history's move to tables of this service's own.)
     ///
     /// Stored by the node's history index and read through the query
     /// service (`history`, `tokenHistory`, `eventsOf`); it is streamed to
@@ -1486,8 +1479,8 @@ pub mod service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        from_tag: String,
-        to_tag: String,
+        from_tag: i64,
+        to_tag: i64,
         amount: u64,
         flags: u8,
         memo: String,
@@ -1506,13 +1499,6 @@ pub mod service {
     /// `account` is the account number 0 for all but 0. Indexed by token.
     #[event(history)]
     pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}
-
-    /// THE HISTORY EVENT OF AN ACCEPTANCE: `account` accepted the token,
-    /// agreeing to its issuer's terms (`accept`, or creating the token).
-    /// Once per account and token. Indexed by token and by account; read
-    /// through the query `accepted`.
-    #[event(history)]
-    pub fn accepted(token_id: u32, account: AccountNumber) {}
 
     /// THE HISTORY EVENT OF A DAY ON WHICH THE TOKEN MOVED: its totals as
     /// they stood at the close of `day` (days since 1970), emitted once,
@@ -1547,7 +1533,8 @@ pub mod service {
     /// share one namespace), emitted when the transfer asked
     /// for it or a standing order on the address it left does.
     /// The columns are those of the history event, less the flags and
-    /// `by`.
+    /// `by`; the two tags are `Tag`s here (8 bytes each, unsigned: this
+    /// record is read as bytes, by other chains, and never through SQL).
     ///
     /// It is given to the `merkle` service under the key `proof_key(token,
     /// b, d)` and kept `PROOF_DAYS` days. A MERKLE EVENT IS PUBLIC: who
@@ -1562,8 +1549,8 @@ pub mod service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        from_tag: String,
-        to_tag: String,
+        from_tag: Tag,
+        to_tag: Tag,
         amount: u64,
         memo: String,
         data: Vec<u8>,
@@ -1573,7 +1560,7 @@ pub mod service {
 
 /// Writes a history event to the stored history.
 pub(crate) mod stored {
-    use crate::{tag_text, Wrapper};
+    use crate::Wrapper;
     use psibase::AccountNumber;
     use tokens_core::events::Event;
 
@@ -1613,9 +1600,6 @@ pub(crate) mod stored {
                 ..
             } => {
                 log.tokenLog(token, kind, max_issued, n(issuer));
-            }
-            Event::Accepted { token, account, .. } => {
-                log.accepted(token, n(account));
             }
             Event::TokenFlagsSet { token, flags } => {
                 log.tokenLog(token, kind, flags as u64, n(0));
@@ -1677,8 +1661,8 @@ pub(crate) mod stored {
                     n(to.beneficiary),
                     from.kind,
                     to.kind,
-                    tag_text(from.tag),
-                    tag_text(to.tag),
+                    from.tag as i64,
+                    to.tag as i64,
                     amount,
                     flags,
                     memo,

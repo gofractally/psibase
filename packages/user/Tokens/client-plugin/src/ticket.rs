@@ -47,7 +47,7 @@ pub struct Context {
 /// it is shown ("12.5000 psi"), in the order the tokens first appear.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Claimable {
-    pub rows: Vec<(u32, String, String, String)>,
+    pub rows: Vec<(u32, String, u64, String)>,
     pub eligible: u32,
     pub sums: Vec<String>,
 }
@@ -57,7 +57,7 @@ pub struct Waits<'a> {
     pub token: u32,
     pub creditor: &'a str,
     pub debitor: &'a str,
-    pub tag: &'a str,
+    pub tag: u64,
     pub amount: &'a str,
     pub frozen: bool,
 }
@@ -94,7 +94,7 @@ pub fn claimable<'a>(
         out.rows.push((
             w.token,
             w.creditor.to_string(),
-            w.tag.to_string(),
+            w.tag,
             w.amount.to_string(),
         ));
         match totals.iter_mut().find(|(t, _)| t.id == w.token) {
@@ -131,6 +131,9 @@ pub fn claimable_words(c: &Claimable) -> String {
 
 pub const SIGN_IN: &str = "Sign in to use your wallet: this is done as your account.";
 pub const NO_SUCH_TOKEN: &str = "There is no such token.";
+/// What a form says of a tag that is neither a number nor a name.
+pub const NOT_A_TAG: &str =
+    "Not an escrow's tag: a tag is a number, or a name of lower-case letters, digits and hyphens.";
 pub const NOT_A_TOKEN: &str = "A token is its number, or its issuer's name of it.";
 pub const NOT_AN_ACCOUNT: &str = "That is not an account name.";
 pub const OWN_ACCOUNT: &str = "That is your own account.";
@@ -683,7 +686,9 @@ impl<'a> Build<'a> {
         let problem = if typed.is_empty() || typed == "-" {
             None
         } else {
-            api::name_refusal(typed).map(|why| format!("A sub-account's name: {why}."))
+            api::typed_name(typed)
+                .err()
+                .map(|why| format!("A sub-account's name: {why}."))
         };
         self.push(name, label, optional, problem);
     }
@@ -886,9 +891,11 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             if deposit {
                 b.memo();
             } else {
-                let problem = (!draft.tag.is_empty()
-                    && crate::logic::tag_value(&draft.tag).is_none())
-                .then(|| "Not an escrow's tag.".to_string());
+                // (As typed, or as a row gave it: nothing, a number or a
+                // name; what is typed is lower-cased before it is read.)
+                let problem = api::typed_tag(&draft.tag)
+                    .err()
+                    .map(|_| NOT_A_TAG.to_string());
                 b.push("tag", "Tag", true, problem);
             }
             form.note = match (deposit, terms) {
@@ -1149,7 +1156,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 form.draft.amount = amount;
             }
             b.push("option", "Keep", true, None).placeholder = "y or n".to_string();
-            form.note = "Name: up to 16 bytes, kept on the chain as written. Amount: what to put in it now. Keep: y stays at 0 when emptied; n: gone when empty.".to_string();
+            form.note = "Name: up to 18 lower-case letters, digits and hyphens, starting with a letter. Amount: what to put in it now. Keep: y stays at 0 when emptied; n: gone when empty.".to_string();
         }
         kind::PUT_IN | kind::TAKE_OUT => {
             b.sub_name("name", "Name", false);
@@ -1177,7 +1184,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                     if address.is_own() {
                         "your balance".to_string()
                     } else if address.trustee == ctx.user {
-                        match api::name_of_tag(&address.tag) {
+                        match api::name_of_tag(address.tag) {
                             Some(name) => format!("your account \"{name}\""),
                             None => format!("your account with the tag {}", address.tag),
                         }

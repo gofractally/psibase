@@ -115,7 +115,7 @@ pub mod service {
         check(
             address.trustee == address.beneficiary
                 && address.kind == tokens::Kind::NONE
-                && address.tag.is_empty(),
+                && address.tag.is_none(),
             "bk-issuer: this token is held in balances only",
         );
         address.trustee

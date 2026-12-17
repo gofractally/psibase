@@ -72,7 +72,7 @@ mod service {
                     token_id,
                     beneficiary: account(&q, "beneficiary"),
                     kind: tokens::Kind(number(&q, "kind").unwrap_or(0)),
-                    tag: q.get("tag").cloned().unwrap_or_default(),
+                    tag: tokens::Tag(number(&q, "tag").unwrap_or(0)),
                 });
                 let page = r_tokens::Wrapper::call().heldBy(trustee, after, limit);
                 let rows: Vec<serde_json::Value> = page
@@ -81,7 +81,7 @@ mod service {
                     .map(|r| {
                         serde_json::json!({
                             "token": r.token_id, "beneficiary": r.beneficiary.to_string(), "kind": r.kind,
-                            "tag": r.tag, "amount": r.amount, "terms": r.terms, "orders": r.orders,
+                            "tag": r.tag.0.to_string(), "amount": r.amount, "terms": r.terms, "orders": r.orders,
                         })
                     })
                     .collect();
@@ -91,7 +91,7 @@ mod service {
                 trustee,
                 number(&q, "token"),
                 number(&q, "kind").map(tokens::Kind),
-                q.get("tag").cloned(),
+                number(&q, "tag").map(tokens::Tag),
                 number(&q, "after").unwrap_or(0),
                 limit,
             ),
@@ -100,7 +100,7 @@ mod service {
                     trustee,
                     beneficiary: account(&q, "beneficiary"),
                     kind: tokens::Kind(number(&q, "kind").unwrap_or(0)),
-                    tag: q.get("tag").cloned().unwrap_or_default(),
+                    tag: tokens::Tag(number(&q, "tag").unwrap_or(0)),
                 };
                 let amount =
                     tokens::Wrapper::call().getEscrow(number(&q, "token").unwrap_or(0), address);

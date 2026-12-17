@@ -289,7 +289,7 @@ impl View {
         let mut h = Holding::default();
         for ((_, addr), row) in self.rows.range(
             (token, Addr::tagged(0, 0, 0, 0))
-                ..=(token, Addr::tagged(u64::MAX, u64::MAX, u8::MAX, u128::MAX)),
+                ..=(token, Addr::tagged(u64::MAX, u64::MAX, u8::MAX, u64::MAX)),
         ) {
             if addr.is_own() {
                 h.own = row.amount;
@@ -543,7 +543,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(13)
+        w.u8(14)
             .u64(self.me)
             .u32(self.block)
             .u32(self.since)
@@ -551,7 +551,7 @@ impl View {
         for end in [self.reach.mine, self.reach.held] {
             match end {
                 Some((token, account, kind, tag)) => {
-                    w.u8(1).u32(token).u64(account).u8(kind).u128(tag)
+                    w.u8(1).u32(token).u64(account).u8(kind).u64(tag)
                 }
                 None => w.u8(0),
             };
@@ -587,7 +587,7 @@ impl View {
                 .u64(a.trustee)
                 .u64(a.beneficiary)
                 .u8(a.kind)
-                .u128(a.tag);
+                .u64(a.tag);
             w.u64(row.amount).u8(row.terms).u8(row.orders);
         }
         w.0
@@ -595,7 +595,7 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 13 {
+        if r.u8()? != 14 {
             return None;
         }
         let mut v = View {
@@ -609,7 +609,7 @@ impl View {
         fn end(r: &mut Reader<'_>) -> Option<Option<RowKey>> {
             match r.u8()? {
                 0 => Some(None),
-                1 => Some(Some((r.u32()?, r.u64()?, r.u8()?, r.u128()?))),
+                1 => Some(Some((r.u32()?, r.u64()?, r.u8()?, r.u64()?))),
                 _ => None,
             }
         }
@@ -645,7 +645,7 @@ impl View {
                 trustee: r.u64()?,
                 beneficiary: r.u64()?,
                 kind: r.u8()?,
-                tag: r.u128()?,
+                tag: r.u64()?,
             };
             let row = Row {
                 amount: r.u64()?,

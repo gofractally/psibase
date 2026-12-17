@@ -3301,7 +3301,7 @@ impl Ledger for Counting<'_> {
     fn data_ok(&self, data: &[u8]) -> bool {
         self.l.data_ok(data)
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+    fn pending_tag(&mut self, about: &[u8]) -> u64 {
         self.read(Key::Transaction);
         self.l.pending_tag(about)
     }

@@ -147,9 +147,9 @@ pub struct Addr {
     pub beneficiary: Account,
     /// `kind`: the escrow's type; 0 for none.
     pub kind: u8,
-    /// 16 bytes that tell escrows of one trustee, beneficiary and type
-    /// apart; 0 for none.
-    pub tag: u128,
+    /// One 64-bit number that tells escrows of one trustee, beneficiary
+    /// and type apart; 0 for none (there is no other "none").
+    pub tag: u64,
 }
 
 impl Addr {
@@ -170,7 +170,7 @@ impl Addr {
             tag: 0,
         }
     }
-    pub const fn tagged(trustee: Account, beneficiary: Account, kind: u8, tag: u128) -> Addr {
+    pub const fn tagged(trustee: Account, beneficiary: Account, kind: u8, tag: u64) -> Addr {
         Addr {
             trustee,
             beneficiary,
@@ -366,10 +366,13 @@ pub trait Ledger {
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> crate::Result<Reply>;
     /// Whether `data` is valid pjson.
     fn data_ok(&self, data: &[u8]) -> bool;
-    /// The tag of a transfer that waits: 16 bytes of a hash of the id of
-    /// the transaction being run and `about`, never 0. The same for the
-    /// same transaction and the same `about`, different otherwise.
-    fn pending_tag(&mut self, about: &[u8]) -> u128;
+    /// The tag of a transfer that waits: the first 8 bytes of a hash of
+    /// the id of the transaction being run and `about`, never 0. The same
+    /// for the same transaction and the same `about`; otherwise different
+    /// but for a collision of 64 bits. (A LATER STEP REPLACES THE SOURCE:
+    /// every transfer is then given a sequence number by the chain, and
+    /// a waiting transfer's tag is that number.)
+    fn pending_tag(&mut self, about: &[u8]) -> u64;
 
     /// Emits an event to its readers.
     fn emit(&mut self, audience: Audience, event: Event);
@@ -460,7 +463,7 @@ pub fn take_rows<K, T>(
 
 /// The key of a row in one of its two accounts' lists: token, the OTHER
 /// account of the address, kind, tag.
-pub type RowKey = (Tid, Account, u8, u128);
+pub type RowKey = (Tid, Account, u8, u64);
 
 /// Where a row is in its beneficiary's list.
 pub const fn mine_key(token: Tid, addr: &Addr) -> RowKey {

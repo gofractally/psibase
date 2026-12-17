@@ -42,7 +42,8 @@
 //! WHAT THE DISPATCHER DOES NOT GIVE, and how it is done here:
 //! - a root with fewer fields than the schema: a query names a field by its
 //!   place, so the fields here are in the service's places, and a place
-//!   whose field is not held has a stand-in (`address`, `offer`). A query
+//!   whose field is not held has a stand-in (`address`, `addresses`,
+//!   `offer`). A query
 //!   that uses a field after the last one here, or a stand-in, is refused
 //!   by the dispatcher before any resolver runs: a miss.
 //! - a resolver that says "not held" and ends the run: there is none (an
@@ -54,8 +55,10 @@
 
 // (The types are spelled as the query service spells them: a field's
 // signature is made of the text of its type.)
-use tokens::{Kind, KindName, Orders, Proxies, Terms, TokenSettings};
-use psibase::AccountNumber;
+use psibase::services::token_types::Precision;
+use psibase::services::tokens::{Amount, TokenId};
+use psibase::{AccountNumber, TimePointSec};
+use tokens::{Kind, KindName, Orders, Proxies, Tag, Terms, TokenSettings};
 use psio::graphql::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -154,23 +157,19 @@ fn miss_token(id: Tid) {
     });
 }
 
-fn name(account: u64) -> String {
-    AccountNumber::new(account).to_string()
-}
-
 /// A token's public details: the query service's `Token`, member for member.
 #[derive(psio::GraphqlObject)]
 pub struct Token {
-    pub id: u32,
-    pub precision: u8,
+    pub id: TokenId,
+    pub precision: Precision,
     pub flags: TokenSettings,
     pub proxies: Proxies,
     pub may_proxy: Proxies,
-    pub cancelled: u32,
-    pub issuer: String,
-    pub issued: String,
-    pub retired: String,
-    pub max_issued: String,
+    pub cancelled: Option<TimePointSec>,
+    pub issuer: AccountNumber,
+    pub issued: Amount,
+    pub retired: Amount,
+    pub max_issued: Amount,
     pub icon: Option<psibase::services::token_types::ContentId>,
     pub name: Option<psibase::services::token_types::TokenName>,
     pub label: String,
@@ -178,17 +177,19 @@ pub struct Token {
 
 impl Token {
     fn new(id: u32, info: &TokenInfo) -> Token {
+        let issuer = AccountNumber::new(info.issuer);
         Token {
-            id,
-            precision: info.precision,
+            id: TokenId(id),
+            precision: Precision::new(info.precision).unwrap_or_else(|_| Precision::new(0).unwrap()),
             flags: TokenSettings(info.flags),
             proxies: Proxies(info.proxies),
             may_proxy: Proxies(info.may_proxy),
-            cancelled: info.cancelled,
-            issuer: name(info.issuer),
-            issued: info.issued.to_string(),
-            retired: info.retired.to_string(),
-            max_issued: info.max_issued.to_string(),
+            cancelled: (info.cancelled != 0)
+                .then(|| TimePointSec::from_ticks(i64::from(info.cancelled))),
+            issuer,
+            issued: Amount::new(info.issued),
+            retired: Amount::new(info.retired),
+            max_issued: Amount::new(info.max_issued),
             icon: info
                 .icon
                 .map(psibase::services::token_types::ContentId::new),
@@ -196,7 +197,7 @@ impl Token {
                 .name
                 .filter(|n| n.text().is_some())
                 .map(|n| psibase::services::token_types::TokenName::new(n.number())),
-            label: tokens_core::name::label(&name(info.issuer), info.name.as_ref(), id),
+            label: tokens_core::name::label(&issuer.to_string(), info.name.as_ref(), id),
         }
     }
 
@@ -234,13 +235,13 @@ impl Token {
 #[derive(psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct AddressRow {
-    pub token_id: u32,
-    pub trustee: String,
-    pub beneficiary: String,
+    pub token_id: TokenId,
+    pub trustee: AccountNumber,
+    pub beneficiary: AccountNumber,
     pub kind: Kind,
     pub kind_name: Option<KindName>,
-    pub tag: String,
-    pub amount: String,
+    pub tag: Tag,
+    pub amount: Amount,
     pub terms: Terms,
     pub orders: Orders,
 }
@@ -248,13 +249,13 @@ pub struct AddressRow {
 impl AddressRow {
     fn new(token_id: u32, addr: &Addr, row: &Row) -> AddressRow {
         AddressRow {
-            token_id,
-            trustee: name(addr.trustee),
-            beneficiary: name(addr.beneficiary),
+            token_id: TokenId(token_id),
+            trustee: AccountNumber::new(addr.trustee),
+            beneficiary: AccountNumber::new(addr.beneficiary),
             kind: Kind(addr.kind),
             kind_name: Kind(addr.kind).name(),
-            tag: tokens::tag_text(addr.tag),
-            amount: row.amount.to_string(),
+            tag: Tag(addr.tag),
+            amount: Amount::new(row.amount),
             terms: Terms(row.terms),
             orders: Orders(row.orders),
         }
@@ -264,7 +265,7 @@ impl AddressRow {
 #[psio::graphql_object(complex)]
 impl AddressRow {
     fn token(&self) -> Option<Token> {
-        Token::held(self.token_id)
+        Token::held(self.token_id.0)
     }
 }
 
@@ -356,21 +357,21 @@ impl Query {
     fn mine(
         &self,
         user: AccountNumber,
-        tokenId: Option<u32>,
+        tokenId: Option<TokenId>,
         trustee: Option<AccountNumber>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> Answer<Connection<AddressRow>> {
-        let within = match (tokenId, trustee.map(|trustee| trustee.value)) {
+        let within = match (tokenId.map(|id| id.0), trustee.map(|trustee| trustee.value)) {
             (Some(token), Some(trustee)) => Some((
-                Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u128::MAX)),
-                Bound::Included((token, trustee, u8::MAX, u128::MAX)),
+                Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u64::MAX)),
+                Bound::Included((token, trustee, u8::MAX, u64::MAX)),
             )),
             (Some(token), None) => Some((
                 Bound::Included((token, 0, 0, 0)),
-                Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                Bound::Included((token, u64::MAX, u8::MAX, u64::MAX)),
             )),
             (None, Some(_)) => None,
             (None, None) => Some((Bound::Unbounded, Bound::Unbounded)),
@@ -391,16 +392,16 @@ impl Query {
     fn heldByMe(
         &self,
         user: AccountNumber,
-        tokenId: Option<u32>,
+        tokenId: Option<TokenId>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
     ) -> Answer<Connection<AddressRow>> {
-        let within = match tokenId {
+        let within = match tokenId.map(|id| id.0) {
             Some(token) => (
                 Bound::Included((token, 0, 0, 0)),
-                Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                Bound::Included((token, u64::MAX, u8::MAX, u64::MAX)),
             ),
             None => (Bound::Unbounded, Bound::Unbounded),
         };
@@ -423,14 +424,20 @@ impl Query {
         None
     }
 
+    /// (The service's `addresses`: not held.)
+    fn addresses(&self) -> Option<u8> {
+        miss();
+        None
+    }
+
     /// (The service's `offer`: not held.)
     fn offer(&self) -> Option<Terms> {
         miss();
         None
     }
 
-    fn token(&self, tokenId: u32) -> Option<Token> {
-        Token::held(tokenId)
+    fn token(&self, tokenId: TokenId) -> Option<Token> {
+        Token::held(tokenId.0)
     }
 }
 

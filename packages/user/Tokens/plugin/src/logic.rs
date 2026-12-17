@@ -233,13 +233,9 @@ pub fn held_through(view: &View, which: List) -> Option<String> {
 
 /// A row's key in one of its two accounts' lists as the service writes a
 /// cursor: `token/account/kind/tag`, the account being the OTHER one of
-/// the address (the trustee in `mine`, the beneficiary in `heldByMe`).
+/// the address (the trustee in `mine`, the beneficiary in `heldByMe`); the tag in decimal digits, 0 for none.
 pub fn row_cursor((token, other, kind, tag): &RowKey) -> String {
-    format!(
-        "{token}/{}/{kind}/{}",
-        AccountNumber::new(*other),
-        tag_text(*tag)
-    )
+    format!("{token}/{}/{kind}/{tag}", AccountNumber::new(*other))
 }
 
 /// A page of one of the user's lists past what a view holds: `first` rows
@@ -336,13 +332,14 @@ pub fn custody_query(user: &str, token: u32, custodian: &str, kind: u8) -> Resul
     }
     Ok(format!(
         "query {{ offer(tokenId: {token}, account: \"{custodian}\", kind: {kind}) \
-         address(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"\") {{ amount terms orders }} \
+         address(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"0\") {{ amount terms orders }} \
          token(tokenId: {token}) {{ precision }} }}"
     ))
 }
 
 #[derive(Deserialize)]
 struct CustodyRowJson {
+    #[serde(deserialize_with = "digits")]
     amount: String,
     terms: u8,
     orders: u8,
@@ -396,7 +393,7 @@ pub fn custody_from_json(json: &str) -> Result<Custody> {
 pub fn balance_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
     Ok(format!(
-        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") \
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"0\") \
          {{ amount token {{ {TOKEN_FIELDS} }} }} }}"
     ))
 }
@@ -411,7 +408,7 @@ pub fn address_query(token: u32, addr: &Addr) -> String {
         AccountNumber::new(addr.trustee),
         AccountNumber::new(addr.beneficiary),
         addr.kind,
-        tag_text(addr.tag)
+        addr.tag
     )
 }
 
@@ -448,15 +445,15 @@ pub fn address_from_json(json: &str) -> Result<AddressData> {
     })
 }
 
-/// An address as a person or a page names it: two account names, a kind
-/// and a tag (empty, or 32 hex digits). Unissued and retired are the
-/// token's own and are not named here.
-pub fn address(trustee: &str, beneficiary: &str, kind: u8, tag: &str) -> Result<Addr> {
+/// An address as a page names it: two account names, a kind and a tag
+/// (0 for none). Unissued and retired are the token's own and are not
+/// named here.
+pub fn address(trustee: &str, beneficiary: &str, kind: u8, tag: u64) -> Result<Addr> {
     let addr = Addr {
         trustee: account(trustee)?.value,
         beneficiary: account(beneficiary)?.value,
         kind,
-        tag: tag_value(tag).ok_or_else(|| query_error("a tag is empty or 32 hex digits"))?,
+        tag,
     };
     if addr.is_of_token() || (addr.tag != 0 && addr.kind == kind::NONE) {
         return Err(query_error("not an address"));
@@ -495,12 +492,18 @@ pub struct TokenStatsData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StatsJson {
+    #[serde(deserialize_with = "digits")]
     transfers: String,
+    #[serde(deserialize_with = "digits")]
     volume: String,
+    #[serde(deserialize_with = "digits")]
     custody_moves: String,
+    #[serde(deserialize_with = "digits")]
     custody_volume: String,
     holders: u32,
+    #[serde(deserialize_with = "digits")]
     issued: String,
+    #[serde(deserialize_with = "digits")]
     retired: String,
     day: u32,
 }
@@ -638,7 +641,7 @@ impl Standing {
 pub fn acceptance_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
     Ok(format!(
-        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") {{ amount terms }} \
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"0\") {{ amount terms }} \
          holder(tokenId: {token}, account: \"{user}\") token(tokenId: {token}) {{ {TOKEN_FIELDS} }} }}"
     ))
 }
@@ -706,6 +709,7 @@ impl Acceptance {
 #[derive(Deserialize)]
 struct AmountJson {
     #[allow(dead_code)]
+    #[serde(deserialize_with = "digits")]
     amount: String,
     /// The row's terms; a row read through its issuer's contract may say
     /// none.
@@ -716,7 +720,8 @@ struct AmountJson {
 #[derive(Deserialize)]
 struct AcceptanceData {
     address: Option<AmountJson>,
-    holder: u8,
+    #[serde(deserialize_with = "standing")]
+    holder: Standing,
     token: Option<TokenJson>,
 }
 
@@ -730,7 +735,7 @@ pub fn acceptance_from_json(json: &str) -> Result<Acceptance> {
         token_id,
         info,
         accepted: data.address.is_some(),
-        standing: Standing::of(data.holder)?,
+        standing: data.holder,
         state: data
             .address
             .as_ref()
@@ -749,11 +754,12 @@ pub fn holder_query(token: u32, account_name: &str) -> Result<String> {
 
 #[derive(Deserialize)]
 struct HolderData {
-    holder: u8,
+    #[serde(deserialize_with = "standing")]
+    holder: Standing,
 }
 
 pub fn holder_from_json(json: &str) -> Result<Standing> {
-    Standing::of(data::<HolderData>(json)?.holder)
+    Ok(data::<HolderData>(json)?.holder)
 }
 
 /// A page of the holders of a token, for its issuer, where the token was
@@ -798,6 +804,7 @@ pub struct HoldersPage {
 #[derive(Deserialize)]
 struct HolderRowJson {
     trustee: String,
+    #[serde(deserialize_with = "digits")]
     amount: String,
     orders: u8,
 }
@@ -966,7 +973,7 @@ pub fn first_fuel_query(user: &str, token: u32) -> Result<String> {
     }
     let user = account(user)?;
     Ok(format!(
-        "query {{ history(trustee: \"{BILLING_SERVICE}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"\", user: \"{user}\", first: 1, tokenId: {token}) \
+        "query {{ history(trustee: \"{BILLING_SERVICE}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\", user: \"{user}\", first: 1, tokenId: {token}) \
          {{ edges {{ cursor node {{ block {{ blockTime }} {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
 }
@@ -986,7 +993,7 @@ pub fn first_fuel_from_json(json: &str, user: &str, token: u32) -> Result<Option
         || node.c != BILLING_SERVICE
         || node.d != user
         || node.to_kind != FUEL_KIND
-        || !node.to_tag.chars().all(|c| c == '0')
+        || node.to_tag != 0
     {
         return Ok(None);
     }
@@ -1009,7 +1016,7 @@ fn history_of_query(
             AccountNumber::new(at.trustee),
             AccountNumber::new(at.beneficiary),
             at.kind,
-            tag_text(at.tag)
+            at.tag
         );
     }
     if token != 0 {
@@ -1084,7 +1091,7 @@ pub fn escrow_to_set_up(
     me: &str,
     beneficiary: &str,
     kind: u8,
-    tag: &str,
+    tag: u64,
     terms: &TermsData,
     order: bool,
 ) -> Result<(Addr, u8)> {
@@ -1105,13 +1112,13 @@ pub fn escrow_to_set_up(
 /// The escrow of the user's own that funds are set aside in: its address
 /// `{me, beneficiary, kind, tag}` and the `terms` byte of the transfer
 /// (0: nothing stated). Refused in words where the service would refuse
-/// it: a kind that is not the user's to use, a tag that is not one, terms
+/// it: a kind that is not the user's to use, terms
 /// under which nobody could take the funds out.
 pub fn escrow_to_set_aside(
     me: &str,
     beneficiary: &str,
     kind: u8,
-    tag: &str,
+    tag: u64,
     terms: Option<&TermsData>,
 ) -> Result<(Addr, u8)> {
     if kind < kind::FIRST_FREE {
@@ -1136,7 +1143,8 @@ pub struct AddressLine {
     pub trustee: String,
     pub beneficiary: String,
     pub kind: u8,
-    pub tag: String,
+    /// The address's tag; 0 for none.
+    pub tag: u64,
     pub amount: String,
     pub terms: TermsData,
     /// The token's issuer has frozen it.
@@ -1224,7 +1232,7 @@ pub fn address_page(view: &View, block: u32, precision: u8, memos: &Memos) -> Ad
             trustee: account_name(addr.trustee),
             beneficiary: account_name(addr.beneficiary),
             kind: addr.kind,
-            tag: tag_text(addr.tag),
+            tag: addr.tag,
             amount: decimal::format(row.amount, precision),
             terms: terms_of(row.terms),
             frozen: row.orders & orders::FROZEN != 0,
@@ -1277,7 +1285,7 @@ pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String
                 name(addr.trustee),
                 name(addr.beneficiary),
                 kind::WAITING,
-                tag_text(addr.tag)
+                addr.tag
             )
         })
         .collect();
@@ -1288,7 +1296,8 @@ pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String
 #[serde(rename_all = "camelCase")]
 struct SentJson {
     to_kind: u8,
-    to_tag: String,
+    #[serde(deserialize_with = "number_64")]
+    to_tag: u64,
     memo: String,
 }
 
@@ -1310,7 +1319,7 @@ pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
             .map(|edge| &edge.node);
         // The first event of the address is the one that made it.
         if let Some(sent) = sent.filter(|sent| {
-            sent.to_kind == kind::WAITING && tag_value(&sent.to_tag) == Some(key.1.tag)
+            sent.to_kind == kind::WAITING && sent.to_tag == key.1.tag
         }) {
             memos.insert(*key, sent.memo.clone());
         }
@@ -1395,7 +1404,7 @@ impl Live {
         for _ in 0..u32_of(&mut rest)? {
             let token = u32_of(&mut rest)?;
             let (trustee, beneficiary) = (u64_of(&mut rest)?, u64_of(&mut rest)?);
-            let tag = u128::from_le_bytes(take(&mut rest, 16)?.try_into().ok()?);
+            let tag = u64_of(&mut rest)?;
             let length = u32_of(&mut rest)? as usize;
             let memo = String::from_utf8(take(&mut rest, length)?.to_vec()).ok()?;
             memos.insert(
@@ -1448,11 +1457,14 @@ pub struct TokenJson {
     proxies: u8,
     #[serde(default)]
     may_proxy: u8,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "seconds")]
     cancelled: u32,
     issuer: String,
+    #[serde(deserialize_with = "digits")]
     issued: String,
+    #[serde(deserialize_with = "digits")]
     retired: String,
+    #[serde(deserialize_with = "digits")]
     max_issued: String,
     /// The icon's handle as the content id's text; null for none.
     #[serde(default)]
@@ -1500,7 +1512,9 @@ struct AddressJson {
     trustee: String,
     beneficiary: String,
     kind: u8,
-    tag: String,
+    #[serde(deserialize_with = "number_64")]
+    tag: u64,
+    #[serde(deserialize_with = "digits")]
     amount: String,
     terms: u8,
     orders: u8,
@@ -1513,7 +1527,7 @@ impl AddressJson {
             trustee: account_value(&self.trustee)?,
             beneficiary: account_value(&self.beneficiary)?,
             kind: self.kind,
-            tag: tag_value(&self.tag).ok_or_else(|| query_error("bad tag"))?,
+            tag: self.tag,
         })
     }
     fn row(&self) -> Result<Row> {
@@ -1634,30 +1648,82 @@ fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result
     Ok(view)
 }
 
-/// A tag as text: empty for none, else 32 hex digits.
-pub fn tag_text(tag: u128) -> String {
-    if tag == 0 {
-        String::new()
-    } else {
-        format!("{tag:032x}")
+/// A 64-bit number as the query service's answer has it in JSON (a tag):
+/// bare where a JSON number holds it exactly (up to 2^53 - 1), else its
+/// decimal digits in quotes. Either is read.
+fn number_64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u64, D::Error> {
+    use serde::de::Error;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Bare(u64),
+        Digits(String),
+    }
+    match Written::deserialize(deserializer)? {
+        Written::Bare(number) => Ok(number),
+        Written::Digits(digits) => digits
+            .parse()
+            .map_err(|_| D::Error::custom(format!("not a 64-bit number: {digits}"))),
     }
 }
 
-pub fn tag_value(text: &str) -> Option<u128> {
-    if text.is_empty() {
-        return Some(0);
+/// A WHOLE NUMBER AS AN ANSWER WRITTEN AS TEXT HAS IT (an `Amount`, a
+/// `Volume`, a count), as its digits: the digits in a string, which is
+/// an amount's and a volume's text form, or a bare number, which is a
+/// count's (and what a node that does not know the `Amount` scalar's own
+/// text form writes an amount as). Digits of any length: a volume
+/// outgrows 64 bits.
+fn digits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    use serde::de::Error;
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Number(number) if number.is_u64() => Ok(number.to_string()),
+        other => Err(D::Error::custom(format!("not a whole number: {other}"))),
     }
-    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u128::from_str_radix(text, 16).ok().filter(|tag| *tag != 0)
 }
 
-/// The tag of a waiting transfer, as a page hands it back.
-pub fn pending_tag(text: &str) -> Result<String> {
-    match tag_value(text) {
-        Some(tag) if tag != 0 => Ok(tag_text(tag)),
-        _ => Err(query_error("not a waiting transfer")),
+/// A time as an answer written as text has it (`DateTime`: RFC
+/// 3339, "2027-01-31T12:00:00Z"; null for none), as seconds since 1970;
+/// 0 for none.
+fn seconds<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    use serde::de::Error;
+    let Some(text) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(0);
+    };
+    let time: psibase::TimePointSec = text
+        .parse()
+        .map_err(|_| D::Error::custom(format!("not a time: {text}")))?;
+    u32::try_from(time.ticks()).map_err(|_| D::Error::custom(format!("not a time: {text}")))
+}
+
+/// What an issuer recorded for an account, as an answer written as text
+/// has it (`HolderState`: "none", "approved", "rejected").
+fn standing<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Standing, D::Error> {
+    use serde::de::Error;
+    match String::deserialize(deserializer)?.as_str() {
+        "none" => Ok(Standing::None),
+        "approved" => Ok(Standing::Approved),
+        "rejected" => Ok(Standing::Rejected),
+        other => Err(D::Error::custom(format!(
+            "not what an issuer records for an account: {other}"
+        ))),
+    }
+}
+
+/// The same, of a value of an answer read member by member. 0 where the
+/// value is neither.
+pub fn number_64_of(value: &serde_json::Value) -> u64 {
+    match value {
+        serde_json::Value::String(digits) => digits.parse().unwrap_or(0),
+        other => other.as_u64().unwrap_or(0),
+    }
+}
+
+/// The tag of a waiting transfer, as a page hands it back: never 0.
+pub fn pending_tag(tag: u64) -> Result<u64> {
+    match tag {
+        0 => Err(query_error("not a waiting transfer")),
+        tag => Ok(tag),
     }
 }
 
@@ -2053,7 +2119,8 @@ pub struct PendingLine {
     /// What the sender said it is for; empty where that is not known
     /// (see [`Memos`]).
     pub memo: String,
-    pub tag: String,
+    /// The temporary escrow's tag: never 0.
+    pub tag: u64,
     pub frozen: bool,
 }
 
@@ -2064,9 +2131,9 @@ pub struct HeldLine {
     pub token_id: u32,
     pub amount: String,
     pub kind: u8,
-    /// Which of several escrows between the same two accounts; empty for
+    /// Which of several escrows between the same two accounts; 0 for
     /// the one without a tag.
-    pub tag: String,
+    pub tag: u64,
     pub withdrawable: bool,
     pub whole_only: bool,
     pub frozen: bool,
@@ -2129,6 +2196,7 @@ pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
 
 #[derive(Deserialize)]
 struct OwnBalanceJson {
+    #[serde(deserialize_with = "digits")]
     amount: String,
     token: Option<TokenJson>,
 }
@@ -2234,7 +2302,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
                 debitor: account_name(key.1.beneficiary),
                 amount: amount(key.0, row.amount),
                 memo: memos.get(key).cloned().unwrap_or_default(),
-                tag: tag_text(key.1.tag),
+                tag: key.1.tag,
                 frozen: frozen(row),
             })
             .collect(),
@@ -2247,7 +2315,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
                 token_id: *token,
                 amount: amount(*token, row.amount),
                 kind: addr.kind,
-                tag: tag_text(addr.tag),
+                tag: addr.tag,
                 withdrawable: claimable(row.terms),
                 whole_only: row.terms & terms::ALL_OR_NOTHING != 0,
                 frozen: frozen(row),
@@ -2360,8 +2428,11 @@ struct ActivityJson {
     d: String,
     from_kind: u8,
     to_kind: u8,
-    from_tag: String,
-    to_tag: String,
+    #[serde(deserialize_with = "number_64")]
+    from_tag: u64,
+    #[serde(deserialize_with = "number_64")]
+    to_tag: u64,
+    #[serde(deserialize_with = "digits")]
     amount: String,
     /// The transfer's flags as stored: 128 marks the issuer's own account
     /// of a movement (`issuerEvent`).
@@ -2422,8 +2493,8 @@ pub struct ActivityLine {
     /// The tag of the waiting transfer this entry sent (credited) or
     /// ended (debited, returned, and whatever else left one): the two
     /// entries of one waiting transfer have the same token, sender,
-    /// receiver and tag. Empty for an entry of neither.
-    pub waiting_tag: String,
+    /// receiver and tag. 0 for an entry of neither.
+    pub waiting_tag: u64,
     /// For an entry that ended a waiting transfer: what its SENDER said
     /// when it was sent, where that is known. `memo` is then what whoever
     /// ended it said (the receiver accepting, the refuser, the sender
@@ -2485,11 +2556,11 @@ impl RawHistory {
             };
             let effect = effect_on(me, from, to);
             let waiting_tag = if node.to_kind == kind::WAITING {
-                node.to_tag.clone()
+                node.to_tag
             } else if node.from_kind == kind::WAITING {
-                node.from_tag.clone()
+                node.from_tag
             } else {
-                String::new()
+                0
             };
             items.push(ActivityLine {
                 cursor,
@@ -2542,7 +2613,7 @@ impl ActivityLine {
                 account_value(&self.from_holder).ok()?,
                 account_value(&self.from_owner).ok()?,
                 kind::WAITING,
-                tag_value(&self.waiting_tag)?,
+                self.waiting_tag,
             ),
         ))
     }
@@ -2558,7 +2629,7 @@ impl ActivityLine {
                 account_value(&self.to_holder).ok()?,
                 account_value(&self.to_owner).ok()?,
                 kind::WAITING,
-                tag_value(&self.waiting_tag)?,
+                self.waiting_tag,
             ),
         ))
     }

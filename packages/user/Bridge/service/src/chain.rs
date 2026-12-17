@@ -44,11 +44,7 @@ pub fn address(a: &Addr) -> Address {
         trustee: n(a.trustee),
         beneficiary: n(a.beneficiary),
         kind: a.kind,
-        tag: if a.tag == 0 {
-            String::new()
-        } else {
-            format!("{:032x}", a.tag)
-        },
+        tag: psibase::services::tokens::Tag(a.tag),
     }
 }
 
@@ -109,17 +105,16 @@ impl Chain for OnChain {
             })
             .unwrap();
     }
-    fn vault_chain(&self, tag: u128) -> Option<ChainId> {
+    fn vault_chain(&self, tag: u64) -> Option<ChainId> {
         VaultTable::with_service(crate::SERVICE)
             .get_index_pk()
-            .get(&((tag >> 64) as u64, tag as u64))
+            .get(&tag)
             .map(|row| row.chain)
     }
-    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
+    fn set_vault_chain(&mut self, tag: u64, chain: &ChainId) {
         VaultTable::read_write()
             .put(&VaultRow {
-                tagHi: (tag >> 64) as u64,
-                tagLo: tag as u64,
+                tag,
                 chain: *chain,
             })
             .unwrap();

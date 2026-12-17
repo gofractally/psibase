@@ -159,8 +159,8 @@ interface types {
         /// 0 none, 1 a transfer that waits; from 16 up, whatever the
         /// trustee means by it.
         kind: u8,
-        /// Empty, or 32 hex digits.
-        tag: string,
+        /// The tag, a number; 0 for none.
+        tag: u64,
     }
 
     /// An address's terms in plain words: who may take funds out of it,
@@ -185,7 +185,7 @@ interface types {
         trustee: string,
         beneficiary: string,
         kind: u8,
-        tag: string,
+        tag: u64,
         amount: string,
         terms: escrow-terms,
         /// The token's issuer has frozen it.
@@ -283,7 +283,7 @@ interface types {
         /// history could not be read.
         memo: string,
         /// Which transfer this is, for `accept`, `decline` and `cancel`.
-        tag: string,
+        tag: u64,
         /// The token's issuer has frozen it: it can be neither accepted
         /// nor sent back nor taken back until it is unfrozen.
         frozen: bool,
@@ -301,8 +301,8 @@ interface types {
         /// its own kinds).
         kind: u8,
         /// Which of several escrows between the same two accounts this
-        /// is: 32 hex digits, or empty for the one without a tag.
-        tag: string,
+        /// is: its tag, or 0 for the one without a tag.
+        tag: u64,
         /// The account may take these back itself (`withdraw`). Where it
         /// may not (fuel), only the custodian moves them.
         withdrawable: bool,
@@ -421,9 +421,9 @@ interface types {
         /// (credited) and the one that ended it (debited, returned).
         memo: string,
         /// The tag of the waiting transfer this entry sent or ended;
-        /// empty for an entry of neither. The two entries of one waiting
+        /// 0 for an entry of neither. The two entries of one waiting
         /// transfer have the same token, sender, receiver and tag.
-        waiting-tag: string,
+        waiting-tag: u64,
         /// For an entry that ended a waiting transfer: what its sender
         /// said when it was sent. Empty otherwise, or where not known.
         sent-memo: string,
@@ -513,24 +513,24 @@ interface transfer {
     /// beside what the sender said. It fails where the user has not
     /// accepted the token itself (`settings.accept-token`, or
     /// `accept-first` below).
-    accept: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    accept: func(token-id: u32, creditor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// The first payment of a token: the user ACCEPTS THE TOKEN (agrees
     /// to its issuer's terms, which the wallet showed) and accepts the
     /// transfer `tag`, in one transaction, so that neither happens
     /// without the other. Where the user has accepted the token already
     /// this is `accept`. It fails, with the service's reason, where the
     /// issuer rejected the user or has not approved it.
-    accept-first: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    accept-first: func(token-id: u32, creditor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// Sends the transfer `tag` back to `creditor`, with what the user
     /// says on refusing it.
-    decline: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    decline: func(token-id: u32, creditor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// Takes back the transfer `tag` that the user sent to `debitor`, with
     /// what the user says on taking it back.
-    cancel: func(token-id: u32, debitor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    cancel: func(token-id: u32, debitor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// Takes `amount` of what `custodian` holds for the user, in the
-    /// escrow of type `kind` with this `tag` (empty for none), into the
+    /// escrow of type `kind` with this `tag` (0 for none), into the
     /// user's balance.
-    withdraw: func(token-id: u32, custodian: string, kind: u8, tag: string, amount: string) -> result<_, error>;
+    withdraw: func(token-id: u32, custodian: string, kind: u8, tag: u64, amount: string) -> result<_, error>;
     /// Puts `amount` of the user's balance into what `custodian` holds
     /// for the user, in its holding of type `kind`: a deposit at an
     /// exchange, a payment a service will take its price from. It fails
@@ -557,10 +557,10 @@ interface transfer {
     /// withdrawn again in the same transaction, which leaves a row only if
     /// it is kept at zero (an empty row with neither is not stored): that
     /// combination is refused.
-    set-up-escrow: func(token-id: u32, beneficiary: string, kind: u8, tag: string, terms: escrow-terms, order: bool) -> result<_, error>;
+    set-up-escrow: func(token-id: u32, beneficiary: string, kind: u8, tag: u64, terms: escrow-terms, order: bool) -> result<_, error>;
     /// SETS FUNDS ASIDE: moves `amount` from the user's balance into an
     /// escrow of the user's own, `{user, beneficiary, kind, tag}` (the
-    /// user is its trustee; `tag` empty or 32 hex digits; `kind` 16 or
+    /// user is its trustee; `tag` 0 for none; `kind` 16 or
     /// up), in the transaction being built. It is how another app's
     /// plugin has the user fund an escrow in the same transaction as
     /// that app's own action (a plugin adds only its own service's
@@ -571,13 +571,13 @@ interface transfer {
     /// the row already exists, the terms it must have, or the transfer
     /// fails. None: nothing is stated (a new row lets either party take
     /// from it; an existing one keeps what it has).
-    set-aside: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string, terms: option<escrow-terms>) -> result<_, error>;
+    set-aside: func(token-id: u32, beneficiary: string, kind: u8, tag: u64, amount: string, memo: string, terms: option<escrow-terms>) -> result<_, error>;
     /// TAKES BACK `amount` of what the user set aside (or holds as
     /// trustee in any escrow of its own): from `{user, beneficiary, kind,
     /// tag}` into the user's balance. It fails where the escrow's terms
     /// do not let its trustee withdraw, where it is frozen, and where it
     /// is all-or-nothing and `amount` is not all of it.
-    take-back: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string) -> result<_, error>;
+    take-back: func(token-id: u32, beneficiary: string, kind: u8, tag: u64, amount: string, memo: string) -> result<_, error>;
 }
 
 /// The user's own settings.

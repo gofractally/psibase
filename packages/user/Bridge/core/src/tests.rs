@@ -853,8 +853,7 @@ fn rule_only_a_token_its_issuer_cannot_take_or_cancel_is_accepted_for_sending() 
                     ISSUER,
                     &T::SetTokenConf {
                         token: t,
-                        index: token_flag::index(bit),
-                        enabled: true,
+                        setting: bit,
                     },
                 )
                 .unwrap();
@@ -1209,12 +1208,24 @@ fn attack_one_message_proven_on_two_channels_of_one_chain_id_counts_once() {
 }
 
 #[test]
-fn a_chain_whose_id_shares_a_vaults_16_bytes_is_refused() {
-    // A vault's tag is the first 16 bytes of a chain id. Chain C's id was
-    // ground to share them with chain B's; A's producers endorsed both.
+fn a_chain_whose_id_shares_a_vaults_8_bytes_is_refused() {
+    // A vault's tag is the first 8 bytes of a chain id, as one number.
+    assert_eq!(
+        vault_tag(&chain_id(B)),
+        u64::from_be_bytes(chain_id(B)[..8].try_into().unwrap())
+    );
+    // CHAINS WHOSE IDS DIFFER IN THOSE BYTES HAVE EACH THEIR OWN VAULT:
+    // in the last of the eight, too.
+    let mut near = chain_id(B);
+    near[7] ^= 1;
+    assert_ne!(vault_tag(&chain_id(B)), vault_tag(&near));
+    assert_ne!(vault(BRIDGE, &chain_id(B)), vault(BRIDGE, &near));
+    assert_ne!(vault_tag(&chain_id(A)), vault_tag(&chain_id(B)));
+    // Chain C's id was ground to share them with chain B's (it differs
+    // from the ninth byte on); A's producers endorsed both.
     let mut w = all_endorsed(3);
     let mut twin = chain_id(B);
-    twin[16..].copy_from_slice(&[0x77; 16]);
+    twin[8..].copy_from_slice(&[0x77; 24]);
     w.rename(C, twin);
     assert_eq!(vault(BRIDGE, &chain_id(B)), vault(BRIDGE, &twin));
     let t = w.home_token(A);
@@ -3232,7 +3243,7 @@ fn another_body(r: &mut Rng, body: &[u8]) -> Vec<u8> {
     other
 }
 
-/// Five HONEST chains, the last with an id ground to share its first 16
+/// Five HONEST chains, the last with an id ground to share its first 8
 /// bytes with chain 0's; every two with two channels each way. No channel
 /// is endorsed at the start; producers endorse channel 0 as the run goes
 /// (and try to endorse a second, which relay refuses). THE CLOCK GOES ON:
@@ -3253,7 +3264,7 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
     let mut r = Rng(seed);
     let mut w = World::new(N, |_, _| false);
     let mut twin = chain_id(0);
-    twin[16..].copy_from_slice(&[0x77; 16]);
+    twin[8..].copy_from_slice(&[0x77; 24]);
     w.rename(4, twin);
     let chain_id = |n: usize| if n == 4 { twin } else { chain_id(n) };
     let mut can_freeze: Vec<Tid> = Vec::new();

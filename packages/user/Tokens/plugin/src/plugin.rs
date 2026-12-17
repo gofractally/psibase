@@ -24,7 +24,7 @@ use psibase_plugin::host::{client, server};
 use psibase_plugin::{trust::*, *};
 use std::collections::BTreeMap;
 use tokens::{Address, Wrapper as Tokens};
-use tokens::{Kind, Proxies, Terms, TokenSettings, TransferFlags};
+use tokens::{Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags};
 use tokens_core::ledger::Addr;
 use tokens_core::view::{TokenInfo, View};
 use tokens_core::{flag, kind, proxy, token_flag, State};
@@ -419,12 +419,12 @@ fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> 
 }
 
 /// The transfer `tag` that `creditor` sent and `debitor` has not accepted.
-fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: &str) -> Result<Address, Error> {
+fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: u64) -> Result<Address, Error> {
     Ok(Address {
         trustee: creditor,
         beneficiary: debitor,
         kind: Kind(kind::WAITING),
-        tag: logic::pending_tag(tag)?,
+        tag: Tag(logic::pending_tag(tag)?),
     })
 }
 
@@ -434,7 +434,7 @@ fn address(named: &types::Address) -> Result<Address, Error> {
         &named.trustee,
         &named.beneficiary,
         named.kind,
-        &named.tag,
+        named.tag,
     )?))
 }
 
@@ -485,7 +485,7 @@ fn deposit_into(
         trustee: account(custodian)?,
         beneficiary,
         kind: Kind(kind),
-        tag: String::new(),
+        tag: Tag::NONE,
     };
     let amount = amount_of(token_id, &amount)?;
     let memo_text = memo(memo_text)?;
@@ -563,12 +563,12 @@ impl Transfer for TokensPlugin {
     fn accept(
         token_id: u32,
         creditor: String,
-        tag: String,
+        tag: u64,
         amount: String,
         memo_text: String,
     ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
-        let from = waiting(account(&creditor)?, me, &tag)?;
+        let from = waiting(account(&creditor)?, me, tag)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens::add_to_tx().transfer(
             token_id,
@@ -593,12 +593,12 @@ impl Transfer for TokensPlugin {
     fn accept_first(
         token_id: u32,
         creditor: String,
-        tag: String,
+        tag: u64,
         amount: String,
         memo_text: String,
     ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
-        let from = waiting(account(&creditor)?, me, &tag)?;
+        let from = waiting(account(&creditor)?, me, tag)?;
         // One query for the token (its decimal places) and whether the
         // user has accepted it already.
         let standing = acceptance_of(token_id)?;
@@ -623,12 +623,12 @@ impl Transfer for TokensPlugin {
     fn decline(
         token_id: u32,
         creditor: String,
-        tag: String,
+        tag: u64,
         amount: String,
         memo_text: String,
     ) -> Result<(), Error> {
         let (creditor, memo_text) = (account(&creditor)?, memo(memo_text)?);
-        let from = waiting(creditor, me()?, &tag)?;
+        let from = waiting(creditor, me()?, tag)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens::add_to_tx().transfer(
             token_id,
@@ -647,12 +647,12 @@ impl Transfer for TokensPlugin {
     fn cancel(
         token_id: u32,
         debitor: String,
-        tag: String,
+        tag: u64,
         amount: String,
         memo_text: String,
     ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
-        let from = waiting(me, account(&debitor)?, &tag)?;
+        let from = waiting(me, account(&debitor)?, tag)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens::add_to_tx().transfer(
             token_id,
@@ -701,21 +701,17 @@ impl Transfer for TokensPlugin {
         token_id: u32,
         custodian: String,
         kind: u8,
-        tag: String,
+        tag: u64,
         amount: String,
     ) -> Result<(), Error> {
         let me = me()?;
         // The escrow as the wallet listed it: its tag is part of which
-        // escrow it is, and empty names the one without.
-        let tag = match logic::tag_value(&tag) {
-            Some(tag) => logic::tag_text(tag),
-            None => return Err(ErrorType::Query("not an escrow's tag".into()).into()),
-        };
+        // escrow it is, and 0 names the one without.
         let from = Address {
             trustee: account(&custodian)?,
             beneficiary: me,
             kind: Kind(kind),
-            tag,
+            tag: Tag(tag),
         };
         let amount = amount_of(token_id, &amount)?;
         Tokens::add_to_tx().transfer(
@@ -750,7 +746,7 @@ impl Transfer for TokensPlugin {
         token_id: u32,
         beneficiary: String,
         kind: u8,
-        tag: String,
+        tag: u64,
         terms: types::EscrowTerms,
         order: bool,
     ) -> Result<(), Error> {
@@ -762,7 +758,7 @@ impl Transfer for TokensPlugin {
             kept_at_zero: terms.kept_at_zero,
             all_or_nothing: terms.all_or_nothing,
         };
-        let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, &tag, &terms, order)?;
+        let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, tag, &terms, order)?;
         let at = Address::of(&addr);
         // The trustee's own act opens the row, with its standing order.
         Tokens::add_to_tx().setOrder(token_id, at.clone(), true, Some(Terms(bits)));
@@ -783,7 +779,7 @@ impl Transfer for TokensPlugin {
         token_id: u32,
         beneficiary: String,
         kind: u8,
-        tag: String,
+        tag: u64,
         amount: String,
         memo_text: String,
         terms: Option<types::EscrowTerms>,
@@ -797,7 +793,7 @@ impl Transfer for TokensPlugin {
             all_or_nothing: terms.all_or_nothing,
         });
         let (addr, bits) =
-            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, terms.as_ref())?;
+            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, tag, terms.as_ref())?;
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
         // The user is the escrow's trustee: where this transfer opens the
@@ -823,13 +819,13 @@ impl Transfer for TokensPlugin {
         token_id: u32,
         beneficiary: String,
         kind: u8,
-        tag: String,
+        tag: u64,
         amount: String,
         memo_text: String,
     ) -> Result<(), Error> {
         let me = me()?;
         let (addr, _) =
-            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, None)?;
+            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, tag, None)?;
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens::add_to_tx().transfer(
@@ -1170,7 +1166,7 @@ impl Queries for TokensPlugin {
         after: String,
     ) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
-        let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;
+        let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, at.tag)?;
         activity_page(
             &me,
             logic::address_history_query(&me, token_id, &addr, first, &after)?,
@@ -1250,7 +1246,7 @@ impl Queries for TokensPlugin {
     // wallet's own pages only.
     #[psibase_plugin::authorized(High)]
     fn address_at(token_id: u32, at: types::Address) -> Result<types::AddressState, Error> {
-        let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;
+        let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, at.tag)?;
         let found = logic::address_from_json(&server::post_graphql_get_json(
             &logic::address_query(token_id, &addr),
         )?)?;

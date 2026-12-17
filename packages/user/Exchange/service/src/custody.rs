@@ -42,13 +42,16 @@ pub fn funds_of(user: AccountNumber) -> Address {
     Address::held(crate::SERVICE, user, KIND_FUNDS)
 }
 
-/// `{exchange, exchange, 17, <market as 32 hex digits>}`.
+/// `{exchange, exchange, 17, <the market's number>}`: a market's book is
+/// the address whose tag is the market's own number, so two markets'
+/// books are two addresses. (A market numbered 0 would have the address
+/// with no tag: still an address of its own.)
 pub fn book_of(market: u64) -> Address {
     Address {
         trustee: crate::SERVICE,
         beneficiary: crate::SERVICE,
         kind: KIND_BOOK,
-        tag: format!("{:032x}", market as u128),
+        tag: psibase::services::tokens::Tag(market),
     }
 }
 
@@ -127,11 +130,16 @@ mod tests {
     #[test]
     fn terms_are_the_designed_bits_and_a_books_tag_is_its_number() {
         assert_eq!((FUNDS_TERMS, BOOK_TERMS), (0x23, 0x21));
-        assert_eq!(book_of(1).tag, "00000000000000000000000000000001");
-        assert_eq!(book_of(u64::MAX).tag, "0000000000000000ffffffffffffffff");
-        assert_eq!(book_of(7).tag.len(), 32);
+        use psibase::services::tokens::Tag;
+        assert_eq!(book_of(1).tag, Tag(1));
+        assert_eq!(book_of(u64::MAX).tag, Tag(u64::MAX));
+        // Two markets' books are two addresses: the tag is the number.
+        let books: std::collections::BTreeSet<u64> =
+            (1..=1000u64).map(|market| book_of(market).tag.0).collect();
+        assert_eq!(books.len(), 1000);
+        assert_ne!(book_of(7), book_of(8));
         let funds = funds_of(psibase::account!("alice"));
-        assert_eq!((funds.kind, funds.tag.as_str()), (16, ""));
+        assert_eq!((funds.kind.0, funds.tag), (16, Tag::NONE));
         assert_eq!(funds.trustee, crate::SERVICE);
     }
 

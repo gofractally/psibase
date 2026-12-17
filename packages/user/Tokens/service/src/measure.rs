@@ -211,9 +211,12 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         .iter()
         .find(|edge| edge["node"]["kind"] == 1)
         .expect("the transfer waits")["node"]["tag"]
-        .as_str()
-        .unwrap()
-        .to_string();
+        .clone();
+    // (A tag in an answer written as text: bare, or its digits in quotes.)
+    let tag = match tag {
+        serde_json::Value::String(digits) => digits,
+        other => other.to_string(),
+    };
 
     // PLAIN TRANSFERS, alice to bob, one unit each, 50 a transaction, 4
     // transactions a block.
