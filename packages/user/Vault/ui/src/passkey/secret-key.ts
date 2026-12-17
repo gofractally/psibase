@@ -1,12 +1,13 @@
 // A SECRET KEY TYPED IN PLACE OF A PASSKEY (the vault's passkey page, behind "Other options").
 //
-// An account's keys all come from 32 secret bytes that its passkey gives (account-keys.ts). Here a person, or a
-// script that tests the network, gives those 32 bytes directly, as 64 hex characters, and everything below is made
+// An account's keys all come from 64 secret bytes that its passkey gives (account-keys.ts: its two answers, the
+// first then the second). Here a person, or a script that tests the network, gives those 64 bytes directly, as 128
+// hex characters, and everything below is made
 // exactly as it is from a passkey: the same root, the same owner, active and guest keys, the same vault. Nothing
 // changes for someone who uses a passkey: this is not on their way.
 //
-// WHICH 32 BYTES: they stand where the passkey's secret stands, the input of `rootFrom` (account-keys.ts
-// `rootFromSecretKey`, where the other reading is one line away).
+// WHICH 64 BYTES: they stand where the passkey's two answers stand, the input of `rootFrom` (account-keys.ts
+// `rootFromSecretKey`).
 //
 // WHAT A PASSKEY SAYS BESIDES ITS SECRET, and what stands in for it here:
 //   - its id (`credentialId`), by which this browser's vault names the wrapper it made and the sign-in page
@@ -44,7 +45,9 @@ export const WORDS = {
     example: "4be1 09c7 a2d3 …",
 } as const;
 
-const HEX_LENGTH = 64;
+/** A secret key is 64 bytes: 128 hex characters. */
+export const SECRET_KEY_BYTES = 64;
+const HEX_LENGTH = 2 * SECRET_KEY_BYTES;
 
 /**
  * What was typed or pasted, as a key is written: small letters and digits of hex, nothing else. Spaces, line ends,
@@ -57,7 +60,7 @@ export const asTyped = (text: string): string =>
         .toLowerCase()
         .replace(/[^0-9a-f]/g, "");
 
-/** The 32 bytes of what the field holds, if it holds exactly a key; nothing otherwise. The caller wipes them. */
+/** The 64 bytes of what the field holds, if it holds exactly a key; nothing otherwise. The caller wipes them. */
 export const secretKeyOf = (text: string): Uint8Array | undefined => {
     const hex = asTyped(text);
     if (hex.length !== HEX_LENGTH) return undefined;
@@ -68,7 +71,7 @@ const ID_LABEL = utf8ToBytes("psibase/vault/secret-key/stand-in-id/v1\n");
 
 /** What stands in for a passkey's id: one-way, labelled, the same wherever the same key is typed. */
 export const standInId = (secret: Uint8Array): Uint8Array => {
-    if (!(secret instanceof Uint8Array) || secret.length !== 32) throw new Error("a secret key is 32 bytes");
+    if (!(secret instanceof Uint8Array) || secret.length !== SECRET_KEY_BYTES) throw new Error("a secret key is 64 bytes");
     return sha256(concatBytes(ID_LABEL, secret));
 };
 
@@ -94,7 +97,7 @@ export type Maker = { createElement(tag: string): HTMLElement };
  * and plain text, not `type="password"`: a password field is what makes a browser offer to save what was typed
  * and lay its list of saved passwords over it, and this key must be in no such list.
  *
- * The button is enabled only while the field holds exactly a key. `onKey` is given the 32 bytes, once, and the
+ * The button is enabled only while the field holds exactly a key. `onKey` is given the 64 bytes, once, and the
  * field is emptied as they are read.
  */
 export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
@@ -150,7 +153,7 @@ export interface Ways {
     offer(onPress: () => void): void;
     /** Takes the link away: the passkey was used. */
     withdraw(): void;
-    /** The screen that asks for the key: its 32 bytes, or nothing where the visitor goes back to the passkey. */
+    /** The screen that asks for the key: its 64 bytes, or nothing where the visitor goes back to the passkey. */
     key(): Promise<Uint8Array | undefined>;
     /** Whoever sent the visitor says they chose the key there: it is asked for at once, and no passkey is. */
     keyFirst: boolean;

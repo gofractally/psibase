@@ -11,8 +11,8 @@ import { type PrfResult, type Unlocked, readPasskey, unlockWith, unlockWithSecre
 import { WORDS, type Ways, asTyped, inPlaceOfPasskey, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
 
 const CHAIN = new Uint8Array(32).fill(7);
-const HEX = "5a".repeat(32);
-const bytes = () => new Uint8Array(32).fill(0x5a);
+const HEX = "5a".repeat(64);
+const bytes = () => new Uint8Array(64).fill(0x5a);
 
 /** The network this page is on, as `/common/chainid` says it. (Asked once for the module: session.ts.) */
 beforeEach(() => {
@@ -23,22 +23,23 @@ beforeEach(() => {
 const keysOf = (kept: Pick<Unlocked, "chainId" | "root">, account: string) => {
     const n = accountNumber(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, 0n);
-    return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, owner, n, 0n)) };
+    return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, kept.root, n, 0n, 0n)) };
 };
 
-// What a passkey whose secret is 32 bytes of 0x5a gives on the chain whose id is 32 bytes of 7: written down
-// before this change, so that the passkey's own way is seen not to move.
+// What a passkey whose secret (its two answers) is 64 bytes of 0x5a gives on the chain whose id is 32 bytes of 7:
+// worked out apart from this code (Python's hashlib and plain big-integer curve arithmetic, by the rules at the head
+// of account-keys.ts and signer-rules.ts).
 const GOLDEN = {
-    // (sha256 of 02000000 01, the chain's id, the secret: account-keys.ts, worked out apart from this code.)
-    root: "657cf57e357301bebbc26cecf39e1f33625429ddb82b1b2b16c6e95d145530f6",
-    guest: "3036301006072a8648ce3d020106052b8104000a03220002ddb2b2e0d5f53aac4e76ef617c60a1790beeceb22821f46828b15ef68a25e726",
-    owner: "3036301006072a8648ce3d020106052b8104000a0322000341e95b0c4039b0d796a285a6e240c0444bb178ad51715e49fb13c39392ca312e",
-    active: "3036301006072a8648ce3d020106052b8104000a032200038a7926c45a77f503c6e57f3953106ec4a986f8065f84afe30516c5e0944c1121",
+    // (sha512 of 03000000 01, the chain's id, the secret.)
+    root: "c1d239b5488621e87190c7904071947aa2ea9d59f50b43ed9b5633f9db386bd8e8e7fad850efb8bc1c542565124f671f10f4177a0407d35175be996275bb1b7e",
+    guest: "3036301006072a8648ce3d020106052b8104000a03220002948960e18aa4a594f86de4cea2990d9416b93b4cf82c64ce1d91f58053840b71",
+    owner: "3036301006072a8648ce3d020106052b8104000a03220002073800ebfa62a46af268a3dcb1ea8f1725df7c17deaa68d52773cdd6b72e6ef7",
+    active: "3036301006072a8648ce3d020106052b8104000a03220002f7d6621a406eae7148100f4c6b6a4d113b88f9dfbadbc97396ced9f77d5d577a",
 };
 /** What stands in for a passkey's id where that key is typed. */
-const GOLDEN_STAND_IN = "0004de9c7bda89bbf70d445162c74fe6c2b8e1c68bd3fcf28774bd0333ab8d3d";
+const GOLDEN_STAND_IN = "be8e21c730f60ca5b7ba258cfde5362b58578ae12698821bf9ebe5aff38b133a";
 
-describe("a passkey's own way (unchanged)", () => {
+describe("a passkey's own way", () => {
     it("makes the root, the guest key and an account's two keys it always made, and passes on what the passkey said", async () => {
         const prf: PrfResult = { credentialId: Uint8Array.of(1, 2, 3), secret: bytes(), userId: new TextEncoder().encode("alice1@07"), notes: { accounts: ["alice1@07"] }, notesWritten: false };
         const unlocked = await unlockWith(prf);
@@ -51,15 +52,15 @@ describe("a passkey's own way (unchanged)", () => {
         expect(unlocked.notes).toEqual({ accounts: ["alice1@07"] });
         expect(unlocked.notesWritten).toBe(false);
         // (The passkey's secret is gone when the root is made.)
-        expect(Array.from(prf.secret)).toEqual(new Array(32).fill(0));
+        expect(Array.from(prf.secret)).toEqual(new Array(64).fill(0));
     });
 
-    it("asks the device as it always did: nothing is added to the request unless the page gives a way to end it", async () => {
+    it("asks the device for both answers in one use: nothing else is added to the request unless the page gives a way to end it", async () => {
         const asked: Record<string, unknown>[] = [];
         const answer = {
             rawId: Uint8Array.of(9, 9).buffer,
             response: { userHandle: new TextEncoder().encode("alice1@07").buffer },
-            getClientExtensionResults: () => ({ prf: { results: { first: bytes().buffer } } }),
+            getClientExtensionResults: () => ({ prf: { results: { first: new Uint8Array(32).fill(0xa1).buffer, second: new Uint8Array(32).fill(0xb2).buffer } } }),
         };
         vi.stubGlobal("navigator", {
             credentials: {
@@ -71,13 +72,16 @@ describe("a passkey's own way (unchanged)", () => {
         });
         const got = await readPasskey();
         expect(Object.keys(asked[0])).toEqual(["publicKey"]);
-        const publicKey = asked[0].publicKey as { challenge: Uint8Array; userVerification: string; allowCredentials: unknown[]; extensions: { prf: { eval: { first: Uint8Array } }; largeBlob: unknown } };
+        const publicKey = asked[0].publicKey as { challenge: Uint8Array; userVerification: string; allowCredentials: unknown[]; extensions: { prf: { eval: { first: Uint8Array; second: Uint8Array } }; largeBlob: unknown } };
         expect(Object.keys(publicKey).sort()).toEqual(["allowCredentials", "challenge", "extensions", "userVerification"]);
         expect(publicKey.userVerification).toBe("required");
         expect(publicKey.allowCredentials).toEqual([]);
+        expect(Object.keys(publicKey.extensions.prf.eval)).toEqual(["first", "second"]);
         expect(new TextDecoder().decode(publicKey.extensions.prf.eval.first)).toBe("psibase/prf/application-key/v1");
+        expect(new TextDecoder().decode(publicKey.extensions.prf.eval.second)).toBe("psibase/prf/application-key/v1/2");
         expect(publicKey.extensions.largeBlob).toEqual({ read: true });
-        expect(Array.from(got.secret)).toEqual(Array.from(bytes()));
+        // (The passkey's secret: the first answer, then the second.)
+        expect(Array.from(got.secret)).toEqual([...new Array(32).fill(0xa1), ...new Array(32).fill(0xb2)]);
         expect(Array.from(got.credentialId)).toEqual([9, 9]);
 
         // The page gives the request a way to be ended (the visitor chose "Other options" while it waited).
@@ -105,9 +109,9 @@ describe("the key typed in its place", () => {
     it("is wiped when the root is made of it, and wipe() takes the root and the guest key", async () => {
         const typed = secretKeyOf(HEX)!;
         const unlocked = await unlockWithSecretKey(inPlaceOfPasskey(typed));
-        expect(Array.from(typed)).toEqual(new Array(32).fill(0));
+        expect(Array.from(typed)).toEqual(new Array(64).fill(0));
         unlocked.wipe();
-        expect(Array.from(unlocked.root)).toEqual(new Array(32).fill(0));
+        expect(Array.from(unlocked.root)).toEqual(new Array(64).fill(0));
         expect(Array.from(unlocked.guest.secret)).toEqual(new Array(32).fill(0));
     });
 
@@ -116,8 +120,9 @@ describe("the key typed in its place", () => {
         expect(bytesToHex(id)).toBe(GOLDEN_STAND_IN);
         expect(bytesToHex(id)).not.toBe(HEX);
         expect(bytesToHex(id)).not.toBe(GOLDEN.root);
-        expect(bytesToHex(standInId(new Uint8Array(32).fill(0x5b)))).not.toBe(GOLDEN_STAND_IN);
-        expect(() => standInId(new Uint8Array(31))).toThrow();
+        expect(bytesToHex(standInId(new Uint8Array(64).fill(0x5b)))).not.toBe(GOLDEN_STAND_IN);
+        expect(() => standInId(new Uint8Array(63))).toThrow();
+        expect(() => standInId(new Uint8Array(32))).toThrow();
         const unlocked = await unlockWithSecretKey(inPlaceOfPasskey(bytes()));
         expect(unlocked.credentialId).toBe(toB64Url(id));
     });
@@ -147,14 +152,15 @@ describe("what is typed", () => {
         expect(asTyped("")).toBe("");
     });
 
-    it("is a key at exactly 64 hex characters, and nothing at 63 or 65", () => {
+    it("is a key at exactly 128 hex characters, and nothing at 127 or 129, or at the 64 a key once was", () => {
         const spaced = "0x " + HEX.toUpperCase().match(/.{4}/g)!.join(" ") + "\n";
         expect(Array.from(secretKeyOf(spaced)!)).toEqual(Array.from(bytes()));
-        expect(bytesToHex(secretKeyOf("00".repeat(31) + "fF")!)).toBe("00".repeat(31) + "ff");
+        expect(bytesToHex(secretKeyOf("00".repeat(63) + "fF")!)).toBe("00".repeat(63) + "ff");
+        expect(secretKeyOf("5a".repeat(32))).toBeUndefined();
         expect(secretKeyOf(HEX.slice(1))).toBeUndefined();
         expect(secretKeyOf(HEX + "5")).toBeUndefined();
         expect(secretKeyOf("")).toBeUndefined();
-        expect(secretKeyOf("zz".repeat(32))).toBeUndefined();
+        expect(secretKeyOf("zz".repeat(64))).toBeUndefined();
     });
 });
 
@@ -257,7 +263,7 @@ describe("the form the key is typed in", () => {
         expect(go.disabled).toBe(true);
     });
 
-    it("gives the 32 bytes once, empties the field as it reads them, and gives nothing for less than a key", () => {
+    it("gives the 64 bytes once, empties the field as it reads them, and gives nothing for less than a key", () => {
         const given: Uint8Array[] = [];
         const { form, field, go, type } = drawn((secret) => given.push(secret));
         type(HEX.slice(2));
@@ -350,10 +356,10 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         expect(page.requests[0].signal.aborted).toBe(true);
         expect(page.did).toEqual(["passkey at once", "link", "key asked"]);
         // (The request answers all the same: what it gave is wiped and is not what comes of this.)
-        const late: PrfResult = { credentialId: Uint8Array.of(1), secret: new Uint8Array(32).fill(0x11) };
+        const late: PrfResult = { credentialId: Uint8Array.of(1), secret: new Uint8Array(64).fill(0x11) };
         page.requests[0].answer(late);
         await settled();
-        expect(Array.from(late.secret)).toEqual(new Array(32).fill(0));
+        expect(Array.from(late.secret)).toEqual(new Array(64).fill(0));
         expect(page.did).not.toContain("link gone");
         const typed = bytes();
         page.keys[0](typed);

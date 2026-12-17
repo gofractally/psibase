@@ -20,12 +20,12 @@ const unlockedBy = (prf: Uint8Array): Unlocked => {
 const keysOf = (kept: Pick<Unlocked, "chainId" | "root">, account: string) => {
     const n = accountNumber(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, 0n);
-    return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, owner, n, 0n)) };
+    return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, kept.root, n, 0n, 0n)) };
 };
 
 describe("what a passkey unlocked, kept and opened again", () => {
     it("gives the account the same two public keys as a later use of the same passkey does", async () => {
-        const prf = new Uint8Array(32).fill(0x5a);
+        const prf = new Uint8Array(64).fill(0x5a);
         // (At the making: kept under its handle. It may be wiped by whoever made it: what is kept is its own copy.)
         const made = unlockedBy(prf);
         const held = await sealHeld(made, { made: undefined }, HANDLE, Date.now() + 60_000);
@@ -38,11 +38,11 @@ describe("what a passkey unlocked, kept and opened again", () => {
         expect([kept.credentialId, kept.userId]).toEqual(["Y3JlZA", "cHJvZA"]);
         // (They are the account's own: another account's are other keys, and another passkey's are other keys.)
         expect(keysOf(kept, "prod")).not.toEqual(keysOf(kept, "alice"));
-        expect(keysOf(kept, "prod")).not.toEqual(keysOf(unlockedBy(new Uint8Array(32).fill(0x5b)), "prod"));
+        expect(keysOf(kept, "prod")).not.toEqual(keysOf(unlockedBy(new Uint8Array(64).fill(0x5b)), "prod"));
     });
 
     it("is opened only under the handle it was kept under", async () => {
-        const held = await sealHeld(unlockedBy(new Uint8Array(32).fill(1)), {}, HANDLE, Date.now() + 60_000);
+        const held = await sealHeld(unlockedBy(new Uint8Array(64).fill(1)), {}, HANDLE, Date.now() + 60_000);
         expect(await openHeld(held, "cd".repeat(24))).toBeUndefined();
         expect((await openHeld(held, HANDLE))?.credentialId).toBe("Y3JlZA");
     });

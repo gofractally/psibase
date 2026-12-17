@@ -34,7 +34,7 @@ describe("the digest a hand-over's keys sign", () => {
 });
 
 describe("the account's keys with their proof", () => {
-    const prf = new Uint8Array(32).fill(0x5a);
+    const prf = new Uint8Array(64).fill(0x5a);
     const kept = unlockedBy(prf);
     const given = handoverKeys(kept, "prod", STATE, kept.guest.publicKey);
 
@@ -42,7 +42,7 @@ describe("the account's keys with their proof", () => {
         const n = accountNumber("prod");
         const owner = ownerSecret(kept.chainId, kept.root, n, 0n);
         expect(given.owner).toEqual({ key: publicKeyHex(owner), seq: "0" });
-        expect(given.active).toEqual({ key: publicKeyHex(activeSecret(kept.chainId, owner, n, 0n)), seq: "0" });
+        expect(given.active).toEqual({ key: publicKeyHex(activeSecret(kept.chainId, kept.root, n, 0n, 0n)), seq: "0" });
         expect(given.owner.key).not.toBe(given.active.key);
         const digest = handoverDigest(CHAIN, "prod", STATE);
         expect(verifies(given.proof.owner, digest, given.owner.key)).toBe(true);
@@ -70,7 +70,7 @@ describe("the account's keys with their proof", () => {
         expect(other.proof.active).not.toBe(given.proof.active);
     });
     it("are refused where what was unlocked is not the passkey the browser is signed in with", () => {
-        const stranger = unlockedBy(new Uint8Array(32).fill(0x11));
+        const stranger = unlockedBy(new Uint8Array(64).fill(0x11));
         expect(() => handoverKeys(kept, "prod", STATE, stranger.guest.publicKey)).toThrow(HandoverProofRefused);
         expect(() => handoverKeys(kept, "prod", STATE, "")).toThrow(HandoverProofRefused);
         expect(() => handoverKeys({ ...kept, guest: { publicKey: "" } }, "prod", STATE, "")).toThrow(HandoverProofRefused);
@@ -81,15 +81,15 @@ describe("the account's keys with their proof", () => {
     });
 });
 
-/** chain id 00..1f; the passkey's secret 32 bytes of 0x5a; the account `prod`. */
+/** chain id 00..1f; the passkey's secret (its two answers) 64 bytes of 0x5a; the account `prod`. */
 const VECTOR = {
     chainId: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
     account: "prod",
     state: STATE,
-    owner: { key: "3036301006072a8648ce3d020106052b8104000a03220003ac89a8bec13d6c38aeb8697ae1a1b469665596a047ca75ac650ea9493b3966df", seq: "0" },
-    active: { key: "3036301006072a8648ce3d020106052b8104000a03220003c687f3209e29b17b76689a7023e5c279c3188d92b5c5e6169f143baea9d1961e", seq: "0" },
+    owner: { key: "3036301006072a8648ce3d020106052b8104000a03220003091241b11d94fff76a474b5dc0e450e9836412d74a88a0fd437bf88d177423be", seq: "0" },
+    active: { key: "3036301006072a8648ce3d020106052b8104000a03220002a11cd60f5d85b0fe1996635ab989c1dd1f892315f405d4156f3a093b97684d17", seq: "0" },
     proof: {
-        owner: "2598e193a3ad20171d6949b3b19ffdd49c1729752bed9ccf646dc065475bd97626ffda0d6f7fc714090160c8298b5e2934194fdcbea8e45d2cdc39948c18be5d",
-        active: "e29a4cf52ed67e10583820a15cc5681395a2d2653071edea2f6f0a80c0fe7e0b41d8f8f554f01de723ca7aaa0aa1e796667dd839648d70f90abdf8e09aebf529",
+        owner: "b577a377f7e17c30e539e91179e903c86dca6e9155e9b53c0360cc49bd62d21a08cea1b772a9200f7a60e2d736e662974b04d2c3662d1cec41d4b230cecb64c9",
+        active: "1513429fb1e9892ee13b43688c0267edff4061ee0eab5703e004eed14498b5531506d98f38b87a1be43e095c4b42eca9b3c68c7f3a1825a9388831053fcaa675",
     },
 };

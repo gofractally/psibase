@@ -227,7 +227,7 @@ export const keepCarried = async (handle: string, bytes: Uint8Array): Promise<vo
     const payload = bytes.slice(split + 1);
     // (It is what `hold` keeps: checked to be that before it is kept.)
     const read = JSON.parse(new TextDecoder().decode(payload)) as Partial<Payload>;
-    if (typeof read.root !== "string" || !/^[0-9a-f]{64}$/.test(read.root) || typeof read.chainId !== "string" || typeof read.credentialId !== "string")
+    if (typeof read.root !== "string" || !/^[0-9a-f]{128}$/.test(read.root) || typeof read.chainId !== "string" || typeof read.credentialId !== "string")
         throw new Error("not what a passkey unlocked");
     await sweep().catch(() => undefined);
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);

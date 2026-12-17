@@ -28,7 +28,7 @@ const derivedActive = (passkey: Passkey, account: string, ownerSeq: bigint, acti
     const n = accountNumber(account);
     if (n === 0n) throw new Error(`${account} is not a valid account name.`);
     const owner = ownerSecret(passkey.chainId, passkey.root, n, ownerSeq);
-    const active = activeSecret(passkey.chainId, owner, n, activeSeq);
+    const active = activeSecret(passkey.chainId, passkey.root, n, ownerSeq, activeSeq);
     try {
         return publicKeyHex(active);
     } finally {

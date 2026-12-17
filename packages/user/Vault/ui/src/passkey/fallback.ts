@@ -17,11 +17,11 @@
 //                  browser's own credential interfaces are not used: they
 //                  reach only the browser's manager and collide with others
 //
-//   secret = HMAC-SHA-256( key = recovery key, message = tag(kind) || passkey value )
+//   secret = HMAC-SHA-512( key = recovery key, message = tag(kind) || passkey value )       64 bytes
 //
 // (a keyed hash, so the variable-length credential id needs no framing)
 //
-// and the secret is used exactly as a PRF output would be. The kind follows
+// and the secret is used exactly as a passkey's two PRF outputs would be (passkey.ts `bothOutputs`: 64 bytes). The kind follows
 // from the passkey itself, so it never has to be guessed: its algorithm at
 // registration, and afterwards whether its signature is a recoverable ECDSA
 // signature.
@@ -32,6 +32,7 @@
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
+import { sha512 } from "@noble/hashes/sha512";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 // From the shared library's source, as common-lib.ts takes the key format.
@@ -102,8 +103,8 @@ const marksAsReal = (recoveryKey: Uint8Array, key: Uint8Array) => {
 
 // --------------------------------------------------------------- the secret
 
-const combine = (kind: FallbackKind, value: Uint8Array, recoveryKey: Uint8Array) =>
-    hmac(sha256, recoveryKey, concatBytes(TAG[kind], value));
+export const combine = (kind: FallbackKind, value: Uint8Array, recoveryKey: Uint8Array) =>
+    hmac(sha512, recoveryKey, concatBytes(TAG[kind], value));
 
 /**
  * A fresh recovery key: hash( the passkey's first signature || random bytes ||

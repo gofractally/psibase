@@ -6,7 +6,7 @@
 // context), so that a passkey made on one page is there on another, as a device's is. What it does as a device
 // does: one passkey per site and user id (a second one made for the same user id REPLACES the first, as a password
 // manager does), a P-256 key that really signs (authenticator data and client data as the standard lays them out),
-// a secret per passkey and input (`prf`), and the user handle with each use. What it does not do: any dialog, any
+// a secret per passkey and input (`prf`: both inputs of one request, `first` and `second`), and the user handle with each use. What it does not do: any dialog, any
 // choice by a person (the passkey made last for the site is "chosen"), attestation (the attestation object is
 // empty), large blobs, any rule of the browser about who may ask (a frame, a page without a press), and anything
 // Safari's own password manager decides. A walk that passes with it says the PAGES do their part; it says nothing
@@ -64,12 +64,12 @@ const inPage = () => {
         authenticatorAttachment: "platform",
         response,
         getClientExtensionResults: () => ({
-            ...(answer.prf ? { prf: { ...(answer.prf.enabled !== undefined ? { enabled: answer.prf.enabled } : {}), ...(answer.prf.first ? { results: { first: un64(answer.prf.first) } } : {}) } } : {}),
+            ...(answer.prf ? { prf: { ...(answer.prf.enabled !== undefined ? { enabled: answer.prf.enabled } : {}), ...(answer.prf.first ? { results: { first: un64(answer.prf.first), ...(answer.prf.second ? { second: un64(answer.prf.second) } : {}) } } : {}) } } : {}),
         }),
     });
     const prfInput = (options) => {
-        const first = options?.extensions?.prf?.eval?.first;
-        return first ? b64u(first) : undefined;
+        const asked = options?.extensions?.prf?.eval;
+        return asked?.first ? { first: b64u(asked.first), ...(asked.second ? { second: b64u(asked.second) } : {}) } : undefined;
     };
     where.create = async (options) => {
         const pk = options?.publicKey;
@@ -112,7 +112,9 @@ export const softPasskeys = async (context, { prf = true, needsPress = false } =
         asked.push(note);
         if (needsPress && !request.pressed) return { error: "NotAllowedError", message: "The visitor has not pressed anything on this page." };
         const clientDataJSON = Buffer.from(JSON.stringify({ type: request.op === "create" ? "webauthn.create" : "webauthn.get", challenge: request.challenge, origin: request.origin, crossOrigin: request.top !== request.origin }));
-        const secretOf = (passkey) => (prf && request.prfInput ? b64u(createHmac("sha256", passkey.prfKey).update(un64(request.prfInput)).digest()) : undefined);
+        // (One answer per input asked, as a device's hmac-secret gives: the second only where a second was asked.)
+        const answerTo = (passkey, input) => b64u(createHmac("sha256", passkey.prfKey).update(un64(input)).digest());
+        const secretOf = (passkey) => (prf && request.prfInput?.first ? { first: answerTo(passkey, request.prfInput.first), ...(request.prfInput.second ? { second: answerTo(passkey, request.prfInput.second) } : {}) } : undefined);
         if (request.op === "create") {
             const at = held.findIndex((p) => p.rpId === request.rpId && p.userId === request.userId);
             if (at >= 0) held.splice(at, 1);
@@ -121,8 +123,8 @@ export const softPasskeys = async (context, { prf = true, needsPress = false } =
             held.push(passkey);
             note.ok = true;
             note.id = passkey.id;
-            const first = secretOf(passkey);
-            return { id: passkey.id, clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(authenticatorData(request.rpId, true, 0)), spki: b64u(passkey.spki), ...(prf ? { prf: { enabled: true, ...(first ? { first } : {}) } } : {}) };
+            const answers = secretOf(passkey);
+            return { id: passkey.id, clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(authenticatorData(request.rpId, true, 0)), spki: b64u(passkey.spki), ...(prf ? { prf: { enabled: true, ...(answers ?? {}) } } : {}) };
         }
         const mine = held.filter((p) => p.rpId === request.rpId && (request.allow.length === 0 || request.allow.includes(p.id)));
         const passkey = mine[mine.length - 1];
@@ -132,8 +134,8 @@ export const softPasskeys = async (context, { prf = true, needsPress = false } =
         const signature = sign("sha256", Buffer.concat([data, sha256(clientDataJSON)]), passkey.key);
         note.ok = true;
         note.id = passkey.id;
-        const first = secretOf(passkey);
-        return { id: passkey.id, clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(data), signature: b64u(signature), userId: passkey.userId, ...(first ? { prf: { first } } : {}) };
+        const answers = secretOf(passkey);
+        return { id: passkey.id, clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(data), signature: b64u(signature), userId: passkey.userId, ...(answers ? { prf: answers } : {}) };
     };
     await context.exposeBinding("__softPasskey", (_source, text) => JSON.stringify(answer(JSON.parse(text))));
     await context.addInitScript(inPage);

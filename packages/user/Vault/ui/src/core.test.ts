@@ -15,13 +15,12 @@ import {
     erasableSubSeed,
     fixedSubSeed,
     phraseOf,
-    rootFrom,
     serviceSecret,
     settingsKey,
     slip10P256Derive,
     stateKey,
-    wrapKey,
 } from "./derive";
+import { rootFrom, vaultWrapKey } from "./passkey/account-keys";
 
 const chainId = new Uint8Array(32).fill(7);
 const scope = { chainId, account: "alice" };
@@ -108,10 +107,12 @@ describe("what a sub-seed depends on", () => {
         expect(bytesToHex(a)).not.toBe(bytesToHex(b));
     });
     it("the wrap key changes with the passkey and the account, not with V", () => {
-        const root = rootFrom(chainId, new Uint8Array(32).fill(1));
-        const other = rootFrom(chainId, new Uint8Array(32).fill(2));
-        expect(bytesToHex(wrapKey(chainId, root, "alice"))).not.toBe(bytesToHex(wrapKey(chainId, other, "alice")));
-        expect(bytesToHex(wrapKey(chainId, root, "alice"))).not.toBe(bytesToHex(wrapKey(chainId, root, "bob")));
+        const root = rootFrom(chainId, new Uint8Array(64).fill(1));
+        const other = rootFrom(chainId, new Uint8Array(64).fill(2));
+        const wrapKey = (root: Uint8Array, account: string) => bytesToHex(vaultWrapKey(chainId, root, accountNumber(account)));
+        expect(wrapKey(root, "alice")).toHaveLength(64);
+        expect(wrapKey(root, "alice")).not.toBe(wrapKey(other, "alice"));
+        expect(wrapKey(root, "alice")).not.toBe(wrapKey(root, "bob"));
     });
 });
 
