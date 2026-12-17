@@ -79,7 +79,8 @@ mod service {
     #[derive(Debug, Clone, psio::GraphqlObject)]
     struct RecordView {
         account: AccountNumber,
-        /// `ok`. (Paused and frozen are `auth-sig`'s, not built here.)
+        /// `ok`.
+        // (Paused and frozen are `auth-sig`'s, not built here.)
         status: String,
         /// Empty when hidden from the asker (`membersHidden`).
         members: Vec<MemberView>,

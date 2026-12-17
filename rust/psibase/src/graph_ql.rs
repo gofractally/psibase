@@ -525,7 +525,8 @@ pub type EventConnection<T> = Connection<u64, WithBlockContext<T>, EmptyFields, 
 pub mod pql {
     use super::EventBlockInfo;
 
-    /// `T`'s fields beside `block`. `T` must not have a field named `block`.
+    /// `T`'s fields beside `block`.
+    // `T` must not have a field named `block`.
     #[derive(psio::GraphqlObject, Clone)]
     pub struct WithBlockContext<T> {
         pub block: EventBlockInfo,

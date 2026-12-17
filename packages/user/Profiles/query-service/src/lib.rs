@@ -30,12 +30,12 @@ mod service {
         /// Where the account's picture is served on this service's own
         /// site (`/avatar/<account>`); EMPTY: it has none. A new account
         /// has none, so who shows a picture asks this first and asks for
-        /// the picture only where there is one: the picture's address
-        /// answers "not found" for every account without one, and a page
-        /// that asked it for each account it showed logged an error for
-        /// each (seen 2026-12-10, in the Wallet and in Forum). The picture
-        /// is a file of this service's site, so whether there is one is
-        /// read from the site's rows.
+        /// the picture only where there is one.
+        // The picture's address answers "not found" for every account
+        // without one, and a page that asked it for each account it showed
+        // logged an error for each (seen 2026-12-10, in the Wallet and in
+        // Forum). The picture is a file of this service's site, so whether
+        // there is one is read from the site's rows.
         fn avatar(&self, account: AccountNumber) -> String {
             let path = format!("/avatar/{account}");
             match psibase::services::sites::Wrapper::call()
