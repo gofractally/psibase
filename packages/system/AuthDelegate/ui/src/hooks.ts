@@ -5,6 +5,14 @@
 // plugin, packages/system/AuthDelegate/client-plugin) and `hooks-dummy.ts`
 // (sample data in memory: the mock and the unit tests). Which one a build
 // has is the build's choice (`#hooks`); the page never asks.
+//
+// WHAT IS READ IS WATCHED, NOT ASKED FOR (as packages/user/Profiles/ui does).
+// A `watch…` hands the page an answer now and again whenever it changes; the
+// page draws what it is handed. What the person does (`create`) returns
+// nothing to draw: an account being made shows because the watched answer
+// changed, first marked `pending`, then not. The page never reads again
+// after doing something, and keeps nothing of what it was handed but the
+// last answer.
 
 /** Who the page is for. */
 export type Session = {
@@ -13,6 +21,20 @@ export type Session = {
     /** The signed-in account; "": nobody. */
     user: string;
 };
+
+/** One answer of something watched. */
+export type Live<T> = {
+    /** It includes what the person did and the network has not confirmed yet. */
+    pending: boolean;
+    /** Changes made elsewhere arrive by themselves. False: it is as of when it was opened. */
+    followed: boolean;
+    /** What is watched; undefined: it could not be read (`error` says why, in words). */
+    data?: T;
+    error?: string;
+};
+
+/** An account the person owns. `pending`: it is being made, and the network has not confirmed it yet. */
+export type Owned = { account: string; pending: boolean };
 
 /**
  * The facts of the rule a new account's name follows: the plugin's own
@@ -38,19 +60,24 @@ export type NameRule = {
     doubleHyphen: boolean;
 };
 
-/** What `create` made (the plugin's `Created`). */
-export type Created = { account: string };
-
 export type NewAccountHooks = {
     session(): Session;
     /** The session now and at each change. Returns the stop. */
     onSession(handler: (session: Session) => void): () => void;
-    nameRule(): Promise<NameRule>;
+
+    /** The rule of a new account's name: now, and whenever it changes. Returns the stop. */
+    watchRule(onItem: (item: Live<NameRule>) => void): () => void;
     /**
-     * Makes the account `name`, owned by whoever is signed in: one
-     * transaction of theirs. Rejects with words for a person.
+     * The accounts the person owns, one being made included (`pending`): now, and whenever that changes.
+     * ABSENT where nothing answers it: the page then lists none.
      */
-    create(name: string): Promise<Created>;
+    watchOwned?: (onItem: (item: Live<Owned[]>) => void) => () => void;
+
+    /**
+     * One press of "Create account": the account `name`, owned by whoever is signed in, as one transaction of
+     * theirs. Resolves when the network has it; rejects with words for a person.
+     */
+    create(name: string): Promise<void>;
     /**
      * Asks the dock to go on as `account`. ABSENT where a page cannot ask
      * that: the page then shows the account and no button.

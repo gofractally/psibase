@@ -1,8 +1,13 @@
 // THE "NEW ACCOUNT" PAGE: a name, who owns it, one button.
 //
 // A view of its hooks (hooks.ts) and of nothing else: `mount` draws what
-// they answer and tells them what the person did. The same code is the
+// they hand it and tells them what the person did. The same code is the
 // live page, the mock and what the unit tests press.
+//
+// WHAT IS SHOWN IS WATCHED: the rule of a name and the accounts the person
+// owns are each a watch, drawn again at every answer. The page asks for
+// nothing twice, reads nothing after a press and waits on no clock; what it
+// keeps of its own is what is typed and which screen is up.
 //
 // THE SCREENS, one primary action in each:
 //   waiting   who is signed in, or the rule of a name, is not known yet
@@ -10,6 +15,8 @@
 //   form      the name; "Owned by @<you>" (a fact, not a field)   [Create account]
 //   done      the account that was made                           [Switch to it]
 //             (where the hooks cannot ask the dock for that: the account, and no button)
+// and under each, where the hooks watch them: the accounts the person owns,
+// one being made among them, marked so until the network has it.
 //
 // THE NAME IS NEVER THE PERSON'S TO FIX: what is typed is made into what a
 // name may be as it is typed (`cleanName`), by the facts of the rule the
@@ -21,7 +28,7 @@
 //
 // Words: a person reads "account", "name", "owned by". What a thing is made
 // of is said only inside Details.
-import { type NameRule, type NewAccountHooks, type Session, why } from "./hooks";
+import { type NameRule, type NewAccountHooks, type Owned, type Session, why } from "./hooks";
 
 /** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
 export const cleanName = (rule: NameRule, typed: string): string => {
@@ -97,21 +104,11 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
     let session: Session = hooks.session();
     let rule: NameRule | null = null;
     let ruleProblem = "";
+    let owned: Owned[] = [];
+    const card = el("div", { id: "card" });
+    const list = el("div", { id: "owned" });
+    root.replaceChildren(card, list);
     let screen: Screen = { at: "form", name: "", busy: false, problem: "" };
-
-    const readRule = () => {
-        ruleProblem = "";
-        void hooks.nameRule().then(
-            (answered) => {
-                rule = answered;
-                draw();
-            },
-            (e) => {
-                ruleProblem = why(e);
-                draw();
-            },
-        );
-    };
 
     const create = () => {
         if (screen.at !== "form" || screen.busy || !rule || !fits(rule, screen.name)) return;
@@ -120,8 +117,8 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
         screen = { ...screen, busy: true, problem: "" };
         draw();
         hooks.create(name).then(
-            (made) => {
-                screen = { at: "done", account: made.account, owner, busy: false, problem: "" };
+            () => {
+                screen = { at: "done", account: name, owner, busy: false, problem: "" };
                 draw();
             },
             (e) => {
@@ -242,7 +239,7 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
         );
 
     const button = (words: string, id: string, press: () => void, kind: string, disabled = false) => {
-        const made = el("button", { class: kind, id, type: "button", disabled }, words);
+        const made = el("button", { class: kind, id: id || undefined, type: "button", disabled }, words);
         made.addEventListener("click", press);
         return made;
     };
@@ -252,21 +249,62 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
         if (!session.ready) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")));
         else if (!session.user) shown = el("section", { class: "card", id: "signed-out" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")), el("h1", {}, "New account"), button("Sign in", "sign-in", () => hooks.signIn(), "primary wide"));
         else if (screen.at === "done") shown = done(screen);
-        else if (ruleProblem) shown = el("section", { class: "card", id: "unread" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")), el("h1", {}, "New account"), el("p", { class: "bad", role: "alert" }, ruleProblem), button("Try again", "again", readRule, "primary wide"));
+        else if (ruleProblem && !rule) shown = el("section", { class: "card", id: "unread" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")), el("h1", {}, "New account"), el("p", { class: "bad", role: "alert" }, ruleProblem));
         else if (!rule) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")));
         else shown = form(rule, screen);
-        root.replaceChildren(shown);
+        const typing = document.activeElement === card.querySelector("#name");
+        card.replaceChildren(shown);
+        if (typing) card.querySelector<HTMLInputElement>("#name")?.focus();
     };
 
-    const stop = hooks.onSession((next) => {
-        const before = session.user;
-        session = next;
-        // (Another account, or nobody: what was typed and made as the one before is not this one's.)
-        if (next.user !== before) screen = { at: "form", name: "", busy: false, problem: "" };
-        if (next.ready && next.user && !rule) readRule();
-        draw();
-    });
-    if (session.ready && session.user) readRule();
+    /** The accounts the person owns, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
+    const drawOwned = () => {
+        if (!session.user || !owned.length) return list.replaceChildren();
+        list.replaceChildren(
+            el(
+                "section",
+                { class: "owned", "aria-labelledby": "owned-title" },
+                el("h2", { id: "owned-title" }, "Your accounts"),
+                ...owned.map((one) =>
+                    el(
+                        "div",
+                        { class: `row${one.pending ? " pending" : ""}`, "data-owned": one.account, "data-pending": String(one.pending) },
+                        avatar(one.account, "large"),
+                        el("div", { class: "grow" }, handle(one.account), one.pending ? el("small", {}, "Creating…") : null),
+                        !one.pending && hooks.switchTo
+                            ? button("Switch", "", () => void hooks.switchTo?.(one.account).catch(() => undefined), "small")
+                            : null,
+                    ),
+                ),
+            ),
+        );
+    };
+
+    const stops = [
+        hooks.onSession((next) => {
+            const before = session.user;
+            session = next;
+            // (Another account, or nobody: what was typed, made and handed over as the one before is not this one's.)
+            if (next.user !== before) {
+                screen = { at: "form", name: "", busy: false, problem: "" };
+                owned = [];
+            }
+            draw();
+            drawOwned();
+        }),
+        hooks.watchRule((item) => {
+            if (item.data) rule = item.data;
+            ruleProblem = item.data ? "" : (item.error ?? "It could not be read.");
+            draw();
+        }),
+        hooks.watchOwned?.((item) => {
+            // (An answer that could not be read leaves the last one that could.)
+            if (item.data) owned = item.data;
+            drawOwned();
+        }),
+    ];
     draw();
+    drawOwned();
+    const stop = () => stops.forEach((end) => end?.());
     return { stop };
 };

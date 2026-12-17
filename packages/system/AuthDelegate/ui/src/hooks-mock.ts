@@ -4,7 +4,7 @@
 import type { NewAccountHooks } from "./hooks";
 import { makeDummy } from "./hooks-dummy";
 
-const SHOW = { in: "Signed in", fails: "Sending fails", out: "Signed out" } as const;
+const SHOW = { in: "Signed in", first: "Owns none yet", fails: "Sending fails", today: "As the network answers today", out: "Signed out" } as const;
 type Show = keyof typeof SHOW;
 /** The sample names that exist already. */
 const TAKEN = ["bobsmith1", "teamspace"];
@@ -15,6 +15,10 @@ const show: Show = asked && asked in SHOW ? asked : "in";
 const dummy = makeDummy({
     user: show === "out" ? "" : "alice",
     taken: TAKEN,
+    owned: show === "in" || show === "fails" ? ["corner-shop"] : [],
+    // (Today's plugin has no list of what a person owns, and a page cannot ask the dock to switch.)
+    listsOwned: show !== "today",
+    canSwitch: show !== "today",
     sendFails: show === "fails" ? () => "The network did not take it: alice has too little to pay for it." : undefined,
 });
 

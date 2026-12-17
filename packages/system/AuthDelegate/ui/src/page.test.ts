@@ -13,7 +13,7 @@ const open = async (options: DummyOptions = {}) => {
     const root = document.createElement("main");
     document.body.replaceChildren(root);
     const hooks = makeDummy(options);
-    mount(root, hooks);
+    const mounted = mount(root, hooks);
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const type = (typed: string) => {
@@ -25,7 +25,7 @@ const open = async (options: DummyOptions = {}) => {
         q(selector)!.click();
         await settle();
     };
-    return { root, hooks, q, type, press };
+    return { root, hooks, q, type, press, mounted };
 };
 /** What the page says outside Details. */
 const said = (root: HTMLElement) => {
@@ -99,6 +99,7 @@ describe("the owner", () => {
         const page = await open({ user: "carol" });
         expect(page.q("#owner")!.textContent).toBe("Owned byC@carol");
         expect(page.root.querySelectorAll("input").length).toBe(1);
+        expect(page.q("#owner")!.textContent).not.toContain("alice");
         expect(page.q("#owner input, #owner button, #owner select")).toBeNull();
     });
 });
@@ -122,18 +123,16 @@ describe("creating", () => {
         expect(page.hooks.calls).toEqual([]);
     });
     it("is not asked again while one is on its way", async () => {
-        let release = () => {};
-        const page = await open({ gate: () => new Promise<void>((go) => (release = go)) });
+        const page = await open({ hold: true });
         page.type("shopfront");
-        const form = page.q<HTMLFormElement>("#new-account")!;
-        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        page.q<HTMLFormElement>("#new-account")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
         await settle();
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
         expect(page.q("#create")!.textContent).toBe("Creating…");
         page.q<HTMLFormElement>("#new-account")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
         await settle();
         expect(page.hooks.calls).toEqual(["create shopfront"]);
-        release();
+        page.hooks.confirm();
         await settle();
         expect(page.q("#created-row")).not.toBeNull();
     });
@@ -155,6 +154,54 @@ describe("creating", () => {
         page.type("shopfront");
         await page.press("#create");
         expect(page.q("#problem")!.textContent).toBe("The network did not take it: alice has too little to pay for it.");
+    });
+});
+
+describe("what is watched", () => {
+    it("lists the accounts the person owns as they are handed over: one being made is marked until the network has it", async () => {
+        const page = await open({ owned: ["corner-shop"], hold: true });
+        const rows = () => [...page.root.querySelectorAll<HTMLElement>("[data-owned]")].map((row) => `${row.dataset.owned} ${row.dataset.pending}`);
+        expect(rows()).toEqual(["corner-shop false"]);
+        page.type("shopfront");
+        await page.press("#create");
+        expect(rows()).toEqual(["corner-shop false", "shopfront true"]);
+        expect(page.q('[data-owned="shopfront"] button')).toBeNull();
+        page.hooks.confirm();
+        await settle();
+        expect(rows()).toEqual(["corner-shop false", "shopfront false"]);
+        expect(page.q('[data-owned="shopfront"] button')!.textContent).toBe("Switch");
+    });
+    it("takes a refused one out of the list again, and says why at the name", async () => {
+        const page = await open({ hold: true });
+        page.type("shopfront");
+        await page.press("#create");
+        expect(page.q('[data-owned="shopfront"]')).not.toBeNull();
+        page.hooks.refuse("The network did not take it.");
+        await settle();
+        expect(page.q('[data-owned="shopfront"]')).toBeNull();
+        expect(page.q("#problem")!.textContent).toBe("The network did not take it.");
+        expect(page.q<HTMLInputElement>("#name")!.value).toBe("shopfront");
+    });
+    it("follows the rule when it is handed another, keeping what is typed", async () => {
+        const page = await open();
+        page.type("shop");
+        expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
+        page.hooks.setRule({ ...SAMPLE_RULE, min: 3 });
+        expect(page.q<HTMLInputElement>("#name")!.value).toBe("shop");
+        expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
+    });
+    it("lists nothing where the hooks watch no such list, and still shows what the press made", async () => {
+        const page = await open({ listsOwned: false, owned: ["corner-shop"] });
+        expect(page.q("[data-owned]")).toBeNull();
+        page.type("shopfront");
+        await page.press("#create");
+        expect(page.q("#created-row")!.dataset.account).toBe("shopfront");
+    });
+    it("closes its watches when it is taken away", async () => {
+        const page = await open();
+        expect(page.hooks.watching()).toBe(2);
+        page.mounted.stop();
+        expect(page.hooks.watching()).toBe(0);
     });
 });
 

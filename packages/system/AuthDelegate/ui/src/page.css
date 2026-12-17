@@ -70,6 +70,11 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px soli
 .row .grow { flex: 1; min-width: 0; }
 .row small { display: block; color: var(--muted); font-size: 0.9rem; }
 .row small .account-name { font-weight: inherit; }
+.owned { margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.owned h2 { font-size: 0.9rem; font-weight: 600; color: var(--muted); margin: 0 0 0.1rem 0.3rem; }
+.owned .row { background: var(--panel); }
+.row.pending { opacity: 0.6; }
+button.small { min-height: 44px; flex: none; }
 details { border-top: 1px solid var(--line); }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--muted); font-size: 0.9rem; }
 summary::before { content: "▸"; margin-right: 0.5rem; }

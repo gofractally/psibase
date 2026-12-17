@@ -1,6 +1,6 @@
 // mock-shots.mjs: PICTURES OF THE MOCK (mock-dist/index.html, built by `yarn mock`), opened from disk in a headless
 // browser: no node, no network. Each screen at a phone's width and a desk's, light and dark:
-//   empty, filled, name taken, made, signed out
+//   empty, filled, name taken, made, made as the network answers today, signed out
 // and for each it says the smallest control it found (a RED under 44 px, narrow or wide).
 //
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
@@ -60,6 +60,13 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         await page.locator("#create").click();
         await page.waitForSelector("#created-row");
         await shot("made");
+        // (As the network answers today: no list of what the person owns, and no way to ask the dock to switch.)
+        await page.goto(`${pathToFileURL(mock).href}?show=today`);
+        await page.waitForSelector("#name");
+        await page.locator("#name").fill("shop-front");
+        await page.locator("#create").click();
+        await page.waitForSelector("#created-row");
+        await shot("made-today");
         await page.goto(`${pathToFileURL(mock).href}?show=out`);
         await page.waitForSelector("#sign-in");
         await shot("signed-out");
