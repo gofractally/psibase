@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENIED, DENIED_PREFIX, FUEL_MEMO, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
@@ -1011,6 +1011,19 @@ describe("the fronts are the broker's ONE list", () => {
         expect(pairs.map(([service, front]) => `("${service}", "${front}")`).join(", ")).toBe(line![1]);
         expect(Object.fromEntries(pairs)).toEqual(FRONT);
         expect(pairs.length).toBe(Object.keys(FRONT).length);
+    });
+    it("the DENYLIST and the one guarded service that may join are the broker's `GUARDED`, `GUARDED_PREFIX` and `JOINABLE_GUARDED`, which the terminal refuses by", () => {
+        const source = readFileSync(new URL("../../../../../../rust/psibase_broker/src/broker.rs", import.meta.url), "utf8");
+        const names = (constant: string) => {
+            const line = new RegExp(`^pub const ${constant}: &\\[&str\\] = &\\[(.*)\\];$`, "m").exec(source);
+            expect(line, constant).not.toBeNull();
+            const read = [...line![1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+            expect(read.map((name) => `"${name}"`).join(", "), constant).toBe(line![1]);
+            return read;
+        };
+        expect(names("GUARDED").sort()).toEqual([...DENIED].sort());
+        expect(names("JOINABLE_GUARDED").sort()).toEqual([...JOINABLE_GUARDED].sort());
+        expect(/^pub const GUARDED_PREFIX: &str = "([^"]*)";$/m.exec(source)?.[1]).toBe(DENIED_PREFIX);
     });
 });
 

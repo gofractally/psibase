@@ -435,7 +435,7 @@ const appFolderShape = (rest: PackedAction[], page: string): string | undefined 
 // only: the publication suffix below, which the host adds from the vault's own word, and the person's remove in the
 // dock, ./publish-roots.ts; never for a page or a plugin.)
 // (`setcode` is not named here: it names a front, `accounts`, and is on the list as its front is. `denied`, below.)
-const DENIED = new Set(["accounts", "staged-tx", "packages", "transact", "key-roots"]);
+export const DENIED: ReadonlySet<string> = new Set(["accounts", "staged-tx", "packages", "transact", "key-roots"]);
 /**
  * A FRONT, above: service -> the app whose client plugin builds its actions. THE STEP-0 SPECIAL CASE, said here only:
  * one hard-coded pair. A value the chain says (the service's own row naming its front) replaces this map later.
@@ -446,7 +446,9 @@ export const ownerOf = (service: string): string => (Object.prototype.hasOwnProp
 /** Whether `service` names a front (so it has no client plugin and no page of its own). */
 const fronted = (service: string) => ownerOf(service) !== service;
 /** A service on the DENYLIST, judged as its front where it names one. */
-export const denied = (service: string) => ownerOf(service).startsWith("auth-") || DENIED.has(ownerOf(service));
+/** The beginning of an account-control service's name that is matched (DENYLIST, above). */
+export const DENIED_PREFIX = "auth-";
+export const denied = (service: string) => ownerOf(service).startsWith(DENIED_PREFIX) || DENIED.has(ownerOf(service));
 /** The DENYLIST services that may be a JOINED service on another app's page (DENYLIST, above): one, and no pattern. */
 export const JOINABLE_GUARDED: ReadonlySet<string> = new Set(["accounts"]);
 

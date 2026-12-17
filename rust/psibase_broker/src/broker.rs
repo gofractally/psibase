@@ -3000,6 +3000,68 @@ pub fn owner_of(service: &str) -> &str {
         .map_or(service, |(_, front)| front)
 }
 
+/// THE ACCOUNT-CONTROL SERVICES, by name, and every account whose name
+/// begins [`GUARDED_PREFIX`]: the host's check's DENYLIST
+/// (packages/user/Supervisor/ui/src/host/consent.ts `DENIED`, `denied`;
+/// consent.test.ts reads the next lines and requires the lists to be the
+/// same). A service that names a front is guarded as its front is.
+pub const GUARDED: &[&str] = &["accounts", "staged-tx", "packages", "transact", "key-roots"];
+pub const GUARDED_PREFIX: &str = "auth-";
+/// The guarded services that may be a JOINED service in another app's
+/// transaction (consent.ts `JOINABLE_GUARDED`): one, and no pattern.
+pub const JOINABLE_GUARDED: &[&str] = &["accounts"];
+
+/// Whether `service` is an account-control service, judged as its front
+/// where it names one.
+pub fn guarded(service: &str) -> bool {
+    let owner = owner_of(service);
+    owner.starts_with(GUARDED_PREFIX) || GUARDED.contains(&owner)
+}
+
+/// Why a transaction is not signed, BY THE RULES FOR GUARDED SERVICES AND
+/// FRONTS THAT EVERY HOST KEEPS (the same as consent.ts keeps for an app's
+/// page, in the same words); `None`: these rules allow it. For a host that
+/// has no check of its own for them: `origin` is the app whose view started
+/// the request, `app` the plugin that submitted, `under` and `joined` the
+/// broker's words ([`HostCall`]).
+///   - a service that names a front has no view and no plugin: nothing is
+///     signed for one;
+///   - nothing is signed under a standing permission of a guarded service;
+///   - a guarded service's action is not a joined service's in another
+///     app's transaction, except [`JOINABLE_GUARDED`]; and a service that
+///     names a front is never what joined (its front is).
+/// What a guarded service's own view sends of its own actions is not this
+/// rule's: it is allowed here.
+pub fn guarded_refusal(
+    origin: &str,
+    app: &str,
+    under: Option<&str>,
+    joined: &[Joined],
+) -> Option<String> {
+    if let Some(page) = [origin, app].into_iter().find(|a| owner_of(a) != *a) {
+        let front = owner_of(page);
+        return Some(format!("{page} has no page of its own: the plugin of {front} builds its actions, and they are sent from a page of {front}"));
+    }
+    if let Some(under) = under.filter(|under| guarded(under)) {
+        return Some(format!(
+            "an action of {under} is never signed under a standing permission"
+        ));
+    }
+    for j in joined {
+        let front = owner_of(&j.service);
+        if front != j.service {
+            return Some(format!("{} has no client plugin of its own: the plugin of {front} builds its actions, and it is {front} that joins", j.service));
+        }
+        if guarded(&j.service) && !JOINABLE_GUARDED.contains(&j.service.as_str()) {
+            return Some(format!(
+                "an action of {} is sent from its own page only, never from another app's",
+                j.service
+            ));
+        }
+    }
+    None
+}
+
 /// What separates the service from the method in an action a front's plugin
 /// adds for a service it fronts (`psibase_client_plugin::host::FRONTED`: one
 /// character that neither a method's name nor an account's has).
@@ -5060,6 +5122,94 @@ mod tests {
             "accounts",
             &[of("setcode"), of("tokens")]
         ));
+    }
+
+    #[test]
+    fn the_guarded_services_rules_every_host_keeps() {
+        for service in [
+            "accounts",
+            "setcode",
+            "staged-tx",
+            "packages",
+            "transact",
+            "key-roots",
+            "auth-sig",
+            "auth-any",
+        ] {
+            assert!(guarded(service), "{service}");
+        }
+        for service in ["tokens", "symbol", "vserver", "authority", "xauth-sig"] {
+            assert!(!guarded(service), "{service}");
+        }
+        let j = |service: &str, how: &str| Joined {
+            service: service.into(),
+            how: how.into(),
+        };
+        let refused = |origin: &str, app: &str, under: Option<&str>, joined: &[Joined]| {
+            guarded_refusal(origin, app, under, joined).unwrap_or_default()
+        };
+        // Allowed: an app's own, a guarded service's own view, a plain standing permission, a plain joined
+        // service, and accounts joined (once or standing).
+        for (origin, app, under, joined) in [
+            ("tokens", "tokens", None, vec![]),
+            ("accounts", "accounts", None, vec![]),
+            ("auth-sig", "auth-sig", None, vec![]),
+            ("shop", "tokens", Some("tokens"), vec![]),
+            ("shop", "shop", None, vec![j("tokens", "once")]),
+            ("app-store", "app-store", None, vec![j("accounts", "once")]),
+            (
+                "app-store",
+                "app-store",
+                None,
+                vec![j("tokens", "once"), j("accounts", "standing")],
+            ),
+        ] {
+            assert_eq!(
+                guarded_refusal(origin, app, under, &joined),
+                None,
+                "{origin} {app} {under:?} {joined:?}"
+            );
+        }
+        // A service that names a front: no view, no plugin, never what joined.
+        assert!(
+            refused("setcode", "setcode", None, &[]).starts_with("setcode has no page of its own")
+        );
+        assert!(refused("shop", "setcode", None, &[]).starts_with("setcode has no page of its own"));
+        assert!(
+            refused("setcode", "accounts", None, &[]).starts_with("setcode has no page of its own")
+        );
+        assert!(refused(
+            "app-store",
+            "app-store",
+            None,
+            &[j("accounts", "once"), j("setcode", "once")]
+        )
+        .starts_with("setcode has no client plugin of its own"));
+        // Under a guarded service: never, accounts too.
+        for under in ["accounts", "auth-sig", "setcode", "packages", "key-roots"] {
+            assert_eq!(
+                refused("shop", under, Some(under), &[]),
+                if under == "setcode" {
+                    "setcode has no page of its own: the plugin of accounts builds its actions, and they are sent from a page of accounts".to_string()
+                } else {
+                    format!("an action of {under} is never signed under a standing permission")
+                }
+            );
+        }
+        assert_eq!(
+            refused("shop", "shop", Some("setcode"), &[]),
+            "an action of setcode is never signed under a standing permission"
+        );
+        // Joined: every guarded service but accounts.
+        for service in ["auth-sig", "staged-tx", "packages", "transact", "key-roots"] {
+            for how in ["once", "standing"] {
+                assert_eq!(
+                    refused("shop", "shop", None, &[j("tokens", "once"), j(service, how)]),
+                    format!("an action of {service} is sent from its own page only, never from another app's")
+                );
+            }
+        }
+        assert_eq!(JOINABLE_GUARDED, ["accounts"]);
     }
 
     #[test]
