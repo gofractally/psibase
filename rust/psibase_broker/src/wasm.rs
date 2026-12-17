@@ -46,15 +46,17 @@
 //! out: a u64, (ptr << 32) | len, of JSON text valid until the next call:
 //!   { "error": string|null,            the call itself could not be made (bad arguments, ...)
 //!     "request": number,
-//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "method", "json", "notification", "confirm",
-//!                     "under": string|null, "fuel": number }],
+//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "own", "method", "json", "notification",
+//!                     "confirm", "under": string|null, "fuel": number }],
 //!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json" }],
 //!     "log": [string], "nextDeadline": number (0: none) }
 //! ```
 //!
 //! `root` is the `request` of the view's call at the root of the chain a
 //! host call belongs to (0: none), so that a host serving several pages of
-//! one app knows which of them asked.
+//! one app knows which of them asked. `own` is whether the module asks for
+//! its app's own view, directly (`HostCall::asker`, `Asker::OwnView`): it
+//! is a view, or the app's plugin serving a request its own view sent it.
 //!
 //! `hostCalls` is what the host must do (query, subscribe, submit, ask,
 //! sleep, the table calls; `json` is the arguments by name; for `submit`,
@@ -140,6 +142,8 @@ struct HostCallOut {
     /// The view's request at the root of the chain (what `call` gave as
     /// `request`); 0: no view's request is at its root.
     root: u64,
+    /// The module asks for its app's own view, directly (`Asker::OwnView` of `HostCall::asker`).
+    own: bool,
     method: String,
     json: String,
     notification: bool,
@@ -240,6 +244,7 @@ impl State {
             app: call.app,
             origin: call.origin,
             root: call.root,
+            own: call.asker == crate::broker::Asker::OwnView,
             method: call.method,
             // What cannot be read is the host's to refuse.
             json: json.unwrap_or_else(|e| format!("{{\"unreadable\":{}}}", quoted(&e))),

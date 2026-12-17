@@ -1095,9 +1095,12 @@ export class ClientHost {
             // THE ASKING PLUGIN'S APP'S OWN SUB-SEED KEYS (./vault-keys.ts): a wallet's extended public keys and its
             // signatures. The app is the broker's word and the account is this host's user, as above. ONE RULE MORE
             // THAN ABOVE: only the app's own PLUGIN (not a view), and only inside a call a PAGE OF THAT SAME APP
-            // began and that is still open (`pageThatAsked`, as for `outside` and the file chooser). Such a key can
-            // hold value outside this network: nothing is signed with it because another app's page called this
-            // app's plugin (the chain's origin is then the other app), or because a message or a timer woke it.
+            // began and that is still open (`pageThatAsked`, as for `outside` and the file chooser), while the plugin
+            // serves THAT PAGE'S OWN REQUEST to it (the broker's `own`: who sent the request the plugin is serving,
+            // by the broker's record). Such a key can hold value outside this network: nothing is signed with it
+            // because another app's page called this app's plugin (the chain's origin is then the other app),
+            // because another module's request to the plugin is what it serves, or because a message or a timer
+            // woke it.
             // The person is asked nothing here: what they agreed to is the app's own page's to show (its review
             // screen), as it was through `host:vault`.
             case "vault_status":
@@ -1110,7 +1113,7 @@ export class ClientHost {
                 const door = this.keysFor(call, call.method === "vault_status" ? "status" : undefined);
                 if (!door) return;
                 const page = pageThatAsked(this.open, call.root, call.origin);
-                if (call.from !== call.app || typeof page === "string" || page.app !== call.app)
+                if (call.from !== call.app || call.own !== true || typeof page === "string" || page.app !== call.app)
                     return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
                 const request = vaultKeyRequest(call.method, call.app, args);

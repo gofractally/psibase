@@ -643,6 +643,12 @@ pub fn app_request_fault<'a>(
 /// secret opens that one box (`psibase_app_keys::box_open`); it is of no
 /// use for any other box, app, account or context.
 ///
+/// FOR WHOM: what the app's own view asked its plugin, or the plugin does
+/// by itself (an update of a subscription it keeps). While the plugin
+/// serves a request another app's plugin sent it, the key is not used
+/// ([`crate::kind::HOST`]); the same holds for [`app_sign`],
+/// [`app_seal`] and [`app_open`].
+///
 /// `expected`: the user's public key in this app as the plugin derived it
 /// from the chain's row, or empty. Where the vault of this device derives
 /// another (a passkey that is not the one the roots were made with) the
@@ -795,8 +801,9 @@ pub mod publish_kind {
 /// transaction the user makes from this app's own page, and the answer
 /// ([`published`]) says what is true now; it never waits. Nothing is
 /// remembered across sessions: a plugin calls this every time it starts.
-/// Only for a call chain the app's own view or the plugin itself began:
-/// a plugin serving another app's request cannot queue a publication.
+/// Only for what the app's own view asked its plugin, or the plugin does
+/// by itself (as it starts): a plugin serving a request another app's
+/// plugin sent it cannot queue a publication.
 pub fn app_publish(kind: u8) -> Call<u8> {
     api::Proxy(Remote::new(HOST)).app_publish(kind)
 }

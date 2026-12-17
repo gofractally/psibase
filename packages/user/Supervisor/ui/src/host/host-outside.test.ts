@@ -49,7 +49,7 @@ const made = (user = "alice") => {
     let last = 100;
     const ask = (from: { app: string; origin: string; root: number }, host: string, request: object = { method: "GET", path: "/proof?block=7", content_type: "", body: "" }) => {
         const id = ++last;
-        inner.hostCall({ id, from: from.app, notification: false, confirm: false, method: "outside", json: JSON.stringify({ host, request }), ...from });
+        inner.hostCall({ id, from: from.app, own: from.origin === from.app && from.root !== 0, notification: false, confirm: false, method: "outside", json: JSON.stringify({ host, request }), ...from });
         return id;
     };
     const answerTo = async (id: number) => {

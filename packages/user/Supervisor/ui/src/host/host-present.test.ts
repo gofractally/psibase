@@ -42,7 +42,7 @@ const made = () => {
     let last = 100;
     const call = (method: string, stamps: { app: string; origin: string; root: number }, args: unknown, extra: Partial<HostCall> = {}) => {
         const id = extra.notification ? 0 : ++last;
-        inner.hostCall({ from: stamps.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
+        inner.hostCall({ from: stamps.app, own: stamps.origin === stamps.app && stamps.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
         return id;
     };
     const answerTo = (id: number) => answers.filter((a) => a.id === id);

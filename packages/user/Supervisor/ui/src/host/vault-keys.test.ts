@@ -64,7 +64,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     };
     let last = 100;
     /** `from` asks, in the chain that `origin`'s page began with its call `root` (0: no page's). */
-    const ask = async (who: { from: string; app: string; origin: string; root: number }, method: string, args: object = {}) => {
+    const ask = async (who: { from: string; app: string; origin: string; root: number; own: boolean }, method: string, args: object = {}) => {
         const id = ++last;
         inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), ...who } as unknown as HostCall);
         await turns();
@@ -74,7 +74,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     return { asked, ask, page };
 };
 /** The wallet app's own plugin, in a call its own page began. */
-const OWN = { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 7 };
+const OWN = { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 7, own: true };
 const wallet = (user = "bob", vault = opens) => {
     const h = made(user, vault);
     h.page("bitcoin", 7);
@@ -120,15 +120,18 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
         const item = { items: [{ kind: 0, key: KEY, digest: DIGEST }] };
         for (const who of [
             // evil's page called the wallet app's plugin, which asks for its own keys.
-            { from: "bitcoin", app: "bitcoin", origin: "evil", root: 9 },
+            { from: "bitcoin", app: "bitcoin", origin: "evil", root: 9, own: false },
             // The same, with the root said to be the wallet's own page's call: the page at that call is not evil's.
-            { from: "bitcoin", app: "bitcoin", origin: "evil", root: 7 },
+            { from: "bitcoin", app: "bitcoin", origin: "evil", root: 7, own: false },
             // No page began it: an event, a timer, a subscription's update.
-            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 0 },
+            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 0, own: false },
+            // The wallet's own page began it, and its plugin asks while it serves another module's request, not that page's
+            // (the broker's `own`).
+            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 7, own: false },
             // A call that is no longer open.
-            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 8 },
+            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 8, own: true },
             // The app's page itself, not its plugin.
-            { from: "bitcoin/view", app: "bitcoin", origin: "bitcoin", root: 7 },
+            { from: "bitcoin/view", app: "bitcoin", origin: "bitcoin", root: 7, own: true },
         ])
             for (const [method, args] of [
                 ["vault_sign", item],
@@ -142,7 +145,7 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
                 expect(said?.value).toMatch(/^host: vault_[a-z]+: an app's keys are used only by its own plugin, for what its own page asked/);
             }
         // evil's own plugin, in evil's own page's call, gets EVIL's keys: the app is the broker's word.
-        expect((await h.ask({ from: "evil", app: "evil", origin: "evil", root: 9 }, "vault_sign", item))?.method).toBe("ok");
+        expect((await h.ask({ from: "evil", app: "evil", origin: "evil", root: 9, own: true }, "vault_sign", item))?.method).toBe("ok");
         expect(h.asked).toEqual([{ op: "ks/own", app: "evil", request: { op: "sign", items: [{ kind: "ecdsa", key: { seed: "bitcoin", suite: SUITE, path: PATH }, digest: DIGEST }] } }]);
     });
 

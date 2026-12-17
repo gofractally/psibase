@@ -77,7 +77,7 @@ const made = (reachable = true) => {
     let last = 100;
     const call = (method: string, from: { app: string; origin: string; root: number }, args: unknown, extra: Partial<HostCall> = {}) => {
         const id = ++last;
-        inner.hostCall({ id, from: from.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...from, ...extra });
+        inner.hostCall({ id, from: from.app, own: from.origin === from.app && from.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...from, ...extra });
         return id;
     };
     const answerTo = async (id: number) => {
