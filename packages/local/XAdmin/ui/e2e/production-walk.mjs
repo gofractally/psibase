@@ -1023,7 +1023,7 @@ export const partOne = async (options = {}) => {
         const line = async () => (await W.page.locator('[data-testid="create-signup-covers"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
         await W.page.waitForSelector('[data-testid="create-gift"]', { timeout: T });
         same(await fields(), { gift: "100", fund: "100000", pot: "1000000" }, "the sign-up choices as the summary starts");
-        same(await line(), "Enough for about 902 new people.", "the line under the sign-up choices, as the summary starts");
+        same(await line(), "Enough for about 909 new people.", "the line under the sign-up choices, as the summary starts");
         const typed = { gift: options.createGift, fund: options.createFund, pot: options.createPot };
         if (Object.values(typed).some((v) => v !== undefined)) {
             // WHAT CANNOT BE PAID IS REFUSED IN WORDS THAT NAME THE LIMIT, and nothing is sent.

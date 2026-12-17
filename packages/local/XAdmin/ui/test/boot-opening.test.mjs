@@ -107,7 +107,7 @@ test("the choices are checked before anything is sent, and a refusal names the f
 // raised with nothing said of why.)
 test("the line under the fields: about how many, 0 said plainly, and the fuel's limit said when it is the limit", () => {
     const words = (fields) => coversWords(signupChoices({ ...CHOICE_DEFAULTS, ...fields }, true).choices.covers);
-    assert.deepEqual(words({}), { line: "Enough for about 902 new people." });
+    assert.deepEqual(words({}), { line: "Enough for about 909 new people." });
     assert.deepEqual(words({ gift: "10000", fund: "1001100" }), { line: "Enough for about 100 new people." });
     assert.deepEqual(words({ gift: "10000", fund: "10011" }), { line: "Enough for about 1 new person." });
     assert.deepEqual(words({ gift: "10000", fund: "5000" }), { line: "Enough for 0 new people." });

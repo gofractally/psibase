@@ -15,8 +15,8 @@
 
 /** One invitation's terms on a new chain, in the smallest units of the network's token (4 decimal places). */
 export const INVITE_TERMS = {
-    /** The fuel a new account is given: 10.25 psi. */
-    fuel: 102_500n,
+    /** The fuel a new account is given: 9.4 psi. */
+    fuel: 94_000n,
     /** What the invite service keeps for the transaction that makes the account: 0.5415 psi. */
     cost: 5_415n,
 } as const;
