@@ -116,6 +116,7 @@ members = [
     # accounts' client plugin (packages/system/Accounts): the front of setcode.
     "../system/Accounts/client-plugin",
     "../system/Accounts/client-plugin/api",
+    "../system/Accounts/cli-view",
     "../local/XFiles/wire",
     "../local/XFiles/service",
     "../local/XFiles/client",
