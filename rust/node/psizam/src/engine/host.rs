@@ -330,6 +330,12 @@ host_functions! {
     /// services that cannot fail state none). For the service that bills
     /// it, where it reads the transaction's CPU time.
     chain fn index_gas_stated = "indexGasStated" () -> u64;
+    /// A number no other call returns, for the life of the chain: the
+    /// time in seconds of the block being produced (bits 63..32), the database root the caller
+    /// writes to (bits 31..24: 0 the main state, `t` on index thread
+    /// `t`, the number of its `events` database) and how many calls that root has made in the block before
+    /// this one (bits 23..0). In a transaction and on an index thread.
+    chain fn get_sequence = "getSequence" () -> u64;
     local fn file_append = "fileAppend" (name: Span, data: Span) -> i32;
     local fn file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
     local fn file_remove = "fileRemove" (name: Span, pending: u32) -> i32;

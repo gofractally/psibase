@@ -448,6 +448,11 @@ std::uint64_t psibase::raw::indexGasStated()
    psibase::abortMessage("Tester does not support indexGasStated");
 }
 
+std::uint64_t psibase::raw::getSequence()
+{
+   psibase::abortMessage("Tester does not support getSequence");
+}
+
 std::int32_t psibase::raw::socketSubscribe(std::int32_t  fd,
                                            const char*   subscription,
                                            std::uint32_t size)

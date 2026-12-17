@@ -236,6 +236,10 @@ namespace psibase
          // of failed events are erased.
          block.current.header.time = shared.time;
          block.indexRootService    = shared.rootService;
+         // Sequence numbers (getSequence) carry the time of the block being
+         // indexed, set above, and count from 0 for this thread: this
+         // context is the thread's for the block and for nothing else.
+         block.sequenceCount = 0;
          block.db.setOwnedWriter(db, ctx.owned);
          // Every write to the thread's database that is kept is also a
          // record for the block's state delta (a failed event's are cut
@@ -284,6 +288,8 @@ namespace psibase
                          bool          engineFails) -> Called
          {
             const auto rootBefore = block.indexRoot;
+            // The sequence numbers a failed call took are given again
+            const auto sequenceBefore = block.sequenceCount;
             Running&   run        = instanceOf(service);
             Called     result;
             try
@@ -309,7 +315,8 @@ namespace psibase
                if (isNodeFailure(result.error, block.db))
                   std::rethrow_exception(result.error);
                running.erase(service);
-               block.indexRoot = rootBefore;
+               block.indexRoot     = rootBefore;
+               block.sequenceCount = sequenceBefore;
             }
             return result;
          };
