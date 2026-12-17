@@ -16,7 +16,7 @@ not ask for itself.
   covered; another device asks again.
 - **The scope**, in the words the user is shown: "<app> wants to read, on this device:
   your balances; which tokens you have accepted or rejected."
-  - balances: the user's OWN balances, by token (number, symbol, precision, amount).
+  - balances: the user's OWN balances, by token (number, what the token is called, precision, amount).
     What others hold for the user (deposits with an exchange, fuel, payments that wait)
     is not in them: each trustee knows its own.
   - accepted tokens: for each token the user has accepted, `accepted` or `rejected`
@@ -28,7 +28,7 @@ not ask for itself.
 | function | answers |
 |---|---|
 | `request_read() -> String` | `"granted"` or `"refused"` once the user has decided, and from then on without asking again. Until then the call fails with `needs-user` (as every question a plugin puts to the user): the wallet's own view is brought forward with the question, and the call is delivered again when it is answered. Only the app the user is in asks. |
-| `balances_of_user(page) -> Connection<UserBalance>` | `{ token_id, symbol, precision, balance }`, by token number |
+| `balances_of_user(page) -> Connection<UserBalance>` | `{ token_id, label, precision, balance }`, by token number (`label`: what the token is called, `TokenInfo.label`) |
 | `balance_of_user(token) -> OneBalance` | one balance: `{ units, text }` |
 | `acceptances(page) -> Connection<AcceptanceOf>` | `{ token_id, state }`, `state` `"accepted"` or `"rejected"` |
 | `acceptance(token) -> String` | `"none"`, `"accepted"` or `"rejected"`, read from the node as the account reads its own balance's row |

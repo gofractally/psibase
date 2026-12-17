@@ -244,10 +244,13 @@ token to make, not a rule of this one.
 off again** (chosen, to confirm: two, since freezing and taking are different powers and a
 holder may rely on one without the other):
 
-| `setTokenConf` index | name | once set |
+| `setTokenConf` bit | name | once set |
 |---|---|---|
-| 0 | `unrecallable` (as today) | the issuer moves funds only as any other party does: no transfer by the issuer's right, in or out, and a freeze binds it like anyone |
-| 1 | `unfreezable` | the issuer no longer sets `FROZEN`. It may still clear it, so nothing stays frozen for ever |
+| 1 | `unrecallable` (as today) | the issuer moves funds only as any other party does: no transfer by the issuer's right, in or out, and a freeze binds it like anyone |
+| 2 | `unfreezable` | the issuer no longer sets `FROZEN`. It may still clear it, so nothing stays frozen for ever |
+
+(As built: `setTokenConf(token, setting)` takes the bits to turn on, the values `createWith`
+takes; it took an index, 0 and 1, and an `enabled` flag before.)
 
 ### Every action, as a transfer or not
 
@@ -268,8 +271,8 @@ holder may rely on one without the other):
 | `setOffer(token, kind, terms)` | **not a transfer**: the terms S offers as a trustee |
 | (new) `setOrder(token, address, on, terms?)` | **not a transfer**: sets or clears S's own standing order on the row, and is how its trustee sets an escrow up before it is funded (**owner**) |
 | (new) `freeze(token, address, frozen)` | **not a transfer**: the issuer sets or clears `FROZEN` |
-| `create`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`, `init`, `getToken`, `getOffer` | not transfers. (`nftMoved` is gone: "The issuer is an account". `getToken` answers the record and the totals row together) |
-| (new) `createWith`, `accept`, `setHolder`, `setProxies`, `giveUpProxy`, the base actions, `issuerEvent`, `cancel`, `sweep` | not transfers (the base transfer is THE rule run as the issuer): sections "Accepting a token", "Issuer overrides", "Cancelling an issuance" |
+| `create`, `setTokenConf`, `setIcon`, `removeIcon`, `setName`, `init`, `getToken`, `getOffer` | not transfers. (`setSymbol` is gone with the symbol service; `nftMoved` is gone: "The issuer is an account". `getToken` answers the record and the totals row together) |
+| (new) `createWith`, `createNamed`, `accept`, `allowHolder`, `denyHolder`, `forgetHolder` (one action, `setHolder`, before), `setProxies`, `giveUpProxy`, the base actions, `issuerEvent`, `cancel`, `sweep` | not transfers (the base transfer is THE rule run as the issuer): sections "Accepting a token", "Issuer overrides", "Cancelling an issuance" |
 
 ### Errors that change
 
@@ -286,7 +289,7 @@ holder may rely on one without the other):
 | flags with an unknown bit | n/a | "no such transfer flags" |
 | either address frozen, sender not the issuer | n/a | "this address is frozen" |
 | retired or unissued named with an account that is not the issuer | n/a | "not an address" |
-| `mint`, `burn`, `accept`, `setOffer`, `setState`, `freeze`, `setTokenConf`, icons, `setSymbol` on a missing token | "token not found" | the same. (`setState` did not read the record for a while and said "the account has not accepted this token"; it reads it again, for the cancelled mark) |
+| `mint`, `burn`, `accept`, `setOffer`, `setState`, `freeze`, `setTokenConf`, icons, `setName` on a missing token | "token not found" | the same. (`setState` did not read the record for a while and said "the account has not accepted this token"; it reads it again, for the cancelled mark) |
 | `recall` | its own errors | no such action |
 
 ## (c) The flags byte of a transfer, the row's orders, and setting an escrow up
@@ -401,9 +404,10 @@ the first holds there too.)
 | table | key | value | database |
 |---|---|---|---|
 | Settings | | last token number | objective |
-| Token | id (also by symbol) | precision, flags (settings), `proxies`, `may_proxy`, issuer, max_issued, symbol, cancelled (0, or the time from which anyone may sweep). Read by every action; written only when a setting changes | objective |
+| Token | id | precision, flags (settings), `proxies`, `may_proxy`, issuer, max_issued, cancelled (0, or the time from which anyone may sweep), and the token's public totals (transfers, custody moves, their volumes as one 128-bit number each, holders, day). Read by every action; written when a setting changes and by a movement that changes the totals. (It had a `symbol` member and a second index by symbol before.) | objective |
 | Totals | token | issued, retired. Written by a mint, a burn and a sweep; removed with the record | objective |
-| Icon | token | hash | objective |
+| Icon | token | handle: the 36 bytes of the content id of an image in the content store (a sha-256 of a file in `sites` before) | objective |
+| Name | token (also by issuer, name) | issuer, name: one 64-bit number | objective |
 | **Address** | (beneficiary, token, trustee, kind, tag) | amount, terms, orders | objective |
 | Offer | (trustee, token, kind) | terms | objective |
 | Holder | (token, account) | approved or rejected: what the issuer recorded in advance | objective |
@@ -554,7 +558,7 @@ All **chosen, to confirm**.
   when the token is transferred to vserver and decremented per transaction, so that a
   transaction never enters this service (0 entries, 0 gets and 0 writes here, against 1
   entry, 3 gets and 2 writes in the shape above, and 2 entries, 6 gets and 2 writes
-  today). The owner chose fuel in PSI under the standing offer; this note only records
+  today). The owner chose fuel in the network's token under the standing offer; this note only records
   what the other shape would save: the settlement transfer's two gets and two writes of
   this service's rows and the cost of entering it, per payer per transaction, at the price
   of fuel no longer being an address of the token (no refund path, no history entry, no
@@ -567,7 +571,7 @@ All **chosen, to confirm**.
   before every run) describe what billing did before that: see
   `packages/system/VirtualServer/DECISIONS-FOR-REVIEW.md` and its tests
   (`service/src/tests/credit.rs`). Nothing of this service changed for it.
-- **Symbol:** `setOffer` terms restated; `transfer` with `flags` and `terms`; `getToken` field name.
+- **Symbol:** removed since, with its package: a token is called by its issuer's name of it.
 - **Genesis, Invite, Credentials' test:** the same mechanical changes. Every typed caller
   of `transfer` passes `terms`: billing passes 0; the wallet's deposit into somebody
   else's escrow passes the terms it showed the user.
@@ -627,8 +631,9 @@ It was first built as two token settings (`approves-holders`, `open-to-all`) and
 `holderAsks`; it is now the `ACCEPT` group of "Issuer overrides", with the same meaning:
 
 1. **In advance.** A table `Holder`, keyed (token, account), value: approved or rejected. Set
-   and cleared by the token's issuer (`setHolder(token, account, 0 none | 1 approved | 2
-   rejected)`). Read only by `accept`. UI event `HolderSet` to the account and the issuer.
+   and cleared by the token's issuer (`allowHolder(token, account)` approved,
+   `denyHolder(token, account)` rejected, `forgetHolder(token, account)` none; one action
+   `setHolder(token, account, 0 | 1 | 2)` before). Read only by `accept`. UI event `HolderSet` to the account and the issuer.
    A record is taken only while `ACCEPT` is in the token's `may_proxy` (else "the token is
    open to all"); taking one away is never refused.
 2. **The callback.** When an account that has no balance row accepts K, the issuer has
@@ -649,7 +654,7 @@ It was first built as two token settings (`approves-holders`, `open-to-all`) and
    service cannot be made, which is the refusal).
 4. **The right is `ACCEPT` in `may_proxy`, and giving it up is `giveUpProxy`** (what
    `open-to-all` was): after it the bit is off for good, recorded rejections stop
-   binding, and `setHolder` only takes records away (that is how they are removed: one
+   binding, and only `forgetHolder` is taken: records are only taken away (that is how they are removed: one
    action cannot sweep a table). (To confirm: or a rejection binds for ever.) A token
    made by plain `create` has `may_proxy` 0 and is open to all from the start; and a
    token with `ACCEPT` in `may_proxy` is a token that may be proxied, with what that
@@ -746,15 +751,16 @@ by its own auth service; a concern outside of the token contract."
   take can probe.
 - **Mint and burn** read the token's record and do not write it: the totals are a row
   of their own ("Issuer overrides" h). Expected 3 gets, 2 puts (to measure).
-- **Symbol** asks who may put a symbol on a token: `getToken(token).issuer`. `newToken`
-  creates the token as the sender (`call_as`), who is then its issuer.
-- **The network's token (PSI)** is issued by `genesis`. Its registration: `unrecallable`,
+- **The network's token** is issued by the account `psi` and named `psi`, so it is
+  called `psi`; `genesis` creates it as `psi`, and holds and releases what is issued. Its
+  registration: `unrecallable`,
   `unfreezable` (review B1), `uncancellable`, `may_proxy` 0 (so it is open to all and never
   proxied), `issuer-sees-all` off (chosen: the
   network's own service has no reason to read everybody's balances, and default deny).
-  Question for the owner: "a PSI token sale would be hosted from that issuer's subdomain":
-  should the network token be issued by an account whose site and service are meant for
-  that (the terms page, a sale) rather than by `genesis`?
+  (It was issued by `genesis` itself. The question that stood here, whether the network
+  token should be issued by an account whose site is meant for its terms page and a
+  sale, is answered: that account is `psi`, a plain account whose host the `terms`
+  service serves.)
 - **Replaces** decisions 7, 8, 29 and 49 of `DECISIONS-RECORD.md` and every "NFT
   burned" clause in this document.
 
@@ -838,9 +844,9 @@ The token's record has two bytes: `proxies` (the groups of actions asked now) an
 | `setProxies`, `giveUpProxy`, `setTokenConf` (setting the masks and the settings) | the issuer's own acts; a handler could otherwise make itself permanent |
 | `create`, `createWith` | the token service's own |
 | `setState` (what happens to strangers' deposits into an account's balance) | it protects the account from the token (#2325). The issuer's say over WHO HOLDS the token is the proxy of `accept`; what an account that holds it does with deposits stays the account's alone |
-| `mint`, `freeze`, `setHolder`, `setIcon`, `removeIcon`, `cancel`, `sweep` | the issuer-only acts over the built-in ledger |
+| `mint`, `freeze`, `allowHolder`, `denyHolder`, `forgetHolder`, `setIcon`, `removeIcon`, `setName`, `cancel`, `sweep` | the issuer-only acts over the built-in ledger |
 | the base actions and `issuerEvent` (sections d and f) | they are how the issuer reaches the built-in |
-| `setSymbol`, `getOffer` | the symbol service's; public |
+| `getOffer`, `getName`, `getNamed`, `canReceive` | public |
 
 (To confirm: that `setOffer` rides with `setOrder` under one bit, with a handler each,
 since the two have different arguments.)
@@ -1020,14 +1026,14 @@ native event is emitted as usual.
   what they were.
 - **Fewer, more regular settings (built).** `approves-holders` IS `ACCEPT` in `proxies`;
   `open-to-all` IS `ACCEPT` absent from `may_proxy`. Both have left the settings byte,
-  which is now: `unrecallable` 1 (index 0), `unfreezable` 2 (index 1), `uncancellable` 4
-  (index 2), each given up for good, and `issuer-sees-all` 16 (index 4, fixed at
+  which is now: `unrecallable` 1, `unfreezable` 2, `uncancellable` 4,
+  each given up for good (`setTokenConf` takes these bit values), and `issuer-sees-all` 16 (fixed at
   creation); 8 is unused and refused. The record of approvals and rejections in advance
-  (`setHolder`) binds while `ACCEPT` is in `may_proxy` and is taken only then; once the
+  (`allowHolder`, `denyHolder`) binds while `ACCEPT` is in `may_proxy` and is taken only then; once the
   issuer gives `ACCEPT` up, records stop binding and can only be taken away (to
   confirm: or a rejection binds for ever).
 - **What follows for a plain token** (to confirm): `create` gives `may_proxy` 0, so a
-  plain token is open to all for good: anyone accepts it, and `setHolder` refuses to
+  plain token is open to all for good: anyone accepts it, and `allowHolder` and `denyHolder` refuse to
   record anything for it ("the token is open to all"). An issuer that wants a say over
   its holders, even only rejections in advance, registers the token with `ACCEPT` in
   `may_proxy`, and with that keeps take, freeze, cancel and sees all.
@@ -1061,10 +1067,10 @@ writes, measured"):
 
 **The token's totals are a row of their own (built).** The record every transfer reads
 holds: number, precision, settings, `proxies`, `may_proxy`, issuer, authorized
-(`max_issued`), symbol and the cancelled mark. `issued` and `retired` are in a second
+(`max_issued`) and the cancelled mark (and, since, the public totals). `issued` and `retired` are in a second
 row, keyed by the token alone. So the record is written only when a setting changes,
-never by a mint or a burn (nothing on the hot path rewrites it, and its by-symbol index
-is not rewritten either: a mint measured 5 gets, 4 puts, 2 removes before, entry 41);
+never by a mint or a burn (nothing on the hot path rewrote it, nor the by-symbol index it had then:
+a mint measured 5 gets, 4 puts, 2 removes before, entry 41);
 a mint or a burn is expected at 3 gets and 2 puts. Its price: a second row per token,
 and `getToken` assembling both for its callers.
 
@@ -1106,7 +1112,7 @@ a deadline of 0 to 30 days before it is handed over to the community to recover.
 Where this section chooses, it is **to confirm** (`DECISIONS-RECORD.md`, 67 and 81 to 89).
 
 - **The right.** The issuer has it unless it gave it up: one more irreversible setting,
-  `uncancellable` (`setTokenConf` index 2), beside `unrecallable` and `unfreezable`. The
+  `uncancellable` (`setTokenConf` bit 4), beside `unrecallable` and `unfreezable`. The
   acceptance step shows it: "the issuer can cancel this token; balances are then gone" /
   "gave that up". A token that may be proxied keeps the right (section g of "Issuer
   overrides").
@@ -1116,12 +1122,11 @@ Where this section chooses, it is **to confirm** (`DECISIONS-RECORD.md`, 67 and 
   `Cancelled(token, deadline)`, history, public.
 - **It binds everybody, the issuer included.** From that block on every action of that
   token is refused ("this token is cancelled"): transfer, mint, burn, accept, set-up,
-  offer, freeze, `setHolder`, `setState`, settings, proxies, icons, the base actions and
+  offer, freeze, the holder records, `setState`, settings, proxies, icons, the name, the base actions and
   `issuerEvent`. Only `sweep` works. Every action reads the token's record, so this
   costs no read, with one exception: `setState` did not read it and now does (2 gets).
   What still answers: `getToken` (with the mark), `getBalance` and `getEscrow` (the
-  wallet shows what is to be removed). `setSymbol(token, none)` is still accepted, so
-  that the symbol service can take its symbol off; setting one is refused. (Alternative
+  wallet shows what is to be removed). (Alternative
   for the issuer: it may still move funds until the deadline.)
 - **The number is never used again.** Token numbers are allotted from one counter (the
   settings row's `last_token`), which only grows: no number is ever given twice, with or
@@ -1138,7 +1143,7 @@ Where this section chooses, it is **to confirm** (`DECISIONS-RECORD.md`, 67 and 
   - a holder record, by account (event `HolderSet`, nothing);
   - the record: accepted when no FUNDS of the token are left (`issued` = `retired`;
     else "funds of this token are left"). It removes the record, the totals row, the
-    icon and the issuer's list entry. Event `TokenRemoved(token)`, public.
+    icon, the name and the issuer's list entry. Event `TokenRemoved(token)`, public.
 
   An item that is not there is skipped without error: two sweepers may race.
 - **Nothing is stranded when the record goes** (the simpler sound rule, chosen instead
@@ -1166,10 +1171,8 @@ Where this section chooses, it is **to confirm** (`DECISIONS-RECORD.md`, 67 and 
   kept the right).
 - **The billing token must be uncancellable**: `init_billing` requires `uncancellable`
   with `unrecallable`, `unfreezable` and `may_proxy` = 0.
-- **The symbol.** The token's symbol is a field of its record and goes with it. The
-  symbol service keeps its own row from the symbol to the token's number: open point,
-  it must free the symbol itself (it may call `setSymbol(token, none)` on a cancelled
-  token), or a symbol stays pointing at a number that is no token.
+- **The name.** The token's name is a row of its own and goes with the record. (A symbol
+  stood here, with an open point about the symbol service's own row; there is no symbol.)
 - **The wallet** shows a cancelled token's rows under "cancelled, to be removed", with
   no action but (after the deadline, or for the issuer) "remove".
 - **Tests:** cancel refused where the right was given up, for anybody but the issuer,
@@ -1251,7 +1254,7 @@ One pushed transfer that lands, per run, the token service's own operations:
 **Mint and burn.** With the totals in a row of their own a mint or a burn reads three rows
 (the record, the totals, the balance) and writes two (the totals, the balance): measured
 3 gets, 2 puts, 0 removes, where it was 5 gets, 4 puts and 2 removes while the totals were
-in the token row (whose table has a second index, by symbol, that the table library
+in the token row (whose table then had a second index, by symbol, that the table library
 rewrote on every put of the row). The record every transfer reads is written only when a
 setting changes.
 

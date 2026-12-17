@@ -132,19 +132,89 @@ belong to it.
 - A token is identified by its **number** (`token_id`, a 32-bit number). Tokens are numbered
   from 1 in the order they are created. A number is never used twice, not even after the
   token is cancelled and removed.
-- A token may also have a **name** given by its issuer (`setName`): a `name` of 1 to 6
-  characters `A-Z` `0-9` and an optional `group` of 1 to 12 characters `a-z` `0-9`, each
-  starting with a letter. It is then written `issuer.group.name` or `issuer.name`, for
-  example `genesis.PSI`. A name is given once and never changed. A token without a name is
-  written `issuer.#number`.
-- A token may have a **symbol**, which the separate `symbol` service sells and puts on a
-  token (`setSymbol`, which only that service may call). Where a token has a symbol, pages
-  show the symbol in capitals in place of the issuer's name.
+- A token may also have a **name** given by its issuer (`setName`, or `createNamed` when the
+  token is created). A token is then called `issuer.name`, for example `mybank.usd-savings`.
+  A name is given once and never changed, and it is unique for its issuer. See "A token's
+  name" below.
+- A token may have an **icon**: the content id of an image file in the content store (the
+  Files app, `ipfs`), set and removed by the issuer (`setIcon`, `removeIcon`). See "A
+  token's icon" below.
+
+There is no symbol and no symbol service: nothing but the issuer names a token, and nothing
+is bought to name one. A person who wants a word of their own for a token keeps it on their
+side, as with a contact. No unit is stored either: what a token tracks or is worth is the
+issuer's statement in its own terms and documentation.
+
+**A token's name.** The name is ONE 64-bit number: the code of a text of at most 18
+characters `a`-`z`, `0`-`9` and `-`, a letter first, with no two hyphens together. The coder
+is `psio::compress_name::name_to_number`, the coder of identifier names. It is not the coder
+of an account's name: an account's name has at most 10 characters and its own coder, so the
+same text is two different numbers as a token's name and as an account's. Where a token's
+name is compared with an account's, the texts are compared. Not every text of 12 to 18
+characters has a code that fits 64 bits; such a text is not a name. An issuer groups its
+tokens with a hyphen inside the name: `bridge-a.btc-main`, `mybank.usd-savings`. There are no
+capital letters in a name, and nothing is upper-cased anywhere a token is shown.
+
+The type is `TokenName` (`psibase::services::token_types::TokenName { value: u64 }`): 8 bytes
+little-endian in PSSZ, 8 bytes big-endian in a key, its text in JSON and GraphQL.
+`TokenName::from_exact(text)` gives a text's code or nothing; `.text()` gives the text back,
+or nothing for a number that is no name's code.
+
+**What the service checks, and why so little.** `setName` and `createNamed` take the number
+and refuse only 0 ("not a token name"). They do not check that the number is the code of a
+text. The reason is the service's memory: the coder's tables are about 3 KB of data, the
+action service's data is limited by a test (`footprint::DATA`, 23,000 bytes,
+`service/src/tests.rs:2385`), and the tables do not fit under it. So whoever sends a name
+makes it from text with `TokenName::from_exact` (the wallet's plugin does, and refuses in
+plain words what is no name), and whoever shows a name shows `TokenName::text`. A token
+named with a number that is no name's code is shown as an unnamed token is.
+
+**How a token is called: one rule.** Everywhere a token is shown, typed or parsed:
+
+| The token | Is called | Example |
+|---|---|---|
+| Its name's text equals its issuer's account name | the name alone | `psi` (the token `psi` of the account `psi`) |
+| Named otherwise | `issuer.name` | `mybank.usd-savings`, `alice.psi` |
+| Not named, or named with a number that is no name's code | `issuer.#number` | `alice.#7` |
+
+So a short name is held by owning the account of that name. The rule is one function in each
+place that needs it: `psibase::services::token_types::label(issuer, name, id)` for any
+service or page outside this package (a service that shows a token calls
+`psibase::services::tokens::label_of(token_id, issuer)`, which is one `getName`), and
+`tokens_core::name::label` inside it; a chain test holds the two together. The query service
+answers it as `Token.label`, the client plugin as `TokenInfo.label`.
+
+**What a person types for a token** is the same rule read backwards
+(`tokens_core::name::typed`): a number (`7`, `#7`, `alice.#7`); `issuer.name`
+(`mybank.usd-savings`); or one word (`psi`), which is the token of that name issued by the
+account of that name. The wallet's plugin lower-cases what a person types before it reads it.
+
+**The network's token.** The account `psi` issues the network's token and names it `psi`, so
+it is called `psi`. It is created at boot by the `genesis` service acting as `psi`
+(`genesis::ISSUER`, `genesis::TOKEN_NAME`); all of it is issued to `genesis`, which holds and
+releases it. `psi` is a plain account with no code. Nothing in Tokens knows this token: it is
+a token like any other, and a service that takes payment names the token it takes in its own
+settings.
+
+**A token's icon.** The icon is the 36 bytes of a content id (`psibase::PackageHandle`: the
+version, the codec, the hash's code and length, the 32 bytes of the hash), kept in a row of
+its own (`IconTable`). The service checks only that the bytes are a content id's ("not a
+content id"); it does not know whether the store has the file. A page loads the image from
+`https://ipfs.<network>/ipfs/<content id as text>` (the text is 59 characters, `b` and then
+base32 in lower case). If the file is not in the store, or is removed from it, the page shows
+no icon. The query service answers the icon as `Token.icon` (the scalar `ContentId`), the
+client plugin as `TokenInfo.icon` (the 36 bytes).
 
 Stored in: `TokenTable` (the record), `TotalsTable` (issued and retired), `NameTable`,
 `IconTable`. Changed by: `create`, `createWith`, `createNamed`, `setTokenConf`,
-`setProxies`, `giveUpProxy`, `setName`, `setSymbol`, `setIcon`, `removeIcon`, `cancel`,
+`setProxies`, `giveUpProxy`, `setName`, `setIcon`, `removeIcon`, `cancel`,
 `sweep`. Read by: `getToken`, `getName`, `getNamed`.
+
+Source: `rust/psibase/src/services/token_types/name.rs:33` (`TokenName`), `:91` (`label`),
+`rust/psibase/src/services/tokens.rs:248` (`label_of`), `core/src/name.rs:1`, `:72`
+(`label`), `:95` (`typed`), `core/src/lib.rs:42` (`Handle`), `:55` (`is_content_id`),
+`rust/psibase/src/services/token_types/content_id.rs:31`,
+`packages/user/Genesis/service/src/lib.rs:35` (`ISSUER`), `:122` (`create_token`)
 
 ### 2.2 Issuer
 
@@ -274,20 +344,32 @@ In detail:
   trustee decides what its kind 16 is, and fixes the terms by its offer or by its opening
   transfer. Two trustees may use the same number for different things.
 
-**The kinds as a named list.** On the chain a kind is one byte (`u8`) in actions, rows,
-events and query rows. **No enum of kinds is declared in the service's schema today**: the
-schema says `kind: u8`. The names exist only as constants in the source:
+**The kind has a type of its own: `Kind`.** On the chain a kind is one byte, in actions,
+rows, events and keys, and a number in JSON. In the service's schema and in the SDK it is the
+named type `Kind` (`psibase::services::tokens::Kind`, a transparent byte), not a bare `u8`:
+`Address.kind`, `OfferKey.kind`, and the `kind` argument of `setOffer`, `getOffer` and
+`baseSetOffer` are a `Kind`. A kind is an open byte (16 to 255 are each trustee's own
+numbers), so it is not an enum; the four values the token service owns also have the enum
+`KindName`, which the query service answers beside the byte (`AddressRow.kindName`, null for
+a trustee's kind).
 
-| Value | Name here | `core/src/lib.rs` (`kind::`) | `rust/psibase/src/services/tokens.rs` |
-|---|---|---|---|
-| 0 | none | `NONE` | `KIND_NONE` |
-| 1 | waiting | `PENDING` | `KIND_PENDING` |
-| 2 | unissued | `UNISSUED` | `KIND_UNISSUED` |
-| 3 | retired | `RETIRED` | `KIND_RETIRED` |
-| 4 to 15 | reserved | (no constant; refused) | (no constant) |
-| 16 to 255 | the trustee's own | from `FIRST_FREE` (16) | from `KIND_FIRST_FREE` (16) |
+| Value | Name here | `Kind` constant (SDK) | `KindName` | `core/src/lib.rs` (`kind::`) |
+|---|---|---|---|---|
+| 0 | none | `Kind::NONE` | `None` (`"none"`) | `NONE` |
+| 1 | waiting | `Kind::WAITING` | `Waiting` (`"waiting"`) | `WAITING` |
+| 2 | unissued | `Kind::UNISSUED` | `Unissued` (`"unissued"`) | `UNISSUED` |
+| 3 | retired | `Kind::RETIRED` | `Retired` (`"retired"`) | `RETIRED` |
+| 4 to 15 | reserved | (no constant; `Kind::is_reserved`) | (none) | (no constant; refused) |
+| 16 to 255 | the trustee's own | from `Kind::FIRST_FREE` (16); `Kind::own(n)` is 16 + n | (none) | from `FIRST_FREE` (16) |
 
-Source: `core/src/lib.rs:56`, `core/src/actions.rs:483`, `core/src/actions.rs:851` (the
+A service that holds funds for others declares its kinds with `Kind::own(n)`. The other
+bytes of the interface have named types in the same way: a transfer's flags `TransferFlags`,
+a row's terms `Terms` and orders `Orders`, a token's settings `TokenSettings`, and the groups
+of actions it routes to its issuer `Proxies`. Each is one byte on the chain and a number in
+JSON; their bits are in [Types of the service](#46-types-of-the-service).
+
+Source: `rust/psibase/src/services/tokens.rs:415` (`Kind`), `:490` (`KindName`),
+`core/src/lib.rs:66`, `core/src/actions.rs:480`, `core/src/actions.rs:851` (the
 tag of a waiting transfer), `service/src/chain.rs:462`
 
 ### 2.6 Pockets: several separate amounts for yourself
@@ -425,17 +507,35 @@ built: sizes").
 
 | Part | Members | Bytes |
 |---|---|---|
-| Key | `id` 4 (and a second key: `symbol` 8, `id` 4) | 4 |
-| Value | `id` 4, `precision` 1, `flags` 1, `proxies` 1, `may_proxy` 1, `issuer` 8, `max_issued` 8, `symbol` 8, `cancelled` 4, `transfers` 8, `volume_hi` 8, `volume_lo` 8, `moves` 8, `moved_hi` 8, `moved_lo` 8, `holders` 4, `day` 2 | 90 |
+| Key | `id` 4 (the record has no second key) | 4 |
+| Value | `id` 4, `precision` 1, `flags` 1, `proxies` 1, `may_proxy` 1, `issuer` 8, `max_issued` 8, `cancelled` 4, `transfers` 8, `volume` 16, `moves` 8, `moved` 16, `holders` 4, `day` 2 | 82 |
+
+The record lost its `symbol` (8 bytes) and its second key by symbol, and each of its two
+volumes is one 128-bit member where it was two 64-bit halves (the same 16 bytes). Before
+this change the record was measured, as the node stores it, at 15 bytes of key and 91 of
+value, with a second-key entry of 23 and 5: a token in all (record, second key, totals;
+unnamed, no icon) was 170 bytes. The new record is not re-measured yet.
 
 *A token's totals* (`TotalsTable`): key `token` 4; value `token` 4, `issued` 8, `retired` 8
-= 20 bytes. A named token has one more row (`NameTable`), of variable size.
+= 20 bytes (measured before this change: key 15, value 21).
+
+*A token's name* (`NameTable`): one more row for a named token, of fixed size now: `token`
+4, `issuer` 8, `name` 8, and the one byte every row's value begins with, 21 bytes of value,
+which a chain test states (`service/src/tests.rs:3912`). Its second key is `issuer` 8,
+`name` 8. (Before, the name was two texts and the row and its second key were of any
+length.) As the node stores it, with the keys' prefixes: not re-measured yet.
+
+*A token's icon* (`IconTable`): one more row for a token with an icon: `token` 4, `handle`
+36, and the one byte, 41 bytes of value, which a chain test states
+(`service/src/tests.rs:4274`). As the node stores it: not re-measured yet.
 
 So what a balance costs an account is one address row; a payment that waits costs its
 sender one more row and one index entry until it is taken; a pocket costs one row.
 
-Source: `service/src/tables.rs:214`, `service/src/tables.rs:50`,
-`service/src/tables.rs:476`, `service/src/tables.rs:308`
+Source: `service/src/tables.rs:207` (`AddressRow`), `service/src/tables.rs:52`
+(`TokenRecord`), `service/src/tables.rs:459` (`TotalsRow`), `service/src/tables.rs:296`
+(`ByTrusteeRow`), `service/src/tables.rs:427` (`NameRow`), `service/src/tables.rs:175`
+(`IconRow`)
 
 ### 2.9 Balance
 
@@ -729,12 +829,12 @@ A token's **settings** are one byte in its record (`TokenRow.flags`). Three of t
 rights the issuer has given up; each can be turned on and never off again. The fourth is
 fixed when the token is created.
 
-| Bit | Value | `setTokenConf` index | Name | Set means |
+| Bit | Value | `TokenSettings` constant | Name | Set means |
 |---|---|---|---|---|
-| 0 | 1 | 0 | unrecallable | The issuer takes nothing by right |
-| 1 | 2 | 1 | unfreezable | The issuer no longer freezes |
-| 2 | 4 | 2 | uncancellable | The issuer cannot cancel the issuance |
-| 4 | 16 | 4 (refused) | issuer sees all | The issuer reads everything |
+| 0 | 1 | `UNRECALLABLE` | unrecallable | The issuer takes nothing by right |
+| 1 | 2 | `UNFREEZABLE` | unfreezable | The issuer no longer freezes |
+| 2 | 4 | `UNCANCELLABLE` | uncancellable | The issuer cannot cancel the issuance |
+| 4 | 16 | `ISSUER_SEES_ALL` | issuer sees all | The issuer reads everything |
 
 - **unrecallable**: the issuer moves funds only as any other party does, and a freeze binds
   it like anyone. Clear (the default), the issuer may transfer from any address of the
@@ -745,13 +845,19 @@ fixed when the token is created.
   event of it, and can list its holders and its whole history by query.
 - Bit 3 (8) is unused and refused.
 
-`setTokenConf(token_id, index, enabled)` takes the bit's **number** (0, 1, 2), not its value.
+A setting is named by its bit's **value** everywhere: in the record's `flags`, in
+`createWith`'s `settings`, and in `setTokenConf(token_id, setting)`, which takes the values
+to turn on (1, 2, 4, or several together: 3, 5, 6, 7). There is no argument that turns a
+setting off. 16 is refused by `setTokenConf` ("this setting is fixed when the token is
+created"); 0 and any other bit are refused ("no such setting"). The type of the byte is
+`TokenSettings`.
 
 A plain `create` gives a token with no setting: the issuer has all three rights and does not
 see all.
 
-Source: `core/src/lib.rs:203`, `core/src/actions.rs:1588`; test `core/src/rules.rs:1470`,
-`core/src/rules.rs:1935`
+Source: `core/src/lib.rs:215`, `core/src/actions.rs:1593`,
+`rust/psibase/src/services/tokens.rs:607` (`TokenSettings`); tests `core/src/tests.rs:263`,
+`service/src/tests.rs:4511`
 
 ### 2.17 Mint and burn as conventions
 
@@ -848,8 +954,8 @@ What a caller must know:
 - A token with `may_proxy` 0 (every plain `create`) can never be proxied, whatever its
   issuer's service becomes.
 - With bit 2 (accept) in `may_proxy` the issuer has a **say over who holds the token**:
-  `setHolder` records an approval or a rejection in advance. Without it the token is "open
-  to all".
+  `allowHolder` records an approval in advance and `denyHolder` a rejection; `forgetHolder`
+  takes the record away. Without the bit the token is "open to all".
 
 Source: `core/src/lib.rs:240`, `core/src/actions.rs:442` (`gate`),
 `rust/psibase/src/services/tokens.rs:730`; tests `core/src/proxies.rs:226`,
@@ -861,8 +967,7 @@ The issuer of a token that is not uncancellable can `cancel(token_id, days)` it,
 From that block every action of the token is refused for everybody, the issuer included, with
 "this token is cancelled". Holders lose what they held. What is stored is then removed with
 `sweep`: by the issuer at once, by anyone once `days` (0 to 30) have passed. Reads
-(`getToken`, `getBalance`, `getEscrow`) still answer, and `setSymbol(token, none)` is still
-taken.
+(`getToken`, `getBalance`, `getEscrow`) still answer.
 
 Source: `core/src/actions.rs:1843`, `core/src/actions.rs:1877`; tests
 `core/src/cancel.rs:164`, `core/src/cancel.rs:410`, `core/src/cancel.rs:507`
@@ -972,23 +1077,27 @@ To give the token a name at once, or settings, or the right to proxy:
 
 ```
 alice: tokens.createNamed(precision: 4, max_issued: 10000000000,
-                          settings: 0, may_proxy: 0, group: "", name: "GOLD")   -> 7
+                          settings: 0, may_proxy: 0, name: "gold")   -> 7
 ```
 
-The token is then called `alice.GOLD`, and one more public event, `NameSet`, follows.
+The token is then called `alice.gold`, and one more public event, `NameSet`, follows. The
+name is written here as its text, which is how JSON carries a `TokenName`; in a packed
+action it is the 64-bit code of that text (`TokenName::from_exact("gold")`). The service
+does not check the number against the coder: the sender makes it from text.
 
 To give up rights later, one at a time and for good:
 
 ```
-alice: tokens.setTokenConf(token_id: 7, index: 0, enabled: true)   // unrecallable
-alice: tokens.setTokenConf(token_id: 7, index: 1, enabled: true)   // unfreezable
-alice: tokens.setTokenConf(token_id: 7, index: 2, enabled: true)   // uncancellable
+alice: tokens.setTokenConf(token_id: 7, setting: 1)   // unrecallable
+alice: tokens.setTokenConf(token_id: 7, setting: 2)   // unfreezable
+alice: tokens.setTokenConf(token_id: 7, setting: 4)   // uncancellable
 ```
 
-Each emits the public `TokenFlagsSet` with the whole settings byte (1, then 3, then 7).
+Each emits the public `TokenFlagsSet` with the whole settings byte (1, then 3, then 7). The
+argument is the bit's value, so all three at once is `setting: 7`, with one event.
 
-Checked against: `core/src/actions.rs:703`, `core/src/actions.rs:1588`; tests
-`core/src/rules.rs:1589`, `core/src/rules.rs:1470`, `core/src/tests.rs:1168`
+Checked against: `core/src/actions.rs:700`, `core/src/actions.rs:1593`; tests
+`core/src/tests.rs:263`, `service/src/tests.rs:4511`, `service/src/tests.rs:3797` (names)
 
 ### 3.2 Issue
 
@@ -1284,7 +1393,7 @@ are read at one block. Each row can carry its token's details.
 query {
   mine(user: "bob", first: 2) {
     edges { cursor node { tokenId trustee beneficiary kind tag amount terms orders
-                          token { precision symbol issuerName } } }
+                          token { precision name label } } }
     pageInfo { hasNextPage endCursor }
   }
   heldByMe(user: "bob", first: 2) {
@@ -1302,11 +1411,11 @@ query {
         { "cursor": "2/bob/0/",
           "node": { "tokenId": 2, "trustee": "bob", "beneficiary": "bob", "kind": 0,
                     "tag": "", "amount": "11", "terms": 7, "orders": 0,
-                    "token": { "precision": 4, "symbol": "", "issuerName": "alice.#2" } } },
+                    "token": { "precision": 4, "name": null, "label": "alice.#2" } } },
         { "cursor": "3/alice/1/5f0c…",
           "node": { "tokenId": 3, "trustee": "alice", "beneficiary": "bob", "kind": 1,
                     "tag": "5f0c…", "amount": "12", "terms": 67, "orders": 0,
-                    "token": { "precision": 4, "symbol": "", "issuerName": "alice.#3" } } }
+                    "token": { "precision": 4, "name": null, "label": "alice.#3" } } }
       ],
       "pageInfo": { "hasNextPage": true, "endCursor": "3/alice/1/5f0c…" } },
     "heldByMe": { "edges": [], "pageInfo": { "hasNextPage": false } },
@@ -1415,11 +1524,11 @@ sender of each call is the calling service's own account, so the service acts on
 it is a party of.
 
 ```rust
-use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+use psibase::services::tokens::{Address, Kind, Terms, TransferFlags, Wrapper as Tokens};
 
 // Before touching a token: what does its issuer route to its own service?
 let token = Tokens::call().getToken(token_id).expect("no such token");
-assert!(token.cancelled == 0 && token.may_proxy == 0);
+assert!(token.cancelled == 0 && token.may_proxy.is_empty());
 
 // To open escrows as their trustee the service must have accepted the token.
 // Accepting twice does nothing.
@@ -1428,22 +1537,29 @@ Tokens::call().accept(token_id);
 // Move what this service keeps for `user` (its kind 16) to the user's own balance.
 Tokens::call().transfer(
     token_id,
-    Address::held(psibase::get_service(), user, tokens::KIND_FIRST_FREE),
+    Address::held(psibase::get_service(), user, Kind::FIRST_FREE),
     Address::own(user),
     amount.into(),                                  // smallest units
     psibase::Memo::new("withdrawal".to_string()).unwrap(),
     vec![],                                         // data
-    0,                                              // flags
-    0,                                              // terms: nothing stated
+    TransferFlags::NONE,                            // flags
+    Terms::NONE,                                    // terms: nothing stated
 );
 
 // Read back, in the same transaction, what is at an address this service is a party of.
 let row = Tokens::call().getEscrow(
     token_id,
-    Address::held(psibase::get_service(), user, tokens::KIND_FIRST_FREE),
+    Address::held(psibase::get_service(), user, Kind::FIRST_FREE),
 );
-// row.amount.value, row.terms, row.orders, row.exists
+// row.amount.value, row.terms (a Terms), row.orders (an Orders), row.exists
+
+// What to call the token where it is shown: "psi", "mybank.usd-savings", "alice.#7".
+let label = psibase::services::tokens::label_of(token_id, token.issuer);
 ```
+
+The bytes of the interface are named types (`Kind`, `TransferFlags`, `Terms`, `Orders`,
+`TokenSettings`, `Proxies`): a service declares its own kind as `Kind::own(n)` (16 + n) and
+combines bits with `|` (`Terms::TRUSTEE_WITHDRAWS | Terms::KEEP_ZERO`).
 
 Points to keep in mind:
 
@@ -1464,16 +1580,17 @@ Points to keep in mind:
   account `tokens`: anybody can call an action.
 
 Checked against: `packages/user/Escrow/service/src/chain.rs:218`,
-`rust/psibase/src/services/tokens.rs:60`, `service/src/tests.rs:839`
+`rust/psibase/src/services/tokens.rs:55` (`Address`), `:81` (`held`), `:248` (`label_of`),
+`service/src/tests.rs:839`
 
 ### 3.8 Calling the client plugin, and a UI that stays current from its events
 
 Both examples use the names of the tests they are checked against: alice is signed in, token 1 is
-PSI with 4 places.
+psi with 4 places.
 
 **Example 1: a view sends a payment, and accepts one that waits.**
 
-Alice's view sends bob 5 PSI:
+Alice's view sends bob 5 psi:
 
 ```
 send(token: 1, to: "bob", amount: "5", memo: "lunch", require_ack: false)
@@ -1482,18 +1599,18 @@ send(token: 1, to: "bob", amount: "5", memo: "lunch", require_ack: false)
 What the view then receives, in order:
 
 1. The event `request_changed` with a `Request` whose `status` is `asked` and whose `what` is
-   "send 5 PSI to bob".
+   "send 5 psi to bob".
 2. Nothing while the host signs and sends one transaction with one action, `transfer`.
 3. The event `request_changed` with `status` `confirmed` and the transaction's id.
 4. The reply to `send`: a `Receipt` with `request` 1, the 64 hex digits of the transaction's id,
-   and the text "Sent 5.0000 PSI to @bob: applied in block <n>" (or ": applied" where the host
+   and the text "Sent 5.0000 psi to @bob: applied in block <n>" (or ": applied" where the host
    named no block).
 5. When the events of that block arrive: `history_changed`, `balance_changed` (alice's line with
    the new amount), `escrow_changed` if the payment waits for bob, then `synced`.
 
 If the chain refuses the transaction, step 3 carries `status` `failed` with the service's
 sentence, and step 4 is a failure of the kind `chain` with that sentence. If no word comes back,
-the failure has the kind `unknown-outcome` and the text "Sent 5.0000 PSI to @bob; it is not known
+the failure has the kind `unknown-outcome` and the text "Sent 5.0000 psi to @bob; it is not known
 whether it was applied. Look at the token's activity before sending it again."
 
 (Steps 1 to 4: `packages/user/Tokens/client-plugin/tests/wallet.rs`, test
@@ -1593,8 +1710,14 @@ What may be relied on.
 The actions of the service `tokens`. In every action:
 
 - `token_id` is the token's number. A number that is no token gives "token not found". A
-  cancelled token gives "this token is cancelled" in every action except the reads,
-  `sweep`, and `setSymbol` with no symbol.
+  cancelled token gives "this token is cancelled" in every action except the reads and
+  `sweep`.
+- **The bytes of the interface have named types**: `Kind` (an address's type),
+  `TransferFlags`, `Terms`, `Orders`, `TokenSettings`, `Proxies`. Each is one byte on the
+  chain and a number in JSON; the signatures below name the type, and
+  [Types of the service](#46-types-of-the-service) lists each type's values and bits. A
+  token's name is a `TokenName` (8 bytes; its text in JSON), an icon a `PackageHandle` (36
+  bytes).
 - An **amount** (`Quantity`) is a whole number of the token's smallest unit.
 - An **address** (`Address`) that is not well formed gives "not an address"
   (see [Address](#24-address)).
@@ -1622,8 +1745,8 @@ Summary:
 | `setOffer` | An account that accepted | Offer escrows of a kind on terms |
 | `setOrder` | A party of the address | Standing order; set an escrow up |
 | `freeze` | The issuer | Freeze or unfreeze an address |
-| `setHolder` | The issuer | Approve or reject an account in advance |
-| `setTokenConf` | The issuer | Give a right up, for good |
+| `allowHolder`, `denyHolder`, `forgetHolder` | The issuer | Approve or reject an account in advance; take the record away |
+| `setTokenConf` | The issuer | Give rights up, for good |
 | `setProxies`, `giveUpProxy` | The issuer | What the issuer's service is asked |
 | `baseTransfer`, `baseSetOrder`, `baseSetOffer`, `baseGetEscrow` | The issuer | The built-in rule, never proxied |
 | `issuerEvent` | The issuer | Report a movement in its own books |
@@ -1631,7 +1754,6 @@ Summary:
 | `sweep` | The issuer; later anyone | Remove what is stored of a cancelled token |
 | `setIcon`, `removeIcon` | The issuer | The token's icon |
 | `setName` | The issuer | Name the token, once |
-| `setSymbol` | The `symbol` service | Put a symbol on or take it off |
 | `getToken`, `getName`, `getNamed`, `getOffer`, `canReceive` | Anyone | Public reads |
 | `getBalance`, `getEscrow` | A party of the address | What is at an address |
 | `readAs` | `tokens+1` only | `getEscrow` for a query's asker |
@@ -1651,7 +1773,7 @@ four accounts (alone, and together with the token) and by token; `tokenLog` by t
 **Emits.** Nothing.
 **Refused when.** Never by this service's own rules.
 
-Source: `service/src/lib.rs:337`
+Source: `service/src/lib.rs:333`
 
 #### create
 
@@ -1697,11 +1819,12 @@ of tokens the sender issues.
 
 **See also.** `createWith`, `createNamed`, `mint`, `setTokenConf`.
 
-Source: `service/src/lib.rs:400`, `core/src/actions.rs:703`; test `core/src/rules.rs:1589`
+Source: `service/src/lib.rs:396`, `core/src/actions.rs:700`; test `core/src/rules.rs:1589`
 
 #### createWith
 
-`createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32`
+`createWith(precision: Precision, max_issued: Quantity, settings: TokenSettings,
+may_proxy: Proxies) -> u32`
 
 **Brief.** `create`, with the settings and the proxy rights the token starts with.
 
@@ -1710,8 +1833,8 @@ Source: `service/src/lib.rs:400`, `core/src/actions.rs:703`; test `core/src/rule
 | Argument | Meaning |
 |---|---|
 | `precision`, `max_issued` | As in `create` |
-| `settings` | The token's settings byte: any of 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 the issuer sees all. 0: none. See [Token settings](#216-token-settings-the-tokens-flags) |
-| `may_proxy` | The groups of actions the issuer may come to proxy: any of 1 transfer, 2 accept, 4 set-up, 8 read. 0: never proxied, open to all |
+| `settings` | The token's settings (`TokenSettings`): any of 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 the issuer sees all. 0: none. See [Token settings](#216-token-settings-the-tokens-flags) |
+| `may_proxy` | The groups of actions the issuer may come to proxy (`Proxies`): any of 1 transfer, 2 accept, 4 set-up, 8 read. 0: never proxied, open to all |
 
 - Bit 16 of `settings` ("the issuer sees all") is given here or never, and is never taken
   off.
@@ -1736,19 +1859,20 @@ then `Accepted`.
 | A bit of `may_proxy` above 8 | "the token may not proxy this" |
 | `may_proxy` not 0 with a setting 1, 2 or 4, or without 16 | "a proxied token keeps take, freeze, cancel and issuer-sees-all" |
 
-**See also.** `setProxies`, `giveUpProxy`, `setTokenConf`, `setHolder`.
+**See also.** `setProxies`, `giveUpProxy`, `setTokenConf`, `allowHolder`.
 
-Source: `service/src/lib.rs:438`, `core/src/actions.rs:703`, `core/src/actions.rs:766`;
+Source: `service/src/lib.rs:435`, `core/src/actions.rs:700`, `core/src/actions.rs:766`;
 tests `core/src/rules.rs:1935`, `core/src/proxies.rs:994`
 
 #### createNamed
 
-`createNamed(precision, max_issued, settings: u8, may_proxy: u8, group: String,
-name: String) -> u32`
+`createNamed(precision: Precision, max_issued: Quantity, settings: TokenSettings,
+may_proxy: Proxies, name: TokenName) -> u32`
 
-**Brief.** `createWith` and `setName` as one action.
+**Brief.** `createWith` and `setName` as one action: a token that has its issuer's name of
+it from the start.
 
-**Arguments.** The first four as in `createWith`; `group` and `name` as in `setName`.
+**Arguments.** The first four as in `createWith`; `name` as in `setName`.
 **Who may call.** Anyone.
 **Effects.** As `createWith`, plus the token's name row. All of it or nothing.
 **Emits.** The events of `createWith`, then `NameSet` (public).
@@ -1757,15 +1881,19 @@ name: String) -> u32`
 
 | Condition | Words |
 |---|---|
-| `group`, `name` are not a name an issuer may give | "not a token name" |
-| The sender already has a token with this group and name | "the issuer has a token of this name" |
+| `name` is the number 0 | "not a token name" |
+| The sender already has a token of this name | "the issuer has a token of this name" |
 
-Source: `service/src/lib.rs:460`, `core/src/actions.rs:390`; test `core/src/tests.rs:1168`
+The name is checked to be free before anything is written. As in `setName`, the service
+does not check that the number is the code of a text.
+
+Source: `service/src/lib.rs:462`, `core/src/actions.rs:387`; tests `core/src/tests.rs:1243`,
+`service/src/tests.rs:3797`
 
 #### transfer
 
 `transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo,
-data: bytes, flags: u8, terms: u8)`
+data: bytes, flags: TransferFlags, terms: Terms)`
 
 **Brief.** Moves `amount` of a token from one address to another. The one rule that moves
 funds.
@@ -1878,7 +2006,7 @@ before the amount is looked at.
 **See also.** `mint`, `burn`, `canReceive`, `setState`, `setOffer`, `setOrder`,
 `baseTransfer`.
 
-Source: `service/src/lib.rs:627`, `core/src/actions.rs:1060`, `core/src/actions.rs:807`,
+Source: `service/src/lib.rs:634`, `core/src/actions.rs:1060`, `core/src/actions.rs:807`,
 `core/src/actions.rs:933`; tests `core/src/rules.rs:398`, `core/src/rules.rs:592`,
 `core/src/rules.rs:3028`, `service/src/tests.rs:540`
 
@@ -1910,7 +2038,7 @@ unrecallable, so the freeze binds the issuer); "amount too large" (the balance w
 
 **See also.** `transfer` (to issue straight to another address), `burn`.
 
-Source: `service/src/lib.rs:501`, `core/src/actions.rs:284`; test `core/src/rules.rs:2912`
+Source: `service/src/lib.rs:507`, `core/src/actions.rs:284`; test `core/src/rules.rs:2912`
 
 #### burn
 
@@ -1933,7 +2061,7 @@ Source: `service/src/lib.rs:501`, `core/src/actions.rs:284`; test `core/src/rule
 frozen", "amount must be more than zero", "memo longer than 80 bytes", "token not found",
 "this token is cancelled".
 
-Source: `service/src/lib.rs:528`, `core/src/actions.rs:304`; tests
+Source: `service/src/lib.rs:535`, `core/src/actions.rs:304`; tests
 `core/src/rules.rs:2912`, `core/src/rules.rs:2830`
 
 #### accept
@@ -1949,7 +2077,7 @@ deposits set to wait ("ask"), and is never removed. Accepting again does nothing
 
 The issuer's say, only while accept is in the token's `may_proxy` (bit 2):
 
-| What the issuer recorded (`setHolder`) | `proxies & 2` | Result |
+| What the issuer recorded (`allowHolder`, `denyHolder`) | `proxies & 2` | Result |
 |---|---|---|
 | Rejected | Either | Refused |
 | Approved | Either | Accepted, nobody asked |
@@ -1977,9 +2105,9 @@ by the sender, and by that issuer. Nothing where the balance already existed.
 | The issuer rejected the sender in advance | "the issuer has rejected this account" |
 | The issuer's service refuses | The words of that service |
 
-**See also.** `setState`, `setHolder`, `transfer`.
+**See also.** `setState`, `allowHolder`, `denyHolder`, `transfer`.
 
-Source: `service/src/lib.rs:1026`, `core/src/actions.rs:1222`, `core/src/actions.rs:1254`;
+Source: `service/src/lib.rs:1038`, `core/src/actions.rs:1222`, `core/src/actions.rs:1254`;
 tests `core/src/rules.rs:781`, `core/src/rules.rs:1718`, `service/src/issuer_tests.rs:235`
 
 #### setState
@@ -2009,12 +2137,12 @@ override it.
 **Refused when.** "no such state" (`state` above 2); "token not found"; "this token is
 cancelled"; "the account has not accepted this token".
 
-Source: `service/src/lib.rs:1085`, `core/src/actions.rs:1320`; tests
+Source: `service/src/lib.rs:1142`, `core/src/actions.rs:1320`; tests
 `core/src/tests.rs:505`, `core/src/rules.rs:1557`
 
 #### setOffer
 
-`setOffer(token_id: u32, kind: u8, terms: optional u8)`
+`setOffer(token_id: u32, kind: Kind, terms: optional Terms)`
 
 **Brief.** The sender, as a trustee, offers escrows of one kind in this token to anyone, on
 these terms; or withdraws the offer.
@@ -2051,12 +2179,12 @@ changed.
 
 **See also.** `getOffer`, `setOrder`, `transfer`.
 
-Source: `service/src/lib.rs:1122`, `core/src/actions.rs:1350`; tests
+Source: `service/src/lib.rs:1179`, `core/src/actions.rs:1350`; tests
 `core/src/rules.rs:950`, `core/src/rules.rs:1259`
 
 #### setOrder
 
-`setOrder(token_id: u32, address: Address, on: bool, terms: optional u8)`
+`setOrder(token_id: u32, address: Address, on: bool, terms: optional Terms)`
 
 **Brief.** Sets or clears the sender's own standing order on an address; and, where the
 address has no row, is how its trustee sets an escrow up before it is funded.
@@ -2114,7 +2242,7 @@ new byte.
 
 **See also.** `transfer` (flag `PROVE`), `setOffer`, `freeze`.
 
-Source: `service/src/lib.rs:956`, `core/src/actions.rs:1425`; tests
+Source: `service/src/lib.rs:967`, `core/src/actions.rs:1425`; tests
 `core/src/rules.rs:2322`, `core/src/rules.rs:2433`, `core/src/rules.rs:1259`
 
 #### freeze
@@ -2147,58 +2275,29 @@ unfreezing where there is no row, do nothing.
 | Freezing an own balance that has no row | "the account has not accepted this token" |
 | Freezing an escrow that has no row | "no such escrow, and the trustee does not offer one" |
 
-Source: `service/src/lib.rs:992`, `core/src/actions.rs:1533`; tests
+Source: `service/src/lib.rs:1003`, `core/src/actions.rs:1533`; tests
 `core/src/rules.rs:1012`, `core/src/rules.rs:1075`, `core/src/rules.rs:1140`
 
-#### setHolder
+#### allowHolder
 
-`setHolder(token_id: u32, account: AccountNumber, holder: u8)`
+`allowHolder(token_id: u32, account: AccountNumber)`
 
-**Brief.** The issuer records, before an account accepts the token, that the account is
-approved or rejected; or removes the record.
+**Brief.** The issuer approves an account before it accepts the token: the account's
+`accept` then succeeds without the issuer's service being asked.
 
-**Arguments.** `account`: whom the record is about. `holder`: 0 nothing recorded (removes
-the record), 1 approved, 2 rejected.
+**Details.** One of three verbs over the issuer's record for an account (`HolderTable`):
+`allowHolder` records "approved", `denyHolder` records "rejected", `forgetHolder` takes the
+record away. The record is read only by `accept`. It binds only while accept is in the
+token's `may_proxy` (bit 2): once the token is open to all, no record is made. None of the
+three does anything to what an account already holds. Recording what is recorded already
+does nothing.
 
-**Details.** The record is read only by `accept`. It binds only while accept is in the
-token's `may_proxy` (bit 2): once the issuer gives that up, records stop binding and can
-only be removed. It does nothing to an account that already accepted: such an account keeps
-its balance and goes on using it.
+**Arguments.** `account`: whom the record is about. It must exist where a record is first
+made.
 
 **Who may call.** The token's issuer. Never proxied.
-**Emits.** `HolderSet` (token, account, issuer, holder), to the account and the issuer,
+**Emits.** `HolderSet` (token, account, issuer, holder 1), to the account and the issuer,
 where the record changed.
-
-**Refused when.** "no such state" (`holder` above 2); "token not found"; "this token is
-cancelled"; "only the token's owner may do this"; "the token is open to all" (recording 1
-or 2 for a token without bit 2 in `may_proxy`); "account does not exist" (a first record for
-an account that does not exist).
-
-Source: `service/src/lib.rs:1053`, `core/src/actions.rs:1289`; test
-`core/src/rules.rs:1718`
-
-#### setTokenConf
-
-`setTokenConf(token_id: u32, index: u8, enabled: bool)`
-
-**Brief.** The issuer turns one of the token's settings on: it gives a right up, for good.
-
-**Arguments.**
-
-| `index` | Setting | Once on |
-|---|---|---|
-| 0 | unrecallable | The issuer takes and deposits only as any party; a freeze binds it |
-| 1 | unfreezable | The issuer no longer freezes (it may still unfreeze) |
-| 2 | uncancellable | The issuer cannot cancel the issuance |
-| 4 | issuer sees all | Refused here: fixed at creation |
-
-`index` is the **number of the bit** in the settings byte, not its value. `enabled`: `true`
-turns the setting on. `false` is accepted only for a setting that is already off.
-
-**Who may call.** The token's issuer. Never proxied.
-**Emits.** `TokenFlagsSet` (token, the whole settings byte), public, [history
-`tokenLog`](#tokenlog-history-event)
-kind 1, where it changed.
 
 **Refused when.**
 
@@ -2206,17 +2305,97 @@ kind 1, where it changed.
 |---|---|
 | No such token; cancelled | "token not found"; "this token is cancelled" |
 | The sender is not the issuer | "only the token's owner may do this" |
-| `index` 3, or 5 and above | "no such setting" |
-| `index` 4 | "this setting is fixed when the token is created" |
-| Turning off a setting that is on | "this setting cannot be turned off" |
+| The token has no accept bit (2) in `may_proxy` | "the token is open to all" |
+| A first record for an account that does not exist | "account does not exist" |
+
+**See also.** `denyHolder`, `forgetHolder`, `accept`.
+
+Source: `service/src/lib.rs:1066`, `core/src/actions.rs:1285`; tests
+`core/src/rules.rs:1719`, `service/src/tests.rs:4351`
+
+#### denyHolder
+
+`denyHolder(token_id: u32, account: AccountNumber)`
+
+**Brief.** The issuer rejects an account before it accepts the token: the account's `accept`
+then fails ("the issuer has rejected this account").
+
+**Details.** An account that accepted before keeps what it holds and goes on using it; the
+issuer's tool there is `freeze`. When it binds: as `allowHolder`.
+
+**Arguments.** `account`: as in `allowHolder`.
+**Who may call.** The token's issuer. Never proxied.
+**Emits.** `HolderSet` (holder 2), to the account and the issuer, where the record changed.
+**Refused when.** As `allowHolder`.
+**See also.** `allowHolder`, `forgetHolder`, `freeze`.
+
+Source: `service/src/lib.rs:1088`, `core/src/actions.rs:1285`; tests
+`core/src/rules.rs:1719`, `service/src/tests.rs:4351`
+
+#### forgetHolder
+
+`forgetHolder(token_id: u32, account: AccountNumber)`
+
+**Brief.** The issuer takes away what it recorded for an account.
+
+**Details.** Nothing is recorded for the account from now on: its `accept` asks the issuer's
+service where accept is proxied, and otherwise succeeds. It is never refused for a token
+that is open to all: it is how the records of such a token are cleared. With no record there
+is nothing to do and nothing is emitted.
+
+**Arguments.** `account`: the account whose record goes.
+**Who may call.** The token's issuer. Never proxied.
+**Emits.** `HolderSet` (holder 0), to the account and the issuer, where a record was removed.
+**Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
+do this".
+**See also.** `allowHolder`, `denyHolder`, `sweep` (which removes the records of a cancelled
+token).
+
+Source: `service/src/lib.rs:1113`, `core/src/actions.rs:1285`; tests
+`core/src/rules.rs:1719`, `service/src/tests.rs:4351`
+
+#### setTokenConf
+
+`setTokenConf(token_id: u32, setting: TokenSettings)`
+
+**Brief.** The issuer turns settings of its token on: it gives rights up, for good.
+
+**Arguments.** `setting`: the bits to turn ON, by value, the same values `createWith` takes
+and `TokenRow.flags` shows. One of 1, 2, 4, or several together (3, 5, 6, 7).
+
+| Value | Setting | Once on |
+|---|---|---|
+| 1 | unrecallable | The issuer takes and deposits only as any party; a freeze binds it |
+| 2 | unfreezable | The issuer no longer freezes (it may still unfreeze) |
+| 4 | uncancellable | The issuer cannot cancel the issuance |
+| 16 | issuer sees all | Refused here, alone or with others: fixed at creation |
+
+**Details.** A bit that is on already is nothing new. Nothing turns a setting off: there is
+no argument for it. None can be set while the token may still proxy anything (`giveUpProxy`
+first).
+
+**Who may call.** The token's issuer. Never proxied.
+**Emits.** `TokenFlagsSet` (token, the whole settings byte), public, [history
+`tokenLog`](#tokenlog-history-event)
+kind 1, once for the call where the byte changed; nothing where every bit named was on
+already.
+
+**Refused when.**
+
+| Condition | Words |
+|---|---|
+| No such token; cancelled | "token not found"; "this token is cancelled" |
+| The sender is not the issuer | "only the token's owner may do this" |
+| `setting` 0, or with any bit other than 1, 2, 4, 16 | "no such setting" |
+| `setting` with 16 | "this setting is fixed when the token is created" |
 | The token may still proxy something | "give up every proxy right first" |
 
-Source: `service/src/lib.rs:1152`, `core/src/actions.rs:1588`; test
-`core/src/rules.rs:1470`
+Source: `service/src/lib.rs:1213`, `core/src/actions.rs:1593`; tests
+`core/src/tests.rs:263`, `service/src/tests.rs:4511`
 
 #### setProxies
 
-`setProxies(token_id: u32, proxies: u8)`
+`setProxies(token_id: u32, proxies: Proxies)`
 
 **Brief.** The issuer says which groups of the token's actions ask its service first, from
 now on.
@@ -2232,12 +2411,12 @@ where the value changed.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
 do this"; "the token may not proxy this" (a bit above 8, or outside `may_proxy`).
 
-Source: `service/src/lib.rs:798`, `core/src/actions.rs:1693`; test
+Source: `service/src/lib.rs:805`, `core/src/actions.rs:1693`; test
 `core/src/proxies.rs:226`
 
 #### giveUpProxy
 
-`giveUpProxy(token_id: u32, bits: u8)`
+`giveUpProxy(token_id: u32, bits: Proxies)`
 
 **Brief.** The issuer gives up, for good, the right to proxy these groups.
 
@@ -2255,7 +2434,7 @@ makes the token open to all.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
 do this"; "the token may not proxy this" (a bit above 8).
 
-Source: `service/src/lib.rs:821`, `core/src/actions.rs:1693`; test
+Source: `service/src/lib.rs:831`, `core/src/actions.rs:1693`; test
 `core/src/proxies.rs:994`
 
 #### baseTransfer
@@ -2277,13 +2456,13 @@ issuer) or is refused as that account set.
 **Refused when.** As `transfer`, and: "only the token's owner may do this"; "this action of
 the token is not proxied".
 
-Source: `service/src/lib.rs:666`, `core/src/actions.rs:331`; tests
+Source: `service/src/lib.rs:673`, `core/src/actions.rs:331`; tests
 `core/src/proxies.rs:732`, `core/src/proxies.rs:879`,
 `service/src/issuer_tests.rs:352`
 
 #### baseSetOrder
 
-`baseSetOrder(token_id: u32, address: Address, on: bool, terms: optional u8)`
+`baseSetOrder(token_id: u32, address: Address, on: bool, terms: optional Terms)`
 
 **Brief.** `setOrder` as the built-in rule alone, never proxied, for the token's issuer.
 
@@ -2294,12 +2473,12 @@ Source: `service/src/lib.rs:666`, `core/src/actions.rs:331`; tests
 **Refused when.** As `setOrder`, and: "only the token's owner may do this"; "this action of
 the token is not proxied".
 
-Source: `service/src/lib.rs:697`, `core/src/actions.rs:370`; test
+Source: `service/src/lib.rs:704`, `core/src/actions.rs:370`; test
 `core/src/proxies.rs:732`
 
 #### baseSetOffer
 
-`baseSetOffer(token_id: u32, kind: u8, terms: optional u8)`
+`baseSetOffer(token_id: u32, kind: Kind, terms: optional Terms)`
 
 **Brief.** `setOffer` as the built-in rule alone, never proxied, for the token's issuer.
 
@@ -2310,7 +2489,7 @@ trustee.
 **Refused when.** As `setOffer`, and: "only the token's owner may do this"; "this action of
 the token is not proxied".
 
-Source: `service/src/lib.rs:715`, `core/src/actions.rs:367`; test
+Source: `service/src/lib.rs:722`, `core/src/actions.rs:367`; test
 `core/src/proxies.rs:732`
 
 #### baseGetEscrow
@@ -2329,7 +2508,7 @@ answered.
 **Refused when.** "not an address"; "token not found"; "only the token's owner may do
 this"; "this action of the token is not proxied".
 
-Source: `service/src/lib.rs:732`, `core/src/actions.rs:1795`; test
+Source: `service/src/lib.rs:739`, `core/src/actions.rs:1795`; test
 `core/src/proxies.rs:449`
 
 #### issuerEvent
@@ -2362,7 +2541,7 @@ than 256 bytes"; "data is not valid pjson"; "not an address"; "token not found";
 is cancelled"; "only the token's owner may do this"; "this action of the token is not
 proxied".
 
-Source: `service/src/lib.rs:759`, `core/src/actions.rs:1731`; tests
+Source: `service/src/lib.rs:766`, `core/src/actions.rs:1731`; tests
 `core/src/proxies.rs:1650`, `service/src/issuer_tests.rs:536`
 
 #### cancel
@@ -2374,8 +2553,7 @@ Source: `service/src/lib.rs:759`, `core/src/actions.rs:1731`; tests
 **Details.** From this block on every action of the token is refused for everybody, the
 issuer and its base actions included, with "this token is cancelled". Holders lose what
 they held; there is no payout. What still answers: `getToken` (with `cancelled` set),
-`getBalance`, `getEscrow`, `baseGetEscrow`, and `setSymbol` with no symbol. What is stored
-is removed with `sweep`.
+`getBalance`, `getEscrow` and `baseGetEscrow`. What is stored is removed with `sweep`.
 
 **Arguments.** `days`: how long only the issuer may sweep, 0 to 30. The token's `cancelled`
 becomes the block's time plus `days` × 86,400 seconds: the deadline.
@@ -2387,7 +2565,7 @@ becomes the block's time plus `days` × 86,400 seconds: the deadline.
 **Refused when.** "token not found"; "this token is cancelled" (already); "only the token's
 owner may do this"; "token is uncancellable"; "at most 30 days".
 
-Source: `service/src/lib.rs:849`, `core/src/actions.rs:1843`; tests
+Source: `service/src/lib.rs:858`, `core/src/actions.rs:1843`; tests
 `core/src/cancel.rs:164`, `core/src/cancel.rs:410`, `service/src/issuer_tests.rs:1470`
 
 #### sweep
@@ -2409,7 +2587,7 @@ service, which is outside this package (see Open questions).
 |---|---|
 | `rows` | Addresses whose rows are removed, with whatever they hold. Each lowers the token's `issued` by its amount |
 | `offers` | Offers of the token to remove, each by trustee and kind |
-| `holders` | Accounts whose record by the issuer (`setHolder`) is removed |
+| `holders` | Accounts whose record by the issuer (`allowHolder`, `denyHolder`) is removed |
 | `record` | `true`: remove the token's record, totals, icon and name, and its entry in the issuer's list. Taken only when no funds are left (`issued == retired`). Done after the other items of the call |
 
 **Who may call.**
@@ -2438,31 +2616,37 @@ the record stays.
 | A row's address not well formed, or unissued or retired | "not an address" |
 | `record` while funds are left | "funds of this token are left" |
 
-Source: `service/src/lib.rs:888`, `core/src/actions.rs:1877`; tests
+Source: `service/src/lib.rs:899`, `core/src/actions.rs:1877`; tests
 `core/src/cancel.rs:507`, `core/src/cancel.rs:584`, `core/src/cancel.rs:918`
 
 #### setIcon
 
-`setIcon(token_id: u32, hash: 32 bytes, kind: u8)`
+`setIcon(token_id: u32, handle: PackageHandle)`
 
-**Brief.** Sets the token's icon to an image file already stored in the `sites` service.
+**Brief.** Sets the token's icon, or puts another in its place. The icon is the handle of an
+image file in the content store (the Files app, `ipfs`).
 
-**Arguments.** `hash` (32 bytes; `Checksum256` in the Rust source): the sha-256 of the image file;
-the caller stored the file in `sites`
-beforehand, and the image never enters this service. `kind`: the image's type, 0 png, 1
-jpeg, 2 webp.
+**Arguments.** `handle`: the 36 bytes of the file's content id (`psibase::PackageHandle`,
+what `psibase::files_format::Cid::to_bytes` gives: version 1, codec 0x55 or 0x70, 0x12,
+0x20, then the 32 bytes of the sha-256). Whoever sends this stored the file first and has
+its handle from the store. The image itself is never given to this service.
 
-**Details.** The file must exist in `sites` and be at most 32 KiB (32,768 bytes). The
-service links it as `/icon/<token_id>` on its own site, which is what keeps the file
-stored, and keeps the hash as the token's icon.
+**Details.** The service checks only the form of the handle. It asks the store nothing: not
+whether the file is there, not its size, not what kind of image it is (the wallet's plugin
+checks what a person uploads: png, jpeg or webp, at most 32 KiB). The handle is kept in a
+row of its own (`IconTable`), which no transfer reads. A page loads the image from
+`https://ipfs.<network>/ipfs/<the handle as text>`; an icon whose file the store does not
+have is shown as no icon. Setting the handle the token has already changes nothing and
+emits nothing.
 
-**Who may call.** The token's issuer.
-**Emits.** `IconSet` (token, hash), public.
-**Refused when.** "no such icon type"; "token not found"; "this token is cancelled"; "only
-the token's owner may do this"; "icon file not found"; "icon too large".
+**Who may call.** The token's issuer, at any time while the token is live.
+**Emits.** `IconSet` (token, handle), public, where the handle changed.
+**Refused when.** "not a content id"; "token not found"; "this token is cancelled"; "only
+the token's owner may do this".
+**See also.** `removeIcon`; the query field `Token.icon`; the plugin method `set_icon`.
 
-Source: `service/src/lib.rs:1178`, `core/src/actions.rs:1627`; test
-`core/src/tests.rs:177`
+Source: `service/src/lib.rs:1248`, `core/src/actions.rs:1628`, `core/src/lib.rs:55`
+(`is_content_id`); tests `core/src/tests.rs:177`, `service/src/tests.rs:4183`
 
 #### removeIcon
 
@@ -2470,18 +2654,19 @@ Source: `service/src/lib.rs:1178`, `core/src/actions.rs:1627`; test
 
 **Brief.** Takes the token's icon away.
 
-**Details.** Removes the link `/icon/<token_id>` from this service's site and the hash from
-the token.
+**Details.** Removes the token's row of `IconTable`. The file is the content store's and is
+not touched.
 **Who may call.** The token's issuer.
 **Emits.** `IconRemoved` (token), public.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
 do this"; "token has no icon".
 
-Source: `service/src/lib.rs:1197`, `core/src/actions.rs:1644`
+Source: `service/src/lib.rs:1263`, `core/src/actions.rs:1650`; tests
+`core/src/tests.rs:177`, `service/src/tests.rs:4183`
 
 #### setName
 
-`setName(token_id: u32, group: String, name: String)`
+`setName(token_id: u32, name: TokenName)`
 
 **Brief.** The issuer names its token, once.
 
@@ -2489,42 +2674,28 @@ Source: `service/src/lib.rs:1197`, `core/src/actions.rs:1644`
 
 | Argument | Meaning |
 |---|---|
-| `name` | 1 to 6 characters, `A-Z` and `0-9`, a letter first ("PSI") |
-| `group` | Empty, or 1 to 12 characters, `a-z` and `0-9`, a letter first: a qualifier of the issuer's choosing (a bridge puts the network a token came from there) |
+| `name` | The name, one 64-bit number: the code of a text of at most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first, no two hyphens together (`TokenName`; in JSON, the text). Unique for the issuer |
 
-**Details.** The pair (group, name) is unique for the issuer. A name is never changed or
-removed (it goes only when a cancelled token's record is swept). The token is then called
-`issuer.group.name`, or `issuer.name` with no group, wherever no symbol is on it; until
-named, `issuer.#number`. Never proxied.
+**Details.** A name is never changed or removed (it goes only when a cancelled token's
+record is swept). The token is then called `issuer.name`, and by the name alone where that
+is its issuer's account name (the token `psi` of the account `psi` is `psi`); until named,
+`issuer.#number`. An issuer groups its tokens with a hyphen inside the name (`btc-main`,
+`usd-savings`). Never proxied.
+
+**The service checks only that the number is not 0.** The coder's tables are not in the
+action service, whose memory is limited (see [Token](#21-token)). A number that is the code
+of no text is kept as given, can be named no other way afterwards, and is shown by every
+reader as an unnamed token. Whoever sends this action makes the number from text with the
+coder (`TokenName::from_exact`), which gives only exact codes.
 
 **Who may call.** The token's issuer, at any time after creation.
 **Emits.** `NameSet` (token, name), public.
-**Refused when.** "not a token name"; "token not found"; "this token is cancelled"; "only
-the token's owner may do this"; "the token is named already"; "the issuer has a token of
-this name".
+**Refused when.** "not a token name" (the number 0); "token not found"; "this token is
+cancelled"; "only the token's owner may do this"; "the token is named already"; "the issuer
+has a token of this name".
 
-Source: `service/src/lib.rs:1245`, `core/src/actions.rs:1672`, `core/src/name.rs:53`;
-tests `core/src/tests.rs:1168`, `service/src/tests.rs:3769`
-
-#### setSymbol
-
-`setSymbol(token_id: u32, symbol: optional AccountNumber)`
-
-**Brief.** The `symbol` service says which symbol a token has; none takes it off.
-
-**Details.** The `symbol` service owns symbols: it sells them and decides which token each
-is on. Tokens keeps what it is told, so that a token's symbol is read with the token and
-reported like any other change. Tokens does not check that the symbol is free or on one
-token only.
-
-**Arguments.** `symbol`: the symbol, in the form of an account name; none removes it.
-**Who may call.** The account `symbol`, and nobody else.
-**Emits.** `SymbolSet` (token, symbol; 0 for none), public, where it changed.
-**Refused when.** "not authorized"; "token not found"; "this token is cancelled" (putting
-one on a cancelled token; taking one off is allowed).
-
-Source: `service/src/lib.rs:1220`, `core/src/actions.rs:1654`,
-`service/src/chain.rs:75`; test `core/src/tests.rs:260`
+Source: `service/src/lib.rs:1294`, `core/src/actions.rs:1659`, `core/src/name.rs:39`;
+tests `core/src/tests.rs:1243`, `service/src/tests.rs:3797`
 
 #### getToken
 
@@ -2540,7 +2711,7 @@ with `cancelled` not 0. Changes nothing.
 **Returns.** See [TokenRow](#tokenrow).
 **Who may call.** Anyone.
 
-Source: `service/src/lib.rs:1290`; test `service/src/tests.rs:839`
+Source: `service/src/lib.rs:1338`; test `service/src/tests.rs:839`
 
 #### getBalance
 
@@ -2554,7 +2725,7 @@ smallest unit; 0 where the account has no balance row. Proxied like `getEscrow`.
 **Who is answered.** `account` itself; a sub-account of `account`; the issuer of a token
 whose issuer sees all. Anybody else: "not authorized".
 
-Source: `service/src/lib.rs:1317`, `core/src/actions.rs:1795`; test
+Source: `service/src/lib.rs:1364`, `core/src/actions.rs:1795`; test
 `service/src/tests.rs:839`
 
 #### getEscrow
@@ -2587,7 +2758,7 @@ with the same shape, the row as *its* books have it, or lets this service answer
 **Refused when.** "not an address"; "not authorized".
 **See also.** `getBalance`, `baseGetEscrow`, `readAs`, [Escrow](#escrow).
 
-Source: `service/src/lib.rs:1341`, `core/src/actions.rs:1795`, `core/src/ledger.rs:271`;
+Source: `service/src/lib.rs:1388`, `core/src/actions.rs:1795`, `core/src/ledger.rs:271`;
 tests `core/src/proxies.rs:1854`, `core/src/proxies.rs:1967`,
 `service/src/issuer_tests.rs:2051`
 
@@ -2605,11 +2776,11 @@ any other read. The read rule of `getEscrow` is applied to `asker`, not to the s
 **Refused when.** "not authorized" (another sender, or `asker` may not read the address);
 "not an address".
 
-Source: `service/src/lib.rs:1356`, `service/src/lib.rs:250`
+Source: `service/src/lib.rs:1403`, `service/src/lib.rs:249`
 
 #### getOffer
 
-`getOffer(token_id: u32, account: AccountNumber, kind: u8) -> optional u8`
+`getOffer(token_id: u32, account: AccountNumber, kind: Kind) -> optional Terms`
 
 **Brief.** The terms `account` offers, as a trustee, for escrows of `kind` in this token; or
 nothing. Public.
@@ -2619,30 +2790,35 @@ nothing. Public.
 in its transfer. Changes nothing; never proxied.
 **Who may call.** Anyone.
 
-Source: `service/src/lib.rs:1368`; test `service/src/tests.rs:839`
+Source: `service/src/lib.rs:1419`; test `service/src/tests.rs:839`
 
 #### getName
 
-`getName(token_id: u32) -> optional TokenName`
+`getName(token_id: u32) -> optional IssuerName`
 
 **Brief.** The name a token's issuer gave it, with the issuer; or nothing. Public.
 
-**Details.** Nothing: no such token, or its issuer has not named it. Changes nothing.
+**Details.** Nothing: no such token, or its issuer has not named it. The answer is an
+[IssuerName](#issuername): `{ issuer: AccountNumber, name: TokenName }`, 16 bytes. A name
+that is no text's code is answered as it is stored; the reader's `TokenName::text` then
+gives nothing and the token is shown as unnamed. Changes nothing; never proxied.
 **Who may call.** Anyone.
+**See also.** `psibase::services::tokens::label_of(token_id, issuer)`, which makes this call
+and gives what the token is called.
 
-Source: `service/src/lib.rs:1259`; test `service/src/tests.rs:3769`
+Source: `service/src/lib.rs:1308`; test `service/src/tests.rs:3797`
 
 #### getNamed
 
-`getNamed(issuer: AccountNumber, group: String, name: String) -> optional u32`
+`getNamed(issuer: AccountNumber, name: TokenName) -> optional u32`
 
-**Brief.** The number of the token `issuer` gave this group and name to; or nothing. Public.
+**Brief.** The number of the token `issuer` gave this name to; or nothing. Public.
 
-**Details.** Nothing is also the answer where `group` and `name` are not a name an issuer
-could give. Changes nothing.
+**Details.** Nothing is also the answer for the number 0, which is no name. Changes
+nothing; never proxied.
 **Who may call.** Anyone.
 
-Source: `service/src/lib.rs:1274`; test `service/src/tests.rs:3769`
+Source: `service/src/lib.rs:1322`; test `service/src/tests.rs:3797`
 
 #### canReceive
 
@@ -2662,7 +2838,7 @@ may differ from what the issuer's service then does.
 
 **Who may call.** Anyone.
 
-Source: `service/src/lib.rs:1383`, `core/src/actions.rs:914`; tests
+Source: `service/src/lib.rs:1436`, `core/src/actions.rs:914`; tests
 `core/src/rules.rs:4075`, `service/src/tests.rs:1076`
 
 #### The issuer's handlers (what a proxied action calls)
@@ -2687,7 +2863,7 @@ itself asks it again, down to the node's limit on nested calls. After "continue"
 built-in rule starts again from its first read, so it judges the state as the handler left
 it. An issuer account with no service cannot be called: the proxied action then fails.
 
-Source: `rust/psibase/src/services/tokens.rs:730`, `service/src/chain.rs:375`,
+Source: `rust/psibase/src/services/tokens.rs:1147`, `service/src/chain.rs:375`,
 `core/src/actions.rs:442`; tests `core/src/proxies.rs:226`, `core/src/proxies.rs:308`,
 `core/src/proxies.rs:658`, `core/src/proxies.rs:1198`
 
@@ -2729,7 +2905,7 @@ is for whoever writes such a plugin, or a service's own page.
 | 5 | `IconRemoved` | Everybody | |
 | 6 | `OfferSet` | Everybody | |
 | 7 | `StateSet` | The account | |
-| 8 | `SymbolSet` | Everybody | |
+| 8 | (unused) | | |
 | 9 | `HolderSet` | The account and the issuer | |
 | 10 | `OrdersSet` | The accounts of the address | |
 | 11 | `Accepted` | The account (and an issuer that sees all) | `accepted` |
@@ -2740,8 +2916,11 @@ is for whoever writes such a plugin, or a service's own page.
 | 16 | `NameSet` | Everybody | |
 | 17 | `DayClosed` | Everybody | `dayclosed` |
 
-Source: `core/src/events.rs:22`, `core/src/events.rs:289` (the numbers),
-`core/src/events.rs:271` (which are kept), `service/src/chain.rs:477` (the emit site)
+Number 8 is unused: it was the event of the removed symbol service (`SymbolSet`), and the
+numbers of the other events did not move. A subscription that selects bit 8 gets nothing.
+
+Source: `core/src/events.rs:22`, `core/src/events.rs:283` (the numbers),
+`core/src/events.rs:270` (which are kept), `service/src/chain.rs:477` (the emit site)
 
 #### TokenCreated
 
@@ -2842,29 +3021,34 @@ Source: `core/src/events.rs:104`, `core/src/actions.rs:674`
 
 #### IconSet
 
-The token's icon is this file now.
+The token's icon is this file now: its first icon, or another in place of the one it had.
 
-**Emitted by.** `setIcon`, always. **Readers.** Everybody.
+**Emitted by.** `setIcon`, where the handle changed (setting the handle the token has
+already emits nothing). **Readers.** Everybody.
 
 | Field | Meaning |
 |---|---|
 | `token` | The number of the token that got the icon |
-| `hash` | The sha-256 of the image file, 32 bytes |
+| `handle` | The handle of the image file in the content store: the 36 bytes of its content id |
 
-**What a UI should do.** Load the image again from `/icon/<token>` on the token service's
-site; the hash tells a cached copy apart from a new one.
+**What a UI should do.** Load the image from
+`https://ipfs.<network>/ipfs/<the handle as text>` (the content id's text, 59 characters).
+The address changes with the image, so a cached copy is never stale. Where the store does
+not have the file, show no icon.
 
-Source: `core/src/events.rs:114`, `core/src/actions.rs:1640`
+Source: `core/src/events.rs:116`, `core/src/actions.rs:1641`; test
+`core/src/tests.rs:177`
 
 #### IconRemoved
 
 The token has no icon now.
 
-**Emitted by.** `removeIcon`, always. **Readers.** Everybody.
+**Emitted by.** `removeIcon`, always. (Sweeping a cancelled token's record removes its icon
+too, and says `TokenRemoved`, not this.) **Readers.** Everybody.
 **Fields.** `token`: the token.
 **What a UI should do.** Show the token without an icon.
 
-Source: `core/src/events.rs:121`, `core/src/actions.rs:1650`
+Source: `core/src/events.rs:124`, `core/src/actions.rs:1650`
 
 #### OfferSet
 
@@ -2904,29 +3088,13 @@ already waits is changed by it.
 Source: `core/src/events.rs:139`, `core/src/actions.rs:1340`; test
 `core/src/tests.rs:505`
 
-#### SymbolSet
-
-The symbol on a token changed.
-
-**Emitted by.** `setSymbol`, where it changed. **Readers.** Everybody.
-
-| Field | Meaning |
-|---|---|
-| `token` | The number of the token the symbol was put on or taken off |
-| `symbol` | The symbol, as an account number read as a name; 0: the token has none now |
-
-**What a UI should do.** Name the token by the new symbol, or by its issuer's name of it
-where there is none.
-
-Source: `core/src/events.rs:150`, `core/src/actions.rs:1667`; test
-`core/src/tests.rs:260`
-
 #### HolderSet
 
 What the token's issuer recorded for an account, in advance of its accepting the token,
 changed.
 
-**Emitted by.** `setHolder`, where the record changed; `sweep`, per record removed.
+**Emitted by.** `allowHolder` (with 1), `denyHolder` (with 2) and `forgetHolder` (with 0),
+where the record changed; `sweep`, per record removed.
 **Readers.** The account and the issuer. (From a sweep after the token's record is gone:
 the account alone, and `issuer` is 0.)
 
@@ -2940,7 +3108,7 @@ the account alone, and `issuer` is 0.)
 **What a UI should do.** For the account: with 2, say that the issuer has rejected it for
 this token and that accepting will fail. For the issuer: update its list of approvals.
 
-Source: `core/src/events.rs:158`, `core/src/actions.rs:1309`
+Source: `core/src/events.rs:152`, `core/src/actions.rs:1305`
 
 #### OrdersSet
 
@@ -3056,11 +3224,13 @@ The token's issuer named it: its name from now on, for good.
 | Field | Meaning |
 |---|---|
 | `token` | The number of the token that was named |
-| `name` | The group and the name; with the issuer the token is called `issuer.group.name` |
+| `name` | The name, a `TokenName`: the 64-bit code of its text (8 bytes in the event) |
 
-**What a UI should do.** Call the token by its name wherever it has no symbol.
+**What a UI should do.** Call the token by its label from now on: the name alone where its
+text is the issuer's account name, else `issuer.name` (the issuer is known from the token).
+A name whose number is no text's code leaves the token called `issuer.#number`.
 
-Source: `core/src/events.rs:237`, `core/src/actions.rs:1683`
+Source: `core/src/events.rs:233`, `core/src/actions.rs:1670`, `core/src/name.rs:72`
 
 #### DayClosed
 
@@ -3135,7 +3305,7 @@ asking once for each request (`serveSys`, `packages/user/Tokens/query-service/sr
   through the token service's plugin, which asks the user first.
 
 A request with no asker is answered what anybody is answered: the public fields (`token`,
-`tokens`, `tokenBySymbol`, `tokenByName`, `tokenStats`, `tokenDays`, `offer`, `headBlock`).
+`tokens`, `tokenByName`, `tokenStats`, `tokenDays`, `offer`, `headBlock`).
 Every field that takes `user` refuses it, in these words (`lib.rs:354`):
 
 > permission denied: '<user>' must authorize your app to make this query. Send it through
@@ -3384,28 +3554,9 @@ A token's public details, by its number.
 created, or cancelled and its record removed). A token that is cancelled and not yet
 removed is still answered, with `cancelled` not 0.
 
-See also: `tokens`, `tokenBySymbol`, `tokenByName`, `tokenStats`.
+See also: `tokens`, `tokenByName`, `tokenStats`.
 
-Source: `packages/user/Tokens/query-service/src/lib.rs:604`
-
-##### tokenBySymbol (query)
-
-`tokenBySymbol(symbol: AccountNumber!): Token`
-
-The token a symbol is on.
-
-A *symbol* is the short name the `symbol` service has put on a token. It is written like
-an account name, in small letters (`"psi"`); pages show it in capitals.
-
-**Answered:** anybody. Never refused.
-
-**Result:** that token's [Token](#token-query-type), or null where the symbol is on no token.
-
-**Cost:** read from an index by symbol; nothing is searched.
-
-See also: `tokenByName` (the issuer's own name of a token), `token`.
-
-Source: `packages/user/Tokens/query-service/src/lib.rs:615`
+Source: `packages/user/Tokens/query-service/src/lib.rs:610`
 
 ##### tokenStats (query)
 
@@ -3462,32 +3613,35 @@ Source: `packages/user/Tokens/query-service/src/lib.rs:670`
 
 ##### tokenByName (query)
 
-`tokenByName(issuer: AccountNumber!, group: String!, name: String!): Token`
+`tokenByName(issuer: AccountNumber!, name: TokenName!): Token`
 
 The token an issuer gave a name to.
 
-A token's issuer can name it, once (the token service's `setName`). The name has two
-parts: a `name` and an optional `group`. The pair is unique for the issuer, so one issuer
-can hold the same name twice under two groups (a bridge puts the network a token came
-from in the group).
+A token's issuer can name it, once (the token service's `setName`). The name is unique for
+the issuer; two issuers may each have a token of the same name.
 
 | Argument | Meaning |
 |---|---|
 | `issuer` | The account that issues the token |
-| `group` | `""` for a name with no group; else 1 to 12 of `a-z` and `0-9`, a letter first |
-| `name` | 1 to 6 of `A-Z` and `0-9`, a letter first (`"PSI"`) |
+| `name` | The name alone (`"usd-savings"`), not the token's label: the scalar `TokenName`, written as its text, at most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first |
 
-**Answered:** anybody. Never refused.
+**Answered:** anybody.
 
 **Result:** the [Token](#token-query-type), or null where the issuer has no token of that name.
-Null is also the answer where `group` or `name` is not written as the table says
-(`tests.rs:3924`).
+
+**Refused:** a `name` that is not the text of a name (capitals, a digit first, two hyphens
+together, more than 18 characters) is not a `TokenName`, and the query is refused before
+anything is read.
 
 **Cost:** one read by key.
 
-See also: `Token.issuerName`, `tokenBySymbol`.
+To find the token a person typed (`psi`, `mybank.usd-savings`), read the text by the
+display rule (one word is issuer and name alike) and ask this field.
 
-Source: `packages/user/Tokens/query-service/src/lib.rs:688`
+See also: `Token.label`, `Token.name`.
+
+Source: `packages/user/Tokens/query-service/src/lib.rs:672`; test
+`packages/user/Tokens/service/src/tests.rs:3797`
 
 ##### tokens (query)
 
@@ -3548,9 +3702,10 @@ Source: `packages/user/Tokens/query-service/src/lib.rs:726`
 What a token's issuer recorded for an account in advance of its accepting the token.
 
 An issuer that chooses who may hold its token can record, for an account that has not
-accepted the token yet, that it is approved or rejected (the token service's `setHolder`).
-Of the service's rules only `accept` is decided by the record (`setHolder` and `sweep` read it
-to know what to change). This field reads it.
+accepted the token yet, that it is approved or rejected (the token service's `allowHolder`
+and `denyHolder`; `forgetHolder` takes the record away). Of the service's rules only
+`accept` is decided by the record (the three holder actions and `sweep` read it to know
+what to change). This field reads it.
 
 **Result:** `0` nothing recorded, `1` approved, `2` rejected. The field does not say
 whether the account holds the token, nor whether it has accepted it. `0` is also the
@@ -3560,9 +3715,10 @@ answer for a token that takes no such record.
 request with no asker: "permission denied: what an issuer recorded for an account is told
 to that account and to the issuer" (`tests.rs:2779`).
 
-See also: `accepted`, the token service's `setHolder` and `accept`.
+See also: `accepted`, the token service's `allowHolder`, `denyHolder`, `forgetHolder` and
+`accept`.
 
-Source: `packages/user/Tokens/query-service/src/lib.rs:778`
+Source: `packages/user/Tokens/query-service/src/lib.rs:768`
 
 ##### holders (query)
 
@@ -3903,18 +4059,15 @@ serveSys").
 |---|---|
 | `POST /pql` | The answer to a compiled query, as bytes |
 | `GET /pql-schema` | The published schema, as bytes |
-| `GET /icon/<token>` | Not answered by this service. See below |
 | Any other path | A file of the wallet's pages, or no answer |
 
 `/pql-schema` changes only when the service's code changes. Its reply carries an `ETag`
 that is the hash of that code, and `/pql-schema?v=<that hash>` may be kept by a browser
 without asking again (`rust/psibase/src/serve_http.rs:275`).
 
-`/icon/<token>` is a token's icon. An issuer sets it with the token service's `setIcon`,
-which links a file already stored in the `sites` service as `/icon/<token's number>` on
-the `tokens` site. The query service gives no answer for a path under `/icon/`, so that
-the request goes on to `sites`, which serves the file (`lib.rs:43`,
-`packages/user/Tokens/service/src/chain.rs:441`).
+A token's icon is no file of this host. The query answers its content id (`Token.icon`),
+and a page loads the image from the content store's own door by id,
+`https://ipfs.<network>/ipfs/<content id text>` (`lib.rs:41`).
 
 Every other path is looked up in the folder `site` of the app's files (the wallet's
 pages). The query service serves no `/graphql` and no GraphiQL page (`tests.rs:2236`);
@@ -3939,11 +4092,12 @@ read.
 | `tokenId` | The number of the token the amount is of |
 | `trustee` | The account that holds the funds, by name |
 | `beneficiary` | The account the funds are held for. The same as `trustee` for an own balance |
-| `kind` | The address's kind. See the first table below |
+| `kind` | The address's kind, the scalar `Kind` (a number). See the first table below |
+| `kindName` | The kind's name where it is one of the four the token service owns, the scalar `KindName`: `"none"`, `"waiting"`, `"unissued"`, `"retired"`. Null for a trustee's own kind (16 to 255), whose meaning is the trustee's to say |
 | `tag` | `""` for none, or 32 hex digits. Tells apart addresses of the same accounts and kind |
 | `amount` | What is at the address: smallest units, as digits. `"0"` for a row kept while empty |
-| `terms` | What the address is: bits, second table below |
-| `orders` | What changes during the row's life: bits, third table below |
+| `terms` | What the address is, the scalar `Terms` (a number): bits, second table below |
+| `orders` | What changes during the row's life, the scalar `Orders` (a number): bits, third table below |
 | `token` | The token's [Token](#token-query-type), read for each row that asks for it |
 
 | `kind` | Address |
@@ -3973,7 +4127,7 @@ opens, except bits 4 and 16 of an own balance, which its account sets (`tests.rs
 | 2 | The beneficiary's standing order, likewise |
 | 4 | Frozen by the token's issuer: nothing arrives, nothing leaves, but for the issuer |
 
-Source: `packages/user/Tokens/query-service/src/types.rs:122`
+Source: `packages/user/Tokens/query-service/src/types.rs:142`
 
 ##### AddressRowConnection, AddressRowEdge (query type)
 
@@ -3997,19 +4151,17 @@ A token's public details.
 |---|---|
 | `id` | The token's number. Never changed, never used again |
 | `precision` | Decimal places an amount is shown with, 0 to 8 |
-| `flags` | The token's settings: bits, table below |
-| `proxies` | The groups of actions the token routes to its issuer's service now: bits, below |
+| `flags` | The token's settings, the scalar `TokenSettings` (a number): bits, table below |
+| `proxies` | The groups of actions the token routes to its issuer's service now, the scalar `Proxies` (a number): bits, below |
 | `mayProxy` | The groups it may still come to route. Same bits. It only loses bits |
 | `cancelled` | 0; or the issuance is cancelled, and this is a time (see below) |
 | `issuer` | The account that created the token, for good, by name |
 | `issued` | What has been issued so far: smallest units, as digits |
 | `retired` | What was destroyed: the amount at the retired address. Same form |
 | `maxIssued` | The most that may ever be issued. Same form |
-| `iconHash` | The sha-256 of the icon, in hex; null for a token with no icon |
-| `symbol` | The symbol the `symbol` service put on the token; `""` for none |
-| `name` | The name its issuer gave it (`"PSI"`); `""` for none |
-| `group` | The group of that name (`"open"`); `""` for none |
-| `issuerName` | The issuer's name of the token, whole. See below |
+| `icon` | The token's icon, the scalar `ContentId`: the handle of its image in the content store; null for a token with no icon. See below |
+| `name` | The name its issuer gave it, the scalar `TokenName` (`"usd-savings"`); null while its issuer has not named it, or named it with a number that is the code of no text |
+| `label` | What the token is called. See below |
 
 What exists of a token now is `issued` less `retired`. What may still be issued is
 `maxIssued` less `issued`.
@@ -4017,9 +4169,18 @@ What exists of a token now is `issued` less `retired`. What may still be issued 
 `cancelled`, when not 0, is the time in seconds since 1 January 1970 from which anyone
 may remove what is left of the cancelled token.
 
-`issuerName` is `issuer.group.name` (`"bridge.open.PSI"`), `issuer.name` where there is
-no group (`"alice.GOLD"`), and `issuer.#number` while the issuer has not named the token
-(`"alice.#7"`). It is what a token is called where it has no symbol (`tests.rs:3899`).
+`label` is what every page shows for the token and what a person types for it, by the one
+display rule: the name alone where the name's text is the issuer's account name (`"psi"`
+for the token `psi` of the account `psi`); else `issuer.name` (`"mybank.usd-savings"`); and
+`issuer.#number` while the issuer has not named the token (`"alice.#7"`). Nothing is
+upper-cased (`tests.rs:3797`).
+
+`icon` is the content id's text (59 characters, `b` and then base32 in lower case) in an
+answer written as text, and its 36 bytes in an answer sent as pql. A page loads the image
+from `https://ipfs.<network>/ipfs/<the text>`. The service does not know whether the store
+has the file; where it does not, a page shows no icon (`tests.rs:4183`).
+
+`name` likewise is its text in an answer written as text and its 8 bytes in pql.
 
 | `flags` bit | Set means |
 |---|---|
@@ -4041,7 +4202,9 @@ or never.
 A token with any of these bits is run by its issuer's contract: the network guarantees
 only its interface. A token with `mayProxy` 0 can never be routed to its issuer.
 
-Source: `packages/user/Tokens/query-service/src/types.rs:19`
+Source: `packages/user/Tokens/query-service/src/types.rs:40`,
+`rust/psibase/src/services/token_types/content_id.rs:31`,
+`rust/psibase/src/services/token_types/name.rs:33`
 
 ##### TokenConnection, TokenEdge (query type)
 
@@ -4194,6 +4357,27 @@ Source: `rust/psibase/src/graph_ql.rs:487`
 `AccountNumber` is an account, written as its name. `DateTime` is the type of
 `EventBlockInfo.blockTime`.
 
+The scalars of the token's name, icon and named bytes, as the entries above use them. Each
+has one form in an answer written as text (JSON) and one in pql:
+
+| Scalar | As text | In pql | Where |
+|---|---|---|---|
+| `TokenName` | The name's text (`"usd-savings"`); a text that is no name is refused | 8 bytes | `Token.name`, the argument of `tokenByName` |
+| `ContentId` | The content id's text, 59 characters | 36 bytes | `Token.icon` |
+| `Kind` | A number, 0 to 255 | 1 byte | `AddressRow.kind`, the argument of `offer` |
+| `KindName` | `"none"`, `"waiting"`, `"unissued"`, `"retired"` | Its number, 0 to 3 | `AddressRow.kindName` |
+| `Terms` | A number (bits) | 1 byte | `AddressRow.terms`, the answer of `offer` |
+| `Orders` | A number (bits) | 1 byte | `AddressRow.orders` |
+| `TokenSettings` | A number (bits) | 1 byte | `Token.flags` |
+| `Proxies` | A number (bits) | 1 byte | `Token.proxies`, `Token.mayProxy` |
+
+Their values and bits are in [Types of the service](#46-types-of-the-service). (The other
+scalars of the schema, and the list forms, are not described here yet.)
+
+Source: `rust/psibase/src/services/tokens.rs:338`,
+`rust/psibase/src/services/token_types/name.rs:75`,
+`rust/psibase/src/services/token_types/content_id.rs:68`
+
 
 ### 4.4 Client plugin
 
@@ -4241,10 +4425,10 @@ came back; it may have been applied), and others of the host.
 
 **A `Receipt`** is the answer of an applied command: the request's number, the transaction's id,
 the block (where the host named it), and a sentence a view can show as it is, such as "Sent 5.0000
-PSI to @bob: applied in block 12". An account in that sentence is written `@name`, and `names`
+psi to @bob: applied in block 12". An account in that sentence is written `@name`, and `names`
 lists those accounts.
 
-**A `Request` row** is the plugin's record of a command: what was asked in words ("send 5 PSI to
+**A `Request` row** is the plugin's record of a command: what was asked in words ("send 5 psi to
 bob"), its status (`asked`, then `confirmed` or `failed`), the failure's sentence and kind, and
 the transaction's id. The event `request_changed` carries the row each time it is written. A view
 uses the rows to show what is in progress and what failed. They live as long as the plugin's
@@ -4309,154 +4493,150 @@ differ on a type name, the source is followed.
 
 #### Methods
 
-The 108 methods are in three groups: (a) the compiled-query method for the plugin's own views; (b)
+The 105 methods are in three groups: (a) the compiled-query method for the plugin's own views; (b)
 the display-ready methods and commands of the wallet's own views; (c) the methods for other apps'
 client plugins. Each method has its own entry; its first sentence is a one-line brief.
 
-The table says, for every method, who may call it and where the code checks that. A line number
-without a file is a line of `packages/user/Tokens/client-plugin/src/plugin.rs`. "no caller check"
-means
-the method's code checks neither the origin nor the sender. The table states what the plugin's
-code enforces today; what the host enforces before a call reaches the plugin is outside this
-package.
+**Who may call each method is one table in the code**, `CALLERS` in
+`packages/user/Tokens/client-plugin/src/callers.rs`. Every method of the interface has exactly one
+class there, and the dispatcher holds a message to its method's class before the method's
+arguments are read (`callers::check`). A method with no class is not answered, and the test
+`packages/user/Tokens/client-plugin/tests/callers.rs` fails if a method of the interface has no
+line. The broker stamps every message with its sender (`<app>/view` for one of an app's views,
+`<app>` for that app's plugin, `host` for the broker) and its origin (the app whose view started
+the chain of messages); the classes are rules over those two stamps:
 
+| Class | The message must be |
+|---|---|
+| `Host` | from the broker itself |
+| `OwnView` | from a view of the wallet, in a chain of messages that began in the wallet. Not the wallet's view's request passed on by another plugin, and not another app's plugin |
+| `OtherApp` | from a plugin that is not the wallet's, in a chain of messages that began in that same app. A plugin called by a third app's plugin on the way is not it |
+| `Anyone` | anything the broker carries: the answer is public |
 
-| Method | Who may call | Check at |
-|---|---|---|
-| `login` | the host only | `plugin.rs:2013` |
-| `summary` | no caller check | none: no check in the method |
-| `card` | origin is the wallet, or the sender is the landing page's plugin | `plugin.rs:2033` |
-| `balances` | no caller check | none: no check in the method |
-| `waiting` | no caller check | none: no check in the method |
-| `held_for_me` | no caller check | none: no check in the method |
-| `token` | no caller check | none: no check in the method |
-| `token_stats` | no caller check | none: no check in the method |
-| `find_token` | no caller check | none: no check in the method |
-| `pql` | origin is the wallet | `plugin.rs:2189` |
-| `issued_tokens` | origin is the wallet | `plugin.rs:2247` |
-| `acceptance_state` | origin is the wallet | `plugin.rs:2257` |
-| `history` | no caller check | none: no check in the method |
-| `permissions` | origin is the wallet | `plugin.rs:2811` |
-| `requests` | no caller check | none: no check in the method |
-| `symbols` | origin is the wallet | `plugin.rs:2853` |
-| `symbol_price` | no caller check | none: no check in the method |
-| `profile_of` | origin is the wallet | `plugin.rs:2838` |
-| `home` | origin is the wallet | `plugin.rs:2390` |
-| `accounts` | origin is the wallet | `plugin.rs:2440` |
-| `groups` | origin is the wallet | `plugin.rs:2451` |
-| `figures` | origin is the wallet | `plugin.rs:2572` |
-| `waiting_rows` | origin is the wallet | `plugin.rs:2623` |
-| `activity` | origin is the wallet | `plugin.rs:2341` |
-| `token_history` | origin is the wallet | `plugin.rs:2275` |
-| `address_history` | origin is the wallet | `plugin.rs:2285` |
-| `address_at` | origin is the wallet | `plugin.rs:2293` |
-| `holders` | origin is the wallet | `plugin.rs:2310` |
-| `holder` | origin is the wallet | `plugin.rs:2329` |
-| `form` | origin is the wallet | `plugin.rs:2652` |
-| `place` | origin is the wallet | `plugin.rs:2667` |
-| `amount_typed` | no caller check | none: no check in the method |
-| `link` | no caller check | none: no check in the method |
-| `link_to` | no caller check | none: no check in the method |
-| `link_back` | no caller check | none: no check in the method |
-| `liveness` | no caller check | none: no check in the method |
-| `send` | origin is the wallet | `plugin.rs:2905` |
-| `accept` | origin is the wallet | `plugin.rs:1327` |
-| `decline` | origin is the wallet | `plugin.rs:1327` |
-| `cancel` | origin is the wallet | `plugin.rs:1327` |
-| `accept_all` | origin is the wallet | `plugin.rs:2969` |
-| `accept_all_form` | origin is the wallet | `plugin.rs:2652` |
-| `burn` | origin is the wallet | `plugin.rs:3678` |
-| `set_token_state` | origin is the wallet | `plugin.rs:3709` |
-| `accept_token` | origin is the wallet | `plugin.rs:3694` |
-| `transfer` | origin is the wallet | `plugin.rs:3526` |
-| `create` | origin is the wallet | `plugin.rs:3799` |
-| `create_with` | origin is the wallet | `plugin.rs:3799` |
-| `create_named` | origin is the wallet | `plugin.rs:3848` |
-| `set_issuer_name` | origin is the wallet | `plugin.rs:3899` |
-| `create_proxied` | origin is the wallet | `plugin.rs:3920` |
-| `set_holder` | origin is the wallet | `plugin.rs:4078` |
-| `mint` | origin is the wallet | `plugin.rs:4113` |
-| `take` | origin is the wallet | `plugin.rs:4143` |
-| `freeze` | origin is the wallet | `plugin.rs:4191` |
-| `set_proxies` | origin is the wallet | `plugin.rs:4002` |
-| `give_up_proxy` | origin is the wallet | `plugin.rs:4027` |
-| `cancel_token` | origin is the wallet | `plugin.rs:4052` |
-| `sweep` | origin is the wallet | `plugin.rs:3964` |
-| `set_flag` | origin is the wallet | `plugin.rs:4234` |
-| `set_icon` | origin is the wallet | `plugin.rs:4293` |
-| `remove_icon` | origin is the wallet | `plugin.rs:4335` |
-| `buy_symbol` | origin is the wallet | `plugin.rs:4349` |
-| `name_token` | origin is the wallet | `plugin.rs:4421` |
-| `unname_token` | origin is the wallet | `plugin.rs:4445` |
-| `sub_accounts` | origin is the wallet | `plugin.rs:3180` |
-| `sub_accounts_of` | origin is the wallet | `plugin.rs:3261` |
-| `create_sub_account` | origin is the wallet | `plugin.rs:3321` |
-| `sub_deposit` | origin is the wallet | `plugin.rs:3378` |
-| `sub_withdraw` | origin is the wallet | `plugin.rs:3403` |
-| `sub_move` | origin is the wallet | `plugin.rs:3434` |
-| `name_sub_account` | origin is the wallet | `plugin.rs:3470` |
-| `set_offer` | origin is the wallet | `plugin.rs:3494` |
-| `set_order` | origin is the wallet | `plugin.rs:3569` |
-| `set_up_escrow` | origin is the wallet | `plugin.rs:3608` |
-| `custody` | origin is the wallet | `plugin.rs:3652` |
-| `deposit` | origin is the wallet | `plugin.rs:3124` |
-| `deposit_for` | origin is the wallet | `plugin.rs:3747` |
-| `withdraw` | origin is the wallet | `plugin.rs:3072` |
-| `watch` | origin is the wallet | `plugin.rs:4465` |
-| `allow` | origin is the wallet | `plugin.rs:4480` |
-| `revoke` | origin is the wallet | `plugin.rs:4486` |
-| `payment_permissions` | origin is the wallet | `plugin.rs:4950` |
-| `revoke_payment` | origin is the wallet | `plugin.rs:4979` |
-| `decisions` | origin is the wallet | `plugin.rs:4836` |
-| `request` | origin is the wallet and the sender is a view | `plugin.rs:754` |
-| `decide` | origin is the wallet and the sender is a view | `plugin.rs:754` |
-| `decide_standing` | origin is the wallet and the sender is a view | `plugin.rs:754` |
-| `cancel_request` | the plugin of the app that asked | `plugin.rs:5208` |
-| `readers` | origin is the wallet | `plugin.rs:5244` |
-| `forget_reader` | origin is the wallet | `plugin.rs:5256` |
-| `request_read` | another app's plugin; only the app the user is in | `plugin.rs:4502` |
-| `acceptance` | another app's plugin with the read grant | `plugin.rs:4534` |
-| `acceptances` | another app's plugin with the read grant | `plugin.rs:4540` |
-| `balances_of_user` | another app's plugin with the read grant | `plugin.rs:4655` |
-| `issued_by_user` | another app's plugin with the read grant | `plugin.rs:2253` |
-| `balance_of_user` | another app's plugin with the read grant | `plugin.rs:4561` |
-| `sources_of_user` | another app's plugin with the read grant | `plugin.rs:4582` |
-| `pay` | another app's plugin; only the app the user is in | `plugin.rs:4681` |
-| `my_permission` | another app's plugin | `plugin.rs:4737` |
-| `give_up` | another app's plugin | `plugin.rs:4749` |
-| `request_permission` | another app's plugin; only the app the user is in | `plugin.rs:4779` |
-| `request_payment` | another app's plugin | `plugin.rs:5000` |
-| `accept_into` | another app's plugin | `plugin.rs:5346` |
-| `refuel` | the plugin of `vserver` only | `plugin.rs:5280` |
-| `first_fuel` | the plugin of `vserver` only | `plugin.rs:5330` |
-| `to_units` | no caller check | none: no check in the method |
-| `to_decimal` | no caller check | none: no check in the method |
+A message that is not of its method's class fails with the kind `not-the-caller` and a sentence
+that names the method, for example "store may not call the wallet's `send`: it is for the
+wallet's own page. Another app asks through the methods meant for it, and the person decides".
+
+| Method | Class | Who that is | Further check in the method | Class at |
+|---|---|---|---|---|
+| `login` | `Host` | the broker (host) only |  | `callers.rs:45` |
+| `summary` | `OwnView` | the wallet's own view |  | `callers.rs:47` |
+| `card` | `OtherApp` | another app's plugin, for its own page | the method's own check says which app (the landing page's plugin) | `callers.rs:50` |
+| `balances` | `OwnView` | the wallet's own view |  | `callers.rs:51` |
+| `waiting` | `OwnView` | the wallet's own view |  | `callers.rs:52` |
+| `held_for_me` | `OwnView` | the wallet's own view |  | `callers.rs:53` |
+| `token` | `Anyone` | anyone |  | `callers.rs:54` |
+| `token_stats` | `Anyone` | anyone |  | `callers.rs:55` |
+| `find_token` | `Anyone` | anyone |  | `callers.rs:56` |
+| `pql` | `OwnView` | the wallet's own view |  | `callers.rs:57` |
+| `issued_tokens` | `OwnView` | the wallet's own view |  | `callers.rs:58` |
+| `acceptance_state` | `OwnView` | the wallet's own view |  | `callers.rs:59` |
+| `history` | `OwnView` | the wallet's own view |  | `callers.rs:60` |
+| `permissions` | `OwnView` | the wallet's own view |  | `callers.rs:61` |
+| `requests` | `OwnView` | the wallet's own view |  | `callers.rs:62` |
+| `profile_of` | `OwnView` | the wallet's own view |  | `callers.rs:63` |
+| `home` | `OwnView` | the wallet's own view |  | `callers.rs:65` |
+| `accounts` | `OwnView` | the wallet's own view |  | `callers.rs:66` |
+| `groups` | `OwnView` | the wallet's own view |  | `callers.rs:67` |
+| `figures` | `OwnView` | the wallet's own view |  | `callers.rs:68` |
+| `waiting_rows` | `OwnView` | the wallet's own view |  | `callers.rs:69` |
+| `activity` | `OwnView` | the wallet's own view |  | `callers.rs:70` |
+| `token_history` | `OwnView` | the wallet's own view |  | `callers.rs:71` |
+| `address_history` | `OwnView` | the wallet's own view |  | `callers.rs:72` |
+| `address_at` | `OwnView` | the wallet's own view |  | `callers.rs:73` |
+| `holders` | `OwnView` | the wallet's own view |  | `callers.rs:74` |
+| `holder` | `OwnView` | the wallet's own view |  | `callers.rs:75` |
+| `form` | `OwnView` | the wallet's own view |  | `callers.rs:76` |
+| `place` | `OwnView` | the wallet's own view |  | `callers.rs:77` |
+| `amount_typed` | `OwnView` | the wallet's own view |  | `callers.rs:78` |
+| `link` | `OwnView` | the wallet's own view |  | `callers.rs:79` |
+| `link_to` | `OwnView` | the wallet's own view |  | `callers.rs:80` |
+| `link_back` | `OwnView` | the wallet's own view |  | `callers.rs:81` |
+| `liveness` | `OwnView` | the wallet's own view |  | `callers.rs:82` |
+| `send` | `OwnView` | the wallet's own view |  | `callers.rs:84` |
+| `accept` | `OwnView` | the wallet's own view |  | `callers.rs:85` |
+| `decline` | `OwnView` | the wallet's own view |  | `callers.rs:86` |
+| `cancel` | `OwnView` | the wallet's own view |  | `callers.rs:87` |
+| `accept_all` | `OwnView` | the wallet's own view |  | `callers.rs:88` |
+| `accept_all_form` | `OwnView` | the wallet's own view |  | `callers.rs:89` |
+| `withdraw` | `OwnView` | the wallet's own view |  | `callers.rs:90` |
+| `deposit` | `OwnView` | the wallet's own view |  | `callers.rs:91` |
+| `deposit_for` | `OwnView` | the wallet's own view |  | `callers.rs:92` |
+| `burn` | `OwnView` | the wallet's own view |  | `callers.rs:93` |
+| `set_token_state` | `OwnView` | the wallet's own view |  | `callers.rs:94` |
+| `accept_token` | `OwnView` | the wallet's own view |  | `callers.rs:95` |
+| `create` | `OwnView` | the wallet's own view |  | `callers.rs:97` |
+| `create_with` | `OwnView` | the wallet's own view |  | `callers.rs:98` |
+| `create_named` | `OwnView` | the wallet's own view |  | `callers.rs:99` |
+| `set_issuer_name` | `OwnView` | the wallet's own view |  | `callers.rs:100` |
+| `create_proxied` | `OwnView` | the wallet's own view |  | `callers.rs:101` |
+| `allow_holder` | `OwnView` | the wallet's own view |  | `callers.rs:102` |
+| `deny_holder` | `OwnView` | the wallet's own view |  | `callers.rs:103` |
+| `forget_holder` | `OwnView` | the wallet's own view |  | `callers.rs:104` |
+| `mint` | `OwnView` | the wallet's own view |  | `callers.rs:105` |
+| `take` | `OwnView` | the wallet's own view |  | `callers.rs:106` |
+| `freeze` | `OwnView` | the wallet's own view |  | `callers.rs:107` |
+| `set_proxies` | `OwnView` | the wallet's own view |  | `callers.rs:108` |
+| `give_up_proxy` | `OwnView` | the wallet's own view |  | `callers.rs:109` |
+| `cancel_token` | `OwnView` | the wallet's own view |  | `callers.rs:110` |
+| `sweep` | `OwnView` | the wallet's own view |  | `callers.rs:111` |
+| `set_flag` | `OwnView` | the wallet's own view |  | `callers.rs:112` |
+| `set_icon` | `OwnView` | the wallet's own view |  | `callers.rs:113` |
+| `remove_icon` | `OwnView` | the wallet's own view |  | `callers.rs:114` |
+| `sub_accounts` | `OwnView` | the wallet's own view |  | `callers.rs:116` |
+| `sub_accounts_of` | `OwnView` | the wallet's own view |  | `callers.rs:117` |
+| `create_sub_account` | `OwnView` | the wallet's own view |  | `callers.rs:118` |
+| `sub_deposit` | `OwnView` | the wallet's own view |  | `callers.rs:119` |
+| `sub_withdraw` | `OwnView` | the wallet's own view |  | `callers.rs:120` |
+| `sub_move` | `OwnView` | the wallet's own view |  | `callers.rs:121` |
+| `name_sub_account` | `OwnView` | the wallet's own view |  | `callers.rs:122` |
+| `set_offer` | `OwnView` | the wallet's own view |  | `callers.rs:123` |
+| `transfer` | `OwnView` | the wallet's own view |  | `callers.rs:124` |
+| `set_order` | `OwnView` | the wallet's own view |  | `callers.rs:125` |
+| `set_up_escrow` | `OwnView` | the wallet's own view |  | `callers.rs:126` |
+| `custody` | `OwnView` | the wallet's own view |  | `callers.rs:127` |
+| `watch` | `OwnView` | the wallet's own view |  | `callers.rs:129` |
+| `allow` | `OwnView` | the wallet's own view |  | `callers.rs:130` |
+| `revoke` | `OwnView` | the wallet's own view |  | `callers.rs:131` |
+| `payment_permissions` | `OwnView` | the wallet's own view |  | `callers.rs:132` |
+| `revoke_payment` | `OwnView` | the wallet's own view |  | `callers.rs:133` |
+| `decisions` | `OwnView` | the wallet's own view |  | `callers.rs:134` |
+| `request` | `OwnView` | the wallet's own view |  | `callers.rs:135` |
+| `decide` | `OwnView` | the wallet's own view |  | `callers.rs:136` |
+| `decide_standing` | `OwnView` | the wallet's own view |  | `callers.rs:137` |
+| `cancel_request` | `OtherApp` | another app's plugin, for its own page | only the app that made the request | `callers.rs:139` |
+| `readers` | `OwnView` | the wallet's own view |  | `callers.rs:140` |
+| `forget_reader` | `OwnView` | the wallet's own view |  | `callers.rs:141` |
+| `request_read` | `OtherApp` | another app's plugin, for its own page | the person is asked | `callers.rs:144` |
+| `acceptance` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:145` |
+| `acceptances` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:146` |
+| `balances_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:147` |
+| `issued_by_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:148` |
+| `balance_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:149` |
+| `sources_of_user` | `OtherApp` | another app's plugin, for its own page | needs the read grant | `callers.rs:150` |
+| `pay` | `OtherApp` | another app's plugin, for its own page | the expected user (`standing::may_ask`) | `callers.rs:152` |
+| `my_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:153` |
+| `give_up` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:154` |
+| `request_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:155` |
+| `request_payment` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:157` |
+| `to_units` | `Anyone` | anyone |  | `callers.rs:158` |
+| `to_decimal` | `Anyone` | anyone |  | `callers.rs:159` |
+| `accept_into` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:160` |
+| `refuel` | `OtherApp` | another app's plugin, for its own page | the plugin of `vserver` only | `callers.rs:162` |
+| `first_fuel` | `OtherApp` | another app's plugin, for its own page | the plugin of `vserver` only | `callers.rs:163` |
 
 Notes to the table.
 
-- "Origin is the wallet" is checked by `own_view_only`
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:257`): the origin (the app whose view started
-  the request) must be the plugin's own service. The sender is not looked at. `accept`, `decline`
-  and `cancel` make the check
-  in `settle` (`packages/user/Tokens/client-plugin/src/plugin.rs:1318`); `create` in
-  `create_with`; `accept_all_form` in `form`.
-- `request`, `decide` and `decide_standing` use the stricter `own_view`
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:750`): the origin must be the wallet AND the
-  sender must be a view. The line given is that comparison.
-- "Another app's plugin" is checked by `calling_app`
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:434`): the sender must not be a view, the
-  host, or the wallet itself.
-- "With the read grant" is checked by `readers_app`
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:1422`): `calling_app`, signed in, and a row
-  of the device's table `Reader` for this user and that app with `allowed` true.
-- `request_read` and `request_permission` also require the origin to be the calling app
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:4505`); `pay` requires that and the expected
-  user (`standing::may_ask`, `packages/user/Tokens/plugin/src/standing.rs:220`).
-- `refuel` and `first_fuel` also require the caller to be `vserver`
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:5281`).
-- `cancel_request` also requires the request's recorded app to be the caller
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:5206`).
-- `login` requires the sender to be the host.
+- A line number without a file in the last column is a line of
+  `packages/user/Tokens/client-plugin/src/callers.rs`.
+- "Needs the read grant" is checked by `readers_app`
+  (`packages/user/Tokens/client-plugin/src/plugin.rs:1417`): signed in, and a row of the
+  device's table `Reader` for this user and that app with `allowed` true.
+- `pay` also requires the expected user (`standing::may_ask`,
+  `packages/user/Tokens/plugin/src/standing.rs:220`).
+- Some methods still make the older check of their own inside the method (`own_view_only`,
+  `packages/user/Tokens/client-plugin/src/plugin.rs:259`; `calling_app`, `plugin.rs:458`). The
+  class in the table is checked first, by the dispatcher.
 
 
 #### Methods (a): query schema for the plugin's own views
@@ -4492,8 +4672,7 @@ anything is missing, the whole query goes to the service; the details of the tok
 are then read into the plugin's memory (at most 100 such tokens) and kept current by events.
 
 - Arguments: `query` the compiled query's bytes.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2189`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:57`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view; or the service refuses the query (its words).
@@ -4523,8 +4702,7 @@ keeps the tables current (see the introduction). A second call starts nothing.
 
 - Arguments: `user` the signed-in account (empty for nobody); `service` the app name of this
   plugin; `chain` the network's id. All three are unused by this method.
-- Caller: the host only. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2013`.
+- Caller: the host only. Class `Host` (`callers.rs:45`).
 - On chain: nothing. It causes one query on the node's event socket.
 - Emits: nothing itself. The task it starts emits `token_changed`, `balance_changed`,
   `escrow_changed` and `synced` when the first answer arrives.
@@ -4547,7 +4725,7 @@ plugin holds; `more_balances`, `more_waiting` and `more_held` say that a list ha
 node.
 
 - Arguments: none.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:47`).
 - On chain: nothing; nothing is asked of the node.
 - Emits: nothing.
 - Refused when: never.
@@ -4569,8 +4747,10 @@ more), and a notice such as "2 waiting for you to accept". For nobody signed in 
 "Sign in to see what you hold"; for no balance, "You hold no tokens yet".
 
 - Arguments: none.
-- Caller: the wallet's own view, or the plugin of the landing page (`www`). The code checks the
-  caller at `packages/user/Tokens/client-plugin/src/plugin.rs:2033`.
+- Caller: the plugin of the landing page (`www`), for its own page, and nobody else: class
+  `OtherApp` (`callers.rs:50`), and the method's own check that the app is the landing page
+  (`packages/user/Tokens/client-plugin/src/plugin.rs:2016`). The wallet's own view is not
+  answered.
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: any other caller: `a card is for the landing page; another app asks for balances
@@ -4596,7 +4776,7 @@ page may be short or empty and still have a next page.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows).
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:51`).
 - On chain: nothing. A page past the tables is one query of the token service.
 - Emits: nothing.
 - Refused when: a cursor that continues at the node is used with `last` or `before`: ``past the
@@ -4622,7 +4802,7 @@ transaction that this plugin sent.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows); paging as `balances`.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:52`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: as `balances`.
@@ -4645,7 +4825,7 @@ escrow's terms.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows); paging as `balances`.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:53`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: as `balances`.
@@ -4664,7 +4844,7 @@ Answered from the tables where the wallet mentions the token; otherwise one quer
 whose answer is not kept.
 
 - Arguments: `id` the token's number.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:54`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: never; a token that does not exist answers nothing.
@@ -4685,7 +4865,7 @@ keeping, how many holders, what was issued and retired, and the day the totals a
 says each change of these, so a view that shows them asks again.
 
 - Arguments: `id` the token's number.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:55`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: never; a token that is not there answers nothing.
@@ -4700,23 +4880,30 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2137`;
 
 A token by what a person types.
 
-Three forms are read: a number ("3", "#3"); a symbol ("psi"); the issuer's name of the token
-("alice.GOLD", "bridge.open.PSI", and "alice.#7" for a token its issuer has not named). For
-`a.b.NAME` two readings are tried: the token `b`/`NAME` of
-the account `a`, then the token `NAME` of the account `a.b`.
+The text is read by the one display rule, backwards (`tokens_core::name::typed`), after it is
+trimmed and lower-cased:
 
-- Arguments: `name` what a person typed to name a token: a number, a symbol, or an issuer's name
-  of a token.
-- Caller: no check. The code checks neither the origin nor the sender.
-- On chain: nothing; a symbol or an issuer's name is one or two queries of the node.
+| Typed | Read as |
+|---|---|
+| "3", "#3", "alice.#3" | the token of that number |
+| "mybank.usd-savings" | the token named `usd-savings` by the account `mybank` |
+| "psi" (one word) | the token named `psi` by the account `psi` |
+
+The part before the last dot has to be an account's name. Every label the plugin shows
+(`TokenInfo.label`) reads back as its token.
+
+- Arguments: `name` what a person typed to name a token: a label or a number.
+- Caller: anyone (`Anyone`, `callers.rs:56`): the answer is public.
+- On chain: nothing; a name is one query of the node (`tokenByName`), a number one (`token`).
 - Emits: nothing.
-- Refused when: the text has none of the three forms: `Not an account name: <text>`; the number 0:
-  `There is no token 0`.
+- Refused when: the text has none of the forms: `Not an account name: <text>`; the number 0:
+  `There is no token 0`. A well-formed name that no token has is not refused: the answer is
+  nothing.
 - See also: `token`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2144`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:2209`;
-`packages/user/Tokens/plugin/src/logic.rs:900`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2133`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:2192`;
+`packages/user/Tokens/plugin/src/logic.rs:887`; `packages/user/Tokens/core/src/name.rs:95`
 
 ##### `issued_tokens` (plugin method)
 
@@ -4731,8 +4918,7 @@ later pages are read from the node, forward only.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows).
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2247`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:58`).
 - On chain: nothing.
 - Emits: nothing. (`issued_changed` says when to read it again.)
 - Refused when: not the own view; as `balances` for the node's pages.
@@ -4756,8 +4942,7 @@ fail (`refused`: not accepted, rejected by the issuer, and the issuer still choo
 holders).
 
 - Arguments: `token` the token's number.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2257`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:59`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; not signed in.
@@ -4779,7 +4964,7 @@ out. A transfer that waited is two movements, each with its own memo; for the on
 never shows a balance that has moved beside a history that has not.
 
 - Arguments: `token` one token, or 0 for all; `page` with `first` and `after` only.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:60`).
 - On chain: nothing; one query of the node (and one more for memos where needed).
 - Emits: nothing. (`history_changed` says when to read it again.)
 - Refused when: the page is not forward: ``history is read from the newest back: `first` and
@@ -4805,8 +4990,7 @@ limits), so that it can be taken back.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2811`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:61`).
 - On chain: nothing; nothing is asked of the node beyond token details.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -4825,7 +5009,7 @@ The commands this instance of the plugin recorded, newest first.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows).
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:62`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: never.
@@ -4834,48 +5018,6 @@ The commands this instance of the plugin recorded, newest first.
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2184`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:2888`; test
 `packages/user/Tokens/client-plugin/tests/wallet.rs:321`
-
-##### `symbols` (plugin method)
-
-`symbols(page: Page) -> Connection<HeldSymbol>`
-
-The user's symbols that are on no token.
-
-A symbol is a short name ("PSI") that the `symbol` service sells and puts on a token. This list is
-the symbol service's own, passed on: what the user owns first, then what they were offered
-(`offered` true).
-
-- Arguments: `page` passed on as it is.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2853`.
-- On chain: nothing. It calls the symbol service's client plugin (`free_symbols`).
-- Emits: nothing.
-- Refused when: not the own view; the symbol service cannot list them (its sentence).
-- See also: `name_token`, `buy_symbol`.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2192`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:2852`
-
-##### `symbol_price` (plugin method)
-
-`symbol_price(name: String) -> Price`
-
-What a symbol costs now.
-
-`taken`: it exists already. `for_sale`: it can be bought now. `price` is an amount of the token
-symbols are sold for (`token_id`, `token`); all three are empty or 0 where the symbol service
-named no sale token.
-
-- Arguments: `name` the symbol.
-- Caller: no check. The code checks neither the origin nor the sender.
-- On chain: nothing. It calls the symbol service's client plugin (`quote`).
-- Emits: nothing.
-- Refused when: the symbol service's plugin fails (its sentence); its price is not a number: `the
-  symbol service gave a price that is not a number`.
-- See also: `buy_symbol`.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2195`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:2863`
 
 ##### `profile_of` (plugin method)
 
@@ -4887,8 +5029,7 @@ The data is the `profiles` service's. Its plugin decides whether the wallet may 
 the user the first time. A view asks for one account at a time, as it shows them.
 
 - Arguments: `account` the account's name.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2838`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:63`).
 - On chain: nothing. It calls the profiles client plugin (`profile`).
 - Emits: nothing.
 - Refused when: not the own view; the user refused: the failure has the kind `declined`, and a
@@ -4906,12 +5047,11 @@ The head of the wallet's first screen, in words.
 
 "3 tokens", "2 transfers waiting for you", one transfer that waits (the last the plugin holds in
 the order of their keys, token then address, which is not the order of time: "@bob sent you 5.0000
-PSI", its memo, "Open it to accept or decline"), and the liveness line. For nobody signed in,
+psi", its memo, "Open it to accept or decline"), and the liveness line. For nobody signed in,
 `empty` is "Sign in to see what you hold."
 
 - Arguments: none.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2390`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:65`).
 - On chain: nothing; from what the plugin holds.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -4935,8 +5075,7 @@ and a fixed route `/token/<id>/<trustee>/<type>[/<tag>]`.
 - Arguments: `token` one token, or 0 for every token; `page` the stretch of the list to return
   (`first` + `after`, or `last` + `before`; at most 100
   rows).
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2440`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:66`).
 - On chain: nothing; from what the plugin holds (the first page of each list).
 - Emits: nothing.
 - Refused when: not the own view. Waits for the first answer.
@@ -4962,8 +5101,7 @@ current.
   billing service's plugin told the view about the
   user's fuel, if it did (the wallet's plugin asks the billing service nothing itself); `rows` how
   many rows of each of the service's two lists to read at most: 0 means 100, the most is 1000.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2451`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:67`).
 - On chain: nothing; one or more queries of the node (100 rows of each list a query).
 - Emits: nothing. A view asks again when `balance_changed` or `escrow_changed` names the token,
   and after its own commands.
@@ -4988,8 +5126,7 @@ something waits for the user to claim.
 - Arguments: `fuel` as `groups`; `page` the stretch of the list to return (`first` + `after`, or
   `last` + `before`; at most 100
   rows) (in the order of the tokens' numbers).
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2572`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:68`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view. Waits for the first answer.
@@ -5007,8 +5144,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2241`;
 `waiting`, with each row's words and actions.
 
 - Arguments: `page` as `waiting`; `from_now_on` true lets a row offer "Always accept <token>".
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2623`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:69`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view; as `waiting`.
@@ -5033,8 +5169,7 @@ empty and still have a next page.
 
 - Arguments: `token` one token, or 0 for all; `address` one address, or none for everything;
   `fuel_use` true includes what the user's own fuel was used for; `page` with `first` and `after`.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2341`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:70`).
 - On chain: nothing; queries of the node as `history`.
 - Emits: nothing.
 - Refused when: not the own view; as `history`.
@@ -5056,8 +5191,7 @@ service refuses anyone else.
 
 - Arguments: `token` the number of the token whose whole history is listed; `page` with `first` and
   `after`.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2275`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:71`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; as `history`; the service's refusal.
@@ -5077,9 +5211,8 @@ Nothing is left out of it, the fuel's own movements included.
 - Arguments: `token` the number of the token the address is read in (not 0); `address` the address
   whose transfers in and out are listed (trustee, beneficiary, kind, tag); `page` with `first` and
   `after`.
-- Caller: the origin must be the wallet (own view). The service answers one of the address's two
-  accounts. The code checks the
-  caller at `packages/user/Tokens/client-plugin/src/plugin.rs:2285`.
+- Caller: the wallet's own view. The service answers one of the address's two accounts. Class
+  `OwnView` (`callers.rs:72`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; `token` 0: `an address's history is of one token`; a tag that is
@@ -5101,8 +5234,7 @@ all. For a token whose issuer keeps its balances, the issuer's contract answers.
 
 - Arguments: `token` the number of the token the address is read in; `address` the address asked
   about (trustee, beneficiary, kind, tag); the user must be allowed to read it.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2293`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:73`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; the address is the unissued or retired address, or has a tag
@@ -5127,12 +5259,11 @@ count and a cursor, and answers `next`.
 - Arguments: `token` the number of a token the user issues, whose holders are listed; `first` how
   many rows; `after` the `next` of the page before,
   empty for the first page.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2310`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:74`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; not signed in; the service's refusal.
-- See also: `set_holder`, `freeze`, `take`.
+- See also: `allow_holder`, `deny_holder`, `freeze`, `take`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2279`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:2309`
@@ -5149,12 +5280,11 @@ the field `holder`).
 
 - Arguments: `token` the number of the token the issuer's record is for; `account` the account asked
   about.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2329`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:75`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view.
-- See also: `set_holder`, `acceptance_state`.
+- See also: `allow_holder`, `deny_holder`, `forget_holder`, `acceptance_state`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2283`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:2328`
@@ -5174,10 +5304,9 @@ the plugin is live and its tables are at or past the block of the user's own las
 otherwise the chain's refusal is the truth.
 
 - Arguments: `draft` the kind and what was typed.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2652`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:76`).
 - On chain: nothing. It may read from the node what the draft names and the plugin does not hold
-  (a token by symbol, a custodian's terms, a symbol's price).
+  (a token by what it is called, a custodian's terms).
 - Emits: nothing.
 - Refused when: not the own view.
 - See also: `place`, `accept_all_form`, `link`.
@@ -5197,18 +5326,16 @@ Does what a draft says.
 It asks `form(draft)`, refuses where the form has a problem, and otherwise gives the command of
 the draft's kind (`send` gives `send`, `between` gives `transfer` or `deposit`, and so on) with
 the draft as the form completed it. The receipt, the events and the chain action are that
-command's. Kinds that need no transaction (`watch`, `price`, `name-account`, `allow`, `revoke`,
+command's. Kinds that need no transaction (`watch`, `name-account`, `allow`, `revoke`,
 `revoke-payment`) answer a receipt that has only `text` and `names`. `place` does not check
 `Draft::fixed`.
 
 - Arguments: `draft` the command.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2667`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:77`).
 - On chain: the action of the command it gives.
 - Emits: as the command it gives.
 - Refused when: the form's problem (as it is); a field's problem: `<label>: <problem>`; a missing
-  field: `<label> is missing.`; otherwise not ready: `There is no such token.`; kind `buy-symbol`
-  with `second` empty: `Say the most you will pay: the form shows the price to confirm.`; kind
+  field: `<label> is missing.`; otherwise not ready: `There is no such token.`; kind
   `icon`: `An icon's file is the view's to read: it calls set_icon with the form's token and
   type.`; an unknown kind: `There is no form called "<kind>".`
 - See also: `form`.
@@ -5229,7 +5356,7 @@ it is zero. What is wrong is said in `problem`, not as a failure.
 
 - Arguments: `text` what was typed; `token` the token whose places apply, or 0 where they are not
   known (then `units` is empty).
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:78`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: `token` is not 0 and names no token (the token rule).
@@ -5257,7 +5384,7 @@ of the account the link is of (`<account>.<root>`); one that is refused is repor
 
 - Arguments: `route` the path ("/send"); `query` what follows the `?`; `root` the network's host
   with its port, as the view knows it (empty: no return address is followed).
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:79`).
 - On chain: nothing; nothing is asked of the node.
 - Emits: nothing.
 - Refused when: never. An address the wallet does not read answers `what` empty and the problem
@@ -5283,7 +5410,7 @@ the draft has one. The view puts its own origin before the result.
 
 - Arguments: `draft` the filled-in command (a `Draft`: its `kind` and the fields that kind uses)
   that the link should open.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:80`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: another kind of draft: `A link is made for a payment request, a deposit or a
@@ -5306,7 +5433,7 @@ fragment). The result is what the view navigates to.
 
 - Arguments: `back` a return address that `link` answered (`Linked::back`); `status` a word such
   as `paid`, `declined`, `allowed`.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:81`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: never.
@@ -5329,7 +5456,7 @@ now), `failed` (the node refused the query). The answer also has a short label (
 at, and when the node was last heard from.
 
 - Arguments: none.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:82`).
 - On chain: nothing; from what the host gave and the device's clock.
 - Emits: nothing.
 - Refused when: never.
@@ -5356,8 +5483,7 @@ receipt's text is "Sent <amount> <token> to @<to>".
   how much, decimal text;
   `memo` text for people, at most 80 bytes, may be empty; `require_ack` true makes the transfer
   wait for the receiver's acceptance even where it would land.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2905`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:84`).
 - On chain: `transfer(token, {user, user, 0}, {to, to, 0}, amount, memo, data empty, flags, terms
   0)`, with `flags` 2 (wait) where `require_ack`, else 0.
 - Emits: the command events. The block's events then include `history_changed`, `balance_changed`,
@@ -5385,8 +5511,7 @@ or not at all. The receipt's text is "Accepted <amount> <token> from @<creditor>
 - Arguments: `token` the number of the token of the waiting transfer; `creditor` who sent it; `tag`
   the transfer's tag, 32 hex digits,
   as `waiting` gave it; `memo` what the user says with it, may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:1327`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:85`).
 - On chain: where the token is not yet accepted, `accept(token)`; then `transfer(token, {creditor,
   user, 1, tag}, {user, user, 0}, the whole amount, memo, data empty, flags 0, terms 0)`.
 - Emits: the command events. The block's events then include `history_changed`, `balance_changed`
@@ -5412,8 +5537,7 @@ All of it goes to the sender's own balance, with the receiver's memo. No accepta
 is added. The receipt's text is "Declined; <amount> <token> was sent back to @<creditor>".
 
 - Arguments: as `accept`.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:1327`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:86`).
 - On chain: `transfer(token, {creditor, user, 1, tag}, {creditor, creditor, 0}, the whole amount,
   memo, data empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `balance_changed` (where a figure of the line
@@ -5437,8 +5561,7 @@ back in your balance".
 - Arguments: `token` the number of the token of the waiting transfer the user sent; `debitor` who it
   was sent to; `tag` the transfer's tag; `memo`
   what the user says with it, may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:1327`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:87`).
 - On chain: `transfer(token, {user, debitor, 1, tag}, {user, user, 0}, the whole amount, memo,
   data empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, `escrow_changed`.
@@ -5461,12 +5584,11 @@ them, that are sent to the user, are not frozen, and are of a token the user has
 them: it is accepted by itself, with the token's terms. All transfers are applied or none: if the
 chain refuses one, nothing is accepted and the failure is the chain's words. Each taken row is
 marked `settling` until the events take it away; if the transaction is not applied the marks are
-taken off. The receipt's text is "Accepted 5 transfers: 12.5000 PSI, 3 FOO" (or "the first 16 of
+taken off. The receipt's text is "Accepted 3 transfers: 3.5000 psi, 3.00 alice.cat" (or "the first 16 of
 20 transfers: ...").
 
 - Arguments: `token` 0 for every token, else that token's rows only.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2969`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:88`).
 - On chain: for each taken row `transfer(token, {sender, user, 1, tag}, {user, user, 0}, the whole
   amount, memo empty, data empty, 0, 0)`, in one transaction.
 - Emits: `escrow_changed` for each token when the marks are put on; the command events;
@@ -5492,8 +5614,7 @@ It is the form of the draft `accept-all`; its title names how many transfers and
 token.
 
 - Arguments: `token` as `accept_all`.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2652`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:89`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -5513,8 +5634,7 @@ The amount goes to the token's retired address, which nothing leaves. The receip
 
 - Arguments: `token` the number of the token destroyed from the user's own balance; `amount` how
   much; `memo` may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3678`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:93`).
 - On chain: `burn(token, amount, memo)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, `token_changed` (the
   token's retired total).
@@ -5536,8 +5656,7 @@ accepted the token; the service refuses it otherwise.
 
 - Arguments: `token` the number of a token the user has accepted, whose arrival setting is changed;
   `state` one of `ask`, `accept`, `reject`.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3709`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:94`).
 - On chain: `setState(token, n)` with n 0 for ask, 1 for accept, 2 for reject.
 - Emits: the command events; then `balance_changed` (the line's `state`).
 - Refused when: not the own view; not signed in; another word: `a token's state is ask, accept or
@@ -5557,8 +5676,7 @@ From then on the user has a balance of the token. It is done once and is not und
 text is "You accepted <token>: you hold a balance of it from now on".
 
 - Arguments: `token` the number of the token whose issuer's terms the user accepts.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3694`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:95`).
 - On chain: `accept(token)`.
 - Emits: the command events; then `balance_changed` (`accepted` true).
 - Refused when: not the own view; not signed in; the token rule.
@@ -5582,8 +5700,7 @@ holds for somebody, or releases it.
 - Arguments: `token` the number of the token moved; `from` the address the funds leave; `to` the
   address they go to;
   `amount` how much; `memo` may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3526`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:124`).
 - On chain: `transfer(token, from, to, amount, memo, data empty, flags 0, terms 0)`.
 - Emits: the command events; then the block's events.
 - Refused when: not the own view; not signed in; the memo rule; an address that is no address
@@ -5604,8 +5721,7 @@ It is `create_with` without the issuer's right to see all.
 
 - Arguments: `precision` the decimal places, 0 to 8; `max_issued` the most that will ever exist,
   decimal text with those places, more than zero.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3799`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:97`).
 - On chain: `create(precision, max_issued)`.
 - Emits: the command events; then `issued_changed` (the new token is in `issued_tokens`),
   `token_changed`, `balance_changed`.
@@ -5624,8 +5740,7 @@ Makes a new token, saying whether its issuer may read every balance and transfer
 That right is given when the token is created or never, and is never taken off.
 
 - Arguments: `precision`, `max_issued` as `create`; `issuer_sees_all` the right.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3799`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:98`).
 - On chain: with the right, `createWith(precision, max_issued, settings 16, may_proxy 0)`; without
   it, `create(precision, max_issued)`.
 - Emits: as `create`.
@@ -5643,26 +5758,33 @@ u8) -> Receipt`
 
 Makes a new token with the name its issuer gives it.
 
-The token is then called `<user>.<NAME>` wherever no symbol is on it. The name is there from the
-start and is never changed. It is written in capitals.
+The token is then called `<user>.<name>`, and `<name>` alone where the name is the user's own
+account name. The name is there from the start and is never changed. A name is 1 to 18 small
+letters, digits and hyphens, a letter first, with no two hyphens together; it must be unlike the
+name of every other token the user issues. The plugin trims and lower-cases what was typed, so
+capitals typed are read as small letters. It makes the name's 64-bit code itself
+(`tokens_core::name::TokenName::parse`), because the service checks only that the number is not
+0.
 
-- Arguments: `name` 1 to 6 letters and digits, a letter first; `precision`, `max_issued`,
+- Arguments: `name` the name as typed; `precision`, `max_issued`,
   `issuer_sees_all` as `create_with`; `may_proxy` as `create_proxied`, or 0 for a token that is
   never run by its issuer's contract. With `may_proxy` not 0 the issuer sees all whatever
   `issuer_sees_all` says.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3848`.
-- On chain: `createNamed(precision, max_issued, settings, may_proxy, group empty, name)`, with
+- Caller: the wallet's own view (`OwnView`, `callers.rs:99`), signed in.
+- On chain: `createNamed(precision, max_issued, settings, may_proxy, name)`, with
   `settings` 16 where the issuer sees all, else 0.
-- Emits: as `create`.
-- Refused when: not the own view; not signed in; the name: `A token's name is 1 to 6 letters and
-  digits, starting with a letter.`; more than 8 places; a bit of `may_proxy` above 8: `what a
-  token may route to its issuer is some of: transfers, who may hold it, set-up, balances`; the
-  amount rule.
+- Emits: as `create`. The receipt says "<label> created with <n> decimals, at most <amount>".
+- Refused when: not the own view; not signed in; a name of another form: `A token's name is 1 to
+  18 letters, digits and hyphens, starting with a letter, with no two hyphens together.`; a name
+  of that form whose code does not fit 64 bits: `That name is too long to store: a name is kept
+  in 64 bits, and this one needs more. Try a shorter one.`; more than 8 places; a bit of
+  `may_proxy` above 8: `what a token may route to its issuer is some of: transfers, who may hold
+  it, set-up, balances`; the amount rule; the service's "the issuer has a token of this name".
 - See also: `set_issuer_name`, `create_proxied`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2483`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:3840`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2464`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:3724`;
+`packages/user/Tokens/client-plugin/src/show.rs:93` (`issuer_token_name`)
 
 ##### `set_issuer_name` (plugin method)
 
@@ -5672,15 +5794,17 @@ The issuer names a token it created without a name. Once; never changed.
 
 - Arguments: `token` the number of a token the user issues and has not named yet; `name` as
   `create_named`.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3899`.
-- On chain: `setName(token, group empty, name)`.
-- Emits: the command events; then `token_changed`.
-- Refused when: not the own view; not signed in; the token rule; the name, as `create_named`.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:100`), signed in.
+- On chain: `setName(token, name)`.
+- Emits: the command events; then `token_changed`. The receipt says "<old label> is now called
+  <new label>".
+- Refused when: not the own view; not signed in; the token rule; the name, with the two
+  sentences of `create_named`; the service's "the token is named already" and "the issuer has a
+  token of this name".
 - See also: `create_named`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2488`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:3898`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2469`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:3780`
 
 ##### `create_proxied` (plugin method)
 
@@ -5694,8 +5818,7 @@ set-up (escrows and offers), 8 balances. It is given here or never. Such a token
 issuer see all and keeps the issuer's rights to take, to freeze and to cancel.
 
 - Arguments: `precision`, `max_issued` as `create`; `may_proxy` the groups, not 0.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3920`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:101`).
 - On chain: `createWith(precision, max_issued, settings 16, may_proxy)`.
 - Emits: as `create`.
 - Refused when: not the own view; not signed in; more than 8 places; `may_proxy` 0 or with a bit
@@ -5706,26 +5829,63 @@ issuer see all and keeps the issuer's rights to take, to freeze and to cancel.
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2498`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:3914`
 
-##### `set_holder` (plugin method)
+##### `allow_holder` (plugin method)
 
-`set_holder(token: u32, account: String, standing: String) -> Receipt`
+`allow_holder(token: u32, account: String) -> Receipt`
 
-The issuer records, in advance, whether an account may accept the token.
+The issuer approves an account in advance of its accepting the token.
 
-- Arguments: `token` the number of a token the user issues; `account` the account approved or
-  rejected before it accepts the token; `standing` one of `none` (takes the record
-  away), `approved`, `rejected`.
-- Caller: the origin must be the wallet (own view), signed in. The service lets only the token's
-  issuer. The code checks the
-  caller at `packages/user/Tokens/client-plugin/src/plugin.rs:4078`.
-- On chain: `setHolder(token, account, n)` with n 0 for none, 1 for approved, 2 for rejected.
+The account may then accept without the issuer's contract being asked; `holder` then answers
+`approved`.
+
+- Arguments: `token` the number of a token the user issues; `account` the account approved before
+  it accepts the token.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:102`), signed in. The service lets only
+  the token's issuer.
+- On chain: `allowHolder(token, account)`.
 - Emits: the command events.
-- Refused when: not the own view; not signed in; the account rule; another word: `what an issuer
-  records for an account is: none, approved, rejected`; the token rule.
-- See also: `holder`, `set_flag` (`approves-holders`).
+- Refused when: not the own view; not signed in; the account rule; the token rule; the service's
+  "the token is open to all" once the token is open to all.
+- See also: `deny_holder`, `forget_holder`, `holder`, `set_flag` (`approves-holders`).
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2506`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4077`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2486`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:3961`
+
+##### `deny_holder` (plugin method)
+
+`deny_holder(token: u32, account: String) -> Receipt`
+
+The issuer rejects an account in advance: it may not accept the token.
+
+What the account already holds is not touched; `holder` then answers `rejected`.
+
+- Arguments: `token` the number of a token the user issues; `account` the account rejected.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:103`), signed in. Issuer only.
+- On chain: `denyHolder(token, account)`.
+- Emits: the command events.
+- Refused when: as `allow_holder`.
+- See also: `allow_holder`, `forget_holder`, `freeze`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2491`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:3965`
+
+##### `forget_holder` (plugin method)
+
+`forget_holder(token: u32, account: String) -> Receipt`
+
+The issuer takes away what it recorded for an account; `holder` answers `none` from then on.
+
+- Arguments: `token` the number of a token the user issues; `account` the account whose record
+  goes.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:104`), signed in. Issuer only.
+- On chain: `forgetHolder(token, account)`.
+- Emits: the command events.
+- Refused when: not the own view; not signed in; the account rule; the token rule. It is not
+  refused for a token that is open to all.
+- See also: `allow_holder`, `deny_holder`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2496`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:3969`
 
 ##### `mint` (plugin method)
 
@@ -5737,9 +5897,8 @@ The amount comes out of what may still be issued (`max_issued` less `issued`).
 
 - Arguments: `token` the number of a token the user issues, minted into the user's own balance;
   `amount` how much; `memo` may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The service lets only the token's
-  issuer. The code checks the
-  caller at `packages/user/Tokens/client-plugin/src/plugin.rs:4113`.
+- Caller: the wallet's own view, signed in. The service lets only the token's issuer. Class
+  `OwnView` (`callers.rs:105`).
 - On chain: `mint(token, amount, memo)`.
 - Emits: the command events; then `history_changed`, `token_changed` (the issued total),
   `balance_changed`.
@@ -5762,8 +5921,7 @@ unrecallable.
 - Arguments: `token` the number of a token the user issues (the issuer's right to take is used);
   `from` the address taken from; `amount` how much; `memo` may be
   empty; `destroy` true sends it to the retired address, false to the issuer's balance.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4143`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:106`).
 - On chain: `transfer(token, from, to, amount, memo, data empty, 0, 0)` with `to` `{user, user,
   3}` (retired) where `destroy`, else `{user, user, 0}`.
 - Emits: the command events; then the block's events.
@@ -5786,8 +5944,7 @@ issuer.
 
 - Arguments: `token` the number of a token the user issues; `address` the address whose row is
   frozen or unfrozen; `frozen` true to freeze, false to unfreeze.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4191`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:107`).
 - On chain: `freeze(token, address, frozen)`.
 - Emits: the command events; then the block's events for the address's accounts.
 - Refused when: not the own view; not signed in; an address that is no address; the token rule.
@@ -5805,8 +5962,7 @@ Sets which groups of the token's actions ask the issuer's service first from now
 - Arguments: `token` the number of a token the user issues; `proxies` the groups as bits (1, 2, 4,
   8), within what the token
   may proxy; 0 for none.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4002`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:108`).
 - On chain: `setProxies(token, proxies)`.
 - Emits: the command events; then `token_changed`.
 - Refused when: not the own view; not signed in; the token rule.
@@ -5822,8 +5978,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2531`;
 The issuer gives up, for good, the right to route these groups of actions to its service.
 
 - Arguments: `token` the number of a token the user issues; `groups` the groups as bits.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4027`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:109`).
 - On chain: `giveUpProxy(token, groups)`.
 - Emits: the command events; then `token_changed`.
 - Refused when: not the own view; not signed in; the token rule.
@@ -5843,8 +5998,7 @@ removed by the issuer at once, and by anyone after `days`.
 
 - Arguments: `token` the number of a token the user issues, whose issuance is cancelled for good;
   `days` the deadline, 0 to 30.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4052`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:110`).
 - On chain: `cancel(token, days)`.
 - Emits: the command events; then `token_changed` (`cancelled`).
 - Refused when: not the own view; not signed in; more than 30 days: `the deadline is 0 to 30
@@ -5867,9 +6021,8 @@ offers: those are swept through the service's own action.
 - Arguments: `token` the cancelled token; `rows` addresses whose rows to remove; `holders`
   accounts whose holder records to remove; `record` true to remove the token itself. Together 1 to
   32 things.
-- Caller: the origin must be the wallet (own view), signed in. The service lets the issuer, and
-  anyone once the deadline has
-  passed. The code checks the caller at `packages/user/Tokens/client-plugin/src/plugin.rs:3964`.
+- Caller: the wallet's own view, signed in. The service lets the issuer, and anyone once the
+  deadline has passed. Class `OwnView` (`callers.rs:111`).
 - On chain: `sweep(token, rows, offers empty, holders, record)`.
 - Emits: the command events; then the block's events; `issued_changed` when the token's record is
   removed.
@@ -5884,32 +6037,33 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2550`;
 
 `set_flag(token: u32, flag: String, enabled: bool) -> Receipt`
 
-Sets or clears one of a token's settings.
+Sets one of a token's settings; clears the one that can be cleared.
 
 | `flag` | Meaning when set | Action |
 |---|---|---|
-| `unrecallable` | the issuer cannot take | `setTokenConf(token, 0, enabled)` |
-| `unfreezable` | the issuer cannot freeze | `setTokenConf(token, 1, enabled)` |
-| `uncancellable` | the issuer cannot cancel | `setTokenConf(token, 2, enabled)` |
+| `unrecallable` | the issuer cannot take | `setTokenConf(token, 1)` |
+| `unfreezable` | the issuer cannot freeze | `setTokenConf(token, 2)` |
+| `uncancellable` | the issuer cannot cancel | `setTokenConf(token, 4)` |
 | `approves-holders` | the issuer chooses holders | `setProxies(token, proxies)` |
 | `open-to-all` | anyone may accept, for good | `giveUpProxy(token, 2)` |
 
-For `approves-holders` the plugin sends the token's present `proxies` with the accept bit (2) set
-or cleared. `open-to-all` can only be set.
+`setTokenConf` takes the setting's bit value. For `approves-holders` the plugin sends the
+token's present `proxies` with the accept bit (2) set or cleared. Only `approves-holders` is ever
+turned off: for each of the other four, `enabled` false is refused by the plugin and nothing is
+sent.
 
 - Arguments: `token` the number of a token the user issues; `flag` one of the five words; `enabled`
   set or clear.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4234`.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:112`), signed in.
 - On chain: one action, as in the table.
 - Emits: the command events; then `token_changed`.
 - Refused when: not the own view; not signed in; another word: `a token's flag is: unrecallable,
-  unfreezable, uncancellable, approves-holders, open-to-all`; `open-to-all` with `enabled` false:
-  `open-to-all cannot be turned off again`; the token rule.
+  unfreezable, uncancellable, approves-holders, open-to-all`; `enabled` false for any flag but
+  `approves-holders`: `<flag> cannot be turned off again`; the token rule.
 - See also: `set_proxies`, `give_up_proxy`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2562`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4233`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2553`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:4094`
 
 ##### `set_icon` (plugin method)
 
@@ -5917,25 +6071,38 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2562`;
 
 Sets the token's icon.
 
-One transaction of three steps: the sites plugin stores the image on the user's own site at a
-temporary path; the token service takes the stored file as the icon by its hash; the sites plugin
-removes the user's copy.
+The image is stored in the content store (the Files app, `ipfs`), and the token is then given
+the stored file's handle. Two transactions: the Files app's, then this plugin's.
+
+1. The plugin checks the image by its own rule: `image/png`, `image/jpeg` or `image/webp`, not
+   empty, at most 32 KiB. (The token service keeps a handle and knows neither size nor type.)
+2. It asks the Files app's plugin whether the wallet may keep files for the user
+   (`ipfs.apps.app_usage`). The first time it may not: the plugin asks for room
+   (`app_request`, 1 MiB), the Files app asks the user once, and this call ends with the kind
+   `needs-user` until they answer.
+3. It writes the image into the wallet's folder of the user's own files, as
+   `apps/tokens/icons/<token>` (`app_write "icons/<token>"`), in place of the image stored
+   there before.
+4. It sends `setIcon(token, the 36 bytes of the stored file's content id)`.
+
+The image is the user's file. If they delete it from their files, the token shows no icon. A
+page loads the image from `https://ipfs.<network>/ipfs/<content id text>`.
 
 - Arguments: `token` the number of a token the user issues, which gets the icon; `image` the image's
   bytes, at most 32 KiB and not empty (in JSON
   the bytes are hex digits); `mime` one of `image/png`, `image/jpeg`, `image/webp`.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4293`.
-- On chain: the sites service's store; `setIcon(token, sha256 of the image, n)` with n 0 for PNG,
-  1 for JPEG, 2 for WebP; the sites service's remove.
-- Emits: the command events; then `token_changed` (`icon_hash`).
+- Caller: the wallet's own view (`OwnView`, `callers.rs:113`), signed in.
+- On chain: the Files app's write; then `setIcon(token, handle)`.
+- Emits: the command events; then `token_changed` (`icon`). The receipt says "Icon set for
+  <label> (<n> bytes)".
 - Refused when: not the own view; not signed in; the token rule; `The icon is empty`; `An icon may
-  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`.
+  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`; the
+  Files app's own refusals.
 - See also: `remove_icon`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2572`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4292`;
-`packages/user/Tokens/plugin/src/logic.rs:135`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2574`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:4162`;
+`packages/user/Tokens/plugin/src/logic.rs:117` (`check_icon`), `:130` (`icon_handle`)
 
 ##### `remove_icon` (plugin method)
 
@@ -5943,83 +6110,17 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2572`;
 
 Removes the token's icon.
 
+The image stays in the user's files (`apps/tokens/icons/<token>`), theirs to delete.
+
 - Arguments: `token` the number of a token the user issues, whose icon is taken away.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4335`.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:114`), signed in.
 - On chain: `removeIcon(token)`.
 - Emits: the command events; then `token_changed`.
 - Refused when: not the own view; not signed in; the token rule.
 - See also: `set_icon`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2575`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4334`
-
-##### `buy_symbol` (plugin method)
-
-`buy_symbol(token: u32, name: String, max_price: String) -> Receipt`
-
-Buys a symbol for a token the user issues, for at most a stated price.
-
-The plugin first asks the symbol service's plugin for the price of the moment. Then one
-transaction: the payment of `max_price` into what the symbol service holds for the user, and the
-purchase, which the symbol service's plugin adds. Both are applied or neither. What is not spent
-stays the user's, held by the symbol service.
-
-- Arguments: `token` the token the symbol is for; `name` the symbol; `max_price` the most to pay,
-  an amount of the token symbols are sold for.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4349`.
-- On chain: `transfer(sale token, {user, user, 0}, {symbol, user, 16}, max_price, memo "symbol
-  <name>", data empty, 0, 0)`; then the symbol service's purchase.
-- Emits: the command events; then the block's events (`token_changed` when the symbol is on the
-  token).
-- Refused when: not the own view; not signed in; the token rule; `<name> is taken`; `symbols of
-  <n> letters are not for sale now`; the amount rule for `max_price`; the price is higher: `<name>
-  costs <price> <token> now, more than the <max_price> you allowed`.
-- See also: `symbol_price`, `name_token`.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2587`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4348`
-
-##### `name_token` (plugin method)
-
-`name_token(token: u32, symbol: String) -> Receipt`
-
-Puts a symbol the user holds on a token the user issues.
-
-The act is the symbol service's: this plugin opens one transaction and the symbol service's plugin
-fills it (`assign`).
-
-- Arguments: `token` the number of a token the user issues, which the symbol is put on; `symbol` a
-  symbol the user holds and has put on no token, lower case.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4421`.
-- On chain: the symbol service's actions; none of the token service's by this plugin.
-- Emits: the command events; then `token_changed` (`symbol`).
-- Refused when: not the own view; not signed in; the token rule; the symbol service's plugin fails
-  (its sentence).
-- See also: `unname_token`, `symbols`.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2592`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4420`
-
-##### `unname_token` (plugin method)
-
-`unname_token(token: u32) -> Receipt`
-
-Takes the symbol off a token; the user holds the symbol again.
-
-- Arguments: `token` the number of a token the user issues, whose symbol is taken off.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4445`.
-- On chain: the symbol service's actions (`unassign`).
-- Emits: the command events; then `token_changed`.
-- Refused when: not the own view; not signed in; the token rule; the symbol service's plugin
-  fails.
-- See also: `name_token`.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2596`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4444`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2578`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:4198`
 
 ##### `sub_accounts` (plugin method)
 
@@ -6034,8 +6135,7 @@ to 16 of them, padded with zero bytes. The service has no list of these alone, s
 have a next page.
 
 - Arguments: `page` as `held_for_me`.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3180`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:116`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view; not signed in; as `balances`.
@@ -6056,8 +6156,7 @@ a page at a time. A page is as long as asked while there are rows.
 
 - Arguments: `token` the number of the token whose sub-accounts of the user are listed; `page` with
   `first` and `after`.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3261`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:117`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not the own view; the page is not forward: ``a token's sub-accounts are read
@@ -6081,8 +6180,7 @@ neither takes a deposit from anybody else.
 - Arguments: `token` the number of the token the sub-account holds; `name` the name, 1 to 16 bytes
   of UTF-8, printable, no space at
   either end; `amount` the first amount; `keep_when_empty` true for type 16, false for type 17.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3321`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:118`).
 - On chain: `setOffer(token, kind, terms)` with kind 16 and terms 35 (1 + 2 + 32), or kind 17 and
   terms 3 (1 + 2); then `transfer(token, {user, user, 0}, {user, user, kind, tag}, amount, memo
   empty, data empty, 0, 0)`.
@@ -6110,8 +6208,7 @@ older wallet made of the name; else from what this device recorded when it was m
 
 - Arguments: `token` the number of the token moved from the user's balance into the sub-account;
   `name` the sub-account's name; `amount` how much.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3378`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:119`).
 - On chain: `transfer(token, {user, user, 0}, {user, user, kind, tag}, amount, memo empty, data
   empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, `escrow_changed`.
@@ -6131,8 +6228,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2630`;
 Moves an amount from a sub-account back into the user's balance.
 
 - Arguments: as `sub_deposit`.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3403`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:120`).
 - On chain: `transfer(token, {user, user, kind, tag}, {user, user, 0}, amount, memo empty, data
   empty, 0, 0)`.
 - Emits: as `sub_deposit`.
@@ -6151,8 +6247,7 @@ Moves an amount from one of the user's sub-accounts to another.
 - Arguments: `token` the number of the token moved between two of the user's sub-accounts; `from`
   the name of the one; `to` the name of the other; `amount`
   how much.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3434`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:121`).
 - On chain: `transfer(token, {user, user, kind, tag}, {user, user, kind2, tag2}, amount, memo
   empty, data empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `escrow_changed`.
@@ -6175,8 +6270,7 @@ is then kept on this device, so that lists show it. False: the user has none und
 
 - Arguments: `token` the number of the token the sub-account is in; `name` the sub-account's name as
   the user gave it, which is looked up.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3470`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:122`).
 - On chain: nothing. It may read the address from the node.
 - Emits: nothing.
 - Refused when: not the own view; not signed in; the name (as `create_sub_account`).
@@ -6200,8 +6294,7 @@ stays when empty, 64 funds leave only as the whole amount.
 - Arguments: `token` the number of the token the user offers to hold for others; `kind` the type, 16
   or more; `terms` the bits, or none to withdraw
   the offer.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3494`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:123`).
 - On chain: `setOffer(token, kind, terms)`.
 - Emits: the command events.
 - Refused when: not the own view; not signed in; a type below 16: `a type of your own is 16 or
@@ -6224,8 +6317,7 @@ moves nothing.
 - Arguments: `token` the number of the token the address is in; `address` an address the user is the
   trustee or the beneficiary
   of; `on` true to place, false to withdraw.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3569`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:125`).
 - On chain: `setOrder(token, address, on, terms none)`.
 - Emits: the command events; then the block's events for the address.
 - Refused when: not the own view; not signed in; an address that is no address; the token rule.
@@ -6251,8 +6343,7 @@ its terms keep it at zero.
   or more; `tag` empty, or 32 hex digits; `terms` who may withdraw, whether strangers may deposit,
   whether it is kept at zero, whether it leaves only whole; `order` true to keep the user's
   standing order on it.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3608`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:126`).
 - On chain: `setOrder(token, {user, beneficiary, kind, tag}, true, terms)`; and where `order` is
   false, `setOrder(token, the same address, false, terms none)` after it.
 - Emits: the command events; then `escrow_changed` for the token's rows the user holds.
@@ -6282,8 +6373,7 @@ where it exists, and otherwise the custodian's offer.
 
 - Arguments: `token` the number of the token that would be deposited; `custodian` the custodian's
   account; `kind` its type, 16 or more.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3652`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:127`).
 - On chain: nothing; one read at the node of three keys (the offer, the escrow, the token).
 - Emits: nothing.
 - Refused when: not the own view; not signed in; a type below 16: `Query failed: <kind> is not a
@@ -6311,8 +6401,7 @@ or the terms could not be read.
 - Arguments: `token` the number of the token deposited from the user's balance; `custodian` the
   custodian's account; `kind` its type; `amount` how
   much; `memo` may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3124`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:91`).
 - On chain: `transfer(token, {user, user, 0}, {custodian, user, kind}, amount, memo, data empty,
   flags 0, terms)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, `escrow_changed`.
@@ -6336,8 +6425,7 @@ The amount goes from the user's balance to `{custodian, beneficiary, kind}`. No 
 - Arguments: `token` the number of the token deposited from the user's balance; `custodian` who will
   hold it; `beneficiary` who it is held for;
   `kind` the custodian's type; `amount` how much; `memo` may be empty.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3747`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:92`).
 - On chain: `transfer(token, {user, user, 0}, {custodian, beneficiary, kind}, amount, memo, data
   empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, and `escrow_changed` where
@@ -6361,8 +6449,7 @@ checks. The receipt's text is "It is in your balance, <amount> <token> from @<cu
 - Arguments: `token` the number of the token taken back into the user's balance; `custodian` the
   escrow's trustee; `kind` its type; `tag` its tag,
   empty for the escrow without one; `amount` how much.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:3072`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:90`).
 - On chain: `transfer(token, {custodian, user, kind, tag}, {user, user, 0}, amount, memo empty,
   data empty, 0, 0)`.
 - Emits: the command events; then `history_changed`, `balance_changed`, `escrow_changed`.
@@ -6383,8 +6470,7 @@ The choice is kept on this device. No transaction.
 
 - Arguments: `token` the number of a token to show (or stop showing) though the user holds none;
   `on` true to watch, false to stop.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4465`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:129`).
 - On chain: nothing.
 - Emits: where the plugin holds the wallet, its tables are written out again: `token_changed` for
   a token that came into them, then `synced`.
@@ -6410,8 +6496,7 @@ with the host's sentence and the table is put back as it was.
 - Arguments: `app` the app's account name; `token` the number of the token the app may take payment
   in; `each` the most one payment may be,
   more than zero; `total` the most in any `days` days, at least `each`; `days` 1 to 366.
-- Caller: the origin must be the wallet (own view), signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4480`.
+- Caller: the wallet's own view, signed in. Class `OwnView` (`callers.rs:130`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`; a second time where the host refused and the table was
   put back.
@@ -6438,8 +6523,7 @@ told to forget its note. Taking back what is not there succeeds, and tells the h
 
 - Arguments: `app` the account name of the app whose permission is taken back; `token` the number of
   the token that permission was for.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4486`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:131`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not the own view. If the host could not be told, the failure has the kind
@@ -6464,8 +6548,7 @@ payment request.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4950`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:132`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -6482,8 +6565,7 @@ Takes back a permission given on a payment request.
 
 - Arguments: `app` the account name of the app whose permission is taken back; `token` the number of
   the token that permission was for; `to` the destination the permission is for.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4979`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:133`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not the own view; `to` is not an address: `an address's tag is nothing or 32 hex
@@ -6505,8 +6587,7 @@ app has not heard yet. A request found past its time is written down as `expired
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4836`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:134`).
 - On chain: nothing.
 - Emits: `decisions_changed` where a request was found expired.
 - Refused when: not the own view.
@@ -6530,8 +6611,8 @@ request is pending, and what the user gave once it is decided. `back` is given o
 destination.
 
 - Arguments: `id` the request's id (32 hex digits).
-- Caller: the wallet's own view only: the sender must be a view and the origin the wallet. The
-  code checks the caller at `packages/user/Tokens/client-plugin/src/plugin.rs:754`.
+- Caller: the wallet's own view only: the sender must be a view and the origin the wallet. Class
+  `OwnView` (`callers.rs:135`).
 - On chain: nothing.
 - Emits: `decisions_changed` where the request was found expired.
 - Refused when: any other caller, whatever the id: `a decision is given in the wallet's own view`.
@@ -6560,8 +6641,7 @@ request is decided at most once. The answer is where the user goes back: a path 
 app's own origin, or empty where the host returns by itself.
 
 - Arguments: `id` the request's id; `allow` true to approve, false to decline.
-- Caller: as `request`. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:754`.
+- Caller: as `request`. Class `OwnView` (`callers.rs:136`).
 - On chain: nothing. The action is added later, when the asking app asks again.
 - Emits: `decisions_changed`; `permission_changed` where a permission is given.
 - Refused when: as `request`; decided already: `decided: that request was decided already`; for a
@@ -6585,8 +6665,7 @@ asked, and a permission is given to the asking app for that token to that destin
 are refused decide nothing: the request still waits.
 
 - Arguments: `id` the request's id; `each`, `total`, `days` the limits, as `allow`.
-- Caller: as `request`. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:754`.
+- Caller: as `request`. Class `OwnView` (`callers.rs:137`).
 - On chain: nothing.
 - Emits: `permission_changed`, `decisions_changed`.
 - Refused when: as `decide`; a payment request that a plugin sent for another app's view:
@@ -6614,8 +6693,7 @@ rows are listed.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the device's table.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5244`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:140`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not the own view.
@@ -6633,8 +6711,7 @@ Forgets the user's answer about an app reading their balances.
 The app reads nothing more. If it asks again, the user is asked again.
 
 - Arguments: `app` the account name of the app whose grant to read balances is taken back.
-- Caller: the origin must be the wallet (own view). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5256`.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:141`).
 - On chain: nothing.
 - Emits: `decisions_changed`.
 - Refused when: not the own view.
@@ -6667,8 +6744,7 @@ forward, and the host delivers the call again when the user has decided.
 
 - Arguments: none. Who asks is the host's stamp.
 - Caller: another app's plugin, signed in, and only the app the user is in (not a plugin that app
-  called on the way). The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4502`.
+  called on the way). Class `OtherApp` (`callers.rs:144`).
 - On chain: nothing.
 - Emits: `decisions_changed` when the request is recorded.
 - Refused when: not another app's plugin; not signed in; the caller is not the app the user is in:
@@ -6692,8 +6768,7 @@ Whether the user has accepted a token, for an app with the read grant.
 issuer recorded for the user is not said.
 
 - Arguments: `token` the number of the token asked about: has the signed-in user accepted it.
-- Caller: another app's plugin with the read grant, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4534`.
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:145`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not another app's plugin; not signed in; no grant: a failure of the kind
@@ -6717,8 +6792,7 @@ has not accepted are left out, so a page may be shorter than asked.
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows).
-- Caller: another app's plugin with the read grant, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4540`.
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:146`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the page rule; as `acceptance`. Waits for the first answer.
@@ -6733,14 +6807,13 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2839`;
 
 The user's own balances, for an app with the read grant.
 
-Each row has the token's number, symbol, places and the amount the user can spend. What others
+Each row has the token's number, its label, its places and the amount the user can spend. What others
 hold for the user is not in them.
 
 - Arguments: `page` the stretch of the list to return (`first` + `after`, or `last` + `before`; at
   most 100
   rows) of the wallet's tables (the user's first hundred lines).
-- Caller: another app's plugin with the read grant, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4655`.
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:147`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the page rule; as `acceptance`. Waits for the first answer.
@@ -6758,8 +6831,7 @@ The tokens the user created, for an app with the read grant.
 For a page that offers a choice among the user's tokens instead of a number to type.
 
 - Arguments: `page` as `issued_tokens`.
-- Caller: another app's plugin with the read grant, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2253`.
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:148`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the page rule; as `acceptance`.
@@ -6779,8 +6851,7 @@ the token is there; otherwise one read of the node by the record's key. Where th
 record of the token the answer is 0.
 
 - Arguments: `token` the number of the token whose balance of the signed-in user is asked.
-- Caller: another app's plugin with the read grant, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4561`.
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:149`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: as `acceptance`; the token rule.
@@ -6802,8 +6873,7 @@ holds for the user under a type below 16. What another app holds for the user is
 `from` of a row is what the app names in `request_payment`.
 
 - Arguments: `token` the number of the token the user might pay with.
-- Caller: another app's plugin with the read grant, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4582`.
+- Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:150`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: as `acceptance`; the token rule.
@@ -6829,8 +6899,7 @@ part. The host submits it without asking the user. The receipt has no `text`.
   payment in the permission's list; `expected_user` the account the app's page showed when the
   payment was asked for.
 - Caller: another app's plugin, signed in; the caller must be the app the user is in, and the
-  signed-in account must be `expected_user`. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4681`.
+  signed-in account must be `expected_user`. Class `OtherApp` (`callers.rs:152`).
 - On chain: `transfer(token, {user, user, 0}, {app, app, 0}, amount, memo, data empty, 0, 0)`.
 - Emits: `permission_changed(app, token)` when the payment is counted; the command events.
 - Refused when: not another app's plugin; not signed in; not the app the user is in, or another
@@ -6855,8 +6924,7 @@ The calling app's own permission for a token, if it has one.
 It is the permission `pay` takes under, with its limits, what was taken and what is left now.
 
 - Arguments: `token` the number of the token the calling app's permission is for.
-- Caller: another app's plugin. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4737`.
+- Caller: another app's plugin. Class `OtherApp` (`callers.rs:153`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: not another app's plugin; and, where the app has a permission recorded for a
@@ -6876,8 +6944,7 @@ Removed are the permission `pay` takes under and those the app has for a destina
 token.
 
 - Arguments: `token` the number of the token the calling app gives its permission up for.
-- Caller: another app's plugin. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:4749`.
+- Caller: another app's plugin. Class `OtherApp` (`callers.rs:154`).
 - On chain: nothing.
 - Emits: `permission_changed(app, token)`.
 - Refused when: not another app's plugin; the `unvouch-failed` failure as `revoke`.
@@ -6901,8 +6968,8 @@ until this instance of the plugin ends or the user takes a permission of it back
 
 - Arguments: `token` the number of the token the calling app asks to be paid in; `each`, `total`,
   `days` the proposed limits, as `allow`.
-- Caller: another app's plugin, signed in, and only the app the user is in. The code checks the
-  caller at `packages/user/Tokens/client-plugin/src/plugin.rs:4779`.
+- Caller: another app's plugin, signed in, and only the app the user is in. Class `OtherApp`
+  (`callers.rs:155`).
 - On chain: nothing.
 - Emits: `decisions_changed` when the request is recorded and when its answer is heard.
 - Refused when: not another app's plugin; not signed in; not the app the user is in: `A payment is
@@ -6939,8 +7006,7 @@ the caller submits its transaction.
   limits for doing the like in future without asking, or none; `back` where the user returns after
   deciding: a path on the asking app's own origin that begins with one `/`, at most 512
   characters, or empty.
-- Caller: another app's plugin, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5000`.
+- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:157`).
 - On chain: the wallet adds `transfer(token, from, to, amount, memo, data empty, 0, 0)` to `tx`.
 - Emits: `decisions_changed` when a request is recorded, used up or found run out;
   `permission_changed` when a payment is counted under a permission.
@@ -6980,8 +7046,7 @@ request only). Until the user has decided, the call fails with the kind `needs-u
 - Arguments: `tx` the handle of the caller's transaction; `token` the number of the token the user
   is asked to accept; `back` as
   `request_payment`.
-- Caller: another app's plugin, signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5346`.
+- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:160`).
 - On chain: the wallet adds `accept(token)` to `tx`.
 - Emits: `decisions_changed` when the request is recorded or used up.
 - Refused when: not another app's plugin; not signed in; the token rule; `back` (as
@@ -7004,8 +7069,7 @@ The app that asked withdraws its own request that still waits.
 The request's state becomes `overtaken`; it can no longer be allowed.
 
 - Arguments: `id` the request's id.
-- Caller: the plugin of the app that asked; signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5208`.
+- Caller: the plugin of the app that asked; signed in. Class `OtherApp` (`callers.rs:139`).
 - On chain: nothing.
 - Emits: `decisions_changed`.
 - Refused when: not another app's plugin; not signed in; not that app's request, or no such
@@ -7031,8 +7095,7 @@ the smallest unit, as digits; "0" means nothing was added. Nobody is asked.
 
 - Arguments: `tx` the handle of the caller's transaction; `token` the token fuel is bought with;
   `at_most_units` the most to add, in the smallest unit, as digits; `memo` may be empty.
-- Caller: the plugin of the app `vserver` only; signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5280`.
+- Caller: the plugin of the app `vserver` only; signed in. Class `OtherApp` (`callers.rs:162`).
 - On chain: the wallet adds `transfer(token, {user, user, 0}, {vserver, user, fuel kind}, units,
   memo, data empty, 0, 0)` to `tx`. The fuel kind is the resource service's own (`KIND_FUEL`).
 - Emits: nothing.
@@ -7055,8 +7118,7 @@ stored history of that one address. The answer is the amount in the token's smal
 digits; empty where none is kept.
 
 - Arguments: `token` the token fuel is bought with.
-- Caller: the plugin of the app `vserver` only; signed in. The code checks the caller at
-  `packages/user/Tokens/client-plugin/src/plugin.rs:5330`.
+- Caller: the plugin of the app `vserver` only; signed in. Class `OtherApp` (`callers.rs:163`).
 - On chain: nothing; one query of the node.
 - Emits: nothing.
 - Refused when: not another app's plugin; another app: `an account's first fuel is told to the
@@ -7077,7 +7139,7 @@ An amount of a token in the token's smallest unit.
 Zero is an amount here.
 
 - Arguments: `token` the number of the token whose precision is applied; `amount` decimal text.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:158`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the token rule; not an amount: the amount rule's sentences (not `Enter more than
@@ -7094,7 +7156,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2943`;
 A count of a token's smallest unit as decimal text with the token's places.
 
 - Arguments: `token` the number of the token whose precision is applied; `units` the count.
-- Caller: no check. The code checks neither the origin nor the sender.
+- Caller: anyone: the answer is public. Class `Anyone` (`callers.rs:159`).
 - On chain: nothing.
 - Emits: nothing.
 - Refused when: the token rule.
@@ -7238,7 +7300,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3023`;
 The details of a token the wallet mentions appeared or changed.
 
 Emitted in a step for each token whose details are new to the tables or different: totals (after a
-mint or a burn), symbol, icon, a setting, the proxies, cancelled. No event is sent for a token
+mint or a burn), name, icon, a setting, the proxies, cancelled. No event is sent for a token
 that leaves the tables.
 
 - Fields: `token` the details as they are now.
@@ -7351,9 +7413,9 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3048`;
 Something the user would want to know of even when the wallet is not in front.
 
 Emitted for a block's events before they are applied, only for what somebody else did that
-concerns the user: a payment sent to the user that waits ("bob sent you 5.0000 PSI"), a payment
-received ("You received 2.5000 PSI from bob"), a payment of the user's accepted ("carol accepted
-1.0000 PSI"), a custodian holding more for the user or taking from what it held, and the issuer
+concerns the user: a payment sent to the user that waits ("bob sent you 5.0000 psi"), a payment
+received ("You received 2.5000 psi from bob"), a payment of the user's accepted ("carol accepted
+1.0000 psi"), a custodian holding more for the user or taking from what it held, and the issuer
 taking from an address of the user's. Where the movement has a memo the text is "<sentence>:
 <memo>".
 
@@ -7408,7 +7470,7 @@ package `Tokens` contains:
 
 | Module | What it is | Public? |
 |---|---|---|
-| `terms-service/` (service `terms`) | A page server for an issuer that is a plain account: the issuer registers `terms` as the server of its host, and its host then answers `/token/<symbol or number>/terms`. It stores nothing and decides nothing | Yes, as an HTTP page |
+| `terms-service/` (service `terms`) | A page server for an issuer that is a plain account: the issuer registers `terms` as the server of its host, and its host then answers `/token/<name or number>/terms` (the token's own name: `/token/psi/terms` on the host of `psi`, `/token/usd-savings/terms` on the host of `mybank`). It stores nothing and decides nothing | Yes, as an HTTP page |
 | `terms/` (crate `tokens-terms`) | The terms page itself: the token's settings in words (read with `getToken`), the issuer's own text from its site, and Accept and Reject buttons. An issuer with a service answers its host's requests with `tokens_terms::serve` | Yes, as a library for issuers |
 | `core/` (crate `tokens-core`) | The rules, the events and the view, with no dependency on the chain. The service, the plugin and the tests all bind to it | Internal |
 | `test-issuers/` | Example issuer services used by tests (an allow-list, a fee, own books, a hostile one) | Test only |
@@ -7442,11 +7504,12 @@ Used by: `transfer`, `baseTransfer`, `issuerEvent`, `setOrder`, `baseSetOrder`, 
 |---|---|---|
 | `trustee` | `AccountNumber` | The account that keeps the funds |
 | `beneficiary` | `AccountNumber` | The account the funds are kept for |
-| `kind` | u8 | The address type: 0 none, 1 waiting, 2 unissued, 3 retired, 16-255 the trustee's own. 4-15 refused |
+| `kind` | `Kind` | The address type: 0 none, 1 waiting, 2 unissued, 3 retired, 16-255 the trustee's own. 4-15 refused |
 | `tag` | text | Empty, or exactly 32 hex digits (16 bytes, not all zero). Needs a kind other than 0 |
 
 Text form in comments and notes: `trustee.beneficiary[.kind[.tag]]`. Helpers in the Rust
-declaration: `Address::own(account)`, `Address::held(trustee, beneficiary, kind)`. The full
+declaration: `Address::own(account)`, `Address::held(trustee, beneficiary, kind)` (`kind`: a
+`Kind`, or the byte a service declared its own as). The full
 rules are in [Address](#24-address) and [Address type (`kind`)](#25-address-type-kind).
 
 Source: `service/src/lib.rs:41`, `rust/psibase/src/services/tokens.rs:37`
@@ -7461,8 +7524,8 @@ Used by: `getEscrow`, `baseGetEscrow`, `readAs`; returned by the issuer's `onRea
 | Member | Type | Meaning |
 |---|---|---|
 | `amount` | `Quantity` | What is there, in the smallest unit; 0 where there is no row |
-| `terms` | u8 | The row's terms (see Terms). 0 where there is no row; for a token with proxied reads it is whatever the issuer's `onRead` answered, which may be 0 |
-| `orders` | u8 | The row's orders: 1 trustee's standing order, 2 beneficiary's, 4 frozen |
+| `terms` | `Terms` | The row's terms. 0 where there is no row; for a token with proxied reads it is whatever the issuer's `onRead` answered, which may be 0 |
+| `orders` | `Orders` | The row's orders: 1 trustee's standing order, 2 beneficiary's, 4 frozen |
 | `exists` | bool | Whether a row is stored at the address at all. An escrow kept at zero exists; an address nobody opened does not |
 
 Special answers: no row `{0, 0, 0, false}`; the unissued address of a token
@@ -7478,37 +7541,92 @@ A token as `getToken` answers it: its record and its supply totals.
 |---|---|---|
 | `id` | u32 | The token's number |
 | `precision` | u8 | Decimal places shown, 0 to 8 |
-| `flags` | u8 | The token's settings: 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 the issuer sees all |
-| `proxies` | u8 | The groups of actions that ask the issuer's service now: 1 transfer, 2 accept, 4 set-up, 8 read |
-| `may_proxy` | u8 | The groups the issuer may still come to proxy. 0: never proxied |
+| `flags` | `TokenSettings` | The token's settings: 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 the issuer sees all |
+| `proxies` | `Proxies` | The groups of actions that ask the issuer's service now: 1 transfer, 2 accept, 4 set-up, 8 read |
+| `may_proxy` | `Proxies` | The groups the issuer may still come to proxy. 0: never proxied |
 | `issuer` | `AccountNumber` | The account that created the token, for good |
 | `issued` | u64 | Everything ever minted, in the smallest unit, less what the sweeping of a cancelled token removed |
 | `retired` | u64 | Everything ever burned |
 | `max_issued` | u64 | The most that may ever be issued |
-| `symbol` | `AccountNumber` | The symbol on the token; account number 0 for none |
 | `cancelled` | u32 | 0: live. Else the time (seconds since 1970) from which anyone may sweep |
 
 In circulation: `issued - retired`. Still to be issued: `max_issued - issued`. The token's
 public totals (transfers, volume, holders) are not in this type; the query `tokenStats`
-answers them.
+answers them. Its name and its icon are not in it either: `getName` answers the name, and
+the icon is read by query (`Token.icon`).
 
-Source: `service/src/tables.rs:130`, `service/src/lib.rs:1290`
+Source: `service/src/tables.rs:118`, `rust/psibase/src/services/tokens.rs:201`,
+`service/src/lib.rs:1338`
 
 #### TokenName
 
-A token's name as `getName` answers it.
+The name a token's issuer gave it: one 64-bit number, the code of a text of at most 18
+characters `a`-`z`, `0`-`9` and `-`, a letter first, with no two hyphens together.
+
+Used by: `setName`, `createNamed`, `getNamed`; a member of `IssuerName` and of the event
+`NameSet`; the query scalar `TokenName`.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `value` | u64 | The code of the name's text. 0 is no name, and the service refuses it ("not a token name") |
+
+| Form | What it is |
+|---|---|
+| PSSZ (an action, a row, an event) | 8 bytes, the number, little-endian |
+| A key | 8 bytes, big-endian |
+| JSON, GraphQL text | The name's text (`"usd-savings"`). Text that is no name is not a value and is refused |
+| pql | Its 8 bytes |
+
+Functions: `TokenName::from_exact(text) -> Option<TokenName>` (a text's exact code, or
+nothing; usable in a constant), `TokenName::new(u64)`, `.text() -> Option<String>` (nothing
+for a number that is no name's code), and `Display`.
+
+The coder is `psio::compress_name::name_to_number`. It is not the coder of an account's
+name: the same text is a different number as an `AccountNumber`. The service does not check
+that a number is a text's code; a token named with one that is not is shown as unnamed. See
+[Token](#21-token) for the display rule (`label`).
+
+Source: `rust/psibase/src/services/token_types/name.rs:33`, `core/src/name.rs:35`; tests
+`rust/psibase/src/services/token_types/name.rs:119`, `service/src/tests.rs:3797`
+
+#### IssuerName
+
+A token's whole name as `getName` answers it: its issuer, and the name the issuer gave it.
 
 | Member | Type | Meaning |
 |---|---|---|
 | `issuer` | `AccountNumber` | The token's issuer |
-| `group` | text | Empty, or 1 to 12 characters of `a-z` `0-9`, a letter first |
-| `name` | text | 1 to 6 characters of `A-Z` `0-9`, a letter first |
+| `name` | `TokenName` | The name the issuer gave the token |
 
-Text form: `issuer.group.name`, or `issuer.name` where the group is empty; a token that has
-no name is written `issuer.#number`. (Inside the `NameSet` event the same name is carried
-without the issuer, as two numbers.)
+Fixed and final: 16 bytes in PSSZ, the issuer's number and then the name's. Shown as
+`issuer.name`, and as the name alone where the name's text is the issuer's account name.
+(The event `NameSet` carries the name without the issuer.)
 
-Source: `service/src/lib.rs:213`, `core/src/name.rs:23`, `core/src/name.rs:91`
+Source: `rust/psibase/src/services/tokens.rs:271`; test
+`rust/psibase/src/services/tokens.rs:1253`
+
+#### ContentId and PackageHandle
+
+The handle of a file in the content store (the Files app, `ipfs`): the 36 bytes of its
+content id. A token's icon is one.
+
+`PackageHandle` (`psibase::PackageHandle`) is the 36 bytes themselves, and is what `setIcon`
+takes, what `IconTable` stores and what `IconSet` carries: the version (1), the codec (0x55
+a file of one chunk, 0x70 a file of several), the hash's code (0x12, sha2-256), its length
+(0x20), and the 32 bytes of the hash. `ContentId`
+(`psibase::services::token_types::ContentId { bytes: PackageHandle }`) is the same bytes as
+a query answers them:
+
+| Form | What it is |
+|---|---|
+| PSSZ, pql | The 36 bytes, and nothing else |
+| JSON, GraphQL text | The content id's text: 59 characters, `b` and then base32 in lower case. Text that is no content id is not a value |
+
+A page loads the file from `https://ipfs.<network>/ipfs/<text>`, the content store's own
+door by id; the stored bytes are sent as `application/octet-stream`.
+
+Source: `rust/psibase/src/services/token_types/content_id.rs:31`, `core/src/lib.rs:49`
+(`Handle`); test `rust/psibase/src/services/token_types/content_id.rs:80`
 
 #### OfferKey
 
@@ -7517,9 +7635,11 @@ The key of one offer of a token, as `sweep` takes it.
 | Member | Type | Meaning |
 |---|---|---|
 | `trustee` | `AccountNumber` | The account that made the offer |
-| `kind` | u8 | The address type the offer is for |
+| `kind` | `Kind` | The address type the offer is for: 0, or 16 to 255 |
 
-Source: `service/src/lib.rs:240`
+Fixed and final: 9 bytes in PSSZ, the trustee's number and then the kind.
+
+Source: `rust/psibase/src/services/tokens.rs:292`
 
 #### Quantity
 
@@ -7555,12 +7675,6 @@ no account. A sub-account `name+N` has `N` in the lowest byte of its number.
 
 Source: `core/src/lib.rs:32`, `core/src/lib.rs:36`
 
-#### Checksum256
-
-32 bytes: the sha-256 of a file. Used for a token's icon (`setIcon`, `IconSet`).
-
-Source: `core/src/lib.rs:44`
-
 #### State
 
 What an account does with deposits by others into its own balance of one token.
@@ -7586,22 +7700,11 @@ What a token's issuer recorded for an account before it accepts the token.
 | 1 | Approved |
 | 2 | Rejected |
 
-Taken by `setHolder`; carried by `HolderSet`. Constants: `HOLDER_NONE`, `HOLDER_APPROVED`,
-`HOLDER_REJECTED`.
+Recorded by `allowHolder` (1) and `denyHolder` (2), taken away by `forgetHolder` (0);
+carried by `HolderSet`; answered by the query `holder`. No action takes the byte as an
+argument. Constants: `HOLDER_NONE`, `HOLDER_APPROVED`, `HOLDER_REJECTED`.
 
-Source: `core/src/lib.rs:270`, `core/src/lib.rs:292`
-
-#### Icon type (the `kind` byte of `setIcon`)
-
-The kind of image a token's icon is.
-
-| Value | Served as |
-|---|---|
-| 0 | `image/png` |
-| 1 | `image/jpeg` |
-| 2 | `image/webp` |
-
-Source: `core/src/ledger.rs:297`
+Source: `core/src/lib.rs:280`, `rust/psibase/src/services/tokens.rs:652`
 
 #### Answer of `canReceive`
 
@@ -7613,18 +7716,139 @@ Source: `core/src/ledger.rs:297`
 
 Source: `core/src/actions.rs:897`
 
-#### The bit sets, in one place
+#### The named bytes
 
-| Byte | Where it appears | Bits |
+Each byte of the interface that has a meaning has a named type in the service's schema and
+in the SDK (`psibase::services::tokens`). Each is a transparent byte: one byte in every
+binary format and in a key, a number in JSON and in a GraphQL answer. `From<u8>` and
+`Into<u8>` convert. The bit types have `|`, `&`, `has(bits)` (every bit), `any(bits)`,
+`with`, `without`, `is_empty`, `bits()` and the constant `NONE` (0).
+
+Source: `rust/psibase/src/services/tokens.rs:303` (`named_byte`), `:343` (`named_bits`); test
+`service/src/tests.rs:4617`
+
+#### Kind
+
+The address type (`Address.kind`, `OfferKey.kind`; `setOffer`, `getOffer`, `baseSetOffer`,
+`onSetOffer`). Not a set of bits: a number.
+
+| Value | Constant | Meaning |
 |---|---|---|
-| Terms | A row; `Escrow.terms`; `setOffer`, `setOrder`, `transfer` | 1 trustee withdraws, 2 beneficiary withdraws, 4 others deposit, 16 refuses (own balance), 32 kept when empty, 64 all or nothing |
-| Orders | A row; `Escrow.orders`; `OrdersSet` | 1 trustee's standing order, 2 beneficiary's, 4 frozen |
-| Transfer flags | `transfer.flags`; `Transferred.flags` | 1 prove, 2 wait; 128 in events only |
-| Token settings | `TokenRow.flags`; `createWith.settings` | 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 issuer sees all |
-| Proxy groups | `TokenRow.proxies`, `may_proxy` | 1 transfer, 2 accept, 4 set-up, 8 read |
+| 0 | `Kind::NONE` | No type. `{a, a, 0}` with no tag is a's own balance; with two accounts, an escrow with no type |
+| 1 | `Kind::WAITING` | The temporary escrow of a transfer that waits for its receiver. Made only by such a transfer; never accepted as a destination |
+| 2 | `Kind::UNISSUED` | `{issuer, issuer, 2}`: what the issuer may still mint. Not a stored row |
+| 3 | `Kind::RETIRED` | `{issuer, issuer, 3}`: what was destroyed. Not a stored row |
+| 4 to 15 | (none; `is_reserved()`) | Reserved; refused as an address ("not an address") |
+| 16 to 255 | from `Kind::FIRST_FREE` (16); `Kind::own(n)` is 16 + n; `is_trustees()` | The trustee's own numbers. The token service gives these no meaning |
 
-Named constants for callers are in `rust/psibase/src/services/tokens.rs` (lines 137 to 205)
-and in `core/src/lib.rs` (`kind`, `terms`, `orders`, `flag`, `token_flag`, `proxy`).
+`Kind::name()` gives the `KindName` of the four values the token service owns, nothing for
+the others.
+
+Source: `rust/psibase/src/services/tokens.rs:415`, `core/src/lib.rs:66`
+
+#### KindName
+
+The four address types the token service owns, by name: the values 0 to 3 of `Kind`. A kind
+is an open byte, so it cannot be this enum; this is what a reader is told beside the byte
+(the query service's `AddressRow.kindName`, null for a trustee's kind).
+
+| Number | Variant | In JSON and GraphQL |
+|---|---|---|
+| 0 | `None` | `"none"` |
+| 1 | `Waiting` | `"waiting"` |
+| 2 | `Unissued` | `"unissued"` |
+| 3 | `Retired` | `"retired"` |
+
+Its number in PSSZ and in a key; its name in JSON and in GraphQL. Any other number is
+refused wherever one is read.
+
+Source: `rust/psibase/src/services/tokens.rs:490`
+
+#### TransferFlags
+
+A transfer's flags (`transfer`, `baseTransfer`, `onTransfer`; the `flags` of the transfer
+event).
+
+| Bit | Constant | Meaning |
+|---|---|---|
+| 1 | `TransferFlags::PROVE` | A merkle event for this transfer (it makes the transfer public and provable to another chain) |
+| 2 | `TransferFlags::WAIT` | Wait for the receiver's acknowledgement even where the transfer would have landed |
+| 128 | `TransferFlags::BY_ISSUER` | On an event only, never taken from a caller: the movement is the issuer's own account of it (`issuerEvent`) |
+
+Any other bit from a caller is refused ("no such transfer flags").
+
+Source: `rust/psibase/src/services/tokens.rs:520`, `core/src/lib.rs:152`
+
+#### Terms (type)
+
+The terms of a row (`Escrow.terms`; `setOffer`, `setOrder`, `getOffer`, the `terms` of
+`transfer`): what an address is, fixed when it opens.
+
+| Bit | Constant | Meaning |
+|---|---|---|
+| 1 | `Terms::TRUSTEE_WITHDRAWS` | The trustee may take funds out |
+| 2 | `Terms::BENEFICIARY_WITHDRAWS` | The beneficiary may |
+| 4 | `Terms::ANYONE_DEPOSITS` | Somebody other than the two may deposit. On an account's own balance: "accept" |
+| 16 | `Terms::REFUSES` | An own balance only: deposits by others are refused ("reject"). Never offered |
+| 32 | `Terms::KEEP_ZERO` | The row stays when it is empty |
+| 64 | `Terms::ALL_OR_NOTHING` | Funds leave only as the whole amount |
+
+An offer or a set-up takes at least one of 1 and 2, and no bit but 1, 2, 4, 32, 64 ("no such
+escrow terms"). 0 as an argument states nothing; 0 in an answer means there is no row. Bit 8
+is unused. See [Terms](#213-terms) for the rules.
+
+Source: `rust/psibase/src/services/tokens.rs:551`, `core/src/lib.rs:92`
+
+#### Orders (type)
+
+The orders of a row (`Escrow.orders`; the event `OrdersSet`): the bits that change during
+its life, each by one party.
+
+| Bit | Constant | Meaning |
+|---|---|---|
+| 1 | `Orders::TRUSTEE_PROVES` | The trustee's standing order: every transfer out of the address emits a merkle event |
+| 2 | `Orders::BENEFICIARY_PROVES` | The beneficiary's, likewise (both by `setOrder`) |
+| 4 | `Orders::FROZEN` | Frozen by the token's issuer (`freeze`): nothing arrives and nothing leaves, for everybody but the issuer |
+
+Source: `rust/psibase/src/services/tokens.rs:579`, `core/src/lib.rs:134`
+
+#### TokenSettings
+
+A token's settings (`TokenRow.flags`; `createWith`, `createNamed`, `setTokenConf`). The
+first three are rights the issuer gives up, each for good: they are turned on
+(`setTokenConf`) and never off.
+
+| Bit | Constant | Meaning |
+|---|---|---|
+| 1 | `TokenSettings::UNRECALLABLE` | The issuer gave up taking funds from others' addresses by its right |
+| 2 | `TokenSettings::UNFREEZABLE` | It gave up freezing |
+| 4 | `TokenSettings::UNCANCELLABLE` | It gave up cancelling the issuance |
+| 16 | `TokenSettings::ISSUER_SEES_ALL` | The issuer may read every balance and transfer of the token. Given when the token is created or never; never taken off |
+
+Any other bit is refused ("no such setting"). Bit 8 is unused.
+
+Source: `rust/psibase/src/services/tokens.rs:607`, `core/src/lib.rs:215`
+
+#### Proxies
+
+Issuer overrides: the groups of a token's actions that are routed to its issuer's service
+(`TokenRow.proxies`: now; `TokenRow.may_proxy`: may still come to be; `setProxies`,
+`giveUpProxy`, `createWith`, `createNamed`).
+
+| Bit | Constant | Actions |
+|---|---|---|
+| 1 | `Proxies::TRANSFER` | `transfer` and `burn` |
+| 2 | `Proxies::ACCEPT` | `accept` (the issuer approves its holders). A token without this bit in `may_proxy` is open to all |
+| 4 | `Proxies::SET_UP` | `setOrder` and `setOffer` |
+| 8 | `Proxies::READ` | `getBalance` and `getEscrow` |
+
+Any other bit is refused ("the token may not proxy this").
+
+Source: `rust/psibase/src/services/tokens.rs:634`, `core/src/lib.rs:249`
+
+The rules' own constants, as plain bytes, are in `core/src/lib.rs` (`kind`, `terms`,
+`orders`, `flag`, `token_flag`, `proxy`). The client plugin's API crate keeps plain `u8`
+for these bytes (see Open questions).
 
 Limits:
 
@@ -7633,21 +7857,21 @@ Limits:
 | `MAX_MEMO` | 80 | Longest memo, in bytes |
 | `MAX_DATA` | 256 | Most `data` a transfer carries, in bytes |
 | `MAX_PRECISION` | 8 | Most decimal places |
-| `MAX_ICON_SIZE` | 32,768 | Largest icon, in bytes |
+| `MAX_ICON_SIZE` | 32,768 | Largest icon the wallet's plugin takes, in bytes (`plugin/src/logic.rs:105`). Not a rule of the service, which keeps a handle and knows no size |
 | `MAX_SWEEP` | 32 | Most items one `sweep` removes |
 | `MAX_CANCEL_DAYS` | 30 | Longest the issuer keeps the sweep to itself |
 | `PROOF_DAYS` | 30 | How long a merkle event's proof is kept |
-| `MAX_NAME`, `MAX_GROUP` | 6, 12 | Longest token name and group |
+| `MAX_NAME` | 18 | Longest token name, in characters |
 
-Source: `core/src/lib.rs:47`, `core/src/lib.rs:262`, `service/src/lib.rs:259`,
-`core/src/name.rs:17`
+Source: `core/src/lib.rs:59`, `core/src/lib.rs:272`, `service/src/lib.rs:258`,
+`core/src/name.rs:32`
 
 
 ### 4.7 Types of the client plugin
 
 The entries are grouped by use, in this order: paging; the state of the plugin; tokens; what
 the user holds; history; commands; display-ready answers; forms and links; what other apps
-ask; what other apps read; symbols and profiles; the plugin's own store. Inside a group a
+ask; what other apps read; profiles; the plugin's own store. Inside a group a
 record comes before the constants it uses. `#### Not established` is the last entry.
 
 The interface is the crate `tokens-client-api`
@@ -7731,8 +7955,8 @@ One page of a list of `T`.
 Used by: `balances` (`BalanceLine`), `waiting` (`PendingTransfer`), `held_for_me` (`Held`),
 `issued_tokens`, `issued_by_user` (`TokenInfo`), `history`, `token_history`,
 `address_history` (`Activity`), `activity` (`ActivityRow`), `permissions`,
-`payment_permissions` (`StandingPermission`), `requests` (`Request`), `symbols`
-(`HeldSymbol`), `accounts` (`AccountRow`), `figures` (`TokenFigures`), `waiting_rows`
+`payment_permissions` (`StandingPermission`), `requests` (`Request`),
+`accounts` (`AccountRow`), `figures` (`TokenFigures`), `waiting_rows`
 (`WaitingRow`), `sub_accounts`, `sub_accounts_of` (`SubAccount`), `decisions` (`Asking`),
 `readers` (`BalanceReader`), `acceptances` (`AcceptanceOf`), `balances_of_user`
 (`UserBalance`).
@@ -7897,7 +8121,7 @@ Used by: `card()` returns it. Only the wallet's own view and the landing page's 
 | `notice` | text | Something the user should act on. Empty: nothing |
 
 - `lines` holds the first two lines of the plugin's table of balances, each as decimal text and
-  the token's label ("96.5000 PSI"); then "and more" if there are more. With no balance: "You hold
+  the token's label ("96.5000 psi"); then "and more" if there are more. With no balance: "You hold
   no tokens yet". With nobody signed in: "Sign in to see what you hold".
 - `notice` is "<n> waiting for you to accept" where transfers wait for the user ("<n>+"
   where `Summary.more_waiting` is true).
@@ -7919,7 +8143,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:17`
 
 #### `TokenInfo` (client plugin type)
 
-A token's public details: its names, how its amounts are written, how much exists, and
+A token's public details: what it is called, how its amounts are written, how much exists, and
 which rights its issuer still has.
 
 Used by: `token(id)`, `find_token(name)` return it (or nothing); `issued_tokens`,
@@ -7931,16 +8155,13 @@ Used by: `token(id)`, `find_token(name)` return it (or nothing); `issued_tokens`
 |---|---|---|
 | `id` | u32 | The token's number. It never changes. 0 is no token |
 | `precision` | u8 | How many decimal places an amount of the token has |
-| `symbol` | text | Its symbol on this chain, in lower case ("psi"). Empty: none |
-| `name` | text | The name its issuer gave it ("PSI"). Empty: none |
-| `group` | text | The group its issuer put the name in ("open"). Empty: none |
-| `issuer_name` | text | The issuer's whole name of the token |
-| `label` | text | What the token is called. A view shows this |
+| `name` | text | The name its issuer gave it ("usd-savings"). Empty: none |
+| `label` | text | What the token is called, and what a person types for it. A view shows this and decides nothing |
 | `unrecallable` | bool | The issuer gave up its right to transfer from any address |
 | `issued` | decimal text | How much was ever issued |
 | `retired` | decimal text | How much was destroyed |
 | `max_issued` | decimal text | The most that may ever be issued |
-| `icon_hash` | text | The hash of the token's icon, as hex digits. Empty: no icon |
+| `icon` | bytes | The handle of the token's icon in the content store: the 36 bytes of its content id. Empty: no icon |
 | `unfreezable` | bool | The issuer gave up freezing addresses. It may still unfreeze |
 | `issuer` | text | The account that created the token |
 | `approves_holders` | bool | The issuer chooses who may accept the token |
@@ -7951,14 +8172,18 @@ Used by: `token(id)`, `find_token(name)` return it (or nothing); `issued_tokens`
 | `may_proxy` | u8 | Bits (`proxy`): the action groups the issuer may still send there |
 | `cancelled` | u32 | 0, or the issuance is cancelled and this is a time in seconds since 1970 |
 
-- `issuer_name` examples: "bridge.open.PSI" (issuer, group, name), "alice.GOLD" (issuer,
-  name), "alice.#7" (the issuer has not named token 7).
-- `label` is made by one rule (`TokenInfo::label()`): the symbol in capitals ("PSI") if the
-  token has one; else `issuer_name`; else "#" and the number ("#7"). The plugin fills it for
-  every token it knows. In a record the plugin made for a token it could not read (only `id`
-  is set), `label` is empty.
-- `TokenInfo::label_note()` gives what stands beside the label on request: `issuer_name`
-  where the token has a symbol, empty text where it has none.
+- `label` is made by the one display rule (`tokens_core::name::label`): the name alone where
+  it is the issuer's account name ("psi": the token `psi` of the account `psi`); else
+  `issuer.name` ("mybank.usd-savings"); and `issuer.#number` ("alice.#7") while the issuer has
+  not named the token. Nothing is upper-cased. The plugin fills it for every token it knows. A
+  record with an empty `label` is a token the plugin could not read; the plugin's own sentences
+  call such a token "Token #<number>" (`show::unknown_token`).
+- There is no method on the type that makes a label or a note beside it: `label` is a member,
+  filled by the plugin.
+- `icon` is bytes, not text. A view makes the image's address from them:
+  `https://ipfs.<network>/ipfs/<the content id's text>` (`psibase::package_handle_text`: `b`,
+  then the bytes in base32, lower case, no padding). Where the store has no such file, the view
+  shows no icon.
 - What exists now is `issued` less `retired`.
 - `approves_holders` is true when the bit `proxy::ACCEPT` is set in `proxies`.
 - `open_to_all` is true when the bit `proxy::ACCEPT` is not set in `may_proxy`. The two are
@@ -7969,9 +8194,8 @@ Used by: `token(id)`, `find_token(name)` return it (or nothing); `issued_tokens`
 - `cancelled` not 0: nothing of the token moves again. The value is the time from which
   anyone, not only the issuer, may remove what is stored of it.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:82`; filled at
-`packages/user/Tokens/plugin/src/logic.rs:2252` and
-`packages/user/Tokens/client-plugin/src/state.rs:519`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:87`; filled at
+`packages/user/Tokens/client-plugin/src/state.rs:518`; `packages/user/Tokens/client-plugin/src/show.rs:72`
 
 #### `proxy` (client plugin constants)
 
@@ -8076,11 +8300,12 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:677`; the rule is at
 
 What a token's issuer recorded for an account before that account accepted the token. The
 values of `Acceptance.standing`, of the answer of `holder(token, account)`, and of the
-argument `standing` of `set_holder`.
+answer of `holder`. `allow_holder` records `approved`, `deny_holder` records `rejected`,
+and `forget_holder` leaves `none`.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `NONE` | `"none"` | Nothing is recorded. Given to `set_holder`, it takes the record away |
+| `NONE` | `"none"` | Nothing is recorded |
 | `APPROVED` | `"approved"` | The issuer approved the account |
 | `REJECTED` | `"rejected"` | The issuer rejected the account |
 
@@ -8481,7 +8706,7 @@ Used by: `activity(token, address, fuel_use, page)` lists it. For the wallet's o
 | `names` | list of text | The accounts written `@name` in `title` |
 | `memo` | text | `Activity.memo`, as written |
 | `sent_memo` | text | `Activity.sent_memo`, as written |
-| `amount` | text | Grouped figure and the token's name, no sign: "5.0000 PSI" |
+| `amount` | text | Grouped figure and the token's name, no sign: "5.0000 psi" |
 | `figure` | text | Grouped figure with its sign, no token: "+5.0000", "−5.0000", "5.0000" |
 | `sign` | text | "+", "−" (the minus sign U+2212), or empty |
 | `effect` | text | The same as a word: "in", "out" or "none" |
@@ -8517,7 +8742,7 @@ carries it at each step.
 | Member | Type | Meaning |
 |---|---|---|
 | `id` | u64 | The request's number: 1, 2, 3, ... in each run of the plugin |
-| `what` | text | The command in words: "send 5.0000 PSI to bob" |
+| `what` | text | The command in words: "send 5.0000 psi to bob" |
 | `status` | text | A `status` value |
 | `error` | text | Why it failed. Empty unless `status` is `failed` |
 | `transaction` | text | The transaction's id. Empty until it was applied |
@@ -8551,9 +8776,9 @@ The answer to a command that was done.
 Used by: `place(draft)` and every command return it: `send`, `accept`, `decline`, `cancel`,
 `accept_all`, `withdraw`, `deposit`, `deposit_for`, `burn`, `set_token_state`,
 `accept_token`, `create`, `create_with`, `create_named`, `set_issuer_name`,
-`create_proxied`, `set_holder`, `mint`, `take`, `freeze`, `set_proxies`, `give_up_proxy`,
-`cancel_token`, `sweep`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
-`unname_token`, `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move`,
+`create_proxied`, `allow_holder`, `deny_holder`, `forget_holder`, `mint`, `take`, `freeze`,
+`set_proxies`, `give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_icon`,
+`remove_icon`, `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move`,
 `set_offer`, `transfer`, `set_order`, `set_up_escrow`, `pay`.
 
 | Member | Type | Meaning |
@@ -8561,7 +8786,7 @@ Used by: `place(draft)` and every command return it: `send`, `accept`, `decline`
 | `request` | u64 | `Request.id` of the command. 0: nothing was sent to the chain |
 | `transaction` | text | The transaction's id. Empty: nothing was sent to the chain |
 | `block` | optional u32 | The block the transaction is in. Absent: the host named none |
-| `text` | optional text | What a view says: "Sent 5.0000 PSI to @bob: applied in block 12" |
+| `text` | optional text | What a view says: "Sent 5.0000 psi to @bob: applied in block 12" |
 | `names` | optional list of text | The accounts written `@name` in `text` |
 
 - A receipt of a transaction is always of an applied one. A command whose outcome is not
@@ -8581,7 +8806,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:788`; made at
 | `NOT_KNOWN` | `"it is not known whether it was applied"` |
 
 Part of the sentence of a command that failed with the kind "unknown-outcome": "Sent 5.0000
-PSI to @bob; it is not known whether it was applied. Look at the token's activity before
+psi to @bob; it is not known whether it was applied. Look at the token's activity before
 sending it again." A view shows such a failure as it is.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:815`
@@ -8603,7 +8828,7 @@ Used by: `home()` returns it. For the wallet's own view.
 | `user` | text | The signed-in account. Empty: nobody |
 | `title` | text | "3 tokens", "1 token", "100 tokens and more" |
 | `waiting` | text | "Nothing is waiting for you", "2 transfers waiting for you" |
-| `banner` | text | One waiting transfer: "@bob sent you 5.0000 PSI". Empty: none waits |
+| `banner` | text | One waiting transfer: "@bob sent you 5.0000 psi". Empty: none waits |
 | `banner_memo` | text | That transfer's memo, as written |
 | `banner_hint` | text | What to do: "Open it to accept or decline". Empty with no banner |
 | `banner_token` | u32 | The token the banner is about. 0: no banner |
@@ -8630,9 +8855,9 @@ Used by: `AccountRow.shown`, `WaitingRow.shown`.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `what` | text | The row's first line: "PSI", "savings", "@bob sent you" |
+| `what` | text | The row's first line: "psi", "savings", "@bob sent you" |
 | `detail` | text | A second line. May be empty |
-| `amount` | text | The grouped figure with the token's name: "1,204.5000 PSI" |
+| `amount` | text | The grouped figure with the token's name: "1,204.5000 psi" |
 | `figure` | text | The grouped figure alone: "1,204.5000" |
 | `status` | text | A note on how the row stands. May be empty |
 | `actions` | list of `RowAction` | What can be done to the row |
@@ -8742,7 +8967,7 @@ the node when asked and is not kept current by events.
 | Member | Type | Meaning |
 |---|---|---|
 | `token` | `TokenInfo` | The token whose addresses of the user the groups list |
-| `token_name` | text | The token as it is called: "PSI" |
+| `token_name` | text | The token as it is called: "psi" |
 | `title` | text | The screen's title |
 | `accepted` | bool | The user has accepted the token |
 | `refused` | bool | The user has not accepted, and the issuer rejected the account |
@@ -8756,14 +8981,14 @@ the node when asked and is not kept current by events.
 | `block` | u32 | The block it was read at. 0: the node did not say |
 | `names` | list of text | The accounts written `@name` in `to_claim` and `notes` |
 
-- `title` is `token_name` alone, or "<token_name> · <issuer_name>" where the token has both
-  a symbol and an issuer's name: "PSI · bridge.open.PSI".
+- `title` is `token_name`, which is the token's label (`TokenInfo.label`): "psi",
+  "alice.gold", "alice.#3".
 - `balance.figure` is the token screen's "to spend". For a token whose balances its issuer
   keeps (`proxy::READ` in `proxies`) it is what the issuer's contract answered, or "not
   answered"; `balance.note` then says so.
 - `yours.total` is the balance and the sub-accounts together. `yours.rows` holds the
   balance and each sub-account, and is empty where there is no sub-account.
-- `to_claim` example: "100.0000 waiting from @genesis: accept PSI's terms to claim it". With
+- `to_claim` example: "100.0000 waiting from @genesis: accept psi's terms to claim it". With
   `refused` true it says that the issuer rejected the account and that it can only be sent
   back. The sender is named only where one account sent all of it.
 - `notes`: for a cancelled token, a sentence that says so and names the issuer; else, for a
@@ -8945,7 +9170,7 @@ Used by: argument of `form`, `place`, `link_to`; member of `Form`, `RowAction`, 
 |---|---|---|
 | `kind` | text | A `draft` value: which command |
 | `token` | u32 | The token's number, where a row gave it. 0: `token_text` is read |
-| `token_text` | text | The token as typed: "psi", "3", "#3", "alice.GOLD" |
+| `token_text` | text | The token as typed: what it is called ("psi", "alice.gold", "alice.#3") or its number ("3", "#3"). Read only while `token` is 0 |
 | `account` | text | The other account, as typed |
 | `beneficiary` | text | `deposit-for`: the account that will own the deposit |
 | `amount` | text | The amount, as typed |
@@ -8969,11 +9194,11 @@ Used by: argument of `form`, `place`, `link_to`; member of `Form`, `RowAction`, 
   (`allow`, `revoke`), the account taken from or frozen (`take`, `freeze`), or the other
   party of a waiting transfer (`accept`, `decline`, `cancel`).
 - `option` is, by kind: keep `y`/`n` (`new-account`), a `state` value (`token-state`), `on`
-  or `off` (`watch`, `freeze`, `order`), a symbol (`price`, `buy-symbol`, `name-token`), a
+  or `off` (`watch`, `freeze`, `order`), a
   number of decimals (`create`), a setting's name (`flag`), an offer's terms as a number or
   `none` (`offer`), `destroy` or `keep` (`take`), a `between` value (`between`), a `claim`
   value (`accept`, `decline`), an image's type (`icon`, written by `form`).
-- `second` is, by kind: the most that may exist (`create`), the most to pay (`buy-symbol`),
+- `second` is, by kind: the most that may exist (`create`),
   a file's name (`icon`), `on` or `off` (`flag`), what the row held when it was read
   (`between`).
 - `fixed` names members by the names `Draft::set` takes: `token`, `account`, `beneficiary`,
@@ -9014,10 +9239,6 @@ a row" means the draft is made by the plugin (a `RowAction`) and not typed.
 | `ICON` | `"icon"` | token, second | nothing: the view calls `set_icon` |
 | `REMOVE_ICON` | `"remove-icon"` | token | Placed, it runs the method `remove_icon` |
 | `ACCEPT_TOKEN` | `"accept-token"` | token | Placed, it runs the method `accept_token` |
-| `UNNAME_TOKEN` | `"unname-token"` | token | Placed, it runs the method `unname_token` |
-| `PRICE` | `"price"` | option | reads `symbol_price`; no transaction |
-| `BUY_SYMBOL` | `"buy-symbol"` | option, token | Placed, it runs the method `buy_symbol` |
-| `NAME_TOKEN` | `"name-token"` | token, option | Placed, it runs the method `name_token` |
 | `NEW_ACCOUNT` | `"new-account"` | name, token, amount, option | Placed, it runs the method `create_sub_account` |
 | `PUT_IN` | `"put-in"` | name, token, amount | Placed, it runs the method `sub_deposit` |
 | `TAKE_OUT` | `"take-out"` | name, token, amount | Placed, it runs the method `sub_withdraw` |
@@ -9035,18 +9256,17 @@ a row" means the draft is made by the plugin (a `RowAction`) and not typed.
   `claim` value (for `CANCEL`: `between::TAKE_BACK`), and a memo is asked.
 - `ACCEPT_ALL`: `token` 0 means the waiting transfers of every token; else of that token.
   The form is the approval: its title says how many transfers and the total of each token.
-- `CREATE`: `name` is what the issuer calls the token (1 to 6 letters and digits, a letter
-  first), `option` the number of decimal places (0 to 8), `second` the most that may exist.
+- `CREATE`: `name` is what the issuer calls the token (1 to 18 small letters, digits and
+  hyphens, a letter first, no two hyphens together; capitals typed are read as small
+  letters), `option` the number of decimal places (0 to 8), `second` the most that may exist.
 - `TAKE`, `FREEZE`: the address is `from` where a row gave it; else the own balance of
   `account`, which is then asked. `TAKE` with `option` "keep" moves into the issuer's own
   balance; with "destroy" or nothing it destroys. `FREEZE` needs `option` "on" or "off".
 - `ICON`: `form` writes the image's type into `draft.option` from the file's name (.png,
   .jpg, .webp). The view reads the file and calls `set_icon` with `draft.token` and
   `draft.option`.
-- `PRICE`: a read. The receipt's `text` is the answer.
-- `BUY_SYMBOL`: `second` is the most to pay and is not a field. While it is empty the form
-  says the price in `Form.confirm` and writes it into `Form.draft.second`; `place` refuses a
-  draft whose `second` is empty.
+- There is no kind that names a token its issuer created without a name: the method
+  `set_issuer_name` exists, and no form runs it (see Open questions).
 - `MOVE`, typed: from the sub-account `name` to the sub-account `other`. From rows: `from`,
   `to` and `token` are given and only the amount is asked; both addresses must have the user
   as beneficiary.
@@ -9101,7 +9321,6 @@ Used by: `form(draft)` and `accept_all_form(token)` return it.
 | `note` | text | What the command is, in a sentence or two. May be empty |
 | `caution` | text | What a person should read before pressing. May be empty |
 | `problem` | text | Why this cannot be done at all. Empty: it can |
-| `confirm` | list of text | Lines that are said first and confirmed. Empty: nothing to confirm |
 | `action` | text | The button's words: "Send" |
 | `doing` | text | While it runs: "Sending" |
 | `done` | text | When it is done: "Sent" |
@@ -9119,12 +9338,11 @@ Used by: `form(draft)` and `accept_all_form(token)` return it.
   field has a problem, and the token (where the kind has one) was found.
 - `draft` is the draft that was given with the token's number filled in and each amount
   rewritten as decimal text with the token's places. A view gives this draft to `place`.
-- `confirm` is used by `buy-symbol` (the price). An empty text in the list is an empty line.
 - `offers` is empty unless the draft said `from_now_on`. Today the one offer is "Always
   accept <token>", on an `accept` form, where the user's `state` for the token is `ask`.
-- `names` covers `title`, `note`, `caution`, `problem`, `confirm` and `asks`.
+- `names` covers `title`, `note`, `caution`, `problem` and `asks`.
 - `asks` example: "@storeapp asks you to pay. Nothing is sent until you press Pay."
-  `action` is then the word of the button that does it ("Pay 12.5000 PSI") and `decline` the
+  `action` is then the word of the button that does it ("Pay 12.5000 psi") and `decline` the
   other ("Decline", "Cancel"). Both are absent for an ordinary form.
 - A form refuses an amount for being more than the user has only while the plugin's tables
   are live and current; the sentence then names the block ("You have 1,204.5000 as of block
@@ -9168,10 +9386,10 @@ Used by: `Field.choices`.
 | Member | Type | Meaning |
 |---|---|---|
 | `value` | text | What is written into the field |
-| `label` | text | What the choice says: "PSI · 1,204.5000" |
+| `label` | text | What the choice says: "psi · 1,204.5000" |
 
-For a token, `value` is its symbol in lower case, else its issuer's name of it, else its
-number.
+For a token, `value` is what the token is called (`TokenInfo.label`: "psi", "alice.gold",
+"alice.#7"), or its number where the plugin has no label for it.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1462`
 
@@ -9264,8 +9482,9 @@ The values of `Linked.what`, each with the address it stands for, and two limits
 | `FIRST_KEEPER_KIND` | `16` (u8) | From this kind up, a trustee gives a kind its meaning |
 
 - The parts of a permission link: `app=&token=&each=&total=&days=&user=&return=`.
-- In a link a token is its number, or its symbol (3 to 7 letters).
-- A permission link may name the token by `symbol=` in place of `token=`.
+- In a link a token (`token=`) is its number, or what it is called ("psi",
+  "mybank.usd-savings", "alice.#3", "#3"), in either case; the plugin keeps it in small
+  letters and the form finds the token by it, as it does for what a person types.
 - A `/deposit` or `/withdraw` link with a `kind` below 16 is answered with a problem.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2017`
@@ -9575,15 +9794,15 @@ Used by: `balances_of_user(page)` lists it, by token number.
 | Member | Type | Meaning |
 |---|---|---|
 | `token_id` | u32 | The token's number |
-| `symbol` | text | The token's symbol, in lower case. Empty: none |
+| `label` | text | What the token is called (`TokenInfo.label`) |
 | `precision` | u8 | The token's number of decimal places |
 | `balance` | decimal text | What the user can spend of it |
 
 - What others hold for the user is not in `balance`.
-- The list has one line for each line of the plugin's table of balances. Whether a line
-  whose `balance` is zero belongs in it is not established (see the last entry).
+- The list has one line for each line of the plugin's table of balances, including lines
+  whose `balance` is zero (a token only held for the user, or only waiting).
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1014`; filled at
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1001`; filled at
 `packages/user/Tokens/client-plugin/src/plugin.rs:4653`
 
 #### `OneBalance` (client plugin type)
@@ -9642,43 +9861,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1027`
 
 ---
 
-**Symbols and profiles**
-
-#### `HeldSymbol` (client plugin type)
-
-A symbol the user holds that is on no token yet. A *symbol* is a short name (3 to 7
-letters) that the `symbol` service sells and puts on a token.
-
-Used by: `symbols(page)` lists it. The list is the symbol service's own, passed on.
-
-| Member | Type | Meaning |
-|---|---|---|
-| `symbol` | text | A symbol the user holds that is on no token yet, lower case ("cfe") |
-| `offered` | bool | It was offered to the user and is not yet accepted |
-
-Putting an offered symbol on a token accepts it.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:984`
-
-#### `Price` (client plugin type)
-
-What a symbol costs now.
-
-Used by: `symbol_price(name)` returns it.
-
-| Member | Type | Meaning |
-|---|---|---|
-| `symbol` | text | The symbol the price was asked for, lower case |
-| `taken` | bool | It exists already: it cannot be bought |
-| `for_sale` | bool | It can be bought now |
-| `token_id` | u32 | The token symbols are sold for. 0: none is named |
-| `token` | text | That token's label. Empty where `token_id` is 0 |
-| `price` | decimal text | The price of the moment, in that token. Empty where `token_id` is 0 |
-
-The price moves with demand.
-
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:994`; filled at
-`packages/user/Tokens/client-plugin/src/plugin.rs:2863`
+**Profiles**
 
 #### `Person` (client plugin type)
 
@@ -10019,8 +10202,8 @@ Source: `service/src/tables.rs:11`
 One row per token: its record (`TokenRecord`). Public. Every action of a token reads it
 once, first.
 
-**Keys.** Primary: `id`. Secondary 1: (`symbol`, `id`), from a symbol to its token.
-**Written by.** `create*`; `setTokenConf`, `setProxies`, `giveUpProxy`, `setSymbol`,
+**Key.** Primary, the only index: `id`.
+**Written by.** `create*`; `setTokenConf`, `setProxies`, `giveUpProxy`,
 `cancel` (a setting changed); `transfer`, `mint`, `burn`, `baseTransfer` where the public
 totals below change. **Removed by.** `sweep` with `record`.
 
@@ -10033,19 +10216,23 @@ totals below change. **Removed by.** `sweep` with `record`.
 | `may_proxy` | The groups the issuer may still come to route |
 | `issuer` | The account that created the token, for good |
 | `max_issued` | The most that may ever be issued |
-| `symbol` | The symbol put on the token by the `symbol` service; account number 0 for none |
 | `cancelled` | 0: live. Else the time (seconds since 1970) from which anyone may sweep |
 | `transfers` | Lifetime count of movements that changed the funds' beneficiary |
-| `volume_hi`, `volume_lo` | The sum of their amounts, a 128-bit number in two halves |
+| `volume` | The sum of their amounts: one 128-bit number (16 bytes in the row; a sum of 64-bit amounts outgrows 64 bits) |
 | `moves` | Lifetime count of custody moves (same beneficiary, other trustee) |
-| `moved_hi`, `moved_lo` | The sum of their amounts, likewise |
+| `moved` | The sum of their amounts: one 128-bit number, likewise |
 | `holders` | The accounts whose own balance of the token is not zero |
 | `day` | The day (days since 1970) of the last movement that counted |
 
 **Invariants.** `proxies` is within `may_proxy`. `may_proxy` not 0 implies `flags` has 16
 and none of 1, 2, 4. Bits 1, 2, 4 of `flags` are never cleared; bit 16 never changes.
 
-Source: `service/src/tables.rs:39`, `core/src/ledger.rs:35`
+The token's name and its icon are not in this row: each is a row of its own (`NameTable`,
+`IconTable`), so that the record every transfer reads is no larger for them. In the stored
+record `flags`, `proxies` and `may_proxy` are plain bytes; `getToken` answers them as
+`TokenSettings` and `Proxies`.
+
+Source: `service/src/tables.rs:52`, `core/src/ledger.rs:35`
 
 #### TotalsTable
 
@@ -10065,22 +10252,29 @@ held). **Removed by.** `sweep` with `record`.
 **Invariants.** The sum of the amounts of all `AddressTable` rows of the token equals
 `issued - retired`. Unissued is `max_issued - issued`, never negative.
 
-Source: `service/src/tables.rs:465`, `core/src/ledger.rs:83`; test
+Source: `service/src/tables.rs:459`, `core/src/ledger.rs:83`; test
 `core/src/rules.rs:2743`
 
 #### IconTable
 
-One row per token that has an icon.
+One row per token that has an icon: the handle of an image in the content store (the Files
+app, `ipfs`). Public. A row of its own, so that the record every transfer reads is no larger
+for it.
 
 **Key.** `token`. **Written by.** `setIcon`. **Removed by.** `removeIcon`; `sweep` with
-`record`.
+`record`. **Read by.** `setIcon`, `removeIcon` and queries; no other action touches it.
 
 | Field | Meaning |
 |---|---|
-| `token` | The number of the token the icon is of |
-| `hash` | The sha-256 of the image file, which `sites` stores and serves at `/icon/<token>` on this service's site |
+| `token` | The number of the token the icon is of. No row: the token has no icon |
+| `handle` | The image file's handle: the 36 bytes of its content id (`psibase::PackageHandle`). Always a content id's: `setIcon` refuses others. The service does not know whether the store has the file |
 
-Source: `service/src/tables.rs:174`
+**Size.** The row's value is 41 bytes: one byte, the token's number (4) and the handle (36)
+(`service/src/tests.rs:4274`).
+
+A page loads the image from `https://ipfs.<network>/ipfs/<the handle as text>`.
+
+Source: `service/src/tables.rs:175`; test `service/src/tests.rs:4183`
 
 #### AddressTable
 
@@ -10129,15 +10323,16 @@ One row per (trustee, token, kind) for which the trustee has a standing offer. P
 | `kind` | The address type offered: 0, or 16 to 255 |
 | `terms` | The terms an escrow of that kind opens with; at least one withdraw bit |
 
-Source: `service/src/tables.rs:262`
+Source: `service/src/tables.rs:261`
 
 #### HolderTable
 
 One row per (token, account) for which the issuer recorded an approval or a rejection in
 advance of the account's accepting the token.
 
-**Key.** (`token`, `account`). **Written and removed by.** `setHolder`; `sweep`.
-**Read by.** `accept` (and by `setHolder` and `sweep` to know what to change).
+**Key.** (`token`, `account`). **Written by.** `allowHolder` (1), `denyHolder` (2).
+**Removed by.** `forgetHolder`; `sweep`.
+**Read by.** `accept` (and by the three holder actions and `sweep` to know what to change).
 
 | Field | Meaning |
 |---|---|
@@ -10145,24 +10340,30 @@ advance of the account's accepting the token.
 | `account` | The account the issuer approved or rejected before it accepts the token |
 | `holder` | 1 approved, 2 rejected (no row: nothing recorded) |
 
-Source: `service/src/tables.rs:342`
+Source: `service/src/tables.rs:338`
 
 #### NameTable
 
-One row per token its issuer has named.
+One row per token its issuer has named. Public. A row of its own, so that the record every
+transfer reads is no larger for it. Every member has a fixed size, in the row and in both
+keys.
 
-**Keys.** Primary: `token`. Secondary 1: (`issuer`, `group`, `name`), which is what makes a
-name unique for its issuer. **Written by.** `setName`, `createNamed`. **Removed by.**
-`sweep` with `record`.
+**Keys.** Primary: `token`. Secondary 1: (`issuer`, `name`), which is what makes a
+name unique for its issuer, and is how `getNamed` and the query `tokenByName` find a token.
+**Written by.** `setName`, `createNamed`. **Removed by.** `sweep` with `record`.
+**Read by.** `setName`, `createNamed`, `getName`, `getNamed` and queries; no other action
+touches it.
 
 | Field | Meaning |
 |---|---|
-| `token` | The number of the token that is named |
+| `token` | The number of the token that is named. No row: its issuer has not named it |
 | `issuer` | The token's issuer, repeated for the second key |
-| `group` | Empty, or 1 to 12 characters of `a-z` `0-9`, a letter first |
-| `name` | 1 to 6 characters of `A-Z` `0-9`, a letter first |
+| `name` | The name, a `TokenName`: the 64-bit code of its text. Never 0. Not checked to be a text's code |
 
-Source: `service/src/tables.rs:430`
+**Size.** The row's value is 21 bytes: one byte, `token` 4, `issuer` 8, `name` 8
+(`service/src/tests.rs:3912`). The second key's members are 16 bytes.
+
+Source: `service/src/tables.rs:427`; test `service/src/tests.rs:3797`
 
 #### ByTrusteeTable
 
@@ -10415,9 +10616,6 @@ Every call Tokens makes to something outside itself, and why.
 |---|---|---|
 | `events.addIndex`, `events.addCompositeIndex` | Declare the indexes of the history tables, once | `service/src/lib.rs:342`, `service/src/lib.rs:354` |
 | `accounts.exists` | Funds are not sent to, and nothing is recorded for, a name that is nobody's | `service/src/chain.rs:352` |
-| `sites.getSize` | Does the icon file exist, and how large is it | `service/src/chain.rs:439` |
-| `sites.hardlink` | Link the icon as `/icon/<token>` on this service's site, which keeps the file stored | `service/src/chain.rs:442` |
-| `sites.remove` | Remove that link | `service/src/chain.rs:450` |
 | `transact.getTransaction` | The transaction's id, to make the tag of a transfer that waits. Paid only by a transfer that waits | `service/src/chain.rs:467` |
 | `merkle.emit` | Emit the merkle event of a proven transfer | `service/src/chain.rs:528` |
 | The issuer's account: `onTransfer`, `onAccept`, `onSetOrder`, `onSetOffer`, `onRead` | Ask the issuer's service about a proxied action | `service/src/chain.rs:384` |
@@ -10425,8 +10623,10 @@ Every call Tokens makes to something outside itself, and why.
 | History event emitter (`Wrapper::emit().history()`) | Feed the SQL indexer | `service/src/lib.rs:1542` |
 | Native database, the chain's status row | The block's time, for `cancel`, `sweep` and the day of the totals. A read, not a call | `service/src/chain.rs:63` |
 
-It trusts one account by name: `symbol` (`service/src/chain.rs:75`), the only sender
-`setSymbol` takes. The service does not call `nft`, `symbol` or any billing service.
+It trusts one account by name: its own query service `tokens+1`
+(`service/src/lib.rs:249`), the only sender `readAs` takes. The service does not call `nft`,
+the content store (`ipfs`), `sites` or any billing service: an icon is a handle it keeps
+and never looks up, and there is no symbol service.
 
 #### Dependencies of the query service
 
@@ -10471,12 +10671,8 @@ dependency). The table lists every outside call the code makes. Paths without a 
 | host: `now_ms`, `log`, `spawn` | the clock, the log, a task | `state.rs:1108` |
 | WASI: `random_get` | 16 random bytes for a request's id | `plugin.rs:592` |
 | crate `client_picture` | a compiled query from memory | `lib.rs:57` |
-| symbol plugin: `free_symbols` | `symbols` | `plugin.rs:2852` |
-| symbol plugin: `quote` | `symbol_price`, `buy_symbol` | `plugin.rs:2863` |
-| symbol plugin: `buy_for` | the purchase in `buy_symbol` | `plugin.rs:4412` |
-| symbol plugin: `assign`, `unassign` | `name_token`, `unname_token` | `plugin.rs:4420` |
-| sites plugin: `store`, `remove` | `set_icon`: the image's temporary copy | `plugin.rs:4292` |
-| profiles plugin: `profile` | `profile_of` | `plugin.rs:2837` |
+| Files app's plugin (`ipfs.apps`): `app_usage`, `app_request`, `app_write` | `set_icon`: whether the wallet may keep files for the user, asking for room (1 MiB) the first time, and storing the image as `apps/tokens/icons/<token>` | `plugin.rs:4179` |
+| profiles plugin: `profile` | `profile_of` | `plugin.rs:2780` |
 | tokens service actions | see the next table | |
 
 The actions of the `tokens` service that the plugin packs (through `tokens::Wrapper`, the
@@ -10484,32 +10680,34 @@ service's own declaration) and hands to the host:
 
 | Service action | Sent by (function in `plugin.rs`) | Lines |
 |---|---|---|
-| `accept` | `settle`, `accept_token`, `accept_into` | 1339, 3697, 5395 |
-| `transfer` | 17 functions, listed below the table | |
-| `setOffer` | `create_sub_account`, `set_offer` | 3334, 3502 |
-| `setOrder` | `set_order`, `set_up_escrow` | 3578, 3621, 3630 |
-| `burn` | `burn` | 3683 |
-| `setState` | `set_token_state` | 3718 |
-| `createWith` | `create_with`, `create_proxied` | 3808, 3932 |
-| `create` | `create_with` | 3814 |
-| `createNamed` | `create_named` | 3866 |
-| `setName` | `set_issuer_name` | 3909 |
-| `sweep` | `sweep` | 3983 |
-| `setProxies` | `set_proxies`, `set_flag` | 4005, 4259 |
-| `giveUpProxy` | `give_up_proxy`, `set_flag` | 4030, 4261 |
-| `cancel` | `cancel_token` | 4058 |
-| `setHolder` | `set_holder` | 4092 |
-| `mint` | `mint` | 4118 |
-| `freeze` | `freeze` | 4200 |
-| `setTokenConf` | `set_flag` | 4263, 4264 |
-| `setIcon` | `set_icon` | 4325 |
-| `removeIcon` | `remove_icon` | 4342 |
+| `accept` | `settle`, `accept_token`, `accept_into` | 1334, 3581, 5138 |
+| `transfer` | 16 functions, listed below the table | |
+| `setOffer` | `create_sub_account`, `set_offer` | 3233, 3386 |
+| `setOrder` | `set_order`, `set_up_escrow` | 3462, 3505, 3514 |
+| `burn` | `burn` | 3567 |
+| `setState` | `set_token_state` | 3602 |
+| `createWith` | `create_with`, `create_proxied` | 3692, 3816 |
+| `create` | `create_with` | 3698 |
+| `createNamed` | `create_named` | 3749 |
+| `setName` | `set_issuer_name` | 3790 |
+| `sweep` | `sweep` | 3867 |
+| `setProxies` | `set_proxies`, `set_flag` | 3889, 4136, 4140 |
+| `giveUpProxy` | `give_up_proxy`, `set_flag` | 3914, 4144 |
+| `cancel` | `cancel_token` | 3942 |
+| `allowHolder` | `allow_holder` (through `record_holder`) | 279 |
+| `denyHolder` | `deny_holder` (through `record_holder`) | 283 |
+| `forgetHolder` | `forget_holder` (through `record_holder`) | 287 |
+| `mint` | `mint` | 3979 |
+| `freeze` | `freeze` | 4061 |
+| `setTokenConf` | `set_flag` | 4126 |
+| `setIcon` | `set_icon` | 4192 |
+| `removeIcon` | `remove_icon` | 4206 |
 
-`transfer` is sent by: `settle` (line 1341), `move_between` (line 1929), `send` (line 2910),
-`accept_all` (line 2988), `withdraw` (line 3087), `deposit` (line 3151), `create_sub_account`
-(line 3341), `sub_deposit` (line 3383), `sub_withdraw` (line 3408), `sub_move` (line 3443),
-`transfer` (line 3535), `deposit_for` (line 3758), `take` (line 4154), `buy_symbol` (line 4387),
-`pay` (line 4712), `request_payment` (line 5064), `refuel` (line 5315).
+`transfer` is sent by: `settle` (line 1336), `move_between` (line 1911), `send` (line 2812),
+`accept_all` (line 2890), `withdraw` (line 2986), `deposit` (line 3050), `create_sub_account`
+(line 3240), `sub_deposit` (line 3282), `sub_withdraw` (line 3307), `sub_move` (line 3342),
+`transfer` (line 3419), `deposit_for` (line 3642), `take` (line 4015),
+`pay` (line 4457), `request_payment` (line 4807), `refuel` (line 5058).
 
 Notes.
 
@@ -10524,14 +10722,14 @@ Notes.
 - The billing service (`vserver`) is never called. The plugin only names its account and its fuel
   kind to word one escrow and to build `refuel`'s address
   (`packages/user/Tokens/plugin/src/logic.rs:33`).
-- Three more crates are linked for their interfaces only: `symbol-client-api`, `sites-client-api`,
-  `profiles-client-api` (`packages/user/Tokens/client-plugin/Cargo.toml`).
+- Two more crates are linked for their interfaces only: `ipfs-client-api` (the Files app) and
+  `profiles-client-api` (`packages/user/Tokens/client-plugin/Cargo.toml:27`).
 
 
 ## 6. Errors
 
 Every refusal of the service, by its exact words. A refusal aborts the transaction; nothing
-the action did is kept. The words are fixed text in `core/src/lib.rs:328`.
+the action did is kept. The words are fixed text in `core/src/lib.rs:341`.
 
 | Words | Means | Said by |
 |---|---|---|
@@ -10542,7 +10740,7 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:328`.
 | "max issued supply exceeded" | A mint of more than `max_issued` less `issued` | `mint`, `transfer` from unissued |
 | "amount too large" | The amount at the destination, or `retired`, would pass 2^64 - 1 | `transfer` |
 | "from and to are the same" | The two addresses are one | `transfer` |
-| "account does not exist" | A receiver, a beneficiary or a recorded account is no account | `transfer`, `setOrder`, `setHolder` |
+| "account does not exist" | A receiver, a beneficiary or a recorded account is no account | `transfer`, `setOrder`, `allowHolder`, `denyHolder` |
 | "token is unfreezable" | Freezing, after the issuer gave that up | `freeze` |
 | "this address is frozen" | The address funds leave or arrive at is frozen | `transfer` |
 | "no such transfer flags" | A flag bit other than 1 and 2 | `transfer` |
@@ -10550,8 +10748,8 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:328`.
 | "the account has not accepted this token" | An own balance that would receive, or a trustee that would open a row, has no balance row | `transfer`, `setState`, `setOffer`, `setOrder`, `freeze` |
 | "the issuer has rejected this account" | The issuer recorded a rejection in advance | `accept` |
 | "the issuer has not approved this account" | Not said on chain: the tests' model of an issuer that refuses | (model only) |
-| "the token is open to all" | Recording an approval or rejection for a token without accept in `may_proxy` | `setHolder` |
-| "this token is cancelled" | The issuance was cancelled | Every action but the reads, `sweep`, `setSymbol(none)` |
+| "the token is open to all" | Recording an approval or rejection for a token without accept in `may_proxy` | `allowHolder`, `denyHolder` |
+| "this token is cancelled" | The issuance was cancelled | Every action but the reads and `sweep` |
 | "this token is not cancelled" | Sweeping a live token | `sweep` |
 | "token is uncancellable" | Cancelling, after the issuer gave that up | `cancel` |
 | "at most 30 days" | `days` above 30 | `cancel` |
@@ -10563,18 +10761,16 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:328`.
 | "a proxied token keeps take, freeze, cancel and issuer-sees-all" | `may_proxy` not 0 with settings 1, 2 or 4, or without 16 | `createWith`, `createNamed` |
 | "give up every proxy right first" | Giving up a right while `may_proxy` is not 0 | `setTokenConf` |
 | "the issuer's service refused" | Not said on chain: the tests' model. On chain the issuer's service aborts with its own words | (model only) |
-| "this setting is fixed when the token is created" | `setTokenConf` index 4 | `setTokenConf` |
+| "this setting is fixed when the token is created" | `setTokenConf` with bit 16 (the issuer sees all), alone or with others | `setTokenConf` |
 | "precision too large" | Precision above 8 | `create*` |
-| "no such setting" | A settings bit or index that does not exist | `createWith`, `setTokenConf` |
-| "this setting cannot be turned off" | Turning off unrecallable, unfreezable or uncancellable | `setTokenConf` |
+| "no such setting" | A settings bit that does not exist (any but 1, 2, 4, 16); or `setTokenConf` with 0 | `createWith`, `createNamed`, `setTokenConf` |
 | "memo longer than 80 bytes" | The memo is too long | `transfer`, `mint`, `burn`, `issuerEvent` |
 | "memo is not text" | Not said by any code path read (see Open questions) | (none found) |
 | "data longer than 256 bytes" | `data` is too long | `transfer`, `issuerEvent` |
 | "data is not valid pjson" | `data` is not empty and not well-formed pjson | `transfer`, `issuerEvent` |
-| "icon file not found" | `sites` has no file with this hash | `setIcon` |
-| "icon too large" | The file is over 32,768 bytes | `setIcon` |
+| "not a content id" | The 36 bytes of the handle are not a content id's (version 1, codec 0x55 or 0x70, 0x12, 0x20, then the hash) | `setIcon` |
 | "token has no icon" | Nothing to remove | `removeIcon` |
-| "not authorized" | The sender is no party of the address (and has no issuer's right); or may not read it; or is not the service allowed (`setSymbol`, `readAs`) | `transfer`, `setOrder`, `getBalance`, `getEscrow`, `readAs`, `setSymbol` |
+| "not authorized" | The sender is no party of the address (and has no issuer's right); or may not read it; or is not the service allowed (`readAs`) | `transfer`, `setOrder`, `getBalance`, `getEscrow`, `readAs` |
 | "no token numbers left" | The counter of token numbers is used up | `create*` |
 | "not an address" | The address is not well formed, or names unissued or retired where it may not | Every action that takes an address |
 | "this kind of address cannot be named here" | `to` of kind 1 or 2; an offer of kind 1 to 15; opening a kind-1 row | `transfer`, `setOffer`, `setOrder` |
@@ -10585,20 +10781,20 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:328`.
 | "the trustee has not opened this escrow to deposits" | A stranger pays into an escrow without "others may deposit" | `transfer` |
 | "an escrow cannot acknowledge a transfer" | The wait flag with `to` an escrow or retired | `transfer` |
 | "no such escrow terms" | Terms that cannot be offered, or are not the row's or the offer's | `setOffer`, `setOrder`, `transfer` |
-| "no such state" | `state` or `holder` above 2 | `setState`, `setHolder` |
-| "not a token name" | `group` or `name` breaks the rules of a name | `setName`, `createNamed` |
-| "the issuer has a token of this name" | The issuer used this group and name already | `setName`, `createNamed` |
+| "no such state" | `state` above 2 | `setState` |
+| "not a token name" | The name's number is 0. (Nothing else is checked: a number that is no text's code is taken) | `setName`, `createNamed` |
+| "the issuer has a token of this name" | The issuer has given this name to another of its tokens | `setName`, `createNamed` |
 | "the token is named already" | A second `setName` | `setName` |
-| "no such icon type" | `kind` above 2 | `setIcon` |
 
 Words that come from elsewhere: a proxied action refused by the issuer's service carries
 that service's own words; an action whose arguments cannot be unpacked (a memo over 80
 bytes, a precision over 8, as their types declare) may be refused before the service's own
-check with words of the platform; `merkle.emit`, `sites` and `accounts` have their own.
+check with words of the platform (so does a `TokenName` written in JSON as a text that is
+no name); `merkle.emit` and `accounts` have their own.
 
 Refusals of the query service and of the client plugin are listed in their entries.
 
-Source: `core/src/lib.rs:328`; test `core/src/lib.rs:404`
+Source: `core/src/lib.rs:341`; test `core/src/lib.rs:416`
 
 ## 7. Open questions
 
@@ -10622,24 +10818,30 @@ above; where a chapter says "not established", the point is listed here.
    plugin code reads it.
 4. **Three refusals are never said on chain.** "the issuer has not approved this account",
    "the issuer's service refused" and "memo is not text" are declared
-   (`core/src/lib.rs:328`) and used only by the tests' model of an issuer
+   (`core/src/lib.rs:341`) and used only by the tests' model of an issuer
    (`core/src/model.rs:529`), or not at all. On chain an issuer's refusal carries the
    issuer's own words.
 5. **`getEscrow` and the type `Escrow` describe any address**, an own balance and the
    unissued and retired addresses included (`service/src/lib.rs:1341`). The name suggests
    escrows only.
-6. **Four different bytes are called `flags` or carry flag bits**: a transfer's flags, a
-   token's settings (`TokenRow.flags`, named `settings` in `createWith`), a row's `terms`
-   and its `orders`. `setTokenConf` takes a bit's number where `createWith` takes bit
-   values (`service/src/lib.rs:1152`, `service/src/lib.rs:438`).
+6. **A token's settings have three names.** The record's member is `flags`
+   (`TokenRow.flags`), `createWith` and `createNamed` call the argument `settings`, and
+   `setTokenConf` calls it `setting`. The type is one, `TokenSettings`, and the values are
+   the same bit values in all three (`service/src/lib.rs:435`, `service/src/lib.rs:1213`).
+   A transfer's `flags` is another byte with another type (`TransferFlags`).
 7. **"only the token's owner may do this"** is said where every note and comment says
    "issuer" (`core/src/lib.rs:330`).
 8. **"too many rows in one sweep"** counts every item named (rows, offers, holder records,
    the record), not rows alone (`core/src/actions.rs:1883`).
 9. **"no such escrow, and the trustee does not offer one"** is also what `freeze` says of
    an escrow that has no row, where no offer is in question (`core/src/actions.rs:1533`).
-10. **`setTokenConf(.., enabled: false)`** is accepted only where it changes nothing; the
-    argument can never turn a setting off (`core/src/actions.rs:1588`).
+10. **A token's name is not validated on chain.** `setName` and `createNamed` refuse only
+    the number 0. A number that is the code of no text is stored as given
+    (`service/src/lib.rs:1294`; test `service/src/tests.rs:3797`). Such a token is shown by
+    every reader as unnamed (`issuer.#number`), and because a name is given once it can
+    never be given a real name afterwards. The reason is the service's memory limit (the
+    coder's tables do not fit); whether the check should be made another way (by the
+    node, by a second service, by a smaller coder) is not decided.
 11. **The design note says the transfer's UI event carries the terms and the orders of both
     rows** (`ONE-TRANSFER-DESIGN.md`, section (d)); the event carries the two terms only
     (`core/src/events.rs:66`). Orders changes are told by `OrdersSet`.
@@ -10657,10 +10859,13 @@ above; where a chapter says "not established", the point is listed here.
 15. **The order of a block's events at a reader** is stated in `README.md` ("The live
     view") and held by a test of the view (`core/src/tests.rs:1101`); the node's side of it
     is outside this package.
-16. **`README.md` has fallen behind the code** in places: its table of events gives event 9
-    as "what a token is in an account's list" (it is `HolderSet`) and stops at 10 of 18;
-    it names query fields that no longer exist; it says an account opens its balance with
-    `setState` in one place (`README.md:75`). The source wins.
+16. **Where an icon's file lives, and what removing it does.** The service keeps a handle
+    and never asks the content store about it (`core/src/actions.rs:1628`). The wallet
+    stores the image in the issuer's own files (`apps/tokens/icons/<token>`), so the issuer
+    can delete it, and nothing tells the token service: the token then keeps a handle
+    whose file is gone, and a page shows no icon. Whether the file should be kept by
+    somebody other than the issuer (pinned by the service, or by the network) is not
+    decided. `removeIcon` does not delete the file either.
 17. **Decisions the notes mark "to confirm"** and that the code implements one way today
     are listed, with the alternative of each, in `DECISIONS-FOR-REVIEW.md`. The ones a
     builder is most likely to meet: whether a transfer into another trustee's escrow must
@@ -10702,7 +10907,7 @@ above; where a chapter says "not established", the point is listed here.
   comment says `ROWID` (`lib.rs:1195`); `psibase::EventQuery` reads the same rows under
   `rowid` (`rust/psibase/src/graph_ql.rs:469`); the test accepts either
   (`issuer_tests.rs:1985`).
-- The letter case of hex in `Activity.data`, `Token.iconHash` and tags in stored events.
+- The letter case of hex in `Activity.data` and tags in stored events.
   Tests compare `data` after making it lower case (`tests.rs:3334`,
   `issuer_tests.rs:1976`). Tags written by the token service are lower case
   (`tag_text`, `packages/user/Tokens/service/src/lib.rs:109`).
@@ -10710,21 +10915,22 @@ above; where a chapter says "not established", the point is listed here.
   test chain's `login` and `graphql_auth` (`rust/psibase/src/tester.rs:1229`, `:1239`);
   the browser path (the supervisor, the plugin's `authorized::graphql` named in the
   refusal at `lib.rs:357`) was not read.
-- Where `GET /icon/<token>` is answered, step by step. The query service returns no
-  answer for it (`lib.rs:43` to `lib.rs:55`), and the HTTP service's comment says a
-  registered server with no answer is followed by `sites`
-  (`packages/system/HttpServer/src/HttpServer.cpp:695`). The code under that comment was
-  not read, and no test of the icon route was read.
+- How a page shows an icon. The content store answers a file by id as
+  `application/octet-stream` (`rust/psibase/src/services/token_types/content_id.rs:13`); the
+  image's type is not kept by the token service. How the wallet's page turns those bytes
+  into a picture was not read (`packages/user/Tokens/ui`), and no test of this package
+  loads an icon from the store's door.
+- `tokenByName` with a `name` that is no name's text. The source's comment says the query
+  is refused (`packages/user/Tokens/query-service/src/lib.rs:664`), because the text is not
+  a `TokenName`; the test reads only names that are well formed
+  (`packages/user/Tokens/service/src/tests.rs:4083`). Whether the refusal fails the one
+  field or the whole request was not tested.
 - `tokenStats.day` for a token that has not moved: `0` by the source
   (`packages/user/Tokens/core/src/stats.rs:33`); the member's older comment said "the day
   these are the totals of", which fits `tokenDays` only.
 - `holder` for a token that does not exist, asked by a third account: refused by the
   code as written (nobody is the issuer of a missing token, `lib.rs:781`); not shown by
   a test.
-- `README.md` of the package names root fields that the source does not have
-  (`holdings`, `heldForMe`, `waitingForMe`, `waitingFromMe`, `holding`, `escrow`:
-  `packages/user/Tokens/README.md:162`). The source has `mine`, `heldByMe` and `address`
-  in their place; the source wins.
 - The rule "a transfer that waits is counted once, when it is sent" is marked as
   proposed, not decided, in the source (`packages/user/Tokens/core/src/stats.rs:75`). It
   is what the code does now.
@@ -10736,12 +10942,13 @@ above; where a chapter says "not established", the point is listed here.
 
 ### 7.3 The client plugin
 
-- Whether the host lets the plugin of another app call the methods that check no caller
-  (`summary`, `balances`, `waiting`, `held_for_me`, `history`, `requests`, `token`, and the
-  helpers). The plugin's code checks nothing for them
-  (`packages/user/Tokens/client-plugin/src/plugin.rs:2067`,
-  `packages/user/Tokens/client-plugin/src/plugin.rs:2270`); the body above therefore says
-  "anyone". The host's own rule was not read.
+- Fifteen methods that the earlier reference listed as checking no caller (`summary`,
+  `balances`, `waiting`, `held_for_me`, `history`, `requests`, the link and amount helpers
+  and others) have a class in the caller table now, and all but `token`, `token_stats`,
+  `find_token`, `to_units` and `to_decimal` are `OwnView`. Each entry's "Caller" line gives
+  the class and its line in `callers.rs`; what the entry says beyond the class (signed in,
+  the read grant, which app) was written from the method's code before the table existed and
+  was not checked again for the methods this step did not touch.
 - The exact events of the blocks in which a waiting payment arrives and is accepted. The test of
   the first payment (`packages/user/Tokens/client-plugin/tests/wallet.rs:1101`) asserts the
   actions and not the events; the order given is read from
@@ -10750,7 +10957,7 @@ above; where a chapter says "not established", the point is listed here.
   above say which events "then" follow from the block. Those lists are read from how
   `packages/user/Tokens/client-plugin/src/state.rs:644` compares the tables, and from the
   service's summary of who is sent which event; no test that was read asserts them for each
-  command (for example for `set_holder`, `set_offer`, `freeze`, `set_order`, `sweep`). Where an
+  command (for example for `allow_holder`, `set_offer`, `freeze`, `set_order`, `sweep`). Where an
   entry says "the block's events" and no more, the events were not established.
 - `holder`: the api's earlier comment said "Public". The query names no reader
   (`packages/user/Tokens/plugin/src/logic.rs:754`), and the method itself is for the own view only
@@ -10766,9 +10973,22 @@ above; where a chapter says "not established", the point is listed here.
 - `Requested::expires` for a request without a recorded time: the code answers 0
   (`packages/user/Tokens/client-plugin/src/plugin.rs:946`). Which requests can lack one today was
   not established; the code's comment speaks of rows written by an earlier version.
-- `set_flag` with `unrecallable`, `unfreezable` or `uncancellable` and `enabled` false sends
-  `setTokenConf(..., false)` (`packages/user/Tokens/client-plugin/src/plugin.rs:4233`). The
-  service's summary says none of the three can be turned off; the service's refusal was not read.
+- **The wallet has no form to name an unnamed token.** The method `set_issuer_name` exists
+  (`packages/user/Tokens/client-plugin/api/src/lib.rs:2469`), and no kind of `Draft` runs it
+  (`draft::CREATE` names a token only when it is created,
+  `packages/user/Tokens/client-plugin/api/src/lib.rs:1329`). A view that wants to offer it
+  calls the method itself.
+- **The client API keeps plain bytes** where the service's interface has named types:
+  `TokenInfo.proxies` and `may_proxy`, the `kind` of an `Address`, terms and orders are `u8`
+  in `tokens-client-api` (the crate depends on psio only, not on the SDK), with the
+  constants of its own modules (`proxy`, `flag`). `TokenInfo.icon` is likewise plain bytes
+  (36, or none), not a `ContentId`, and `TokenInfo.name` is text, not a `TokenName`.
+- `find_token` refuses a text that has none of a token's forms with `Not an account name:
+  <text>` (`packages/user/Tokens/plugin/src/logic.rs:898`). The words fit a bad issuer; for
+  a text such as "alice.GO LD" they name the wrong thing. The code uses them.
+- `set_icon` is two transactions (the Files app's write, then `setIcon`). If the second
+  fails, the image stays in the user's files and the token keeps its old icon; nothing
+  undoes the write. Not shown by a test that was read.
 - `set_proxies` and `give_up_proxy` pass their bits to the service unchecked
   (`packages/user/Tokens/client-plugin/src/plugin.rs:4001`,
   `packages/user/Tokens/client-plugin/src/plugin.rs:4026`); what the service refuses was not read.
@@ -10784,7 +11004,7 @@ above; where a chapter says "not established", the point is listed here.
   (it is the runtime's, `rust/psibase_client_plugin/src/table.rs`).
 - `card`: the name of the landing page's app (`www`) is the runtime's constant
   (`rust/psibase_client_plugin/src/card.rs:38`); nothing in the wallet names it.
-- The generated list was said to have about 115 methods; it has 108, and so has the source.
+- The caller table (`packages/user/Tokens/client-plugin/src/callers.rs`) has 105 methods.
 - Group (b) is headed "methods the views call today" as asked. Which of them the web page calls
   today was not established: the page's sources (`packages/user/Tokens/ui`) were not read. The
   terminal view (`packages/user/Tokens/cli-view`) was read only for how it calls and handles
@@ -10853,22 +11073,10 @@ approved for both nodes):
 | A waiting transfer's tag is that number (8 bytes), in place of 16 bytes of a hash of the transaction's id. Two identical transfers in one transaction then wait as two rows, where today they share one | Decided |
 | A transfer's memo is read by that number, by the transfer's parties only, in place of a search of history by the escrow's address | Decided |
 
-**A token's name, symbol and icon:**
-
-| Change | Status |
-|---|---|
-| A token is `issuer.name`. The name is ONE 64-bit value in the account-name encoding: `a`-`z`, `0`-`9` and hyphen, at most 18 characters, for example `bridge-a.btc-main`, `mybank.usd-savings`. A hyphen does the grouping. The `group` argument and field, names as text, and the capital-letter rule go (`setName`, `createNamed`, `getName`, `getNamed`, `NameTable`) | Decided |
-| A name is set once by the issuer and never changed | Decided (as today) |
-| A token whose name equals its issuer's account name is shown and typed as the bare name: `psi.psi` is `psi`. So a short name is reserved by owning the account of that name | Decided |
-| The `symbol` service is not needed and is removed, with `setSymbol`, the `SymbolSet` event, and the `symbol` member of the token record. A person gives their own alias to a token they bookmark, as with a contact | Decided |
-| No unit is stored. What a token tracks or is worth is the issuer's statement in its own terms and documentation | Decided |
-| A token's icon is an IPFS reference in binary, kept in a row of its own. The issuer may change or remove it; an event says so. `setIcon`'s 32-byte hash and the calls to the `sites` service go | Decided |
-
 **Types and storage:**
 
 | Change | Status |
 |---|---|
-| `Kind` declared as an enum in the schema (none, waiting, unissued, retired; 16 to 255 the trustee's), still one byte on the chain | Agreed in principle |
 | A row's value no longer repeats the members of its key (an address row is 37 bytes of key and 47 of value today, of which 10 are not already in the key) | Agreed in principle; needs the SDK's table form |
-| A 128-bit number as one member, in place of two 64-bit halves (`tag_hi`/`tag_lo`, `volume_hi`/`volume_lo`, `moved_hi`/`moved_lo`) | Proposed |
+| The tag's two 64-bit halves (`tag_hi`/`tag_lo`) as one member | Proposed (the token record's volumes are one 128-bit member each already) |
 | Named pockets: for an account's own addresses, the tag as an account-name-encoded value ("savings"), a convention of the wallet with no change on the chain | Proposed |

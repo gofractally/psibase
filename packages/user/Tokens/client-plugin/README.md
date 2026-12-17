@@ -59,10 +59,10 @@ failure `not-the-caller`, and nothing is read, written or asked.
 |---|---|---|
 | `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided |
 | `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel`, `first_fuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
-| `Anyone` | any | `token`, `token_stats`, `find_token`, `symbol_price`, `to_units`, `to_decimal` |
+| `Anyone` | any | `token`, `token_stats`, `find_token`, `to_units`, `to_decimal` |
 | `Host` | sender `host` | `login` |
 
-A plugin the wallet calls while it serves its own view (symbol's, sites',
+A plugin the wallet calls while it serves its own view (the Files app's,
 profiles') runs on a chain that began in tokens: what it sends the wallet
 is sent by it, so it is not the wallet's own view, and since the chain did
 not begin in its own app it is not `OtherApp` either. It is answered what
@@ -96,20 +96,24 @@ clpsi --dev tokens=<dir> call tokens balances '{"page":{"first":10}}'
 ## The whole of it
 
 Reads: `summary`, `balances`, `waiting`, `held_for_me`, `token`,
-`find_token`, `issued_tokens` (the tokens the user created and so issues,
+`token_stats`, `find_token` (a token by what a person types: what it is
+called, "psi", "mybank.usd-savings", "alice.#3", or its number, "3", "#3";
+letters in either case, read as small), `issued_tokens` (the tokens the user created and so issues,
 for good; there is no NFT of a token and no ownership to accept),
 `acceptance_state` (whether the user has accepted a token, and what its issuer
 recorded for them; for the wallet's own views), `history`,
-`permissions`, `requests`, `symbols`, `symbol_price`, `custody` (what a
+`permissions`, `requests`, `custody` (what a
 custodian would do with the user's deposit under one of its types, and what
 it holds for them there: one stamped read; the legacy plugin's
 `queries.custody`, with the same query and the same reading of the answer,
 `logic::custody_query` / `custody_from_json`; for the wallet's own view).
 Commands: `send`,
 `accept`, `decline`, `cancel`, `withdraw`, `deposit`, `deposit_for`, `burn`,
-`set_token_state`; the issuer's `create`, `accept_ownership`, `mint`,
-`take`, `freeze`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
-`unname_token`; on this device `watch`, `allow`, `revoke`. For other apps'
+`set_token_state`, `accept_token`; the issuer's `create`, `create_with`,
+`create_named`, `set_issuer_name`, `create_proxied`, `allow_holder`,
+`deny_holder`, `forget_holder`, `mint`, `take`, `freeze`, `set_proxies`,
+`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_icon`,
+`remove_icon`; on this device `watch`, `allow`, `revoke`. For other apps'
 plugins: `balances_of_user` and `request_permission` (each decided by the user
 IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
 the caller is answered `needs-user`, the client brings the wallet's view
@@ -200,14 +204,42 @@ screen left open says "decided elsewhere". A decided `balances` request is taken
 record at once (the answer is in `readers`); a decided `permission` request stays until
 its asker has heard it. Each rule has a native test in `tests/wallet.rs`.
 
-What is another service's is done by that service's plugin, in ONE
-transaction this plugin opens and hands over (`host::open_transaction`):
-`buy_symbol` (this service's payment, then `symbol.buy_for`), `name_token`
-and `unname_token` (`symbol.assign` / `unassign`, which hand the SYMBOL's
-NFT on to `nft`; a token has none),
-`set_icon` (`sites.store`, this service's `setIcon`, `sites.remove`).
-The user is asked before such a
-transaction is signed, by the client, with each action's arguments decoded.
+What is another service's is done by that service's plugin. The one such
+command is `set_icon`: the image goes into the content store through the
+Files app's plugin (`ipfs.apps`: `app_usage`; `app_request` where the user
+has not yet let the wallet keep files for them, which ends the call
+`needs-user` until they answer in the Files app's own page; `app_write` of
+`icons/<token>`, which is `apps/tokens/icons/<token>` among the user's
+files, in place of the image stored there before), and then this plugin
+sends its own one action, `setIcon(token, the 36 bytes of the stored file's
+content id)`. Two transactions: the Files app's, then this one. What the
+wallet checks of the image is its own rule (PNG, JPEG or WebP); the token
+service keeps the handle and knows neither size nor type. `remove_icon` is
+`removeIcon(token)` alone: the file stays in the user's files, theirs to
+delete, and if they delete the file of an icon that is set, the token shows
+no icon. A page loads an icon from
+`https://ipfs.<network>/ipfs/<content id text>`; `TokenInfo.icon` is the
+handle's bytes, empty for none.
+
+### How a token is called and named
+
+`TokenInfo` has `name` (the name the issuer gave it, as text; empty for
+none) and `label` (what the token is called: its name alone where that is
+its issuer's account name, `psi`; else `issuer.name`,
+`mybank.usd-savings`; and `issuer.#number`, `alice.#3`, while its issuer
+has not named it). Every sentence, row and form names a token by its
+label; `UserBalance.label` is the same for another app. `find_token` and
+every token field of a form take a label or a number. There is no symbol.
+
+The issuer names a token with `create_named(name, precision, max_issued,
+issuer_sees_all, may_proxy)` (`createNamed`) or, for a token created
+without a name, `set_issuer_name(token, name)` (`setName`): once, never
+changed. `name` is what a person typed; the plugin puts it in small
+letters and makes the 64-bit code the service takes. Its two refusals:
+`A token's name is 1 to 18 letters, digits and hyphens, starting with a
+letter, with no two hyphens together.` and `That name is too long to
+store: a name is kept in 64 bits, and this one needs more. Try a shorter
+one.` (The service itself refuses only the number 0.)
 
 A standing permission (`standing.rs` of the legacy plugin, reused unedited)
 is a row of the persistent table `Standing`, on this device and nowhere
@@ -276,7 +308,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 - An account inside a sentence is written `@name`, and the record lists
   those names (`names`): a view marks exactly those. A memo is a member of
   its own, shown as written, never searched for names.
-- Every command's `Receipt` has `text`: "Sent 5.0000 PSI to @bob: applied
+- Every command's `Receipt` has `text`: "Sent 5.0000 psi to @bob: applied
   in block 12".
 - Nothing new is remembered. `Draft.from_now_on` (off unless a view sets
   it) is the one way a form or row offers "Always accept <token>"; the
@@ -291,7 +323,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   AMOUNT stays the user's there, as on the page). `form(draft)` marks
   those fields `fixed`, and says the request's words: `asks` ("@storeapp
   asks you to pay. Nothing is sent until you press Pay."), `action` ("Pay
-  12.5000 PSI"), `decline` ("Decline"). A view shows what is asked and
+  12.5000 psi"), `decline` ("Decline"). A view shows what is asked and
   the two buttons. `place` does not enforce `fixed`: the views are the
   wallet's own, and what is placed is what the user saw.
 - NOTHING OF A RETURN ADDRESS THAT IS REFUSED IS ANSWERED. `Linked` says
@@ -356,9 +388,12 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 
 ## Every action of the service, and where it is
 
-The service's write actions are `create`, `mint`, `burn`, `transfer`, `freeze`,
-`setOrder`, `setState`, `setOffer`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`
-(`init` is the service's own). Everything a user does with tokens is one of
+The service's write actions are `create`, `createWith`, `createNamed`, `mint`,
+`burn`, `transfer`, `freeze`, `setOrder`, `setState`, `setOffer`, `accept`,
+`allowHolder`, `denyHolder`, `forgetHolder`, `setTokenConf`, `setProxies`,
+`giveUpProxy`, `cancel`, `sweep`, `setIcon`, `removeIcon`, `setName`
+(`init` is the service's own; the base actions and `issuerEvent` are an
+issuer's service's). Everything a user does with tokens is one of
 them; most are `transfer` between two addresses.
 
 | Service action | Client plugin method | Terminal screen / key | Tested in `wallet_test.py` |
@@ -381,18 +416,18 @@ them; most are `transfer` between two addresses.
 | `freeze` | `freeze` | Issuer `z`, `v`; `:freeze`, `:unfreeze` | (not yet in `wallet_test.py`) |
 | `setOrder` | `set_order` (place or withdraw one's standing order: a row's draft `order`); `set_up_escrow` (a trustee opens an escrow before it is funded) | a token's screen, on a row, by the key the screen says (the order); setting an escrow up: the page only | (not yet in `wallet_test.py`) |
 | `transfer` between any two addresses, as the rule allows | `transfer` (a row's draft `between`: withdraw, take back, deposit, add fuel) | a token's screen, on a row, by the key the screen says | (not yet in `wallet_test.py`) |
-| `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`) | Issuer `f`; `:flag` | C4 |
-| `setIcon`, `removeIcon` | `set_icon`, `remove_icon` (with sites' plugin) | Issuer `i`, `x` | C4, C5 |
-| `setSymbol` | `name_token`, `unname_token`; `buy_symbol` (with symbol's plugin) | Issuer `e`, `u`, `y` | C4, C5 |
+| `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`: `setTokenConf(token, the setting's bit: 1, 2 or 4)`; none is ever turned off) | Issuer `f`; `:flag` | C4 |
+| `setIcon`, `removeIcon` | `set_icon` (with the Files app's plugin), `remove_icon` | Issuer `i`, `x` | C4, C5 |
+| `createNamed`, `setName` | `create_named`, `set_issuer_name` | `:create <name> <places> <most>`; (the page's Issue screen) | (not checked for this file) |
 | `accept` | `accept_token`; `accept` of a first payment sends it first, in the same transaction | token details | (not yet in `wallet_test.py`) |
 | `createWith` | `create_with` (the issuer sees all); `create_proxied` (the groups the issuer's contract may come to run) | Issuer `n`; (the page's Issue screen) | (not yet in `wallet_test.py`) |
 | `setProxies`, `giveUpProxy` | `set_proxies`, `give_up_proxy`; `set_flag` with `approves-holders` / `open-to-all` (the accept group) | (the page's Issue screen); `:flag` | (not yet in `wallet_test.py`) |
 | `cancel`, `sweep` | `cancel_token`, `sweep` | (the page's Issue and token screens) | (not yet in `wallet_test.py`) |
-| `setHolder` | `set_holder` | (the page's Issue screen) | (not yet in `wallet_test.py`) |
+| `allowHolder`, `denyHolder`, `forgetHolder` | `allow_holder`, `deny_holder`, `forget_holder` | (the page's Issue screen) | (not yet in `wallet_test.py`) |
 
 Reads: `summary`, `groups`, `figures`, `balances`, `waiting`, `held_for_me`, `sub_accounts`, `token`,
-`find_token`, `issued_tokens`, `acceptance`, `history`, `permissions`, `symbols`,
-`symbol_price`, `requests`, `decisions`, `readers`; events `synced`, `stale`,
+`token_stats`, `find_token`, `issued_tokens`, `acceptance`, `history`, `permissions`,
+`requests`, `decisions`, `readers`; events `synced`, `stale`,
 `answered`, `balance_changed`, `escrow_changed`, `token_changed`,
 `request_changed`, `issued_changed`, `history_changed`, `permission_changed`,
 `decisions_changed`, `notice`. All of these but the sub-account methods and

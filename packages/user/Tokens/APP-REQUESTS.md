@@ -9,7 +9,7 @@ O's actions"; the rules for whoever builds either side), and
 works this way.
 
 The wallet is `O`: it owns the user's balances and the rules about them.
-The asking app is `A` (the bridge, the exchange, the symbol market).
+The asking app is `A` (the bridge, the exchange).
 
 ## What exists today
 
@@ -36,10 +36,10 @@ about, records, and decides. Two calls for one thing is how the wrong
 one got used.
 
 - Remove the unasked deposit from the wallet's interface.
-- The exchange's and the symbol market's plugins call
-  `request_payment` with `to = {<the app>, <user>, <kind>}` and pass
-  `needs-user` up to their views. (Their builders' change, or mine on
-  word; each is a few lines and its tests.)
+- The exchange's plugin calls
+  `request_payment` with `to = {<the app>, <user>, <kind>}` and passes
+  `needs-user` up to its view. (Its builder's change, or mine on
+  word; a few lines and its tests.)
 - `request_payment` keeps one rule the unasked deposit had and it lacks:
   where `to.trustee` is the asking app, `to.kind` is 16 or more (an
   app's escrow has a type of its own).
@@ -97,7 +97,7 @@ changes what can be sent to them from then on, and a token's name is
 its issuer's claim.
 
 The wallet asks, once per token, through the same request flow: a request of kind `accept` (who asks, as stamped; the
-token, with its issuer, symbol and whether the issuer can freeze or
+token, with its issuer, what it is called and whether the issuer can freeze or
 take it back, read by the wallet itself), `needs-user`, `approve.html`
 shows "Hold <token> in your balance? @bridge asks, to give you what
 arrived for you.", the decision is the acceptance itself (kept on
@@ -159,7 +159,7 @@ action added with plain `add` behaves as today.
 2. `accept_into` as a request of kind `accept` (section 3): the
    record, the page's screen, tests.
 3. The unasked deposit and withdrawal removed (done); `request_payment` gains
-   the kind rule; the exchange's, the symbol market's and the bridge's
+   the kind rule; the exchange's and the bridge's
    plugins moved over with their tests.
 4. The end date, the user's own limits on the approval page, the
    homeward standing permission, the Settings card; then the switch.

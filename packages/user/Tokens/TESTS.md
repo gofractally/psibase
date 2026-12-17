@@ -39,7 +39,8 @@ Terms used below:
 Support, not tests: `core/src/model.rs` (`MemLedger`, its `check` of the token's
 invariants, and `fuzz::random_action` / `fuzz::likely_action`). The generators produce
 Create, Mint, Burn, Transfer (with `WAIT` and `PROVE`), Freeze, SetOrder, Accept,
-SetState, SetOffer, SetTokenConf, SetIcon, RemoveIcon, SetSymbol, SetHolder. They never
+SetState, SetOffer, SetTokenConf, SetIcon, RemoveIcon, SetName, SetHolder (the model's one
+action for the three verbs `allowHolder`, `denyHolder`, `forgetHolder`). They never
 produce `Deposit`.
 
 `rules.rs`, by rule:
@@ -58,7 +59,7 @@ produce `Deposit`.
 - Accepting a token (A, B, D, E):
   `a_first_payment_is_held_by_its_sender_until_the_receiver_accepts_the_token_and_claims_it`,
   `an_account_that_has_not_accepted_a_token_holds_none_of_it`.
-- Accepting a token (C, D), `setHolder`, `approves-holders`, `open-to-all`, the callback:
+- Accepting a token (C, D), `allowHolder` / `denyHolder` / `forgetHolder`, `approves-holders`, `open-to-all`, the callback:
   `the_issuer_approves_or_rejects_an_account_in_advance_and_is_asked_where_it_chose_to_be`.
   The "issuer that is a service" here is a function pointer in the model
   (`MemLedger.issuer_services`, `approves_ben`), not a service.
@@ -100,9 +101,12 @@ produce `Deposit`.
 current by events equals a fresh query, for every account and a signed-out reader; every
 kind of action succeeded at least 20 times, every way of moving funds at least 300 times,
 frozen / ordered / proven at least 100 times each; `check` after every block);
-`a_memo_is_at_most_80_bytes_and_data_at_most_256_of_pjson`; `icons_and_the_system_token`;
+`a_memo_is_at_most_80_bytes_and_data_at_most_256_of_pjson`;
+`an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes`;
+`a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off`;
 `packed_events_carry_their_readers_and_read_back`;
-`a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told`;
+`an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike`;
+`a_tokens_totals_count_what_changes_hands_and_what_changes_keeper_and_a_day_closes_once`;
 `a_state_is_the_accounts_own_and_is_told_to_it_alone`;
 `the_tokens_an_account_issues_are_listed_from_their_creation` (and the holders list);
 four tests of the view (`a_view_*`).
@@ -125,8 +129,16 @@ four tests of the view (`a_view_*`).
   `issuedTokens`, the setting refused by `setTokenConf`, a claim and `setState` refused
   before `accept`, `getBalance` and the queries `address`, `holders`, `tokenHistory`
   answered or refused, the audiences of the UI events `Transferred` and `Accepted`,
-  `setHolder` rejected / none / approved with the query `holder`, `approves-holders`
+  the issuer's record of a holder with the query `holder`, `approves-holders`
   with a plain-account issuer, `open-to-all`).
+- What this step added, each a directed chain test:
+  `an_issuer_names_its_token_and_a_page_reads_what_it_is_called`,
+  `a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes`,
+  `the_issuer_allows_denies_and_forgets_a_holder`,
+  `a_setting_is_turned_on_by_its_bit_value_as_create_with_takes_it`,
+  `the_bytes_of_the_interface_have_names_and_are_one_byte`,
+  `a_volume_above_64_bits_is_one_number_in_the_tokens_record`,
+  `an_address_packs_to_its_25_bytes_and_the_final_records_to_theirs`.
 - Merkle event: `a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_say_so`
   (counts the calls to `events::event` in the trace: `PROVE`, the sender's order on a
   waiting escrow, an order on an own balance set and withdrawn, a non-party's `setOrder`
@@ -181,29 +193,23 @@ the token rules beyond balances was not checked line by line): `relay_balance_ba
 `every_capacity_priced_resource_is_settled`, `a_billed_transfer_is_settled_in_one_movement`,
 `register_and_query_resource_provider`.
 
-### 4. Genesis and Symbol on a chain
+### 4. Genesis on a chain
 
 | suite | file | tests | runs on |
 |---|---|---|---|
-| the network token and funding accounts | `packages/user/Genesis/service/src/tests.rs` | 2 | chain (`packages("Genesis", "StagedTx")`); NO ctest target (see "How to run") |
-| symbols on the ledger's tokens | `packages/user/Symbol/service/src/tests.rs` | 7 | chain (`packages("Symbol")`), ctest `rs-test-Symbol` |
+| the network token | `packages/user/Genesis/service/src/tests.rs` | 3 | chain (`packages("Genesis", "StagedTx")`), ctest `rs-test-Genesis` |
 
 - Genesis: `a_booted_network_has_its_token_and_billing` (the token's record, all of it
-  issued, its symbol, billing in it and switched on, fuel of the first accounts);
-  `a_new_account_is_funded_and_can_act` (`welcome`: the welcome balance WAITS under
-  genesis, the account has not accepted PSI and its own balance is 0, fuel is given under
-  vserver; the account sends a billed transaction before accepting anything; a claim
-  before `accept` is refused; after its own `accept` and claim it holds 100; a second
-  welcome waits too; PSI is `unrecallable` and `unfreezable` and is issued by `genesis`;
-  nobody freezes an address of it; the account's transfer lands and is billed).
-- Symbol, the parts that are tokens': `a_symbol_goes_on_a_token_and_comes_off` (only
-  the token's issuer assigns; `getToken().symbol` follows; `setSymbol` by the issuer
-  itself is "not authorized"); `a_token_and_its_symbol_in_one_action` (`newToken`: the
-  token's issuer is the account it was created as);
-  `a_symbol_is_bought_in_the_networks_token_and_put_on_a_token` and
-  `a_symbol_is_bought_with_no_token_to_put_it_on` (payment through an escrow the symbol
-  service holds for the buyer, the unspent part taken back, the offer withdrawn when the
-  sale token changes). The other three create a token and are about symbols and NFTs.
+  issued, billing in it and switched on);
+  `what_is_left_is_released_by_a_producer_only` (`release`);
+  `the_network_tokens_terms_are_served_on_the_issuers_host` (the terms page of the
+  token `psi` on the host of its issuer, the account `psi`). The network's token is
+  id 1, issuer `psi`, name `psi`, label `psi`.
+- The package `Symbol` is deleted, and its seven chain tests with it
+  (`a_symbol_goes_on_a_token_and_comes_off`, `a_token_and_its_symbol_in_one_action`,
+  `a_symbol_is_bought_in_the_networks_token_and_put_on_a_token`,
+  `a_symbol_is_bought_with_no_token_to_put_it_on` and three more). There is no ctest
+  `rs-test-Symbol`.
 
 No Rust chain test of Invite or Credentials references tokens directly; Invite's use of
 it is exercised by VirtualServer's `invites`.
@@ -281,8 +287,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 ## Rule table coverage
 
 "native" tests are in `core/src/rules.rs` unless a file is named; "chain" tests are in
-`service/src/tests.rs` unless a suite is named (VS = VirtualServer, Gen = Genesis,
-Sym = Symbol). "random sequence only" is explained at the top.
+`service/src/tests.rs` unless a suite is named (VS = VirtualServer, Gen = Genesis). "random sequence only" is explained at the top.
 
 | rule line | covered natively | covered on chain | not covered |
 |---|---|---|---|
@@ -311,16 +316,16 @@ Sym = Symbol). "random sequence only" is explained at the top.
 | Unknown flag bits refused | `a_standing_order_is_set_and_cleared_...` | `a_transfer_is_proven_by_a_merkle_event_...` | |
 | Standing orders: each party its own bit; cover transfers out; kept at zero | the four `a_standing_order_*` tests, `the_sender_of_a_transfer_that_waits_...` | `a_transfer_is_proven_by_a_merkle_event_...`; VS `a_payer_with_a_standing_order_on_its_fuel_is_settled`; "kept at zero by an order": random sequence only | |
 | `setOrder` opening a row (trustee only, the offer's terms or the given ones) | `only_the_trustee_creates_...`, `an_escrow_is_not_set_up_on_terms_its_trustees_offer_denies` | random sequence only (every directed chain test calls `setOrder` on a row that exists) | directed chain test |
-| Offers (`setOffer`: what can be offered, reserved kinds, an open row keeps its terms) | `an_offer_names_who_may_withdraw_...`, `the_kinds_the_rule_does_not_use_...` | set and read back: `reads_for_other_services`, Sym; the refusals: random sequence only | |
+| Offers (`setOffer`: what can be offered, reserved kinds, an open row keeps its terms) | `an_offer_names_who_may_withdraw_...`, `the_kinds_the_rule_does_not_use_...` | set and read back: `reads_for_other_services`; the refusals: random sequence only | |
 | Deposit with expected terms (`deposit`) | `a_deposit_that_states_its_terms_is_refused_where_the_rows_differ` | none | not on chain at all |
 | Accepting A: `accept`, a claim does not accept, twice is nothing | `a_first_payment_...`, `an_account_that_has_not_accepted_...` | `the_issuer_is_an_account_...` | "twice emits nothing" on chain is random sequence only |
 | Accepting B: trustees must have accepted (`setOffer`, `setOrder`, opening a row) | `an_account_that_has_not_accepted_...`, `the_totals_add_up_...` | `setState` and a claim refused: `the_issuer_is_an_account_...`; `setOffer` / `setOrder` / opening refused: random sequence only | |
-| Accepting C: `setHolder`, `approves-holders`, `open-to-all` | `the_issuer_approves_or_rejects_an_account_in_advance_...` | `the_issuer_is_an_account_...` | |
+| Accepting C: `allowHolder`, `denyHolder`, `forgetHolder`, `approves-holders`, `open-to-all` | `the_issuer_approves_or_rejects_an_account_in_advance_...` | `the_issuer_allows_denies_and_forgets_a_holder`, `the_issuer_is_an_account_...` | |
 | Accepting C: the callback `holderAsks` | the same test, against a function in the model | only the case of a plain-account issuer, where the call cannot be made (any error) | an issuer SERVICE that answers |
 | Accepting D: a rejection does nothing to what is held | `the_issuer_approves_or_rejects_...` | random sequence only | |
 | Accepting E: `setState` | `a_state_is_the_accounts_own_and_is_told_to_it_alone` (`core/src/tests.rs`) | `reads_for_other_services`, `the_issuer_is_an_account_...` | |
-| Accepting F: `genesis.welcome` accepts nothing for the account; the welcome balance waits | none (it is another service) | Gen `a_new_account_is_funded_and_can_act` (no balance row and 0 after `welcome`; the waiting row under genesis on the waiting terms; `accept` and the claim by the account) | |
-| The issuer is the creator, for good; no NFT | `the_issuer_is_the_account_that_created_the_token_for_good` | `the_chain_agrees_with_the_model` (`getToken().issuer` after every create), `the_issuer_is_an_account_...`; Sym `a_token_and_its_symbol_in_one_action` | |
+| Accepting F: nothing is accepted for a new account at sign-up | none (it is another service) | none in Genesis now: `genesis` has no `welcome` action and the test `a_new_account_is_funded_and_can_act` is gone (a new account is given what its invite carries) | a chain test of it in the package that funds a new account |
+| The issuer is the creator, for good; no NFT | `the_issuer_is_the_account_that_created_the_token_for_good` | `the_chain_agrees_with_the_model` (`getToken().issuer` after every create), `the_issuer_is_an_account_...` | |
 | issuer-sees-all: fixed at creation; `getBalance` / `getEscrow`; audiences | `whether_the_issuer_sees_all_is_given_at_creation_...` | `the_issuer_is_an_account_...`, `reads_for_other_services` | |
 | Queries `holders`, `tokenHistory`, `address`, `issuedTokens`, `holder` | lists only: `the_tokens_an_account_issues_are_listed_from_their_creation` (`core/src/tests.rs`) | `the_issuer_is_an_account_...` | |
 | Events: history `transferred`, two per waiting transfer, linked by the escrow | `a_transfer_that_waits_is_two_transfers_...`, `memo_and_data_are_in_no_row` | `memo_and_data_..._are_linked`, `history_keeps_a_waiting_transfers_own_tag_...`, `a_new_accounts_history_...`, `one_accounts_activity_...` | |
@@ -333,8 +338,11 @@ Sym = Symbol). "random sequence only" is explained at the top.
 | Billing: fuel deposit | none | VS `metering` and most of `chain.rs`; Gen | |
 | Billing: settlement | none | VS `chain.rs`, `trace_size.rs`, `differential.rs` | |
 | Billing: `init_billing` refusals | none | VS `billing_takes_only_...`: neither right given up, only `unrecallable`, only `unfreezable` | a fee receiver that does not exist; a token that does not exist; a sender that is not the service; `may_proxy` and `uncancellable` (not built) |
-| The network token (PSI) | none | Gen, both tests | that `approves-holders` and `issuer-sees-all` are off is not asserted |
-| Symbol: who names a token | `a_tokens_symbol_is_what_the_symbol_service_says_...` (`core/src/tests.rs`) | Sym `a_symbol_goes_on_a_token_and_comes_off`, `a_token_and_its_symbol_in_one_action` | |
+| The network token (`psi`, issued by the account `psi`) | none | Gen, all three tests | that `approves-holders` and `issuer-sees-all` are off is not asserted |
+| The name: the issuer names its token once, unique for the issuer; what the token is called | `an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike` (`core/src/tests.rs`); the rule and what is typed: `core/src/name.rs` (`how_a_token_is_called`, `what_a_person_types_for_a_token_is_what_it_is_called`, `what_an_issuer_may_call_a_token`, `a_number_that_is_no_names_code_has_no_text`) | `an_issuer_names_its_token_and_a_page_reads_what_it_is_called` | |
+| The icon: a content id the issuer sets, replaces and removes | `an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes` (`core/src/tests.rs`) | `a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes` | that the content store has the file (the service does not ask) |
+| Settings by bit value (`setTokenConf`) | `a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off` (`core/src/tests.rs`) | `a_setting_is_turned_on_by_its_bit_value_as_create_with_takes_it` | |
+| The interface's named bytes (`Kind`, `TransferFlags`, `Terms`, `Orders`, `TokenSettings`, `Proxies`); the record's 128-bit volumes | none | `the_bytes_of_the_interface_have_names_and_are_one_byte`, `a_volume_above_64_bits_is_one_number_in_the_tokens_record` | |
 | Issuer overrides (DESIGNED, NOT BUILT) | none | none | all of it |
 | Cancelling an issuance (DESIGNED, NOT BUILT) | none | none | all of it |
 
@@ -376,11 +384,8 @@ Sym = Symbol). "random sequence only" is explained at the top.
    rejection in advance leaving a holder as it was; the two refusals of a stranger's
    deposit into an escrow; an escrow with `WAIT`; the per-kind table.
 10. The network token's `approves-holders` and `issuer-sees-all` being off are not
-    asserted. (`genesis.welcome` makes no acceptance any more; that no `Accepted` event
-    is emitted for the new account is asserted by its having no balance row.)
-11. **Genesis's two chain tests are in no ctest target**
-    (`packages/CMakeLists.txt` registers Tokens, Symbol, Nft, VirtualServer and others,
-    not Genesis), so a full `ctest` run does not run them.
+    asserted. (`genesis` has no `welcome` action any more.)
+11. (Answered: Genesis's chain tests, three now, run as ctest `rs-test-Genesis`.)
 12. **`README.md`'s "Testing" table is out of date** against the sources: it names
     tests that no longer exist (`to_a_balance_that_asks_it_waits_and_the_default_is_to_ask`)
     and mentions recall.
@@ -410,7 +415,7 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 | Cancel and sweep end to end: who may cancel; every action refused afterwards (holder, stranger, issuer, base actions); reads still answer; the issuer sweeps before the deadline, a stranger is refused; after it a stranger sweeps rows, the offer, the holder record and the record; leftovers under the number swept by anybody; a number that never was refused; the next token gets a new number | `issuer_tests::a_cancelled_token_moves_no_more_and_is_swept` | done |
 | What a stranger who sweeps is paid, with billing on | `VirtualServer`: `whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees` | done: 768 bytes freed (eight rows of 96) credit the sweeper 266,068 (what billing quotes: the refund less the half billing keeps); its transaction costs 64,062; net +202,009 units of fuel |
 | The model == chain property test with proxied tokens, cancel and sweep (the model's handler on every issuing account, `ti-fuzz`) | `tests::the_chain_agrees_with_the_model` | done: 621 actions succeeded on both, 121 questions put to issuers |
-| A ctest target for Genesis's two chain tests | `packages/CMakeLists.txt`: `rs-test-Genesis` | done |
+| A ctest target for Genesis's chain tests | `packages/CMakeLists.txt`: `rs-test-Genesis` | done |
 | A trustee's own query service reads its rows and their stored transfers (#2410) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain `issuer_tests::a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with the test trustee `ti-hold` and `r-ti-hold` (in TestIssuers) | done |
 
 Not done, or limited:
@@ -462,8 +467,8 @@ Chain tests through the tester. The test names and commands are verified from
 and from `wasm/packages/CTestTestfile.cmake` in the build tree:
 
 ```sh
-# ctest names: rs-test-Tokens, rs-test-Symbol, rs-test-VirtualServer (also rs-test-Nft, rs-test-Credentials)
-ctest --test-dir ~/psibase-t2-build/cmake -R '^rs-test-(Tokens|Symbol|VirtualServer)$'
+# ctest names: rs-test-Tokens, rs-test-Genesis, rs-test-VirtualServer (also rs-test-Nft, rs-test-Credentials)
+ctest --test-dir ~/psibase-t2-build/cmake -R '^rs-test-(Tokens|Genesis|VirtualServer)$'
 # what rs-test-Tokens runs (verbatim from the build tree):
 ~/psibase-t2-build/cmake/rust/release/cargo-psibase test \
   --manifest-path ~/psibase-t2/packages/user/Tokens/service/Cargo.toml \
@@ -489,7 +494,6 @@ cd packages/user/Tokens/core && cargo test --release --target <host>            
   --manifest-path ~/psibase-t2/packages/user/Tokens/service/Cargo.toml \
   --target-dir ~/psibase-t2/packages/user/target \
   --psitest=$HOME/psibase-t2-build/cmake/psitest [issuer_tests | <test name>]      # 22 of 23; the footprint test fails
-# the same command with packages/user/Symbol/service/Cargo.toml                     # 7 passed
 # the same command with packages/user/Genesis/service/Cargo.toml                    # 2 passed
 # the same with packages/system/VirtualServer/service/Cargo.toml and --target-dir packages/system/target
 #   (after `ninja`, which rebuilds the Tokens package it installs)                 # 26 passed, the differential test SKIPPED (no baseline set)
