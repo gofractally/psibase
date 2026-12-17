@@ -1,6 +1,8 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { useRef, useState } from "react";
+
+import { type NeedsUser, needsUser } from "@psibase/common-lib";
 import { Link } from "react-router-dom";
 
 import { AmountDialog } from "@/components/amount-dialog";
@@ -44,7 +46,7 @@ import {
     zHolderPage,
     zHolderStanding,
 } from "@/lib/schemas";
-import { callWallet, callWalletAs } from "@/lib/plugin";
+import { callWallet, callWalletAs, walletPlugin } from "@/lib/plugin";
 import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
 
 import {
@@ -747,15 +749,24 @@ const Holders = ({
                 await callWallet("holder", { token: token.id, account: name }),
             ),
     });
-    const setFlag = useCommand(commands.setFlag, {
+    const setFlag = useCommand(commands.setApprovesHolders, {
         toast: { loading: "Saving", success: "Saved", error: "Could not save" },
         onSuccess: onChanged,
     });
-    const setHolder = useCommand(commands.setHolder, {
+    // Three commands, one for each thing an issuer says of an account.
+    const saying = {
         toast: { loading: "Saving", success: "Saved", error: "Could not save" },
         onSuccess: () => void recorded.refetch(),
-    });
-    const busy = setHolder.isPending || !named || !recorded.isSuccess;
+    };
+    const allowHolder = useCommand(commands.allowHolder, saying);
+    const denyHolder = useCommand(commands.denyHolder, saying);
+    const forgetHolder = useCommand(commands.forgetHolder, saying);
+    const busy =
+        allowHolder.isPending ||
+        denyHolder.isPending ||
+        forgetHolder.isPending ||
+        !named ||
+        !recorded.isSuccess;
     const now = recorded.data;
 
     return (
@@ -785,11 +796,7 @@ const Holders = ({
                             checked={token.approvesHolders}
                             disabled={setFlag.isPending}
                             onCheckedChange={(on) =>
-                                setFlag.mutate([
-                                    token.id,
-                                    "approves-holders",
-                                    on,
-                                ])
+                                setFlag.mutate([token.id, on])
                             }
                         />
                     </div>
@@ -809,12 +816,9 @@ const Holders = ({
                             <Button
                                 variant="outline"
                                 disabled={busy || now === "approved"}
+                                data-testid="holder-allow"
                                 onClick={() =>
-                                    setHolder.mutate([
-                                        token.id,
-                                        name,
-                                        "approved",
-                                    ])
+                                    allowHolder.mutate([token.id, name])
                                 }
                             >
                                 Approve
@@ -822,12 +826,9 @@ const Holders = ({
                             <Button
                                 variant="outline"
                                 disabled={busy || now === "rejected"}
+                                data-testid="holder-deny"
                                 onClick={() =>
-                                    setHolder.mutate([
-                                        token.id,
-                                        name,
-                                        "rejected",
-                                    ])
+                                    denyHolder.mutate([token.id, name])
                                 }
                             >
                                 Reject
@@ -835,8 +836,9 @@ const Holders = ({
                             <Button
                                 variant="ghost"
                                 disabled={busy || now === "none"}
+                                data-testid="holder-forget"
                                 onClick={() =>
-                                    setHolder.mutate([token.id, name, "none"])
+                                    forgetHolder.mutate([token.id, name])
                                 }
                             >
                                 Clear
@@ -1216,13 +1218,20 @@ const IconUpload = ({
 }) => {
     const input = useRef<HTMLInputElement>(null);
     const [file, setFile] = useState<File | null>(null);
+    // The Files app's question, where it must be answered first: the
+    // image is kept in the account's own files, and the first time Files
+    // asks the person to let the wallet keep files there.
+    const [need, setNeed] = useState<NeedsUser | null>(null);
 
+    // THE PLUGIN DOES THE STORING (`set_icon`): the page hands it the
+    // image's bytes and its type, and names no address.
     const setIcon = useCommand(commands.setIcon, {
         toast: {
             loading: "Uploading the icon",
             success: "Icon set",
             error: "Could not set the icon",
         },
+        onError: (error) => setNeed(needsUser(error)),
         onSuccess: () => {
             setFile(null);
             if (input.current) input.current.value = "";
@@ -1267,12 +1276,13 @@ const IconUpload = ({
                     onClick={async () => {
                         if (!file || problem !== null) return;
                         const image = new Uint8Array(await file.arrayBuffer());
+                        setNeed(null);
                         setIcon.mutate([token.id, image, file.type]);
                     }}
                 >
                     Upload
                 </Button>
-                {token.iconHash !== "" && (
+                {token.icon !== "" && (
                     <Button
                         variant="ghost"
                         disabled={busy}
@@ -1282,6 +1292,27 @@ const IconUpload = ({
                     </Button>
                 )}
             </div>
+            {need && (
+                <div
+                    className="bg-muted/50 space-y-2 rounded-md border p-3"
+                    data-testid="icon-needs-you"
+                    data-app={need.app}
+                >
+                    <p className="text-sm">{need.sentence}</p>
+                    <p className="text-muted-foreground text-sm">
+                        Nothing was stored. Once you have answered, choose
+                        the image and upload it again.
+                    </p>
+                    <Button
+                        type="button"
+                        size="sm"
+                        data-testid="icon-decide"
+                        onClick={() => walletPlugin().proceed(need)}
+                    >
+                        Answer in @{need.app}
+                    </Button>
+                </div>
+            )}
             <p
                 className={
                     problem
@@ -1293,7 +1324,7 @@ const IconUpload = ({
                     ? `${problem} (${formatBytes(file!.size)})`
                     : file
                       ? `${file.name}, ${formatBytes(file.size)}`
-                      : `PNG, JPEG or WebP, at most ${formatBytes(MAX_ICON_BYTES)}. Anyone can see it.`}
+                      : `PNG, JPEG or WebP, at most ${formatBytes(MAX_ICON_BYTES)}. It is kept in your own files, where anyone can see it; the first time, Files asks you to let the wallet keep it there.`}
             </p>
         </div>
     );
@@ -1332,7 +1363,8 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             refresh();
         },
     });
-    const setFlag = useCommand(commands.setFlag, {
+    // Given up for good: there is nothing here that turns one off again.
+    const giveUp = useCommand(commands.giveUp, {
         toast: {
             loading: "Saving",
             success: "Saved",
@@ -1354,7 +1386,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     return (
         <Card data-testid="owned-token" data-token={token.id}>
             <CardHeader className="flex flex-row items-center gap-3">
-                <TokenIcon tokenId={token.id} iconHash={token.iconHash} />
+                <TokenIcon tokenId={token.id} icon={token.icon} />
                 <CardTitle className="flex-1">
                     <Link to={`/token/${token.id}`} className="hover:underline">
                         <TokenName tokenId={token.id} />
@@ -1523,14 +1555,10 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                             <AlertDialogCancel>Not now</AlertDialogCancel>
                             <AlertDialogAction
                                 variant="destructive"
-                                disabled={setFlag.isPending}
+                                disabled={giveUp.isPending}
                                 onClick={(e) => {
                                     e.preventDefault();
-                                    setFlag.mutate([
-                                        token.id,
-                                        confirming,
-                                        true,
-                                    ]);
+                                    giveUp.mutate([token.id, confirming]);
                                 }}
                             >
                                 {PERMANENT[confirming].confirm}

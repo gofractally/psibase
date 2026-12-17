@@ -14,13 +14,19 @@
 //     record of the user's press (`first_time`, `first_approved`). This
 //     page never works it out from anything else.
 
+import { NO_TAG, tagOf } from "../lib/addresses";
+
 /** Where funds are, as the token service addresses them. */
 export type Address = {
     trustee: string;
     beneficiary: string;
     kind: number;
-    /** Empty, or 32 hex digits. */
-    tag: string;
+    /**
+     * The tag, as the plugin wrote it: a number of 64 bits, 0 for none (a
+     * bare number up to 2^53 - 1, else its decimal digits in a string).
+     * Read with `tagOf` only: never as a float.
+     */
+    tag: number | string;
     /** The tag as the name it is, when it is one (the plugin's word); else empty. */
     name: string;
 };
@@ -238,16 +244,20 @@ export const sender = (ask: Requested): string | undefined =>
 
 /** An account's own balance: itself as both, no type, no tag. */
 const isOwn = (a: Address) =>
-    a.trustee === a.beneficiary && a.kind === 0 && a.tag === "";
+    a.trustee === a.beneficiary && a.kind === 0 && tagOf(a.tag) === NO_TAG;
 
 /**
  * How a sub-account is called. Its name is its tag (the owner's rule: the
  * name is kept where the hash would be), and the PLUGIN says which tags
  * are names (`name`): one rule, in one place. A tag that is no name is
- * told apart by its first digits.
+ * told apart by its number, whole and in decimal digits (never hex, never
+ * cut short: two tags that differ in their last digit are two accounts).
  */
-const called = (a: Address): string =>
-    a.name ? ` “${a.name}”` : a.tag ? ` ${a.tag.slice(0, 8)}…` : "";
+const called = (a: Address): string => {
+    if (a.name) return ` “${a.name}”`;
+    const tag = tagOf(a.tag);
+    return tag === undefined || tag === NO_TAG ? "" : ` tagged ${tag}`;
+};
 
 /**
  * A sentence in which the account names are marked, so that the page shows

@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useCommand } from "@/hooks/use-command";
-import { FIRST_TRUSTEE_KIND, tagOfName } from "@/lib/addresses";
+import { FIRST_TRUSTEE_KIND, typedTag } from "@/lib/addresses";
 import { type TermsArg, commands } from "@/lib/commands";
 import { ACCOUNT_PATTERN } from "@/lib/wallet";
 
@@ -53,15 +53,18 @@ export const SetUpEscrow = ({
 
     const who = beneficiary.trim();
     const kindNumber = /^\d{1,3}$/.test(kind.trim()) ? Number(kind) : NaN;
-    const tag = tagOfName(name);
+    // A tag as a person types one: nothing, a number, or a name (which is
+    // put in lower case as it is typed). The sentence for anything else
+    // is the plugin's.
+    const { tag, problem: tagProblem } = typedTag(name);
     const problem = !ACCOUNT_PATTERN.test(who)
         ? who === ""
             ? null
             : "That is not an account's name."
         : !(kindNumber >= FIRST_TRUSTEE_KIND && kindNumber <= 255)
           ? `A kind of your own is a number from ${FIRST_TRUSTEE_KIND} to 255.`
-          : tag === undefined
-            ? "A tag is a name of at most 16 bytes, or 32 hex digits."
+          : tagProblem !== undefined
+            ? `${tagProblem[0].toUpperCase()}${tagProblem.slice(1)}.`
             : !terms.trusteeWithdraws && !terms.beneficiaryWithdraws
               ? "Somebody has to be able to take the funds out: you, the beneficiary, or both."
               : !order && !terms.keptAtZero
@@ -139,12 +142,14 @@ export const SetUpEscrow = ({
                     />
                 </div>
                 <div className="space-y-1.5">
-                    <Label htmlFor="set-up-tag">Tag (optional name)</Label>
+                    <Label htmlFor="set-up-tag">Tag (optional: a name or a number)</Label>
                     <Input
                         id="set-up-tag"
                         value={name}
-                        onChange={(e) => setName(e.target.value)}
+                        onChange={(e) => setName(e.target.value.toLowerCase())}
                         autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
                     />
                 </div>
             </div>

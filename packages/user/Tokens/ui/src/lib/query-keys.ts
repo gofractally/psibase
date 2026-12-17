@@ -1,3 +1,5 @@
+import type { Tag } from "./addresses";
+
 type QueryKeyGenerator<Prefix extends string = string> = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ...args: any[]
@@ -43,7 +45,7 @@ const QueryKey = {
             trustee: string;
             beneficiary: string;
             kind: number;
-            tag: string;
+            tag: Tag;
         },
     ) =>
         [
@@ -68,7 +70,7 @@ const QueryKey = {
             trustee: string;
             beneficiary: string;
             kind: number;
-            tag: string;
+            tag: Tag;
         },
     ) =>
         [

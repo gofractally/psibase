@@ -25,7 +25,7 @@ const token = (id: number, label: string) => ({
     issued: "0",
     retired: "0",
     maxIssued: "1",
-    iconHash: "",
+    icon: "",
 });
 
 describe("a token's name, as every screen shows it", () => {

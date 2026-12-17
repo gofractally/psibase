@@ -1,37 +1,38 @@
 import { useState } from "react";
 
+import { iconAddress } from "@/lib/host";
 import { tokenInitial } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
 
 interface Props {
     tokenId: number;
-    /** Hex sha-256 of the icon; empty or absent for none. */
-    iconHash?: string;
+    /** The text of the icon's content id (`TokenInfo.icon`); empty or absent for none. */
+    icon?: string;
     className?: string;
 }
 
 /**
- * A token's icon, from this app's own site. Without one (or if it does
+ * A token's icon, loaded from the Files host by its content id
+ * (`iconAddress`). Without one (or if it does
  * not load): a disc in the token's own colour with the first letter of
  * its name (of what its issuer named it), or its
  * number if it has neither.
  */
-export const TokenIcon = ({ tokenId, iconHash, className }: Props) => {
+export const TokenIcon = ({ tokenId, icon, className }: Props) => {
     const [failed, setFailed] = useState<string | null>(null);
     const base = cn(
         "flex size-9 shrink-0 items-center justify-center rounded-full",
         className,
     );
 
-    if (iconHash && iconHash !== failed) {
+    if (icon && icon !== failed) {
         return (
             <img
-                // The query only gives each version of the icon its own
-                // address, so a replaced image is not shown from cache.
-                src={`/icon/${tokenId}?v=${iconHash}`}
+                src={iconAddress(icon)}
                 alt=""
-                onError={() => setFailed(iconHash)}
+                data-testid="token-icon-image"
+                onError={() => setFailed(icon)}
                 className={cn(base, "object-cover")}
             />
         );

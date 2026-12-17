@@ -133,7 +133,6 @@ fn form_says(form: &api::Form) -> Vec<String> {
         &form.action,
         &decline,
     ]));
-    says.extend(form.confirm.iter().filter(|line| !line.is_empty()).cloned());
     says.extend(form.offers.iter().map(|o| o.label.clone()));
     says
 }
@@ -259,13 +258,13 @@ fn rows() -> Vec<Value> {
         }),
     );
     add(
-        "a sub-account an older wallet made, its tag not a name",
+        "a sub-account whose tag is not a name",
         show::account_row(AccountFacts {
-            name: "9f86d081…",
+            name: "11495104353665842533",
             named: false,
             ..account(
                 Address {
-                    tag: "9f86d081884c7d659a2feaa0c55ad015".into(),
+                    tag: group_cases::NO_NAME_TAG,
                     name: String::new(),
                     ..sub("x", api::sub_account::PASSING)
                 },
@@ -331,7 +330,7 @@ fn waiting() -> Vec<Value> {
         debitor: if incoming { "alice" } else { "bob" }.into(),
         amount: "5.0000".into(),
         memo: "for lunch, thanks @carol".into(),
-        tag: "000000000000000000000000000000a7".into(),
+        tag: 0xa1,
         incoming,
         frozen: false,
         settling: None,
@@ -903,7 +902,7 @@ fn activity() -> Vec<Value> {
         memo: "thanks".into(),
         sent_memo: "for lunch".into(),
         from_kind: 1,
-        waiting_tag: "000000000000000000000000000000a7".into(),
+        waiting_tag: 0xa1,
         by: "alice".into(),
         ..movement(
             "debited",
@@ -1369,9 +1368,31 @@ fn forms() -> Vec<Value> {
         },
         &a,
     );
+    // The name rule, said by the form before anything is sent (the API's
+    // two sentences); capitals are not a problem: the name is lower-cased.
     add(
-        "a new sub-account whose name is too long",
-        named(kind::NEW_ACCOUNT, "a name that is far too long", "1"),
+        "a new sub-account whose name has a space",
+        named(kind::NEW_ACCOUNT, "my savings", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name is in another script",
+        named(kind::NEW_ACCOUNT, "épargne", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name has 19 characters",
+        named(kind::NEW_ACCOUNT, "abcdefghijklmnopqrs", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name does not fit 64 bits",
+        named(kind::NEW_ACCOUNT, "q9q9q9q9q9q9q9q9q9", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name was typed with capitals",
+        named(kind::NEW_ACCOUNT, "Savings", "1"),
         &a,
     );
     add(
@@ -1457,14 +1478,14 @@ fn forms() -> Vec<Value> {
     );
     add(
         "the name of a sub-account made elsewhere",
-        named(kind::NAME_ACCOUNT, "old savings", ""),
+        named(kind::NAME_ACCOUNT, "old-savings", ""),
         &a,
     );
     // A waiting transfer's own, and what may be offered beside it.
     let row = |kind_: &str, from_now_on: bool| Draft {
         token: 1,
         account: "bob".into(),
-        tag: "000000000000000000000000000000a7".into(),
+        tag: "161".into(),
         from_now_on,
         ..Draft::of(kind_)
     };
@@ -1481,7 +1502,7 @@ fn forms() -> Vec<Value> {
                 (
                     1,
                     "bob".to_string(),
-                    format!("{i:032x}"),
+                    i as u64 + 1,
                     "1.0000".to_string(),
                 )
             })
@@ -2118,7 +2139,7 @@ fn links() -> Vec<Value> {
         ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=12.50".into()),
         ("/withdraw".into(), "custodian=exchange&kind=255&token=psi".into()),
         ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=1e9".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory".into()),
+        ("/deposit".into(), "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory".into()),
         ("/deposit".into(), "kind=16&token=3".into()),
         ("/deposit".into(), "custodian=NOT+AN+ACCOUNT&kind=16&token=3".into()),
         ("/deposit".into(), "custodian=exchange&kind=16".into()),
@@ -2142,6 +2163,10 @@ fn links() -> Vec<Value> {
         ("/token/3".into(), String::new()),
         ("/token/3/exchange/16".into(), String::new()),
         ("/token/psi".into(), String::new()),
+        ("/token/mybank.usd-savings".into(), String::new()),
+        ("/token/a--b".into(), String::new()),
+        ("/send".into(), "to=bob&token=alice.%233".into()),
+        ("/send".into(), "to=bob&token=a--b".into()),
         ("/nowhere".into(), String::new()),
     ];
     for kind_ in [

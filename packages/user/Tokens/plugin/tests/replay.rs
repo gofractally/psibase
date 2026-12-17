@@ -102,7 +102,7 @@ fn recorded_events_take_the_first_query_to_the_last() {
         eprintln!("{user:>8} watching {watch:?}: {applied} events applied, views agree");
     }
     // The recording has to have exercised the stream, not just sat there.
-    // Of the twelve kinds: all but the two of an icon and the symbol
+    // Of its kinds: all but the two of an icon
     // (a token created, its flags, a movement, supply, an offer, a state,
     // what an issuer recorded for an account, an address's orders, an
     // acceptance).

@@ -23,7 +23,7 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       the permission is kept, shown and revoked; and the same without a
       view to present (the request stays on record, the caller asks again)
   C4  the wallet complete: a token created with its issuer's name of it,
-      minted, sent, taken back; its icon (through sites' plugin); a token accepted
+      minted, sent, taken back; its icon (stored in the Files app); a token accepted
       and the issuer's say over its holders; standing permissions
       for another app (the echo plugin as a "shop") and its read of the
       balances, each asked of the wallet and DECIDED IN THE WALLET'S OWN
@@ -263,8 +263,8 @@ def welcome(name):
     (`genesis.release`). They wait, held by genesis, until the account
     accepts PSI and claims them (`User.claim_welcome`)."""
     push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
-           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': name, 'kind': 31, 'tag': ''},
+           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
+                    'to': {'trustee': 'vserver', 'beneficiary': name, 'kind': 31, 'tag': '0'},
                     'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}},
           {'sender': 'prod', 'service': 'genesis', 'method': 'release',
            'data': {'to': name, 'amount': {'value': 1000000}}}])
@@ -538,7 +538,7 @@ def until(session, wanted, what, seconds=30):
 
 def give(account, units):
     """A transfer from the treasury, made with the `psibase` tool."""
-    own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': ''}
+    own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': '0'}
     push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
            'data': {'token_id': 1, 'from': own('prod'), 'to': own(account), 'amount': {'value': units},
                     'memo': 'from the treasury', 'data': '', 'flags': 0, 'terms': 0}}])
@@ -861,6 +861,12 @@ def log_of(user):
     return open(user.home + '/dev.log').read()
 
 
+def content_id_text(handle):
+    """A content id's text: `b`, then its bytes in base32, lower case, no padding."""
+    import base64
+    return 'b' + base64.b32encode(handle).decode().lower().rstrip('=')
+
+
 def until_token(session, token, wanted, what, seconds=30):
     end = time.time() + seconds
     while True:
@@ -876,7 +882,7 @@ def until_token(session, token, wanted, what, seconds=30):
 
 
 def c4_issuer(alice, bob):
-    print('C4: the issuer; a token\'s name, its icon through another app\'s plugin, and ownership')
+    print('C4: the issuer; a token\'s name, its icon kept in the Files app, and ownership')
     # Commands that cross apps are approved beforehand here (--yes).
     a, b = alice.session(yes=True), bob.session(yes=True)
     check(a.call('issued_tokens', PAGE)['edges'] == [], 'alice issues no token')
@@ -919,15 +925,29 @@ def c4_issuer(alice, bob):
     check(peeked[0] is False and 'may not read the NFTs offered to you or by you' in peeked[1],
           'nft\'s plugin refuses another app\'s plugin (shop) the NFTs on offer to her: %s' % peeked[1])
 
-    # An icon: bytes as hex in JSON; stored through sites' plugin.
+    # An icon: bytes as hex in JSON. The image is stored in the Files app,
+    # in the wallet's folder of alice's own files (apps/tokens/icons/<token>),
+    # and the token is given its handle: the 36 bytes of the content id.
+    # Room in her files is hers to give, in the Files app's own view.
     png = b'\x89PNG\r\n\x1a\n' + b'0' * 40
+    check(a.call('token', {'id': token})['icon'] == '', 'a token without an icon: no bytes')
+    alice.call('ipfs', 'app_set_quota', {'app': 'tokens', 'quota': 1048576}, yes=True)
     a.call('set_icon', {'token': token, 'image': png.hex(), 'mime': 'image/png'})
-    check('sites.storesys + tokens.seticon + sites.remove' in log_of(alice),
-          'set_icon: sites.storeSys + tokens.setIcon + sites.remove, one transaction')
-    check(len(a.call('token', {'id': token})['icon_hash']) == 64, 'the token has an icon')
+    log = log_of(alice).lower()
+    check('tokens.seticon' in log and 'sites.storesys' not in log,
+          'set_icon: the image goes to the Files app (ipfs), then tokens.setIcon; nothing is stored through sites')
+    handle = bytes.fromhex(a.call('token', {'id': token})['icon'])
+    check(len(handle) == 36, 'the token has an icon: a handle of 36 bytes (%d)' % len(handle))
+    image = CHAIN + '-icon-c4.png'
+    open(image, 'wb').write(png)
+    named = subprocess.run([PSIBASE, 'files', 'id', image], check=True, stdout=subprocess.PIPE, encoding='utf-8').stdout.split()[0]
+    os.remove(image)
+    check(content_id_text(handle) == named,
+          'the handle is the content id of the image\'s bytes (%s): a page loads it from https://ipfs.<network>/ipfs/%s' % (named, named))
     check(a.fails('set_icon', {'token': token, 'image': (b'x' * 40000).hex(), 'mime': 'image/png'}) is not None, 'an icon over 32 KiB is refused')
+    check(bytes.fromhex(a.call('token', {'id': token})['icon']) == handle, 'and the icon it had stays')
     a.call('remove_icon', {'token': token})
-    check(a.call('token', {'id': token})['icon_hash'] == '', 'remove_icon')
+    check(a.call('token', {'id': token})['icon'] == '', 'remove_icon: no bytes again')
     stray = alice.clpsi('call', 'sites', 'store', json.dumps({'tx': 1, 'path': '/x', 'mime': 'text/plain', 'content': '00'}), ok=False)
     check(stray.returncode != 0 and 'called by a plugin' in stray.stderr, 'sites\' store is another plugin\'s to call, not a view\'s')
 
@@ -941,11 +961,14 @@ def c4_issuer(alice, bob):
     b.call('set_token_state', {'token': token, 'state': 'accept'})
     a.call('send', {'token': token, 'to': 'bob', 'amount': '10', 'memo': '', 'require_ack': False})
     until_token(b, token, '10.00', 'send: bob has 10.00 alice.gold')
-    bobs = {'trustee': 'bob', 'beneficiary': 'bob', 'kind': 0, 'tag': '', 'name': ''}
+    bobs = {'trustee': 'bob', 'beneficiary': 'bob', 'kind': 0, 'tag': 0, 'name': ''}
     a.call('take', {'token': token, 'from': bobs, 'amount': '4', 'memo': 'back', 'destroy': False})
     until_token(b, token, '6.00', 'take: the issuer took 4.00 back')
     a.call('set_flag', {'token': token, 'flag': 'unrecallable', 'enabled': True})
     check(a.call('token', {'id': token})['unrecallable'], 'set_flag: unrecallable')
+    refusal = a.fails('set_flag', {'token': token, 'flag': 'unrecallable', 'enabled': False})
+    check(refusal and 'cannot be turned off again' in refusal and a.call('token', {'id': token})['unrecallable'],
+          'set_flag: a right given up is not turned off again, said in words: %s' % refusal)
     check(a.fails('take', {'token': token, 'from': bobs, 'amount': '1', 'memo': '', 'destroy': False}) is not None, 'which the chain then refuses')
     failed = a.call('requests', {'page': {'first': 1}})['edges'][0]['node']
     check(failed['status'] == 'failed' and failed['kind'] == 'chain' and failed['error'],
@@ -986,13 +1009,15 @@ def c4_issuer(alice, bob):
                 raise AssertionError('%s: %s' % (what, got))
             time.sleep(0.5)
     stands(a, (False, 'none', False), 'acceptance: alice has not accepted bob\'s token, and nothing is recorded for her')
-    b.call('set_holder', {'token': theirs['id'], 'account': 'alice', 'standing': 'rejected'})
-    stands(a, (False, 'rejected', True), 'set_holder: bob rejected alice in advance, and she is told')
+    b.call('deny_holder', {'token': theirs['id'], 'account': 'alice'})
+    stands(a, (False, 'rejected', True), 'deny_holder: bob rejected alice in advance, and she is told')
     refusal = a.fails('accept_token', {'token': theirs['id']})
     check(refusal is not None and 'rejected' in str(refusal), 'accept_token: refused in the service\'s words: %s' % refusal)
     b.call('set_flag', {'token': theirs['id'], 'flag': 'approves-holders', 'enabled': True})
-    b.call('set_holder', {'token': theirs['id'], 'account': 'alice', 'standing': 'approved'})
-    stands(a, (False, 'approved', False), 'set_holder: bob approved alice')
+    b.call('forget_holder', {'token': theirs['id'], 'account': 'alice'})
+    stands(a, (False, 'none', False), 'forget_holder: what bob recorded for alice is taken away')
+    b.call('allow_holder', {'token': theirs['id'], 'account': 'alice'})
+    stands(a, (False, 'approved', False), 'allow_holder: bob approved alice')
     a.call('accept_token', {'token': theirs['id']})
     stands(a, (True, 'approved', False), 'accept_token: alice holds a balance of bob\'s token, empty')
     b.call('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': True})
@@ -1694,18 +1719,20 @@ def c12_navigation(alice):
 
 def c13_sub_accounts(alice):
     print('C13: sub-accounts: an amount set apart under a name, held by the user for themselves (tokens escrows alice.alice.<type>.<tag>)')
-    import hashlib
+
+    # THE NAME IS THE TAG: the tag is the name's 64-bit code, the same code
+    # a token's name has (psio::compress_name::name_to_number). The codes
+    # of the names this chapter uses, from that coder.
+    CODES = {'bare': 8432570, 'gift': 9232819, 'rent': 12590877}
+    # A tag that is no name's code (and past what a JSON number holds exactly).
+    NUMBERED = 17293822569102704647
 
     def tag_of(name):
-        """The name IS the tag: its bytes, zero padded to 16."""
-        return name.encode().ljust(16, b'\0').hex()
+        return CODES[name]
 
-    def hashed(name):
-        """What an older wallet made of a name."""
-        return hashlib.sha256(b'psibase sub-account' + name.encode()).digest()[:16].hex()
-
-    def own(kind=0, tag=''):
-        return {'trustee': 'alice', 'beneficiary': 'alice', 'kind': kind, 'tag': tag}
+    def own(kind=0, tag=0):
+        """An address as the service's action takes it: the tag in decimal digits, 0 for none."""
+        return {'trustee': 'alice', 'beneficiary': 'alice', 'kind': kind, 'tag': str(tag)}
 
     pem = alice.home + '/alice-sub.pem'
     open(pem, 'w').write(alice.export('alice', '--pem'))
@@ -1748,8 +1775,13 @@ def c13_sub_accounts(alice):
     check('tokens.setOffer + tokens.transfer' in log_of(alice) or 'tokens.setoffer + tokens.transfer' in log_of(alice).lower(),
           'of two actions: what alice offers for the type, then the transfer that opens it')
     rent = until_sub('rent', '10.0000', 'sub_accounts lists rent with 10.0000')
-    check(rent['named'] and rent['keep_when_empty'] and rent['tag'] == tag_of('rent') and rent['token'] == n('PSI'),
-          'by its name; its tag IS the name (%s): no hash' % rent['tag'])
+    check(rent['named'] and rent['keep_when_empty'] and int(rent['tag']) == tag_of('rent') and rent['token'] == n('PSI'),
+          'by its name; its tag is the name\'s code, a number (%s)' % rent['tag'])
+    # What is typed is lower-cased: `Rent` is the sub-account rent.
+    w.call('sub_deposit', {'token': 1, 'name': 'Rent', 'amount': '1'})
+    until_sub('rent', '11.0000', 'a capital typed is read as small: Rent is rent')
+    w.call('sub_withdraw', {'token': 1, 'name': 'rent', 'amount': '1'})
+    until_sub('rent', '10.0000', 'and taken out again')
     until(w, '%.4f' % (spendable - 10), 'what is in it is out of the spendable balance')
     line = [e['node'] for e in w.call('balances', PAGE)['edges'] if e['node']['token']['id'] == 1][0]
     check(line['held_for_me'] == '10.0000', 'and counted as held for alice: %s (the service counts it as held for others too: %s; the wallet shows it once)'
@@ -1792,31 +1824,34 @@ def c13_sub_accounts(alice):
     until_sub('rent', '0.0000', 'emptied, the kept one stays at 0.0000 (no action of the service removes it)')
     w.call('sub_deposit', {'token': 1, 'name': 'trip', 'amount': '2'})
     until_sub('trip', '2.0000', 'the one that was gone is made again by putting in (this device remembers its type)')
-    # A name that does not fit in 16 bytes is refused in words, and nothing is sent.
-    for name, why in (('seventeen bytes!!', '17 bytes long'), ('ééééééééé', '18 bytes long'), (' rent', 'no space at its beginning or end')):
+    # What is no name is refused in words, and nothing is sent: a space
+    # inside, another script, a digit first, 19 characters; and a name of
+    # the right shape whose code needs more than 64 bits.
+    not_a_name = '1 to 18 lower-case letters, digits and hyphens, starting with a letter'
+    for name, why in (('two words', not_a_name), ('ééé', not_a_name), ('1st', not_a_name), ('a' * 19, not_a_name),
+                      ('q9q9q9q9q9q9q9q9q9', 'too long to store')):
         error = w.fails('create_sub_account', {'token': 1, 'name': name, 'amount': '1', 'keep_when_empty': False})
         check(error and "a sub-account's name" in error and why in error, 'the name %r is refused in words: %s' % (name, (error or '')[:70]))
+    check(sorted(subs()) == ['rent', 'trip'], 'and none of them was made')
     # One made elsewhere (another device, which this one never heard of):
     # its name is read back from the ledger, with nothing kept here.
     check(raw(own(), own(16, tag_of('gift')), 30000).returncode == 0, 'a sub-account made elsewhere, by its tag')
     gift = until_sub('gift', '3.0000', 'made elsewhere, it is listed here BY ITS NAME, read from the chain')
-    check(gift and gift['named'] and gift['tag'] == tag_of('gift'), 'named, with no word of this device')
+    check(gift and gift['named'] and int(gift['tag']) == tag_of('gift'), 'named, with no word of this device')
     w.call('sub_withdraw', {'token': 1, 'name': 'gift', 'amount': '1'})
     until_sub('gift', '2.0000', 'and used by that name')
-    # One an OLDER wallet made (the tag a hash of the name) is listed by its
-    # tag's digits until its name is said; then by the name, kept here.
-    check(raw(own(), own(16, hashed('old')), 20000).returncode == 0, 'a sub-account an older wallet made, under a hash of its name')
+    # One whose tag is NO NAME'S CODE (made by something other than the
+    # wallet) is listed by its tag's number, in decimal digits, whole.
+    check(raw(own(), own(16, NUMBERED), 20000).returncode == 0, 'an escrow of alice\'s own under a tag that is no name')
     deadline = time.time() + 30
     while time.time() < deadline and not any(not n['named'] for n in subs().values()):
         time.sleep(0.4)
     unnamed = [n for n in subs().values() if not n['named']]
-    check(len(unnamed) == 1 and unnamed[0]['amount'] == '2.0000' and unnamed[0]['tag'] == hashed('old') and unnamed[0]['name'] == hashed('old')[:8] + '…',
-          'is listed by the first digits of its tag, which is not a name')
-    check(w.call('name_sub_account', {'token': 1, 'name': 'other'}) is False and w.call('name_sub_account', {'token': 1, 'name': 'old'}) is True,
-          'name_sub_account: the wrong name is not it; the right one is')
-    check(subs()['old']['named'], 'and it is listed by its name from then on')
-    w.call('sub_withdraw', {'token': 1, 'name': 'old', 'amount': '2'})
-    until_sub('old', '0.0000', 'and emptied by that name (its type is the one that stays at 0)')
+    check(len(unnamed) == 1 and unnamed[0]['amount'] == '2.0000' and int(unnamed[0]['tag']) == NUMBERED and unnamed[0]['name'] == str(NUMBERED),
+          'is listed by its tag\'s decimal number (%s), exact above 2^53, and said not to be a name' % (unnamed and unnamed[0]['name']))
+    check(w.call('name_sub_account', {'token': 1, 'name': 'other'}) is False and w.call('name_sub_account', {'token': 1, 'name': 'gift'}) is True,
+          'name_sub_account: a name alice has no sub-account under is not one; gift is')
+    check(raw(own(16, NUMBERED), own(), 20000).returncode == 0, 'and it is emptied as it was made, by the service\'s action')
     # The offer itself, for a type of the user's own.
     check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'terms': 35})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
     error = w.fails('set_offer', {'token': 1, 'kind': 2, 'terms': 35})
@@ -1866,7 +1901,7 @@ NO_REQUEST = 'no-request: there is no such request to decide here'
 
 def payment_requests(alice, bob):
     buy = {'token': 1, 'amount': '1.5', 'to': 'prod', 'memo': 'tea', 'method': 'mint', 'data': '00', 'standing': False, 'back': ''}
-    own = lambda account: {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '', 'name': ''}
+    own = lambda account: {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': 0, 'name': ''}
     one_transaction = 'tokens.transfer + nft.mint'
     sent = lambda: log_of(alice).count(one_transaction)
     shopper = alice.session('nft')                 # no view can be presented here

@@ -1,6 +1,31 @@
 // What the plugin returns, checked before it is shown.
 import { z } from "zod";
 
+import { tagOf } from "./addresses";
+import { iconOf } from "./host";
+
+/**
+ * A TAG, as the plugin writes one (a bare number up to 2^53 - 1, else its
+ * decimal digits in a string) and as the page holds it: its decimal
+ * digits, "0" for none (lib/addresses.ts). Never a float.
+ */
+export const zTag = z.union([z.number(), z.string(), z.bigint()]).transform((written, ctx) => {
+    const tag = tagOf(written);
+    if (tag === undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "not a tag" });
+        return z.NEVER;
+    }
+    return tag;
+});
+
+/**
+ * A TOKEN'S ICON, as the plugin writes it (the 36 bytes of the image's
+ * content id, in hex; empty for none) and as the page holds it: the
+ * content id's text, which is the image's name on the Files host
+ * (lib/host.ts, `iconAddress`); empty for none.
+ */
+export const zIcon = z.string().default("").transform(iconOf);
+
 export const zTokenInfo = z.object({
     id: z.number().int(),
     precision: z.number().int(),
@@ -42,7 +67,11 @@ export const zTokenInfo = z.object({
     /** What was destroyed: the amount at the token's retired address. */
     retired: z.string(),
     maxIssued: z.string(),
-    iconHash: z.string(),
+    /**
+     * The token's icon: the text of its image's content id, which is the
+     * image's name on the Files host (`iconAddress`); empty for none.
+     */
+    icon: z.string().default(""),
 });
 
 /**
@@ -114,7 +143,7 @@ const zPendingTransfer = z.object({
     /** What the sender said it is for; read from the history. */
     memo: z.string(),
     /** Which transfer this is. */
-    tag: z.string(),
+    tag: zTag,
     /** The token's issuer has frozen it: nobody moves it until unfrozen. */
     frozen: z.boolean(),
     /**
@@ -133,8 +162,8 @@ const zHeld = z.object({
     amount: z.string(),
     /** The kind of the escrow: whatever its custodian means by it. */
     kind: z.number().int(),
-    /** Which of several escrows this is; empty for the one without a tag. */
-    tag: z.string(),
+    /** Which of several escrows this is; "0" for the one without a tag. */
+    tag: zTag,
     /** The account may take these back itself. */
     withdrawable: z.boolean(),
     /** They leave only all at once. */
@@ -183,8 +212,8 @@ export const zAddress = z.object({
     trustee: z.string(),
     beneficiary: z.string(),
     kind: z.number().int(),
-    /** Empty, or 32 hex digits. */
-    tag: z.string(),
+    /** Its decimal digits; "0" for none. */
+    tag: zTag,
 });
 
 /** What is at an address of a token. */
@@ -242,7 +271,7 @@ export const zAddressRow = z.object({
     trustee: z.string(),
     beneficiary: z.string(),
     kind: z.number().int(),
-    tag: z.string(),
+    tag: zTag,
     amount: z.string(),
     terms: zEscrowTerms,
     frozen: z.boolean(),
@@ -280,8 +309,8 @@ export const zActivity = z.object({
     amount: z.string(),
     /** What whoever made this movement said. */
     memo: z.string(),
-    /** The tag of the waiting transfer it sent or ended; else empty. */
-    waitingTag: z.string(),
+    /** The tag of the waiting transfer it sent or ended; else "0". */
+    waitingTag: zTag,
     /**
      * For an entry that ended a waiting transfer: what its sender said
      * when it was sent. Empty otherwise.

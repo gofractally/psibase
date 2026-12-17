@@ -81,14 +81,22 @@ fn send(l: &mut MemLedger, from: &str, to: Addr, token: u32, amount: u64, memo: 
     .unwrap();
 }
 
+/// A time as the query service writes it: RFC 3339 text, null for none.
+fn when(seconds: u32) -> serde_json::Value {
+    match seconds {
+        0 => serde_json::Value::Null,
+        s => serde_json::json!(psibase::TimePointSec::from_ticks(i64::from(s))),
+    }
+}
+
 /// A token as the query service writes it.
 fn token_json(l: &MemLedger, id: u32) -> serde_json::Value {
     match tokens_core::view::read_token(l, id) {
         Some(t) => serde_json::json!({
-            "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
+            "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": when(t.cancelled), "issuer": account_name(t.issuer),
             "issued": t.issued.to_string(), "retired": t.retired.to_string(),
             "maxIssued": t.max_issued.to_string(),
-            "iconHash": t.icon.as_ref().map(|h| to_hex(h)),
+            "icon": t.icon.as_ref().map(psibase::package_handle_text),
             // (Its text, in small letters; null while the token is unnamed.)
             "name": t.name.and_then(|n| n.text()),
         }),
@@ -104,10 +112,10 @@ fn snapshot_json(l: &MemLedger, me: u64, watch: &[u32], limit: usize) -> String 
     use tokens_core::ledger::{LedgerRead, Row, Slice};
     let token = |id: u32| match tokens_core::view::read_token(l, id) {
         Some(t) => json!({
-            "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
+            "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": when(t.cancelled), "issuer": account_name(t.issuer),
             "issued": t.issued.to_string(), "retired": t.retired.to_string(),
             "maxIssued": t.max_issued.to_string(),
-            "iconHash": t.icon.as_ref().map(|h| to_hex(h)),
+            "icon": t.icon.as_ref().map(psibase::package_handle_text),
             // (Its text, in small letters; null while the token is unnamed.)
             "name": t.name.and_then(|n| n.text()),
         }),
@@ -116,7 +124,7 @@ fn snapshot_json(l: &MemLedger, me: u64, watch: &[u32], limit: usize) -> String 
     let row = |t: u32, a: Addr, row: &Row| {
         json!({
             "tokenId": t, "trustee": account_name(a.trustee), "beneficiary": account_name(a.beneficiary),
-            "kind": a.kind, "tag": tag_text(a.tag), "amount": row.amount.to_string(),
+            "kind": a.kind, "tag": a.tag.to_string(), "amount": row.amount.to_string(),
             "terms": row.terms, "orders": row.orders, "token": token(t),
         })
     };
@@ -331,7 +339,8 @@ fn the_wallet_shows_balances_totals_waiting_transfers_and_what_is_held() {
         ),
         ("alice", "bob", "25.50", "rent")
     );
-    assert_eq!(sent.tag.len(), 32);
+    // A waiting transfer's tag is a number, never 0.
+    assert_ne!(sent.tag, 0);
     // Her deposit at the exchange: she may take it out, in part.
     assert_eq!(
         alice.held_for_me,
@@ -341,7 +350,7 @@ fn the_wallet_shows_balances_totals_waiting_transfers_and_what_is_held() {
             token_id: t,
             amount: "5.00".into(),
             kind: TRADING,
-            tag: String::new(),
+            tag: 0,
             withdrawable: true,
             whole_only: false,
             frozen: false,
@@ -433,14 +442,14 @@ fn the_wallet_shows_balances_totals_waiting_transfers_and_what_is_held() {
         "",
     );
     let both = shown(&l, &snapshot(&l, n("alice"), 4, &BTreeSet::new()));
-    let held: Vec<(&str, &str)> = both
+    let held: Vec<(u64, &str)> = both
         .held_for_me
         .iter()
-        .map(|h| (h.tag.as_str(), h.amount.as_str()))
+        .map(|h| (h.tag, h.amount.as_str()))
         .collect();
     assert_eq!(
         held,
-        vec![("", "5.00"), ("0000000000000000000000000000004d", "1.00")]
+        vec![(0, "5.00"), (0x4d, "1.00")]
     );
 }
 
@@ -642,7 +651,7 @@ fn another_app_is_given_what_the_user_can_spend_and_nothing_else() {
             balance: "974.50".into(),
             label: "alice.#1".into(),
             precision: 2,
-            icon_hash: String::new(),
+            icon: Vec::new(),
         }]
     );
     // What only waits for somebody is not a balance of theirs.
@@ -719,11 +728,51 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         .contains(r#"tokenByName(issuer: "mybank", name: "usd-savings")"#));
 }
 
+/// THE ICON is a handle of the content store: the node answers it as the
+/// content id's text (null for none), and the plugin hands on its 36
+/// bytes (none: no bytes). What is not a content id is an error, never
+/// an icon.
+#[test]
+fn a_tokens_icon_is_read_from_the_content_ids_text_as_its_bytes() {
+    let answer = |icon: &str| {
+        format!(
+            r#"{{"data":{{"token":{{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"0","retired":"0","maxIssued":"100","icon":{icon},"name":null}}}}}}"#
+        )
+    };
+    let image = b"an image's bytes";
+    let handle = icon_handle(image);
+    assert_eq!(handle, psibase::package_handle(image).to_bytes());
+    let text = psibase::package_handle_text(&handle);
+    assert_eq!(handle_from_text(&text), Some(handle));
+    let (id, info) = token_from_json(&answer(&format!("\"{text}\"")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(info.icon, Some(handle));
+    assert_eq!(token_details(id, &info).icon, handle.to_vec());
+    assert_eq!(token_details(id, &info).icon.len(), 36);
+    // None.
+    let (id, info) = token_from_json(&answer("null")).unwrap().unwrap();
+    assert_eq!(info.icon, None);
+    assert!(token_details(id, &info).icon.is_empty());
+    // The old form (a hash in hex) and anything else that is no content id.
+    for bad in [&"ab".repeat(32), "", "icon"] {
+        assert!(
+            token_from_json(&answer(&format!("\"{bad}\""))).is_err(),
+            "{bad}"
+        );
+    }
+    // What a person may upload: the plugin's rule, not the service's.
+    assert!(check_icon(image, "image/png").is_ok());
+    assert!(check_icon(&[], "image/png").is_err());
+    assert!(check_icon(&vec![0; MAX_ICON_SIZE + 1], "image/png").is_err());
+    assert!(check_icon(image, "image/svg+xml").is_err());
+}
+
 #[test]
 fn a_token_is_called_by_one_rule_from_what_the_node_answers() {
     let answer = |id: u32, issuer: &str, name: &str| {
         format!(
-            r#"{{"data":{{"token":{{"id":{id},"precision":4,"flags":0,"issuer":"{issuer}","issued":"0","retired":"0","maxIssued":"100","iconHash":null,"name":{name}}}}}}}"#
+            r#"{{"data":{{"token":{{"id":{id},"precision":4,"flags":0,"issuer":"{issuer}","issued":"0","retired":"0","maxIssued":"100","icon":null,"name":{name}}}}}}}"#
         )
     };
     let called = |id: u32, issuer: &str, name: &str| {
@@ -770,9 +819,9 @@ fn a_token_is_called_by_one_rule_from_what_the_node_answers() {
 #[test]
 fn history_names_each_movement_by_where_it_went() {
     let own = |a: &'static str| (a, a, kind::NONE);
-    let waiting = ("alice", "bob", kind::PENDING);
+    let waiting = ("alice", "bob", kind::WAITING);
     let at_exchange = ("exchange", "alice", TRADING);
-    let carol_waits = ("exchange", "carol", kind::PENDING);
+    let carol_waits = ("exchange", "carol", kind::WAITING);
     // Whose act: here always a party of the address the funds left (its
     // trustee), unless said otherwise.
     let by = |from: (&'static str, &'static str, u8)| from.0;
@@ -895,16 +944,18 @@ fn history_names_each_movement_by_where_it_went() {
         "neither"
     );
 
-    let tag = "000000000000000000000000000000ab";
-    let older = "000000000000000000000000000000cd";
+    // Tags as the node writes them: decimal digits, "0" for none. One is
+    // past what a JSON number holds exactly.
+    let tag: u64 = 0xab00_0000_0000_00ab;
+    let older: u64 = 0xcd;
     let json = format!(
         r#"{{"data":{{"history":{{"edges":[
         {{"cursor":"7","node":{{"block":{{"blockTime":"2026-11-30T01:00:00Z"}},"tokenId":1,
-          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"fromTag":"","toTag":"{tag}","amount":"2550","flags":2,"memo":"rent","by":"alice"}}}},
+          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"fromTag":"0","toTag":"{tag}","amount":"2550","flags":2,"memo":"rent","by":"alice"}}}},
         {{"cursor":8,"node":{{"block":null,"tokenId":1,
-          "a":"carol","b":"bob","c":"carol","d":"carol","fromKind":1,"toKind":0,"fromTag":"{older}","toTag":"","amount":"100","flags":0,"memo":"not mine","by":"carol"}}}},
+          "a":"carol","b":"bob","c":"carol","d":"carol","fromKind":1,"toKind":0,"fromTag":{older},"toTag":0,"amount":"100","flags":0,"memo":"not mine","by":"carol"}}}},
         {{"cursor":9,"node":{{"block":null,"tokenId":1,
-          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"fromTag":"{tag}","toTag":"","amount":"2550","flags":0,"memo":"thanks","by":"bob"}}}}
+          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"fromTag":"{tag}","toTag":"0","amount":"2550","flags":0,"memo":"thanks","by":"bob"}}}}
       ],"pageInfo":{{"hasPreviousPage":true}}}},"headBlock":412}}}}"#
     );
     let raw = history_from_json(&json).unwrap();
@@ -937,7 +988,7 @@ fn history_names_each_movement_by_where_it_went() {
     );
     assert_eq!(
         (accepted.from_kind, accepted.to_kind),
-        (kind::PENDING, kind::NONE)
+        (kind::WAITING, kind::NONE)
     );
     // A WAITING TRANSFER THAT ENDED IS TWO ENTRIES WITH A MEMO EACH: the
     // acceptance has bob's own and, from the entry that sent it (the same
@@ -946,7 +997,7 @@ fn history_names_each_movement_by_where_it_went() {
         (
             accepted.memo.as_str(),
             accepted.sent_memo.as_str(),
-            accepted.waiting_tag.as_str()
+            accepted.waiting_tag
         ),
         ("thanks", "rent", tag)
     );
@@ -961,14 +1012,14 @@ fn history_names_each_movement_by_where_it_went() {
     assert_eq!(
         (
             page.items[2].sent_memo.as_str(),
-            page.items[2].waiting_tag.as_str()
+            page.items[2].waiting_tag
         ),
         ("", tag)
     );
     assert_eq!(page.items[2].time, "2026-11-30T01:00:00Z");
     // One that was sent before this page has its sender's memo asked for:
     // one query for all such, each the first event of its own address.
-    let carol_sent = (1, Addr::tagged(n("carol"), n("bob"), kind::PENDING, 0xcd));
+    let carol_sent = (1, Addr::tagged(n("carol"), n("bob"), kind::WAITING, 0xcd));
     assert_eq!(page.unpaired(), vec![carol_sent]);
     let query = sent_memos_query("bob", &page.unpaired()).unwrap().unwrap();
     assert!(
@@ -1059,14 +1110,8 @@ fn what_a_person_types_is_checked_before_it_is_sent() {
     assert!(check_memo(&"é".repeat(41)).is_err());
     assert!(account("").is_err());
     assert_eq!(account(" bob ").unwrap().to_string(), "bob");
-    assert_eq!(
-        pending_tag("0000000000000000000000000000004d")
-            .unwrap()
-            .len(),
-        32
-    );
-    assert!(pending_tag("").is_err());
-    assert!(pending_tag("4d").is_err());
+    assert_eq!(pending_tag(0x4d).unwrap(), 0x4d);
+    assert!(pending_tag(0).is_err());
     // One query: the first page of each of the two lists and the
     // watched tokens. Nobody signed in: the watched tokens only.
     let query = snapshot_query(Some("alice"), &[1, 2]).unwrap();
@@ -1190,7 +1235,7 @@ fn the_tokens_an_account_issues_are_asked_for_and_read_a_page_at_a_time() {
 #[test]
 fn one_tokens_balance_is_asked_for_by_its_key_and_reads_as_its_line_in_the_list() {
     assert!(balance_query("alice", 7).unwrap().contains(
-        r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#
+        r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0")"#
     ));
     let (mut l, t) = world();
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
@@ -1200,10 +1245,10 @@ fn one_tokens_balance_is_asked_for_by_its_key_and_reads_as_its_line_in_the_list(
         let info = tokens_core::view::read_token(&l, token);
         let row = l.row(token, &Addr::own(n(me))).zip(info).map(|(row, t)| {
             serde_json::json!({ "amount": row.amount.to_string(), "token": {
-                "id": token, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
+                "id": token, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": when(t.cancelled), "issuer": account_name(t.issuer),
                 "issued": t.issued.to_string(), "retired": t.retired.to_string(),
                 "maxIssued": t.max_issued.to_string(),
-                "iconHash": t.icon.as_ref().map(|h| to_hex(h)),
+                "icon": t.icon.as_ref().map(psibase::package_handle_text),
             }})
         });
         serde_json::json!({ "data": { "address": row } }).to_string()
@@ -1243,13 +1288,13 @@ fn mine_page_json(l: &MemLedger, me: u64, after: RowKey, limit: usize, block: u3
             let token = tokens_core::view::read_token(l, *t).unwrap();
             json!({ "node": {
                 "tokenId": t, "trustee": account_name(*trustee), "beneficiary": account_name(me),
-                "kind": kind, "tag": tag_text(*tag), "amount": row.amount.to_string(),
+                "kind": kind, "tag": tag.to_string(), "amount": row.amount.to_string(),
                 "terms": row.terms, "orders": row.orders,
                 "token": {
-                    "id": t, "precision": token.precision, "flags": token.flags, "proxies": token.proxies, "mayProxy": token.may_proxy, "cancelled": token.cancelled, "issuer": account_name(token.issuer),
+                    "id": t, "precision": token.precision, "flags": token.flags, "proxies": token.proxies, "mayProxy": token.may_proxy, "cancelled": when(token.cancelled), "issuer": account_name(token.issuer),
                     "issued": token.issued.to_string(), "retired": token.retired.to_string(),
                     "maxIssued": token.max_issued.to_string(),
-                    "iconHash": token.icon.as_ref().map(|h| to_hex(h)),
+                    "icon": token.icon.as_ref().map(psibase::package_handle_text),
                 },
             }})
         })
@@ -1283,7 +1328,7 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     let through = view.reach.mine.unwrap();
     assert_eq!(
         held_through(&view, List::Mine),
-        Some(format!("{t}/alice/1/{}", tag_text(through.3)))
+        Some(format!("{t}/alice/1/{}", through.3))
     );
     // The list it holds whole does not go on.
     assert_eq!(held_through(&view, List::HeldByMe), None);
@@ -1428,7 +1473,7 @@ fn what_a_custodian_would_take_and_holds_is_one_query_and_the_escrows_own_terms_
         "{query}"
     );
     assert!(
-        query.contains(r#"address(tokenId: 7, trustee: "exchange", beneficiary: "carol", kind: 16, tag: "") { amount terms orders }"#),
+        query.contains(r#"address(tokenId: 7, trustee: "exchange", beneficiary: "carol", kind: 16, tag: "0") { amount terms orders }"#),
         "{query}"
     );
     assert!(query.contains("token(tokenId: 7) { precision }"), "{query}");
@@ -1545,21 +1590,25 @@ fn what_a_custodian_would_take_and_holds_is_one_query_and_the_escrows_own_terms_
 
 #[test]
 fn an_address_is_named_asked_for_and_read_with_its_frozen_bit() {
-    let bob = address("bob", "bob", 0, "").unwrap();
+    let bob = address("bob", "bob", 0, 0).unwrap();
     assert_eq!(bob, Addr::own(n("bob")));
     let query = address_query(7, &bob);
-    assert!(query.contains(r#"address(tokenId: 7, trustee: "bob", beneficiary: "bob", kind: 0, tag: "") { amount terms orders }"#), "{query}");
-    let tagged = address("exchange", "bob", 16, "0000000000000000000000000000004d").unwrap();
+    assert!(query.contains(r#"address(tokenId: 7, trustee: "bob", beneficiary: "bob", kind: 0, tag: "0") { amount terms orders }"#), "{query}");
+    let tagged = address("exchange", "bob", 16, 0x4d).unwrap();
     assert!(
-        address_query(7, &tagged).contains(r#"kind: 16, tag: "0000000000000000000000000000004d""#)
+        address_query(7, &tagged).contains(r#"kind: 16, tag: "77""#)
     );
-    // Not an address: no account, a tag without a kind, a tag that is not
-    // one, and the token's own two (unissued, retired).
-    assert!(address("", "bob", 0, "").is_err());
-    assert!(address("bob", "bob", 0, "0000000000000000000000000000004d").is_err());
-    assert!(address("bob", "bob", 16, "4d").is_err());
-    assert!(address("bob", "bob", kind::UNISSUED, "").is_err());
-    assert!(address("bob", "bob", kind::RETIRED, "").is_err());
+    // A tag past what a JSON number holds exactly is written whole.
+    let large = address("exchange", "bob", 16, u64::MAX).unwrap();
+    assert!(
+        address_query(7, &large).contains(r#"kind: 16, tag: "18446744073709551615""#)
+    );
+    // Not an address: no account, a tag without a kind, and the token's
+    // own two (unissued, retired).
+    assert!(address("", "bob", 0, 0).is_err());
+    assert!(address("bob", "bob", 0, 0x4d).is_err());
+    assert!(address("bob", "bob", kind::UNISSUED, 0).is_err());
+    assert!(address("bob", "bob", kind::RETIRED, 0).is_err());
 
     let frozen = orders::FROZEN;
     let own = terms::OWN;
@@ -1661,11 +1710,11 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         7,
         20,
         Some(""),
-        Some("7/bob/1/000000000000000000000000000000a7"),
+        Some("7/bob/1/167"),
     )
     .unwrap();
     assert!(query.contains(r#"mine(user: "alice", tokenId: 7, first: 20) { edges { node { tokenId trustee beneficiary kind tag amount terms orders }"#), "{query}");
-    assert!(query.contains(r#"heldByMe(user: "alice", tokenId: 7, first: 20, after: "7/bob/1/000000000000000000000000000000a7")"#), "{query}");
+    assert!(query.contains(r#"heldByMe(user: "alice", tokenId: 7, first: 20, after: "7/bob/1/167")"#), "{query}");
     assert!(query.ends_with("headBlock }"), "{query}");
     // A list that was read to its end is not asked for again; neither is
     // nothing at all; and what is not a cursor is not put in a query.
@@ -1734,10 +1783,10 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
     );
     // The payment that waits: either of the two takes it, whole; with
     // what she said.
-    let waits = row("alice", "bob", kind::PENDING);
+    let waits = row("alice", "bob", kind::WAITING);
     assert_eq!(
-        (waits.amount.as_str(), waits.memo.as_str(), waits.tag.len()),
-        ("25.50", "rent", 32)
+        (waits.amount.as_str(), waits.memo.as_str(), waits.tag != 0),
+        ("25.50", "rent", true)
     );
     assert!(
         waits.terms.trustee_withdraws
@@ -1766,7 +1815,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         ),
         ("0.00", all_or_nothing, true, false)
     );
-    assert_eq!(set_up.tag, "0000000000000000000000000000004d");
+    assert_eq!(set_up.tag, 0x4d);
 
     // Terms nobody could take funds out under are refused before a
     // transaction is made; the bits are the service's.
@@ -1791,7 +1840,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         "alice",
         "carol",
         20,
-        "0000000000000000000000000000004d",
+        0x4d,
         &all_or_nothing,
         true,
     )
@@ -1800,13 +1849,13 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         (addr, bits),
         (for_carol, terms::TRUSTEE_WITHDRAWS | terms::ALL_OR_NOTHING)
     );
-    assert!(escrow_to_set_up("alice", "carol", 1, "", &all_or_nothing, true).is_err());
-    assert!(escrow_to_set_up("alice", "carol", 20, "", &all_or_nothing, false).is_err());
+    assert!(escrow_to_set_up("alice", "carol", 1, 0, &all_or_nothing, true).is_err());
+    assert!(escrow_to_set_up("alice", "carol", 20, 0, &all_or_nothing, false).is_err());
     assert!(escrow_to_set_up(
         "alice",
         "carol",
         20,
-        "",
+        0,
         &TermsData {
             kept_at_zero: true,
             ..all_or_nothing
@@ -1814,7 +1863,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         false
     )
     .is_ok());
-    assert!(escrow_to_set_up("alice", "Not A Name", 20, "", &all_or_nothing, true).is_err());
+    assert!(escrow_to_set_up("alice", "Not A Name", 20, 0, &all_or_nothing, true).is_err());
 
     // A page that did not reach a list's end says where it goes on.
     let part = snapshot_first(&l, n("alice"), 5, &BTreeSet::new(), 1);
@@ -1826,14 +1875,14 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
     let query = address_history_query(
         "bob",
         t,
-        &Addr::tagged(n("alice"), n("bob"), kind::PENDING, 0xa7),
+        &Addr::tagged(n("alice"), n("bob"), kind::WAITING, 0xa7),
         10,
         "",
     )
     .unwrap();
     assert!(
         query.contains(&format!(
-            r#"history(trustee: "alice", beneficiary: "bob", kind: 1, tag: "000000000000000000000000000000a7", user: "bob", last: 10, tokenId: {t})"#
+            r#"history(trustee: "alice", beneficiary: "bob", kind: 1, tag: "167", user: "bob", last: 10, tokenId: {t})"#
         )),
         "{query}"
     );
@@ -1849,7 +1898,12 @@ fn acceptance_json(l: &MemLedger, me: &str, token: u32) -> String {
         .map(|row| serde_json::json!({ "amount": row.amount.to_string(), "terms": row.terms }));
     serde_json::json!({ "data": {
         "address": own,
-        "holder": tokens_core::Holder::to_u8(l.holder(token, n(me))),
+        // (`HolderState`'s text.)
+        "holder": match l.holder(token, n(me)) {
+            None => "none",
+            Some(tokens_core::Holder::Approved) => "approved",
+            Some(tokens_core::Holder::Rejected) => "rejected",
+        },
         "token": token_json(l, token),
     }})
     .to_string()
@@ -1859,7 +1913,7 @@ fn acceptance_json(l: &MemLedger, me: &str, token: u32) -> String {
 fn an_account_that_has_not_accepted_a_token_is_told_so_and_what_its_issuer_recorded() {
     let query = acceptance_query("bob", 7).unwrap();
     for part in [
-        r#"address(tokenId: 7, trustee: "bob", beneficiary: "bob", kind: 0, tag: "")"#,
+        r#"address(tokenId: 7, trustee: "bob", beneficiary: "bob", kind: 0, tag: "0")"#,
         r#"holder(tokenId: 7, account: "bob")"#,
         "token(tokenId: 7) { id precision flags proxies mayProxy cancelled issuer",
     ] {
@@ -2047,7 +2101,7 @@ fn another_app_is_told_one_of_three_things_about_the_user_and_a_token() {
     .unwrap();
     assert_eq!(told(&l, "bob"), (Accepted::Accepted, "accepted"));
     // A row read through its issuer's contract may carry no terms: accepted.
-    let bare = r#"{"data":{"address":{"amount":"5"},"holder":0,"token":TOKEN}}"#
+    let bare = r#"{"data":{"address":{"amount":"5"},"holder":"none","token":TOKEN}}"#
         .replace("TOKEN", &token_json(&l, t).to_string());
     assert_eq!(
         acceptance_from_json(&bare).unwrap().answer(),
@@ -2097,17 +2151,37 @@ fn a_tokens_settings_read_as_what_its_issuer_may_do() {
     );
     assert!(!may.approves_holders && !may.open_to_all && may.may_proxy == 3);
     assert!(details(token_flag::UNCANCELLABLE, 0, 0).uncancellable);
-    // The numbers `setTokenConf` takes; the setting fixed at creation has none.
-    assert_eq!(setting_index(token_flag::UNRECALLABLE).unwrap(), 0);
-    assert_eq!(setting_index(token_flag::UNFREEZABLE).unwrap(), 1);
-    assert_eq!(setting_index(token_flag::UNCANCELLABLE).unwrap(), 2);
-    let refused = setting_index(token_flag::ISSUER_SEES_ALL)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        refused.contains("fixed when the token is created"),
-        "{refused}"
+    // What `setTokenConf` is sent to turn a setting on is the setting's
+    // own bit; the setting fixed at creation is refused in the service's
+    // words; and none of the three is turned off: nothing is sent.
+    for bit in [
+        token_flag::UNRECALLABLE,
+        token_flag::UNFREEZABLE,
+        token_flag::UNCANCELLABLE,
+    ] {
+        assert_eq!(setting_to_turn_on(bit, true).unwrap(), bit);
+        assert_eq!(
+            setting_to_turn_on(bit, false).unwrap_err().to_string(),
+            query_error(CANNOT_TURN_OFF).to_string()
+        );
+    }
+    assert_eq!(
+        (
+            token_flag::UNRECALLABLE,
+            token_flag::UNFREEZABLE,
+            token_flag::UNCANCELLABLE
+        ),
+        (1, 2, 4)
     );
+    for enabled in [true, false] {
+        let refused = setting_to_turn_on(token_flag::ISSUER_SEES_ALL, enabled)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("fixed when the token is created"),
+            "{refused}"
+        );
+    }
     // What an issuer records, as the service numbers it.
     for (standing, number) in [
         (Standing::None, 0),
@@ -2123,7 +2197,7 @@ fn a_tokens_settings_read_as_what_its_issuer_may_do() {
     }
     assert!(Standing::of(3).is_err());
     assert_eq!(
-        holder_from_json(r#"{"data":{"holder":2}}"#).unwrap(),
+        holder_from_json(r#"{"data":{"holder":"rejected"}}"#).unwrap(),
         Standing::Rejected
     );
     assert!(holder_query(3, "bob")
@@ -2263,7 +2337,7 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
         "edges": [{ "cursor": "5", "node": {
             "block": { "blockTime": "2026-12-05T00:00:00Z" }, "tokenId": t,
             "a": "bob", "b": "bob", "c": "carol", "d": "carol", "fromKind": 0, "toKind": 0,
-            "fromTag": "", "toTag": "", "amount": "150", "flags": 0, "memo": "between holders", "by": "bob",
+            "fromTag": "0", "toTag": "0", "amount": "150", "flags": 0, "memo": "between holders", "by": "bob",
         }}],
     }}})
     .to_string();
@@ -2294,7 +2368,7 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
 /// nothing (0), or the named settings as the service's bits.
 #[test]
 fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
-    let ticket = "0000000000000000000000000000004d";
+    let ticket: u64 = 0x4d;
     // Nothing stated.
     let (addr, bits) = escrow_to_set_aside("alice", "escrow", 17, ticket, None).unwrap();
     assert_eq!((addr.kind, addr.tag, bits), (17, 0x4d, 0));
@@ -2314,7 +2388,7 @@ fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
         kept_at_zero: false,
         all_or_nothing: false,
     };
-    let (_, bits) = escrow_to_set_aside("alice", "escrow", 17, "", Some(&only_me)).unwrap();
+    let (_, bits) = escrow_to_set_aside("alice", "escrow", 17, 0, Some(&only_me)).unwrap();
     assert_eq!(bits, tokens_core::terms::TRUSTEE_WITHDRAWS);
     // All of it or nothing, either party.
     let whole = TermsData {
@@ -2329,11 +2403,10 @@ fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
         bits,
         tokens_core::terms::DEFAULT | tokens_core::terms::ALL_OR_NOTHING
     );
-    // Refused in words: a kind below 16, a tag that is not one, terms
+    // Refused in words: a kind below 16, terms
     // under which nobody takes the funds out, an account that is not one.
-    assert!(escrow_to_set_aside("alice", "escrow", 1, "", None).is_err());
-    assert!(escrow_to_set_aside("alice", "escrow", 0, "", None).is_err());
-    assert!(escrow_to_set_aside("alice", "escrow", 17, "4d", None).is_err());
+    assert!(escrow_to_set_aside("alice", "escrow", 1, 0, None).is_err());
+    assert!(escrow_to_set_aside("alice", "escrow", 0, 0, None).is_err());
     let nobody = TermsData {
         trustee_withdraws: false,
         beneficiary_withdraws: false,
@@ -2341,8 +2414,8 @@ fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
         kept_at_zero: false,
         all_or_nothing: false,
     };
-    assert!(escrow_to_set_aside("alice", "escrow", 17, "", Some(&nobody)).is_err());
-    assert!(escrow_to_set_aside("alice", "Not An Account", 17, "", None).is_err());
+    assert!(escrow_to_set_aside("alice", "escrow", 17, 0, Some(&nobody)).is_err());
+    assert!(escrow_to_set_aside("alice", "Not An Account", 17, 0, None).is_err());
 }
 
 /// TAKING BACK names the same escrow of the user's own that setting aside
@@ -2350,7 +2423,7 @@ fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
 /// other takes out of exactly there.
 #[test]
 fn what_was_set_aside_is_taken_back_from_the_same_address() {
-    let ticket = "0000000000000000000000000000004d";
+    let ticket: u64 = 0x4d;
     let (set_aside, _) = escrow_to_set_aside("alice", "escrow", 17, ticket, None).unwrap();
     let (take_back, stated) = escrow_to_set_aside("alice", "escrow", 17, ticket, None).unwrap();
     assert_eq!(set_aside, take_back);
@@ -2363,7 +2436,7 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
     // Another ticket, another kind, another beneficiary: another address.
     assert_ne!(
         set_aside,
-        escrow_to_set_aside("alice", "escrow", 17, "", None)
+        escrow_to_set_aside("alice", "escrow", 17, 0, None)
             .unwrap()
             .0
     );
@@ -2387,13 +2460,13 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
 #[test]
 fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
     let query = first_fuel_query("vserver", "bob", 1).unwrap();
-    assert!(query.contains(r#"history(trustee: "vserver", beneficiary: "bob", kind: 31, tag: "", user: "bob", first: 1, tokenId: 1)"#), "{query}");
+    assert!(query.contains(r#"history(trustee: "vserver", beneficiary: "bob", kind: 31, tag: "0", user: "bob", first: 1, tokenId: 1)"#), "{query}");
     assert!(!query.contains("last:"), "{query}");
     assert!(first_fuel_query("vserver", "bob", 0).is_err());
     assert!(first_fuel_query("vserver", "Not An Account", 1).is_err());
     let row = |c: &str, d: &str, to_kind: u8, token: u32| {
         format!(
-            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":{token},"a":"invite","b":"alice","c":"{c}","d":"{d}","fromKind":16,"toKind":{to_kind},"fromTag":"","toTag":"","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
+            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":{token},"a":"invite","b":"alice","c":"{c}","d":"{d}","fromKind":16,"toKind":{to_kind},"fromTag":"0","toTag":"0","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
         )
     };
     assert_eq!(

@@ -541,7 +541,7 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
         ""
     );
     // No memo, no tag, nobody else to hold it for.
-    let got = read("custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory");
+    let got = read("custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory");
     let fixed = Some(
         ["token", "account", "type", "memo"]
             .map(String::from)
@@ -641,19 +641,21 @@ fn an_account_has_one_fixed_route() {
         "/token/3/exchange/16"
     );
     let named = api::Address {
-        tag: api::tag_of_name("rainy day").unwrap(),
+        tag: api::tag_of_name("rainy-day").unwrap(),
         kind: 16,
         ..own.clone()
     };
-    assert_eq!(show::route(1, &named), "/token/1/alice/16/rainy+day");
-    let hex = api::Address {
-        tag: "9f86d081884c7d659a2feaa0c55ad015".into(),
+    assert_eq!(show::route(1, &named), "/token/1/alice/16/rainy-day");
+    // A tag that is no name's code: its decimal digits, never hex. One above
+    // 2^53 (a number a page must not round).
+    let numbered = api::Address {
+        tag: 0x9f86_d081_884c_7d65,
         kind: 17,
         ..own
     };
     assert_eq!(
-        show::route(1, &hex),
-        "/token/1/alice/17/9f86d081884c7d659a2feaa0c55ad015"
+        show::route(1, &numbered),
+        "/token/1/alice/17/11495104353665842533"
     );
 }
 
@@ -881,13 +883,62 @@ fn every_page_of_the_wallets_is_an_address_it_reads() {
     // `accounts` answers as `route`) is its token's screen.
     assert_eq!(show::link("/token/3", "", ROOT).draft.token, 3);
     assert_eq!(show::link("/token/3/exchange/16", "", ROOT).draft.token, 3);
-    assert_eq!(
-        what("/token/cfe"),
-        (
-            api::link::TOKEN.to_string(),
-            "It does not say which token.".to_string()
-        )
-    );
+    // Or by what it is called: a label, in either case, kept as its text
+    // in small letters with no number (the form finds the token by it).
+    for (route, text) in [
+        ("/token/psi", "psi"),
+        ("/token/PSI", "psi"),
+        ("/token/mybank.usd-savings", "mybank.usd-savings"),
+        ("/token/alice.%233", ""),
+        ("/token/alice.#3", "alice.#3"),
+        ("/token/#3", "#3"),
+    ] {
+        let got = show::link(route, "", ROOT);
+        if text.is_empty() {
+            // (A route is read as it is: the page decodes it first.)
+            assert_eq!(got.problem, "It does not say which token.", "{route}");
+            continue;
+        }
+        assert_eq!(
+            (
+                got.what.as_str(),
+                got.problem.as_str(),
+                got.draft.token,
+                got.draft.token_text.as_str()
+            ),
+            (api::link::TOKEN, "", 0, text),
+            "{route}"
+        );
+    }
+    // In a query the token is percent-decoded: `token=alice.%233`.
+    for (query, id, text) in [
+        ("to=bob&token=psi", 0, "psi"),
+        ("to=bob&token=alice.%233", 0, "alice.#3"),
+        ("to=bob&token=Mybank.USD-savings", 0, "mybank.usd-savings"),
+        ("to=bob&token=3", 3, "3"),
+        // Names no token: nothing is kept, and the payer picks one.
+        ("to=bob&token=a--b", 0, ""),
+        ("to=bob&token=two words", 0, ""),
+        ("to=bob&token=007", 0, ""),
+    ] {
+        let got = show::link("/send", query, ROOT);
+        assert_eq!(
+            (got.draft.token, got.draft.token_text.as_str()),
+            (id, text),
+            "{query}"
+        );
+    }
+    // What is no token's name or number says so.
+    for route in ["/token/a--b", "/token/two words", "/token/0", "/token/007"] {
+        assert_eq!(
+            what(route),
+            (
+                api::link::TOKEN.to_string(),
+                "It does not say which token.".to_string()
+            ),
+            "{route}"
+        );
+    }
     assert_eq!(
         what("/token"),
         (String::new(), show::NOT_A_LINK.to_string())

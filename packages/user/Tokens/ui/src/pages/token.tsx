@@ -434,7 +434,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     <div className="px-5 pb-3 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
                         <TokenIcon
                             tokenId={tokenId}
-                            iconHash={token.iconHash}
+                            icon={token.icon}
                             className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                         />
                         <div className="min-w-0">

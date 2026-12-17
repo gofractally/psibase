@@ -13,6 +13,7 @@ import { useCommand } from "@/hooks/use-command";
 import { useCustody } from "@/hooks/use-custody";
 import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { NO_TAG } from "@/lib/addresses";
 import { commands } from "@/lib/commands";
 import {
     formatAmount,
@@ -200,7 +201,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
             !(
                 held.tokenId === tokenId &&
                 held.kind === kind &&
-                held.tag === ""
+                held.tag === NO_TAG
             ),
     );
     const alsoHolds = [...new Set(elsewhere.map((held) => held.tokenId))].map(
@@ -346,7 +347,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                     {tokenId !== undefined && (
                         <TokenIcon
                             tokenId={tokenId}
-                            iconHash={token?.iconHash}
+                            icon={token?.icon}
                             className="size-10 text-sm"
                         />
                     )}

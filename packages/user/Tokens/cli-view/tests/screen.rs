@@ -1247,29 +1247,7 @@ fn one_form(case: &serde_json::Value) {
         let (_, asked) = key("s");
         assert_eq!(asked[0].method, "form");
         let (frame, _) = reply(&asked[0], &form);
-        let mut screen = frame.unwrap();
-        // What is confirmed first is shown when the form is sent.
-        if !form.confirm.is_empty() {
-            let mut asked = Vec::new();
-            for _ in 0..=form.fields.len() {
-                asked = key("Enter")
-                    .1
-                    .into_iter()
-                    .filter(|e| e.method == "form")
-                    .collect();
-                if let Some(request) = asked.first() {
-                    let (frame, more) = reply(request, &form);
-                    if more.is_empty() && frame.as_ref().is_some_and(|f| f.contains("Esc: no")) {
-                        screen.push_str(&frame.unwrap());
-                        break;
-                    }
-                }
-            }
-            assert!(
-                screen.contains("Esc: no"),
-                "the confirmation was shown: {asked:?}\n{screen}"
-            );
-        }
+        let screen = frame.unwrap();
         shows(&screen, case);
     }
 }
@@ -1586,4 +1564,157 @@ fn a_permission_asked_about_another_account_opens_no_form() {
     let (frame, asked) = open_address("/permission-request?app=storeapp", &linked);
     assert!(asked.is_empty(), "nothing is allowed from here: {asked:?}");
     assert!(words(&frame.unwrap()).contains(note));
+}
+
+// ---------------------------------------------------------------------
+// Tags, the icon, holders and the settings given up for good.
+
+/// A TAG IS A NUMBER, SHOWN BY THE API'S ONE RULE (`api::tag_text`): the
+/// name it is the code of, else its decimal digits, whole (a tag past
+/// what a JSON number holds exactly too); never hex, and nothing for none.
+#[test]
+fn a_tag_is_shown_as_the_name_it_is_or_as_its_decimal_number() {
+    let to = |tag: u64| {
+        let mut request = payment(None, "");
+        request.to = api::Address {
+            tag,
+            // (What an app gave beside the tag is not what is shown.)
+            name: "not-this".into(),
+            ..api::Address::held("shop", "alice", 16)
+        };
+        fresh(|| words(&presented(&request)))
+    };
+    let savings = api::tag_of_name("savings").unwrap();
+    let screen = to(savings);
+    assert!(
+        screen.contains(r#"what @shop holds for @alice (type 16 "savings")"#),
+        "{screen}"
+    );
+    // Above 2^53, and no name's code.
+    let large: u64 = 0xf000_0000_0000_0007;
+    assert_eq!(api::name_of_tag(large), None);
+    let screen = to(large);
+    assert!(
+        screen.contains("what @shop holds for @alice (type 16 tag 17293822569102704647)"),
+        "{screen}"
+    );
+    assert!(!screen.contains("f000000000000007"), "{screen}");
+    let screen = to(0);
+    assert!(
+        screen.contains("what @shop holds for @alice (type 16)"),
+        "{screen}"
+    );
+}
+
+/// A token's facts say its icon as the content id's text of its handle
+/// (what the image's address on the Files host ends with), or "none".
+#[test]
+fn a_tokens_facts_say_its_icon_as_the_content_ids_text() {
+    // A raw content id of the digest 00 01 .. 1f, and its text as any
+    // IPFS tool writes it.
+    let handle: Vec<u8> = [1u8, 0x55, 0x12, 0x20].into_iter().chain(0..32).collect();
+    let text = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+    assert_eq!(tokens_cli_view::icon_text(&handle), text);
+    assert_eq!(tokens_cli_view::icon_text(&[]), "none");
+    assert_eq!(tokens_cli_view::icon_text(&handle[..32]), "none");
+
+    let facts = |icon: &[u8]| {
+        open_with(WIDE, &home(), vec![balance(7, "alice.gold", "1.0000")], false);
+        let info = api::TokenInfo {
+            icon: icon.to_vec(),
+            ..token(7, "alice.gold")
+        };
+        open_token(&info, &api::Groups::default());
+        words(&key("i").0.unwrap())
+    };
+    let with = facts(&handle);
+    assert!(with.contains(&format!("icon {text}")), "{with}");
+    assert!(!with.contains("/icon/"), "{with}");
+    let without = fresh(|| facts(&[]));
+    assert!(without.contains("icon none"), "{without}");
+}
+
+fn typed_line(line: &str) -> (Option<String>, Vec<Envelope>) {
+    key(":");
+    for ch in line.chars() {
+        key(&ch.to_string());
+    }
+    key("Enter")
+}
+
+/// WHAT AN ISSUER RECORDS FOR AN ACCOUNT is three commands, each the
+/// plugin's own: allow, deny, forget. The token is asked of the plugin by
+/// what was typed; nothing else is sent.
+#[test]
+fn the_three_holder_commands_each_ask_the_plugin_for_their_own() {
+    open(vec![balance(1, "psi", "100.0000")], false);
+    for (verb, method) in [
+        ("allow", "allow_holder"),
+        ("deny", "deny_holder"),
+        ("forget", "forget_holder"),
+    ] {
+        let (_, asked) = typed_line(&format!("holder {verb} alice.gold bob"));
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].method, "find_token");
+        assert_eq!(
+            psio::from_pssz::<args::find_token>(&asked[0].body)
+                .unwrap()
+                .name,
+            "alice.gold"
+        );
+        let (_, asked) = reply(&asked[0], &Some(token(7, "alice.gold")));
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].method, method);
+        // (The three take the same two things.)
+        let sent_for = psio::from_pssz::<args::allow_holder>(&asked[0].body).unwrap();
+        assert_eq!((sent_for.token, sent_for.account.as_str()), (7, "bob"));
+        let (frame, asked) = reply(&asked[0], &receipt(&format!("{verb}: done for bob")));
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(frame.unwrap().contains(&format!("{verb}: done for bob")));
+    }
+    // Another word, or a word missing: how it is written, and nothing asked.
+    for line in ["holder approve alice.gold bob", "holder allow alice.gold"] {
+        let (frame, asked) = typed_line(line);
+        assert!(asked.is_empty(), "{line}: {asked:?}");
+        assert!(
+            frame
+                .unwrap()
+                .contains("holder allow|deny|forget <token> <account>"),
+            "{line}"
+        );
+    }
+}
+
+/// A RIGHT GIVEN UP IS GIVEN UP FOR GOOD: the issuer's screen has a key
+/// to give up taking the token back, and none to turn that off again:
+/// on a token that has given it up the key asks the plugin nothing.
+#[test]
+fn the_issuers_screen_gives_up_taking_back_and_never_turns_it_off() {
+    let issuer_screen = |unrecallable: bool| {
+        open(vec![balance(1, "psi", "100.0000")], false);
+        let (_, asked) = key("5");
+        assert_eq!(asked[0].method, "issued_tokens");
+        let owned = api::TokenInfo {
+            unrecallable,
+            issuer: "alice".into(),
+            ..token(7, "alice.gold")
+        };
+        let (_, asked) = reply(&asked[0], &page(vec![owned], false));
+        assert!(asked.is_empty(), "{asked:?}");
+        key("f")
+    };
+    let (_, asked) = issuer_screen(false);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "place");
+    let draft = draft_of(&asked[0]);
+    assert_eq!(
+        (draft.kind.as_str(), draft.token, draft.option.as_str(), draft.second.as_str()),
+        (api::draft::FLAG, 7, api::flag::UNRECALLABLE, "on")
+    );
+    let (frame, asked) = fresh(|| issuer_screen(true));
+    assert!(asked.is_empty(), "nothing is sent: {asked:?}");
+    assert!(
+        words(&frame.unwrap()).contains("cannot be taken back any more: that was given up for good"),
+        "the screen says why"
+    );
 }

@@ -30,8 +30,8 @@ fn body(event: Event) -> Vec<u8> {
 /// What the node answers the wallet query: the first page of each of the
 /// account's two lists, each row with its token, and the watched tokens.
 const SNAPSHOT: &str = r#"{"data":{
-  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}}}],
+  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -232,7 +232,7 @@ fn events_change_the_tables_and_say_so() {
         to: Addr {
             trustee: alice,
             beneficiary: carol,
-            kind: tokens_core::kind::PENDING,
+            kind: tokens_core::kind::WAITING,
             tag: 7,
         },
         amount: 10000,
@@ -489,7 +489,7 @@ fn query_of(envelope: &Envelope) -> String {
     .unwrap()
 }
 
-const CAT: &str = r#""token":{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"name":"cat"}"#;
+const CAT: &str = r#""token":{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","icon":null,"name":"cat"}"#;
 
 #[test]
 fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
@@ -513,12 +513,12 @@ fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
     let asked = one(sent(), "read");
     let text = query_of(&asked);
     assert!(
-        text.contains(r#"mine(user: "alice", first: 10, after: "1/alice/0/")"#)
+        text.contains(r#"mine(user: "alice", first: 10, after: "1/alice/0/0")"#)
             && text.contains("headBlock"),
         "{text}"
     );
     let rows = format!(
-        r#"{{"data":{{"mine":{{"edges":[{{"node":{{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"250","terms":3,"orders":0,{CAT}}}}}],
+        r#"{{"data":{{"mine":{{"edges":[{{"node":{{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"250","terms":3,"orders":0,{CAT}}}}}],
         "pageInfo":{{"hasNextPage":false}}}},"headBlock":77}}}}"#
     );
     broker::reply(
@@ -588,12 +588,12 @@ fn a_node_page_with_no_row_of_the_kind_is_answered_empty_and_not_followed_in_the
     );
     let asked = one(sent(), "read");
     assert!(
-        query_of(&asked).contains(r#"mine(user: "alice", first: 10, after: "1/alice/0/")"#),
+        query_of(&asked).contains(r#"mine(user: "alice", first: 10, after: "1/alice/0/0")"#),
         "{}",
         query_of(&asked)
     );
     let rows = format!(
-        r#"{{"data":{{"mine":{{"edges":[{{"node":{{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"250","terms":3,"orders":0,{CAT}}}}}],
+        r#"{{"data":{{"mine":{{"edges":[{{"node":{{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"250","terms":3,"orders":0,{CAT}}}}}],
         "pageInfo":{{"hasNextPage":true}}}},"headBlock":78}}}}"#
     );
     broker::reply(
@@ -620,7 +620,7 @@ fn a_node_page_with_no_row_of_the_kind_is_answered_empty_and_not_followed_in_the
     );
     let page: Connection<api::Held> = psio::from_pssz(&reply.body).unwrap();
     assert!(page.edges.is_empty() && page.page_info.has_next_page);
-    assert_eq!(page.page_info.end_cursor, "n:0:7/alice/0/");
+    assert_eq!(page.page_info.end_cursor, "n:0:7/alice/0/0");
 }
 
 /// The fault this replaces: a list was continued after where the node's
@@ -633,15 +633,17 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     let subscription = start();
     let waits = |tag: &str, amount: &str| {
         format!(
-            r#"{{"node":{{"tokenId":1,"trustee":"bob","beneficiary":"alice","kind":PENDING,"tag":"{tag}","amount":"{amount}","terms":67,"orders":0,
-            "token":{{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}}}}}}"#
+            r#"{{"node":{{"tokenId":1,"trustee":"bob","beneficiary":"alice","kind":WAITING,"tag":"{tag}","amount":"{amount}","terms":67,"orders":0,
+            "token":{{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}}}}"#
         )
-        .replace("PENDING", &tokens_core::kind::PENDING.to_string())
+        .replace("WAITING", &tokens_core::kind::WAITING.to_string())
     };
     let (first, second, third) = (
-        "00000000000000000000000000000001",
-        "00000000000000000000000000000002",
-        "00000000000000000000000000000003",
+        "1",
+        "2",
+        // A tag is its decimal digits in a row, a cursor and a query, exactly:
+        // this one is above 2^53.
+        "9007199254740993",
     );
     // The rows alice is the beneficiary of: her balance, then two of the
     // transfers that wait for her, and more after them.
@@ -754,9 +756,9 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     assert_eq!(
         page.edges
             .iter()
-            .map(|e| (e.node.tag.as_str(), e.node.memo.as_str()))
+            .map(|e| (e.node.tag, e.node.memo.as_str()))
             .collect::<Vec<_>>(),
-        [(third, "third")]
+        [(9_007_199_254_740_993u64, "third")]
     );
     assert_eq!(page.block, 9);
     assert!(
@@ -983,7 +985,7 @@ fn the_list_of_issued_tokens_is_read_once_and_follows_the_users_own_creations_an
     answer(subscription, 40);
     let token = |id: u32, name: &str, flags: u8| {
         format!(
-            r#"{{"id":{id},"precision":2,"flags":{flags},"issuer":"alice","issued":"0","retired":"0","maxIssued":"100000","iconHash":null,"name":"{name}"}}"#
+            r#"{{"id":{id},"precision":2,"flags":{flags},"issuer":"alice","issued":"0","retired":"0","maxIssued":"100000","icon":null,"name":"{name}"}}"#
         )
     };
     let issued = |sent: Vec<Envelope>, request: u64| -> Connection<api::TokenInfo> {
@@ -1104,11 +1106,11 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
     let (alice, bob) = (account("alice"), account("bob"));
     // Bob sends alice two payments of token 7, which she has not accepted:
     // they wait, held under bob.
-    let waits = |tag: u128, amount: u64| Event::Transferred {
+    let waits = |tag: u64, amount: u64| Event::Transferred {
         token: 7,
         from: tokens_core::ledger::Addr::own(bob),
         from_terms: 0,
-        to: tokens_core::ledger::Addr::tagged(bob, alice, tokens_core::kind::PENDING, tag),
+        to: tokens_core::ledger::Addr::tagged(bob, alice, tokens_core::kind::WAITING, tag),
         to_terms: tokens_core::terms::WAITING,
         amount,
         flags: 0,
@@ -1141,13 +1143,13 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         } else {
             "null"
         };
-        format!(r#"{{"data":{{"address":{own},"holder":0,{CAT}}}}}"#).into_bytes()
+        format!(r#"{{"data":{{"address":{own},"holder":"none",{CAT}}}}}"#).into_bytes()
     };
-    let claim = |request: u64, tag: u128, accepted: bool| -> Vec<String> {
+    let claim = |request: u64, tag: u64, accepted: bool| -> Vec<String> {
         let args = psio::to_pssz(&(
             7u32,
             "bob".to_string(),
-            format!("{tag:032x}"),
+            tag,
             "thanks".to_string(),
         ));
         broker::request(plugin, VIEW, request, "accept", args);
@@ -1156,7 +1158,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         let query = query_of(&asked);
         assert!(
             query.contains(
-                r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#
+                r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0")"#
             ),
             "{query}"
         );
@@ -1237,8 +1239,8 @@ fn transfer(from: tokens::Address, to: tokens::Address, units: u64, memo: &str) 
         psibase::services::token_types::Quantity::new(units),
         memo,
         vec![],
-        0,
-        0,
+        tokens::TransferFlags::NONE,
+        tokens::Terms::NONE,
     );
     action.rawData.to_vec()
 }
@@ -1248,8 +1250,8 @@ fn held_by(app: &str, kind: u8) -> tokens::Address {
     tokens::Address {
         trustee: psibase::AccountNumber::new(account(app)),
         beneficiary: user,
-        kind,
-        tag: String::new(),
+        kind: tokens::Kind(kind),
+        tag: tokens::Tag::NONE,
     }
 }
 
@@ -1456,13 +1458,13 @@ fn reads_are_not_granted(store: &mut Store, app: &str) {
 /// may take out, not what is frozen or empty, not another token's.
 #[test]
 fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
-    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}"#;
-    let other = r#""token":{"id":2,"precision":2,"flags":0,"issuer":"bob","issued":"10000","retired":"0","maxIssued":"1000000","iconHash":null,"name":"tea"}"#;
+    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
+    let other = r#""token":{"id":2,"precision":2,"flags":0,"issuer":"bob","issued":"10000","retired":"0","maxIssued":"1000000","icon":null,"name":"tea"}"#;
     let rent = api::tag_of_name("rent").unwrap();
     let row = |id: u32,
                trustee: &str,
                kind: u8,
-               tag: &str,
+               tag: u64,
                amount: &str,
                terms: u8,
                token: &str| {
@@ -1471,26 +1473,26 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
         )
     };
     let rows = [
-        row(1, "alice", 0, "", "1000000", 3, token),
+        row(1, "alice", 0, 0, "1000000", 3, token),
         // Held by the asking app for her, hers to take out; listed after her sub-account.
-        row(1, "shop", 16, "", "25000", 2, token),
+        row(1, "shop", 16, 0, "25000", 2, token),
         // Held by ANOTHER app for her: not this app's to ask about, so not offered to it.
-        row(1, "bridge", 16, "", "33000", 2, token),
+        row(1, "bridge", 16, 0, "33000", 2, token),
         // Held for her by an account outside any app's escrow (a type under 16): hers to pay from.
-        row(1, "carol", 3, "", "10000", 2, token),
+        row(1, "carol", 3, 0, "10000", 2, token),
         row(
             1,
             "alice",
             api::sub_account::KEPT,
-            &rent,
+            rent,
             "400000",
             api::sub_account::KEPT_TERMS,
             token,
         ),
         // Only the holder may take it out; empty; of another token: none is listed.
-        row(1, "shop", 20, "", "70000", 1, token),
-        row(1, "bazaar", 16, "", "0", 0x02 | 0x20, token),
-        row(2, "bridge", 16, "", "500", 2, other),
+        row(1, "shop", 20, 0, "70000", 1, token),
+        row(1, "bazaar", 16, 0, "0", 0x02 | 0x20, token),
+        row(2, "bridge", 16, 0, "500", 2, other),
     ];
     let at = SNAPSHOT.find(r#""mine":{"edges":["#).unwrap() + r#""mine":{"edges":["#.len();
     let end = at
@@ -1610,7 +1612,7 @@ fn acceptance_told(store: &mut Store, app: &str, row: &str) -> Result<String, St
         // Her own row, by its key, and nothing else of hers.
         assert!(
             query.contains(
-                r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#
+                r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0")"#
             ),
             "{query}"
         );
@@ -1623,7 +1625,7 @@ fn acceptance_told(store: &mut Store, app: &str, row: &str) -> Result<String, St
             asked.request,
             OK,
             psio::to_pssz(
-                &format!(r#"{{"data":{{"address":{row},"holder":0,{CAT}}}}}"#).into_bytes(),
+                &format!(r#"{{"data":{{"address":{row},"holder":"none",{CAT}}}}}"#).into_bytes(),
             ),
         );
         out.extend(host_serves(store));
@@ -1671,7 +1673,7 @@ fn asks_to_accept(
         let query = query_of(&asked);
         assert!(
             query.contains(
-                r#"address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#
+                r#"address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0")"#
             ),
             "{query}"
         );
@@ -1680,7 +1682,7 @@ fn asks_to_accept(
             asked.request,
             OK,
             psio::to_pssz(
-                &format!(r#"{{"data":{{"address":{row},"holder":0,{CAT}}}}}"#).into_bytes(),
+                &format!(r#"{{"data":{{"address":{row},"holder":"none",{CAT}}}}}"#).into_bytes(),
             ),
         );
         out.extend(host_serves(store));
@@ -2643,7 +2645,7 @@ fn the_wallets_view_reads_a_custodians_terms_and_what_it_holds_in_one_stamped_re
     );
     assert!(
         text.contains(
-            r#"address(tokenId: 1, trustee: "bank", beneficiary: "alice", kind: 16, tag: "")"#
+            r#"address(tokenId: 1, trustee: "bank", beneficiary: "alice", kind: 16, tag: "0")"#
         ),
         "{text}"
     );
@@ -3258,8 +3260,8 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
     let subscription = start();
     answer(subscription, 40);
     let history = r#"{"data":{"history":{"edges":[
-      {"cursor":"7","node":{"block":{"blockTime":"2026-12-03T10:00:01.000Z"},"tokenId":1,"a":"alice","b":"alice","c":"exchange","d":"alice","fromKind":0,"toKind":16,"fromTag":"","toTag":"","amount":"1250000","flags":0,"memo":"to trade","by":"alice"}},
-      {"cursor":"8","node":{"block":{"blockTime":"2026-12-03T10:00:02.000Z"},"tokenId":1,"a":"bob","b":"bob","c":"alice","d":"alice","fromKind":0,"toKind":0,"fromTag":"","toTag":"","amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob"}}
+      {"cursor":"7","node":{"block":{"blockTime":"2026-12-03T10:00:01.000Z"},"tokenId":1,"a":"alice","b":"alice","c":"exchange","d":"alice","fromKind":0,"toKind":16,"fromTag":"0","toTag":"0","amount":"1250000","flags":0,"memo":"to trade","by":"alice"}},
+      {"cursor":"8","node":{"block":{"blockTime":"2026-12-03T10:00:02.000Z"},"tokenId":1,"a":"bob","b":"bob","c":"alice","d":"alice","fromKind":0,"toKind":0,"fromTag":"0","toTag":"0","amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob"}}
     ],"pageInfo":{"hasPreviousPage":false}},"headBlock":40}}"#;
     let read = |request: u64,
                 address: Option<api::Address>,
@@ -3394,7 +3396,7 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             .body,
     )
     .unwrap();
-    assert!(query.contains(r#"history(trustee: "exchange", beneficiary: "alice", kind: 16, tag: "", user: "alice", last: 10, tokenId: 1)"#), "{query}");
+    assert!(query.contains(r#"history(trustee: "exchange", beneficiary: "alice", kind: 16, tag: "0", user: "alice", last: 10, tokenId: 1)"#), "{query}");
     // A service that does not know those arguments refuses the query: the
     // whole history of the token is read instead, and filtered.
     let refusal = psibase_client_plugin::stamp::Stamped {
@@ -3447,8 +3449,8 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
             name => format!("\"{name}\""),
         };
         format!(
-            r#"{{"node":{{"tokenId":{id},"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"{own}","terms":{terms},"orders":0,
-            "token":{{"id":{id},"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":{name}}}}}}}"#
+            r#"{{"node":{{"tokenId":{id},"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"{own}","terms":{terms},"orders":0,
+            "token":{{"id":{id},"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":{name}}}}}}}"#
         )
     };
     let (ask, accept, reject) = (
@@ -3536,44 +3538,117 @@ fn place(request: u64, draft: &api::Draft) -> Vec<Envelope> {
     sent()
 }
 
-/// A command of several plugins' steps (`command_across`): the icon of
-/// token 1 is set, three bytes of a PNG.
+/// A command that asks another app's plugin before its own transaction:
+/// the icon of token 1 is set, three bytes of a PNG.
 fn set_icon(request: u64) -> Vec<Envelope> {
     broker::request(
         plugin,
         VIEW,
         request,
         "set_icon",
-        psio::to_pssz(&(1u32, vec![1u8, 2, 3], "image/png".to_string())),
+        psio::to_pssz(&(1u32, ICON.to_vec(), "image/png".to_string())),
     );
     sent()
 }
 
-/// The first of its steps: the SITES plugin is asked to store the image,
-/// in the transaction the wallet opened (handle 7), on the user's site.
-fn icon_stored(out: Vec<Envelope>) -> Envelope {
-    let store = out
-        .into_iter()
-        .find(|e| e.method == "store")
-        .expect("the sites plugin is asked");
-    assert_eq!(store.to, "sites", "{store:?}");
-    let (tx, path, mime, content): (u64, String, String, Vec<u8>) =
-        psio::from_pssz(&store.body).unwrap();
-    assert_eq!((tx, mime.as_str(), content), (7, "image/png", vec![1, 2, 3]));
-    assert!(path.starts_with("/.tokens/icon-"), "{path}");
-    store
+/// The image `set_icon` is given in these tests.
+const ICON: [u8; 3] = [1, 2, 3];
+
+/// What the Files app answers about the wallet's room in the user's files.
+fn room(granted: bool) -> Vec<u8> {
+    psio::to_pssz(&ipfs_client_api::apps::Usage {
+        granted,
+        quota: if granted { 1_048_576 } else { 0 },
+        ..Default::default()
+    })
 }
 
-/// The rest of its steps, after the image is stored: the wallet's own
-/// action is added, the sites plugin removes the stored copy, and the
-/// transaction is submitted (what is returned).
-fn icon_to_submit(out: Vec<Envelope>) -> Envelope {
-    let add = one(out, "tx_add");
-    broker::reply(plugin, add.request, OK, Vec::new());
-    let remove = one(sent(), "remove");
-    assert_eq!(remove.to, "sites", "{remove:?}");
-    broker::reply(plugin, remove.request, OK, Vec::new());
-    one(sent(), "tx_submit")
+/// The first of its steps: the FILES app's plugin (`ipfs`) is asked what
+/// room the wallet has in the user's files, on the chain's tier.
+fn icon_room_asked(out: Vec<Envelope>) -> Envelope {
+    assert!(
+        out.iter().all(|e| e.method != "submit" && e.method != "app_write"),
+        "the other plugin is asked first: {out:?}"
+    );
+    let usage = one(out, "app_usage");
+    assert_eq!(usage.to, "ipfs", "{usage:?}");
+    assert_eq!(
+        usage.body,
+        psio::to_pssz(&(ipfs_client_api::apps::tier::FILES,))
+    );
+    usage
+}
+
+/// The step where there is no room yet: the Files app is asked for it (it
+/// asks the user in its own page), a megabyte on the same tier.
+fn icon_room_requested(out: Vec<Envelope>) -> Envelope {
+    assert!(
+        out.iter().all(|e| e.method != "submit" && e.method != "app_write"),
+        "nothing is stored before there is room: {out:?}"
+    );
+    let request = one(out, "app_request");
+    assert_eq!(request.to, "ipfs", "{request:?}");
+    assert_eq!(
+        request.body,
+        psio::to_pssz(&(ipfs_client_api::apps::tier::FILES, 1_048_576u64))
+    );
+    request
+}
+
+/// The image is written into the wallet's folder of the user's files: one
+/// file for the token, `icons/<token>`, these bytes.
+fn icon_written(out: Vec<Envelope>) -> Envelope {
+    assert!(
+        out.iter().all(|e| e.method != "submit"),
+        "the image is stored before the token is given its handle: {out:?}"
+    );
+    let write = one(out, "app_write");
+    assert_eq!(write.to, "ipfs", "{write:?}");
+    let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&write.body).unwrap();
+    assert_eq!((path.as_str(), bytes), ("icons/1", ICON.to_vec()));
+    write
+}
+
+/// The last step: the wallet's own transaction of ONE action, the token
+/// service's `setIcon(token, handle)`, the handle being the one the content
+/// store gives these bytes. Returns the submit.
+fn icon_submitted(out: Vec<Envelope>) -> Envelope {
+    use psibase::ServiceWrapper;
+    let submit = one(out, "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body)
+        .unwrap()
+        .actions;
+    let handle = psibase::package_handle(&ICON).to_bytes();
+    assert_eq!(handle.len(), 36);
+    assert_eq!(
+        actions
+            .into_iter()
+            .map(|a| (a.method, a.data))
+            .collect::<Vec<_>>(),
+        [(
+            "seticon".to_string(),
+            tokens::Wrapper::pack()
+                .setIcon(1, handle)
+                .rawData
+                .to_vec()
+        )]
+    );
+    submit
+}
+
+/// `set_icon` up to its transaction, where the wallet already has room:
+/// asked, written, and the submit returned.
+fn icon_to_submit(request: u64) -> Envelope {
+    let usage = icon_room_asked(set_icon(request));
+    broker::reply(plugin, usage.request, OK, room(true));
+    let out = sent();
+    assert!(
+        out.iter().all(|e| e.method != "app_request"),
+        "room that is there is not asked for again: {out:?}"
+    );
+    let write = icon_written(out);
+    broker::reply(plugin, write.request, OK, Vec::new());
+    icon_submitted(sent())
 }
 
 fn reply_to(out: &[Envelope], request: u64) -> (String, Vec<u8>) {
@@ -3810,16 +3885,10 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
         .iter()
         .any(|line| line.contains("the page that was signing this closed")));
 
-    // The same through a command of several plugins' steps (`command_across`).
-    // (Setting an icon: the sites plugin stores the image in the
-    // transaction, the wallet adds its own action, the sites plugin
-    // removes the stored copy.)
-    let out = set_icon(80);
-    let open = one(out, "tx_open");
-    broker::reply(plugin, open.request, OK, psio::to_pssz(&7u64));
-    let store = icon_stored(sent());
-    broker::reply(plugin, store.request, OK, Vec::new());
-    let submit = icon_to_submit(sent());
+    // The same through a command that asks another app's plugin first.
+    // (Setting an icon: the Files app's plugin says the wallet has room
+    // and stores the image; then the wallet's own one action is sent.)
+    let submit = icon_to_submit(80);
     broker::reply(
         plugin,
         submit.request,
@@ -3864,7 +3933,7 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     let subscription = start();
     answer(subscription, 40);
     // Three commands given before any is answered: a send, a command that
-    // awaits other plugins before it submits, and a burn. Each one's
+    // awaits another app's plugin before it submits, and a burn. Each one's
     // words were handed to it; there is nowhere they could be exchanged.
     let to_bob = api::Draft {
         account: "bob".into(),
@@ -3877,11 +3946,11 @@ fn two_commands_in_flight_each_keep_their_own_words() {
         ..api::Draft::of(api::draft::BURN)
     };
     let first = one(place(71, &to_bob), "submit");
-    // (This one is still opening its transaction when the next is given.)
-    let open = one(set_icon(72), "tx_open");
+    // (This one is still asking the Files app when the next is given.)
+    let usage = icon_room_asked(set_icon(72));
     let third = one(place(73, &burn), "submit");
-    broker::reply(plugin, open.request, OK, psio::to_pssz(&7u64));
-    let store = icon_stored(sent());
+    broker::reply(plugin, usage.request, OK, room(true));
+    let store = icon_written(sent());
     // Answered in the other order.
     broker::reply(plugin, third.request, OK, applied_in(43));
     let text = |out: &[Envelope], request| {
@@ -3892,7 +3961,7 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     };
     assert_eq!(text(&sent(), 73), "Burned 1.0000 psi: applied in block 43");
     broker::reply(plugin, store.request, OK, Vec::new());
-    let second = icon_to_submit(sent());
+    let second = icon_submitted(sent());
     broker::reply(plugin, first.request, OK, applied_in(41));
     assert_eq!(
         text(&sent(), 71),
@@ -3903,6 +3972,276 @@ fn two_commands_in_flight_each_keep_their_own_words() {
         text(&sent(), 72),
         "Icon set for psi (3 bytes): applied in block 42"
     );
+}
+
+/// WHERE SETTING AN ICON CAN END BEFORE IT IS DONE, and what the person
+/// is told each time. The image goes into the user's files first (the
+/// Files app's plugin), then the token is given its handle.
+#[test]
+fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which() {
+    let subscription = start();
+    answer(subscription, 40);
+    let requests = || -> Vec<api::Request> {
+        call::<Connection<api::Request>>("requests", psio::to_pssz(&(Page::first(10),)))
+            .unwrap()
+            .edges
+            .into_iter()
+            .map(|e| e.node)
+            .collect()
+    };
+    let nothing_more = |out: &[Envelope]| {
+        assert!(
+            out.iter()
+                .all(|e| !matches!(e.method.as_str(), "app_write" | "app_remove" | "submit")),
+            "{out:?}"
+        );
+    };
+
+    // What is no image is refused before anybody is asked.
+    broker::request(
+        plugin,
+        VIEW,
+        60,
+        "set_icon",
+        psio::to_pssz(&(1u32, ICON.to_vec(), "text/html".to_string())),
+    );
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert!(!failure_of(&out, 60).is_empty());
+
+    // NO ROOM YET, AND THE USER IS TO BE ASKED: the Files app asks in its
+    // own page, and this call ends as that one did (`needs-user`); nothing
+    // is stored and nothing is sent.
+    let usage = icon_room_asked(set_icon(61));
+    broker::reply(plugin, usage.request, OK, room(false));
+    let asked = icon_room_requested(sent());
+    broker::reply(
+        plugin,
+        asked.request,
+        ERROR,
+        psio::to_pssz(&"needs-user: /apps?grant=tokens".to_string()),
+    );
+    let out = sent();
+    nothing_more(&out);
+    let failure = psibase_client_plugin::Error::new(failure_of(&out, 61));
+    assert_eq!(
+        (failure.kind(), failure.text()),
+        ("needs-user", "/apps?grant=tokens")
+    );
+
+    // THE USER REFUSED THE ROOM: the Files app's words, and nothing more.
+    let usage = icon_room_asked(set_icon(62));
+    broker::reply(plugin, usage.request, OK, room(false));
+    let asked = icon_room_requested(sent());
+    broker::reply(
+        plugin,
+        asked.request,
+        ERROR,
+        psio::to_pssz(&"declined: you did not let tokens keep files".to_string()),
+    );
+    let out = sent();
+    nothing_more(&out);
+    let failure = psibase_client_plugin::Error::new(failure_of(&out, 62));
+    assert_eq!(
+        (failure.kind(), failure.text()),
+        ("declined", "you did not let tokens keep files")
+    );
+
+    // THE ROOM IS GIVEN, AND THE WRITE FAILS: the Files app's words; the
+    // token service is sent nothing.
+    let usage = icon_room_asked(set_icon(63));
+    broker::reply(plugin, usage.request, OK, room(false));
+    let asked = icon_room_requested(sent());
+    broker::reply(plugin, asked.request, OK, room(true));
+    let write = icon_written(sent());
+    broker::reply(
+        plugin,
+        write.request,
+        ERROR,
+        psio::to_pssz(&"chain: the quota of tokens is used up".to_string()),
+    );
+    let out = sent();
+    nothing_more(&out);
+    let failure = psibase_client_plugin::Error::new(failure_of(&out, 63));
+    assert_eq!(
+        (failure.kind(), failure.text()),
+        ("chain", "the quota of tokens is used up")
+    );
+    // None of these was a command of the wallet's own yet: no request of
+    // its own is listed for them.
+    assert!(requests().is_empty(), "{:?}", requests());
+
+    // THE IMAGE IS STORED AND THE TOKEN'S OWN TRANSACTION FAILS: the chain's
+    // words, as for any command; the request is listed as failed. The file
+    // stays in the user's files (the wallet takes nothing out): the next
+    // icon is written in its place.
+    let submit = icon_to_submit(64);
+    broker::reply(
+        plugin,
+        submit.request,
+        ERROR,
+        psio::to_pssz(&"chain: only the issuer sets a token's icon".to_string()),
+    );
+    let out = sent();
+    assert!(
+        out.iter().all(|e| e.to != "ipfs"),
+        "the stored image is left where it is: {out:?}"
+    );
+    let failure = psibase_client_plugin::Error::new(failure_of(&out, 64));
+    assert_eq!(
+        (failure.kind(), failure.text()),
+        ("chain", "only the issuer sets a token's icon")
+    );
+    let listed = requests();
+    assert_eq!(
+        (
+            listed.len(),
+            listed[0].status.as_str(),
+            listed[0].error.as_str()
+        ),
+        (1, api::status::FAILED, "only the issuer sets a token's icon")
+    );
+
+    // And where nothing refuses: applied, in the block the node named.
+    let submit = icon_to_submit(65);
+    broker::reply(plugin, submit.request, OK, applied_in(44));
+    let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), 65).1).unwrap();
+    assert_eq!(
+        (receipt.text.as_deref(), receipt.block),
+        (
+            Some("Icon set for psi (3 bytes): applied in block 44"),
+            Some(44)
+        )
+    );
+}
+
+/// What an issuer records for an account ahead of its accepting the
+/// token: three commands, each the service's own action of that name.
+#[test]
+fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    let bob = psibase::AccountNumber::new(account("bob"));
+    let pack = tokens::Wrapper::pack;
+    let args = || psio::to_pssz(&(1u32, "bob".to_string()));
+    for (request, method, action, said) in [
+        (
+            50,
+            "allow_holder",
+            pack().allowHolder(1, bob),
+            "Approved: @bob may accept psi: applied in block 41",
+        ),
+        (
+            51,
+            "deny_holder",
+            pack().denyHolder(1, bob),
+            "Rejected: @bob may not accept psi: applied in block 41",
+        ),
+        (
+            52,
+            "forget_holder",
+            pack().forgetHolder(1, bob),
+            "Nothing is recorded for @bob and psi any more: applied in block 41",
+        ),
+    ] {
+        broker::request(plugin, VIEW, request, method, args());
+        let submit = one(sent(), "submit");
+        let actions = psio::from_pssz::<args::submit>(&submit.body)
+            .unwrap()
+            .actions;
+        assert_eq!(
+            actions
+                .into_iter()
+                .map(|a| (a.method, a.data))
+                .collect::<Vec<_>>(),
+            // (The action's name and its packed arguments, as the SDK's
+            // wrapper makes them: the three differ only in the name.)
+            [(action.method.to_string(), action.rawData.to_vec())],
+            "{method}"
+        );
+        broker::reply(plugin, submit.request, OK, applied_in(41));
+        let receipt: api::Receipt =
+            psio::from_pssz(&reply_to(&sent(), request).1).unwrap();
+        assert_eq!(receipt.text.as_deref(), Some(said), "{method}");
+    }
+    assert_eq!(
+        [
+            pack().allowHolder(1, bob).method.to_string(),
+            pack().denyHolder(1, bob).method.to_string(),
+            pack().forgetHolder(1, bob).method.to_string()
+        ],
+        ["allowholder", "denyholder", "forgetholder"]
+    );
+    // Not an account: refused before anything is sent.
+    assert!(submitted(53, "allow_holder", psio::to_pssz(&(1u32, "Not An Account".to_string()))).is_err());
+}
+
+/// A right an issuer gives up is set by its BIT VALUE (`setTokenConf(token,
+/// setting)`: 1, 2, 4), and is never taken back: turning one off is refused
+/// in words before anything is sent.
+#[test]
+fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anything_is_sent() {
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    let pack = tokens::Wrapper::pack;
+    let flag = |request: u64, flag: &str, on: bool| {
+        submitted(
+            request,
+            "set_flag",
+            psio::to_pssz(&(1u32, flag.to_string(), on)),
+        )
+    };
+    for (request, name, setting, bit) in [
+        (50, api::flag::UNRECALLABLE, tokens::TokenSettings::UNRECALLABLE, 1u8),
+        (51, api::flag::UNFREEZABLE, tokens::TokenSettings::UNFREEZABLE, 2),
+        (52, api::flag::UNCANCELLABLE, tokens::TokenSettings::UNCANCELLABLE, 4),
+    ] {
+        assert_eq!(setting, tokens::TokenSettings(bit), "{name}");
+        assert_eq!(
+            flag(request, name, true).unwrap(),
+            [(
+                "settokenconf".to_string(),
+                pack().setTokenConf(1, setting).rawData.to_vec()
+            )],
+            "{name}"
+        );
+        // Off: said, and nothing sent (`submitted` answers the refusal
+        // only where there was no submit).
+        assert_eq!(
+            flag(request + 10, name, false).unwrap_err(),
+            format!("{name} cannot be turned off again"),
+        );
+    }
+    // Open to all is given up for good too.
+    assert_eq!(
+        flag(70, api::flag::OPEN_TO_ALL, false).unwrap_err(),
+        "open-to-all cannot be turned off again"
+    );
+    // Who may hold it is the one that goes both ways.
+    for (request, on) in [(71, true), (72, false)] {
+        let sent = flag(request, api::flag::APPROVES_HOLDERS, on).unwrap();
+        assert_eq!(
+            sent,
+            [(
+                "setproxies".to_string(),
+                pack()
+                    .setProxies(
+                        1,
+                        if on {
+                            tokens::Proxies::ACCEPT
+                        } else {
+                            tokens::Proxies::NONE
+                        }
+                    )
+                    .rawData
+                    .to_vec()
+            )]
+        );
+    }
+    // Not a flag.
+    assert!(flag(73, "sees-all", true).unwrap_err().contains("a token's flag is"));
 }
 
 #[test]
@@ -4004,11 +4343,11 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     let subscription = start();
     answer(subscription, 40);
     let n = |name: &str| psibase::AccountNumber::new(account(name));
-    let chain = |trustee: &str, beneficiary: &str, kind: u8, tag: &str| tokens::Address {
+    let chain = |trustee: &str, beneficiary: &str, kind: u8, tag: u64| tokens::Address {
         trustee: n(trustee),
         beneficiary: n(beneficiary),
-        kind,
-        tag: tag.to_string(),
+        kind: tokens::Kind(kind),
+        tag: tokens::Tag(tag),
     };
     let units = psibase::services::token_types::Quantity::new;
     let memo = |text: &str| psibase::Memo::try_from(text.to_string()).unwrap();
@@ -4029,7 +4368,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
         )),
     )
     .unwrap();
-    let retired = chain("alice", "alice", tokens_core::kind::RETIRED, "");
+    let retired = chain("alice", "alice", tokens_core::kind::RETIRED, 0);
     assert_eq!(
         took,
         [(
@@ -4037,13 +4376,13 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             pack()
                 .transfer(
                     1,
-                    chain("bob", "bob", 0, ""),
+                    chain("bob", "bob", 0, 0),
                     retired,
                     units(50000),
                     memo("oops"),
                     vec![],
-                    0,
-                    0
+                    tokens::TransferFlags::NONE,
+                    tokens::Terms::NONE,
                 )
                 .rawData
                 .to_vec()
@@ -4068,13 +4407,13 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             pack()
                 .transfer(
                     1,
-                    chain("exchange", "bob", 16, ""),
+                    chain("exchange", "bob", 16, 0),
                     own(),
                     units(50000),
                     memo(""),
                     vec![],
-                    0,
-                    0
+                    tokens::TransferFlags::NONE,
+                    tokens::Terms::NONE,
                 )
                 .rawData
                 .to_vec()
@@ -4100,7 +4439,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
         [(
             "freeze".to_string(),
             pack()
-                .freeze(1, chain("bob", "bob", 0, ""), true)
+                .freeze(1, chain("bob", "bob", 0, 0), true)
                 .rawData
                 .to_vec()
         )]
@@ -4114,7 +4453,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
         [(
             "setorder".to_string(),
             pack()
-                .setOrder(1, chain("exchange", "alice", 16, ""), true, None)
+                .setOrder(1, chain("exchange", "alice", 16, 0), true, None)
                 .rawData
                 .to_vec()
         )]
@@ -4123,7 +4462,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     // Setting an escrow up: the trustee is the user, the terms are the
     // service's bits, and with no standing order wanted it is withdrawn
     // again in the same transaction (which needs the row kept at zero).
-    let tag = "0000000000000000000000000000004d";
+    let tag = 0x4du64;
     let terms = api::EscrowTerms {
         trustee_withdraws: true,
         all_or_nothing: true,
@@ -4137,7 +4476,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             1u32,
             "carol".to_string(),
             20u8,
-            tag.to_string(),
+            tag,
             terms.clone(),
             true,
         )),
@@ -4148,7 +4487,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
         [(
             "setorder".to_string(),
             pack()
-                .setOrder(1, chain("alice", "carol", 20, tag), true, Some(bits))
+                .setOrder(1, chain("alice", "carol", 20, tag), true, Some(tokens::Terms(bits)))
                 .rawData
                 .to_vec()
         )]
@@ -4160,7 +4499,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             1u32,
             "carol".to_string(),
             20u8,
-            tag.to_string(),
+            tag,
             terms.clone(),
             false,
         )),
@@ -4178,7 +4517,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             1u32,
             "carol".to_string(),
             20u8,
-            String::new(),
+            0u64,
             kept_terms,
             false,
         )),
@@ -4194,7 +4533,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         quiet[1].1,
         pack()
-            .setOrder(1, chain("alice", "carol", 20, ""), false, None)
+            .setOrder(1, chain("alice", "carol", 20, 0), false, None)
             .rawData
             .to_vec()
     );
@@ -4206,7 +4545,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             1u32,
             "carol".to_string(),
             1u8,
-            String::new(),
+            0u64,
             api::EscrowTerms {
                 trustee_withdraws: true,
                 ..Default::default()
@@ -4237,13 +4576,13 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
             pack()
                 .transfer(
                     1,
-                    chain("alice", "carol", 20, ""),
+                    chain("alice", "carol", 20, 0),
                     own(),
                     units(10000),
                     memo("back"),
                     vec![],
-                    0,
-                    0
+                    tokens::TransferFlags::NONE,
+                    tokens::Terms::NONE,
                 )
                 .rawData
                 .to_vec()
@@ -4332,24 +4671,17 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
             && text.contains("headBlock"),
         "{text}"
     );
-    let row = |trustee: &str, beneficiary: &str, kind: u8, tag: &str, amount: u64, terms: u8| {
+    let row = |trustee: &str, beneficiary: &str, kind: u8, tag: u64, amount: u64, terms: u8| {
         format!(
             r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0}}}}"#
         )
     };
     let rows = format!(
         r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":true}}}},"headBlock":77}}}}"#,
-        row("alice", "alice", 0, "", 1_000_000, 3),
-        row(
-            "bob",
-            "alice",
-            1,
-            "000000000000000000000000000000a7",
-            50_000,
-            0x43
-        ),
-        row("exchange", "alice", 16, "", 125_000, 0x23),
-        row("alice", "carol", 16, "", 20_000, 0x01),
+        row("alice", "alice", 0, 0, 1_000_000, 3),
+        row("bob", "alice", 1, 0xa7, 50_000, 0x43),
+        row("exchange", "alice", 16, 0, 125_000, 0x23),
+        row("alice", "carol", 16, 0, 20_000, 0x01),
     );
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
     // What the sender of the payment that waits wrote is asked of the
@@ -4449,8 +4781,8 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
             tokens::Address {
                 trustee: psibase::AccountNumber::new(account("alice")),
                 beneficiary: psibase::AccountNumber::new(account("carol")),
-                kind: 16,
-                tag: String::new()
+                kind: tokens::Kind(16),
+                tag: tokens::Tag::NONE,
             },
             own(),
             15_000,
@@ -4466,10 +4798,10 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
 /// cat: 7, two places).
 const TWO_TOKENS: &str = r#"{"data":{
   "mine":{"edges":[
-    {"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-      "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}}},
-    {"node":{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"500","terms":3,"orders":0,
-      "token":{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"name":"cat"}}}],
+    {"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
+      "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}},
+    {"node":{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"500","terms":3,"orders":0,
+      "token":{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","icon":null,"name":"cat"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -4488,13 +4820,13 @@ fn with_two_tokens() -> u64 {
 }
 
 /// `from` sent `to` this much of `token`, and it waits (`tag`).
-fn waits(token: u32, from: &str, to: &str, tag: u128, amount: u64) -> Event {
+fn waits(token: u32, from: &str, to: &str, tag: u64, amount: u64) -> Event {
     let (from, to) = (account(from), account(to));
     Event::Transferred {
         token,
         from: Addr::own(from),
         from_terms: 0,
-        to: Addr::tagged(from, to, tokens_core::kind::PENDING, tag),
+        to: Addr::tagged(from, to, tokens_core::kind::WAITING, tag),
         to_terms: tokens_core::terms::WAITING,
         amount,
         flags: 0,
@@ -4506,11 +4838,11 @@ fn waits(token: u32, from: &str, to: &str, tag: u128, amount: u64) -> Event {
 
 /// The waiting transfer `tag` that `from` sent `to` went into `into`'s own
 /// balance: accepted by its receiver, or taken back by its sender.
-fn settled(token: u32, from: &str, to: &str, tag: u128, amount: u64, into: &str) -> Event {
+fn settled(token: u32, from: &str, to: &str, tag: u64, amount: u64, into: &str) -> Event {
     let (from, to, into) = (account(from), account(to), account(into));
     Event::Transferred {
         token,
-        from: Addr::tagged(from, to, tokens_core::kind::PENDING, tag),
+        from: Addr::tagged(from, to, tokens_core::kind::WAITING, tag),
         from_terms: tokens_core::terms::WAITING,
         to: Addr::own(into),
         to_terms: 0,
@@ -4524,7 +4856,7 @@ fn settled(token: u32, from: &str, to: &str, tag: u128, amount: u64, into: &str)
 
 /// The transfer that accepts the waiting transfer `tag` from `from`, as
 /// the service's own wrapper packs it.
-fn accepting(token: u32, from: &str, tag: u128, units: u64) -> Vec<u8> {
+fn accepting(token: u32, from: &str, tag: u64, units: u64) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let me = psibase::AccountNumber::new(account("alice"));
     tokens::Wrapper::pack()
@@ -4533,15 +4865,15 @@ fn accepting(token: u32, from: &str, tag: u128, units: u64) -> Vec<u8> {
             tokens::Address {
                 trustee: psibase::AccountNumber::new(account(from)),
                 beneficiary: me,
-                kind: tokens_core::kind::PENDING,
-                tag: format!("{tag:032x}"),
+                kind: tokens::Kind::WAITING,
+                tag: tokens::Tag(tag),
             },
             tokens::Address::own(me),
             psibase::services::token_types::Quantity::new(units),
             psibase::Memo::try_from(String::new()).unwrap(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .rawData
         .to_vec()
@@ -4559,7 +4891,7 @@ fn waiting_now() -> Vec<(u32, String, String, bool)> {
             (
                 w.token_id,
                 w.creditor,
-                w.tag[w.tag.len() - 2..].to_string(),
+                format!("{:02x}", w.tag),
                 w.settling == Some(true),
             )
         })
@@ -4625,7 +4957,7 @@ fn three_wait(subscription: u64) {
             asked.request,
             OK,
             psio::to_pssz(
-                &r#"{"data":{"tokens":[{"id":9,"precision":0,"flags":0,"issuer":"dave","issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"name":"dog"}]}}"#
+                &r#"{"data":{"tokens":[{"id":9,"precision":0,"flags":0,"issuer":"dave","issued":"1000","retired":"0","maxIssued":"100000","icon":null,"name":"dog"}]}}"#
                     .to_string()
                     .into_bytes(),
             ),
@@ -4794,7 +5126,7 @@ fn accept_all_takes_the_first_sixteen_and_says_how_many_wait() {
     block(
         subscription,
         41,
-        (0..18u128)
+        (0..18u64)
             .map(|i| waits(1, "bob", "alice", 0x100 + i, 10_000))
             .collect(),
     );
@@ -4817,7 +5149,7 @@ fn accept_all_takes_the_first_sixteen_and_says_how_many_wait() {
     assert_eq!(api::ACCEPT_ALL_MOST, 16);
     assert_eq!(
         actions,
-        (0..16u128)
+        (0..16u64)
             .map(|i| (
                 "transfer".to_string(),
                 accepting(1, "bob", 0x100 + i, 10_000)
@@ -4871,7 +5203,7 @@ fn accept_all_takes_no_frozen_row_and_none_it_cannot_read() {
         label: "psi".into(),
         ..Default::default()
     };
-    let row = |tag: &'static str, amount: &'static str, frozen: bool| Waits {
+    let row = |tag: u64, amount: &'static str, frozen: bool| Waits {
         token: 1,
         creditor: "bob",
         debitor: "alice",
@@ -4881,18 +5213,18 @@ fn accept_all_takes_no_frozen_row_and_none_it_cannot_read() {
     };
     let taken = ticket::claimable(
         [
-            row("a1", "1.0000", false),
-            row("a2", "2.0000", true),
-            row("a3", "not a number", false),
-            row("a4", "0.5000", false),
+            row(0xa1, "1.0000", false),
+            row(0xa2, "2.0000", true),
+            row(0xa3, "not a number", false),
+            row(0xa4, "0.5000", false),
         ],
         "alice",
         0,
         |_| Some(psi.clone()),
     );
     assert_eq!(
-        taken.rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
-        ["a1", "a4"]
+        taken.rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+        [0xa1, 0xa4]
     );
     assert_eq!((taken.eligible, taken.sums.len()), (2, 1));
     assert_eq!(
@@ -4951,7 +5283,7 @@ fn answered<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::P
 /// A token as the node answers it: `name` is its text, or `null`.
 fn token_json(id: u32, issuer: &str, name: &str) -> String {
     format!(
-        r#"{{"id":{id},"precision":2,"flags":0,"issuer":"{issuer}","issued":"0","retired":"0","maxIssued":"100000","iconHash":null,"name":{name}}}"#
+        r#"{{"id":{id},"precision":2,"flags":0,"issuer":"{issuer}","issued":"0","retired":"0","maxIssued":"100000","icon":null,"name":{name}}}"#
     )
 }
 
@@ -5143,8 +5475,8 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
                 .createNamed(
                     Precision::new(2).unwrap(),
                     Quantity::new(100_000),
-                    0,
-                    0,
+                    tokens::TokenSettings::NONE,
+                    tokens::Proxies::NONE,
                     name("usd-savings")
                 )
                 .rawData

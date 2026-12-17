@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { nameToNumber } from "../../../../../../external/psio/js/src/compress-name";
+
 import {
     type Asking,
     type Words,
@@ -36,11 +38,7 @@ const HOST = "tokens.psibase.localhost:8080";
 /** A sentence's words as the text a person reads, each account name with its mark. */
 const said = <A extends unknown[]>(words: (...args: A) => Words, ...args: A) =>
     plain(words(...args));
-const hex = (text: string) =>
-    [...text]
-        .map((c) => c.charCodeAt(0).toString(16).padStart(2, "0"))
-        .join("")
-        .padEnd(32, "0");
+const code = (name: string): string => nameToNumber(name).toString();
 
 /** The exchange asks alice to deposit 5.0000 psi into her account there. */
 const deposit = (over: Partial<Asking> = {}): Asking => ({
@@ -57,14 +55,14 @@ const deposit = (over: Partial<Asking> = {}): Asking => ({
         trustee: "alice",
         beneficiary: "alice",
         kind: 0,
-        tag: "",
+        tag: 0,
         name: "",
     },
     to: {
         trustee: "exchange",
         beneficiary: "alice",
         kind: 16,
-        tag: "",
+        tag: 0,
         name: "",
     },
     memo: "",
@@ -262,7 +260,7 @@ describe("what is asked, in words", () => {
                 trustee: "shop",
                 beneficiary: "shop",
                 kind: 0,
-                tag: "",
+                tag: 0,
                 name: "",
             },
         });
@@ -276,7 +274,7 @@ describe("what is asked, in words", () => {
                 trustee: "exchange",
                 beneficiary: "bob",
                 kind: 16,
-                tag: "",
+                tag: 0,
                 name: "",
             },
         });
@@ -288,7 +286,7 @@ describe("what is asked, in words", () => {
 
     it("asks to hold a token by saying who asks, what holding it means, and what the wallet itself read of the token", () => {
         const hold = deposit({ asker: "bridge", sender: "bridge", what: "accept", token: 12, label: "#12", amount: "", units: "" });
-        const none = { trustee: "", beneficiary: "", kind: 0, tag: "", name: "" };
+        const none = { trustee: "", beneficiary: "", kind: 0, tag: 0, name: "" };
         const ask = { ...hold, from: none, to: none, facts: { issuer: "bridge", unrecallable: true, unfreezable: false } };
         expect(screenFor(ask, "alice", 0)).toEqual({ kind: "decide", ask });
         expect(screenFor({ ...ask, state: "approved" }, "alice", 0)).toEqual({ kind: "over", ask: { ...ask, state: "approved" }, how: "approved" });
@@ -310,8 +308,8 @@ describe("what is asked, in words", () => {
 
     it("says a movement home as taking it out of what the app holds, into the balance", () => {
         const home = deposit({
-            from: { trustee: "bridge", beneficiary: "alice", kind: 16, tag: "", name: "" },
-            to: { trustee: "alice", beneficiary: "alice", kind: 0, tag: "", name: "" },
+            from: { trustee: "bridge", beneficiary: "alice", kind: 16, tag: 0, name: "" },
+            to: { trustee: "alice", beneficiary: "alice", kind: 0, tag: 0, name: "" },
         });
         expect(said(askWords, home, "alice")).toBe(
             "Take 5.0000 psi out of your account at @bridge into your balance.",
@@ -326,7 +324,7 @@ describe("what is asked, in words", () => {
             trustee: "alice",
             beneficiary: "alice",
             kind: 16,
-            tag: hex("savings"),
+            tag: code("savings"),
             name: "savings",
         };
         expect(said(placeWords, savings, "alice")).toBe(
@@ -337,18 +335,39 @@ describe("what is asked, in words", () => {
             "Move 5.0000 psi from your balance to your account “savings”.",
         );
         expect(said(meaningWords, move, "alice")).toBe("It stays yours.");
-        // A tag the plugin does not call a name is told apart by its first digits,
-        // and never read as text here: which tags are names is the plugin's rule.
+        // A tag the plugin does not call a name is told apart by its number,
+        // whole and in decimal digits, and never read as text here: which
+        // tags are names is the plugin's rule.
         const unnamed = { ...savings, name: "" };
         expect(said(placeWords, unnamed, "alice")).toBe(
-            "your account 73617669…",
+            `your account tagged ${code("savings")}`,
         );
+        // A TAG IS 64 BITS: one past what a JavaScript number holds comes
+        // as its digits in a string, and two that differ in the last digit
+        // are said as two accounts (as floats they would be one number).
+        const big = { ...unnamed, tag: "18369338455114121223" };
+        const next = { ...unnamed, tag: "18369338455114121224" };
+        expect(Number(big.tag)).toBe(Number(next.tag));
+        expect(said(placeWords, big, "alice")).toBe(
+            "your account tagged 18369338455114121223",
+        );
+        expect(said(placeWords, next, "alice")).toBe(
+            "your account tagged 18369338455114121224",
+        );
+        // A small one comes as a bare number, and is the same tag.
+        expect(said(placeWords, { ...unnamed, tag: 7 }, "alice")).toBe(
+            "your account tagged 7",
+        );
+        // No tag is 0, however written: the account's own balance.
+        const own = { trustee: "alice", beneficiary: "alice", kind: 0, name: "" };
+        expect(said(placeWords, { ...own, tag: 0 }, "alice")).toBe("your balance");
+        expect(said(placeWords, { ...own, tag: "0" }, "alice")).toBe("your balance");
         // The same for an account an app keeps for the user, and for another's.
         const trading = {
             trustee: "exchange",
             beneficiary: "alice",
             kind: 16,
-            tag: hex("trading"),
+            tag: code("trading"),
             name: "trading",
         };
         expect(said(placeWords, trading, "alice")).toBe(
@@ -547,7 +566,7 @@ describe("what is left", () => {
                 trustee: "exchange",
                 beneficiary: "alice",
                 kind: 16,
-                tag: "",
+                tag: 0,
                 name: "",
             },
         });
@@ -564,7 +583,7 @@ describe("what is left", () => {
 });
 
 describe("an app asks to read the user's balances and accepted tokens", () => {
-    const EMPTY = { trustee: "", beneficiary: "", kind: 0, tag: "", name: "" };
+    const EMPTY = { trustee: "", beneficiary: "", kind: 0, tag: 0, name: "" };
     /** The exchange asks alice for the read grant: no token, no amount. */
     const read = (over: Partial<Asking> = {}): Asking =>
         deposit({

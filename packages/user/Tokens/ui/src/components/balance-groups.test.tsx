@@ -1,11 +1,35 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import cases from "../../../client-plugin/tests/view-cases.json";
-import { figuresOf, piecesOf, rowsOf, zForm, zGroups } from "../lib/groups";
+import { iconOf } from "../lib/host";
+import { figuresOf, piecesOf, rowsOf, withTyped, zForm, zGroups, zPluginToken } from "../lib/groups";
 import { BalanceGroups, GroupNotes, GroupTitle } from "./balance-groups";
+import { TokenIcon } from "./token-icon";
 import { TokenList } from "./token-list";
+
+// THE CASES, AS A PAGE IS GIVEN THEM. The file is the plugin's records in
+// psio's plain JSON (every integer a bare number, bytes an array of
+// numbers). A page is not given that: the supervisor writes a plugin's
+// answer in I-JSON (rust/psibase_broker/src/reflect.rs), where a 64-bit
+// number past 2^53 - 1 is its decimal digits in a string and bytes are
+// one string of hex digits. So the file is read here as that, from its
+// TEXT: a number JavaScript cannot hold is taken as the digits written
+// (never through a float), and a token's `icon` as hex.
+const asAPageGetsIt = (text: string): unknown =>
+    (JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown) => unknown)(
+        text,
+        (key, value, context) => {
+            if (typeof value === "number" && !Number.isSafeInteger(value)) return context.source;
+            if (key === "icon" && Array.isArray(value))
+                return (value as number[]).map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("");
+            return value;
+        },
+    );
+const cases = asAPageGetsIt(
+    readFileSync(new URL("../../../client-plugin/tests/view-cases.json", import.meta.url), "utf8"),
+) as { groups: unknown; figures: unknown; forms: unknown };
 
 // THE CASES EVERY VIEW IS HELD TO (../client-plugin/tests/view-cases.json,
 // made by the client plugin's own test from its own functions): the page
@@ -155,6 +179,73 @@ describe("one token's balances in three groups, as the plugin answers them", () 
     });
 });
 
+describe("a tag of the cases is kept exactly", () => {
+    // FAULT: a tag read as a float (two tags past 2^53 are then one, and
+    // the row's command is sent for an address that does not exist).
+    it("past 2^53 it is the digits that were written, in the row and in what goes back", () => {
+        const rows = GROUPS.flatMap((c) => rowsOf(zGroups.parse(c.groups)));
+        const big = rows.filter((row) => BigInt(row.address.tag) > BigInt(Number.MAX_SAFE_INTEGER));
+        expect(big.length).toBeGreaterThan(0);
+        const text = readFileSync(
+            new URL("../../../client-plugin/tests/view-cases.json", import.meta.url),
+            "utf8",
+        );
+        for (const row of big) {
+            // The very digits of the file, which a float would have changed.
+            expect(text).toContain(`"tag": ${row.address.tag},`);
+            expect(String(Number(row.address.tag))).not.toBe(row.address.tag);
+        }
+        const drawnRows = GROUPS.map((c) => drawn(c.groups)).join("");
+        for (const row of big) expect(drawnRows).toContain(`data-tag="${row.address.tag}"`);
+        // No tag is "0" on the page, never an empty text.
+        expect(rows.every((row) => /^(0|[1-9][0-9]*)$/.test(row.address.tag))).toBe(true);
+    });
+});
+
+describe("a token's icon", () => {
+    const g = globalThis as { window?: unknown };
+    afterEach(() => {
+        delete g.window;
+    });
+    // The 36 bytes of a content id (a raw block's: 01 55 12 20, then its
+    // sha-256), as the plugin writes them for a page: hex digits.
+    const HANDLE = `01551220${"ab".repeat(32)}`.toUpperCase();
+    const token = (icon: string) =>
+        zPluginToken.parse({
+            ...(FIGURES[0].row as { token: object }).token,
+            icon,
+        });
+
+    it("is no icon where the plugin wrote none, and the lettered disc is drawn", () => {
+        expect(token("").icon).toBe("");
+        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon="" />);
+        expect(markup).not.toContain("<img");
+        expect(markup).toContain("aria-hidden");
+        // Every token of the cases has none.
+        for (const c of FIGURES) expect(zPluginToken.parse((c.row as { token: unknown }).token).icon).toBe("");
+    });
+
+    // FAULT: the icon asked of the wallet's own site (`/icon/<id>`, which
+    // is gone), or of the Files host by anything but the content id.
+    it("is loaded from the Files host of the page's own network, by its content id", () => {
+        const icon = token(HANDLE).icon;
+        // `b`, then the 36 bytes in base32, lower case, no padding: 59 characters.
+        expect(icon).toMatch(/^b[a-z2-7]{58}$/);
+        expect(icon).toBe(iconOf(HANDLE.toLowerCase()));
+        g.window = { location: { href: "https://tokens.open.localhost:8080/token/7" } };
+        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon={icon} />);
+        expect(markup).toContain(`<img src="https://ipfs.open.localhost:8080/ipfs/${icon}"`);
+        expect(markup).not.toContain("/icon/");
+        // Another image is another address.
+        expect(iconOf(`01551220${"cd".repeat(32)}`)).not.toBe(icon);
+    });
+
+    it("is none where what was written is not a handle's 36 bytes", () => {
+        for (const bad of ["ab", HANDLE.slice(2), `${HANDLE}00`, "z".repeat(72), "/icon/7"])
+            expect(iconOf(bad), bad).toBe("");
+    });
+});
+
 describe("the list of tokens, as the plugin answers it", () => {
     it.each(FIGURES.map((c) => [c.name, c] as const))("shows the three figures of: %s", (_, c) => {
         const { rows } = figuresOf({ edges: [{ node: c.row }], pageInfo: { hasNextPage: false } });
@@ -186,5 +277,22 @@ describe("what a row's action asks, as the plugin lays it out", () => {
             expect(form.title).not.toBe("");
             expect(form.action).not.toBe("");
         }
+    });
+
+    // FAULT: a name shown with the capitals typed, when what is stored
+    // (and what the plugin reads) has none: "Savings" is the account
+    // "savings", and the form must say so as it is typed.
+    it("shows a name in lower case as it is typed, and nothing else changed", () => {
+        const draft = { kind: "move", option: "" };
+        expect(withTyped(draft, "name", "Savings")).toMatchObject({ name: "savings" });
+        expect(withTyped(draft, "other", "RENT-2027")).toMatchObject({ other: "rent-2027" });
+        expect(withTyped(draft, "tag", "Holiday-Fund")).toMatchObject({ tag: "holiday-fund" });
+        // What is no name is not made one: it goes to the plugin as typed
+        // (in lower case), and the plugin's sentence refuses it.
+        expect(withTyped(draft, "name", "My Savings")).toMatchObject({ name: "my savings" });
+        // A memo, an amount, an account are as typed.
+        expect(withTyped(draft, "memo", "For Bob")).toMatchObject({ memo: "For Bob" });
+        expect(withTyped(draft, "token", "3")).toMatchObject({ token_text: "3" });
+        expect(withTyped(draft, "type", "16")).toMatchObject({ type_text: "16" });
     });
 });

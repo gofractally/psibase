@@ -587,7 +587,7 @@ describe("the wallet a plugin answers with", () => {
         issued: "100.0000",
         retired: "0.0000",
         maxIssued: "1000.0000",
-        iconHash: "",
+        icon: "",
     });
     const balance = (tokenId: number, amount: string, state: string) => ({
         tokenId,
@@ -887,7 +887,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         issued: "1000000000.0000",
         retired: "0.0000",
         maxIssued: "1000000000.0000",
-        iconHash: "",
+        icon: "",
     };
     const waits = (creditor: string, amount: string, tag: string) => ({
         tokenId: 1,
@@ -924,7 +924,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
 
     it("says what waits, from whom, and what claims it", () => {
         noteTokens([psi]);
-        const welcome = waits("genesis", "100.0000", "aa");
+        const welcome = waits("genesis", "100.0000", "170");
         // No line of psi at all, or a line that says not accepted.
         for (const balances of [[], [line(false)]]) {
             const w = wallet(balances, [welcome]);
@@ -937,7 +937,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         // From two senders: the total, and no one name.
         expect(
             waitingToClaim(
-                wallet([], [welcome, waits("bob", "2.5000", "bb")]),
+                wallet([], [welcome, waits("bob", "2.5000", "18369338455114121223")]),
                 "alice",
                 1,
             ),
@@ -946,7 +946,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
 
     it("says nothing once the token is accepted, of what the user sent, or with nothing waiting", () => {
         noteTokens([psi]);
-        const welcome = waits("genesis", "100.0000", "aa");
+        const welcome = waits("genesis", "100.0000", "170");
         // Accepted: what waits is taken with a plain Accept.
         expect(
             waitingToClaim(wallet([line(true)], [welcome]), "alice", 1),
@@ -1228,7 +1228,7 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
 
     it("reads nothing else from the address: no memo, no tag, nobody else to hold it for", () => {
         const got = read(
-            "custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory",
+            "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory",
         );
         expect(got).toEqual({
             request: {
@@ -1334,7 +1334,7 @@ describe("the fuel the billing service holds", () => {
         tokenId,
         amount,
         kind: 31,
-        tag: "",
+        tag: "0",
         withdrawable: false,
         wholeOnly: false,
         frozen: false,

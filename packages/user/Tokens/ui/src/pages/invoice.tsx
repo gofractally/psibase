@@ -122,7 +122,7 @@ export const InvoicePage = () => {
                     {tokenId !== undefined && (
                         <TokenIcon
                             tokenId={tokenId}
-                            iconHash={token?.iconHash}
+                            icon={token?.icon}
                             className="size-10 text-sm"
                         />
                     )}

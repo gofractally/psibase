@@ -86,8 +86,15 @@ A token's details say whether it can be cancelled (or that it is
 "cancelled, to be removed") and who runs it: "the network's own rules, for
 good", or "its issuer's contract" with what the contract is asked about now
 and may come to be. The Issuer tab's list marks a cancelled token the same
-way. `:flag` takes `uncancellable`, `approves-holders` and `open-to-all`
-beside the two it took. There is no screen here for setting what a token
+way. `:flag <token> <setting> on` takes `unrecallable`, `unfreezable`,
+`uncancellable` and `open-to-all`, each given up for good (`off` is refused
+by the plugin in words, and the Issuer tab's `f` key only gives up taking
+back: on a token that has, it says so and asks nothing);
+`approves-holders` alone is turned `on` and `off`. What an issuer records
+for an account is `:holder allow|deny|forget <token> <account>`. A token's
+facts (`i`) say its icon as the content id's text of the image in the
+Files app, or `none`; a tag is shown as the name it is the code of, else
+as its decimal number. There is no screen here for setting what a token
 proxies, for cancelling one or for removing a cancelled one: the wallet's
 pages have them.
 

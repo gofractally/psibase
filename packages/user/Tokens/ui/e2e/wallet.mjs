@@ -634,48 +634,65 @@ await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.
     return await snap(a, "home-minted");
 });
 
-await step("4d", "a token without an icon: /icon/<id> is not an image and the fallback is drawn", a, async (page) => {
-    const r = await page.evaluate(async (id) => {
-        const res = await fetch(`/icon/${id}`);
-        return { status: res.status, type: res.headers.get("content-type") ?? "" };
-    }, token);
+await step("4d", "a token without an icon: the page asks for no image, of the Files host or of its own, and the lettered disc is drawn", a, async (page) => {
     // (The disc carries the first letter of what the token is called: of its issuer's name of it, "T…".)
     const fallback = main(page).locator("span[aria-hidden]", { hasText: /^T$/ }).first();
     await fallback.waitFor({ timeout: T });
-    const imgs = await main(page).locator('img[src^="/icon/"]').count();
+    const imgs = await main(page).locator('img[data-testid="token-icon-image"], img[src*="/icon/"], img[src*="/ipfs/"]').count();
     if (imgs) throw new Error("an <img> for a token that has no icon");
-    if (r.type.startsWith("image/")) throw new Error(`/icon/${token} is served as ${r.type}`);
-    return `GET /icon/${token} -> ${r.status} ${r.type}; the page asks for no icon and draws the lettered disc`;
+    return "the page asks for no icon and draws the lettered disc";
 });
 
-/** Sends from the Send form; afterwards the page is on that token's screen. */
-const send = async (p, to, amount, memo, { link } = {}) => {
-    const page = p.page;
-    if (!link) {
-        await nav(page, "Send");
-        await see(page, "They may need to accept it");
-        // With one token held it is already chosen.
-        if (!(await page.locator("#send-token").innerText()).includes(`${tn(token)}`))
-            await chooseToken(page, page.locator("#send-token"), token);
-        await page.fill("#send-to", to);
-        await page.fill("#send-amount", amount);
-        await page.fill("#send-memo", memo);
+// NEW (not yet run on a chain). The image is stored by the wallet's plugin in
+// A's own files (the Files app), which asks A once to let the wallet keep
+// files there: at the top of the wallet's own host that is one button on the
+// issuer's page, Files' own page, and back.
+await step("4d.1", "A gives the token an icon on Issue: the plugin stores the image in A's files (Files asks A once to allow it) and the page then shows an image whose address is on the Files host, by its content id; nothing is asked of /icon/", a, async (page) => {
+    // A 1x1 PNG.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
+    const asked = [];
+    const watch = (request) => {
+        const to = new URL(request.url());
+        if (to.pathname.startsWith("/icon/")) asked.push(request.url());
+    };
+    page.on("request", watch);
+    const card = () => main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`);
+    const upload = async () => {
+        await nav(page, "Issue");
+        await card().locator(`#icon-${token}`).setInputFiles({ name: "icon.png", mimeType: "image/png", buffer: png });
+        await card().getByRole("button", { name: "Upload", exact: true }).click();
+    };
+    await upload();
+    const need = card().locator('[data-testid="icon-needs-you"]');
+    const done = page.locator("[data-sonner-toast]").filter({ hasText: "Icon set" }).first();
+    await Promise.race([need.waitFor({ timeout: 60000 }), done.waitFor({ timeout: 60000 })]);
+    let allowed = "Files had already let the wallet keep files";
+    if (await need.count()) {
+        // Files' question, on Files' own page; then back to the wallet.
+        const sentence = (await need.locator("p").first().innerText()).trim();
+        await card().locator('[data-testid="icon-decide"]').click();
+        await page.waitForURL((to) => to.host === `ipfs.${root}`, { timeout: 60000 });
+        await page.getByTestId("approve-yes").click();
+        await page.waitForURL((to) => to.host === `tokens.${root}`, { timeout: 60000 });
+        await upload();
+        await done.waitFor({ timeout: 60000 });
+        allowed = `Files asked: "${sentence}"`;
+        a.loads = 0;
     }
-    const pressed = Date.now();
-    await main(page).getByRole("button", { name: "Send", exact: true }).click();
-    await toast(page, "Sent");
-    await main(page).locator('[data-testid="token-balance"]').waitFor({ timeout: T });
-    // From the press to the token's screen with its balance: the push waits for its block (gofractally/psibase#2419).
-    return Date.now() - pressed;
-};
-
-// What the two hold of the first token, in its smallest unit, kept as
-// the steps go; and the same as the wallet writes it.
-const bal = { a: 10000000, b: 0 };
-const amount = (units) => {
-    const text = String(units).padStart(5, "0");
-    return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
-};
+    // The image, on the Files host, by its content id (`b`, then base32).
+    const image = card().locator('img[data-testid="token-icon-image"]').first();
+    await image.waitFor({ timeout: 60000 });
+    const src = await image.getAttribute("src");
+    if (!new RegExp(`^https://ipfs\\.${root.replace(/[.]/g, "\\.")}/ipfs/b[a-z2-7]{58}$`).test(src ?? "")) throw new Error(`the icon's address is ${src}`);
+    await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await image.elementHandle(), { timeout: 60000 });
+    // The same image on the token's row of the list.
+    await nav(page, "Wallet");
+    const onRow = await tokenRow(page, token).locator('img[data-testid="token-icon-image"]').getAttribute("src");
+    if (onRow !== src) throw new Error(`the list shows ${onRow}, the issuer's page ${src}`);
+    page.off("request", watch);
+    if (asked.length) throw new Error("the page asked the wallet's own site for an icon: " + asked.join(", "));
+    return `${allowed}; ${src}; ${await snap(a, "token-icon")}`;
+});
 
 await step("3b.0", 'Send\'s "To" is nobody\'s sign-in to a browser (no name, an example as its placeholder, what is said above it), and leaving Send leaves the field: nothing is focused and the field is out of the page', a, async (page) => {
     await nav(page, "Send");
@@ -1205,8 +1222,9 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
 
 // An account's own balance, and what one account holds for another, as
 // the service's actions name them.
-const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
-const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: "" });
+// (A tag is a number of 64 bits; 0: none.)
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: 0 });
+const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: 0 });
 const SAVINGS = 16;
 const LOCKED = 17;
 // An escrow's terms (tokens_core::terms): who may take funds out, whether
@@ -1277,14 +1295,16 @@ const cliAccount = (name) => cli.account(name);
     });
     // Two holdings between the same two accounts, of one type, are told
     // apart by a tag: B takes the one B presses, and the other stays.
-    const TAG = "000000000000000000000000000000a1";
+    // (A number that is no name's code: the page shows it by its digits,
+    // and the row carries it as `data-tag`; the row without one has "0".)
+    const TAG = 161;
     await liveStep("3f.4b", "the custodian holds 3 for B without a tag and 1 with one; B withdraws the tagged one, and exactly that one goes", b, async (page, { reloaded } = {}) => {
         if (!reloaded) {
             move(own(custodian), escrow(custodian, B, SAVINGS), 30000);
             move(own(custodian), { ...escrow(custodian, B, SAVINGS), tag: TAG }, 10000);
         }
-        await rowFigureIs(held(page, { tag: "" }), "3.0000");
-        const tagged = held(page, { tag: TAG });
+        await rowFigureIs(held(page, { tag: "0" }), "3.0000");
+        const tagged = held(page, { tag: String(TAG) });
         await rowFigureIs(tagged, "1.0000");
         if ((await held(page).count()) !== 2) throw new Error(`${await held(page).count()} holdings are shown for B, not 2`);
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1294,9 +1314,9 @@ const cliAccount = (name) => cli.account(name);
         bal.b += 10000;
         await balanceIs(page, amount(bal.b));
         await tagged.waitFor({ state: "detached", timeout: T });
-        await rowFigureIs(held(page, { tag: "" }), "3.0000");
+        await rowFigureIs(held(page, { tag: "0" }), "3.0000");
         // And the other, which has no tag.
-        await rowButton(held(page, { tag: "" }), "Withdraw").click();
+        await rowButton(held(page, { tag: "0" }), "Withdraw").click();
         bal.b += 30000;
         await balanceIs(page, amount(bal.b));
         await noRows(holdingRows(page));
@@ -1314,7 +1334,7 @@ const cliAccount = (name) => cli.account(name);
         // Memo and data are in no row: the transfer that opened the escrow
         // carries them in its history event, which the service gives B, the
         // bytes as they were sent, by the escrow's address.
-        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "0") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
         if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.body.slice(0, 300));
         await balanceIs(page, amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1756,6 +1776,11 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
         await noRows(heldFor(main(page), custodian, { what: "holding", kind: WHOLE }));
         await rowFigureIs(rest, "0.0000");
         if (await rest.getByRole("button", { name: /Withdraw/ }).count()) throw new Error("an empty holding offers a withdrawal");
+        // The token's figure on the LIST is on the Wallet screen: in a
+        // narrow window a token's screen has the window to itself and the
+        // list is not on it (step 3h.1), so the walk goes there first, as
+        // every other check of that figure does.
+        await nav(page, "Wallet");
         await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
         b.loads = 0;
         return file;

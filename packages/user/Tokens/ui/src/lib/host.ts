@@ -11,6 +11,10 @@
 //   does so here, so that the day the host does it (the dock takes the
 //   frame away; `host::dismiss_to`) is a change to this file alone.
 
+// (By its file: the library's index needs a browser, and this module is
+// also read by tests that have none.)
+import { cidText } from "../../../../CommonApi/common/packages/common-lib/src/cid";
+
 /** The account of the app this page is of: the first label of its host. */
 export const thisApp = (host: string = window.location.hostname) =>
     host.split(".")[0];
@@ -48,6 +52,33 @@ export const leaveTo = (address: string, win: Window = window) => {
     if (framed(win)) return;
     win.location.assign(address);
 };
+
+// ---- a token's icon, on the Files host ----
+
+/** The app that keeps files (the content store), as its host names it. */
+const FILES_APP = "ipfs";
+
+/**
+ * A TOKEN'S ICON AS THE PLUGIN WRITES IT (`TokenInfo.icon`: the 36 bytes of
+ * the image's content id, in hex digits; empty for none), as the page
+ * holds it: the content id's TEXT, which is the image's name on the Files
+ * host. Empty: no icon (and what is not 36 bytes of hex is none: a token
+ * is drawn with its lettered disc rather than not at all).
+ */
+export const iconOf = (written: string): string => {
+    if (!/^([0-9a-fA-F]{2}){36}$/.test(written)) return "";
+    const bytes = Uint8Array.from(written.match(/../g)!, (pair) => parseInt(pair, 16));
+    return cidText(bytes);
+};
+
+/**
+ * WHERE AN ICON IS LOADED FROM: the Files host of this page's own network,
+ * by the image's content id, `https://ipfs.<network>/ipfs/<content id>`.
+ * The address names the bytes themselves, so a replaced icon is another
+ * address and nothing stale is ever shown from cache.
+ */
+export const iconAddress = (icon: string, from: string = window.location.href) =>
+    appLink(FILES_APP, `/ipfs/${icon}`, from);
 
 // ---- an account on another network ----
 

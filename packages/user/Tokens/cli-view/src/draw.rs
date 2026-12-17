@@ -25,14 +25,47 @@ pub fn name(account: &str) -> Span<'static> {
     Span::styled(format!("@{account}"), NAME)
 }
 
+/// A tag in an address's words, by the API's one rule (`api::tag_text`):
+/// nothing for no tag, the name the number is the code of (in quotes),
+/// else the number in decimal digits.
+fn tag_words(tag: u64) -> String {
+    match (tag, api::name_of_tag(tag)) {
+        (0, _) => String::new(),
+        (_, Some(name)) => format!(" \"{name}\""),
+        (_, None) => format!(" tag {}", api::tag_text(tag)),
+    }
+}
+
+/// A token's icon as its facts say it: the content id's text of its
+/// handle (`b`, then the 36 bytes in base32, lower case, no padding: what
+/// the image's address on the Files host ends with), or "none". Bytes
+/// that are no handle (not 36) are said to be none too: there is no image
+/// to name.
+pub fn icon_text(handle: &[u8]) -> String {
+    if handle.len() != 36 {
+        return "none".to_string();
+    }
+    const LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut text = String::from("b");
+    let (mut bits, mut held) = (0u32, 0u32);
+    for byte in handle {
+        bits = (bits << 8) | u32::from(*byte);
+        held += 8;
+        while held >= 5 {
+            held -= 5;
+            text.push(LETTERS[((bits >> held) & 31) as usize] as char);
+        }
+    }
+    if held > 0 {
+        text.push(LETTERS[((bits << (5 - held)) & 31) as usize] as char);
+    }
+    text
+}
+
 /// A tokens address in words, its accounts as names: "@bob", or "what
 /// @exchange holds for @alice (type 16)".
 fn place(address: &api::Address) -> Vec<Span<'static>> {
-    let tag = match (address.tag.is_empty(), address.name.is_empty()) {
-        (true, _) => String::new(),
-        (false, false) => format!(" \"{}\"", address.name),
-        (false, true) => format!(" tag {}", address.tag),
-    };
+    let tag = tag_words(address.tag);
     if address.is_own() {
         vec![name(&address.trustee)]
     } else if address.trustee == address.beneficiary {
@@ -462,7 +495,7 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
                 right(&t.issued),
                 right(&t.max_issued),
                 Cell::from(if t.unrecallable { "no" } else { "yes" }),
-                Cell::from(if t.icon_hash.is_empty() { "—" } else { "yes" }),
+                Cell::from(if t.icon.is_empty() { "—" } else { "yes" }),
                 Cell::from(if t.cancelled != 0 {
                     "cancelled, to be removed"
                 } else if t.open_to_all {
@@ -982,29 +1015,6 @@ fn form(frame: &mut Frame, area: Rect, ticket: &crate::Ticket, w: &Wallet) {
     }
 }
 
-/// What the plugin says first, to confirm.
-fn confirm(frame: &mut Frame, area: Rect, f: &api::Form, w: &Wallet) {
-    frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {} ", f.title))
-        .border_style(Style::new().fg(Color::Cyan));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let mut lines: Vec<Line> = f
-        .confirm
-        .iter()
-        .map(|t| Line::from(said(&format!("  {t}"), &f.names, w)))
-        .collect();
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled("  Enter: ", DIM),
-        Span::styled(f.action.clone(), HEAD),
-        Span::styled("    Esc: no", DIM),
-    ]));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
 /// A token's facts, over its balances (i): its record's members, under
 /// the view's own labels.
 fn facts(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
@@ -1056,14 +1066,7 @@ fn facts(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
                 tokens_client_api::proxy::words(token.may_proxy)
             )
         }),
-        Line::from(format!(
-            "  icon          {}",
-            if token.icon_hash.is_empty() {
-                "(none)"
-            } else {
-                "yes"
-            }
-        )),
+        Line::from(format!("  icon          {}", icon_text(&token.icon))),
     ];
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
@@ -1470,7 +1473,6 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
                 facts(frame, body, w, t);
             }
         }
-        Mode::Confirm(f) => confirm(frame, body, f, w),
         _ => {}
     }
 }

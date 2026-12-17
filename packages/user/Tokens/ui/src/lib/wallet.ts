@@ -1,5 +1,6 @@
 import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
+import { type Tag, NO_TAG } from "./addresses";
 import { formatAmount, fromUnits, sumAmounts } from "./decimal";
 
 export const tokenOf = (wallet: Wallet, tokenId: number) =>
@@ -150,8 +151,8 @@ export const isFuel = (held: { custodian: string; kind: number }) =>
 export const withFuelCredit = (wallet: Wallet, fuel: Fuel | undefined): Wallet => {
     if (!fuel) return wallet;
     const precision = fuel.credit.split(".")[1]?.length ?? 0;
-    const isIt = (h: { custodian: string; kind: number; tag: string; tokenId: number }) =>
-        isFuel(h) && h.tag === "" && h.tokenId === fuel.token;
+    const isIt = (h: { custodian: string; kind: number; tag: Tag; tokenId: number }) =>
+        isFuel(h) && h.tag === NO_TAG && h.tokenId === fuel.token;
     const escrow = wallet.heldForMe.find(isIt);
     const waiting = escrow?.amount ?? fuel.waiting;
     const entry = {
@@ -159,7 +160,7 @@ export const withFuelCredit = (wallet: Wallet, fuel: Fuel | undefined): Wallet =
         account: wallet.user,
         tokenId: fuel.token,
         kind: FUEL_KIND,
-        tag: "",
+        tag: NO_TAG,
         withdrawable: false,
         wholeOnly: false,
         frozen: false,

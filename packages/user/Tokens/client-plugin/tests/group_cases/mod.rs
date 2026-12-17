@@ -11,6 +11,12 @@ use tokens_client_plugin::show::{self, GroupFacts, GroupLine};
 
 pub const ME: &str = "alice";
 
+/// The tag of the payments that wait in these cases: a number the ledger
+/// gave, and no name's code (many small numbers are one: 167 is "ck").
+pub const WAITS_TAG: u64 = 0xa1;
+/// A tag that is no name's code: shown by its decimal digits.
+pub const NO_NAME_TAG: u64 = 0x9f86_d081_884c_7d65;
+
 pub struct Case {
     pub name: &'static str,
     pub token: api::TokenInfo,
@@ -77,7 +83,7 @@ pub fn line(
     trustee: &str,
     beneficiary: &str,
     kind: u8,
-    tag: &str,
+    tag: u64,
     amount: &str,
     bits: u8,
 ) -> GroupLine {
@@ -86,7 +92,7 @@ pub fn line(
             trustee: trustee.into(),
             beneficiary: beneficiary.into(),
             kind,
-            tag: tag.into(),
+            tag,
             name: String::new(),
         },
         amount: amount.into(),
@@ -97,7 +103,7 @@ pub fn line(
 
 /// Alice's own balance: accepted, what others send waits.
 pub fn own(amount: &str) -> GroupLine {
-    line(ME, ME, 0, "", amount, 0x03)
+    line(ME, ME, 0, 0, amount, 0x03)
 }
 
 /// A payment that waits: its sender holds it for its receiver, under a
@@ -109,7 +115,7 @@ pub fn waits(from: &str, to: &str, amount: &str, memo: &str) -> GroupLine {
             from,
             to,
             1,
-            "000000000000000000000000000000a7",
+            WAITS_TAG,
             amount,
             0x43,
         )
@@ -118,7 +124,7 @@ pub fn waits(from: &str, to: &str, amount: &str, memo: &str) -> GroupLine {
 
 /// The fuel escrow: only the billing service takes from it.
 pub fn fuel(amount: &str) -> GroupLine {
-    line("vserver", ME, FUEL_KIND, "", amount, 0x05)
+    line("vserver", ME, FUEL_KIND, 0, amount, 0x05)
 }
 
 pub fn said(credit: &str, waiting: &str) -> Option<api::FuelSaid> {
@@ -134,7 +140,7 @@ pub fn sub(name: &str, kind: u8, amount: &str) -> GroupLine {
         ME,
         ME,
         kind,
-        &api::tag_of_name(name).unwrap(),
+        api::tag_of_name(name).unwrap(),
         amount,
         if kind == api::sub_account::KEPT {
             0x23
@@ -183,17 +189,9 @@ pub fn cases() -> Vec<Case> {
                 own("1204.5000"),
                 sub("savings", api::sub_account::KEPT, "250.0000"),
                 sub("spare", api::sub_account::PASSING, "0.5000"),
-                GroupLine {
-                    told_name: String::new(),
-                    ..line(
-                        ME,
-                        ME,
-                        api::sub_account::PASSING,
-                        "9f86d081884c7d659a2feaa0c55ad015",
-                        "1.0000",
-                        0x03,
-                    )
-                },
+                // A tag that is no name's code (something other than the
+                // wallet made it): listed by its number.
+                line(ME, ME, api::sub_account::PASSING, NO_NAME_TAG, "1.0000", 0x03),
             ],
         ),
         case(
@@ -221,7 +219,7 @@ pub fn cases() -> Vec<Case> {
                 ),
                 GroupLine {
                     address: Address {
-                        tag: "000000000000000000000000000000a8".into(),
+                        tag: WAITS_TAG + 1,
                         ..waits("carol", ME, "2.5000", "").address
                     },
                     ..waits("carol", ME, "2.5000", "")
@@ -243,16 +241,16 @@ pub fn cases() -> Vec<Case> {
             "what apps hold for the account: one it may withdraw from, one only the app moves",
             vec![
                 own("10.0000"),
-                line("exchange", ME, 16, "", "12.5000", 0x23),
+                line("exchange", ME, 16, 0, "12.5000", 0x23),
                 line(
                     "escrowapp",
                     ME,
                     20,
-                    &api::tag_of_name("deal-7").unwrap(),
+                    api::tag_of_name("deal-7").unwrap(),
                     "9.0000",
                     0x01,
                 ),
-                line("bridge", ME, 17, "", "3.0000", 0x42),
+                line("bridge", ME, 17, 0, "3.0000", 0x42),
             ],
         ),
         case(
@@ -260,22 +258,22 @@ pub fn cases() -> Vec<Case> {
             vec![
                 own("10.0000"),
                 // The trustee alone withdraws; the beneficiary alone; both; all or nothing; anyone deposits, kept when empty.
-                line(ME, "bob", 16, "", "1.0000", 0x01),
-                line(ME, "carol", 16, "", "2.0000", 0x02),
-                line(ME, "dave", 16, "", "3.0000", 0x03),
-                line(ME, "erin", 17, "", "4.0000", 0x41),
+                line(ME, "bob", 16, 0, "1.0000", 0x01),
+                line(ME, "carol", 16, 0, "2.0000", 0x02),
+                line(ME, "dave", 16, 0, "3.0000", 0x03),
+                line(ME, "erin", 17, 0, "4.0000", 0x41),
                 line(
                     ME,
                     "frank",
                     18,
-                    &api::tag_of_name("rent").unwrap(),
+                    api::tag_of_name("rent").unwrap(),
                     "0.0000",
                     0x27,
                 ),
                 GroupLine {
                     trustee_proves: true,
                     beneficiary_proves: true,
-                    ..line(ME, "gina", 16, "", "6.0000", 0x03)
+                    ..line(ME, "gina", 16, 0, "6.0000", 0x03)
                 },
             ],
         ),
@@ -292,11 +290,11 @@ pub fn cases() -> Vec<Case> {
                 },
                 GroupLine {
                     frozen: true,
-                    ..line("exchange", ME, 16, "", "12.5000", 0x23)
+                    ..line("exchange", ME, 16, 0, "12.5000", 0x23)
                 },
                 GroupLine {
                     frozen: true,
-                    ..line(ME, "bob", 16, "", "1.0000", 0x03)
+                    ..line(ME, "bob", 16, 0, "1.0000", 0x03)
                 },
             ],
         ),
@@ -310,8 +308,8 @@ pub fn cases() -> Vec<Case> {
                 vec![
                     own("10.0000"),
                     waits("bob", ME, "5.0000", ""),
-                    line("exchange", ME, 16, "", "12.5000", 0x23),
-                    line(ME, "bob", 16, "", "1.0000", 0x03),
+                    line("exchange", ME, 16, 0, "12.5000", 0x23),
+                    line(ME, "bob", 16, 0, "1.0000", 0x03),
                 ],
             )
         },
@@ -363,7 +361,7 @@ pub fn cases() -> Vec<Case> {
                 "the issuer's own token: it may freeze and take",
                 vec![
                     own("1000"),
-                    line("exchange", ME, 16, "", "40", 0x23),
+                    line("exchange", ME, 16, 0, "40", 0x23),
                     waits(ME, "bob", "7", ""),
                 ],
             )

@@ -99,7 +99,11 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
         ),
         (kind::ACCEPT, claim::TERMS, "genesis", 1)
     );
-    assert_eq!(accept.draft.tag, welcome.address.tag);
+    // The draft has the tag as a person reads it (its number: 0xa1).
+    assert_eq!(
+        (accept.draft.tag.as_str(), welcome.address.tag),
+        ("161", group_cases::WAITS_TAG)
+    );
     assert_eq!(welcome.memo, "Welcome");
     // Fuel: what is credit and what waits, and who moves it. Nothing to
     // add it from: the account has no balance.
@@ -197,8 +201,13 @@ fn own_sub_accounts_are_rows_under_yours_and_in_its_total() {
         [
             (row::BALANCE, "Balance", "1,204.5000"),
             (row::SUB, "savings", "250.0000"),
+            // (Within a type by the tag as it is shown: digits before letters.)
+            (
+                row::SUB,
+                "11495104353665842533 (its tag is not a name)",
+                "1.0000"
+            ),
             (row::SUB, "spare", "0.5000"),
-            (row::SUB, "9f86d081… (its tag is not a name)", "1.0000")
         ]
     );
     assert!(g.yours.rows.iter().all(|r| r.party.is_empty()));
@@ -206,7 +215,7 @@ fn own_sub_accounts_are_rows_under_yours_and_in_its_total() {
     assert_eq!(labels(&savings.actions), ["Put in", "Take out"]);
     assert_eq!(savings.actions[1].draft.kind, kind::MOVE);
     assert_eq!(marks(savings), ["You may withdraw", "Kept when empty"]);
-    assert_eq!(labels(&g.yours.rows[3].actions), ["Say its name"]);
+    assert_eq!(labels(&g.yours.rows[2].actions), ["Say its name"]);
     assert_eq!(labels(&savings.more), ["Place a standing order"]);
     assert!(
         g.held_for_you.rows.is_empty() && g.held_by_you.rows.is_empty(),
@@ -397,7 +406,7 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
                 "carol",
                 ME,
                 0,
-                &api::tag_of_name("gift").unwrap(),
+                api::tag_of_name("gift").unwrap(),
                 "2.0000",
                 0x03,
             ),
