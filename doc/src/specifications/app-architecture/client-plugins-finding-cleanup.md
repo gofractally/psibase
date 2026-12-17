@@ -424,15 +424,12 @@ These aren't factual errors. Each needs a decision before the spec can say one t
 
 Even though signing keys have moved to the vault, the host-only frame still keeps a wide content security policy because it loads the pre-bytemaster-head supervisor runtime on the first transaction. Note: bytemaster head carries two supervisor runtimes side by side — the pre-bytemaster-head supervisor, which loads transact plugins through blob URLs, and the new client-plugin host. Every transaction currently packs and submits through the pre-bytemaster-head path. A vault-side replacement that packs and hashes directly is mentioned only as future work.
 
-### Q6. Terminology: "key store", "legacy key store" and "vault"
+### Q6. Terminology: "vault" and "legacy key store" (retiring standalone "key store")
 
-- **Passages:** the spec uses "the key store" (lines 443, 448, 1603) for what says who an app is entered as. It uses
-  "the legacy key store" (lines 471, 863, 876, 1265, 1492) for both the session records and the signer.
-- **Code:** signing keys are in the vault (`keystore.ts` there is literally "the key store … kept by the vault").
-  The entered-as and token records are the legacy `host:auth` / `host:db` sealed records at the supervisor origin.
-- **Options:**
-  - (a) "vault" for keys and signing, and "session records" (legacy) for entered-as and token.
-  - (b) Keep "key store" but always qualify it: "the vault's key store" versus "the legacy session store".
+- **Decision (adopted):** reduce key-storage terminology to exactly two terms and retire "key store" as a standalone term:
+  - **vault** — the new architecture's key storage on `bytemaster/head`, where signing keys live in the vault's own security domain.
+  - **legacy key store** — the pre-bytemaster-head store in `localStorage` that held signing keys and sealed session records.
+- **Spec cleanup:** in `client-plugins.md`, replace every standalone use of "key store" (not part of "legacy key store") with "vault" where it refers to the current signing-key location, or with "legacy key store" where it refers to the old store (for example at lines 443, 448, 1603 and the other standalone mentions).
 
 ### Q7. "What is built": form and ownership
 
