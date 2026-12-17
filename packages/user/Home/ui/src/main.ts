@@ -955,11 +955,6 @@ const settingsUi = settingsView(el, {
     },
 });
 const settingsPage = ownPage(() => $("settings"));
-/**
- * "NEW ACCOUNT" (new-account.ts): the dock's own page that makes an account owned by the one signed in, put up as
- * every page of the dock's own is (own-page.ts). It has no address, and is the person's as themselves (not in a role).
- */
-const newAccountPage = ownPage(() => $("new-account"));
 
 /** "Settings" in the account's drop-down: the frame, at the dock's own address for it. An address only shows it (`draw`). */
 const openSettingsPage = () => {
