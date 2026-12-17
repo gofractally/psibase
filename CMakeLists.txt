@@ -832,6 +832,23 @@ include(GNUInstallDirs)
 # where their packages take them from (ROLES_UI_*).
 include(packages/system/MultiAuth/ui/roles-ui.cmake)
 
+# auth-delg's `/client/client-plugin.wasm` (packages/system/AuthDelegate/client-plugin: an account owned by the
+# person in use, for Home's "New account"). No chain crate in it, so a plain wasm32-unknown-unknown module of
+# packages/user's workspace, put where the AuthDelegate package takes it from.
+set(AUTH_DELG_CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/client-plugin/dist/client/client-plugin.wasm)
+ExternalProject_Add(AuthDelegateClientPlugin
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p auth-delg-client-plugin
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/client-plugin/dist/client
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_delg_client_plugin.wasm ${AUTH_DELG_CLIENT_PLUGIN_FILE}
+    BUILD_BYPRODUCTS    ${AUTH_DELG_CLIENT_PLUGIN_FILE}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+# (One cargo at a time in packages/user's target directory.)
+add_dependencies(AuthDelegateClientPlugin UnionVoteUi)
+
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
 
@@ -1565,11 +1582,12 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthDelegate.psi
     NAME AuthDelegate
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Auth service that delegates authorization to another account"
+    DESCRIPTION "Auth service that delegates authorization to another account. The owned-account role pieces are an example of how an auth service joins the role system; they are not meant for everyday use."
     SERVICE auth-delg
         SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
+        SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm
         EXPORT auth-delegate
-    DEPENDS ${Plugins_DEP}
+    DEPENDS ${Plugins_DEP} AuthDelegateClientPlugin
     PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 

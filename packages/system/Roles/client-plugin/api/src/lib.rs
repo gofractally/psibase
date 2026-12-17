@@ -32,6 +32,8 @@ pub struct Role {
     pub waiting: u32,
     /// Proposals of the account that have the approvals they need and only wait to be sent.
     pub ready: u32,
+    /// On the last row only: the registry left rows out of this answer.
+    pub more: bool,
 }
 
 interface! {

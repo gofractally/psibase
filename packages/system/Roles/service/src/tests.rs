@@ -217,8 +217,8 @@ fn what_a_former_auth_service_said_is_not_answered(
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "approve")]);
     assert_eq!(roles(&chain, CAROL), vec![]);
-    // Dave owns her, and auth-delg has not told: not answered yet.
-    assert_eq!(roles(&chain, DAVE), vec![]);
+    // Dave owns her: that is read from auth-delg, which told nothing.
+    assert_eq!(roles(&chain, DAVE), vec![role(ALICE, DELG, "approve")]);
     // The old auth service says nothing more of her; the new one may.
     Wrapper::push_from(&chain, ANY)
         .tell(CAROL, ALICE, APPROVE)
@@ -281,5 +281,274 @@ fn what_a_former_auth_service_said_is_not_answered(
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "approve")]);
     assert_eq!(roles(&chain, DAVE), vec![]);
+    Ok(())
+}
+
+/// What `user` is answered about itself, whole: each row as (account,
+/// auth service, level, owned, via), in the order answered, and whether
+/// the last row says that rows were left out.
+fn answered(
+    chain: &Chain,
+    user: AccountNumber,
+) -> (Vec<(String, String, String, bool, String)>, bool) {
+    chain.finish_block();
+    let session = chain.login(user, Wrapper::SERVICE).unwrap();
+    let reply: serde_json::Value = chain
+        .graphql_auth(
+            Wrapper::SERVICE,
+            &format!(
+                r#"query {{ rolesOf(who: "{user}") {{ account authService level owned via more }} }}"#
+            ),
+            &session,
+        )
+        .unwrap();
+    let rows = reply["data"]["rolesOf"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"));
+    // (`more` is said on the last row and on no other.)
+    for row in rows.iter().rev().skip(1) {
+        assert!(row["more"].is_null(), "{reply}");
+    }
+    (
+        rows.iter()
+            .map(|row| {
+                (
+                    row["account"].as_str().unwrap().to_string(),
+                    row["authService"].as_str().unwrap().to_string(),
+                    row["level"].as_str().unwrap().to_string(),
+                    row["owned"].as_bool().unwrap(),
+                    row["via"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect(),
+        rows.last().is_some_and(|row| row["more"] == true),
+    )
+}
+
+fn owned_row(
+    account: AccountNumber,
+    level: &str,
+    via: Option<AccountNumber>,
+) -> (String, String, String, bool, String) {
+    (
+        account.to_string(),
+        DELG.to_string(),
+        level.to_string(),
+        true,
+        via.map(|via| via.to_string()).unwrap_or_default(),
+    )
+}
+
+/// `name` is made, owned by `owner`, by `maker` (anybody may).
+fn make_owned(chain: &Chain, maker: AccountNumber, name: AccountNumber, owner: AccountNumber) {
+    auth_delegate::Wrapper::push_from(chain, maker)
+        .newAccount(name, owner, accounts::NewAccountMode::RequireNew)
+        .get()
+        .unwrap();
+}
+
+// FAULT: an account a person owns is not offered to them; an account
+// not owned by the person is offered; an account that left auth-delg is
+// still offered because its row there remains.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn a_person_is_offered_the_accounts_they_own_and_no_others(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    let (shop, stall) = (account!("shop0000"), account!("stall000"));
+    make_owned(&chain, ALICE, shop, ALICE);
+    make_owned(&chain, BOB, stall, BOB);
+    // Nothing was told to the registry: ownership is read.
+    assert_eq!(rows(&chain), vec![]);
+
+    assert_eq!(
+        answered(&chain, ALICE),
+        (vec![owned_row(shop, "approve", None)], false)
+    );
+    assert_eq!(
+        answered(&chain, BOB),
+        (vec![owned_row(stall, "approve", None)], false)
+    );
+    assert_eq!(answered(&chain, CAROL), (vec![], false));
+    // The owner is answered about the account itself (the role in use);
+    // somebody else is not.
+    assert!(ask(&chain, Some(ALICE), shop)["errors"].is_null());
+    refused(
+        &ask(&chain, Some(BOB), shop),
+        "only an account you may act as",
+    );
+
+    // The shop selects another auth service: its row in auth-delg stays,
+    // and it is offered no more.
+    accounts::Wrapper::push_from(&chain, shop)
+        .setAuthServ(ANY)
+        .get()?;
+    assert_eq!(
+        auth_delegate::Wrapper::push_from(&chain, ALICE)
+            .getOwner(shop)
+            .get()?,
+        Some(ALICE)
+    );
+    assert_eq!(answered(&chain, ALICE), (vec![], false));
+    refused(
+        &ask(&chain, Some(ALICE), shop),
+        "only an account you may act as",
+    );
+    Ok(())
+}
+
+// TODAY'S FACT, pinned so that a change of it must touch this test: an
+// account that names a person its owner WITHOUT ANY ACT OF THAT PERSON
+// (anybody may make one: auth-delg::newAccount; or give theirs away:
+// setOwner) IS offered to that person.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn an_account_that_names_a_person_its_owner_unasked_is_offered(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    let gift = account!("gift0000");
+    make_owned(&chain, BOB, gift, ALICE);
+    assert_eq!(
+        answered(&chain, ALICE),
+        (vec![owned_row(gift, "approve", None)], false)
+    );
+    assert_eq!(answered(&chain, BOB), (vec![], false));
+    // And an existing account that gives itself to her.
+    auth_delegate::Wrapper::push_from(&chain, DAVE)
+        .setOwner(ALICE)
+        .get()?;
+    accounts::Wrapper::push_from(&chain, DAVE)
+        .setAuthServ(DELG)
+        .get()?;
+    let (mut offered, more) = answered(&chain, ALICE);
+    offered.sort();
+    let mut expected = vec![
+        owned_row(DAVE, "approve", None),
+        owned_row(gift, "approve", None),
+    ];
+    expected.sort();
+    assert_eq!((offered, more), (expected, false));
+    Ok(())
+}
+
+// FAULT: a chain of owners is not followed, or is followed without end
+// (deeper than five, or round a cycle); an account owned through a role
+// is answered above that role's level; an account reached through another
+// does not say which.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn chains_of_owners_are_followed_and_bounded(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    // alice > own10000 > own20000 > ... > own70000
+    let names = [
+        account!("own10000"),
+        account!("own20000"),
+        account!("own30000"),
+        account!("own40000"),
+        account!("own50000"),
+        account!("own60000"),
+        account!("own70000"),
+    ];
+    let mut owner = ALICE;
+    for name in names {
+        make_owned(&chain, ALICE, name, owner);
+        owner = name;
+    }
+    // Five levels, each reached through the one before; the sixth and
+    // seventh are not answered.
+    let expected: Vec<_> = (0..5)
+        .map(|i| owned_row(names[i], "approve", (i > 0).then(|| names[i - 1])))
+        .collect();
+    assert_eq!(answered(&chain, ALICE), (expected, false));
+
+    // A cycle of owners: ring1000 owns ring2000, which owns ring3000,
+    // which owns ring1000 (auth-delg refuses only a ring of two). Carol
+    // is told a role in it, at propose: she is answered each account of
+    // the ring once, at that level and no higher, and the answer ends.
+    let ring = [
+        account!("ring1000"),
+        account!("ring2000"),
+        account!("ring3000"),
+    ];
+    make_owned(&chain, BOB, ring[0], BOB);
+    make_owned(&chain, BOB, ring[1], ring[0]);
+    make_owned(&chain, BOB, ring[2], ring[1]);
+    auth_delegate::Wrapper::push_from(&chain, ring[0])
+        .setOwner(ring[2])
+        .get()?;
+    assert_eq!(answered(&chain, BOB), (vec![], false));
+    Wrapper::push_from(&chain, DELG)
+        .tell(CAROL, ring[0], PROPOSE)
+        .get()?;
+    assert_eq!(
+        answered(&chain, CAROL),
+        (
+            vec![
+                owned_row(ring[0], "propose", None),
+                owned_row(ring[1], "propose", Some(ring[0])),
+                owned_row(ring[2], "propose", Some(ring[1])),
+            ],
+            false
+        )
+    );
+    Ok(())
+}
+
+// FAULT: accounts that only name a person their owner push a role an
+// auth service told out of the answer; more rows than the bound are
+// answered; or a cut answer does not say that it was cut.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn owned_accounts_never_take_the_place_of_a_told_role(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    // Seventy accounts name alice their owner (made by bob), all of them
+    // before "erin" by name; and a role told for her comes late by name.
+    for i in 0..70u32 {
+        let name = AccountNumber::from_exact(&format!("a{:07}", i)).unwrap();
+        make_owned(&chain, BOB, name, ALICE);
+    }
+    Wrapper::push_from(&chain, ANY)
+        .tell(ALICE, ERIN, APPROVE)
+        .get()?;
+    // dave is told a role as erin: reached through erin, a told role too.
+    Wrapper::push_from(&chain, ANY)
+        .tell(ERIN, DAVE, VIEW)
+        .get()?;
+    let (rows, more) = answered(&chain, ALICE);
+    assert_eq!(rows.len(), 64);
+    assert!(more, "a cut answer says so");
+    assert_eq!(
+        rows[0],
+        (
+            ERIN.to_string(),
+            ANY.to_string(),
+            "approve".to_string(),
+            false,
+            String::new()
+        )
+    );
+    assert_eq!(
+        rows[1],
+        (
+            DAVE.to_string(),
+            ANY.to_string(),
+            "view".to_string(),
+            false,
+            ERIN.to_string()
+        )
+    );
+    // Then the owned ones, in the order auth-delg keeps them (the same
+    // at every asking): the first sixty-two of the seventy.
+    let kept = auth_delegate::Wrapper::push_from(&chain, BOB)
+        .ownedBy(ALICE, AccountNumber::new(0), 64)
+        .get()?;
+    assert_eq!(kept.len(), 64);
+    let expected: Vec<_> = kept[..62]
+        .iter()
+        .map(|account| owned_row(*account, "approve", None))
+        .collect();
+    assert_eq!(rows[2..], expected[..]);
+    // An answer that is whole does not say "more".
+    assert_eq!(answered(&chain, ERIN).1, false);
     Ok(())
 }

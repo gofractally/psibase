@@ -42,7 +42,7 @@ pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
-    use psibase::services::transact::ServiceMethod;
+    use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
 
     static mut RUNNING: bool = false;
@@ -165,6 +165,95 @@ pub mod service {
                 .unwrap();
         }
         created
+    }
+
+    /// The auth service of shared accounts (packages/system/MultiAuth).
+    const SHARED_ACCOUNTS: AccountNumber = account!("auth-multi");
+    /// The most actions one `actAs` holds: what the supervisor carries in
+    /// one send (`MAX_ACTIONS`, packages/user/Supervisor/ui/src/host/roles-wire.ts).
+    const MAX_ACT_AS_ACTIONS: usize = 16;
+    /// The most accounts one `ownedBy` answers.
+    const MAX_OWNED_ANSWERED: usize = 64;
+
+    #[action]
+    fn actAs(account: AccountNumber, actions: Vec<Action>) {
+        let _entered = enter();
+        let sender = get_sender();
+        if actions.is_empty() {
+            abort_message("nothing to send");
+        }
+        if actions.len() > MAX_ACT_AS_ACTIONS {
+            abort_message(&format!(
+                "too many actions (at most {})",
+                MAX_ACT_AS_ACTIONS
+            ));
+        }
+        if actions.iter().any(|action| action.sender != account) {
+            abort_message(&format!("every action must be sent as {}", account));
+        }
+        let transact = transact::Wrapper::call();
+        if !transact.isTransaction() {
+            abort_message("this action must be part of a signed transaction");
+        }
+        let claims = transact.getTransaction().claims;
+        // An action sent as the account may come back to this service (its
+        // owner may itself be owned; it may give the account away).
+        unsafe { RUNNING = false }
+        for action in actions {
+            // Read for each action: one before it may have changed any of it.
+            let owner = checked_owner(account);
+            if sender != owner {
+                abort_message(&format!("{} is owned by {}", account, owner));
+            }
+            if accounts::Wrapper::call().getAuthOf(account) != get_service() {
+                abort_message(&format!("{} is no longer an owned account", account));
+            }
+            let owner_auth = accounts::Wrapper::call().getAuthOf(owner);
+            // A shared account sends what its members approved in a transaction
+            // that carries no key of theirs: the question below has no answer there.
+            if owner_auth == SHARED_ACCOUNTS {
+                abort_message(&format!(
+                    "{} is owned by the shared account {}; acting for it through a shared account is not built yet",
+                    account, owner
+                ));
+            }
+            // What checkAuthSys asks for a transaction sent as the account.
+            let method = ServiceMethod {
+                service: action.service,
+                method: action.method,
+            };
+            if !AuthWrapper::call_to(owner_auth).checkAuthSys(0, owner, method, claims.clone()) {
+                abort_message(&format!(
+                    "the owner's authorization does not cover {}::{}",
+                    action.service, action.method
+                ));
+            }
+            transact.runAs(action, Vec::new());
+        }
+    }
+
+    #[action]
+    fn mayAct(role: AccountNumber, person: AccountNumber) -> u8 {
+        let _entered = enter();
+        if owner_of(role) != Some(person) {
+            return 0;
+        }
+        let accounts = accounts::Wrapper::call();
+        if !accounts.exists(role) || accounts.getAuthOf(role) != get_service() {
+            return 0;
+        }
+        3
+    }
+
+    #[action]
+    fn ownedBy(owner: AccountNumber, from: AccountNumber, most: u16) -> Vec<AccountNumber> {
+        let _entered = enter();
+        AuthDelegateTable::read()
+            .get_index_by_owner()
+            .range((owner, from)..=(owner, AccountNumber::MAX))
+            .take((most as usize).min(MAX_OWNED_ANSWERED))
+            .map(|row| row.account)
+            .collect()
     }
 
     #[action]
