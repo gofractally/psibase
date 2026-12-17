@@ -6,7 +6,7 @@
 // The method and event names and the records are the plugin's
 // (accounts_client_api). A program's bytes never come here: `choose_program`
 // has the HOST show its chooser and the plugin read the file.
-import { type ClientPluginState, account, clientPlugin, siblingUrl } from "@psibase/common-lib";
+import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
 import type { AccountsHooks, Asking, Chosen, Session, TrustedApp } from "./hooks";
 
@@ -41,10 +41,36 @@ const sessionOf = (state: ClientPluginState): Session => ({
               : "",
 });
 
+/** Never reached: the page offers only what was read, and nothing of these is read here. */
+const unsupported = async (): Promise<never> => {
+    throw new Error("This cannot be done here yet.");
+};
+
 export const hooks: AccountsHooks = {
     session: () => sessionOf(plugin.state()),
     onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
     network: async () => (await plugin.networkName()).name,
+
+    now: () => Math.floor(Date.now() / 1000),
+
+    // WHAT THE ACCOUNTS PLUGIN CAN SAY OF AN ACCOUNT TODAY IS ITS NAME, and that the person is signed in as it.
+    // Its name and words (profiles), its keys and recovery (auth-sig), its teams and what waits (auth-multi,
+    // roles) are other apps' to say; a page talks only to its own app's plugin, and the accounts plugin has no
+    // call that asks them. Until it has, nothing of them is here, and the page shows nothing of them: no
+    // Security tab, no Authority tab. (Each is listed, with what it needs, in the page's commit.)
+    profile: async (name) => ({ account: name, ...(name === plugin.state().user ? { access: "self" as const } : {}) }),
+    security: async () => null,
+    authority: async () => null,
+    saveAbout: unsupported,
+    addPasskey: unsupported,
+    applyKeyType: unsupported,
+    setRecovery: unsupported,
+    cancelRecovery: unsupported,
+    saveAuthority: unsupported,
+    handOver: unsupported,
+    approve: unsupported,
+    accountExists: unsupported,
+    newKey: unsupported,
 
     // NOT KNOWN TODAY: whether an account has a program is the `setcode` service's to say, and accounts' plugin
     // has no read of it (a plugin asks its own service only). The page says nothing of it until there is one.
@@ -71,9 +97,5 @@ export const hooks: AccountsHooks = {
     },
     onPresent: (handler) => plugin.onPresent((asked) => asked.route === "request" && handler(asked.request)),
 
-    links: {
-        signIn: () => account.links.signIn(),
-        security: () => siblingUrl(null, "auth-sig"),
-        authority: () => siblingUrl(null, "auth-multi"),
-    },
+    links: { signIn: () => account.links.signIn() },
 };

@@ -1,8 +1,14 @@
+import path from "path";
 import { defineConfig } from "vitest/config";
 
 // The tests are of the page with the dummy hooks: what it shows and what it
 // asks of its hooks, drawn in happy-dom. No browser, no plugin, no node.
+// (One test has the LIVE hooks, with the node's library answered by the test
+// itself: the line below only says where that library is, so it can be.)
 export default defineConfig({
+    resolve: {
+        alias: [{ find: "@psibase/common-lib", replacement: path.resolve(__dirname, "../../../user/CommonApi/common/packages/common-lib/src") }],
+    },
     test: {
         environment: "happy-dom",
         include: ["src/**/*.test.ts"],

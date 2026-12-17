@@ -1,10 +1,12 @@
 <!doctype html>
 <!--
     The Accounts app's own page, served at accounts.<root>: an account, in
-    tabs. Profile, Security and Authority say where each is managed today;
-    Program is real: whether the account runs a program, replacing it from a
-    file of the device, the requests of other apps to replace it, and the
-    apps that are always trusted to.
+    tabs. Profile (who it is, and the accounts it owns or manages), Security
+    (how you sign in to it: passkeys, key type, recovery), Authority (who may
+    act as it: the manager's team and the owner's) and Program (the program
+    it runs, the requests of other apps to replace it, the apps always
+    trusted to). A tab shows only what its hooks can say; one they can say
+    nothing of is not there.
 
     It is a VIEW of the accounts service's client plugin
     (/client/client-plugin.wasm, under the supervisor) through ONE contract,
@@ -96,12 +98,48 @@
             dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; font-size: 0.9rem; }
             dt { color: var(--muted); }
             dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+            h2 .account-name { font-weight: inherit; }
+            .who { display: flex; align-items: center; gap: 0.9rem; margin-bottom: 0.6rem; }
+            .who h2, .who p { margin: 0; }
+            .avatar { flex: none; width: 64px; height: 64px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: flex; align-items: center; justify-content: center; font-size: 1.7rem; font-weight: 650; object-fit: cover; }
+            .facts { margin-top: 0.9rem; padding-top: 0.8rem; border-top: 1px solid var(--line); }
+            .facts p:last-child { margin-bottom: 0; }
+            button.inline { min-height: 44px; border: 0; background: none; color: var(--accent); padding: 0 0.25rem; text-decoration: underline; }
+            button.row.go { width: 100%; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; text-align: left; padding: 0.5rem 0; }
+            .chevron { color: var(--muted); font-size: 1.4rem; }
+            .badge { display: inline-block; font-size: 0.75rem; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.55rem; vertical-align: middle; }
+            .field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.6rem 0; flex: 1 1 12rem; }
+            .field > span { color: var(--muted); font-size: 0.9rem; }
+            input[type="text"], textarea, select { font: inherit; min-height: 44px; width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); padding: 0.4rem 0.7rem; }
+            textarea { min-height: 5.5rem; resize: vertical; }
+            .cards { display: grid; gap: 0.6rem; }
+            .card { display: flex; align-items: center; gap: 0.8rem; min-height: 44px; border: 1px solid var(--line); border-radius: 12px; padding: 0.7rem 0.9rem; cursor: pointer; }
+            .card:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+            .card input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+            .card-name { font-weight: 650; }
+            .card small { display: block; color: var(--muted); font-size: 0.9rem; }
+            .side { display: flex; align-items: center; gap: 0.5rem; flex: none; }
+            .side .field { margin: 0; flex: none; }
+            .side input[type="text"] { width: 4.5rem; text-align: center; }
+            .add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem; border-top: 1px solid var(--line); padding-top: 0.3rem; }
+            .add button { margin-bottom: 0.6rem; }
+            .needed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; min-height: 44px; margin-top: 0.3rem; }
+            .needed .number { min-width: 2ch; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
+            .needed .field { flex: 0 1 12rem; }
+            .row .what, .row p { margin: 0; }
+            .row p.small { color: var(--muted); font-size: 0.9rem; }
+            .back { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; margin-bottom: 0.6rem; }
+            .back p { margin: 0; }
+            section.save { position: sticky; bottom: 0.5rem; }
+            section.save .actions { margin-top: 0.4rem; }
             .mock-bar { max-width: 40rem; margin: 0 auto; padding: 0.5rem 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; color: var(--muted); font-size: 0.85rem; border-bottom: 1px dashed var(--line); }
             .mock-bar a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 0.6rem; color: var(--accent); }
             .mock-bar a[aria-current="true"] { color: var(--ink); font-weight: 650; text-decoration: none; }
             [hidden] { display: none !important; }
             @media (max-width: 700px) {
                 .actions { flex-direction: column; align-items: stretch; }
+                .add { flex-direction: column; align-items: stretch; }
+                .add .field { flex: none; }
                 dl { grid-template-columns: 1fr; gap: 0.1rem; }
                 dd { margin-bottom: 0.5rem; }
             }

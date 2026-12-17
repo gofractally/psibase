@@ -1,6 +1,7 @@
 // THE MOCK'S HOOKS (vite.mock.config.mts): the dummy with sample data, a
 // chooser that is the browser's own file input, and a strip ABOVE the page
-// (not part of it) to show each state. `?show=<state>` in the address.
+// (not part of it) to show each sample account and each state of the Program
+// tab (`?show=<state>` in the address).
 //
 // The files the person picks here are checked as the dummy checks them (the
 // first bytes) and go nowhere.
@@ -37,25 +38,37 @@ const pick = () =>
 const dummy = makeDummy({
     user: show === "out" ? "" : "alice",
     program: show === "none" ? { known: true, runs: false } : { known: true, runs: true, since: 1_776_000_000 },
-    trusted: show === "none" || show === "out" ? [] : [{ account: "alice", app: "workshop", since: 1_779_000_000 }],
+    trusted: show === "none" || show === "out" ? [] : [{ account: "alice", app: "appstore", since: 1_779_000_000 }],
     sendFails: show === "fails" ? () => "The network did not take it: alice has too little to pay for a program of this size." : undefined,
     pick,
 });
-if (show === "asks" || show === "two") dummy.appAsks("packages", "alice");
-if (show === "two") dummy.appAsks("appstore", "alice", 1_204_003);
+if (show === "asks" || show === "two") dummy.appAsks("appstore", "alice");
+if (show === "two") dummy.appAsks("files", "alice", 1_204_003);
 
 // The strip: sample data is said to be sample data, outside the page.
 const bar = document.createElement("nav");
 bar.className = "mock-bar";
 bar.setAttribute("aria-label", "Mock states");
-bar.append("Mock with sample data. Show:");
-for (const [name, words] of Object.entries(SHOW)) {
-    const to = document.createElement("a");
-    to.textContent = words;
-    to.href = `?show=${name}#program`;
-    to.setAttribute("aria-current", String(name === show));
-    bar.append(to);
-}
+const to = (words: string, href: string, current: boolean) => {
+    const made = document.createElement("a");
+    made.textContent = words;
+    made.href = href;
+    made.setAttribute("aria-current", String(current));
+    return made;
+};
+// The sample accounts (src/hooks-dummy.ts): you are alice throughout.
+const ACCOUNTS = {
+    "alice/profile": "alice (you)",
+    "acme/authority": "acme (a company: CEO manages, board of three controls)",
+    "liddell/security": "liddell (a recovery is under way)",
+    "teaparty/authority": "teaparty (an account you created)",
+};
+bar.append("Mock with sample data. You are alice. Accounts:");
+for (const [where, words] of Object.entries(ACCOUNTS)) bar.append(to(words, `#${where}`, false));
+const line = document.createElement("span");
+line.style.flexBasis = "100%";
+bar.append(line, "Program tab:");
+for (const [name, words] of Object.entries(SHOW)) bar.append(to(words, `?show=${name}#program`, name === show));
 document.body.prepend(bar);
 
 export const hooks: AccountsHooks = dummy;
