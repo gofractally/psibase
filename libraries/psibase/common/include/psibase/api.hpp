@@ -501,6 +501,15 @@ namespace psibase
       PSIBASE_NATIVE(indexGasStated)
       std::uint64_t indexGasStated();
 
+      /// A number that no other call returns in the life of the chain:
+      /// the time of the block being produced, in whole seconds, in bits
+      /// 63..32, the database root the caller writes in bits 31..24 (0: the main
+      /// state) and, in bits 23..0, how many calls the block answered
+      /// before this one. For a transaction only: a query, a subjective
+      /// callback and the checking of a proof are refused.
+      PSIBASE_NATIVE(getSequence)
+      std::uint64_t getSequence();
+
       /// For node-local services: sets which UI events a WebSocket is sent
       /// (gofractally/psibase#2311). `subscription` is a packed
       /// [UiSubscription]; it replaces the socket's previous one, and with
@@ -1474,6 +1483,24 @@ namespace psibase
          return -1;
       }
       return 0;
+   }
+
+   /// A number that is unique for the life of the chain and costs no read
+   /// or write (gofractally/psibase#2580): an id for a row or an event.
+   /// Later calls in a block return larger numbers, and a later block's are
+   /// larger than an earlier block's, so the numbers sort in the order they
+   /// were given. The high 32 bits are the time of the block being
+   /// produced, in whole seconds since 1970; nothing else about the value has a meaning a service may
+   /// rely on: every service's calls take from the same count, so a
+   /// service's own numbers are not consecutive.
+   ///
+   /// For a transaction only. A query, a subjective callback and a verify
+   /// service checking a proof are refused. A transaction that is tried
+   /// before it is in a block is given another number than the block will
+   /// give it.
+   inline std::uint64_t getSequence()
+   {
+      return raw::getSequence();
    }
 
    enum class EventKind : std::uint32_t;

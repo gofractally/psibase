@@ -214,6 +214,16 @@ namespace psibase
    }
 
    // TODO: (or elsewhere) graceful shutdown when db size hits threshold
+   // A block's time is a whole number of seconds (issue 2580). With the rule
+   // that it is later than its parent's, no two blocks of a chain share a
+   // second, which is what makes a sequence number (getSequence: the block's
+   // second, a root and a count per block) unique for the life of the chain.
+   static void checkWholeSecond(BlockTime time)
+   {
+      check(time.time_since_epoch() % Seconds(1) == MicroSeconds(0),
+            "a block's time must be a whole number of seconds");
+   }
+
    StatusRow BlockContext::start(std::optional<BlockTime> time,
                                  AccountNumber            producer,
                                  TermNum                  term,
@@ -233,6 +243,7 @@ namespace psibase
          if (time)
          {
             check(time > status->head->header.time, "block is in the past");
+            checkWholeSecond(*time);
             current.header.time = *time;
          }
          else
@@ -246,7 +257,10 @@ namespace psibase
          needGenesisAction       = true;
          current.header.blockNum = 2;
          if (time)
+         {
+            checkWholeSecond(*time);
             current.header.time = *time;
+         }
       }
       // (delta-set-attestation.md, C9: read before this block promotes it)
       const bool changePendingBefore = status->head && status->consensus.next;
@@ -304,6 +318,7 @@ namespace psibase
          maxBlockSize    = config.maxBlockSize;
          maxEvents       = {config.maxUiEvents, config.maxHistoryEvents};
          eventCount      = {};
+         sequenceCount   = 0;
          // Index requests: none yet, and for the thread of the services
          // that cannot fail the limits the block before left
          // (IndexConfigRow, a row of its own; absent, the defaults).
@@ -1569,6 +1584,9 @@ namespace psibase
       // The index requests of a transaction that is not in the block are
       // forgotten, and their numbers are the next transaction's.
       const auto indexBefore   = indexMark();
+      // Nor does it take sequence numbers: the next transaction is given
+      // the ones it was given (getSequence).
+      const auto sequenceBefore = sequenceCount;
       bool       reachedCommit = false;
       indexTxStart             = indexBefore.events;
       indexGasStated           = 0;
@@ -1576,7 +1594,10 @@ namespace psibase
       finally forgetIndexRequests{[&]
                                   {
                                      if (!reachedCommit)
+                                     {
                                         rollbackIndexRequests(indexBefore);
+                                        sequenceCount = sequenceBefore;
+                                     }
                                   }};
       try
       {
