@@ -430,14 +430,15 @@ mod service {
     /// asked for by the tag alone, which the token service answers by
     /// going through the escrow's transfers.
     fn deals_of(id: u64, token: Option<u32>) -> async_graphql::Result<Vec<Deal>> {
-        // (The stored column is the number's bits as a signed number.)
-        let stored = logic::stored(id).to_string();
+        // (The stored column is the number's bits as a signed number. It
+        // is written into the query's text: as a parameter it is text to
+        // the events reader and equals no number.)
+        let stored = logic::stored(id);
         let mut stepped = Vec::new();
         let mut after = 0;
         loop {
-            let query = format!("SELECT ROWID, * FROM \"history.escrow.stepped\" WHERE ticket = ? AND ROWID > {after} ORDER BY ROWID ASC LIMIT 100");
-            let json = psibase::services::r_events::Wrapper::call()
-                .sqlQuery(query, vec![stored.clone().into()]);
+            let query = format!("SELECT ROWID, * FROM \"history.escrow.stepped\" WHERE ticket = {stored} AND ROWID > {after} ORDER BY ROWID ASC LIMIT 100");
+            let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, Vec::new());
             let page = logic::stepped_from_json(&String::from_utf8(json).unwrap_or_default())
                 .map_err(async_graphql::Error::new)?;
             let (count, last) = (page.len(), page.last().map(|s| s.rowid));
