@@ -107,10 +107,13 @@ describe("a right an issuer gives up", () => {
 });
 
 describe("a token's icon", () => {
-    it("is handed to the plugin as the image's bytes and its type: the plugin does the storing", () => {
-        expect(commands.setIcon.args([7, new Uint8Array([137, 80, 78, 71]), "image/png"])).toEqual({
+    // FAULT (met in the browser: "the arguments of set_icon(token: u32,
+    // image: hex, mime: string)"): the bytes handed over as a list of
+    // numbers, which the plugin's door refuses, so no icon is ever set.
+    it("is handed to the plugin as the image's bytes, in hex digits, and its type: the plugin does the storing", () => {
+        expect(commands.setIcon.args([7, new Uint8Array([137, 80, 78, 71, 0, 10]), "image/png"])).toEqual({
             token: 7,
-            image: [137, 80, 78, 71],
+            image: "89504e47000a",
             mime: "image/png",
         });
         expect(commands.removeIcon.args([7])).toEqual({ token: 7 });

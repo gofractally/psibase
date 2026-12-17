@@ -192,12 +192,16 @@ export const commands = {
     // STORING: it keeps the image in the account's own files (the Files
     // app, which asks the person once to let the wallet keep files) and
     // then gives the token the stored image's handle. The page stores
-    // nothing and names no address.
+    // nothing and names no address. (At the plugin's door a run of bytes
+    // is its hex digits in a text, as every page hands bytes over: a list
+    // of numbers is refused there.)
     setIcon: command(
         "set_icon",
         (token: TID, image: Uint8Array, mime: string) => ({
             token,
-            image: Array.from(image),
+            image: Array.from(image, (byte) =>
+                byte.toString(16).padStart(2, "0"),
+            ).join(""),
             mime,
         }),
     ),
