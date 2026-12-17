@@ -1885,6 +1885,20 @@ struct callbacks
       }
    }
 
+   // The chain's vault (testerApi.hpp; rust/node/psinode/VAULT.md, section 9)
+   // is psitest-rs's: this tester has none. The two imports are here only so
+   // that a test module loads. A test that never asks for a vault runs; one
+   // that does stops with this text.
+   void testerVault(uint32_t /*chain*/, uint32_t /*mode*/)
+   {
+      throw std::runtime_error("testerVault: a vault is not supported by the C++ tester");
+   }
+
+   void testerVaultSecret(uint32_t /*chain*/, span<const char> /*label*/, span<const char> /*value*/)
+   {
+      throw std::runtime_error("testerVaultSecret: a vault is not supported by the C++ tester");
+   }
+
    void testerStartBlock(uint32_t          chain_index,
                          int64_t           time_us,
                          uint64_t          producer,
@@ -2486,6 +2500,8 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerPushTransaction>("psibase", "pushTransaction");
    rt.add<&callbacks::testerHttpRequest>("psibase", "httpRequest");
    rt.add<&callbacks::testerSocketRecv>("psibase", "socketRecv");
+   rt.add<&callbacks::testerVault>("psibase", "testerVault");
+   rt.add<&callbacks::testerVaultSecret>("psibase", "testerVaultSecret");
    rt.add<&callbacks::testerExecute>("env", "testerExecute");
 
    // WASI functions
