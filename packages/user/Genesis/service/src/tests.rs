@@ -347,7 +347,7 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
     }
     assert_eq!(left(&chain)?, before - 1005 * PSI);
 
-    // THE NETWORK TOKEN'S ISSUER (this service) HAS GIVEN UP BOTH RIGHTS:
+    // THE NETWORK TOKEN'S ISSUER (the account `psi`) HAS GIVEN UP BOTH RIGHTS:
     // the token says so, for good, and nobody freezes an address of it.
     let psi = Tokens::push_from(&chain, PRODUCER_ACCOUNT)
         .getToken(token)
@@ -358,7 +358,7 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
             .has(TokenSettings::UNRECALLABLE | TokenSettings::UNFREEZABLE),
         "PSI is not unrecallable and unfreezable"
     );
-    assert_eq!(psi.issuer, Wrapper::SERVICE);
+    assert_eq!(psi.issuer, ISSUER);
     for (who, address) in [
         (PRODUCER_ACCOUNT, Address::own(account!("vserver"))),
         (carol, fuel_address(carol, None)),
