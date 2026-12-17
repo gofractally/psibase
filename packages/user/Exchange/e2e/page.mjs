@@ -11,7 +11,8 @@
 // from packages older than that, `upload.sh` beside this file puts them
 // there.
 //
-//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   (run from a directory that holds node_modules/playwright-core, with the dock's test library beside this file
+//   as lib.mjs or named by DOCK_LIB: packages/user/Home/ui/e2e/lib.mjs, which opens the browser)
 //   PSIBASE_HOST=<the network's host; default psibase.localhost> PSIBASE_CA=<its developer CA's directory; default ~/.psibase-dev-ca> \
 //   node page.mjs <port> <psibase tool> <chain dir> <market> [name]
 //
@@ -20,12 +21,9 @@
 // `psibase` tool, outside the browser.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
-const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 const [port, psibase, chain, market] = process.argv.slice(2);
 if (!/^\d+$/.test(port ?? "") || !psibase || !chain || !/^\d+$/.test(market ?? "")) {
     console.error("usage: node page.mjs <port> <psibase tool> <chain dir> <market> [name]");
@@ -38,11 +36,13 @@ const A = process.argv[6] ?? `exc${rand()}`;
 const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const root = `${host}:${port}`;
 const home = `https://exchange.${root}/`;
-const exe =
-    process.env.CHROME ??
-    path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
-const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+// THE VISITOR IS THE DOCK'S TEST LIBRARY'S (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB):
+// its browser, one page, the passkeys of one device. A sign-up ends in the vault's window (every new account enters by
+// an invite, gofractally/psibase#2532): `page` follows the visitor into it, with the device, as the library moves it.
+const dock = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
+const visitor = await dock.person({ width: 1440, height: 1000 });
+const { context } = visitor;
+const browser = dock.browser;
 // Every timer the PAGE (not a frame) sets that repeats is recorded: there must be ONE, the display clock by which the
 // footer's liveness line counts an age up (1000 ms; it asks nothing of anybody).
 await context.addInitScript(() => {
@@ -54,7 +54,7 @@ await context.addInitScript(() => {
         return real(fn, ms, ...rest);
     };
 });
-const page = await context.newPage();
+const page = visitor.page;
 const log = [];
 const requests = [];
 const refusals = [];
@@ -63,17 +63,13 @@ const heard = (line) => {
     log.push(line);
     if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `${new Date().toISOString().slice(11, 23)} ${line}\n`);
 };
-page.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
-page.on("pageerror", (e) => heard(`[pageerror] ${e.message.slice(0, 300)}`));
-page.on("request", (r) => requests.push(r.url()));
-page.on("response", (r) => {
+// (Heard of every window of the visitor: the page they are on changes at the sign-up.)
+context.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
+context.on("weberror", (e) => heard(`[pageerror] ${String(e.error()?.message ?? e.error()).slice(0, 300)}`));
+context.on("request", (r) => requests.push(r.url()));
+context.on("response", (r) => {
     // While the EXCHANGE's page is the one open (the wallet's and the sign-in page are not ours).
     if (r.status() === 401 && page.url().startsWith(`https://exchange.${root}/`)) refusals.push(r.url());
-});
-const cdp = await context.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
 });
 
 let failed = 0;
@@ -170,8 +166,8 @@ const estimateOf = (selector) => page.evaluate((s) => [...document.querySelector
  * `carryOn` (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB), which follows the
  * sign-in pages as they are. One place knows those pages.
  */
-const { carryOn } = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
-const answerSignIn = (name, host) => carryOn({ page }, name, async () => new URL(page.url()).host === host, 120000);
+// (A sign-up lands in Home; the visitor then goes on to the address they were on their way to.)
+const answerSignIn = (name, host) => dock.carryOn(visitor, name, async () => new URL(page.url()).host === host, 120000, `https://${host}/?market=${market}`);
 const ready = async () => {
     await page.waitForFunction(() => /\d/.test(document.querySelector("#ticker-price")?.textContent ?? ""), null, { timeout: 60000 });
     await until("#account-name", "@" + A);
@@ -217,7 +213,8 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     // (`/common/whoami` is the LIBRARY's question, of the page's own host: who its session is for. The page takes the
     // account from common-lib's `account`, as every page that runs in the dock does; it is not a request of the
     // exchange's service.)
-    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js", "/common/whoami"];
+    // (`/common/preferences.js` is the first script of the page's own index.html: the visitor's colour scheme, a file.)
+    const files = ["/", "/style.css", "/common/preferences.js", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js", "/common/whoami"];
     const asked = own.filter((p) => !files.includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
