@@ -1,0 +1,345 @@
+//! The Profiles view on a terminal, as text. Its two prepared queries are
+//! answered here by the plugin's own schema over the plugin's own picture
+//! (no host, no node): the bytes the view reads are the bytes the plugin
+//! writes. What the view asks its plugin to DO is collected and answered
+//! by hand.
+
+use profiles_cli_view::model::{lines, Ask, Heard, Kind, Model, ASK_HINT, EDIT_HINT, HINT};
+use profiles_cli_view::queries;
+use profiles_client_plugin::api::live::{Asking, Granted};
+use profiles_client_plugin::api::Words;
+use profiles_client_plugin::picture::{self, Change, PictureChange};
+use profiles_client_plugin::query::{Caller, Decisions, Root};
+use psibase_client_plugin::live::Live;
+use psibase_client_plugin::stamp::Stamp;
+
+/// What the plugin answers a prepared query with, now.
+fn answer(caller: Caller, decisions: &Decisions, request: &[u8]) -> Live {
+    let root = Root::new(caller, "alice".to_string(), Some(decisions.clone()));
+    let answer = psio::graphql::service::answer(&root, request, &psio::graphql::Limits::default());
+    Live {
+        block: picture::head(),
+        pending: root.pending.get(),
+        answer,
+    }
+}
+
+/// The view, with both of its live queries answered as the plugin's picture is now.
+struct Open {
+    model: Model,
+    decisions: Decisions,
+}
+
+impl Open {
+    fn new() -> Open {
+        let mut open = Open {
+            model: Model::default(),
+            decisions: Decisions::default(),
+        };
+        open.pushed();
+        open
+    }
+
+    /// The plugin answers the open queries anew.
+    fn pushed(&mut self) {
+        let me = queries::me::Variables {}.request().unwrap();
+        let decisions = queries::decisions::Variables {}.request().unwrap();
+        self.model.me(Ok(answer(Caller::Own, &self.decisions, &me)));
+        self.model
+            .decisions(Ok(answer(Caller::Own, &self.decisions, &decisions)));
+    }
+
+    fn type_in(&mut self, text: &str) {
+        for c in text.chars() {
+            assert_eq!(self.model.press(&c.to_string(), false), vec![]);
+        }
+    }
+
+    fn text(&self) -> Vec<String> {
+        lines(&self.model)
+            .0
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    }
+
+    fn has(&self, line: &str) -> bool {
+        self.text().iter().any(|l| l == line)
+    }
+
+    /// The last line: what the view says of what was done.
+    fn said(&self) -> (String, Kind) {
+        let row = lines(&self.model).0.pop().unwrap();
+        (row.text.trim().to_string(), row.kind)
+    }
+}
+
+fn block(number: u32) -> Option<Stamp> {
+    Some(Stamp {
+        number,
+        id: String::new(),
+    })
+}
+
+fn words(display_name: &str, bio: &str) -> Change {
+    Change {
+        words: Some(Words {
+            display_name: display_name.to_string(),
+            bio: bio.to_string(),
+        }),
+        ..Change::default()
+    }
+}
+
+#[test]
+fn a_save_shows_from_the_live_answer_first_as_saving_then_as_the_chain_says_and_nothing_is_asked_again(
+) {
+    let mut open = Open::new();
+    assert!(open.has("Your profile"));
+    assert!(open.has("  Account        alice"));
+    assert!(open.has("  Display name   (none)"));
+    assert_eq!(open.model.hint(), HINT);
+
+    assert_eq!(open.model.press("e", false), vec![]);
+    assert_eq!(open.model.hint(), EDIT_HINT);
+    open.type_in("Alice");
+    assert_eq!(open.model.press("Tab", false), vec![]);
+    open.type_in("hi");
+    // Enter: ONE thing is asked of the plugin, the save. Nothing is read.
+    assert_eq!(
+        open.model.press("Enter", false),
+        vec![Ask::Save {
+            display_name: "Alice".to_string(),
+            bio: "hi".to_string()
+        }]
+    );
+    // What was typed is not what is shown: what the plugin answers is.
+    assert!(open.has("  Display name   (none)"));
+    // The plugin has it as not yet confirmed, and answers the open query.
+    let change = picture::begin(words("Alice", "hi"));
+    open.pushed();
+    assert!(open.has("Your profile   (saving…)"), "{:#?}", open.text());
+    assert!(open.has("  Display name   Alice") && open.has("  About you      hi"));
+    // The chain applied it: the plugin answers again, and the save's call returns.
+    picture::confirm(change, "alice", block(7));
+    open.pushed();
+    open.model.heard(Heard::Saved(Ok(())));
+    assert!(open.has("Your profile") && !open.has("Your profile   (saving…)"));
+    assert!(open.has("  Display name   Alice"));
+    assert_eq!(open.said(), ("Saved".to_string(), Kind::Good));
+}
+
+#[test]
+fn a_save_the_chain_refuses_says_why_and_the_live_answer_shows_what_is_there() {
+    let mut open = Open::new();
+    let first = picture::begin(words("Alice", ""));
+    picture::confirm(first, "alice", block(7));
+    open.pushed();
+    let change = picture::begin(words("Mallory", ""));
+    open.pushed();
+    assert!(open.has("  Display name   Mallory") && open.has("Your profile   (saving…)"));
+    picture::drop_change(change);
+    open.pushed();
+    open.model
+        .heard(Heard::Saved(Err("the network did not take it".to_string())));
+    assert!(open.has("  Display name   Alice") && open.has("Your profile"));
+    assert_eq!(
+        open.said(),
+        ("the network did not take it".to_string(), Kind::Bad)
+    );
+}
+
+#[test]
+fn the_picture_is_removed_with_one_key_only_where_there_is_one() {
+    let mut open = Open::new();
+    assert!(open.has("  Picture        (none)"));
+    assert_eq!(open.model.press("p", false), vec![], "none to remove");
+    // (A profile, and a picture set on the page.)
+    let made = picture::begin(words("Alice", ""));
+    picture::confirm(made, "alice", block(7));
+    let set = picture::begin(Change {
+        picture: Some(PictureChange::Set {
+            content_type: "image/png".to_string(),
+            image: vec![1, 2, 3],
+        }),
+        ..Change::default()
+    });
+    picture::confirm(set, "alice", block(8));
+    open.pushed();
+    assert!(open.has("  Picture        yes"));
+    assert_eq!(open.model.press("p", false), vec![Ask::RemovePicture]);
+    let removed = picture::begin(Change {
+        picture: Some(PictureChange::Removed),
+        ..Change::default()
+    });
+    open.pushed();
+    assert!(open.has("  Picture        (none)") && open.has("Your profile   (saving…)"));
+    picture::confirm(removed, "alice", block(9));
+    open.pushed();
+    open.model.heard(Heard::PictureRemoved(Ok(())));
+    assert!(open.has("  Picture        (none)") && open.has("Your profile"));
+    assert_eq!(
+        open.said(),
+        ("Your picture was removed".to_string(), Kind::Good)
+    );
+}
+
+fn granted(app: &str, since: u64) -> Granted {
+    Granted {
+        app: app.to_string(),
+        what: "profiles".to_string(),
+        since,
+    }
+}
+
+fn asking(id: &str, app: &str, why: &str) -> Asking {
+    Asking {
+        id: id.to_string(),
+        app: app.to_string(),
+        origin: app.to_string(),
+        what: "profiles".to_string(),
+        account: String::new(),
+        why: why.to_string(),
+        asked_at: 1_700_000_000,
+    }
+}
+
+#[test]
+fn the_apps_let_read_are_listed_with_their_dates_and_one_is_stopped_where_it_is_listed() {
+    let mut open = Open::new();
+    assert!(open.has("  None. An app that wants to is asked about, once."));
+    open.decisions.granted = vec![
+        granted("forum", 1_700_000_000),
+        granted("shop", 1_700_086_400),
+    ];
+    open.pushed();
+    assert!(
+        open.has("▸ forum          since 2023-11-14"),
+        "{:#?}",
+        open.text()
+    );
+    assert!(open.has("  shop           since 2023-11-15"));
+    assert_eq!(open.model.press("Down", false), vec![]);
+    assert!(open.has("▸ shop           since 2023-11-15"));
+    assert_eq!(
+        open.model.press("x", false),
+        vec![Ask::Revoke {
+            app: "shop".to_string()
+        }]
+    );
+    // Still listed until the plugin's answer says otherwise.
+    assert!(open.has("▸ shop           since 2023-11-15"));
+    open.decisions.granted.pop();
+    open.pushed();
+    open.model.heard(Heard::Revoked {
+        app: "shop".to_string(),
+        result: Ok(()),
+    });
+    assert!(!open.text().iter().any(|l| l.contains("shop  ")));
+    assert!(
+        open.has("▸ forum          since 2023-11-14"),
+        "the mark is on a row that is there"
+    );
+}
+
+#[test]
+fn a_request_is_decided_on_a_screen_of_its_own_with_the_apps_reason_and_leaves_when_it_is_decided()
+{
+    let mut open = Open::new();
+    open.decisions.asked = vec![asking("r1", "shop", "to show who you trade with")];
+    open.pushed();
+    assert!(open.has("Waiting for your decision"));
+    assert!(open.has("  shop asks to read profiles   (r: decide)"));
+    assert_eq!(open.model.press("r", false), vec![]);
+    assert_eq!(open.model.hint(), ASK_HINT);
+    assert!(open.has("shop asks to read profiles"));
+    assert!(open.has("  It says: to show who you trade with"));
+    assert!(open.has("  It asked while you were in the app shop."));
+    assert!(open.has("  d   Don't allow"));
+    // Any other key does nothing here.
+    assert_eq!(open.model.press("x", false), vec![]);
+    assert_eq!(
+        open.model.press("a", false),
+        vec![Ask::Answer {
+            id: "r1".to_string(),
+            app: "shop".to_string(),
+            allow: true
+        }]
+    );
+    open.decisions.asked.clear();
+    open.decisions.granted = vec![granted("shop", 1_700_000_000)];
+    open.pushed();
+    open.model.heard(Heard::Answered {
+        app: "shop".to_string(),
+        allow: true,
+        result: Ok(()),
+    });
+    assert!(open.has("Your profile") && !open.has("Waiting for your decision"));
+    assert!(open.has("▸ shop           since 2023-11-14"));
+    assert_eq!(open.said().0, "shop may read profiles");
+}
+
+#[test]
+fn a_request_the_view_is_brought_forward_for_shows_when_the_live_answer_has_it_and_goes_if_decided_elsewhere(
+) {
+    let mut open = Open::new();
+    // Brought forward for r2; the answer that lists it has not come yet.
+    open.model.present("r2");
+    assert!(open.has("Your profile"));
+    open.decisions.asked = vec![asking("r1", "shop", ""), asking("r2", "forum", "")];
+    open.pushed();
+    assert!(
+        open.has("forum asks to read profiles"),
+        "{:#?}",
+        open.text()
+    );
+    assert!(!open.text().iter().any(|l| l.starts_with("  It says")));
+    // Decided on another screen meanwhile: this one leaves by itself, and a key decides nothing.
+    open.decisions.asked.remove(1);
+    open.pushed();
+    assert!(open.has("Your profile"));
+    assert_eq!(open.model.hint(), HINT);
+    assert_eq!(open.model.press("a", false), vec![]);
+    // "d" on a request: the answer is no.
+    assert_eq!(open.model.press("r", false), vec![]);
+    assert_eq!(
+        open.model.press("d", false),
+        vec![Ask::Answer {
+            id: "r1".to_string(),
+            app: "shop".to_string(),
+            allow: false
+        }]
+    );
+}
+
+#[test]
+fn an_answer_that_does_not_say_what_was_asked_is_said_in_words_and_what_was_shown_stays() {
+    let mut open = Open::new();
+    let made = picture::begin(words("Alice", ""));
+    picture::confirm(made, "alice", block(7));
+    open.pushed();
+    // The field failed (here: answered as to another app).
+    let me = queries::me::Variables {}.request().unwrap();
+    open.model.me(Ok(answer(
+        Caller::App("shop".to_string()),
+        &Decisions::default(),
+        &me,
+    )));
+    assert_eq!(
+        open.said(),
+        (
+            "this is for the Profiles app's own view".to_string(),
+            Kind::Bad
+        )
+    );
+    assert!(open.has("  Display name   Alice"));
+    // The plugin has another schema than the view was built for.
+    let mut other = me.clone();
+    other[0] ^= 1;
+    open.model
+        .me(Ok(answer(Caller::Own, &Decisions::default(), &other)));
+    assert_eq!(open.said().0, "Profiles was updated: open it again.");
+    // The query ended.
+    open.model.decisions(Err("the query ended".to_string()));
+    assert_eq!(open.said(), ("the query ended".to_string(), Kind::Bad));
+}
