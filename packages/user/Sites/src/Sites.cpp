@@ -90,9 +90,9 @@ namespace SystemService
           * `data:` for generated identicons and inline app icons
           * `profiles.{{root}}/avatar/` (prefix match) for user avatars,
             served by the profiles service
-          * `ipfs.{{root}}/ipfs/` (prefix match) for files of the content
-            store shown as images: a token's icon is one
-            (`https://ipfs.<network>/ipfs/<content id>`)
+          * a token's icon needs no source of its own: a page asks for it
+            through its own host (`/proxy/ipfs/ipfs/<content id>`), which
+            is `'self'`
           * `branding.{{root}}` for the network logo
         connect-src:
           * `'self'` covers the app's own /graphql and RPC endpoints, the
@@ -114,7 +114,7 @@ namespace SystemService
           "default-src 'self';"                             //
           "script-src 'self';"                              //
           "style-src 'self' 'unsafe-inline';"               //
-          "img-src 'self' data: profiles.{{root}}/avatar/ ipfs.{{root}}/ipfs/ branding.{{root}};"  //
+          "img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};"  //
           "font-src 'self';"                                //
           "connect-src 'self' profiles.{{root}} tokens.{{root}};"  //
           "frame-src supervisor.{{root}};"                  //

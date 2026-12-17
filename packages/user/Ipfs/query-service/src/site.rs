@@ -89,7 +89,7 @@ pub const DEFAULT_CSP: &str = concat!(
     "default-src 'self';",
     "script-src 'self';",
     "style-src 'self' 'unsafe-inline';",
-    "img-src 'self' data: profiles.{{root}}/avatar/ ipfs.{{root}}/ipfs/ branding.{{root}};",
+    "img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};",
     "font-src 'self';",
     "connect-src 'self' profiles.{{root}} tokens.{{root}};",
     "frame-src supervisor.{{root}};",
