@@ -722,7 +722,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail)
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -948,7 +948,13 @@ psibase_package(
         # accounts' client plugin (packages/system/Accounts/client-plugin): the front of setcode. It builds
         # setcode's `setCode` and asks the person which apps may have it added (one of `ClientPlugins`).
         SITE ${ClientPlugin_FILE_accounts} /client/client-plugin.wasm
-    DEPENDS ${Plugins_DEP} ClientPlugins
+        # The account's page (accounts.<network>/, packages/system/Accounts/ui: a view of the client plugin) and
+        # its terminal view (packages/system/Accounts/cli-view, one of `ClientPlugins`), kept in Files with the
+        # rest of the site. The page's policy is a file of the folder (site-settings/_csp).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/ui/dist/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/client-plugin/dist/cli/cli.wasm /cli/cli.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-settings/_csp /_csp
+    DEPENDS ${Plugins_DEP} ${Accounts_js_DEP} ClientPlugins
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
