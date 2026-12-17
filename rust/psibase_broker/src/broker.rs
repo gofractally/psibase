@@ -76,11 +76,12 @@
 
 use anyhow::Result;
 use psibase_client_plugin::envelope::{
-    self, Envelope, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS,
+    self, Envelope, CANCEL, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS,
 };
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{app_key, Allowed, AppKey, Evidence, MAX_APP_LABELS};
-use psibase_client_plugin::{failure, kind};
+use psibase_client_plugin::live::MAX_ITEM_BYTES;
+use psibase_client_plugin::{failure, kind, CONTRACT, CONTRACT_STREAMS};
 use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::{HashMap, VecDeque};
 
@@ -362,6 +363,11 @@ struct LoadWait {
 /// A loaded module: one envelope in, the envelopes it sent out.
 pub trait ModuleIo {
     fn deliver(&mut self, envelope: &Envelope) -> Result<Vec<Envelope>>;
+    /// The contract the module says it was built for (its export
+    /// `contract`). Asked once, when the module is added.
+    fn contract(&self) -> u32 {
+        CONTRACT
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,6 +381,11 @@ struct Member {
     kind: Kind,
     instance: u64,
     module: Box<dyn ModuleIo>,
+    /// The contract it declared ([`ModuleIo::contract`]). More than one
+    /// answer to a request is carried only from a module of
+    /// [`CONTRACT_STREAMS`] and only to one, and only such a module is told
+    /// that a request it serves was withdrawn.
+    contract: u32,
     /// Stopped (it trapped): nothing more is delivered to this start of it.
     dead: bool,
 }
@@ -407,6 +418,11 @@ struct Pending {
     /// a decision's, and its requester was told so.
     held: bool,
     redelivered: bool,
+    /// Its callee, a module, answered with an item (`next`): a stream. Each
+    /// item gives it [`REQUEST_TIMEOUT_MS`] again; it ends with the
+    /// callee's `ok` or `error`, when its requester lets go
+    /// (`cancel`), or when either of them does.
+    stream: bool,
 }
 
 /// FOR WHOM A MODULE ASKS, when it asks the host for something: whose
@@ -933,6 +949,7 @@ impl Broker {
         );
         self.next_instance += 1;
         let instance = self.next_instance;
+        let contract = module.contract();
         self.members.insert(
             address.clone(),
             Member {
@@ -940,6 +957,7 @@ impl Broker {
                 kind,
                 instance,
                 module,
+                contract,
                 dead: false,
             },
         );
@@ -962,8 +980,10 @@ impl Broker {
         };
         let instance = member.instance;
         let mut failed = Vec::new();
+        let mut withdrawn = Vec::new();
         self.pending.retain(|id, p| {
             if p.requester == address && p.requester_instance == instance {
+                withdrawn.push((p.callee.clone(), *id));
                 return false;
             }
             if p.callee == address {
@@ -971,9 +991,115 @@ impl Broker {
             }
             true
         });
+        // (In the order they were asked.)
+        failed.sort_unstable();
         for id in failed {
             self.fail(id, why);
         }
+        // Whoever was serving what it asked serves it for nobody now.
+        withdrawn.sort_unstable();
+        for (callee, id) in withdrawn {
+            if callee != address {
+                self.tell_withdrawn(&callee, id);
+            }
+        }
+    }
+
+    /// Tells the module `callee` that the request `id`, which it serves, is
+    /// nobody's any more (its requester let go of it, ended, or it was
+    /// ended here): a notification `cancel` from the host, the body the
+    /// request's number as the callee was given it. Only a module of
+    /// [`CONTRACT_STREAMS`] knows the word; no other is told.
+    fn tell_withdrawn(&mut self, callee: &str, id: u64) {
+        let Some(member) = self.members.get(callee) else {
+            return;
+        };
+        if member.dead || member.contract < CONTRACT_STREAMS {
+            return;
+        }
+        let envelope = Envelope {
+            instance: member.instance,
+            from: HOST.to_string(),
+            to: callee.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&id),
+            ..Envelope::default()
+        };
+        self.hand(callee, envelope);
+    }
+
+    /// Why the item the callee of the open request `id` sent (`len` bytes)
+    /// is not carried, if it is not.
+    fn stream_refusal(&self, id: u64, len: usize) -> Option<String> {
+        let pending = self.pending.get(&id)?;
+        let callee = self
+            .members
+            .get(&pending.callee)
+            .map_or(CONTRACT, |m| m.contract);
+        if callee < CONTRACT_STREAMS {
+            return Some(failure(
+                kind::HOST,
+                format!(
+                    "{} answered more than once, which only a module of contract {CONTRACT_STREAMS} does: it is of contract {callee}",
+                    pending.callee
+                ),
+            ));
+        }
+        if let Some(requester) = self
+            .members
+            .get(&pending.requester)
+            .filter(|m| m.instance == pending.requester_instance)
+        {
+            if requester.contract < CONTRACT_STREAMS {
+                return Some(failure(
+                    kind::HOST,
+                    format!(
+                        "{} answers this more than once, which only a module of contract {CONTRACT_STREAMS} is answered: {} is of contract {}",
+                        pending.callee, pending.requester, requester.contract
+                    ),
+                ));
+            }
+        }
+        if len > MAX_ITEM_BYTES {
+            return Some(failure(
+                kind::HOST,
+                format!(
+                    "{} answered with an item of {len} bytes: more than a stream carries ({MAX_ITEM_BYTES} bytes)",
+                    pending.callee
+                ),
+            ));
+        }
+        None
+    }
+
+    /// Ends the open request `id` here: its requester is answered `why`,
+    /// and its callee is told that nobody waits for it any more.
+    fn end_here(&mut self, id: u64, why: &str) {
+        let Some(callee) = self.pending.get(&id).map(|p| p.callee.clone()) else {
+            return;
+        };
+        self.fail(id, why);
+        self.tell_withdrawn(&callee, id);
+    }
+
+    /// The outside requester `from` no longer wants the answers of the
+    /// request it made as `request` (what [`Broker::request_as`]
+    /// returned): a stream it let go of, or whoever it asked for has gone.
+    /// What still comes for it is dropped, and whoever serves it is told.
+    pub fn cancel_as(&mut self, from: &str, request: u64) {
+        let envelope = Envelope {
+            to: HOST.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&request),
+            ..Envelope::default()
+        };
+        self.route_request(
+            from,
+            envelope::app_of(from).to_string(),
+            Kind::View,
+            0,
+            envelope,
+        );
     }
 
     /// Delivers to a member and queues what it sends in turn.
@@ -1080,6 +1206,28 @@ impl Broker {
             }
             return;
         }
+        // One more answer from a MODULE, with more to follow (the host's
+        // own services answer as they did): carried only from a module of
+        // contract 2 and only to one, an item of at most
+        // [`MAX_ITEM_BYTES`]. What is not carried ends the request, in
+        // words. Each item gives the request its time again: a module that
+        // says nothing for [`REQUEST_TIMEOUT_MS`] is taken to have stopped.
+        if method == NEXT && from != HOST {
+            if let Some(why) = self.stream_refusal(id, body.len()) {
+                self.counters.refused += 1;
+                return self.end_here(id, &why);
+            }
+            let now = self.now;
+            if let Some(pending) = self.pending.get_mut(&id) {
+                pending.stream = true;
+                if pending.deadline != 0 && !pending.held {
+                    pending.deadline = now + REQUEST_TIMEOUT_MS;
+                }
+            }
+        }
+        let Some(pending) = self.pending.get(&id) else {
+            return;
+        };
         // "The user has to decide first, in my app's view": if that view
         // is being presented, the request waits here for the decision and
         // is then delivered to the callee once more. Its requester hears
@@ -1114,6 +1262,9 @@ impl Broker {
                 if member.instance != pending.requester_instance {
                     self.pending.remove(&id);
                     self.counters.stale_replies += 1;
+                    if method == NEXT {
+                        self.tell_withdrawn(from, id);
+                    }
                     return;
                 }
                 let envelope = Envelope {
@@ -1298,10 +1449,11 @@ impl Broker {
         let root = self.root_of(serving);
         let asker = self.asker_of(sender, &app, kind, serving);
         let to = envelope.to.clone();
-        if to == HOST && envelope.request == 0 && envelope.method == envelope::CANCEL {
+        if to == HOST && envelope.request == 0 && envelope.method == CANCEL {
             // A request of the sender's own that it no longer wants (a
             // stream it let go of): forgotten here, so that what still
-            // comes for it is dropped, and the host is told to stop.
+            // comes for it is dropped, and whoever feeds it is told to
+            // stop: the host, or the module that serves it.
             let Ok(local) = psio::from_pssz::<u64>(&envelope.body) else {
                 return;
             };
@@ -1309,14 +1461,15 @@ impl Broker {
                 .pending
                 .iter()
                 .find(|(_, p)| {
-                    p.requester == sender
-                        && p.requester_instance == instance
-                        && p.local == local
-                        && p.callee == HOST
+                    p.requester == sender && p.requester_instance == instance && p.local == local
                 })
-                .map(|(id, _)| *id);
-            if let Some(id) = found {
+                .map(|(id, p)| (*id, p.callee.clone()));
+            if let Some((id, callee)) = found {
                 self.pending.remove(&id);
+                if callee != HOST {
+                    self.tell_withdrawn(&callee, id);
+                    return;
+                }
                 self.host_calls.push(HostCall {
                     id,
                     from: sender.to_string(),
@@ -1357,6 +1510,7 @@ impl Broker {
                         refusal: None,
                         held: false,
                         redelivered: false,
+                        stream: false,
                     },
                 );
             }
@@ -1567,6 +1721,7 @@ impl Broker {
                     refusal: None,
                     held: false,
                     redelivered: false,
+                    stream: false,
                 },
             );
         }
@@ -2418,6 +2573,7 @@ impl Broker {
                 refusal: None,
                 held: false,
                 redelivered: false,
+                stream: false,
             },
         );
         self.fuel_waits.insert(id, FuelWait { handle, ..wait });
@@ -2931,7 +3087,8 @@ impl Broker {
         }
         late.sort_unstable();
         for id in late {
-            self.fail(id, "timed out");
+            // (Whoever was to answer it answers nobody now.)
+            self.end_here(id, "timed out");
         }
         // A call that waits for a plugin the host never said anything of has a request's time.
         for wait in &mut self.load_parked {
@@ -3157,6 +3314,8 @@ mod tests {
         /// Answers every request with its own body.
         echo: bool,
         trap: bool,
+        /// The contract it declares (0: it names none).
+        contract: u32,
     }
 
     #[derive(Clone, Default)]
@@ -3188,9 +3347,21 @@ mod tests {
             }
             Ok(out)
         }
+        fn contract(&self) -> u32 {
+            match self.0.borrow().contract {
+                0 => CONTRACT,
+                contract => contract,
+            }
+        }
     }
 
     impl Fake {
+        /// A module that declares contract 2.
+        fn streams() -> Fake {
+            let fake = Fake::default();
+            fake.0.borrow_mut().contract = CONTRACT_STREAMS;
+            fake
+        }
         fn seen(&self) -> Vec<Envelope> {
             self.0.borrow().seen.clone()
         }
@@ -8723,6 +8894,310 @@ mod tests {
         assert_eq!(
             psio::from_pssz::<String>(&answer_to(&exchange, 9).body).unwrap(),
             "no client plugin tokens"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A request a module answers more than once.
+
+    fn item(to_request: u64, method: &str, body: &[u8]) -> Envelope {
+        Envelope {
+            in_reply_to: Some(to_request),
+            method: method.to_string(),
+            body: body.to_vec(),
+            ..Envelope::default()
+        }
+    }
+
+    /// alice's broker with the plugin and the view of `tokens`, and the
+    /// view's request 5 (`live`) delivered to the plugin: the number the
+    /// plugin answers it by.
+    fn a_view_asked_its_plugin(broker: &mut Broker, plugin: &Fake, view: &Fake) -> u64 {
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
+        view.send_next(request("tokens", "live", 5));
+        broker.add_view("tokens", Box::new(view.clone()));
+        assert!(broker.pump().is_empty());
+        let asked = plugin.last();
+        assert_eq!(
+            (asked.method.as_str(), asked.from.as_str()),
+            ("live", "tokens/view")
+        );
+        asked.request
+    }
+
+    /// What `module` was answered to its request `local`: (method, body).
+    fn answers(module: &Fake, local: u64) -> Vec<(String, Vec<u8>)> {
+        module
+            .seen()
+            .into_iter()
+            .filter(|e| e.in_reply_to == Some(local))
+            .map(|e| (e.method, e.body))
+            .collect()
+    }
+
+    /// The requests the host told `module` were withdrawn.
+    fn withdrawn(module: &Fake) -> Vec<u64> {
+        module
+            .seen()
+            .into_iter()
+            .filter(|e| e.in_reply_to.is_none() && e.method == CANCEL)
+            .map(|e| {
+                assert_eq!((e.from.as_str(), e.request), (HOST, 0));
+                psio::from_pssz::<u64>(&e.body).unwrap()
+            })
+            .collect()
+    }
+
+    fn words(answer: &(String, Vec<u8>)) -> String {
+        assert_eq!(answer.0, ERROR);
+        psio::from_pssz::<String>(&answer.1).unwrap()
+    }
+
+    #[test]
+    fn a_module_of_contract_2_answers_a_request_more_than_once_until_it_ends() {
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, b"a"));
+        plugin.send_next(item(id, NEXT, b"b"));
+        poke(&mut broker, "tokens");
+        assert_eq!(
+            answers(&view, 5),
+            [
+                (NEXT.to_string(), b"a".to_vec()),
+                (NEXT.to_string(), b"b".to_vec())
+            ]
+        );
+        assert_eq!(view.last().from, "tokens");
+        assert_eq!(broker.open_requests(), 1, "it is open until it ends");
+        plugin.send_next(item(id, OK, b""));
+        poke(&mut broker, "tokens");
+        assert_eq!(answers(&view, 5).len(), 3);
+        assert_eq!(answers(&view, 5)[2].0, OK);
+        assert_eq!(broker.open_requests(), 0);
+        // After its end an item is nobody's.
+        plugin.send_next(item(id, NEXT, b"late"));
+        poke(&mut broker, "tokens");
+        assert_eq!(answers(&view, 5).len(), 3);
+        assert_eq!(broker.counters.stale_replies, 1);
+        assert!(
+            withdrawn(&plugin).is_empty(),
+            "it ended by itself: nothing was withdrawn"
+        );
+    }
+
+    #[test]
+    fn each_item_gives_a_stream_its_time_again_and_one_that_says_nothing_ends() {
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        broker.expire(100_000, 0);
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        // Past the time the request had when it was made.
+        broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        assert_eq!(answers(&view, 5).len(), 1);
+        assert_eq!(broker.next_deadline(), Some(100_000 + REQUEST_TIMEOUT_MS));
+        broker.expire(100_000 + REQUEST_TIMEOUT_MS - 1, 0);
+        assert_eq!(broker.open_requests(), 1);
+        broker.expire(100_000 + REQUEST_TIMEOUT_MS, 0);
+        assert_eq!(broker.open_requests(), 0);
+        assert_eq!(words(&answers(&view, 5)[1]), "timed out");
+        assert_eq!(
+            withdrawn(&plugin),
+            [id],
+            "whoever served it is told that nobody waits"
+        );
+    }
+
+    #[test]
+    fn more_than_one_answer_is_carried_only_from_a_module_of_contract_2_and_only_to_one() {
+        // From a module of contract 1.
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::default(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        let got = answers(&view, 5);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let why = words(&got[0]);
+        assert!(
+            why.starts_with("host: tokens answered more than once")
+                && why.ends_with("it is of contract 1"),
+            "{why}"
+        );
+        assert_eq!(broker.open_requests(), 0);
+        assert!(
+            withdrawn(&plugin).is_empty(),
+            "a module of contract 1 does not know the word"
+        );
+        // Its one answer is carried as it always was.
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::default(), Fake::default());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, OK, b"once"));
+        poke(&mut broker, "tokens");
+        assert_eq!(answers(&view, 5), [(OK.to_string(), b"once".to_vec())]);
+        // To a module of contract 1.
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::default());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        let got = answers(&view, 5);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let why = words(&got[0]);
+        assert!(why.contains("tokens/view is of contract 1"), "{why}");
+        assert_eq!(withdrawn(&plugin), [id]);
+        assert_eq!(broker.open_requests(), 0);
+    }
+
+    #[test]
+    fn an_item_larger_than_a_stream_carries_ends_it_in_words() {
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, &vec![1u8; MAX_ITEM_BYTES]));
+        poke(&mut broker, "tokens");
+        let got = answers(&view, 5);
+        assert_eq!(
+            (got.len(), got[0].0.as_str(), got[0].1.len()),
+            (1, NEXT, MAX_ITEM_BYTES)
+        );
+        plugin.send_next(item(id, NEXT, &vec![1u8; MAX_ITEM_BYTES + 1]));
+        poke(&mut broker, "tokens");
+        let got = answers(&view, 5);
+        assert_eq!(got.len(), 2);
+        let why = words(&got[1]);
+        assert!(
+            why.starts_with("host: ") && why.contains("more than a stream carries (8388608 bytes)"),
+            "{why}"
+        );
+        assert_eq!(broker.open_requests(), 0);
+        assert_eq!(withdrawn(&plugin), [id]);
+    }
+
+    #[test]
+    fn a_stream_its_asker_let_go_of_is_withdrawn_at_the_module_that_serves_it() {
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view, other) = (Fake::streams(), Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        broker.add_plugin("symbol", Box::new(other.clone()));
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        // Somebody else names the same number: it is not theirs to let go of.
+        other.send_next(Envelope {
+            to: HOST.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&5u64),
+            ..Envelope::default()
+        });
+        poke(&mut broker, "symbol");
+        assert!(withdrawn(&plugin).is_empty());
+        assert_eq!(broker.open_requests(), 1);
+        view.send_next(Envelope {
+            to: HOST.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&5u64),
+            ..Envelope::default()
+        });
+        let calls = poke(&mut broker, "tokens/view");
+        assert!(calls.is_empty(), "nothing of it is the host's to do");
+        assert_eq!(withdrawn(&plugin), [id]);
+        assert_eq!(broker.open_requests(), 0);
+        plugin.send_next(item(id, NEXT, b"late"));
+        poke(&mut broker, "tokens");
+        assert_eq!(answers(&view, 5).len(), 1, "no item after it was let go of");
+    }
+
+    #[test]
+    fn when_the_asker_of_a_stream_ends_the_module_that_serves_it_is_told() {
+        // It is started again.
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        let again = Fake::streams();
+        broker.add_view("tokens", Box::new(again.clone()));
+        broker.pump();
+        assert_eq!(withdrawn(&plugin), [id]);
+        assert_eq!(broker.open_requests(), 0);
+        plugin.send_next(item(id, NEXT, b"late"));
+        poke(&mut broker, "tokens");
+        assert!(answers(&again, 5).is_empty() && answers(&view, 5).len() == 1);
+        // It stops.
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        view.0.borrow_mut().trap = true;
+        poke(&mut broker, "tokens/view");
+        assert_eq!(withdrawn(&plugin), [id]);
+        assert_eq!(broker.open_requests(), 0);
+    }
+
+    #[test]
+    fn when_the_module_that_serves_a_stream_ends_its_asker_is_answered_so() {
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        plugin.send_next(item(id, NEXT, b"a"));
+        poke(&mut broker, "tokens");
+        plugin.0.borrow_mut().trap = true;
+        poke(&mut broker, "tokens");
+        let got = answers(&view, 5);
+        assert_eq!(got.len(), 2);
+        assert!(
+            words(&got[1]).starts_with("instance-ended: "),
+            "{}",
+            words(&got[1])
+        );
+        assert_eq!(broker.open_requests(), 0);
+    }
+
+    #[test]
+    fn a_stream_asked_from_outside_comes_out_item_by_item_and_is_let_go_of_from_outside() {
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::streams();
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
+        let number = broker.request_as("tokens/view", "tokens", "live", vec![7]);
+        let other = broker.request_as("tokens/view", "tokens", "live", vec![8]);
+        broker.pump();
+        let seen = plugin.seen();
+        let (id, other_id) = (seen[1].request, seen[2].request);
+        plugin.send_next(item(id, NEXT, b"a"));
+        plugin.send_next(item(other_id, NEXT, b"x"));
+        poke(&mut broker, "tokens");
+        let out = broker.take_outside();
+        let said: Vec<(Option<u64>, &str, &[u8])> = out
+            .iter()
+            .map(|m| (m.in_reply_to, m.method.as_str(), m.body.as_slice()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Some(number), NEXT, &b"a"[..]),
+                (Some(other), NEXT, &b"x"[..])
+            ]
+        );
+        // Not by another's name, nor by a number that is not open.
+        broker.cancel_as("symbol/view", number);
+        broker.cancel_as("tokens/view", 999);
+        assert!(withdrawn(&plugin).is_empty());
+        broker.cancel_as("tokens/view", number);
+        assert!(broker.pump().is_empty());
+        assert_eq!(withdrawn(&plugin), [id]);
+        assert_eq!(broker.open_requests(), 1, "the other is still open");
+        plugin.send_next(item(id, NEXT, b"late"));
+        plugin.send_next(item(other_id, NEXT, b"y"));
+        poke(&mut broker, "tokens");
+        let out = broker.take_outside();
+        assert_eq!(out.len(), 1, "no item after it was let go of");
+        assert_eq!(
+            (out[0].in_reply_to, out[0].body.as_slice()),
+            (Some(other), &b"y"[..])
         );
     }
 }

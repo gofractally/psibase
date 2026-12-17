@@ -38,7 +38,16 @@
 //!                                      the next time
 //!   listen(app)                        a view of `app` is attached: its events come out
 //!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
-//!                                      `request` in the outcome is the number its reply carries
+//!                                      `request` in the outcome is the number its reply carries.
+//!                                      A plugin of contract 2 may answer more than once: each
+//!                                      answer but the last has `method` "next", and the request
+//!                                      stays open until one that has not, or until
+//!   cancel(app, request, now) -> out   the view of `app` lets go of the request `call` numbered
+//!                                      `request`: nothing more comes for it, and the plugin
+//!                                      that serves it is told
+//!   member_contract(member, contract)  before `add_plugin`: what the module the host numbered
+//!                                      `member` gave from its export `contract`. A host that
+//!                                      never says is taken to run modules of contract 1.
 //!   host_reply(id, method, json, now) -> out   the answer to a host call: `method` is "ok",
 //!                                      "error" (json: a string) or "next"; json is the
 //!                                      result by the host interface's schema
@@ -81,7 +90,7 @@
 
 use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
 use crate::reflect::{quoted, Reflect};
-use psibase_client_plugin::envelope::{view_address, Envelope, ERROR};
+use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psio::JsonText;
 use std::cell::RefCell;
@@ -96,6 +105,8 @@ extern "C" {
 struct Member(u32);
 
 thread_local! {
+    /// What the host said each module declared (`member_contract`).
+    static CONTRACTS: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
     static SENT: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
     static STATE: RefCell<Option<State>> = RefCell::new(None);
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
@@ -114,6 +125,11 @@ impl ModuleIo for Member {
             .iter()
             .filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok())
             .collect())
+    }
+    fn contract(&self) -> u32 {
+        CONTRACTS
+            .with(|c| c.borrow().get(&self.0).copied())
+            .unwrap_or(psibase_client_plugin::CONTRACT)
     }
 }
 
@@ -267,8 +283,13 @@ impl State {
         let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
         let (method, json) = match message.in_reply_to {
             Some(id) => {
-                let asked = self.calls.remove(&id);
-                self.broker.forget_shown(id);
+                // An item of a stream: the call stays open for what follows.
+                let asked = if message.method == NEXT {
+                    self.calls.get(&id).cloned()
+                } else {
+                    self.broker.forget_shown(id);
+                    self.calls.remove(&id)
+                };
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body)
                         .unwrap_or_else(|_| "failed".to_string());
@@ -526,6 +547,26 @@ pub unsafe extern "C" fn call(
         now,
         false,
     )
+}
+
+/// The view of `app` lets go of a request it made with `call`.
+#[no_mangle]
+pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, now: u64) -> u64 {
+    let app = text(app, app_len);
+    with(|state| {
+        state.broker.set_now(now);
+        state.broker.cancel_as(&view_address(&app), request);
+        state.calls.remove(&request);
+        state.broker.forget_shown(request);
+        state.settle(now, Outcome::default())
+    })
+}
+
+/// What the module the host numbered `member` declared (its export
+/// `contract`): said before it is added.
+#[no_mangle]
+pub extern "C" fn member_contract(member: u32, contract: u32) {
+    CONTRACTS.with(|c| c.borrow_mut().insert(member, contract));
 }
 
 /// `call`, for a request made through a page that can show ANOTHER app's
