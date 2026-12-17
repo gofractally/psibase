@@ -4345,12 +4345,30 @@ fn the_bridge_says_of_a_token_what_this_chain_holds_and_nothing_it_does_not_know
     host.wrapped.push((there(), 1, 14));
     let named = about(&mut host, "alpha-psi");
     assert_eq!(
-        (named.exists, named.bridged, named.token, named.token_name.as_str(), named.home_token),
+        (
+            named.exists,
+            named.bridged,
+            named.token,
+            named.token_name.as_str(),
+            named.home_token
+        ),
         (true, true, 14, "bridge.alpha-psi", 1)
     );
     // (A word under which the bridge has no token is still read as the wallet reads it: `cfe` above.)
-    assert_eq!(logic::named_by_bridge("alpha-psi").as_deref(), Some("bridge.alpha-psi"));
-    for as_typed in ["12", "#12", "alice.gold", "alice.#7", "", "Gold", "two words", &"x".repeat(19)] {
+    assert_eq!(
+        logic::named_by_bridge("alpha-psi").as_deref(),
+        Some("bridge.alpha-psi")
+    );
+    for as_typed in [
+        "12",
+        "#12",
+        "alice.gold",
+        "alice.#7",
+        "",
+        "Gold",
+        "two words",
+        &"x".repeat(19),
+    ] {
         assert_eq!(logic::named_by_bridge(as_typed), None, "{as_typed}");
     }
     // NOBODY NEED BE SIGNED IN, and nothing is signed.
