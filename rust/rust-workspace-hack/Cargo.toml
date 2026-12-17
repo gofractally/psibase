@@ -131,6 +131,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2" }
 mio = { version = "1", features = ["net", "os-ext"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rustix = { version = "0.38", features = ["fs", "stdio", "termios"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
@@ -143,6 +144,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2" }
 mio = { version = "1", features = ["net", "os-ext"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rustix = { version = "0.38", features = ["fs", "stdio", "termios"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
 
@@ -154,6 +156,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2" }
 mio = { version = "1", features = ["net", "os-ext"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rustix = { version = "0.38", features = ["fs", "stdio", "termios"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
@@ -167,6 +170,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2" }
 mio = { version = "1", features = ["net", "os-ext"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rustix = { version = "0.38", features = ["fs", "stdio", "termios"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
@@ -191,6 +195,7 @@ clap_builder = { version = "4", default-features = false, features = ["string"] 
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rustix = { version = "0.38", features = ["fs", "stdio", "termios"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
@@ -203,6 +208,7 @@ clap_builder = { version = "4", default-features = false, features = ["string"] 
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rustix = { version = "0.38", features = ["fs", "stdio", "termios"] }
 sha2 = { version = "0.10", default-features = false, features = ["asm"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
