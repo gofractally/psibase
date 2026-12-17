@@ -53,6 +53,8 @@ body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minm
 /* (Under a layer's own page, which holds its own forward button: the dock's Cancel and Back in one compact row, not a second band.) */
 #ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot { padding: 6px 12px 8px; gap: 4px; border-top: 1px solid var(--line); }
 #ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot .press { padding: 5px 12px; min-height: 0; font-size: 13px; }
+/* (A phone's finger: the compact row's buttons, and the dock's own Approve and Cancel, are 44 high at the least there.) */
+body[data-width="narrow"] #ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot .press { min-height: 44px; padding: 10px 16px; font-size: inherit; }
 body[data-width="narrow"] #ask-strip { width: 100%; border-left: 0; border-right: 0; }
 body[data-width="narrow"] #ask-layer { height: 260px; }
 /* A send in a role: the window has no page of another app's, only the layer's own. */
