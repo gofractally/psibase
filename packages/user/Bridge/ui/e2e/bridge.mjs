@@ -1283,7 +1283,12 @@ if (postedThere)
         if (!(await link.isVisible().catch(() => false))) await page.locator("main").getByRole("button", { name: "Details and settings" }).click();
         await link.waitFor({ timeout: T });
         const href = await link.getAttribute("href");
-        if (href !== `https://bridge.${rootB}/token/${token}/terms`) throw new Error(`the wallet's link goes to ${href}`);
+        // (The terms address names a token by the name its issuer gave it, where it has one: the last part of what
+        // the wallet calls it, `bridge.<name>`; a token without a name is `bridge.#<number>`, and its address has the number.)
+        const called = (await page.locator('[data-testid="token-title"]').first().innerText()).trim();
+        const own = called.split(".").pop() ?? "";
+        const inAddress = /^[a-z][a-z0-9-]{0,17}$/.test(own) ? own : String(token);
+        if (!called.startsWith("bridge.") || href !== `https://bridge.${rootB}/token/${inAddress}/terms`) throw new Error(`the wallet calls the token ${called} and its link goes to ${href}`);
         const [about] = await Promise.all([b.context.waitForEvent("page", { timeout: 30000 }), link.click()]);
         await about.locator('main[data-testid="about"][data-loaded="true"]').waitFor({ timeout: 60000 });
         const read = async (id) => flat(about.locator(`[data-testid="${id}"]`));
