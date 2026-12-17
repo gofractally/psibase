@@ -110,6 +110,15 @@ content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothi
 (the write asks the user, the remove is refused). For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
 delete)`, and the two calls of the approval page.
 
+**On the app's own host** (`serveAppFile(app, account, path, request)` of `ipfs+1`): the
+app's server answers ONE file of its own folder in a person's files (`apps/<app>/<path>` of
+`account`): a profile's picture at the app's own address. Only the app, a sub-account of it
+or its registered server may ask, and only for its own folder. The file is the person's, so
+it is answered as on the Files host and never as a page of the app: the type its name says
+(a picture's ending: that picture; any text or page: `text/plain`), `ETag` the content id
+(304 to a matching `If-None-Match`), `Cache-Control: no-cache`, `nosniff`, and
+`Content-Security-Policy: sandbox; default-src 'none'`. Nothing where no file is there.
+
 **The page**: "Apps" under the user's own files: each app, what it uses of its quota,
 "Change quota", "Stop", "Stop and delete its files", "Allow again".
 

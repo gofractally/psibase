@@ -89,6 +89,27 @@ pub mod service {
             })
         };
         let path: String = request.path().to_string();
+        // A FILE OF THIS APP'S FOLDER IN A PERSON'S FILES, on this app's own
+        // host (`serveAppFile`): `/avatar/<account>` is that account's
+        // `apps/site-app/picture.png`; `/file/<app>/<account>/<path>` asks
+        // in the name of `app` for any path (to try what is refused).
+        if let Some(account) = path.strip_prefix("/avatar/") {
+            let account = AccountNumber::from_exact(account).ok()?;
+            return psibase::services::r_ipfs::Wrapper::call().serveAppFile(
+                get_service(),
+                account,
+                "picture.png".into(),
+                request,
+            );
+        }
+        if let Some(rest) = path.strip_prefix("/file/") {
+            let mut parts = rest.splitn(3, '/');
+            let app = AccountNumber::from_exact(parts.next()?).ok()?;
+            let account = AccountNumber::from_exact(parts.next()?).ok()?;
+            let inner = parts.next()?.to_string();
+            return psibase::services::r_ipfs::Wrapper::call()
+                .serveAppFile(app, account, inner, request);
+        }
         match &path[..] {
             "/api/moved" => return own(302, vec![HttpHeader::new("Location", "/api")]),
             "/api/empty" => return own(200, Vec::new()),

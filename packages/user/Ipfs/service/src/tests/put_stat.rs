@@ -2,8 +2,9 @@
 //! action (gofractally/psibase#2592). `put` is `putChunks` of one chunk and
 //! `setPath` in one step and gives the same id; `stat` says what is stored
 //! under ids, in order, from the small rows; `contentType` is the site's
-//! table; and a file asked by its id with `?filename=` is answered as a
-//! file of that name in a folder is.
+//! table; a file asked by its id with `?filename=` is answered as a file of
+//! that name in a folder is; and an app's server answers, on its own host,
+//! one file of its own folder in a person's files (`serveAppFile`).
 
 use super::*;
 use crate::Stat;
@@ -421,6 +422,158 @@ fn a_file_asked_by_its_id_with_a_filename_is_answered_as_a_file_of_that_name_in_
     assert_eq!(
         ask(&chain, "ipfs", &format!("/ipfs/{never}?filename=a.png")).status,
         404
+    );
+    Ok(())
+}
+
+// ---- an app's folder, on the app's own host ----
+
+/// `account`'s `apps/<app>/<path>` holds `bytes`: by the account's own grant and write.
+fn keep_for_app(
+    chain: &Chain,
+    account: AccountNumber,
+    app: AccountNumber,
+    path: &str,
+    bytes: &[u8],
+) -> Cid {
+    let id = store(chain, account, bytes);
+    Wrapper::push_from(chain, account)
+        .setAppPath(app, path.into(), id.to_string())
+        .get()
+        .unwrap();
+    id
+}
+
+#[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
+fn an_apps_server_answers_one_file_of_its_own_folder_in_a_persons_files_and_no_other_apps(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let app = account!("site-app");
+    let other = account!("other");
+    let a = Wrapper::push_from(&chain, alice);
+    a.grant(app, 100_000).get()?;
+    a.grant(other, 100_000).get()?;
+    let picture = b"\x89PNG\r\n\x1a\n a picture";
+    let id = keep_for_app(&chain, alice, app, "picture.png", picture);
+    // Things a person may put in their own folder that are settings of a
+    // SITE: here they are files, and change nothing of the answer.
+    keep_for_app(
+        &chain,
+        alice,
+        app,
+        "_csp",
+        b"default-src *; script-src 'unsafe-inline'",
+    );
+    keep_for_app(
+        &chain,
+        alice,
+        app,
+        "page.html",
+        b"<script>alert(1)</script>",
+    );
+    keep_for_app(&chain, alice, other, "picture.png", b"the other app's");
+    chain.finish_block();
+
+    // On the app's own host: the picture, as a picture, confined.
+    let reply = ask(&chain, "site-app", "/avatar/alice");
+    assert_eq!(reply.status, 200, "{}", body(&reply));
+    assert_eq!(&reply.body[..], picture);
+    assert_eq!(
+        (
+            reply.contentType.as_str(),
+            header(&reply, "ETag"),
+            header(&reply, "Cache-Control").as_str(),
+            header(&reply, "X-Content-Type-Options").as_str(),
+            header(&reply, "Content-Security-Policy").as_str(),
+        ),
+        (
+            "image/png",
+            format!("\"{id}\""),
+            "no-cache",
+            "nosniff",
+            "sandbox; default-src 'none'"
+        )
+    );
+    // A page a person stored is never a page of the app's host: its text, sandboxed.
+    let page = ask(&chain, "site-app", "/file/site-app/alice/page.html");
+    assert_eq!(
+        (
+            page.status,
+            page.contentType.as_str(),
+            header(&page, "Content-Security-Policy").as_str()
+        ),
+        (
+            200,
+            "text/plain; charset=utf-8",
+            "sandbox; default-src 'none'"
+        )
+    );
+
+    // The same file again, named by its tag: not sent.
+    let again = chain
+        .http(&HttpRequest {
+            host: "site-app.psibase.io".into(),
+            method: "GET".into(),
+            target: "/avatar/alice".into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: vec![HttpHeader::new("If-None-Match", &format!("\"{id}\""))],
+        })
+        .unwrap();
+    assert_eq!(
+        (again.status, again.body.len(), header(&again, "ETag")),
+        (304, 0, format!("\"{id}\""))
+    );
+    // Another tag: sent.
+    let stale = chain
+        .http(&HttpRequest {
+            host: "site-app.psibase.io".into(),
+            method: "GET".into(),
+            target: "/avatar/alice".into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: vec![HttpHeader::new(
+                "If-None-Match",
+                &format!("\"{}\"", Cid::of_chunk(b"an older picture")),
+            )],
+        })
+        .unwrap();
+    assert_eq!((stale.status, &stale.body[..]), (200, &picture[..]));
+
+    // Nothing there (bob has no such file; alice has no such name; a
+    // folder is not a file): the app's own not-found.
+    for target in [
+        "/avatar/bob",
+        "/file/site-app/alice/nothing.png",
+        "/file/site-app/bob/picture.png",
+    ] {
+        let missing = ask(&chain, "site-app", target);
+        assert_eq!(missing.status, 404, "{target}: {}", body(&missing));
+        assert_ne!(&missing.body[..], &picture[..], "{target}");
+    }
+
+    // ANOTHER APP'S FOLDER in the same person's files is not this app's to
+    // serve: asked in that app's name, it is refused; and no path leaves
+    // the app's own folder.
+    for target in [
+        "/file/other/alice/picture.png",
+        "/file/site-app/alice/..%2Fother%2Fpicture.png",
+    ] {
+        let refused = ask(&chain, "site-app", target);
+        assert!(
+            refused.status != 200 && !body(&refused).contains("the other app's"),
+            "{target}: {} {}",
+            refused.status,
+            body(&refused)
+        );
+    }
+    let refused = ask(&chain, "site-app", "/file/other/alice/picture.png");
+    assert!(
+        body(&refused).contains("is not the app other nor its server"),
+        "{} {}",
+        refused.status,
+        body(&refused)
     );
     Ok(())
 }
