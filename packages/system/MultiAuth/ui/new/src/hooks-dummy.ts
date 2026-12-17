@@ -1,0 +1,185 @@
+// THE DUMMY HOOKS: the contract of hooks.ts answered from memory. The mock
+// (hooks-mock.ts) and the unit tests have these; no node, no plugin.
+//
+// It behaves as a plugin's live queries do: every open watch is handed an
+// answer now and at each change; what the person does shows first as
+// `pending` and then, when the network has it (`confirm`), as not; a
+// refusal (`refuse`) takes it away again. Nothing here waits on a clock.
+import type { Draft, Group, Live, NameRule, Session, SharedHooks, Waiting } from "./hooks";
+
+export const SAMPLE_RULE: NameRule = {
+    min: 8,
+    max: 10,
+    allowed: "abcdefghijklmnopqrstuvwxyz0123456789-",
+    firstLetter: false,
+    lastHyphen: false,
+    digit: false,
+    reserved: ["x-", "-"],
+    doubleHyphen: false,
+};
+
+export type SampleGroup = Omit<Group, "pending" | "waiting"> & { waiting?: Omit<Waiting, "pending" | "yours">[] };
+
+export type DummyOptions = {
+    user?: string;
+    rule?: NameRule;
+    /** The accounts there are, the person's own included. */
+    accounts?: string[];
+    groups?: SampleGroup[];
+    /** A refusal of the network's for everything sent; none: it is done. */
+    sendFails?: () => string;
+    /** False: the hooks have no `making` (as a plugin that cannot make one). */
+    canMake?: boolean;
+    /** False: the hooks have no `watchShared` (as a plugin with no such live query). */
+    listsShared?: boolean;
+    /** False: the hooks have no `switchTo`. */
+    canSwitch?: boolean;
+    /** True: what is sent stays pending until `confirm` or `refuse`. */
+    hold?: boolean;
+};
+
+export type Dummy = SharedHooks & {
+    /** Everything asked of the hooks that changes something, in order. */
+    calls: string[];
+    become(user: string): void;
+    /** The network has what was sent first: it is as shown, no longer pending. */
+    confirm(): void;
+    /** The network refused what was sent first, with these words: it is gone again. */
+    refuse(words: string): void;
+    /** Somebody else changed an account: every watcher is answered again. */
+    elsewhere(change: (groups: SampleGroup[]) => void): void;
+    /** How many watches are open. */
+    watching(): number;
+};
+
+type Sent = { owner: string; settle: (words?: string) => void } & ({ kind: "create"; draft: Draft } | { kind: "approve"; id: number });
+
+export const makeDummy = (options: DummyOptions = {}): Dummy => {
+    let session: Session = { ready: true, user: options.user ?? "alice" };
+    const rule = options.rule ?? SAMPLE_RULE;
+    const accounts = new Set(options.accounts ?? ["alice", "bob", "carol", "dave"]);
+    const groups: SampleGroup[] = (options.groups ?? []).map((group) => ({ ...group, people: [...group.people], waiting: (group.waiting ?? []).map((one) => ({ ...one })) }));
+    /** Who has approved what, by proposal. */
+    const approved = new Map<number, Set<string>>();
+    const unconfirmed: Sent[] = [];
+    const heard = new Set<(session: Session) => void>();
+    const ruleWatchers = new Set<(item: Live<NameRule>) => void>();
+    const sharedWatchers = new Set<(item: Live<Group[]>) => void>();
+    const calls: string[] = [];
+
+    const shared = (): Live<Group[]> => {
+        const me = session.user;
+        const mine = unconfirmed.filter((sent) => sent.owner === me);
+        return {
+            pending: mine.length > 0,
+            followed: true,
+            data: [
+                ...groups
+                    .filter((group) => group.people.includes(me))
+                    .map((group) => ({
+                        ...group,
+                        pending: false,
+                        people: [...group.people],
+                        waiting: (group.waiting ?? []).map((one) => {
+                            const sending = mine.some((sent) => sent.kind === "approve" && sent.id === one.id);
+                            return { ...one, approvals: one.approvals + (sending ? 1 : 0), yours: !approved.get(one.id)?.has(me) && !sending, pending: sending };
+                        }),
+                    })),
+                ...mine.flatMap((sent) => (sent.kind === "create" && sent.draft.people.includes(me) ? [{ account: sent.draft.name, pending: true, people: [...sent.draft.people], needed: sent.draft.needed, approvers: sent.draft.people.length, waiting: [] }] : [])),
+            ],
+        };
+    };
+    const tell = () => {
+        if (session.user) for (const watcher of [...sharedWatchers]) watcher(shared());
+    };
+    const become = (user: string) => {
+        session = { ready: true, user };
+        heard.forEach((handler) => handler(session));
+        if (user) for (const watcher of [...ruleWatchers]) watcher({ pending: false, followed: true, data: rule });
+        tell();
+    };
+    /** Why the network would refuse it; none: it takes it. */
+    const refusal = (sent: Sent): string | undefined => {
+        const refused = options.sendFails?.();
+        if (refused) return refused;
+        if (sent.kind !== "create") return undefined;
+        if (accounts.has(sent.draft.name)) return `The name ${sent.draft.name} is already taken. Choose another.`;
+        const nobody = sent.draft.people.find((person) => !accounts.has(person));
+        return nobody ? `There is no account ${nobody}.` : undefined;
+    };
+    const settle = (words?: string) => {
+        const sent = unconfirmed.shift();
+        if (!sent) return;
+        if (!words && sent.kind === "create") {
+            accounts.add(sent.draft.name);
+            groups.push({ account: sent.draft.name, people: [...sent.draft.people], needed: sent.draft.needed, approvers: sent.draft.people.length, waiting: [] });
+        }
+        if (!words && sent.kind === "approve") {
+            for (const group of groups) for (const one of group.waiting ?? []) if (one.id === sent.id) one.approvals += 1;
+            approved.set(sent.id, (approved.get(sent.id) ?? new Set()).add(sent.owner));
+        }
+        tell();
+        sent.settle(words);
+    };
+    const send = (what: { kind: "create"; draft: Draft } | { kind: "approve"; id: number }) =>
+        new Promise<void>((resolve, reject) => {
+            if (!session.user) return reject(new Error("Sign in first."));
+            const sent: Sent = { ...what, owner: session.user, settle: (words) => (words ? reject(new Error(words)) : resolve()) };
+            unconfirmed.push(sent);
+            tell();
+            if (!options.hold) settle(refusal(sent));
+        });
+    return {
+        calls,
+        become,
+        confirm: () => settle(),
+        refuse: (words) => settle(words),
+        elsewhere: (change) => {
+            change(groups);
+            tell();
+        },
+        watching: () => ruleWatchers.size + sharedWatchers.size,
+        session: () => session,
+        onSession: (handler) => {
+            heard.add(handler);
+            return () => void heard.delete(handler);
+        },
+        signIn: () => void calls.push("sign-in"),
+        ...(options.canMake === false
+            ? {}
+            : {
+                  making: {
+                      watchRule: (onItem: (item: Live<NameRule>) => void) => {
+                          ruleWatchers.add(onItem);
+                          if (session.user) onItem({ pending: false, followed: true, data: rule });
+                          return () => void ruleWatchers.delete(onItem);
+                      },
+                      create: (draft: Draft) => {
+                          calls.push(`create ${draft.name} [${draft.people.join(" ")}] ${draft.needed}`);
+                          return send({ kind: "create", draft: { ...draft, people: [...draft.people] } });
+                      },
+                  },
+              }),
+        ...(options.canSwitch === false
+            ? {}
+            : {
+                  switchTo: async (account: string) => {
+                      calls.push(`switch ${account}`);
+                      become(account);
+                  },
+              }),
+        ...(options.listsShared === false
+            ? {}
+            : {
+                  watchShared: (onItem: (item: Live<Group[]>) => void) => {
+                      sharedWatchers.add(onItem);
+                      if (session.user) onItem(shared());
+                      return () => void sharedWatchers.delete(onItem);
+                  },
+              }),
+        approve: (id) => {
+            calls.push(`approve ${id}`);
+            return send({ kind: "approve", id });
+        },
+    };
+};

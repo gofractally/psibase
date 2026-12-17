@@ -1,0 +1,447 @@
+// THE "NEW SHARED ACCOUNT" PAGE: a name, the people, how many of them must
+// approve, one button; and the shared accounts the person is in.
+//
+// A view of its hooks (hooks.ts) and of nothing else: `mount` draws what
+// they hand it and tells them what the person did. The same code is the
+// live page, the mock and what the unit tests press.
+//
+// WHAT IS SHOWN IS WATCHED: the rule of a name and the person's shared
+// accounts are each a watch, drawn again at every answer. The page asks for
+// nothing twice, reads nothing after a press and waits on no clock; what it
+// keeps of its own is what is typed, who was added, the number chosen and
+// which screen is up.
+//
+// THE SCREENS, one primary action in each:
+//   waiting   who is signed in, or the rule of a name, is not known yet
+//   out       nobody is signed in                                   [Sign in]
+//   form      the name; the people (the person first), each with a
+//             remove; "Approvals needed: N of M"                    [Create shared account]
+//   done      the account that was made                             [Switch to it]
+//             (where the hooks cannot ask the dock for that: the account, and no button)
+//   none      the hooks can make none: the title, and no form
+// and under each, where the hooks watch them: the person's shared accounts,
+// each with its people, its N of M and what waits in it, with Approve.
+//
+// NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may
+// be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
+// the hooks answer and by no number or letter of this file's own.
+//
+// ONE PRESS, ONE TRANSACTION: `create` and `approve` are each asked once per
+// press, and not again while one is on its way.
+//
+// Words: a person reads "shared account", "people", "approvals needed".
+// What a thing is made of is said only inside Details.
+import { type Draft, type Group, type NameRule, type Session, type SharedHooks, type Waiting, why } from "./hooks";
+
+/** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
+export const cleanName = (rule: NameRule, typed: string): string => {
+    const may = (c: string) => rule.allowed.includes(c);
+    let name = [...typed.toLowerCase()]
+        // (A space or an underscore is how a person writes a hyphen.)
+        .map((c) => (!may(c) && (c === " " || c === "_") && may("-") ? "-" : c))
+        .filter(may)
+        .join("");
+    if (!rule.doubleHyphen) name = name.replace(/-{2,}/g, "-");
+    for (let again = true; again; ) {
+        again = false;
+        if (rule.firstLetter && name && !/^[a-z]/.test(name)) {
+            name = name.replace(/^[^a-z]+/, "");
+            again = true;
+        }
+        // (What a name may not start with: the character that would complete it is the one dropped.)
+        const start = rule.reserved.find((prefix) => prefix && name.startsWith(prefix));
+        if (start) {
+            name = start.slice(0, -1) + name.slice(start.length);
+            again = true;
+        }
+    }
+    return [...name].slice(0, rule.max).join("");
+};
+
+export type Mark = { id: "length" | "digit" | "end"; label: string; met: boolean };
+/** What a name must have that typing alone cannot give it, each with whether `name` has it. */
+export const marksOf = (rule: NameRule, name: string): Mark[] => {
+    const length = [...name].length;
+    const marks: Mark[] = [{ id: "length", label: rule.min === rule.max ? `${rule.min} characters` : `${rule.min}–${rule.max} characters`, met: length >= rule.min && length <= rule.max }];
+    if (rule.digit) marks.push({ id: "digit", label: "a digit", met: /[0-9]/.test(name) });
+    // (Shown only when it is so: a name being typed passes through it.)
+    if (!rule.lastHyphen && name.endsWith("-")) marks.push({ id: "end", label: "ends with a letter or digit", met: false });
+    return marks;
+};
+/** Whether `name` can be sent: it is what `cleanName` leaves, and every mark is met. */
+export const fits = (rule: NameRule, name: string): boolean => !!name && cleanName(rule, name) === name && marksOf(rule, name).every((mark) => mark.met);
+
+type Child = Node | string | null | undefined | false;
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | undefined> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
+    const made = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) {
+        if (value === undefined || value === false) continue;
+        made.setAttribute(name, value === true ? "" : value);
+    }
+    made.append(...children.filter((child): child is Node | string => child !== null && child !== undefined && child !== false));
+    return made;
+};
+const SVG = "http://www.w3.org/2000/svg";
+/** A drawing: one path, in the ink of where it stands. */
+const icon = (path: string, name: string): SVGElement => {
+    const made = document.createElementNS(SVG, "svg");
+    made.setAttribute("viewBox", "0 0 24 24");
+    made.setAttribute("aria-hidden", "true");
+    made.setAttribute("class", `icon ${name}`);
+    const drawn = document.createElementNS(SVG, "path");
+    drawn.setAttribute("d", path);
+    made.append(drawn);
+    return made;
+};
+const PEOPLE = "M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13Zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5Z";
+const CROSS = "M18.3 7.1 16.9 5.7 12 10.6 7.1 5.7 5.7 7.1l4.9 4.9-4.9 4.9 1.4 1.4 4.9-4.9 4.9 4.9 1.4-1.4-4.9-4.9 4.9-4.9Z";
+const CHECK = "M9.2 16.6 4.9 12.3l-1.5 1.5 5.8 5.8L21 7.8l-1.5-1.5L9.2 16.6Z";
+/** An account's picture where it has none: its first letter. */
+const avatar = (name: string, size = "") => el("span", { class: `avatar ${size}`.trim(), "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
+const handle = (name: string) => el("span", { class: "account-name" }, `@${name}`);
+
+/** Somebody's name as it is typed: an account that exists may be shorter than a new one may be, so only the characters are the rule's. */
+export const cleanPerson = (rule: NameRule, typed: string): string =>
+    [...typed.toLowerCase().replace(/^@+/, "")]
+        .map((c) => (!rule.allowed.includes(c) && (c === " " || c === "_") && rule.allowed.includes("-") ? "-" : c))
+        .filter((c) => rule.allowed.includes(c))
+        .join("");
+/** How many approve where the person has not said: more than half. */
+export const majority = (people: number): number => (people ? Math.floor(people / 2) + 1 : 0);
+/** N kept inside 1..M (0 of nobody). */
+export const clampNeeded = (needed: number, people: number): number => Math.max(Math.min(needed, people), Math.min(1, people));
+/** Whether the draft can be sent. */
+export const sendable = (rule: NameRule, draft: Draft): boolean =>
+    fits(rule, draft.name) && draft.people.length >= 1 && new Set(draft.people).size === draft.people.length && !draft.people.includes(draft.name) && Number.isInteger(draft.needed) && draft.needed >= 1 && draft.needed <= draft.people.length;
+
+type Form = { at: "form"; name: string; people: string[]; adding: string; needed: number; chosen: boolean; busy: boolean; problem: string };
+type Done = { at: "done"; draft: Draft; busy: boolean; problem: string };
+type Screen = Form | Done;
+
+export type Mounted = { stop(): void };
+
+export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
+    let session: Session = hooks.session();
+    let rule: NameRule | null = null;
+    let ruleProblem = "";
+    let groups: Group[] = [];
+    /** Why an approval was not taken, by proposal: said at its row until the next answer. */
+    const approveProblem = new Map<number, string>();
+    const approving = new Set<number>();
+    const card = el("div", { id: "card" });
+    const list = el("div", { id: "shared" });
+    root.replaceChildren(card, list);
+
+    const fresh = (): Form => ({ at: "form", name: "", people: session.user ? [session.user] : [], adding: "", needed: session.user ? 1 : 0, chosen: false, busy: false, problem: "" });
+    let screen: Screen = fresh();
+    const draftOf = (form: Form): Draft => ({ name: form.name, people: [...form.people], needed: form.needed });
+
+    const button = (words: Child | Child[], id: string, press: () => void, kind: string, disabled = false, label?: string) => {
+        const made = el("button", { class: kind, id: id || undefined, type: "button", disabled, "aria-label": label }, ...(Array.isArray(words) ? words : [words]));
+        made.addEventListener("click", press);
+        return made;
+    };
+
+    const create = () => {
+        if (screen.at !== "form" || screen.busy || !rule || !hooks.making || !sendable(rule, draftOf(screen))) return;
+        const form = screen;
+        const draft = draftOf(form);
+        screen = { ...form, busy: true, problem: "" };
+        draw();
+        hooks.making.create(draft).then(
+            () => {
+                screen = { at: "done", draft, busy: false, problem: "" };
+                draw();
+            },
+            (e) => {
+                screen = { ...form, busy: false, problem: why(e) };
+                draw();
+            },
+        );
+    };
+
+    const setPeople = (form: Form, people: string[]) => {
+        screen = { ...form, people, adding: "", problem: "", needed: form.chosen ? clampNeeded(form.needed, people.length) : majority(people.length) };
+        draw();
+        card.querySelector<HTMLInputElement>("#add-person")?.focus();
+    };
+    const addPerson = () => {
+        if (screen.at !== "form" || screen.busy || !rule) return;
+        const name = cleanPerson(rule, screen.adding);
+        setPeople(screen, !name || screen.people.includes(name) ? screen.people : [...screen.people, name]);
+    };
+    const step = (by: number) => {
+        if (screen.at !== "form" || screen.busy) return;
+        screen = { ...screen, needed: clampNeeded(screen.needed + by, screen.people.length), chosen: true };
+        draw();
+    };
+
+    const switchTo = (account: string) => {
+        if (!hooks.switchTo) return;
+        const before = screen;
+        if (before.at === "done") {
+            screen = { ...before, busy: true, problem: "" };
+            draw();
+        }
+        hooks.switchTo(account).then(
+            () => undefined,
+            (e) => {
+                if (before.at !== "done" || screen.at !== "done") return;
+                screen = { ...before, busy: false, problem: why(e) };
+                draw();
+            },
+        );
+    };
+
+    const approve = (id: number) => {
+        if (approving.has(id)) return;
+        approving.add(id);
+        approveProblem.delete(id);
+        drawShared();
+        hooks.approve(id).then(
+            () => {
+                approving.delete(id);
+                drawShared();
+            },
+            (e) => {
+                approving.delete(id);
+                approveProblem.set(id, why(e));
+                drawShared();
+            },
+        );
+    };
+
+    const marks = (now: NameRule, name: string) =>
+        el(
+            "ul",
+            { class: "marks", id: "name-marks" },
+            ...marksOf(now, name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label)),
+        );
+
+    const form = (now: NameRule, at: Form) => {
+        const input = el("input", {
+            id: "name",
+            type: "text",
+            name: "account-name",
+            autocomplete: "off",
+            autocapitalize: "none",
+            spellcheck: "false",
+            enterkeyhint: "next",
+            placeholder: "name",
+            "aria-label": "Shared account name",
+            "aria-describedby": "name-marks",
+            disabled: at.busy,
+        });
+        input.value = at.name;
+        const adding = el("input", {
+            id: "add-person",
+            type: "text",
+            name: "person",
+            autocomplete: "off",
+            autocapitalize: "none",
+            spellcheck: "false",
+            enterkeyhint: "done",
+            placeholder: "add a person",
+            "aria-label": "Add a person",
+            disabled: at.busy,
+        });
+        adding.value = at.adding;
+        const add = button("Add", "add", addPerson, "", at.busy || !at.adding);
+        const send = el("button", { class: "primary wide", id: "create", type: "submit", disabled: at.busy || !sendable(now, draftOf(at)) }, at.busy ? "Creating…" : "Create shared account");
+        const made = el(
+            "form",
+            { class: "card", id: "new-shared", novalidate: true },
+            el("div", { class: "hero" }, icon(PEOPLE, "big")),
+            el("h1", {}, "New shared account"),
+            el("label", { class: "name-field", for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            marks(now, at.name),
+            el(
+                "div",
+                { class: "people", id: "people", role: "group", "aria-labelledby": "people-title" },
+                el("h2", { id: "people-title" }, "People"),
+                ...at.people.map((person) =>
+                    el(
+                        "div",
+                        { class: "person", "data-person": person },
+                        avatar(person, "large"),
+                        el("span", { class: "grow" }, handle(person), person === session.user ? el("span", { class: "badge" }, "You") : null),
+                        button(icon(CROSS, "cross"), "", () => screen.at === "form" && !screen.busy && setPeople(screen, screen.people.filter((one) => one !== person)), "icon-only", at.busy, `Remove @${person}`),
+                    ),
+                ),
+                el("div", { class: "add" }, el("label", { class: "name-field", for: "add-person" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding), add),
+            ),
+            el(
+                "div",
+                { class: "needed", id: "needed", role: "group", "aria-labelledby": "needed-title" },
+                el("span", { class: "label", id: "needed-title" }, "Approvals needed"),
+                el(
+                    "span",
+                    { class: "stepper" },
+                    button("−", "fewer", () => step(-1), "icon-only", at.busy || at.needed <= 1, "Fewer approvals"),
+                    el("output", { id: "needed-count", "aria-live": "polite", "data-needed": String(at.needed), "data-of": String(at.people.length) }, `${at.needed} of ${at.people.length}`),
+                    button("+", "more", () => step(1), "icon-only", at.busy || at.needed >= at.people.length, "More approvals"),
+                ),
+            ),
+            at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
+            send,
+            el(
+                "details",
+                { id: "details" },
+                el("summary", {}, "Details"),
+                el(
+                    "dl",
+                    {},
+                    el("dt", {}, "Auth service"),
+                    el("dd", {}, "auth-multi"),
+                    el("dt", {}, "Each person"),
+                    el("dd", {}, "a member at level approve"),
+                    el("dt", {}, "Record"),
+                    el("dd", {}, `needed ${at.needed}, control ${at.needed}, not public`),
+                    el("dt", {}, "Sends"),
+                    el("dd", {}, "one transaction of yours"),
+                ),
+            ),
+        );
+        input.addEventListener("input", () => {
+            if (screen.at !== "form") return;
+            const name = cleanName(now, input.value);
+            if (input.value !== name) input.value = name;
+            screen = { ...screen, name, problem: "" };
+            made.querySelector("#name-marks")?.replaceWith(marks(now, name));
+            made.querySelector("#problem")?.remove();
+            send.disabled = !sendable(now, draftOf(screen));
+        });
+        adding.addEventListener("input", () => {
+            if (screen.at !== "form") return;
+            const name = cleanPerson(now, adding.value);
+            if (adding.value !== name) adding.value = name;
+            screen = { ...screen, adding: name };
+            add.disabled = !name;
+        });
+        // (Enter in "add a person" adds the person; it is not the form's press.)
+        adding.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            addPerson();
+        });
+        made.addEventListener("submit", (event) => {
+            event.preventDefault();
+            create();
+        });
+        return made;
+    };
+
+    const ruleOf = (needed: number, of: number) => el("span", { class: "chip count" }, `${needed} of ${of}`);
+    const faces = (people: string[]) => el("span", { class: "faces" }, ...people.map((person) => el("span", { class: "face" }, avatar(person), handle(person))));
+
+    const done = (at: Done) =>
+        el(
+            "section",
+            { class: "card", id: "created" },
+            el("div", { class: "hero good" }, icon(CHECK, "big")),
+            el("h1", {}, "Shared account created"),
+            el(
+                "div",
+                { class: "row tall", id: "created-row", "data-account": at.draft.name },
+                avatar(at.draft.name, "large"),
+                el("div", { class: "grow" }, el("div", { class: "line" }, handle(at.draft.name), ruleOf(at.draft.needed, at.draft.people.length)), faces(at.draft.people)),
+            ),
+            at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
+            hooks.switchTo ? button(at.busy ? "Switching…" : "Switch to it", "switch", () => switchTo(at.draft.name), "primary wide", at.busy) : null,
+            button(
+                "＋ New shared account",
+                "another",
+                () => {
+                    screen = fresh();
+                    draw();
+                },
+                "quiet wide",
+                at.busy,
+            ),
+        );
+
+    const title = (id: string, ...more: Child[]) => el("section", { class: "card", id }, el("div", { class: "hero" }, icon(PEOPLE, "big")), el("h1", {}, hooks.making ? "New shared account" : "Shared accounts"), ...more);
+
+    const draw = () => {
+        let shown: HTMLElement;
+        if (!session.ready) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PEOPLE, "big")));
+        else if (!session.user) shown = title("signed-out", button("Sign in", "sign-in", () => hooks.signIn(), "primary wide"));
+        else if (!hooks.making) shown = title("none");
+        else if (screen.at === "done") shown = done(screen);
+        else if (ruleProblem && !rule) shown = title("unread", el("p", { class: "bad", role: "alert" }, ruleProblem));
+        else if (!rule) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PEOPLE, "big")));
+        else shown = form(rule, screen);
+        const focused = card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        card.replaceChildren(shown);
+        if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
+    };
+
+    const waitingRow = (one: Waiting) =>
+        el(
+            "div",
+            { class: `waiting-row${one.pending ? " pending" : ""}`, "data-waiting": String(one.id), "data-pending": String(one.pending) },
+            el(
+                "div",
+                { class: "line" },
+                el("div", { class: "grow" }, el("span", { class: "what" }, one.reason || "Waiting for approval"), el("small", {}, handle(one.proposer), ` · ${one.approvals} of ${one.needed} approved`)),
+                one.pending || approving.has(one.id) ? el("small", { class: "state" }, "Approving…") : one.yours ? button("Approve", "", () => approve(one.id), "small") : null,
+            ),
+            approveProblem.has(one.id) ? el("p", { class: "bad", role: "alert" }, approveProblem.get(one.id)) : null,
+            el("details", {}, el("summary", {}, "Details"), el("dl", {}, el("dt", {}, "Proposal"), el("dd", {}, String(one.id)), ...one.actions.flatMap((action) => [el("dt", {}, action.service), el("dd", {}, action.method)]))),
+        );
+
+    /** The person's shared accounts, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
+    const drawShared = () => {
+        if (!session.user || !groups.length) return list.replaceChildren();
+        list.replaceChildren(
+            el(
+                "section",
+                { class: "shared", "aria-labelledby": "shared-title" },
+                el("h2", { id: "shared-title" }, "Your shared accounts"),
+                ...groups.map((group) =>
+                    el(
+                        "div",
+                        { class: `group${group.pending ? " pending" : ""}`, "data-group": group.account, "data-pending": String(group.pending) },
+                        el(
+                            "div",
+                            { class: "line" },
+                            avatar(group.account, "large"),
+                            el("div", { class: "grow" }, el("div", { class: "line" }, handle(group.account), ruleOf(group.needed, group.approvers)), group.pending ? el("small", {}, "Creating…") : null),
+                            !group.pending && hooks.switchTo ? button("Switch", "", () => switchTo(group.account), "small") : null,
+                        ),
+                        group.people.length ? faces(group.people) : null,
+                        ...group.waiting.map(waitingRow),
+                    ),
+                ),
+            ),
+        );
+    };
+
+    const stops = [
+        hooks.onSession((next) => {
+            const before = session.user;
+            session = next;
+            // (Another account, or nobody: what was typed, made and handed over as the one before is not this one's.)
+            if (next.user !== before) {
+                screen = fresh();
+                groups = [];
+                approveProblem.clear();
+            }
+            draw();
+            drawShared();
+        }),
+        hooks.making?.watchRule((item) => {
+            if (item.data) rule = item.data;
+            ruleProblem = item.data ? "" : (item.error ?? "It could not be read.");
+            draw();
+        }),
+        hooks.watchShared?.((item) => {
+            // (An answer that could not be read leaves the last one that could.)
+            if (item.data) groups = item.data;
+            drawShared();
+        }),
+    ];
+    draw();
+    drawShared();
+    return { stop: () => stops.forEach((end) => end?.()) };
+};
