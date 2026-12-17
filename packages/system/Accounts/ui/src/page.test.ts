@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Asking } from "./hooks";
 import { type DummyFile, type DummyOptions, NOW, PROBLEM, type Sample, always, makeDummy, problemOf, question, sampleWorld } from "./hooks-dummy";
+import { SPEC, markWords, specMarkdown, specOf } from "./spec-status";
+import { buildView, mark, markAlways } from "./spec-view";
 import { NOT_A_PROGRAM, type Tab, cleanName, fingerprintWords, mount, sizeWords, teamProblem, timeLeft } from "./page";
 
 // The live hooks, with the node's library answered here: who is signed in, and nothing else.
@@ -955,6 +957,133 @@ describe("every screen", () => {
             expect(document.querySelector("#page a"), `${account} ${tab}`).toBeNull();
             expect(outsideDetails(), `${account} ${tab}`).not.toMatch(/\bOpen (Account|Shared account)\b|More to come|coming soon/i);
         }
+    });
+});
+
+describe("the build status (the mock's, for the builder)", () => {
+    const HOOKS_EXTRA = ["did", "reads", "appAsks", "present", "signIn"];
+    /** Every item the page names, over every screen and state the mock can show. */
+    const drawn = async () => {
+        const ids = new Set<string>();
+        const collect = () => document.querySelectorAll<HTMLElement>("[data-spec]").forEach((item) => ids.add(item.dataset.spec!));
+        const fresh = () => void (document.body.innerHTML = '<main id="page"></main>');
+        for (const account of ["alice", "acme", "liddell", "teaparty"])
+            for (const tab of ["profile", "security", "authority", "program"] as const) {
+                fresh();
+                const { press } = await open({}, [], tab, account);
+                collect();
+                if (tab === "security" && account === "alice") {
+                    await press("key-type-pick", 1);
+                    collect();
+                    await press("recovery-change");
+                    collect();
+                }
+                if (tab === "authority" && account !== "alice") {
+                    await press("hand-owner");
+                    collect();
+                }
+            }
+        fresh();
+        const { press } = await open({ world: worldWith("alice", { recovery: { partner: "", waitDays: 7 } }) }, [], "security");
+        collect();
+        await press("recovery-set");
+        collect();
+        fresh();
+        await open({ requests: [request("r1", "appstore", "alice")] });
+        collect();
+        return [...ids].sort();
+    };
+
+    it("every hook of the contract has a row in the table, and no row names a hook there is not", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        const contract = Object.keys(live).sort();
+        // The dummy answers the same contract, and nothing the table should know of besides.
+        expect(Object.keys(makeDummy()).filter((name) => !HOOKS_EXTRA.includes(name)).sort()).toEqual(contract);
+        const named = [...new Set(SPEC.flatMap((row) => row.hooks as string[]))].sort();
+        expect(contract.filter((hook) => !named.includes(hook))).toEqual([]);
+        expect(named.filter((hook) => !contract.includes(hook))).toEqual([]);
+    });
+
+    it("every item the page draws has a row, and every row is an item the mock draws: nothing is pruned from either", async () => {
+        expect(await drawn()).toEqual(SPEC.map((row) => row.id).sort());
+        expect(new Set(SPEC.map((row) => row.id)).size).toBe(SPEC.length);
+    });
+
+    it("a row says what it needs: nothing for what works today, the app for a plugin call, what is lacking for the chain; each with evidence", () => {
+        for (const row of SPEC) {
+            expect(row.evidence.length, row.id).toBeGreaterThan(0);
+            expect(!!row.where, row.id).toBe(row.class !== "a");
+            expect(!!row.needs, row.id).toBe(row.class !== "a");
+        }
+        expect([markWords(specOf("program.replace")!), markWords(specOf("profile.about")!), markWords(specOf("profile.created")!)]).toEqual([
+            "works today",
+            "needs a call in accounts (asking profiles)",
+            "needs chain support: created date and creator of an account",
+        ]);
+    });
+
+    it("Build status puts one marker on every item, once, and off the page is as it was", async () => {
+        const { press } = await open({}, [], "security");
+        const page = document.getElementById("page")!;
+        const before = page.textContent;
+        expect(document.querySelector("[data-spec-mark]")).toBeNull();
+        const stop = markAlways(page);
+        const marks = () => [...page.querySelectorAll<HTMLElement>("[data-spec-mark]")].map((made) => made.dataset.specMark).sort();
+        const items = () => [...page.querySelectorAll<HTMLElement>("[data-spec]")].map((item) => item.dataset.spec).sort();
+        expect(marks()).toEqual(items());
+        mark(page);
+        expect(marks()).toEqual(items());
+        expect(page.querySelector('[data-spec-mark="security.passkeys"]')!.textContent).toBe("needs chain support: a list of an account's passkeys with the day each was added");
+        expect(page.querySelector('[data-spec-mark="security.keytype"]')!.textContent).toBe("needs a call in accounts (asking auth-sig)");
+        // A control keeps its own words: its marker is beside it, not in it.
+        expect(words("passkey-add")).toBe("Add a passkey");
+        // The page draws again: the new items are marked too.
+        await press("tab-program");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(marks()).toEqual(items());
+        expect(page.querySelector('[data-spec-mark="program.replace"]')!.textContent).toBe("works today");
+        await press("tab-security");
+        stop();
+        expect(document.querySelector("[data-spec-mark]")).toBeNull();
+        expect(page.textContent).toBe(before);
+    });
+
+    it("What to build lists every row once, the chain's first, then the plugin calls, then what works, each naming the item it unblocks", () => {
+        const view = buildView(document);
+        const groups = [...view.querySelectorAll<HTMLElement>('[data-testid="build-group"]')];
+        const kinds = groups.map((group) => group.dataset.kind);
+        expect([...new Set(kinds)]).toEqual(["Chain service change", "Plugin call", "Page only (works today)"]);
+        const rows = [...view.querySelectorAll<HTMLElement>('[data-testid="build-row"]')];
+        expect(rows.map((row) => row.dataset.id).sort()).toEqual(SPEC.map((row) => row.id).sort());
+        for (const group of groups)
+            for (const row of group.querySelectorAll<HTMLElement>('[data-testid="build-row"]')) {
+                const spec = specOf(row.dataset.id!)!;
+                expect({ a: "Page only (works today)", b: "Plugin call", c: "Chain service change" }[spec.class], spec.id).toBe(group.dataset.kind);
+                expect(row.querySelector(".build-item")!.textContent).toBe(`${spec.screen}: ${spec.item}`);
+            }
+        // One thing to build may unblock several items: they are together.
+        const slots = groups.find((group) => group.querySelector("h3")!.textContent === "Owner and manager of an account")!;
+        expect([...slots.querySelectorAll<HTMLElement>('[data-testid="build-row"]')].map((row) => row.dataset.id)).toContain("authority.handover.owner");
+        expect(slots.querySelectorAll('[data-testid="build-row"]').length).toBeGreaterThan(3);
+    });
+
+    it("SPEC.md is the table, written out: the two do not differ", () => {
+        expect(fs.readFileSync(path.resolve(__dirname, "../SPEC.md"), "utf8")).toBe(specMarkdown());
+        expect(specMarkdown()).toContain("| Program | Choose a file, see it checked, confirm, replace the program (`program.replace`) | a: works today |");
+    });
+
+    it("the live page draws only items that work today", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        const page = mount(document.getElementById("page")!, live, "profile");
+        await page.idle();
+        const classes = () => [...document.querySelectorAll<HTMLElement>("[data-spec]")].map((item) => [item.dataset.spec, specOf(item.dataset.spec!)?.class]);
+        expect(classes().length).toBeGreaterThan(1);
+        expect(classes().filter(([, status]) => status !== "a")).toEqual([]);
+        at("tab-program")!.click();
+        await page.idle();
+        expect(classes().map(([id]) => id)).toContain("program.replace");
+        expect(classes().filter(([, status]) => status !== "a")).toEqual([]);
+        page.stop();
     });
 });
 

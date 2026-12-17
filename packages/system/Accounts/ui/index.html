@@ -135,6 +135,19 @@
             .mock-bar { max-width: 40rem; margin: 0 auto; padding: 0.5rem 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; color: var(--muted); font-size: 0.85rem; border-bottom: 1px dashed var(--line); }
             .mock-bar a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 0.6rem; color: var(--accent); }
             .mock-bar a[aria-current="true"] { color: var(--ink); font-weight: 650; text-decoration: none; }
+            /* The mock's build status and build list: the builder's, never the product's. */
+            .spec-mark { display: inline-block; margin: 0.15rem 0.4rem; padding: 0.05rem 0.5rem; border-radius: 6px; border: 1px dashed currentColor; font: 600 0.72rem/1.5 ui-monospace, monospace; white-space: normal; vertical-align: middle; cursor: help; }
+            section > .spec-mark:first-child { display: table; margin: 0 0 0.5rem; }
+            .spec-a { color: var(--good); }
+            .spec-b { color: var(--warn-ink); background: var(--warn-bg); }
+            .spec-c, .spec-none { color: var(--bad); }
+            main.build { max-width: 52rem; }
+            main.build h1 { font-size: 1.5rem; margin: 0 0 0.4rem; }
+            main.build h2 { font-size: 1.2rem; margin: 1.6rem 0 0.6rem; }
+            main.build h3 { font-size: 1rem; margin: 0 0 0.3rem; }
+            .build-row { padding: 0.6rem 0; border-top: 1px solid var(--line); font-size: 0.95rem; }
+            .build-row small { display: block; color: var(--muted); font: 0.78rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+            .build-item { font-weight: 650; }
             [hidden] { display: none !important; }
             @media (max-width: 700px) {
                 .actions { flex-direction: column; align-items: stretch; }

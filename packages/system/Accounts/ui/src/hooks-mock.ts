@@ -7,6 +7,7 @@
 // first bytes) and go nowhere.
 import type { AccountsHooks } from "./hooks";
 import { type DummyFile, makeDummy } from "./hooks-dummy";
+import { buildView, markAlways } from "./spec-view";
 
 const SHOW = {
     none: "No program",
@@ -18,7 +19,18 @@ const SHOW = {
 } as const;
 type Show = keyof typeof SHOW;
 
-const asked = new URLSearchParams(window.location.search).get("show") as Show | null;
+const query = new URLSearchParams(window.location.search);
+const asked = query.get("show") as Show | null;
+/** "Build status": a marker on every item, saying what it needs (src/spec-status.ts). Off unless asked for. */
+const status = query.get("status") === "on";
+/** "What to build": the build list, in the page's place. */
+const building = query.get("view") === "build";
+/** The address of a state of the mock, keeping what else is on. */
+const where = (change: Record<string, string>, hash = window.location.hash) => {
+    const next = new URLSearchParams({ show, ...(status ? { status: "on" } : {}), ...change });
+    for (const [name, value] of [...next]) if (!value) next.delete(name);
+    return `?${next}${hash}`;
+};
 const show: Show = asked && asked in SHOW ? asked : "runs";
 
 /** The browser's file input, as the host's chooser. */
@@ -38,7 +50,8 @@ const pick = () =>
 const dummy = makeDummy({
     user: show === "out" ? "" : "alice",
     program: show === "none" ? { known: true, runs: false } : { known: true, runs: true, since: 1_776_000_000 },
-    trusted: show === "none" || show === "out" ? [] : [{ account: "alice", app: "appstore", since: 1_779_000_000 }],
+    // (Where an app asks, none is trusted yet: a trusted app is not asked about.)
+    trusted: show === "runs" || show === "fails" ? [{ account: "alice", app: "appstore", since: 1_779_000_000 }] : [],
     sendFails: show === "fails" ? () => "The network did not take it: alice has too little to pay for a program of this size." : undefined,
     pick,
 });
@@ -64,11 +77,25 @@ const ACCOUNTS = {
     "teaparty/authority": "teaparty (an account you created)",
 };
 bar.append("Mock with sample data. You are alice. Accounts:");
-for (const [where, words] of Object.entries(ACCOUNTS)) bar.append(to(words, `#${where}`, false));
+for (const [account, words] of Object.entries(ACCOUNTS)) bar.append(to(words, building ? where({}, `#${account}`) : `#${account}`, false));
 const line = document.createElement("span");
 line.style.flexBasis = "100%";
 bar.append(line, "Program tab:");
-for (const [name, words] of Object.entries(SHOW)) bar.append(to(words, `?show=${name}#program`, name === show));
+for (const [name, words] of Object.entries(SHOW)) bar.append(to(words, where({ show: name }, "#program"), name === show && !building));
+// For the builder, not part of the product: what each item needs, and the list of it all.
+const tools = document.createElement("span");
+tools.style.flexBasis = "100%";
+bar.append(tools, "For the builder:");
+const toggle = to(status ? "Build status: on" : "Build status: off", where({ status: status ? "" : "on" }), status);
+toggle.dataset.testid = "mock-status";
+// (The tab the person is on is kept: the address is made when it is pressed.)
+toggle.addEventListener("click", () => void (toggle.href = where({ status: status ? "" : "on" })));
+bar.append(toggle, to("What to build", where({ view: "build" }, ""), building));
+const page = document.getElementById("page")!;
+if (building) {
+    page.hidden = true;
+    page.after(buildView(document));
+} else if (status) markAlways(page);
 document.body.prepend(bar);
 
 export const hooks: AccountsHooks = dummy;
