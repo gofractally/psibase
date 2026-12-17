@@ -3,32 +3,34 @@
 // query of that plugin (../src/plugin-live.ts), so a save, a picture set or removed, shows where it was made and in
 // every other open window of the same account, with no reload and nothing pressed there.
 //
-// **************************************************************************************************************
-// WRITTEN, NOT RUN. This walk was written with the page (2026-12-17) and has not been run against a chain: no chain
-// was started for that work. The selectors of Home, the sign-in pages and the vault are those of
-// packages/system/Accounts/ui/e2e/account.mjs as it was that day; the way from Home to the Profile page (step 2) is
-// written for both ways a person may be led there, and which one the network has is for the first run to say. Read
-// its first run as the walk's own test, and correct the walk where it is the walk that is wrong.
-// **************************************************************************************************************
-//
-//   1. a new person signs up by the host's invitation and is in Home (the welcome's page for a name and a picture,
-//      where Home shows it, is passed by "Not now": the name is given on the Profile page, below);
-//   2. the person opens Profile: by the first control of Home that leads to it, or, where Home lists none, by the
-//      page's address in Home and the one press there. The passkey is asked for once at the most on the way;
+//   1. a new person signs up by the host's invitation and is in Home; the welcome's page for a name and a picture,
+//      which Home shows a new account, is passed by "Not now" (the name is given on the Profile page, below);
+//   2. the person opens Profile from Home: the account's menu, "Profile". Home shows the page in its frame. The
+//      passkey is asked for once at the most on the way;
 //   3. the page is drawn for the account: its name, no words, no picture, no app that reads profiles;
 //   4. a SECOND WINDOW of the same browser opens the page the same way, and is left alone from then on;
-//   5. THE NAME: typed and saved in the first window. It shows on the card AT ONCE, marked "Saving…", then unmarked
-//      with "Saved"; the window was not loaded again (a mark set in it before the press is still there);
-//   6. the second window shows the new name, on its card and in its form, with nothing pressed in it and without
-//      having been loaded again;
-//   7. A PICTURE: chosen in the first window (a file given to the browser's own chooser). It shows at once (from
-//      the bytes, marked "Saving…"), then from the network; the second window shows it too;
+//   5-6. THE NAME AND A FEW WORDS: typed and saved in the first window. They show on the card AT ONCE, marked
+//      "Saving…" (within a second of the press), then unmarked, with "Saved" beside the button; the window was not
+//      loaded again (a mark set in it before the press is still there). The second window shows them, on its card
+//      and in its form, with nothing pressed in it and without having been loaded again;
+//   7. A PICTURE: chosen in the first window (a file given to the browser's own chooser; its bytes go to the plugin
+//      as bytes). It shows at once (from the bytes, marked "Saving…"), then from the network; the second window
+//      shows it too;
 //   8. THE PICTURE REMOVED in the first window: the letter is back in both;
-//   9. nothing is wider than the window; narrow: every control is at least 44 by 44; outside "Details" the page
+//   9. THE FIRST WINDOW LOADED AGAIN comes back with what was saved, and the passkey is not asked for;
+//  10. A QUIET WHILE (QUIET seconds, 125: longer than a call is waited for) in which both windows are only looked
+//      at, then the words changed in the first: the second shows them with nothing pressed;
+//  11. THE SECOND WINDOW CLOSED: a name saved in the first shows there as before. (That the closed window's live
+//      queries were stopped is not something a page shows: a NOT RUN line names the unit tests that say it.)
+//  12. nothing is wider than the window; narrow: every control is at least 44 by 44; outside "Details" the page
 //      says nothing of how it is built;
-//  10. THE PASSKEY'S PROMPTS are counted for each of 5, 7 and 8 and printed (who asked, for what); none is from
-//      another address than the vault's, and a step asks at most once;
-//  11. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of the page.
+//  13. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of the page.
+// THE PASSKEY'S PROMPTS are counted for each of 2 and 5 to 11 and said in the step's line (who asked, for what);
+// none is from another address than the vault's, and a step asks at most once.
+// WHAT A PERSON FEELS is measured for each change and printed in the FELT lines at the end: from the press (for a
+// picture: from the file given to the chooser) to "Saving…", to the change confirmed, to "Saved", and to the second
+// window showing it. Each window writes down what it shows and when at every change of its page (it looks only);
+// both read the device's one clock.
 //
 // THE TERMINAL (`clpsi open profiles`, ../../cli-view) is NOT WALKED HERE: its outline is at the end of this file,
 // printed as NOT RUN lines.
@@ -38,7 +40,7 @@
 // 44 by 44, is a RED. WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): NOT Safari.
 // Steps 1 to 4 end the walk when they fail (the rest stands on them).
 //
-//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [QUIET=125]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //       node live.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
@@ -80,6 +82,11 @@ const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + 
 // (Free names: four characters or more, with a digit.)
 const NAME = `p${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const SHOWN = `Walker ${letters(4)}`;
+const SAID = `Out on a walk, ${letters(5)}`;
+const SAID_LATER = `Back from the walk, ${letters(5)}`;
+const SHOWN_LAST = `Walker ${letters(4)} again`;
+/** How long nothing is done before step 11's change: longer than a call is waited for (120 s). */
+const QUIET = Number(process.env.QUIET ?? 125) * 1000;
 const tag = `[${ENGINE} ${VIEW}]`;
 /** Words of how a thing is built: none belongs on the page outside "Details". */
 const BUILT = /\b(plugins?|wasm|graphql|pssz|pql|json|hooks?|supervisor|iframe|undefined|null|nan|quer(y|ies)|transactions?|blocks?|providers?|nodes?|rpc|https?)\b|\[object|_[a-z]/i;
@@ -87,6 +94,9 @@ const BUILT = /\b(plugins?|wasm|graphql|pssz|pql|json|hooks?|supervisor|iframe|u
 const PICTURE = { name: "walker.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64") };
 
 let failed = 0, passed = 0;
+/** What each change felt like, for the lines at the end. */
+const felt = [];
+const ms = (n) => (Number.isFinite(n) ? `${n} ms` : "not seen");
 const reds = [];
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
@@ -99,6 +109,7 @@ const red = (what) => {
 let page, first, second, context, browser, soft;
 const asked = () => soft?.asked.map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`) ?? [];
 const finish = async () => {
+    for (const t of felt) console.log(`FELT ${tag} ${t.label}: "Saving…" ${ms(t.saving)}; confirmed ${ms(t.shown)}${Number.isFinite(t.saved) ? `; "Saved" ${ms(t.saved)}` : ""}${Number.isFinite(t.second) ? `; the second window ${ms(t.second)}${Number.isFinite(t.secondSaving) ? ` (marked "Saving…" there at ${ms(t.secondSaving)})` : ""}` : ""}`);
     console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; prompts of the passkey: ${asked().length} (${asked().join(", ")})`);
     await browser?.close().catch(() => {});
     process.exit(failed || reds.length ? 1 : 0);
@@ -203,29 +214,49 @@ const until = async (what, fn, ms = T) => {
     }
 };
 const by = (testid) => `[data-testid="${testid}"]`;
-/** What a Profile page shows now. */
-const drawn = (view) =>
-    view.evaluate(() => {
-        const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
-        const seen = (node) => !!node && node.getClientRects().length > 0;
-        const one = (testid) => document.querySelector(`[data-testid="${testid}"]`);
-        return {
-            who: text(document.getElementById("who")),
-            name: text(one("shown-name")),
-            account: text(one("shown-account")),
-            bio: text(one("shown-bio")),
-            saving: seen(one("pending")),
-            picture: one("face")?.querySelector("img")?.getAttribute("src") ?? "",
-            letter: text(document.getElementById("letter")),
-            field: one("display-name")?.value ?? "",
-            fieldOff: !!one("display-name")?.disabled,
-            status: text(one("save-status")),
-            pictureStatus: text(one("picture-status")),
-            canRemove: seen(one("remove-picture")),
-            granted: text(one("granted")),
-            mark: window.__walkMark ?? null,
-        };
-    });
+/** What a Profile page shows now (run in the page). */
+const snapshot = () => {
+    const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const seen = (node) => !!node && node.getClientRects().length > 0;
+    const one = (testid) => document.querySelector(`[data-testid="${testid}"]`);
+    return {
+        who: text(document.getElementById("who")),
+        banner: seen(document.getElementById("banner")) ? text(document.getElementById("banner")) : "",
+        name: text(one("shown-name")),
+        account: text(one("shown-account")),
+        bio: text(one("shown-bio")),
+        saving: seen(one("pending")),
+        picture: one("face")?.querySelector("img")?.getAttribute("src") ?? "",
+        letter: text(document.getElementById("letter")),
+        field: one("display-name")?.value ?? "",
+        fieldBio: one("bio")?.value ?? "",
+        fieldOff: !!one("display-name")?.disabled,
+        status: text(one("save-status")),
+        pictureStatus: text(one("picture-status")),
+        canRemove: seen(one("remove-picture")),
+        granted: text(one("granted")),
+        mark: window.__walkMark ?? null,
+    };
+};
+const drawn = (view) => view.evaluate(snapshot);
+/**
+ * Writes down, in a window, what its page shows at each change of it and when (the device's clock, which both
+ * windows share), and when the mouse was last pressed in it. It looks only: nothing of the page is touched.
+ */
+const record = (view) =>
+    view.evaluate(`((snap) => {
+        window.__walkRec?.stop();
+        const log = [];
+        let pressed = 0;
+        const note = () => log.push({ at: Date.now(), ...snap() });
+        const down = () => (pressed = Date.now());
+        const watch = new MutationObserver(note);
+        watch.observe(document.querySelector("main"), { subtree: true, childList: true, attributes: true, characterData: true });
+        document.addEventListener("mousedown", down, true);
+        window.__walkRec = { log, pressed: () => pressed, stop: () => (watch.disconnect(), document.removeEventListener("mousedown", down, true)) };
+        note();
+    })(${snapshot})`);
+const recorded = (view) => view.evaluate(() => ({ pressed: window.__walkRec.pressed(), log: window.__walkRec.log }));
 /** The page, drawn for the account: its name in the corner, the form open. */
 const pageUp = (view) => until("the Profile page, drawn for the account", async () => {
     const d = await drawn(view);
@@ -233,19 +264,6 @@ const pageUp = (view) => until("the Profile page, drawn for the account", async 
 });
 /** A mark in a window: gone if the window is loaded again. */
 const mark = (view) => view.evaluate(() => (window.__walkMark = `${Date.now()}-${Math.random()}`));
-/** Watches a window's card for "Saving…", from now: `seen()` says whether it showed at all (it may be short). */
-const watchSaving = async (view) => {
-    await view.evaluate(() => {
-        const chip = document.querySelector('[data-testid="pending"]');
-        window.__walkSaving = !chip.hidden;
-        window.__walkSavingWatch?.disconnect();
-        window.__walkSavingWatch = new MutationObserver(() => {
-            if (!chip.hidden) window.__walkSaving = true;
-        });
-        window.__walkSavingWatch.observe(chip, { attributes: true });
-    });
-    return () => view.evaluate(() => window.__walkSaving === true);
-};
 
 // ------------------------------------------------------------------ 1: a new person
 await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async () => {
@@ -291,44 +309,31 @@ await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async 
     if (invite !== home) await invite.close().catch(() => {});
     opened = undefined;
     // (The welcome's page for a name and a picture, where Home shows it: passed. The name is given on the Profile page.)
-    const welcome = page.frames().find((f) => hostOf(f) === `${APP}.${root}` && new URL(f.url()).pathname === "/welcome.html");
-    const passedBy = welcome ? `; the welcome's page was passed by "${await press(welcome, "#skip", "the welcome's page for a name and a picture")}"` : "";
+    let passedBy = "";
+    if ((await homeState()).active === APP) {
+        const welcome = await until("the welcome's page for a name and a picture", async () => {
+            const f = page.frames().find((f) => hostOf(f) === `${APP}.${root}` && new URL(f.url()).pathname === "/welcome.html");
+            return f && (await f.locator("#skip").isVisible()) ? f : undefined;
+        });
+        await shot(page, "welcome");
+        passedBy = `; the welcome's page was passed by "${await press(welcome, "#skip", "the welcome's page for a name and a picture")}"`;
+        await until("the welcome's page, gone", async () => !page.frames().some((f) => hostOf(f) === `${APP}.${root}` && new URL(f.url()).pathname === "/welcome.html"));
+    }
     return `in Home as ${NAME}; the passkey was asked for ${asked().length} time(s): ${asked().join(", ")}${passedBy}`;
 }, true);
 
 // ------------------------------------------------------------------ 2: the way to the page
 /** The Profile page's own document ("/"), in a window: the window itself, or a frame of it. */
 const profileIn = (p) => (hostOf(p) === `${APP}.${root}` ? p : p.frames().find((f) => hostOf(f) === `${APP}.${root}` && new URL(f.url()).pathname === "/"));
-/** Opens the Profile page from a window that shows Home, as a person does. Returns the view and how it was reached. */
+/** Opens the Profile page from a window that shows Home, as a person does: the account's menu, "Profile". Returns the view and how it was reached. */
 const openProfile = async (homePage) => {
     const before = asked().length;
-    // The first control of Home that leads to Profile, where there is one.
-    const control = homePage.locator(`[data-app="${APP}"], a[href*="/@${APP}/"]`).first();
-    let how;
-    if (await control.isVisible().catch(() => false)) how = `Home's "${await press(homePage, control, "Home, the way to Profile")}"`;
-    else {
-        // Home lists none: the page's address in Home, and what Home says of it.
-        await homePage.goto(`${HOME}/@${APP}/`);
-        how = `the address ${HOME}/@${APP}/`;
-    }
+    await homePage.bringToFront();
+    if (!(await homePage.locator("#panel-me.open").isVisible().catch(() => false))) await press(homePage, "#me", "the bar's account button", "end");
+    await homePage.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
     opened = undefined;
-    const view = await until("the Profile page, or Home's line for its address", async () => {
-        const here = profileIn(homePage) ?? (opened && !opened.isClosed() ? profileIn(opened) : undefined);
-        if (here) return here;
-        if (await homePage.locator("#stray-open").isVisible().catch(() => false)) {
-            how += `, then "${await press(homePage, "#stray-open", "Home's line for the address")}"`;
-            const tab = await until("the tab the press opens", async () => (opened && !opened.isClosed() ? opened : undefined));
-            // (The network asks which account the page is opened as: the one press there is the account's own name.)
-            const go = tab.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
-            await until(`"Continue as ${NAME}", or the page itself`, async () => hostOf(tab) === `${APP}.${root}` || (await go.isVisible().catch(() => false)));
-            if (hostOf(tab) !== `${APP}.${root}`) {
-                how += `, then "${await press(tab, go, "the network's question, which account")}"`;
-                await tab.waitForURL((u) => u.host === `${APP}.${root}`, { timeout: T });
-            }
-            return tab;
-        }
-        return undefined;
-    });
+    const how = `the account's menu, "${await press(homePage, `#panel-me [data-open="${APP}"]`, "the account's menu")}"`;
+    const view = await until("the Profile page", async () => profileIn(homePage) ?? (opened && !opened.isClosed() ? profileIn(opened) : undefined));
     await pageUp(view);
     const onTheWay = asked().slice(before);
     check(onTheWay.length <= 1 && onTheWay.every((a) => a === "get@vault"), `the passkey was asked for on the way: ${onTheWay.join(", ")}`);
@@ -363,46 +368,79 @@ await step("4. a second window of the same browser opens the page the same way",
     return got.said;
 }, true);
 
-/** One change made in the first window: what the passkey was asked for it, and that neither window was loaded again. */
-const change = async (label, make, shown) => {
+/**
+ * One change made in the first window: what the passkey was asked for it, that neither window was loaded again, and
+ * how long each thing a person sees took from the press (or from the time `make` returns: a file given to a chooser).
+ */
+const change = async (label, make, shown, saves = false) => {
     const before = asked().length;
     await windowOf(first).bringToFront();
     const mine = await mark(first);
-    const theirs = (await drawn(second)).mark;
-    check(theirs, "the second window has no mark: it was loaded again before this step");
-    const saving = await watchSaving(first);
-    await make();
+    const theirs = second ? (await drawn(second)).mark : undefined;
+    if (second) check(theirs, "the second window has no mark: it was loaded again before this step");
+    await record(first);
+    if (second) await record(second);
+    const given = await make();
     const here = await until(`${label}, in the first window`, async () => {
         const d = await drawn(first);
         return shown(d) && !d.saving ? d : undefined;
     });
     check(here.mark === mine, `${label}: the first window was loaded again`);
-    const marked = await saving();
-    if (!marked) red(`${label}: the card was never marked "Saving…" on the way`);
+    if (saves) await until(`"Saved" beside the button, for ${label}`, async () => (await drawn(first)).status === "Saved");
     // The second window: nothing is pressed in it, and it is not brought to the front.
-    const there = await until(`${label}, in the second window`, async () => {
-        const d = await drawn(second);
-        return shown(d) && !d.saving ? d : undefined;
-    }, 30000);
-    check(there.mark === theirs, `${label}: the second window shows it only because it was loaded again`);
+    const there = second
+        ? await until(`${label}, in the second window`, async () => {
+              const d = await drawn(second);
+              return shown(d) && !d.saving ? d : undefined;
+          }, 30000)
+        : undefined;
+    if (second) check(there.mark === theirs, `${label}: the second window shows it only because it was loaded again`);
+    // What was seen and when, as each window wrote it down.
+    const a = await recorded(first);
+    const b = second ? await recorded(second) : undefined;
+    const from = typeof given === "number" ? given : a.pressed;
+    const since = (log, fn, start = from) => log.find((d) => d.at >= start && fn(d))?.at;
+    const savingAt = since(a.log, (d) => d.saving);
+    const times = {
+        label,
+        saving: savingAt - from,
+        shown: since(a.log, (d) => shown(d) && !d.saving, savingAt ?? from) - from,
+        // ("Saved" of this press: the line beside the button was emptied at the press, and says it after.)
+        saved: saves ? since(a.log, (d) => d.status === "Saved", since(a.log, (d) => d.status === "") ?? Infinity) - from : NaN,
+        second: b ? since(b.log, (d) => shown(d) && !d.saving) - from : NaN,
+        secondSaving: b ? since(b.log, (d) => d.saving) - from : NaN,
+    };
+    felt.push(times);
+    if (!Number.isFinite(times.saving)) red(`${label}: the card was never marked "Saving…" on the way`);
+    else if (times.saving > 1000) red(`${label}: "Saving…" showed ${times.saving} ms after the press: that is not at once`);
     const prompts = asked().slice(before);
-    check(prompts.length <= 1 && prompts.every((a) => a.endsWith("@vault")), `${label}: the passkey was asked for ${prompts.length} time(s): ${prompts.join(", ")}`);
-    return { here, there, said: `the passkey was asked for ${prompts.length} time(s)${prompts.length ? ` (${prompts.join(", ")})` : ""}; "Saving…" ${marked ? "was shown" : "was NOT shown"}; neither window was loaded again` };
+    check(prompts.length <= 1 && prompts.every((p) => p.endsWith("@vault")), `${label}: the passkey was asked for ${prompts.length} time(s): ${prompts.join(", ")}`);
+    const timed = `"Saving…" ${ms(times.saving)} after the press, confirmed ${ms(times.shown)}${saves ? `, "Saved" ${ms(times.saved)}` : ""}${second ? `, the second window ${ms(times.second)}` : ""}`;
+    return { here, there, times, said: `the passkey was asked for ${prompts.length} time(s)${prompts.length ? ` (${prompts.join(", ")})` : ""}; ${timed}; ${second ? "neither window" : "the window"} was loaded again: no` };
+};
+/** Types over what a field holds, as a person does: the field pressed, all of it chosen with the keyboard, the new words typed. */
+const retype = async (testid, what, text) => {
+    await press(first, by(testid), what);
+    await windowOf(first).keyboard.press("ControlOrMeta+a");
+    await windowOf(first).keyboard.type(text, { delay: 10 });
 };
 
-// ------------------------------------------------------------------ 5 and 6: the name
-await step(`5-6. the name "${SHOWN}", saved in the first window, shows there at once and then as saved, and in the second window with nothing pressed`, async () => {
+// ------------------------------------------------------------------ 5 and 6: the name and the words
+await step(`5-6. the name "${SHOWN}" and a few words, saved in the first window, show there at once as "Saving…", then "Saved", and in the second window with nothing pressed`, async () => {
     const got = await change(
-        "the name",
+        "the name and the words",
         async () => {
             await press(first, by("display-name"), "the Profile page, Display name", "first-screen");
             await windowOf(first).keyboard.type(SHOWN, { delay: 10 });
+            await press(first, by("bio"), "the Profile page, A few words");
+            await windowOf(first).keyboard.type(SAID, { delay: 10 });
             await press(first, by("save"), "the Profile page");
         },
-        (d) => d.name === SHOWN && d.account === `@${NAME}`,
+        (d) => d.name === SHOWN && d.account === `@${NAME}` && d.bio === SAID,
+        true,
     );
-    await until('"Saved"', async () => (await drawn(first)).status === "Saved");
-    check(got.there.field === SHOWN, `the second window's form has "${got.there.field}"`);
+    check(Number.isFinite(got.times.saved), 'the page did not say "Saved" after the press');
+    check(got.there.field === SHOWN && got.there.fieldBio === SAID, `the second window's form has "${got.there.field}" / "${got.there.fieldBio}"`);
     check(got.there.status === "", `the second window says "${got.there.status}" of a save it did not make`);
     await shot(first, "name-first");
     await shot(second, "name-second");
@@ -416,14 +454,17 @@ await step("7. a picture chosen in the first window shows there at once and then
         async () => {
             const chooser = windowOf(first).waitForEvent("filechooser", { timeout: T });
             await press(first, by("choose-picture"), "the Profile page");
-            await (await chooser).setFiles(PICTURE);
+            const asks = await chooser;
+            const given = Date.now();
+            await asks.setFiles(PICTURE);
+            return given;
         },
         (d) => !!d.picture && !d.picture.startsWith("blob:"),
     );
     check(got.here.pictureStatus === "", `the page says "${got.here.pictureStatus}" of the picture`);
     check(got.here.canRemove, '"Remove picture" is not offered with a picture set');
     // (It is a picture the network serves: the second window's is asked for, and drawn.)
-    const natural = await second.evaluate(() => document.querySelector('[data-testid="face"] img')?.naturalWidth ?? 0);
+    const natural = await until("the second window's picture, drawn", () => second.evaluate(() => document.querySelector('[data-testid="face"] img')?.naturalWidth ?? 0), 20000).catch(() => 0);
     check(natural > 0, `the second window's picture (${got.there.picture}) is not drawn`);
     await shot(second, "picture-second");
     return `${got.said}; shown from ${got.here.picture}`;
@@ -431,13 +472,77 @@ await step("7. a picture chosen in the first window shows there at once and then
 
 // ------------------------------------------------------------------ 8: the picture removed
 await step("8. the picture removed in the first window: the letter is back in both", async () => {
-    const got = await change("the picture removed", () => press(first, by("remove-picture"), "the Profile page"), (d) => !d.picture && !d.canRemove);
+    const got = await change("the picture removed", () => press(first, by("remove-picture"), "the Profile page").then(() => undefined), (d) => !d.picture && !d.canRemove);
     check(got.there.letter === SHOWN[0].toUpperCase(), `the second window's letter is "${got.there.letter}"`);
     return got.said;
 });
 
-// ------------------------------------------------------------------ 9: the width, a finger's size, the words
-await step(`9. nothing is wider than the window${NARROW ? "; every control is at least 44 by 44" : ""}; outside "Details" the page says nothing of how it is built`, async () => {
+// ------------------------------------------------------------------ 9: loaded again
+await step("9. the first window loaded again comes back with what was saved", async () => {
+    const before = asked().length;
+    const w = windowOf(first);
+    await w.bringToFront();
+    await w.reload();
+    // (Home's frame: Home is what was loaded again, at the app's address in it, and shows the app again by itself.)
+    if (w !== first) first = await until("the Profile page in Home's frame, after Home was loaded again", async () => profileIn(w));
+    await pageUp(first);
+    const d = await until("what was saved, drawn", async () => {
+        const now = await drawn(first);
+        return now.name === SHOWN ? now : undefined;
+    }, 30000);
+    check(d.mark === null, "the window was not loaded again (its mark is still there)");
+    check(d.bio === SAID && d.field === SHOWN && d.fieldBio === SAID, `after the reload: "${d.name}" / "${d.bio}", the form "${d.field}" / "${d.fieldBio}"`);
+    check(!d.picture && !d.canRemove && d.letter === SHOWN[0].toUpperCase(), `after the reload the picture is "${d.picture}", the letter "${d.letter}"`);
+    check(!d.saving && d.status === "" && d.banner === "", `after the reload the page says "${d.status}" / "${d.banner}"${d.saving ? ', marked "Saving…"' : ""}`);
+    const prompts = asked().slice(before);
+    check(prompts.length === 0, `the passkey was asked for after the reload: ${prompts.join(", ")}`);
+    return `${w === first ? "the page" : "Home, which shows the page again by itself"} came back as it was saved; the passkey was not asked for`;
+});
+
+// ------------------------------------------------------------------ 10: a quiet while, then a change
+await step(`10. ${QUIET / 1000} s with nothing done in either window, then the words changed in the first: the second shows them with nothing pressed`, async () => {
+    const theirs = (await drawn(second)).mark;
+    const start = Date.now();
+    // (Both windows are looked at while the time passes: neither says anything, neither is loaded again.)
+    for (;;) {
+        const [a, b] = [await drawn(first), await drawn(second)];
+        check(a.banner === "" && b.banner === "", `after ${Math.round((Date.now() - start) / 1000)} s of quiet a window says "${a.banner || b.banner}"`);
+        check(a.who === `@${NAME}` && b.who === `@${NAME}` && b.mark === theirs, `after ${Math.round((Date.now() - start) / 1000)} s of quiet: the first is "${a.who}", the second "${b.who}"${b.mark === theirs ? "" : ", loaded again"}`);
+        if (Date.now() - start >= QUIET) break;
+        await page.waitForTimeout(1000);
+    }
+    const got = await change(
+        "the words, after the quiet",
+        async () => {
+            await retype("bio", "the Profile page, A few words", SAID_LATER);
+            await press(first, by("save"), "the Profile page");
+        },
+        (d) => d.bio === SAID_LATER && d.name === SHOWN,
+        true,
+    );
+    check(got.there.fieldBio === SAID_LATER, `the second window's form has "${got.there.fieldBio}"`);
+    return `quiet for ${Math.round((Date.now() - start) / 1000)} s; ${got.said}`;
+});
+
+// ------------------------------------------------------------------ 11: the second window closed
+await step("11. the second window closed: the first goes on showing what is saved in it", async () => {
+    await windowOf(second).close();
+    second = undefined;
+    const got = await change(
+        "the name, with one window left",
+        async () => {
+            await retype("display-name", "the Profile page, Display name", SHOWN_LAST);
+            await press(first, by("save"), "the Profile page");
+        },
+        (d) => d.name === SHOWN_LAST && d.bio === SAID_LATER,
+        true,
+    );
+    return got.said;
+});
+notRun("that the closed window's live queries were stopped: nothing a page or a person can see says how many are open; it is the host's unit tests' (Supervisor ui src/host/host-live.test.ts, live-wasm.test.ts: a page that goes is stopped at the plugin too)");
+
+// ------------------------------------------------------------------ 12: the width, a finger's size, the words
+await step(`12. nothing is wider than the window${NARROW ? "; every control is at least 44 by 44" : ""}; outside "Details" the page says nothing of how it is built`, async () => {
     const seen = await first.evaluate(() => {
         const text = (node) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
         const shown = (el) => el.getClientRects().length > 0;
@@ -457,14 +562,14 @@ await step(`9. nothing is wider than the window${NARROW ? "; every control is at
     const under = NARROW ? seen.controls.filter((c) => c.w < 43.5 || c.h < 43.5) : [];
     check(under.length === 0, under.map((c) => `"${c.words}" is ${Math.round(c.w)}x${Math.round(c.h)}`).join("; "));
     // (The account's own words and name are the person's, not the page's.)
-    const built = BUILT.exec(seen.words.replaceAll(SHOWN, "").replaceAll(NAME, ""));
+    const built = BUILT.exec([SHOWN_LAST, SHOWN, SAID_LATER, SAID, NAME].reduce((left, own) => left.replaceAll(own, ""), seen.words));
     check(!built, `THE PAGE SAYS HOW IT IS BUILT, outside Details: "${built?.[0]}" in "${seen.words.slice(Math.max(0, (built?.index ?? 0) - 60), (built?.index ?? 0) + 60)}"`);
     return `${seen.page} of ${seen.window}; ${seen.controls.length} controls`;
 });
 notRun("an app asking to read profiles (Allow / Don't allow, with the app's reason shown), Stop, and \"Ask me again\": no app of the network asks through request_permission yet (Tokens is to be the first); the lists are walked when one does");
 
-// ------------------------------------------------------------------ 11: dark and light
-await step("11. Home's Appearance is the page's: Dark, then Light, each after a reload of the page", async () => {
+// ------------------------------------------------------------------ 13: dark and light
+await step("13. Home's Appearance is the page's: Dark, then Light, each after a reload of the page", async () => {
     const look = () =>
         first.evaluate(() => {
             const lum = (rgb) => {
@@ -503,7 +608,7 @@ await step("11. Home's Appearance is the page's: Dark, then Light, each after a 
     check(light.ground > 0.8 && light.ink < 0.3 && light.card > 0.85, `set to Light, the page is ${light.colours}`);
     // (After a reload the page is drawn from the plugin again: the name saved above is what it shows.)
     const d = await drawn(first);
-    check(d.name === SHOWN, `after the reloads the card shows "${d.name}"`);
+    check(d.name === SHOWN_LAST && d.bio === SAID_LATER, `after the reloads the card shows "${d.name}" / "${d.bio}"`);
     return `Dark: ${dark.colours}; Light: ${light.colours}`;
 });
 
