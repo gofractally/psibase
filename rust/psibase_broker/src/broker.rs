@@ -898,6 +898,15 @@ impl Broker {
         self.members.get(address).map(|m| m.instance)
     }
 
+    /// The contract the running module at `address` said it is of; none:
+    /// no module runs there.
+    pub fn contract_of(&self, address: &str) -> Option<u32> {
+        self.members
+            .get(address)
+            .filter(|m| !m.dead)
+            .map(|m| m.contract)
+    }
+
     /// Events an app's plugin emits to its views are also handed outside.
     pub fn listen(&mut self, app: &str) {
         self.listening.push(app.to_string());

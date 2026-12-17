@@ -7,6 +7,8 @@
 //! - [`reflect`]: a module's schema read back: its methods called with JSON
 //!   arguments, its results and events as JSON, its interface as text or as
 //!   TypeScript.
+//! - [`live`]: a live query asked from outside any module (a page), with
+//!   its query and its answers as bytes.
 //! - `wasm` (only when built for wasm32): the same two behind a small C
 //!   interface, as `supervisor.wasm`, for a host that is not Rust.
 //!
@@ -14,6 +16,7 @@
 //! wasm build: the same policy code on every host.
 
 pub mod broker;
+pub mod live;
 pub mod reflect;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

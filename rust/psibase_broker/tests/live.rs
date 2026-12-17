@@ -398,3 +398,240 @@ fn when_the_plugin_stops_the_view_is_told_its_live_query_ended() {
     );
     assert_eq!(broker.open_requests(), 0);
 }
+
+// ---------------------------------------------------------------------
+// A live query asked from outside any module (a page), as bytes
+// (`psibase_broker::live`, what `supervisor.wasm` wraps).
+
+use psibase_broker::live::{LiveCalls, LiveOut, MAX_QUERY_BYTES};
+
+/// A plugin of contract 2 whose `live` answers with what is not an answer
+/// of a live query, and counts how often it was asked.
+mod odd {
+    use super::pcp::{self, interface, live::Live, Result, Signal};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ASKED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    interface! {
+        pub trait Api = "odd" {
+            fn live(query: Vec<u8>) -> Live;
+            fn asked() -> u32;
+        }
+    }
+
+    struct Odd;
+
+    impl ApiHandler for Odd {
+        async fn live(&self, _query: Vec<u8>) -> Result<Live> {
+            ASKED.with(|a| a.set(a.get() + 1));
+            pcp::rt::next(vec![0xff])?;
+            Signal::new().wait().await;
+            Err("never".into())
+        }
+        async fn asked(&self) -> Result<u32> {
+            Ok(ASKED.with(|a| a.get()))
+        }
+    }
+
+    pcp::export! {
+        contract: 2,
+        interfaces: [api::Tag],
+        tables: [],
+        dispatch: |m: pcp::Incoming| async move { api_dispatch(&Odd, &m.method, &m.body).await },
+    }
+}
+
+/// What came out for the live queries since the last look: (number, what).
+fn came(broker: &mut Broker, live: &mut LiveCalls) -> Vec<(u64, LiveOut)> {
+    let mut out = Vec::new();
+    loop {
+        assert!(broker.pump().is_empty());
+        let said = broker.take_outside();
+        if said.is_empty() {
+            return out;
+        }
+        for message in said {
+            if let Some(what) = live.out(broker, &message) {
+                out.push((message.in_reply_to.unwrap(), what));
+            }
+        }
+    }
+}
+
+/// The page of `app` asks its plugin `method` (a plain call) and is answered.
+fn page_asks<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(
+    broker: &mut Broker,
+    app: &str,
+    method: &str,
+    args: &T,
+) -> u64 {
+    broker.request_as(&format!("{app}/view"), app, method, psio::to_pssz(args))
+}
+
+/// How often `app`'s plugin says it did what `method` counts.
+fn count(broker: &mut Broker, app: &str, method: &str) -> u32 {
+    let asked = page_asks(broker, app, method, &());
+    broker.pump();
+    let said = broker.take_outside();
+    let answer = said
+        .iter()
+        .find(|m| m.in_reply_to == Some(asked))
+        .expect("answered");
+    psio::from_pssz::<u32>(&answer.body).unwrap()
+}
+
+fn item(block: u32, answer: &[u8]) -> LiveOut {
+    LiveOut::Item(pcp::live::Live {
+        block,
+        pending: false,
+        answer: answer.to_vec(),
+    })
+}
+
+fn only_the_board() -> Broker {
+    let mut broker = Broker::new("alice", "c0ffee");
+    assert!(broker.add_plugin("board", module(board::__dispatcher, board::__CONTRACT)));
+    assert!(broker.pump().is_empty());
+    broker
+}
+
+#[test]
+fn a_page_opens_a_live_query_as_bytes_is_answered_in_bytes_and_stops_it() {
+    let mut broker = only_the_board();
+    let mut live = LiveCalls::default();
+    // Bytes that are no text, and are not read on the way.
+    let query = [0u8, 0xff, 0x80, b':'];
+    let request = live.open(&mut broker, "board", &query).unwrap();
+    assert!(live.has(request));
+    let mut first = query.to_vec();
+    first.extend_from_slice(b"first");
+    assert_eq!(came(&mut broker, &mut live), [(request, item(1, &first))]);
+    // What the plugin reads changes: the next answer, unasked.
+    page_asks(&mut broker, "board", "write", &("second".to_string(),));
+    let mut second = query.to_vec();
+    second.extend_from_slice(b"second");
+    assert_eq!(came(&mut broker, &mut live), [(request, item(2, &second))]);
+    // Another app's view does not let go of it.
+    assert!(!live.stop(&mut broker, "shop", request));
+    assert!(live.has(request));
+    page_asks(&mut broker, "board", "write", &("third".to_string(),));
+    assert_eq!(came(&mut broker, &mut live).len(), 1);
+    // The page stops it: no answer after, and the plugin evaluates for nobody.
+    assert!(live.stop(&mut broker, "board", request));
+    assert!(!live.has(request));
+    assert!(came(&mut broker, &mut live).is_empty());
+    let evaluated = count(&mut broker, "board", "evaluated");
+    assert_eq!(evaluated, 3);
+    page_asks(&mut broker, "board", "write", &("fourth".to_string(),));
+    assert!(came(&mut broker, &mut live).is_empty());
+    assert_eq!(count(&mut broker, "board", "evaluated"), 3);
+    assert_eq!(broker.open_requests(), 0);
+    assert_eq!(broker.counters.stale_replies, 0);
+}
+
+#[test]
+fn a_page_is_refused_a_live_query_of_a_plugin_of_contract_1_in_words_and_it_is_not_asked() {
+    let mut broker = Broker::new("alice", "c0ffee");
+    assert!(broker.add_plugin("old", module(old::__dispatcher, old::__CONTRACT)));
+    broker.pump();
+    let mut live = LiveCalls::default();
+    let why = live.open(&mut broker, "old", b"q:").unwrap_err();
+    assert_eq!(
+        why,
+        "old's client plugin answers no live query: it is of contract 1, and only a module of contract 2 answers more than once"
+    );
+    assert_eq!(broker.open_requests(), 0, "nothing was asked of it");
+    assert!(came(&mut broker, &mut live).is_empty());
+    // An app with no plugin here, and what is not an app.
+    assert_eq!(
+        live.open(&mut broker, "shop", b"q:").unwrap_err(),
+        "shop has no client plugin here"
+    );
+    assert!(live.open(&mut broker, "old/view", b"q:").is_err());
+}
+
+#[test]
+fn a_live_query_of_more_bytes_than_is_taken_is_refused() {
+    let mut broker = only_the_board();
+    let mut live = LiveCalls::default();
+    assert_eq!(MAX_QUERY_BYTES, 64 * 1024);
+    let why = live
+        .open(&mut broker, "board", &vec![b'q'; MAX_QUERY_BYTES + 1])
+        .unwrap_err();
+    assert_eq!(
+        why,
+        "a live query of 65537 bytes is more than is taken (65536 bytes)"
+    );
+    assert_eq!(count(&mut broker, "board", "evaluated"), 0);
+    // At the size itself it is taken.
+    let request = live
+        .open(&mut broker, "board", &vec![b'q'; MAX_QUERY_BYTES])
+        .unwrap();
+    let got = came(&mut broker, &mut live);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, request);
+}
+
+#[test]
+fn a_pages_live_query_ends_in_words_when_an_item_is_over_the_size_a_stream_carries() {
+    let mut broker = only_the_board();
+    let mut live = LiveCalls::default();
+    let request = live.open(&mut broker, "board", b"big").unwrap();
+    let got = came(&mut broker, &mut live);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (to, LiveOut::End(Some(why))) = &got[0] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(*to, request);
+    assert!(
+        why.ends_with(" bytes is more than a stream carries (8388608 bytes)"),
+        "{why}"
+    );
+    assert!(!live.has(request));
+    assert_eq!(broker.open_requests(), 0);
+}
+
+#[test]
+fn an_item_that_is_not_an_answer_of_a_live_query_ends_it_in_words_and_at_the_plugin() {
+    let mut broker = Broker::new("alice", "c0ffee");
+    assert!(broker.add_plugin("odd", module(odd::__dispatcher, odd::__CONTRACT)));
+    broker.pump();
+    let mut live = LiveCalls::default();
+    let request = live.open(&mut broker, "odd", b"q:").unwrap();
+    assert_eq!(
+        came(&mut broker, &mut live),
+        [(
+            request,
+            LiveOut::End(Some(
+                "odd answered a live query with what is not an answer of one".to_string()
+            ))
+        )]
+    );
+    assert!(!live.has(request));
+    assert_eq!(
+        broker.open_requests(),
+        0,
+        "the plugin was told nobody waits"
+    );
+    assert_eq!(count(&mut broker, "odd", "asked"), 1);
+}
+
+#[test]
+fn when_the_plugin_stops_the_pages_live_query_ends_in_words() {
+    let mut broker = only_the_board();
+    let mut live = LiveCalls::default();
+    let request = live.open(&mut broker, "board", b"q:").unwrap();
+    assert_eq!(came(&mut broker, &mut live).len(), 1);
+    page_asks(&mut broker, "board", "crash", &());
+    assert_eq!(
+        came(&mut broker, &mut live),
+        [(
+            request,
+            LiveOut::End(Some("instance-ended: the module stopped".to_string()))
+        )]
+    );
+    assert!(!live.has(request));
+}
