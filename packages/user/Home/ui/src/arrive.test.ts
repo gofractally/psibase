@@ -385,9 +385,10 @@ describe("the account's keys were not published with what the person did: what t
 });
 
 describe("the dock's line and press for an address it frames nothing for (strayWords), by what the address names", () => {
-    it("A PAGE of an account that is not an app: a plain line that says so (own-address.test.ts holds who gets a press)", async () => {
+    it("A PAGE of an account that is not an app: the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("genesis", "genesis.psibase.example", "page").line).toBe("You were sent a link to genesis.psibase.example, which is not an app that opens in Home.");
+        expect(strayWords("genesis", "genesis.psibase.example", "page")).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
+        expect(strayWords("genesis", "genesis.psibase.example", "page", true)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
     });
     it("NO ACCOUNT: a plain line saying it is not an app on this network; no press, no link, and no host is written (there is none)", async () => {
         const { strayWords } = await import("./arrive");

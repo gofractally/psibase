@@ -717,7 +717,7 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     // It is ON ITS WAY: that screen, the transfer selected, said plainly in green, with where it is finished.
     assert!(screen.starts_with("On its way"), "{screen}");
     assert_eq!(played.row_with("▸"), "▸ 10.00 CFE to bob number 0");
-    assert_eq!(played.green, "Sent 10 CFE to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
+    assert_eq!(played.green, "Sent 10 CFE to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
     assert_eq!(played.red, "");
     assert!(
         played
@@ -812,7 +812,7 @@ fn where_the_client_cannot_ask_a_new_network_the_person_is_handed_to_the_bridges
     );
     assert_eq!(
         played.green,
-        "You have not sent to new.example before. Send it from the bridge's page, which can show you that network first: https://bridge.chain-a.example/?to=bob%40new.example&token=cfe&amount=2.5"
+        "You have not sent to new.example before. Send it from the bridge's page, which can show you that network first: https://home.chain-a.example/@bridge/?to=bob%40new.example&token=cfe&amount=2.5"
     );
     assert_eq!(played.red, "");
     assert!(
@@ -1242,6 +1242,14 @@ fn a_link_gives_the_chain_the_number_and_the_body() {
     assert_eq!(
         link_parts(&format!(
             "https://bridge.chain-b.example/receive?from={}&n=7&body={BODY}",
+            here()
+        )),
+        parts
+    );
+    // (The same link as the terminal writes it: the bridge's place in the network's Home.)
+    assert_eq!(
+        link_parts(&format!(
+            "https://home.chain-b.example/@bridge/receive?from={}&n=7&body={BODY}",
             here()
         )),
         parts

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { isNetworksOwn, mayFrame, strayWords } from "./arrive";
+import { isNetworksOwn, mayFrame } from "./arrive";
 import { appMayLeave, dockAddress, keepsOwnAddress, leaveInDock, linkWay, tabAddress } from "./desk";
 
 const where = { protocol: "https:", host: "home.example.net:8443" };
@@ -64,19 +64,6 @@ describe("the app in front asks for the tab (`appMayLeave`, `leaveInDock`)", () 
     });
 });
 
-describe("the dock's line for an address it frames nothing for links to no account's own address (`strayWords`)", () => {
-    it("A PAGE OF AN ACCOUNT THAT IS NOT AN APP: a plain line, no press and no link", () => {
-        expect(strayWords("genesis", "genesis.psibase.example", "page")).toEqual({ line: "You were sent a link to genesis.psibase.example, which is not an app that opens in Home." });
-        expect(strayWords("genesis", "genesis.psibase.example", "page", true)).toEqual({ line: "You were sent a link to genesis.psibase.example, which is not an app that opens in Home." });
-    });
-    it("A HOST THAT KEEPS ITS OWN ADDRESS: the person is told where the link leads, and one press opens it", () => {
-        expect(strayWords("www", "www.psibase.example", "page", false, true)).toEqual({ line: "You were sent a link to www.psibase.example. ", press: "Open it", opens: true });
-    });
-    it("no other kind of line opens anything, whichever host it is about", () => {
-        for (const kind of ["none", "unasked", "unread"] as const) for (const again of [false, true]) expect(strayWords("www", "www.psibase.example", kind, again, true).opens, `${kind} ${again}`).toBeUndefined();
-    });
-});
-
 describe("the network's own pages are framed without being in anybody's list (`isNetworksOwn`)", () => {
     const producers = { there: true, producers: true };
     it("an account the store does not list, which the chain says the producers speak for", () => {
@@ -92,6 +79,10 @@ describe("the network's own pages are framed without being in anybody's list (`i
     });
     it("AN APP THE STORE LISTS IS THE PERSON'S TO ADD, whoever speaks for it: this lets none in", () => {
         expect(isNetworksOwn({ listed: true, standing: producers })).toBe(false);
+    });
+    it("a site whose page never came up in the dock's frame is not one of the dock's pages: it has the plain line again", () => {
+        expect(isNetworksOwn({ listed: false, standing: producers, silent: true })).toBe(false);
+        expect(isNetworksOwn({ listed: false, standing: producers, silent: false })).toBe(true);
     });
 });
 
@@ -115,11 +106,11 @@ describe("where Home's own sources open a tab or move the tab", () => {
             'main.ts: if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));',
         ]);
     });
-    it("no link of the dock's is written at an app's own host: an app's row, the line for a stray address, the account's menu", () => {
-        // (An address made of an app's origin and put in a link or handed to a tab.)
-        expect(found(/href: `\$\{originOf\(/)).toEqual(["main.ts: ? [el(\"a\", { id: \"stray-open\", class: \"press\", href: `${originOf(stray.app, here)}${stray.path}`, target: \"_blank\", rel: \"noopener noreferrer\" }, words.press)]"]);
-        // (That one link is drawn only where `strayWords` says `opens`, which it says only for a host that keeps its own address.)
-        expect(lines("main.ts").some((line) => line.includes("strayWords(stray.app") && line.endsWith("keepsOwnAddress(stray.app));"))).toBe(true);
+    it("ONE link of the dock's is written at an account's own host: the line for an address that names AN ACCOUNT THAT IS NOT AN APP; and one tab, for a host that keeps its own address", () => {
+        // (An address made of an account's origin and put in a link. The dock's rows and menus are all the dock's own addresses.)
+        expect(found(/href: `\$\{originOf\(/)).toEqual(["main.ts: [el(\"a\", { id: \"stray-open\", class: \"press\", href: `${originOf(stray.app, here)}${stray.path}`, target: \"_blank\", rel: \"noopener noreferrer\" }, words.press)]"]);
+        // (Handed to a tab: only behind `keepsOwnAddress`, and `ownTab` makes the dock's address of anything that names an app's place.)
         expect(found(/ownTab\(`\$\{originOf\(/)).toEqual(["main.ts: ownTab(`${originOf(app, here)}${path ?? \"/\"}`);"]);
+        expect(lines("main.ts").join("\n")).toContain('if (isListed(app) || mayShow(app) || !keepsOwnAddress(app) || (carry && (!storeAskedOf.has(app) || storeAsking.waits(app)))) return show(app, path, true, asker);\nownTab(`${originOf(app, here)}${path ?? "/"}`);');
     });
 });

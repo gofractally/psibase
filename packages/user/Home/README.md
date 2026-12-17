@@ -1203,9 +1203,13 @@ Each with the alternative that was not taken.
       `tabAddress`; `ownTab` is the one place a tab is opened;
     - an app that asks for the tab (`leave`) gets it only if its host
       keeps its own address; for any other the page it names is a place
-      in its frame (`appMayLeave`, `leaveInDock`);
-    - the line for an address the dock frames nothing for has a link only
-      for a host that keeps its own address (`strayWords`).
+      in its frame (`appMayLeave`, `leaveInDock`).
+    NOT CHANGED, and to be decided with the node's half: the line for an
+    address that names AN ACCOUNT THAT IS NOT AN APP (an issuer's terms,
+    a person's own site) still has its one link, "Open it", to that
+    account's own address in a tab of its own (`strayWords`). If the node
+    sends such a visit to Home as well, that link leads back to the same
+    line.
     THE HOSTS THAT KEEP THEIR OWN ADDRESS are one list, the node's, said
     once: `desk.ts` `keepsOwnAddress` (the dock, the sign-in page's host,
     the vault, the front page, an invitation's page, and a node's own
@@ -1218,7 +1222,10 @@ Each with the alternative that was not taken.
     `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
     page, "Account settings" in the account's menu, is shown that way, at
     `/@accounts/<account>/<tab>`. An app the store lists is unchanged
-    (decision 45). NOT SHOWN ON A CHAIN YET.
+    (decision 45). A site of the network's own whose page does not come
+    up in the dock's frame (its policy does not let the dock frame it)
+    is not one of the dock's pages: the frame is taken away and the
+    address has the plain line it had before. NOT SHOWN ON A CHAIN YET.
 
 ## Ways to use the network (`/ways.html`)
 

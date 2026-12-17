@@ -173,7 +173,7 @@ const inDock = (app: string) => apps.some((a) => a.app === app);
  */
 // (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
 // (`networksOwn`: an account the store does not list that the producers speak for, as the chain answered: `standings`.)
-const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [], networksOwn: isNetworksOwn({ listed: isListed(app), standing: standings.get(app) }) });
+const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [], networksOwn: isNetworksOwn({ listed: isListed(app), standing: standings.get(app), silent: silentOwn.has(app) }) });
 /**
  * THE AUTH SERVICE OF THE ACCOUNT IN USE (the person's; the role's while in a role), as the accounts service said
  * it for THAT account: the one app the dock frames that is in nobody's list (arrive.ts `mayFrame`). It is where the
@@ -213,6 +213,8 @@ let stray: { app: string; path: string; kind: StrayKind; again?: true } | undefi
  * `isNetworksOwn`: then its page is framed); and the requests that wait for that answer.
  */
 const standings = new Map<string, Standing>();
+/** One of the network's own pages whose frame was made and whose page never came up, while its frame is being taken away (`slotIs`). */
+const silentOwn = new Set<string>();
 const accountAsking = askedOnce<{ path: string; push: boolean; asker?: string; how?: Carried["how"] }>();
 /** What the address asked for before the network's apps were known. */
 let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
@@ -290,6 +292,16 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     else silent.delete(app);
     if (slot.cover === "left") left.add(app);
     else left.delete(app);
+    // ONE OF THE NETWORK'S OWN PAGES THAT DID NOT COME UP (framed only because the producers speak for its account:
+    // arrive.ts `isNetworksOwn`; its site does not let the dock frame it): it is not a page of the dock's. Its frame
+    // is taken away and the address gets the dock's plain line (`dropGone`, through `show`). Not kept: the next
+    // time it is asked for it is tried again.
+    if (slot.cover === "silent" && !inDock(app) && isNetworksOwn({ listed: isListed(app), standing: standings.get(app) }) && !mayFrame({ app, inDock: false, sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [] })) {
+        silentOwn.add(app);
+        dropGone();
+        silentOwn.delete(app);
+        return;
+    }
     if (app === active && was !== `${silent.has(app)}${left.has(app)}`) draw();
 };
 /**
@@ -734,10 +746,10 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         }
         // NOT IN THE STORE AT ALL. WHERE THE ACCOUNT STANDS is asked of the chain, once per account (a few times
         // where it cannot be asked): ONE OF THE NETWORK'S OWN PAGES (the producers speak for its account: arrive.ts
-        // `isNetworksOwn`) is framed, through here again. Any other account's site gets a line saying so: no frame,
-        // nothing told, nothing kept, and NO LINK TO ITS OWN ADDRESS (only a host that keeps its own address gets
-        // the press that opens it: arrive.ts `strayWords`). A name no account has gets the line that says that.
-        // If the chain still cannot be asked, the line says so, concludes nothing, and its press asks again.
+        // `isNetworksOwn`) is framed, through here again. Any other account's site gets a line saying so and a link
+        // to a tab of its own: no frame, nothing told, nothing kept. A name no account has gets the line that says
+        // that and no press (nothing is there to open). If the chain still cannot be asked, the line says so,
+        // concludes nothing, and its press asks again. (arrive.ts `StrayKind`.)
         const exists = standings.get(app)?.there;
         if (exists === undefined && !accountAsking.want(app, { path: route, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) })) return;
         if (exists === undefined) {
@@ -1409,18 +1421,19 @@ const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
     $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "";
     $("find-row").hidden = !who || !!stray;
-    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told so. Its site is not shown
-    // in this page and is told nothing, and the dock links to no account's own address. ONLY A HOST THAT KEEPS ITS
-    // OWN ADDRESS (desk.ts `keepsOwnAddress`) has the one press that opens that exact address in a tab of its own.
-    // Where the store could not be asked, there is no link and the one press asks it again (arrive.ts `strayWords`).
+    // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
+    // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
+    // is told nothing. Where the store could not be asked, there is no link and the one press asks it again
+    // (arrive.ts `strayWords`).
     if (who && stray) {
-        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.kind, stray.again === true, keepsOwnAddress(stray.app));
+        const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.kind, stray.again === true);
         $("lead").replaceChildren(
             el("span", { id: "stray" }, words.line),
             ...(!words.press
                 ? []
                 : words.opens
-                  ? [el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)]
+                  ? // (THE ONE LINK OF THE DOCK'S TO AN ACCOUNT'S OWN ADDRESS: an account that is not an app. TO BE REVISITED when the node sends a top-level visit to such a host back into Home: it would then lead here again.)
+                    [el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)]
                   : [el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press)]),
         );
     }

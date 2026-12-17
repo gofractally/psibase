@@ -66,9 +66,12 @@ export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: stri
  * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
  * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
  * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
+ * AND ONLY A PAGE THAT COMES UP IN THE DOCK'S FRAME (`silent`: a frame was made for it and its page never announced
+ * itself; its site does not let the dock frame it). Such a site is not one of the dock's pages: its frame is taken
+ * away and the address gets the dock's plain line, as it did before this rule (main.ts `slotIs`).
  */
-export const isNetworksOwn = (app: { listed: boolean; standing: { there: boolean; producers: boolean } | undefined }): boolean =>
-    !app.listed && app.standing?.there === true && app.standing.producers === true;
+export const isNetworksOwn = (app: { listed: boolean; standing: { there: boolean; producers: boolean } | undefined; silent?: boolean }): boolean =>
+    !app.listed && !app.silent && app.standing?.there === true && app.standing.producers === true;
 
 /**
  * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its
@@ -461,20 +464,16 @@ export const mayBeAccount = (name: string, number: (name: string) => bigint): bo
 
 /**
  * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR, by what it names (`StrayKind`).
- * A PAGE OF A HOST THAT KEEPS ITS OWN ADDRESS (`ownAddress`: desk.ts `keepsOwnAddress`; the network's front page,
- * say): the person is told where the link they were sent leads, and one press opens it in a tab of its own
- * (`opens`). A PAGE OF ANY OTHER ACCOUNT: a plain line, NO PRESS AND NO LINK (every app is used in Home, and the
- * dock hands no tab to an account's own address). NO ACCOUNT: a plain line saying it is not an app on this
- * network, no press and no link: there is nothing there to open, and asking again would answer the same. COULD NOT
+ * A PAGE: the person is told where the link they were sent leads, and one press opens it in a tab of its own
+ * (`opens`: the only way from Home to such a page). NO ACCOUNT: a plain line saying it is not an app on this
+ * network, NO PRESS AND NO LINK: there is nothing there to open, and asking again would answer the same. COULD NOT
  * BE ASKED (the store, or the network about the account): the dock says only that, concludes nothing, links nowhere,
  * and its one press asks again (`again`: the question is on its way, and the press takes no second one).
  * `host` is the account's own host, as the address bar would show it.
  */
-export const strayWords = (app: string, host: string, kind: StrayKind, again = false, ownAddress = false): { line: string; press?: string; opens?: true; busy?: true } =>
+export const strayWords = (app: string, host: string, kind: StrayKind, again = false): { line: string; press?: string; opens?: true; busy?: true } =>
     kind === "page"
-        ? ownAddress
-            ? { line: `You were sent a link to ${host}. `, press: "Open it", opens: true }
-            : { line: `You were sent a link to ${host}, which is not an app that opens in Home.` }
+        ? { line: `You were sent a link to ${host}. `, press: "Open it", opens: true }
         : kind === "none"
           ? { line: `You were sent a link to "${app}", which is not an app on this network.` }
           : again
