@@ -11,7 +11,7 @@
 // that keeps a framed origin's storage apart for each top-level page
 // (Safari's rule and Firefox's), with Vault/e2e/partitioned.mjs:
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 node --import <…>/partitioned.mjs dock.mjs <port>
-import { NETWORK_TOKEN, namesNetworkToken } from "./welcome.mjs";
+import { NETWORK_TOKEN, WELCOME, namesNetworkToken } from "./welcome.mjs";
 import { HOME, T, carryOn, check, done, dockState, frameOf, person, rand, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
 
 const A = `dw${rand()}`;
@@ -25,8 +25,19 @@ const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` 
  * THE DOCK'S NOTE FIRST: an app that is not open as this account is not "up", whatever its page shows behind the
  * note; the note is answered once, and only then is the page looked at.
  */
+/**
+ * THE PERSON'S PRESS ON AN APP IN THE BAR (as Home/ui/e2e/home.mjs presses it): the network's button, the bar's
+ * first, and the app's row in what drops down: among the favourites, or under "All apps".
+ */
+const pressApp = async (app) => {
+    await page.click("#net");
+    await page.waitForSelector("#panel-net.open", { timeout: T });
+    const row = page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
+    if (!(await row.isVisible().catch(() => false))) await page.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
+    await row.click({ timeout: T });
+};
 const open = async (app, up) => {
-    await page.click(`#dock [data-open="${app}"]`);
+    await pressApp(app);
     const end = Date.now() + T;
     let asked = "nothing was asked";
     for (;;) {
@@ -54,7 +65,9 @@ await step(p, `${A} signs up and the dock opens as ${A}`, async () => {
         await page.click('#welcome:not([hidden]) [data-do="sign-in"]');
         await carryOn(p, A, entered, 90000);
     }
-    await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
+    // The dock is A's: its bar has the network's button, behind which the apps are.
+    await page.waitForSelector("#net", { timeout: T });
+    if (!(await entered())) throw new Error(`the dock is not open as ${A}`);
     return quiet ? "entered by itself" : "after pressing Sign in";
 });
 
@@ -63,8 +76,12 @@ await step(p, "the wallet, from the dock: its own page in a frame, the account's
     const f = frameOf(page, "tokens");
     await f.locator('[data-testid="token-name"]', { hasText: NETWORK_TOKEN }).first().waitFor({ timeout: T });
     await f.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
-    // The 100.0000 welcome waits (the account has not accepted the token yet).
-    await f.getByText(/100\.0000 waiting from @genesis/).first().waitFor({ timeout: T });
+    // The invite's gift is the account's own (the sign-up accepted the token and took it: gofractally/psibase#2532):
+    // 100.0000 on the token's row, and nothing waits.
+    const row = f.locator('[data-testid="token-row"]', { has: f.locator('[data-testid="token-name"]', { hasText: NETWORK_TOKEN }) }).first();
+    await row.locator('[data-testid="token-amount"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: T });
+    check(!(await row.locator('[data-testid="token-waiting"]').count()), "the token's row says something waits");
+    check(!(await f.getByText(/waiting from @genesis/).count()), "the wallet says a payment waits from genesis");
     // WHOSE SUPERVISOR: the dock's one. The wallet's page makes none.
     const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => new URL(x.url() || "about:blank").host.split(".")[0]);
     check(!own.includes("supervisor"), `the wallet's page made frames of its own: ${own.join(", ")}`);
@@ -110,18 +127,15 @@ const inWallet = async (flow) => {
 };
 const SHORT = 15000;
 
-await step(p, "in the frame, the person accepts the network token and claims the welcome (one press and its form): the balance is 100.0000", async () => {
+await step(p, "in the frame, the network token's own screen: the balance is 100.0000, and the person is asked to accept nothing and claim nothing", async () => {
     return inWallet(async (f) => {
         await f.getByRole("link", { name: "Wallet" }).first().click({ timeout: SHORT });
         await f.locator('[data-testid="token-name"]', { hasText: NETWORK_TOKEN }).first().click({ timeout: SHORT });
-        const balance = f.locator('[data-testid="token-balance"]').getByText("100.0000", { exact: true });
-        if (!(await balance.isVisible().catch(() => false))) {
-            await f.getByRole("button", { name: `Accept ${NETWORK_TOKEN}'s terms to claim` }).first().click({ timeout: SHORT });
-            await f.getByRole("button", { name: "Accept token and claim" }).click({ timeout: SHORT });
-        }
-        await balance.waitFor({ timeout: T / 2 });
+        await f.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: T / 2 });
+        check(!(await f.locator('[data-testid="accept-token"]').count()), "the wallet asks the new account to accept the network's token");
+        check(!(await f.locator('[data-testid="waiting-to-claim"]').count()), "the wallet says something waits to be claimed");
         await shot("dock-wallet-claimed");
-        return `100.0000 ${NETWORK_TOKEN} in the balance`;
+        return `${WELCOME} ${NETWORK_TOKEN} in the balance`;
     });
 }, false);
 
