@@ -4336,6 +4336,23 @@ fn the_bridge_says_of_a_token_what_this_chain_holds_and_nothing_it_does_not_know
     for none in ["nosuch", "", "   ", &"x".repeat(40)] {
         assert_eq!(about(&mut host, none), About::default());
     }
+    // A BRIDGE TOKEN BY THE NAME THE BRIDGE GAVE IT, as the wallet's link to its terms has it
+    // (`https://bridge.<network>/token/alpha-psi/terms` for the token the wallet calls `bridge.alpha-psi`): the
+    // word is the bridge's own name of a token. (The fault, met in the browser: the word handed to the wallet as
+    // a person types one, which reads it as the token `alpha-psi` of an account `alpha-psi`, so the page the
+    // wallet's own link opens said "no such token".)
+    host.tokens.push(token(14, "bridge.alpha-psi", true, true));
+    host.wrapped.push((there(), 1, 14));
+    let named = about(&mut host, "alpha-psi");
+    assert_eq!(
+        (named.exists, named.bridged, named.token, named.token_name.as_str(), named.home_token),
+        (true, true, 14, "bridge.alpha-psi", 1)
+    );
+    // (A word under which the bridge has no token is still read as the wallet reads it: `cfe` above.)
+    assert_eq!(logic::named_by_bridge("alpha-psi").as_deref(), Some("bridge.alpha-psi"));
+    for as_typed in ["12", "#12", "alice.gold", "alice.#7", "", "Gold", "two words", &"x".repeat(19)] {
+        assert_eq!(logic::named_by_bridge(as_typed), None, "{as_typed}");
+    }
     // NOBODY NEED BE SIGNED IN, and nothing is signed.
     host.nothing_signed();
     let mut out = Host::start_as("");

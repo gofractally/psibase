@@ -1656,8 +1656,18 @@ impl ApiHandler for Bridge {
         if named.is_empty() || named.len() > 37 {
             return Ok(About::default());
         }
-        let Some(info) = the_wallet().find_token(named).await? else {
-            return Ok(About::default());
+        // (A word in this address is the bridge's own name of a token
+        // first: `logic::named_by_bridge`.)
+        let of_the_bridge = match logic::named_by_bridge(&named) {
+            Some(label) => the_wallet().find_token(label).await?,
+            None => None,
+        };
+        let info = match of_the_bridge {
+            Some(info) => info,
+            None => match the_wallet().find_token(named).await? {
+                Some(info) => info,
+                None => return Ok(About::default()),
+            },
         };
         let mut about = About {
             exists: true,
