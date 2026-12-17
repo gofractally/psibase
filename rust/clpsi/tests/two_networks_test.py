@@ -13,7 +13,7 @@ on `open`, alice (another key) and bob on `closed`, and checks:
       home's own session; `whoami` lists both; the home's own is untouched
   N2  nobody signed in on the other network: `clpsi send` sends, says so
       plainly, prints the link, and tries nothing there
-  N3  signed in on both: `clpsi send 10 PSI to bob@closed…` says where from
+  N3  signed in on both: `clpsi send 10 psi to bob@closed…` says where from
       and where to first, asks once (the first time: naming the network's
       address and the name it has confirmed), and ends "Arrived on …"
   N4  the second send to that network asks only "Send?"; `--yes` asks nothing
@@ -201,7 +201,7 @@ def run(home):
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', home.dir + '/bob.pem'], check=True, capture_output=True)
     subprocess.run(['openssl', 'pkey', '-in', home.dir + '/bob.pem', '-pubout', '-out', home.dir + '/bob.pub'], check=True, capture_output=True)
     psibase('closed', 'create', '-k', home.dir + '/bob.pub', bob)
-    # Something to send: the network's own token, PSI, as a new account is welcomed with.
+    # Something to send: the network's own token, psi, as a new account is welcomed with.
     token = int(open(DIR['open'] + '/psi-token').read().strip())
     psibase('open', 'push', '-', stdin=json.dumps([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer', 'data': {
         'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''}, 'to': {'trustee': alice, 'beneficiary': alice, 'kind': 0, 'tag': ''},
@@ -215,12 +215,12 @@ def run(home):
 
     print('N2  nobody signed in on the other network')
     to_bob = '%s@%s' % (bob, there)
-    code, shown = home.run('send', '1', 'PSI', 'to', to_bob, '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', to_bob, '--yes')
     said = lines_of(shown)
-    check(said[0] == 'From %s on %s to %s on %s: 1 PSI' % (alice, here, bob, there), 'the first line says where from, where to and what', shown)
+    check(said[0] == 'From %s on %s to %s on %s: 1 psi' % (alice, here, bob, there), 'the first line says where from, where to and what', shown)
     check(any(re.fullmatch(r'You have not sent to %s from here before\. To %s, which calls itself "closed[a-z-]*"\.' % (re.escape(there), re.escape(there)), line) for line in said),
           'a network not sent to before is named: its address and the name it has confirmed', shown)
-    check('Sent 1 PSI to %s.' % to_bob in said, 'it is sent', shown)
+    check('Sent 1 psi to %s.' % to_bob in said, 'it is sent', shown)
     check('You are not signed in on %s in this terminal, so it waits there.' % there in said, 'and clpsi says plainly that nobody is signed in there', shown)
     at = said.index('It arrives when somebody with an account on %s opens:' % there)
     check(said[at + 1].strip().startswith('https://bridge.%s/receive?from=' % there) and '&n=' in said[at + 1] and '&body=' in said[at + 1],
@@ -248,42 +248,42 @@ def run(home):
 
     print('N3  signed in on both: it arrives by itself')
     # (A second network is asked about once more here only because N2's yes was `--yes`: that is a yes too.)
-    code, shown = home.run('send', '10', 'PSI', 'to', to_bob, stdin='y\ny\n')
+    code, shown = home.run('send', '10', 'psi', 'to', to_bob, stdin='y\ny\n')
     said = lines_of(shown)
-    check(said[0] == 'From %s on %s to %s on %s: 10 PSI' % (alice, here, bob, there), 'the first line says where from, where to and what', shown)
+    check(said[0] == 'From %s on %s to %s on %s: 10 psi' % (alice, here, bob, there), 'the first line says where from, where to and what', shown)
     check('Your account %s on %s completes the delivery.' % (alice, there) in said, 'it says whose account finishes it there', shown)
     check(shown.count('Send? [y/N]') == 1, 'it asks once', shown)
     check('Your wallet asks: ' in shown and shown.count('Approve? [y/N]') == 1, 'the wallet\'s own question is shown in the wallet\'s words, and answered at the terminal', shown)
-    check('Sent 10 PSI to %s.' % to_bob in said, 'it is sent', shown)
+    check('Sent 10 psi to %s.' % to_bob in said, 'it is sent', shown)
     check(said[-1] == 'Arrived on %s.' % there and code == 0, 'and it ends: Arrived on %s.' % there, shown)
     check('You have not sent to' not in shown, 'a network sent to before is not introduced again', shown)
     plain(shown)
 
     print('N4  --yes asks nothing; --details says more')
-    code, shown = home.run('send', '2', 'PSI', to_bob, '--yes', '--details')
+    code, shown = home.run('send', '2', 'psi', to_bob, '--yes', '--details')
     said = lines_of(shown)
-    check(said[0].startswith('From %s on %s to %s on %s: 2 PSI' % (alice, here, bob, there)) and 'Send?' not in shown, 'with --yes the first line is still said, and nothing is asked', shown)
+    check(said[0].startswith('From %s on %s to %s on %s: 2 psi' % (alice, here, bob, there)) and 'Send?' not in shown, 'with --yes the first line is still said, and nothing is asked', shown)
     check('Arrived on %s.' % there in said and code == 0, 'it arrives (written without "to")', shown)
     check(any(line.startswith('details: transaction ') for line in said) and any(line.startswith('details: transfer ') for line in said), '--details adds the transaction and the transfer', shown)
-    code, shown = home.run('send', '1', 'PSI', 'to', to_bob, stdin='n\n')
-    check(code != 0 and lines_of(shown)[-1].endswith('Nothing was sent.') and 'Sent 1 PSI' not in shown, 'a no sends nothing', shown)
+    code, shown = home.run('send', '1', 'psi', 'to', to_bob, stdin='n\n')
+    check(code != 0 and lines_of(shown)[-1].endswith('Nothing was sent.') and 'Sent 1 psi' not in shown, 'a no sends nothing', shown)
 
     print('N5  what is refused, in words')
-    code, shown = home.run('send', '1', 'PSI', 'to', to_bob, '--from', '%s@%s' % (bob, there), '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', to_bob, '--from', '%s@%s' % (bob, there), '--yes')
     check(code != 0 and 'this terminal is signed in on %s as %s, not as %s' % (there, alice, bob) in shown and 'clpsi login %s --network %s' % (bob, there) in shown,
           '--from an account this terminal is not signed in as: refused, with what to run', shown)
-    code, shown = home.run('send', '1', 'PSI', 'to', to_bob, '--from', '%s@third.example' % alice, '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', to_bob, '--from', '%s@third.example' % alice, '--yes')
     check(code != 0 and 'this terminal is not signed in on third.example' in shown and 'clpsi login <account> --network third.example' in shown,
           '--from a network this terminal is not signed in on: refused, with what to run', shown)
-    code, shown = home.run('send', '1', 'PSI', 'to', '%s@%s' % (bob, here), '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', '%s@%s' % (bob, here), '--yes')
     check(code != 0 and 'is on the network you send from' in shown and 'clpsi tokens' in shown, 'the same network: an ordinary transfer, and the wallet is named', shown)
-    code, shown = home.run('send', '1', 'PSI', 'to', bob, '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', bob, '--yes')
     check(code != 0 and 'name@network' in shown, 'a receiver without a network: how it is written', shown)
-    code, shown = home.run('send', '1', 'PSI', 'to', '%s@nowhere.localhost:1' % bob, '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', '%s@nowhere.localhost:1' % bob, '--yes')
     check(code != 0 and 'nowhere.localhost:1 could not be found from %s' % here in shown and 'Sent' not in shown, 'an address that is no network: nothing is sent', shown)
-    # From the other network: its own session is the source. (Nothing of PSI is hers there: the refusal is the wallet's or the bridge's, after the first line.)
-    code, shown = home.run('send', '1', 'PSI', 'to', '%s@%s' % (alice, here), '--from', '%s@%s' % (alice, there), '--yes')
-    check(lines_of(shown)[0] == 'From %s on %s to %s on %s: 1 PSI' % (alice, there, alice, here), '--from the session beside: the source is the other network', shown)
+    # From the other network: its own session is the source. (Nothing of psi is hers there: the refusal is the wallet's or the bridge's, after the first line.)
+    code, shown = home.run('send', '1', 'psi', 'to', '%s@%s' % (alice, here), '--from', '%s@%s' % (alice, there), '--yes')
+    check(lines_of(shown)[0] == 'From %s on %s to %s on %s: 1 psi' % (alice, there, alice, here), '--from the session beside: the source is the other network', shown)
 
     print('N7  the bridge\'s full-screen view')
     view(home, alice, bob, here, there)
@@ -292,7 +292,7 @@ def run(home):
     shown = home.ok('logout', '--network', there)
     check(shown.strip() == 'signed out of %s (was %s)' % (there, alice), 'signed out there', shown)
     check(lines_of(home.ok('whoami')) == ['%s on %s' % (alice, API['open'])] and not os.path.exists(side), 'the home\'s own session stays')
-    code, shown = home.run('send', '1', 'PSI', 'to', to_bob, '--yes')
+    code, shown = home.run('send', '1', 'psi', 'to', to_bob, '--yes')
     check(code == 0 and 'You are not signed in on %s in this terminal, so it waits there.' % there in shown and 'Arrived' not in shown, 'and a send waits there again, said plainly', shown)
 
 
@@ -304,7 +304,7 @@ def plain(shown):
 
 
 def claim_welcome(home, name):
-    """The account accepts PSI and claims what the treasury sent it, through its wallet (as wallet_test.py claims a welcome)."""
+    """The account accepts psi and claims what the treasury sent it, through its wallet (as wallet_test.py claims a welcome)."""
     page = {'page': {'first': 20}}
     mine = []
     for _ in range(60):
@@ -313,7 +313,7 @@ def claim_welcome(home, name):
         if mine:
             break
         time.sleep(0.5)
-    check(len(mine) == 1, '%s: 100 PSI from the treasury wait for her' % name)
+    check(len(mine) == 1, '%s: 100 psi from the treasury wait for her' % name)
     home.ok('call', 'tokens', 'accept', json.dumps({'token': mine[0]['token_id'], 'creditor': 'prod', 'tag': mine[0]['tag'], 'memo': ''}), '--yes')
     home.ok('call', 'tokens', 'set_token_state', json.dumps({'token': mine[0]['token_id'], 'state': 'accept'}), '--yes')
 
@@ -329,13 +329,13 @@ def view(home, alice, bob, here, there):
     # A network not said yes to from the VIEW's side: forget the yes of the sends above, so that clpsi's own question is seen.
     os.remove(home.dir + '/home/networks/sent-to.json')
     to = '%s@%s' % (bob, there)
-    keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on_' + there, 'dump'])
+    keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:psi', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on_' + there, 'dump'])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys', keys, timeout=300)
     check('Finish what you send to %s, which calls itself "closed' % there in shown and 'as your account %s there?' % alice in shown,
           'the view\'s send: clpsi itself asks, once, naming the address and the confirmed name', shown[-6000:])
     check('Arrived on %s.' % there in shown, 'and the view shows: Arrived on %s.' % there, shown[-6000:])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys',
-                           ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:1', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Arrived_on_' + there, 'dump']), timeout=300)
+                           ' '.join(['until:send', 's', 'until:Enter_send', 'text:psi', 'Tab', 'text:1', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Arrived_on_' + there, 'dump']), timeout=300)
     check('Arrived on %s.' % there in shown and 'Finish what you send' not in shown, 'a second send from the view arrives with no question', shown[-6000:])
 
 

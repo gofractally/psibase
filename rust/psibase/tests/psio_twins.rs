@@ -905,7 +905,7 @@ fn rust_views_name_parameters_as_the_implementation_does() {
         "producers" => producers, "setcode" => setcode, "sites" => sites, "transact" => transact,
         "verify-bls" => verify_bls, "verify-br1" => verify_br1, "verify-k1" => verify_k1, "verify-r1" => verify_r1, "x-admin" => x_admin, "x-db" => x_db, "x-http" => x_http,
         "x-keys" => x_keys, "x-packages" => x_packages, "x-sites" => x_sites,
-        "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx, "symbol" => symbol,
+        "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx,
         "tokens" => tokens, "vserver" => virtual_server, "wsauth" => ws_auth,
     }
 

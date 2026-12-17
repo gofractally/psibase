@@ -120,7 +120,6 @@ mod tests {
             issued: 0,
             retired: 0,
             max_issued: 1,
-            symbol: AccountNumber::new(0),
             cancelled,
         }
     }

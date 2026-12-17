@@ -3,7 +3,7 @@
 # boot gave the producer (as tools/tokens-demo/fuel.sh). Billing is on
 # there: an account pays for the transactions whose first action it sends.
 #
-#   fuel.sh <build-dir> <chain-dir> <host> <account> [amount in ten-thousandths of PSI, default 1000000000]
+#   fuel.sh <build-dir> <chain-dir> <host> <account> [amount in ten-thousandths of psi, default 1000000000]
 set -euo pipefail
 BUILD=${1:?usage: fuel.sh <build-dir> <chain-dir> <host> <account> [amount]}
 DIR=${2:?usage: fuel.sh <build-dir> <chain-dir> <host> <account> [amount]}

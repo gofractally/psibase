@@ -59,7 +59,7 @@ addEventListener("message", async (event) => {
         const [wasm, schema] = await Promise.all(["/stand-in/view.wasm", "/stand-in/schema"].map((u) => fetch(u).then((x) => x.arrayBuffer()).then((b) => new Uint8Array(b))));
         say(r.channel, { kind: "view-module", id: r.id, ok: true, wasm, schema });
     } else if (r.action === "call") {
-        const json = { network: JSON.stringify({ user: "alice", chain: "c0ffee", block: 4321, live: true }), watch: "null", cards: page([{ app: "tokens", title: "Wallet", lines: ["96.5000 PSI"], notice: "", described: true }]), apps: page([]) }[r.method];
+        const json = { network: JSON.stringify({ user: "alice", chain: "c0ffee", block: 4321, live: true }), watch: "null", cards: page([{ app: "tokens", title: "Wallet", lines: ["96.5000 psi"], notice: "", described: true }]), apps: page([]) }[r.method];
         say(r.channel, json === undefined ? { kind: "reply", id: r.id, ok: false, source: "host", code: "no-method", message: "no such method" } : { kind: "reply", id: r.id, ok: true, json });
         if (r.method === "cards") setTimeout(() => say(r.channel, { kind: "event", session: 1, name: "head_changed", json: JSON.stringify({ block: 4322, live: true }) }), 300);
     }
@@ -125,7 +125,7 @@ const check = (ok, what) => {
 
 await step("the page starts, and the terminal shows the landing page's own view inside clpsi's frame", async () => {
     await page.goto(`${CLI}/`);
-    const text = await until((t) => t.includes("Your apps") && t.includes("96.5000 PSI"), "the landing page with the wallet's card");
+    const text = await until((t) => t.includes("Your apps") && t.includes("96.5000 psi"), "the landing page with the wallet's card");
     const lines = text.split("\n");
     check(/^ clpsi {2}www │ alice @ stand-in\.example/.test(lines[0]), `the title bar: ${lines[0]}`);
     check(text.includes("signed in as alice") && /1 {2}Wallet +tokens/.test(text), `the cards:\n${text}`);

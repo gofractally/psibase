@@ -1190,7 +1190,7 @@ const runFlow = async (f, newContext, profile) => {
             // sign-up accepts nothing for it (gofractally/psibase#2404):
             // its 100 of the network's token wait, held by genesis, until
             // it accepts the token and claims them, here, in the wallet.
-            const psiRow = page.locator('main [data-testid="token-row"]', { hasText: "PSI" }).first();
+            const psiRow = page.locator('main [data-testid="token-row"]', { hasText: "psi" }).first();
             await psiRow.waitFor({ timeout: TIMEOUT });
             await claimWelcome(page, { root: ROOT, psi: Number(await psiRow.getAttribute("data-token")) });
             await w.idle();

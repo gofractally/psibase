@@ -92,8 +92,10 @@ mod service {
     struct TokenFacts {
         id: u32,
         precision: u8,
-        /// The token's symbol; empty if it has none.
-        symbol: String,
+        /// What the token is called: its issuer's name of it (the tokens
+        /// service's `label`: "alice.GOLD"; "alice.#7" while its issuer
+        /// has not named it).
+        label: String,
         cancelled: bool,
         /// The token is run by its issuer's contract: its issuer may
         /// answer some of the token service's actions itself.
@@ -180,15 +182,17 @@ mod service {
         }
     }
 
+    /// What a token is called, by the tokens service's rule (its query
+    /// type `Token.label`, `psibase::services::token_types::label`).
+    fn token_label(id: u32, issuer: AccountNumber) -> String {
+        psibase::services::tokens::label_of(id, issuer)
+    }
+
     fn token_facts(id: u32) -> Option<TokenFacts> {
         tokens::Wrapper::call().getToken(id).map(|t| TokenFacts {
             id,
             precision: t.precision,
-            symbol: if t.symbol.value == 0 {
-                String::new()
-            } else {
-                t.symbol.to_string()
-            },
+            label: token_label(id, t.issuer),
             cancelled: t.cancelled != 0,
             issuer_run: t.may_proxy != 0,
         })

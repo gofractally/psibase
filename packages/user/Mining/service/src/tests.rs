@@ -1069,13 +1069,13 @@ fn the_proofs_of_an_account_add_up_in_one_row_and_no_token_moves(
     chain.finish_block();
     let answer: serde_json::Value = chain.graphql(
         MINING,
-        r#"query { a: earned(account: "alice") { account token amount precision tokenName } d: earned(account: "dave") { account token amount precision tokenName } rules { holds owed } }"#,
+        r#"query { a: earned(account: "alice") { account token amount precision tokenLabel } d: earned(account: "dave") { account token amount precision tokenLabel } rules { holds owed } }"#,
     )?;
     assert_eq!(
         answer["data"],
         serde_json::json!({
-            "a": { "account": "alice", "token": m.token, "amount": "600", "precision": 2, "tokenName": "" },
-            "d": { "account": "dave", "token": 0, "amount": "0", "precision": 0, "tokenName": "" },
+            "a": { "account": "alice", "token": m.token, "amount": "600", "precision": 2, "tokenLabel": format!("mint.#{}", m.token) },
+            "d": { "account": "dave", "token": 0, "amount": "0", "precision": 0, "tokenLabel": "" },
             "rules": { "holds": (before.2 - 1000).to_string(), "owed": "1000" },
         })
     );

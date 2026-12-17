@@ -112,7 +112,7 @@ pub fn work_from(data: &Value, user: &str, account: AccountNumber) -> Result<Wor
         commitment: computed,
         pot: number(rules, "pot")?,
         precision: number(rules, "precision")? as u8,
-        token_name: rules["tokenName"].as_str().unwrap_or_default().to_string(),
+        token_label: rules["tokenLabel"].as_str().unwrap_or_default().to_string(),
         window_blocks: number(rules, "windowBlocks")? as u32,
         proof_blocks: number(rules, "proofBlocks")? as u32,
     })
@@ -153,7 +153,7 @@ fn change(with: impl FnOnce(&mut Picture)) {
 /// The subscription's query: what `account` has earned, and the token a
 /// window pays in, each with how its amounts are shown.
 pub fn earned_query(account: AccountNumber) -> String {
-    format!("query {{ earned(account: \"{account}\") {{ token amount precision tokenName }} rules {{ token precision tokenName }} }}")
+    format!("query {{ earned(account: \"{account}\") {{ token amount precision tokenLabel }} rules {{ token precision tokenLabel }} }}")
 }
 
 /// A token's details out of an answer's `earned` or `rules`.
@@ -163,7 +163,7 @@ fn token_of(value: &Value) -> Option<(u32, u8, String)> {
         (
             token,
             value["precision"].as_u64().unwrap_or(0) as u8,
-            value["tokenName"].as_str().unwrap_or_default().to_string(),
+            value["tokenLabel"].as_str().unwrap_or_default().to_string(),
         )
     })
 }
@@ -183,7 +183,7 @@ fn answered(data: &Value) -> Result<()> {
             amount,
             token: shown.0,
             precision: shown.1,
-            token_name: shown.2,
+            token_label: shown.2,
             claiming: p.earned.claiming && amount > 0,
         };
         p.tokens = tokens;
@@ -241,7 +241,7 @@ async fn heard(account: AccountNumber, token: u32, amount: u64) {
         } else if let Some((token, precision, name)) = details {
             p.earned.token = token;
             p.earned.precision = precision;
-            p.earned.token_name = name;
+            p.earned.token_label = name;
         }
     });
 }
@@ -357,7 +357,7 @@ impl ApiHandler for Mining {
     async fn work(&self) -> Result<Work> {
         own_view_only()?;
         let (user, account) = signed_in()?;
-        let query = format!("query {{ rules {{ pot precision tokenName windowBlocks proofBlocks }} noteDue work(account: \"{account}\") {{ chainId blockId blockNum window target commitment freshThrough }} }}");
+        let query = format!("query {{ rules {{ pot precision tokenLabel windowBlocks proofBlocks }} noteDue work(account: \"{account}\") {{ chainId blockId blockNum window target commitment freshThrough }} }}");
         let data = ask(query.clone()).await?;
         if data["noteDue"].as_bool() != Some(true) {
             return work_from(&data, &user, account);

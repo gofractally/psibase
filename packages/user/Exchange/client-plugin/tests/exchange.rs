@@ -12,7 +12,7 @@ use psibase_client_plugin::{Connection, Page};
 
 const VIEW: &str = "exchange/view";
 
-const MARKET: &str = r#"{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","vaultBase":"0","vaultQuote":"0","debtBase":"0","debtQuote":"0","lendingBase":"0","lendingQuote":"0","maturity":"1800000000","marginEnabled":false,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":true,"baseToken":{"id":2,"precision":8,"symbol":"btc","issuer":"btc-issuer"},"quoteToken":{"id":3,"precision":4,"symbol":"usd","issuer":"usd-issuer"}}"#;
+const MARKET: &str = r#"{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","vaultBase":"0","vaultQuote":"0","debtBase":"0","debtQuote":"0","lendingBase":"0","lendingQuote":"0","maturity":"1800000000","marginEnabled":false,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":true,"baseToken":{"id":2,"precision":8,"issuer":"btc-issuer"},"quoteToken":{"id":3,"precision":4,"issuer":"usd-issuer"}}"#;
 
 fn side(levels: &[(u64, u64)], more: bool) -> String {
     let edges: Vec<String> = levels
@@ -23,6 +23,23 @@ fn side(levels: &[(u64, u64)], more: bool) -> String {
         r#"{{"edges":[{}],"pageInfo":{{"hasNextPage":{more},"hasPreviousPage":false}}}}"#,
         edges.join(",")
     )
+}
+
+/// HOW THE WALLET'S STAND-IN CALLS A TOKEN (its `TokenInfo::label`, which
+/// the exchange shows as given); none: the wallet has no record of it.
+fn called(token: u32) -> Option<&'static str> {
+    [
+        (2, "BTC"),
+        (3, "USD"),
+        (4, "B4"),
+        (5, "Q5"),
+        (7, "OWN"),
+        (9, "OLD"),
+        (15, "ABC"),
+    ]
+    .iter()
+    .find(|(id, _)| *id == token)
+    .map(|(_, label)| *label)
 }
 
 /// THE STAND-IN FOR THE WALLET'S PLUGIN, answering as the tokens client
@@ -101,6 +118,16 @@ fn wallet_answers(e: &Envelope) {
     });
     let fail =
         |words: &str| broker::reply(plugin, e.request, ERROR, psio::to_pssz(&words.to_string()));
+    // How a token is called is answered to anybody, whatever the grant.
+    if e.method == "token" {
+        let id = psio::from_pssz::<(u32,)>(&e.body).unwrap().0;
+        let info = called(id).map(|label| tokens_client_api::TokenInfo {
+            id,
+            label: label.to_string(),
+            ..Default::default()
+        });
+        return broker::reply(plugin, e.request, OK, psio::to_pssz(&info));
+    }
     match (w.grant, e.method.as_str()) {
         ("" | "off", _) => fail("no such method"),
         (_, "request_read") if w.on_request.is_empty() => fail(NEEDS_USER),
@@ -122,7 +149,7 @@ fn wallet_answers(e: &Envelope) {
                 .iter()
                 .map(|(token, units)| OwnBalance {
                     token_id: *token,
-                    symbol: format!("t{token}"),
+                    label: format!("t{token}"),
                     precision: 4,
                     balance: format!("{}.{:04}", units / 10_000, units % 10_000),
                 })
@@ -851,7 +878,7 @@ fn what_another_app_is_answered_says_nothing_of_the_user() {
                     broker::reply(plugin, asked.request, OK, psio::to_pssz(&None::<Vec<u8>>));
                     sent()
                 }
-                "read" => answer(asked.request, r#"{"funds":[{"token":2,"held":"100000000"}],"t2":{"id":2,"precision":8,"symbol":"BTC"}}"#.to_string(), 41),
+                "read" => answer(asked.request, r#"{"funds":[{"token":2,"held":"100000000"}],"t2":{"id":2,"precision":8,"issuer":"btc-issuer"}}"#.to_string(), 41),
                 other => panic!("the estimate asked the host for {other}: {asked:?}"),
             };
         }
@@ -1314,7 +1341,7 @@ fn a_ticket_is_laid_out_by_the_plugin_and_a_number_as_typed_is_read_by_it() {
     );
     let out = answer(
         request,
-        r#"{"funds":[{"token":3,"held":"1000000000","opened":true,"frozen":false,"owed":"0","short":"0"}],"t3":{"id":3,"precision":4,"symbol":"USD","issuer":"usd-issuer","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#.to_string(),
+        r#"{"funds":[{"token":3,"held":"1000000000","opened":true,"frozen":false,"owed":"0","short":"0"}],"t3":{"id":3,"precision":4,"issuer":"usd-issuer","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#.to_string(),
         40,
     );
     let estimate: api::Estimate = reply_to(&out, 4).unwrap();
@@ -1450,7 +1477,7 @@ fn a_deposit_of_a_cancelled_token_is_refused_before_the_wallet_is_asked() {
         query.contains("tokenOffered(id:9)") && query.contains("refused"),
         "{query}"
     );
-    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":9,"precision":4,"symbol":"old","issuer":"bank","firm":false,"settings":0,"proxies":0,"mayProxy":0,"refused":"the exchange does not hold a cancelled token"}}"#.to_string(), 40);
+    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":9,"precision":4,"issuer":"bank","firm":false,"settings":0,"proxies":0,"mayProxy":0,"refused":"the exchange does not hold a cancelled token"}}"#.to_string(), 40);
     assert_eq!(
         reply_to::<api::Receipt>(&out, 1).unwrap_err(),
         "OLD was cancelled by its issuer: the exchange does not take it up."
@@ -1463,7 +1490,7 @@ fn a_deposit_of_a_cancelled_token_is_refused_before_the_wallet_is_asked() {
     // a transaction is opened (the offer and the wallet's transfer go into it).
     let out = ask(2, "deposit", psio::to_pssz(&(8u32, 5u64, String::new())));
     let (request, _) = the_read(&out);
-    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":8,"precision":4,"symbol":"own","issuer":"mint","firm":false,"settings":16,"proxies":1,"mayProxy":9,"refused":""}}"#.to_string(), 40);
+    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":8,"precision":4,"issuer":"mint","firm":false,"settings":16,"proxies":1,"mayProxy":9,"refused":""}}"#.to_string(), 40);
     assert!(
         out.iter().any(|e| e.to == HOST && e.method == "tx_open"),
         "{out:?}"
@@ -1471,16 +1498,9 @@ fn a_deposit_of_a_cancelled_token_is_refused_before_the_wallet_is_asked() {
 }
 
 /// A token as the node answers it, with what its issuer has a say over.
-fn token_json(
-    id: u32,
-    symbol: &str,
-    issuer: &str,
-    settings: u8,
-    proxies: u8,
-    may_proxy: u8,
-) -> String {
+fn token_json(id: u32, issuer: &str, settings: u8, proxies: u8, may_proxy: u8) -> String {
     format!(
-        r#"{{"id":{id},"precision":4,"symbol":"{symbol}","issuer":"{issuer}","firm":{},"settings":{settings},"proxies":{proxies},"mayProxy":{may_proxy},"refused":""}}"#,
+        r#"{{"id":{id},"precision":4,"issuer":"{issuer}","firm":{},"settings":{settings},"proxies":{proxies},"mayProxy":{may_proxy},"refused":""}}"#,
         settings & 7 == 7 && may_proxy == 0
     )
 }
@@ -1499,14 +1519,14 @@ fn a_token_says_what_its_issuer_has_a_say_over_and_where_its_terms_are() {
         .unwrap()
     };
     // No view said where it is: the site and the path.
-    let plain = read(1, 5, token_json(5, "abc", "bank", 0, 0, 0));
+    let plain = read(1, 15, token_json(15, "bank", 0, 0, 0));
     assert_eq!(
         plain.say,
         "ABC: its issuer bank can take it from any address, freeze addresses and cancel the token"
     );
     assert_eq!(
         (plain.terms_url.as_str(), plain.proxied),
-        ("bank /token/abc/terms", false)
+        ("bank /token/15/terms", false)
     );
     // A page says its own address: the links are whole, on the issuer's site.
     assert!(ask(
@@ -1516,23 +1536,23 @@ fn a_token_says_what_its_issuer_has_a_say_over_and_where_its_terms_are() {
     )
     .iter()
     .any(|e| e.in_reply_to == Some(2) && e.method == OK));
-    let firm = read(3, 6, token_json(6, "", "genesis", 7, 0, 0));
+    let firm = read(3, 6, token_json(6, "psi", 7, 0, 0));
     assert_eq!(
         firm.say,
-        "#6: its issuer genesis has given up taking, freezing and cancelling"
+        "#6: its issuer psi has given up taking, freezing and cancelling"
     );
     assert_eq!(
-        firm.terms_url, "https://genesis.psibase.example:8443/token/6/terms",
-        "a token with no symbol is named by its number"
+        firm.terms_url, "https://psi.psibase.example:8443/token/6/terms",
+        "a token's terms are at its number"
     );
-    let run = read(4, 7, token_json(7, "own", "mint", 16, 1, 15));
+    let run = read(4, 7, token_json(7, "mint", 16, 1, 15));
     assert_eq!(
         run.say,
         "OWN: its issuer mint can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it, set-up and balances"
     );
     assert_eq!(
         (run.terms_url.as_str(), run.proxied),
-        ("https://mint.psibase.example:8443/token/own/terms", true)
+        ("https://mint.psibase.example:8443/token/7/terms", true)
     );
     // What is not an address of a site is not taken for one.
     assert!(ask(
@@ -1543,8 +1563,8 @@ fn a_token_says_what_its_issuer_has_a_say_over_and_where_its_terms_are() {
     .iter()
     .any(|e| e.in_reply_to == Some(5)));
     assert_eq!(
-        read(6, 8, token_json(8, "abc", "bank", 0, 0, 0)).terms_url,
-        "bank /token/abc/terms"
+        read(6, 15, token_json(15, "bank", 0, 0, 0)).terms_url,
+        "bank /token/15/terms"
     );
 }
 
@@ -1609,7 +1629,7 @@ fn a_ticket_of_a_token_whose_terms_are_not_accepted_is_its_terms_link() {
     let held_back = form(2, &buy);
     assert_eq!(held_back.problem, "Accept BTC's terms to trade it.");
     assert_eq!(held_back.link_text, "Read and accept BTC's terms");
-    assert_eq!(held_back.link, "btc-issuer /token/btc/terms");
+    assert_eq!(held_back.link, "btc-issuer /token/2/terms");
     // The estimate says the same and nothing is sent.
     let estimate: api::Estimate =
         reply_to(&ask(3, "estimate", psio::to_pssz(&(buy.clone(),))), 3).unwrap();
@@ -1673,7 +1693,7 @@ fn a_ticket_of_a_token_whose_terms_are_not_accepted_is_its_terms_link() {
     );
     assert_eq!(
         (rejected.link_text.as_str(), rejected.link.as_str()),
-        ("USD's terms", "usd-issuer /token/usd/terms")
+        ("USD's terms", "usd-issuer /token/3/terms")
     );
 
     // NO GRANT: nothing is held back; the ticket says what the exchange
@@ -1696,7 +1716,7 @@ fn a_ticket_of_a_token_whose_terms_are_not_accepted_is_its_terms_link() {
     assert_eq!(
         (unseen.link.as_str(), unseen.ask.as_str()),
         (
-            "btc-issuer /token/btc/terms",
+            "btc-issuer /token/2/terms",
             "Let the exchange read your balances"
         )
     );
@@ -1756,17 +1776,17 @@ fn three_markets() -> String {
         MARKET
             .replace(r#""id":"7""#, &format!(r#""id":"{id}""#))
             .replace(
-                r#""baseToken":{"id":2,"precision":8,"symbol":"btc","issuer":"btc-issuer"}"#,
+                r#""baseToken":{"id":2,"precision":8,"issuer":"btc-issuer"}"#,
                 &format!(
                     r#""baseToken":{}"#,
-                    token_json(base, &format!("b{base}"), "bank", 0, 0, 0)
+                    token_json(base, "bank", 0, 0, 0)
                 ),
             )
             .replace(
-                r#""quoteToken":{"id":3,"precision":4,"symbol":"usd","issuer":"usd-issuer"}"#,
+                r#""quoteToken":{"id":3,"precision":4,"issuer":"usd-issuer"}"#,
                 &format!(
                     r#""quoteToken":{}"#,
-                    token_json(quote, &format!("q{quote}"), "bank", 7, 0, 0)
+                    token_json(quote, "bank", 7, 0, 0)
                 ),
             )
     };
@@ -1863,7 +1883,7 @@ fn what_the_grant_gives_is_used_on_the_device_and_never_sent_anywhere() {
             read.request,
             format!(
                 r#"{{"token":{}}}"#,
-                token_json(3, "usd", "usd-issuer", 7, 0, 0)
+                token_json(3, "usd-issuer", 7, 0, 0)
             ),
             41,
         );
@@ -1918,7 +1938,7 @@ fn what_the_grant_gives_is_used_on_the_device_and_never_sent_anywhere() {
             read.request,
             format!(
                 r#"{{"funds":[{{"token":3,"held":"0","opened":true,"frozen":false,"owed":"0","short":"0"}}],"t3":{}}}"#,
-                token_json(3, "usd", "usd-issuer", 7, 0, 0)
+                token_json(3, "usd-issuer", 7, 0, 0)
             ),
             41,
         );
@@ -2106,7 +2126,7 @@ fn the_wallets_lists_are_read_to_their_end_and_an_undecided_request_is_the_views
             read.request,
             format!(
                 r#"{{"token":{}}}"#,
-                token_json(3, "usd", "usd-issuer", 7, 0, 0)
+                token_json(3, "usd-issuer", 7, 0, 0)
             ),
             41,
         );
@@ -2164,8 +2184,8 @@ fn what_is_kept_of_a_proxied_token_is_collected_in_a_transaction_of_its_own() {
     let out = ask(1, "open", psio::to_pssz(&(7u64,)));
     let (request, _) = the_read(&out);
     let proxied = MARKET.replace(
-        r#""baseToken":{"id":2,"precision":8,"symbol":"btc","issuer":"btc-issuer"}"#,
-        &format!(r#""baseToken":{}"#, token_json(2, "btc", "mint", 16, 1, 1)),
+        r#""baseToken":{"id":2,"precision":8,"issuer":"btc-issuer"}"#,
+        &format!(r#""baseToken":{}"#, token_json(2, "mint", 16, 1, 1)),
     );
     answer(
         request,
@@ -2241,7 +2261,7 @@ fn what_is_kept_of_a_proxied_token_is_collected_in_a_transaction_of_its_own() {
                     asked.request,
                     format!(
                         r#"{{"funds":[{{"token":2,"held":"0","opened":false,"frozen":false,"owed":"1500","short":"0"}}],"t2":{}}}"#,
-                        token_json(2, "btc", "mint", 16, 1, 1)
+                        token_json(2, "mint", 16, 1, 1)
                     ),
                     50,
                 ),
@@ -2316,9 +2336,10 @@ fn a_token_is_called_what_the_wallets_plugin_calls_it_and_the_wallet_is_asked_on
     use tokens_client_api::TokenInfo;
     start("alice");
     exchange_client_plugin::names::forget();
-    // Token 6 has no symbol; the wallet's record of it is asked of the wallet's plugin, and ITS label is shown.
+    // The wallet's record of token 6 is asked of the wallet's plugin, and ITS label is shown, as given.
     let wallets = TokenInfo {
         id: 6,
+        label: "psi".to_string(),
         ..TokenInfo::default()
     };
     let read_token = |request: u64| -> (api::Token, usize) {
@@ -2337,7 +2358,7 @@ fn a_token_is_called_what_the_wallets_plugin_calls_it_and_the_wallet_is_asked_on
         let stamped = Stamped {
             body: format!(
                 r#"{{"data":{{"token":{}}}}}"#,
-                token_json(6, "", "genesis", 7, 0, 0)
+                token_json(6, "psi", 7, 0, 0)
             )
             .into_bytes(),
             block: Some(Stamp {
@@ -2372,14 +2393,14 @@ fn a_token_is_called_what_the_wallets_plugin_calls_it_and_the_wallet_is_asked_on
     };
     let (token, asked) = read_token(1);
     assert_eq!(
-        (token.symbol.clone(), asked),
-        (wallets.label(), 1),
-        "shown as the wallet's label, whatever its rule is"
+        (token.label.clone(), asked),
+        (wallets.label.clone(), 1),
+        "shown as the wallet's label, as given"
     );
-    assert!(token.say.starts_with(&wallets.label()), "{}", token.say);
+    assert!(token.say.starts_with(&wallets.label), "{}", token.say);
     // Met again: the wallet is not asked again.
     let (again, asked) = read_token(2);
-    assert_eq!((again.symbol, asked), (wallets.label(), 0));
+    assert_eq!((again.label, asked), (wallets.label, 0));
     // Nothing in this plugin composes an issuer's name of a token.
     for source in [
         include_str!("../src/query.rs"),

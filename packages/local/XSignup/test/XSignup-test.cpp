@@ -57,7 +57,7 @@ namespace
    // network's treasury on a chain with the network's token
    const auto inviter  = AccountNumber{"signupsvc"};
    const auto producer = AccountNumber{"firstprod"};
-   // One PSI, in the token's smallest unit (4 decimal places)
+   // One psi, in the token's smallest unit (4 decimal places)
    constexpr std::uint64_t psi = 10000;
 
    struct Key
@@ -357,6 +357,18 @@ namespace
                      .status == HttpStatus::ok);
          settle();
          pay(TokensAddress::own(inviter), 100000 * psi);
+      }
+
+      // What the network's token is called: the token `psi` of the account
+      // `psi` is `psi` (the Genesis package makes it so). Written out here,
+      // not worked out by the rule under test. What a page shows for it.
+      std::string tokenLabel()
+      {
+         auto named = t.from(producer).to<Tokens>().getName(token).returnVal();
+         REQUIRE(named);
+         REQUIRE(named->issuer == AccountNumber{"psi"});
+         REQUIRE(named->name.text() == std::optional<std::string>{"psi"});
+         return "psi";
       }
 
       // Starts a block, a second after the last. The service dates the
@@ -670,7 +682,8 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    // (The fault: a page left with an account's name, `signupsvc`, to show for it.)
    CHECK(status.host == "psibase.io");
    CHECK(status.gift == "100");
-   CHECK(status.unit == "PSI");
+   // (The fault: the token shown by anything but its label, or by none.)
+   CHECK(status.unit == f.tokenLabel());
    CHECK(!status.fuel.empty());
    CHECK(status.fuel != "0");
 
@@ -2185,7 +2198,7 @@ TEST_CASE("x-signup: the operator is told what the inviting account holds and ho
    // accepting the token cost.
    auto before = funds();
    CHECK(before.ready);
-   CHECK(before.unit == std::optional<std::string>{"PSI"});
+   CHECK(before.unit == std::optional<std::string>{f.tokenLabel()});
    CHECK(unitsIn(before.balance) == 100000 * psi);
    CHECK(unitsIn(before.deposit) == 0);
    CHECK(unitsIn(before.fuel) > 0);

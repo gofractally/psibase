@@ -273,7 +273,10 @@ const m = await person("buyer");
 const n = await person("seller");
 const ea = await person("agent");
 const PSI = cli?.networkToken() || 0;
-const psi = (amount) => `${amount} PSI`;
+// What the network's token is called: read from the New deal page, which shows the token's label
+// for the number typed (`openDeal`); every amount on a ticket is written with it.
+let LABEL = "";
+const psi = (amount) => `${amount} ${LABEL}`;
 
 /**
  * What WAITS IN AN ACCOUNT'S FUEL ESCROW, in the token's smallest unit:
@@ -335,7 +338,7 @@ await step("0a", `the buyer signs up as ${M} and lands on the escrow site`, m, a
 await step("0b", `the seller signs up as ${N}`, n, async () => signUp(n, N));
 await step("0c", `the agent signs up as ${EA}`, ea, async () => signUp(ea, EA));
 // THE SIGN-UP IS THE ACCOUNT'S FIRST BILLED TRANSACTION (gofractally/psibase#2532): signed in the vault's window, it
-// accepts the network's token and takes the invite's gift, 100.0000 PSI, which are the account's own when it first
+// accepts the network's token and takes the invite's gift, 100.0000 of the network's token, which are the account's own when it first
 // sees a page. Billing took the fuel escrow, whole, into the account's credit to charge that transaction, so the
 // escrow is empty from the start and says nothing more in this walk: what a later transaction costs is in the credit,
 // which is told to the account alone. (Before, a sign-up transacted nothing: the fuel waited in the escrow, the
@@ -383,7 +386,9 @@ const openDeal = async (amount, memo, term = null) => {
             await page.fill("#seller", N);
             await page.selectOption("#agent", EA);
             await page.fill("#token", String(PSI));
-            await main(page).locator('[data-testid="token-facts"]').getByText("PSI").waitFor({ timeout: T });
+            const facts = await main(page).locator('[data-testid="token-facts"]').innerText({ timeout: T });
+            LABEL = facts.split(",")[0].trim();
+            if (!LABEL || LABEL === `token ${PSI}`) throw new Error(`the page does not say what token ${PSI} is called: "${facts}"`);
             await page.fill("#amount", amount);
             if (term) {
                 await page.fill("#term", String(term));
@@ -403,11 +408,11 @@ const openDeal = async (amount, memo, term = null) => {
 
 // --- 2. The happy path: open, a partial release with a memo, collect, the rest, collect and finish
 let t1;
-await step("2a", "the buyer opens a deal of 10 PSI: the deal is stated in full, one press, ONE transaction; the ticket shows 10.0000 held", m, async (page) => {
+await step("2a", "the buyer opens a deal of 10 of the network token: the deal is stated in full, one press, ONE transaction; the ticket shows 10.0000 held", m, async (page) => {
     const before = fuelOf(M);
     const { id, prompts, words } = await openDeal("10", "a bicycle");
     t1 = id;
-    const want = `Let escrow take 10 PSI from you for a deal with @${N}, agent @${EA}.`;
+    const want = `Let escrow take 10 ${LABEL} from you for a deal with @${N}, agent @${EA}.`;
     if (words !== want) throw new Error(`the page stated "${words}", not "${want}"`);
     await shows(page, id, "held", psi("10.0000"));
     await shows(page, id, "roles", "buyer");
@@ -493,7 +498,7 @@ await step("2i", "the buyer's page shows the ticket over WITHOUT loading again",
 
 // --- 3. A refund
 let t2;
-await step("3a", "a second deal of 5 PSI; the seller refunds all of it with a memo", n, async (page) => {
+await step("3a", "a second deal of 5 of the network token; the seller refunds all of it with a memo", n, async (page) => {
     t2 = (await openDeal("5", "a lamp")).id;
     await card(page, t2).waitFor({ timeout: T });
     await take(page, t2, "refund", { memo: "sold out" });
@@ -527,7 +532,7 @@ async function openTicketDirect(page, id) {
 
 // --- 4. A dispute, resolved by the agent
 let t3;
-await step("4a", "a third deal of 8 PSI; the buyer files a dispute with a memo", m, async (page) => {
+await step("4a", "a third deal of 8 of the network token; the buyer files a dispute with a memo", m, async (page) => {
     t3 = (await openDeal("8", "a table")).id;
     await take(page, t3, "dispute", { memo: "it never came" });
     await toast(page, "Disputed");
@@ -564,7 +569,7 @@ await step("4e", "the seller collects its 3, which finishes the ticket", n, asyn
 
 // --- 5. A settlement
 let t4;
-await step("5a", "a fourth deal of 6 PSI; the seller proposes 2 to itself and 4 back", n, async (page) => {
+await step("5a", "a fourth deal of 6 of the network token; the seller proposes 2 to itself and 4 back", n, async (page) => {
     t4 = (await openDeal("6", "a chair")).id;
     await openTicket(page, t4);
     await take(page, t4, "propose", { toSeller: "2", toBuyer: "4", memo: "it is scratched" });
@@ -592,7 +597,7 @@ await step("5c", "the seller collects its 2, which finishes the ticket", n, asyn
 
 // --- 6. The two deadlines: the seller claims after the expiry; the buyer takes back what the seller does not collect
 let t5;
-await step("6a", `a fifth deal of 2 PSI with a term of ${TERM_S} seconds; before the expiry the seller is not offered the claim`, n, async (page) => {
+await step("6a", `a fifth deal of 2 of the network token with a term of ${TERM_S} seconds; before the expiry the seller is not offered the claim`, n, async (page) => {
     t5 = (await openDeal("2", "a cup", TERM_S)).id;
     await openTicket(page, t5);
     await expectSteps(page, t5, ["refund", "dispute", "propose"]);

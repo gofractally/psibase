@@ -18,7 +18,7 @@ clpsi call tokens balances '{"page":{"first":10}}'                  # JSON in, J
 clpsi call tokens send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
 clpsi ipfs upload notes.txt shots/ --to @me/docs                     # an app's own command; the files named are chosen by you
 clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
-clpsi open tokens --headless --size 100x30 --keys 'until:PSI 3 dump'
+clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 ```
 
@@ -94,15 +94,15 @@ clpsi login alice --network closed.localhost:8843 --key alice-closed
 clpsi whoami                                    every network, the home's own first
 clpsi logout --network closed.localhost:8843
 
-clpsi send 10 PSI to bob@closed.localhost:8843
-clpsi send 10 PSI to bob@open.localhost:8841 --from alice@closed.localhost:8843
+clpsi send 10 psi to bob@closed.localhost:8843
+clpsi send 10 psi to bob@open.localhost:8841 --from alice@closed.localhost:8843
 ```
 
 `clpsi send` sends on the network it leaves from and then receives the
 transfer on the other network as the person's own account there, in the
 same run, and ends "Arrived on closed.localhost:8843." Its first line is
 always where from, where to and what ("From alice on open.localhost:8841
-to bob on closed.localhost:8843: 10 PSI"), before anything is signed; then
+to bob on closed.localhost:8843: 10 psi"), before anything is signed; then
 it asks once (`--yes`: it does not). Nobody signed in on the other
 network: it is sent, clpsi says so plainly, and prints the link somebody
 with an account there opens. `--details` adds the transaction, the
@@ -422,13 +422,13 @@ request waits in the other app.
 
 `clpsi` with no app opens its home screen: the apps that have a terminal
 view (asked of each candidate's site: those named with `--dev`, and
-tokens, symbol, nft, sites; the chain keeps no list of such apps yet), and
+tokens, nft, sites; the chain keeps no list of such apps yet), and
 the accounts whose keys the vault holds. An app is opened by its row or
 its number; `F1` comes back to the home screen. Every app that was opened
 stays live behind the one in front: its plugin keeps its tables current,
 its view keeps its place. When a plugin in the background emits the event
 `notice(text)` (the convention for "the user would want to know": the
-wallet says "bob sent you 5.0000 PSI"), clpsi shows it on its title bar
+wallet says "bob sent you 5.0000 psi"), clpsi shows it on its title bar
 until that app is in front again.
 
 `u` on the home screen signs in as the next account of the vault, `o` signs

@@ -655,14 +655,22 @@ fn sql<T: serde::de::DeserializeOwned>(
         .map_err(|e| async_graphql::Error::new(format!("the event query did not answer rows: {e}")))
 }
 
+/// What a token is called, by the tokens service's rule (its query type
+/// `Token.label`, `psibase::services::token_types::label`).
+fn token_label(token: &psibase::services::tokens::TokenRow) -> String {
+    psibase::services::tokens::label_of(token.id, token.issuer)
+}
+
 /// The token resources are billed in.
 #[derive(SimpleObject)]
 pub struct BillingToken {
     pub id: u32,
     /// Its decimal places.
     pub precision: u8,
-    /// Its symbol; empty: it has none.
-    pub symbol: String,
+    /// What the token is called: its issuer's name of it (the tokens
+    /// service's `label`: "alice.GOLD"; "alice.#7" while its issuer has
+    /// not named it).
+    pub label: String,
 }
 
 #[derive(SimpleObject)]
@@ -873,19 +881,15 @@ impl Query {
         psibase::storage_cost(key_len, value_len)
     }
 
-    /// The token resources are billed in: its id, its decimals and its
-    /// symbol (empty: it has none). Nothing before billing is initialized.
+    /// The token resources are billed in: its id, its decimals and what
+    /// it is called. Nothing before billing is initialized.
     async fn billing_token(&self) -> Option<BillingToken> {
         BillingConfig::get()?;
         let token = BillingConfig::get_token();
         Some(BillingToken {
             id: token.id,
             precision: token.precision,
-            symbol: if token.symbol == AccountNumber::new(0) {
-                String::new()
-            } else {
-                token.symbol.to_string()
-            },
+            label: token_label(&token),
         })
     }
 

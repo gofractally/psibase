@@ -40,7 +40,7 @@ test("the page's rule is the service's, as its source has it; the amounts are ma
     assert.match(buffer, /const LARGE_TX_MULTIPLIER: u8 = 10;/);
     assert.match(buffer, /pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;/);
     assert.match(buffer, /const FACTOR: u64 = 5;/);
-    // One invitation on a new chain: the gift and 10.7915 PSI.
+    // One invitation on a new chain: the gift and 10.7915 psi.
     assert.equal(INVITE_TERMS.fuel + INVITE_TERMS.cost, 107_915n);
 });
 
@@ -52,7 +52,7 @@ test("the count for a gift and a balance is the service's: by what is held, and 
     assert.deepEqual(count(100n, 100_000n), { count: 902n, each: 1_107_915n, limitedByFuel: false });
     // The production walk's: 1001100 / 10010.7915 = 100.00...
     assert.deepEqual(count(10_000n, 1_001_100n), { count: 100n, each: 100_107_915n, limitedByFuel: false });
-    // One PSI short of a hundred people's worth: 99.
+    // One psi short of a hundred people's worth: 99.
     assert.equal(count(10_000n, 1_001_079n).count, 99n);
     // Too little for one.
     assert.deepEqual(count(10_000n, 5_000n), { count: 0n, each: 100_107_915n, limitedByFuel: false });

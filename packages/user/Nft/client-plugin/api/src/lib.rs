@@ -2,8 +2,7 @@
 //! `/client/client-plugin.wasm`).
 //!
 //! An NFT changes hands in two steps: its owner offers it to an account
-//! (`credit`), and that account accepts it (`debit`). Whoever holds a
-//! token's NFT owns the token; whoever holds a symbol's owns the symbol.
+//! (`credit`), and that account accepts it (`debit`).
 //!
 //! `accept` and `offer` ADD this service's actions to a transaction
 //! another plugin opened and handed over. They submit nothing.

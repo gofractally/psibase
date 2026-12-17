@@ -123,12 +123,6 @@ interface! {
         /// `text` is not empty), as an app does: whether it was answered,
         /// and the account (or the other plugin's words if it was not).
         fn contact_from(to: String, text: String) -> (bool, String);
-        /// Asks the symbol app's plugin (`to`) to put the user's symbol
-        /// `name` on `token`, as an app that only wants to learn whether
-        /// the user holds that name would (no transaction of its own is
-        /// opened: the handle is 0). Whether it went on, and the other
-        /// plugin's words if it did not.
-        fn peek_assign(to: String, token: u32, name: String) -> (bool, String);
         /// One request to a host outside the network (`host::outside`),
         /// from wherever this was called: whether the host made it, and
         /// then `<status> <content type> <the body as text>`; otherwise
@@ -246,17 +240,7 @@ impl ApiHandler for Echo {
         let page = wallet().balances_of_user(pcp::Page::first(20)).await?;
         Ok(page
             .nodes()
-            .map(|b| {
-                format!(
-                    "{} {}",
-                    b.balance,
-                    if b.symbol.is_empty() {
-                        format!("#{}", b.token_id)
-                    } else {
-                        b.symbol.to_uppercase()
-                    }
-                )
-            })
+            .map(|b| format!("{} {}", b.balance, b.label))
             .collect())
     }
     async fn shop_buy(
@@ -454,15 +438,6 @@ impl ApiHandler for Echo {
         };
         match asked {
             Ok(account) => Ok((true, account)),
-            Err(error) => Ok((false, error.message().to_string())),
-        }
-    }
-    async fn peek_assign(&self, to: String, token: u32, name: String) -> Result<(bool, String)> {
-        match Remote::to(&to)
-            .call_raw("assign", psio::to_pssz(&(0u64, token, name)))
-            .await
-        {
-            Ok(_) => Ok((true, "it went on".to_string())),
             Err(error) => Ok((false, error.message().to_string())),
         }
     }

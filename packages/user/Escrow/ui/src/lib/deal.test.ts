@@ -32,7 +32,7 @@ const ticket = (over: Partial<Ticket> = {}): Ticket => ({
     releasedToSeller: "0",
     releasedToBuyer: "0",
     heldTerms: 1,
-    token: { precision: 2, symbol: "abc", cancelled: false, issuerRun: false },
+    token: { precision: 2, label: "alice.GOLD", cancelled: false, issuerRun: false },
     ...over,
 });
 
@@ -45,7 +45,7 @@ describe("amounts", () => {
         expect(formatUnits("18446744073709551615", 4)).toBe(
             "1844674407370955.1615",
         );
-        expect(amountText("1250", ticket())).toBe("12.50 ABC");
+        expect(amountText("1250", ticket())).toBe("12.50 alice.GOLD");
         expect(amountText(null, ticket({ token: null }))).toBe("0 token 7");
     });
 });
@@ -145,7 +145,7 @@ describe("the steps an account may take", () => {
     });
     it("a cancelled token: abandon", () => {
         const dead = ticket({
-            token: { precision: 2, symbol: "", cancelled: true, issuerRun: false },
+            token: { precision: 2, label: "alice.GOLD", cancelled: true, issuerRun: false },
         });
         for (const who of ["alice", "bob", "carol"])
             expect(stepsOf(dead, who, 5)).toEqual(["abandon"]);

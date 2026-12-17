@@ -59,7 +59,7 @@ push() {  # push <what it is, for the message>: one transaction, read from stand
     fi
 }
 
-# 1. Fuel: 100 PSI each, from the producer's balance, as the boot funds the sign-up's account.
+# 1. Fuel: 100 psi each, from the producer's balance, as the boot funds the sign-up's account.
 for account in $APPS appstore; do
     echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$account\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":1000000},\"memo\":\"\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" |
         push "fuel for $account"

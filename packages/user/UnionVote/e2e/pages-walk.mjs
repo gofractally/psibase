@@ -66,7 +66,7 @@ const plugin = ({ method, params, user }) => {
     if (model.inRole && ["vote", "execute", "close"].includes(method)) return { error: `proposed: Proposed for ${model.inRole} — waiting for approval` };
     switch (method) {
         case "describe":
-            return { value: m.actions.map((a) => ({ service: a.service, method: a.method, headline: "Pay 500 PSI to printer", detail: null })) };
+            return { value: m.actions.map((a) => ({ service: a.service, method: a.method, headline: "Pay 500 psi to printer", detail: null })) };
         case "seats":
             return { value: params[1].map((member) => (member === "larimerllc" && model.llcDeciding ? { member, state: "deciding", headline: "1 more manager needed", service: "auth-multi", link: "/?waiting=7" } : { member, state: "none", headline: null, service: null, link: null })) };
         case "vote":
@@ -102,7 +102,7 @@ addEventListener("message", (e) => {
   window.heard.push(e.data);
   const to = (m) => frame.contentWindow.postMessage({ dock: 1, ...m }, "${APP}");
   if (e.data.type === "wrap-ready") to({ type: "wrap-whole", account: "tradeunion", parent: window.PARENT, actions: [{ sender: "tradeunion", service: "tokens", method: "credit", rawData: "00ff" }] });
-  if (e.data.type === "render-action") to({ type: "rendered", id: e.data.id, headline: "Pay 500 PSI to printer", detail: null });
+  if (e.data.type === "render-action") to({ type: "rendered", id: e.data.id, headline: "Pay 500 psi to printer", detail: null });
 });
 window.show = (parent) => { window.PARENT = parent; frame.src = "${APP}/ask.html?account=tradeunion"; };
 </script>`;
@@ -192,7 +192,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         if (!/deciding — 1 more manager needed/.test(llc)) throw new Error(`the LLC's line: ${llc}`);
         is(await v.page.locator('.uv-row[data-member="larimerllc"] a.open').getAttribute("href"), `https://auth-multi.${ROOT}/?waiting=7`, "the way to the LLC's page");
         is(await v.page.locator('.uv-row[data-member="erin"] .uv-say').innerText(), "erin has not voted", "a member with no answer");
-        is(await v.page.locator('.uv-says > div').first().evaluate((d) => d.firstChild.textContent), "Pay 500 PSI to printer", "what it does, in its owner's words");
+        is(await v.page.locator('.uv-says > div').first().evaluate((d) => d.firstChild.textContent), "Pay 500 psi to printer", "what it does, in its owner's words");
         if (PLUMBING.test(await text(v))) throw new Error("plumbing words outside Details");
         await v.page.locator(".uv-disc > button").click();
         if (!/auth service union-vote/.test(await v.page.locator(".uv-disc").innerText())) throw new Error("Details does not name the service");
@@ -354,7 +354,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         const ask = v.page.frameLocator("#ask");
         await ask.locator("form.uv-body").waitFor();
         is(await ask.locator(".uv-askhead b").innerText(), "New motion for tradeunion", "the head");
-        is(await ask.locator(".uv-says > div").first().evaluate((d) => d.firstChild.textContent), "Pay 500 PSI to printer", "the whole transaction");
+        is(await ask.locator(".uv-says > div").first().evaluate((d) => d.firstChild.textContent), "Pay 500 psi to printer", "the whole transaction");
         const said = await ask.locator("#page").innerText();
         if (!/3 days, set by tradeunion/.test(said)) throw new Error("the voting period is not shown");
         if (!/larimerllc holds 12 of 60 votes; a motion passes at 31/.test(said)) throw new Error("the member's votes and the pass mark are not said");

@@ -1,7 +1,7 @@
 # An app's page in the dock: what to build against
 
 gofractally/psibase#2444. For the builders of app pages (wallet, bridge,
-symbol, exchange). The same page must work in a frame of `home.<network>` and
+exchange). The same page must work in a frame of `home.<network>` and
 at the top of its own host. Everything below is in common-lib
 (`@psibase/common-lib`); an app adds no message code of its own.
 

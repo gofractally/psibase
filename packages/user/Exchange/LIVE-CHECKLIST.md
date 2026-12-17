@@ -51,7 +51,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
    refuses more than it.
 10. A market of a token the user has NOT accepted: Buy, Limit, Stop, Borrow, Lend, Add
     liquidity and Deposit show "Accept <TOKEN>'s terms to trade it." and the link
-    `https://<issuer>.<network>/token/<symbol|number>/terms` and nothing to fill in;
+    `https://<issuer>.<network>/token/<number>/terms` and nothing to fill in;
     Cancel, Repay, Withdraw still work. Accept on the issuer's page, come back: the ticket
     is there. Reject there: "You rejected <TOKEN>'s terms...".
 11. **WATCH THE NETWORK with the grant given** (the browser's network panel, all
@@ -62,7 +62,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
     grant (`markets(first:100)`). Nothing of it is in localStorage, sessionStorage or
     IndexedDB of the exchange's origin.
 12. In the terminal the terms' link is the site and the path (`btc-issuer
-    /token/btc/terms`): the terminal's host gives the plugin no network address.
+    /token/2/terms`): the terminal's host gives the plugin no network address.
 
 ## What a market says of its tokens
 13. Each market's header says, per token, what its issuer has a say over ("can take it

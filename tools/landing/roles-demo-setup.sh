@@ -25,7 +25,7 @@
 #   tradeunion                      under union-vote (where that service is installed; else left out): votes
 #                                   larimerllc 12, dave 20, erin 16, franksons 6, harborcoop 6 (60 in all; a motion
 #                                   passes with more than half); a motion is open for 3 days. (The cast's
-#                                   "trade-union" is not an account name either.) 50,000 PSI of funds (each walk pays 500).
+#                                   "trade-union" is not an account name either.) 50,000 psi of funds (each walk pays 500).
 #
 # Run again any time: what exists is left as it is. Nothing is deleted.
 set -euo pipefail

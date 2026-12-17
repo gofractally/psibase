@@ -192,8 +192,8 @@ R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
 # EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the sign-up
 # service makes one for each visitor, as the account `signupsvc`, whose key this
 # node holds. Billing is on from the boot (the Genesis package), and the invite
-# carries what the service is set to give: a full buffer of fuel, and 100 PSI
-# that wait, held by the invite service, until the new account accepts PSI and
+# carries what the service is set to give: a full buffer of fuel, and 100 psi
+# that wait, held by the invite service, until the new account accepts psi and
 # takes them. The account pays for that out of its own balance, which the
 # treasury fills here.
 bash "$HERE/../signup/open-signup.sh" "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \

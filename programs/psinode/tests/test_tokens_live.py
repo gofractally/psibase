@@ -37,15 +37,15 @@ RECORDING = os.environ.get('TOKENS_RECORDING', '/tmp/tokens-recording.json')
 # The numbers of the service's events (tokens-core, events.rs): 0 token
 # created, 1 its flags set, 2 transferred (every movement: a mint, a burn
 # and the issuer's taking too), 3 supply, 4 icon set, 5 icon removed, 6 a
-# trustee's offer set, 7 an account's state for a token set, 8 a token's
-# symbol set, 9 what a token's issuer recorded for an account (approved,
+# trustee's offer set, 7 an account's state for a token set (8 is not
+# used), 9 what a token's issuer recorded for an account (approved,
 # rejected), 10 an address's orders set (frozen, a standing order), 11 an
 # account accepted a token.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
 PROXIES = 12
 OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
 EVENT_COUNT = 16
-PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 8, 12, 13, 15}
+PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 12, 13, 15}
 
 # A token's settings, by the number `setTokenConf` takes and by bit;
 # what an issuer records for an account (`setHolder`)
@@ -72,7 +72,7 @@ PROVE, WAIT = 1, 2
 # plugin/src/logic.rs): the first page of each of an account's two lists,
 # each row with its token, and the watched tokens, all read at one block.
 # Nobody signed in: the watched tokens.
-TOKEN = 'id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol'
+TOKEN = 'id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash label'
 ROW = 'tokenId trustee beneficiary kind tag amount terms orders'
 LISTS = ('mine', 'heldByMe')
 

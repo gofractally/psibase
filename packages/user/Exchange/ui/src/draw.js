@@ -43,7 +43,7 @@ export function estimateParts(got, quiet = false) {
 }
 
 /** A market in the list of markets (`coin`: its mark, the page's own drawing). */
-export const marketRowHtml = (m, coin = '') => `<tr><td><div class="asset-name">${coin}<div><strong>${esc(m.base.symbol)} / ${esc(m.quote.symbol)} · #${esc(m.id)} <span class="market-mode ${m.no_credit ? 'spot-only' : 'enabled'}">${esc(m.mode)}</span>${m.mark ? ` <span class="market-mark ${m.yours ? 'yours' : 'rejected'}">${esc(m.mark)}</span>` : ''}</strong><small>${esc(m.rules_text)}</small>${issuersHtml(m)}</div></div></td><td>${esc(m.price)}</td><td>${esc(m.base_reserve_text)}</td><td>${esc(m.quote_reserve_text)}</td><td>${esc(m.spread_text)}</td><td><button class="button small subtle" data-select-market="${esc(m.id)}">Trade →</button></td></tr>`;
+export const marketRowHtml = (m, coin = '') => `<tr><td><div class="asset-name">${coin}<div><strong>${esc(m.base.label)} / ${esc(m.quote.label)} · #${esc(m.id)} <span class="market-mode ${m.no_credit ? 'spot-only' : 'enabled'}">${esc(m.mode)}</span>${m.mark ? ` <span class="market-mark ${m.yours ? 'yours' : 'rejected'}">${esc(m.mark)}</span>` : ''}</strong><small>${esc(m.rules_text)}</small>${issuersHtml(m)}</div></div></td><td>${esc(m.price)}</td><td>${esc(m.base_reserve_text)}</td><td>${esc(m.quote_reserve_text)}</td><td>${esc(m.spread_text)}</td><td><button class="button small subtle" data-select-market="${esc(m.id)}">Trade →</button></td></tr>`;
 
 /** A link the plugin answered: an address of a site is a link that says where it leads; anything else is said as it is. */
 export const linkHtml = (text, address) => !address ? '' : /^https?:\/\//.test(address)
@@ -77,13 +77,13 @@ export function formHtml(id, form, { ids = {}, kept = {}, tokens = null, known =
     const value = f.name in kept ? kept[f.name] : f.value;
     if (f.name === 'token' && tokens) {
       // (Chosen from a list, a token is not a number to type: the label says "Token".)
-      return `<label>Token<select name="token" id="${esc(id)}-token" data-default="${esc(f.value)}">${tokens.map(t => `<option value="${esc(t.id)}" ${String(t.id) === String(value) ? 'selected' : ''}>${esc(t.symbol)}</option>`).join('')}</select></label>`;
+      return `<label>Token<select name="token" id="${esc(id)}-token" data-default="${esc(f.value)}">${tokens.map(t => `<option value="${esc(t.id)}" ${String(t.id) === String(value) ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>`;
     }
     return `<label>${esc(f.label)}<div class="input-wrap"><input name="${esc(f.name)}" inputmode="${f.name === 'token' || f.name === 'other' ? `numeric" list="${esc(id)}-known` : 'decimal'}" value="${esc(value)}" data-default="${esc(f.value)}" placeholder="${esc(f.placeholder)}"><span>${esc(f.unit)}</span></div></label>`;
   }).join('');
   const parts = form.parts.length ? `<div class="percentage-row">${form.parts.map(n => `<button type="button" data-percent="${esc(n)}">${esc(n)}%</button>`).join('')}</div>` : '';
   const button = submit ?? `<button type="submit" class="button ${form.sides.length === 2 && form.kinds.length ? (side ? 'buy' : 'sell') : 'primary'}">${esc(form.title)}</button>`;
-  return `${head}${notice}${sides}${kinds}<div class="available-row"><span>${AVAILABLE}</span><strong ${ids.available ? `id="${esc(ids.available)}"` : ''} data-available>—</strong></div>${fields}${parts}<div ${ids.estimate ? `id="${esc(ids.estimate)}"` : ''} class="estimate-box" data-estimate></div>${button}<p class="help-inline">${esc(form.note)}</p>${known.length ? `<datalist id="${esc(id)}-known">${known.map(t => `<option value="${esc(t.id)}">${esc(t.symbol)} · token #${esc(t.id)}</option>`).join('')}</datalist>` : ''}${more}</form>`;
+  return `${head}${notice}${sides}${kinds}<div class="available-row"><span>${AVAILABLE}</span><strong ${ids.available ? `id="${esc(ids.available)}"` : ''} data-available>—</strong></div>${fields}${parts}<div ${ids.estimate ? `id="${esc(ids.estimate)}"` : ''} class="estimate-box" data-estimate></div>${button}<p class="help-inline">${esc(form.note)}</p>${known.length ? `<datalist id="${esc(id)}-known">${known.map(t => `<option value="${esc(t.id)}">${esc(t.label)} · token #${esc(t.id)}</option>`).join('')}</datalist>` : ''}${more}</form>`;
 }
 
 /** What is in a ticket's fields, by field name, as typed (less the spaces around it). */

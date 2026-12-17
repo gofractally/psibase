@@ -36,8 +36,8 @@ opens the app directly. Every app's page shows the account and a way back:
 ## What a new account can do without topping up
 
 Billing is on, as DevDefault boots it. Sign-up gives a new account one
-standard buffer of fuel (and 100 PSI that wait until the account accepts
-PSI in the wallet). On that buffer the browser test does, as one new
+standard buffer of fuel (and 100 psi that wait until the account accepts
+psi in the wallet). On that buffer the browser test does, as one new
 account: a folder in Files, a contact (kept on the device: no fuel), a
 display name in Profile, the Exchange's markets, Favor's first screen. It
 also pays for small files, moves and copies in Files. It does NOT pay for a

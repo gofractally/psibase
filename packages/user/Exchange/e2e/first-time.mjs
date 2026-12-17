@@ -1,6 +1,6 @@
 // A FIRST-TIME PERSON ON AN EXCHANGE NOBODY HAS USED, in the dock: a fresh
 // chain with NO market and no seeding, an account that has only claimed its
-// PSI, the Exchange opened from the dock for the first time. What they see
+// psi, the Exchange opened from the dock for the first time. What they see
 // must be a finished page that says what to do first; the Deposit tab must
 // list the tokens they hold, by the wallet's label, or say plainly why not,
 // and never speak of "token 0".
@@ -108,7 +108,7 @@ await step(p, "the welcome payment is accepted and claimed in the wallet (the wa
         await page.waitForTimeout(500);
     }
     check(balance === "100.0000", `the balance is ${balance}`);
-    return "100.0000 PSI";
+    return "100.0000 psi";
 });
 
 
@@ -152,7 +152,7 @@ await step(p, "THE DEPOSIT TAB on that first visit: it says plainly that the exc
     return `Deposit: "${said}" [${buttons[0].trim()}]; Withdraw: "${out}"`;
 });
 
-await step(p, "the button: the WALLET'S page comes up on top, asking whether the exchange may see the balances; allowed, it comes down and the Deposit tab LISTS WHAT THE PERSON HOLDS, by the wallet's label (PSI), with nobody navigating", async () => {
+await step(p, "the button: the WALLET'S page comes up on top, asking whether the exchange may see the balances; allowed, it comes down and the Deposit tab LISTS WHAT THE PERSON HOLDS, by the wallet's label (psi), with nobody navigating", async () => {
     const before = tops().length;
     await exchange.click("#ticket-content [data-grant]");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
@@ -167,7 +167,7 @@ await step(p, "the button: the WALLET'S page comes up on top, asking whether the
     await exchange.waitForSelector("#funds-form-token option", { state: "attached", timeout: T });
     const options = await exchange.evaluate(() => [...document.querySelectorAll("#funds-form-token option")].map((o) => o.textContent.trim()));
     // (How the wallet calls the network's token, asked of the exchange's plugin, which asks the wallet.)
-    const psi = await exchange.evaluate(async () => (await (await import("/common/common-lib.js")).clientPlugin().call("token", { id: 1 })).symbol);
+    const psi = await exchange.evaluate(async () => (await (await import("/common/common-lib.js")).clientPlugin().call("token", { id: 1 })).label);
     check(options.length >= 1 && options.includes(psi), `the Deposit tab lists ${JSON.stringify(options)}; the wallet calls the network's token "${psi}"`);
     // No token is shown by a bare number, and nothing of a market that is not there.
     check(options.every((o) => !/#\d/.test(o) || o === psi), `a token is listed by its number: ${JSON.stringify(options)}`);

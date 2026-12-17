@@ -15,7 +15,7 @@
 //! the app's name. It is the successor of the legacy `host:home/view`.
 //!
 //! - `title`: the app as a person names it ("Wallet").
-//! - `lines`: one or two short lines of what matters now ("96.5000 PSI",
+//! - `lines`: one or two short lines of what matters now ("96.5000 psi",
 //!   "2 transfers wait for you"). Not a list: a summary.
 //! - `notice`: something the user should act on, or empty.
 //!

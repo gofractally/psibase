@@ -210,7 +210,6 @@ function(add suffix)
             ../../packages/user/Nft/include
             ../../packages/user/Packages/include
             ../../packages/user/Sites/include
-            ../../packages/user/Symbol/include
             ../../packages/user/Tokens/include
         )
         # A test module's own stack. Without --stack-first the linker puts

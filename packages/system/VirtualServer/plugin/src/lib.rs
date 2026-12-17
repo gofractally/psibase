@@ -239,12 +239,12 @@ impl Billing for VirtualServerPlugin {
         let Some(amount) = query::new_account_fuel()? else {
             return Ok(None);
         };
-        let symbol = TokensPlugin::queries::token(get_token()?)?
-            .map(|token| token.symbol)
+        let label = TokensPlugin::queries::token(get_token()?)?
+            .map(|token| token.label)
             .unwrap_or_default();
         Ok(Some(FuelQuote {
             amount: amount.to_string(),
-            symbol,
+            label,
             affordable: query::refill_funds()? >= amount.quantity.value,
         }))
     }

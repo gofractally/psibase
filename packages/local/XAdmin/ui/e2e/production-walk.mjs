@@ -1030,7 +1030,7 @@ export const partOne = async (options = {}) => {
             // (The fault: a boot sent that pays more than the producer's account holds: it stops in its last step
             // and leaves a chain that cannot be finished.)
             await W.page.fill('[data-testid="create-fund"]', "497500000");
-            same((await W.page.locator('[data-testid="create-signup-refused"]').innerText({ timeout: T })).trim(), "The sign-up account and the miner's pot together can be paid 498,000,000 PSI at most: your account starts with 500,000,000 PSI and pays both.", "the refusal of payments the producer's account cannot make");
+            same((await W.page.locator('[data-testid="create-signup-refused"]').innerText({ timeout: T })).trim(), "The sign-up account and the miner's pot together can be paid 498,000,000 psi at most: your account starts with 500,000,000 psi and pays both.", "the refusal of payments the producer's account cannot make");
             await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
             await W.page.waitForTimeout(1500);
             expect(await W.page.locator('[data-testid="setup-buttons"] button:has-text("Boot")').isVisible(), "Boot went on with payments the page had refused");
@@ -1525,7 +1525,7 @@ export const partOne = async (options = {}) => {
         // (`chat`, `teams`, `mail`, `forum`: the four apps a network made by Create has from its boot.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "symbol", "teams", "tokens", "vserver", ...(set === "dev" ? ["exchange", "union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "vserver", ...(set === "dev" ? ["exchange", "union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);

@@ -13,8 +13,12 @@ type Decimal = string;
 export type TokenInfo = {
     id: TID;
     precision: number;
-    /** The token's symbol ("cfe"); empty if it has none. */
-    symbol: string;
+    /**
+     * What the token is called: its issuer's name of it, whole
+     * ("alice.GOLD"; "alice.#7" while its issuer has not named it). A
+     * page shows this, exactly as given.
+     */
+    label: string;
     /** The token's issuer: the account that created it, for good. */
     issuer: string;
     /** The issuer gave up taking it from holders. */
@@ -195,8 +199,8 @@ export type UserBalance = {
     tokenId: TID;
     /** What the user can spend, as a decimal with the token's places. */
     balance: Decimal;
-    /** The token's symbol ("cfe"); empty if it has none. */
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     precision: number;
     /** Hex sha-256 of the icon; empty for none. */
     iconHash: string;
@@ -217,8 +221,8 @@ export type StandingPayment = {
 export type StandingPermission = {
     app: string;
     tokenId: TID;
-    /** The token's symbol; empty if it has none. */
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     precision: number;
     /** The most one payment may be. */
     each: Decimal;
@@ -657,7 +661,7 @@ class Queries extends PluginInterface {
         );
     }
 
-    /** A token by what a person typed: "3", "#3" or its symbol. */
+    /** A token by what a person typed: "3", "#3" or its issuer's name of it ("alice.GOLD"). */
     get findToken() {
         return this._call<[name: string], TokenInfo | undefined | null>(
             "findToken",

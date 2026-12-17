@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { amountWords, potWords, windowsPaid } from "../src/lib/miner-pot-words.ts";
 
-const pot = (holds, each) => ({ token: 1, tokenName: "PSI", precision: 4, pot: each, holds });
+const pot = (holds, each) => ({ token: 1, tokenName: "psi", precision: 4, pot: each, holds });
 
 test("an amount is said with its point where the token has it", () => {
     assert.equal(amountWords(0n, 4), "0");
@@ -25,8 +25,8 @@ test("the windows a pot pays are what it holds over what one pays, rounded down"
 });
 
 test("the sentence", () => {
-    assert.equal(potWords(pot(10_000_000_000n, 1_000_000n)), "The pot holds 1,000,000 PSI. A window pays 100: that is 10,000 more windows.");
-    assert.equal(potWords(pot(1_000_000n, 1_000_000n)), "The pot holds 100 PSI. A window pays 100: that is 1 more window.");
-    assert.equal(potWords(pot(0n, 1_000_000n)), "The pot holds 0 PSI. A window pays 100: that is 0 more windows.");
-    assert.equal(potWords(pot(50_000n, 0n)), "The pot holds 5 PSI. A window pays nothing now.");
+    assert.equal(potWords(pot(10_000_000_000n, 1_000_000n)), "The pot holds 1,000,000 psi. A window pays 100: that is 10,000 more windows.");
+    assert.equal(potWords(pot(1_000_000n, 1_000_000n)), "The pot holds 100 psi. A window pays 100: that is 1 more window.");
+    assert.equal(potWords(pot(0n, 1_000_000n)), "The pot holds 0 psi. A window pays 100: that is 0 more windows.");
+    assert.equal(potWords(pot(50_000n, 0n)), "The pot holds 5 psi. A window pays nothing now.");
 });

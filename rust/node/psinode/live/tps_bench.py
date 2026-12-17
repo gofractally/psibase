@@ -334,7 +334,7 @@ class Bench:
 
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
-        # Fuel: a tokens transfer of the billing token (PSI, token 1 of
+        # Fuel: a tokens transfer of the billing token (psi, token 1 of
         # tokens on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
         fuel = int(a.fuel * 10000)
         node.push([{'sender': 'prod', 'service': SERVICE, 'method': 'transfer',
@@ -888,7 +888,7 @@ def main():
     run.add_argument('--warmup', type=int, default=15)
     run.add_argument('--connections', type=int, default=512)
     run.add_argument('--accounts', type=int, default=16)
-    run.add_argument('--fuel', type=float, default=500000, help='PSI of fuel per account')
+    run.add_argument('--fuel', type=float, default=500000, help='psi of fuel per account')
     run.add_argument('--signers', type=int, default=4)
     run.add_argument('--queue', type=int, default=4096)
     run.add_argument('--expire-seconds', type=int, default=8,

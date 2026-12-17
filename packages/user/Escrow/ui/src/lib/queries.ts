@@ -9,7 +9,7 @@ import { escrow } from "./plugin";
 
 const zToken = z.object({
     precision: z.number(),
-    symbol: z.string(),
+    label: z.string(),
     cancelled: z.boolean(),
     issuerRun: z.boolean(),
 });
@@ -37,7 +37,7 @@ const zTicket = z.object({
     token: zToken.nullable(),
 });
 
-const TICKET = `id open tokenId buyer seller agent expires roles full window releasedAt disputed proposer proposalToSeller proposalToBuyer held releasedToSeller releasedToBuyer heldTerms token { precision symbol cancelled issuerRun }`;
+const TICKET = `id open tokenId buyer seller agent expires roles full window releasedAt disputed proposer proposalToSeller proposalToBuyer held releasedToSeller releasedToBuyer heldTerms token { precision label cancelled issuerRun }`;
 
 const zAgent = z.object({ account: z.string(), description: z.string() });
 export type Agent = z.infer<typeof zAgent>;
@@ -153,7 +153,7 @@ export const getToken = async (id: number) =>
         .object({ token: zToken.nullable() })
         .parse(
             await ask(
-                `query { token(id: ${Math.trunc(id)}) { precision symbol cancelled issuerRun } }`,
+                `query { token(id: ${Math.trunc(id)}) { precision label cancelled issuerRun } }`,
             ),
         ).token;
 

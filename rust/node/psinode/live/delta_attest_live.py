@@ -883,7 +883,7 @@ class Live(delta_join_live.Live):
         self.not_installed = ''
 
         def run():
-            for package in ['Tokens', 'Symbol', 'Nft', 'Sites', 'Docs', 'Supervisor', 'Evaluations', 'Ipfs', 'Exchange', 'Escrow', 'Favor',
+            for package in ['Tokens', 'Nft', 'Sites', 'Docs', 'Supervisor', 'Evaluations', 'Ipfs', 'Exchange', 'Escrow', 'Favor',
                             'Contacts', 'Profiles', 'StagedTx', 'Identity', 'Www', 'AuthRecover', 'Registry', 'Branding',
                             'BtcWallet', 'Bridge', 'Relay', 'Host', 'XAdmin']:
                 if self.stop_load.is_set():

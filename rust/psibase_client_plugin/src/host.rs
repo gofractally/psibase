@@ -1312,8 +1312,8 @@ impl Transaction {
     }
 }
 
-/// One transaction that several apps' plugins add to: "buy a symbol and
-/// pay for it" is one transaction or none.
+/// One transaction that several apps' plugins add to: "store a file and
+/// make it a token's icon" is one transaction or none.
 ///
 /// The plugin that opens it (while serving a request) adds actions of its
 /// own service and may pass [`SharedTransaction::handle`] as an argument to

@@ -49,8 +49,8 @@ export const fetchBillingConfig = async (): Promise<BillingConfig | null> => {
 
 export interface BillingTokenInfo {
     id: string;
-    /** Token symbol, or `ID: {id}` when the token has no symbol. */
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     precision: number;
 }
 
@@ -62,10 +62,9 @@ export const fetchBillingToken = async (
         tokenId,
     ]);
     if (!token) return null;
-    const symbol = token.symbol.trim();
     return {
         id: String(token.id),
-        symbol: symbol ? symbol.toUpperCase() : `ID: ${token.id}`,
+        label: token.label,
         precision: token.precision,
     };
 };
@@ -237,8 +236,8 @@ export const fetchConsumedHistory = async (
 export interface UserTokenBalance {
     id: number;
     balance: Quantity;
-    /** `null` when the token has no symbol. */
-    symbol: string | null;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     precision: number;
 }
 
@@ -250,13 +249,13 @@ export const fetchUserBalances = async (): Promise<UserTokenBalance[]> => {
     );
     return lines.map((line) => ({
         id: line.tokenId,
-        symbol: line.symbol || null,
+        label: line.label,
         precision: line.precision,
         balance: new Quantity(
             line.balance,
             line.precision,
             line.tokenId,
-            line.symbol || null,
+            line.label,
         ),
     }));
 };

@@ -169,7 +169,7 @@ def normalized(resp, volatile=False, own=None, trace=False):
 
 # ---- the corpus --------------------------------------------------------------
 
-SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', SERVICE, 'symbol', 'nft', 'producers',
+SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', SERVICE, 'nft', 'producers',
             'transact', 'transact+1', 'setcode', 'packages', 'sites', 'explorer', 'events', 'invite',
             'staged-tx', 'common-api', 'homepage', 'supervisor', 'chainmail', 'cpu-limit', 'virtual-server',
             'x-admin', 'x-http', 'x-peers', 'x-packages', 'x-transact', 'x-run', 'x-db', 'x-sites', 'x-usage',

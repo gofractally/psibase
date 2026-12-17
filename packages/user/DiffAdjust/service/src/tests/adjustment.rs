@@ -76,7 +76,7 @@ fn test_asymmetric_ppm(mut chain: psibase::Chain) -> Result<(), psibase::Error> 
 /// the next unit triggers one, so the number of difficulty steps for `activity_count` accumulated in
 /// a window is `floor(activity_count / (target + 1))` (which makes `target == 0` adjust every unit).
 ///
-/// This reproduces the NameMarket / Symbol usage pattern (`increment(nft, 1)` once per
+/// This reproduces the NameMarket usage pattern (`increment(nft, 1)` once per
 /// purchase). For example with `target = 3` the steps land on activity 4, 8, 12, ... :
 ///   activity 1-3 -> 0 steps, activity 4-7 -> 1, activity 8-11 -> 2, activity 12 -> 3.
 #[psibase::test_case(packages("DiffAdjust"))]

@@ -4,7 +4,8 @@
 
 export type Token = {
     precision: number;
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     cancelled: boolean;
     issuerRun: boolean;
 };
@@ -43,12 +44,12 @@ export function formatUnits(digits: string | bigint, precision: number): string 
     return `${text.slice(0, -precision)}.${text.slice(-precision)}`;
 }
 
-/** The token as a ticket names it: its symbol in capitals, or its number. */
+/** The token as a ticket names it: its label, or its number where the token could not be read. */
 export function tokenLabel(tokenId: number, token: Token | null): string {
-    return token?.symbol ? token.symbol.toUpperCase() : `token ${tokenId}`;
+    return token?.label || `token ${tokenId}`;
 }
 
-/** "12.50 ABC" */
+/** "12.50 alice.GOLD" */
 export function amountText(
     digits: string | null,
     ticket: Pick<Ticket, "tokenId" | "token">,

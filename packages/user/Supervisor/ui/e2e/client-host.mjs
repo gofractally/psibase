@@ -7,7 +7,7 @@
 // the node's `/common/common-lib.js` and use `clientPlugin()`, as any page
 // does. So the chain needs: the Supervisor package built with host/ and
 // `supervisor.wasm` in it, common-lib with client-plugin.ts, and
-// `/client/client-plugin.wasm` on the sites of tokens and symbol.
+// `/client/client-plugin.wasm` on the sites of tokens and nft.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
 //   node client-host.mjs <port> [name]
@@ -308,7 +308,7 @@ const accountNumber = (name) => {
 };
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const METHOD = { transfer: 885881747009n, refresh_res: 67632748937170514n };
-const SERVICES = Object.fromEntries(["tokens", "vserver", "symbol", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
+const SERVICES = Object.fromEntries(["tokens", "vserver", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
 /** Every transaction pushed by any page, frame or worker of this browser, in order. */
 const pushes = [];
 context.on("request", (request) => {
@@ -472,25 +472,25 @@ await step("a page of tokens reaches its client plugin: the state is live, as th
 });
 
 // A SIGN-UP TAKES THE INVITE'S GIFT (gofractally/psibase#2532): the account's first transaction, signed in the
-// vault's window as the sign-up ends, accepts PSI and takes what the invite carried (100.0000 as
-// tools/signup/open-signup.sh sets the sign-up service). So a new account has its PSI when it first reaches the
+// vault's window as the sign-up ends, accepts psi and takes what the invite carried (100.0000 as
+// tools/signup/open-signup.sh sets the sign-up service). So a new account has its psi when it first reaches the
 // wallet, and nothing waits for it. (Before, 100.0000 waited from genesis until the user accepted and claimed them
 // with the wallet plugin's `accept`; a claim through the plugin is walked on the wallet's page by
 // Tokens/ui/e2e/wallet.mjs, and no longer here: nothing is left waiting to claim.)
-await step("a new account has the invite's gift as its own: 100.0000 PSI, taken in the sign-up; nothing waits for it", async () => {
+await step("a new account has the invite's gift as its own: 100.0000 psi, taken in the sign-up; nothing waits for it", async () => {
     await page.waitForFunction(async () => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount === "100.0000", null, { timeout: 30000, polling: 500 }).catch(() => undefined);
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const own = got.edges.find((e) => e.node.token.id === 1)?.node;
-    expect(own?.amount === "100.0000", `PSI is ${own?.amount} when the new account first reaches the wallet`);
+    expect(own?.amount === "100.0000", `psi is ${own?.amount} when the new account first reaches the wallet`);
     const waits = (await page.evaluate(() => window.plugin.call("waiting", window.page1))).edges.map((e) => e.node).filter((n) => n.incoming);
     expect(waits.length === 0, `something still waits for the new account: ${JSON.stringify(waits)}`);
-    return "100.0000 PSI, nothing waiting";
+    return "100.0000 psi, nothing waiting";
 });
 
-await step("balances: 100.0000 PSI, read at a block, from the plugin", async () => {
+await step("balances: 100.0000 psi, read at a block, from the plugin", async () => {
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
-    expect(psi?.amount === "100.0000", `PSI is ${psi?.amount}`);
+    expect(psi?.amount === "100.0000", `psi is ${psi?.amount}`);
     expect(got.block > 0, `the answer names no block (${got.block})`);
     return `as of block ${got.block}`;
 });
@@ -513,7 +513,7 @@ await step("a wrong method and wrong arguments are refused by the host, as value
     return `${none}, ${bad}`;
 });
 
-await step("send 1.5 PSI: the command resolves when applied; the balance changes by the block's event", async () => {
+await step("send 1.5 psi: the command resolves when applied; the balance changes by the block's event", async () => {
     await page.evaluate(() => (window.events.length = 0));
     const sendBegan = Date.now();
     const receipt = await page.evaluate(() =>
@@ -536,7 +536,7 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     );
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
-    expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
+    expect(psi?.amount === "98.5000", `psi is ${psi?.amount}`);
     // THE NODE'S OWN WORD for the block, in the body of the reply to the push, which waits for the BLOCK to be
     // published (not finality): it names the block the transaction is in, and the reply's stamp is of that
     // block or later, so the read made on receipt has the write. Asserted, not assumed.
@@ -635,7 +635,7 @@ const reloadedAfterWrite = async (expected) => {
     // It is ANOTHER host (the one that held the floor is gone): otherwise this step proved nothing.
     expect(state.session !== before.session, `the host survived the reload (session ${state.session}): nothing was proved`);
     expect(Number.isInteger(got.block) && got.block >= receipt.block, `the new host's FIRST read is of block ${got.block}: below the write, which is in block ${receipt.block}`);
-    expect(psiOf(got) === expected, `the first read after the reload shows ${psiOf(got)} PSI: the state before the write (expected ${expected})`);
+    expect(psiOf(got) === expected, `the first read after the reload shows ${psiOf(got)} psi: the state before the write (expected ${expected})`);
     return `the write is in block ${receipt.block}; a new host (session ${state.session}, was ${before.session}); its first read is of block ${got.block}`;
 };
 
@@ -725,7 +725,7 @@ await step("a tab that JOINS a live host right after a write in another tab read
         const theirs = await other.evaluate(() => window.live());
         expect(theirs.session === mine.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
         expect(Number.isInteger(got.block) && got.block >= receipt.block, `the joining tab's first read is of block ${got.block}, the write is in block ${receipt.block}`);
-        expect(psiOf(got) === "98.0000", `the joining tab's first read shows ${psiOf(got)} PSI`);
+        expect(psiOf(got) === "98.0000", `the joining tab's first read shows ${psiOf(got)} psi`);
         return `the write is in block ${receipt.block}; the joining tab's first read is of block ${got.block}, in the same session ${theirs.session}`;
     } finally {
         await other.close();
@@ -824,14 +824,14 @@ await step("clearHostState() clears the host's record of standing permissions: o
 });
 
 await step("a page of another app reaches that app's plugin, not tokens's", async () => {
-    await harness("symbol");
+    await harness("nft");
     const state = await page.evaluate(() => window.live());
-    expect(state.service === "symbol", `it is at ${state.service}`);
+    expect(state.service === "nft", `it is at ${state.service}`);
     const r = await page.evaluate(async () => {
         const a = await window.plugin.attempt("balances", window.page1);
         return a.ok ? "ok" : `${a.error.source}/${a.error.code}`;
     });
-    expect(r !== "ok", "symbol's page was answered tokens's balances");
+    expect(r !== "ok", "nft's page was answered tokens's balances");
     return r;
 });
 
@@ -1974,11 +1974,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const asker = (await tab.getByTestId("approve-asker").innerText()).trim();
                         const label = (await tab.getByTestId("approve-yes").innerText()).trim();
                         expect(asker === `@${SHOP}`, `the asker shown is ${asker}`);
-                        expect(text.includes("Move 0.2500 PSI from your balance to @prod.") && text.includes("@prod will own it."), `the page says: ${text}`);
+                        expect(text.includes("Move 0.2500 psi from your balance to @prod.") && text.includes("@prod will own it."), `the page says: ${text}`);
                         expect(text.includes("It says: “approve one”"), `the memo is not shown: ${text}`);
-                        expect(new RegExp(`You have ${before.replace(".", "\\.")} PSI\\. After this: [0-9.]+ PSI\\.`).test(text), `what is left is not said from the balance ${before}: ${text}`);
+                        expect(new RegExp(`You have ${before.replace(".", "\\.")} psi\\. After this: [0-9.]+ psi\\.`).test(text), `what is left is not said from the balance ${before}: ${text}`);
                         expect(text.includes(`You have not approved anything for @${SHOP} on this device before.`), `the history line: ${text}`);
-                        expect(label === `Approve 0.2500 PSI for @${SHOP}`, `the button says ${label}`);
+                        expect(label === `Approve 0.2500 psi for @${SHOP}`, `the button says ${label}`);
                         expect(/can be decided for 1[45] more minutes\./.test(text), `the time left: ${text}`);
                         expect(!(await tab.getByTestId("approve-also").isVisible()) && !(await tab.getByTestId("approve-caution").isVisible()), "a second button or the caution is shown");
                         // Approve is not live at the moment the page regains focus (a second press meant for the asking app's page
@@ -2047,7 +2047,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const moved = sent[0].actions.filter((a) => SERVICES[a.service] === "tokens" && told(a, A).startsWith("tokens.transfer(")).reduce((sum, a) => sum + Number(transferArgs(a.data).amount), 0);
                         const paid = Number(transferArgs(own[0].data).amount);
                         const after = await psi();
-                        expect(paid === 2500, `the payment is of ${paid} units, and 0.2500 PSI was approved`);
+                        expect(paid === 2500, `the payment is of ${paid} units, and 0.2500 psi was approved`);
                         expect(units(before) - units(after) === moved, `the balance went from ${before} to ${after} (${units(before) - units(after)} units), and the transaction transfers ${moved}`);
                         const was = before;
                         before = after;

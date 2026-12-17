@@ -1531,7 +1531,8 @@ namespace
    {
       std::uint32_t token     = 0;
       std::uint8_t  precision = 0;
-      // What the token is called: its symbol, or nothing
+      // What the token is called: its issuer's name of it, whole
+      // (`tokenLabel`)
       std::string   unit;
       std::uint64_t fuel = 0;
       std::uint64_t gift = 0;
@@ -1539,6 +1540,17 @@ namespace
       // that creates the account (`invite::getGiftCost`)
       std::uint64_t cost = 0;
    };
+
+   // What a token is called, by the one rule (`UserService::tokenLabel`):
+   // the name alone where it is its issuer's account name (`psi`),
+   // `issuer.name` otherwise, and `issuer.#number` while its issuer has not
+   // named it.
+   std::string tokenLabel(std::uint32_t token, AccountNumber issuer)
+   {
+      auto named = to<Tokens>().getName(token);
+      return UserService::tokenLabel(issuer,
+                                     named ? std::optional{named->name} : std::nullopt, token);
+   }
 
    // The terms of an invite made now with this configuration, or, in
    // `why`, the reason none can be made, in words for a person.
@@ -1562,13 +1574,9 @@ namespace
          why = "This network bills in no token yet: an invite would have nothing to give.";
          return std::nullopt;
       }
-      Terms terms{.token = *token, .precision = row->precision};
-      if (row->symbol != AccountNumber{})
-      {
-         terms.unit = row->symbol.str();
-         std::ranges::transform(terms.unit, terms.unit.begin(),
-                                [](unsigned char c) { return std::toupper(c); });
-      }
+      Terms terms{.token     = *token,
+                  .precision = row->precision,
+                  .unit      = tokenLabel(*token, row->issuer)};
       auto gift = unitsOf(config.gift, terms.precision);
       auto fuel = config.fuel ? unitsOf(*config.fuel, terms.precision)
                               : std::optional{to<VirtualServer>().std_buffer_cost().value};

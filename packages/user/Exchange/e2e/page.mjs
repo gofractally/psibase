@@ -230,7 +230,7 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
 await step("the market strip, the network's name and who is signed in come from the plugin and the host", async () => {
     expect((await text("#ticker-price")) === details.price, `the price reads ${await text("#ticker-price")}, the plugin says ${details.price}`);
     expect((await text("#pair-subtitle")).includes(details.min_size) && (await text("#market-mode")) === details.mode, "the lot or the mode is not the plugin's");
-    expect((await text("#market-select")).includes(`${details.base.symbol} / ${details.quote.symbol} · #${market}`), `the selector reads ${await text("#market-select")}`);
+    expect((await text("#market-select")).includes(`${details.base.label} / ${details.quote.label} · #${market}`), `the selector reads ${await text("#market-select")}`);
     const status = await text("#chain-status");
     return `${details.pair} ${details.price}, ${details.mode}; "${status.trim()}"; network ${await text("#network-name")}`;
 });
@@ -329,17 +329,17 @@ const throughWallet = async (way, token, amount) => {
     return `"${label}" -> the page: "${need.sentence}" [${need.buttons[0]}] -> the wallet: "${asks}" -> back, by itself: "${said}"`;
 };
 /** A token's trading balance, as the account dialog of the exchange's page shows it (digits only). */
-const tradingBalance = async (symbol, changedFrom) => {
+const tradingBalance = async (label, changedFrom) => {
     if (!(await page.evaluate(() => document.querySelector("#account-dialog").open))) await page.click("#account-button");
-    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent.trim().split(" ")[0]) && r.children[2].textContent.trim() !== was), [symbol, changedFrom ?? ""], { timeout: 30000 });
-    const shown = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[2].textContent.trim(), symbol);
+    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent.trim().split(" ")[0]) && r.children[2].textContent.trim() !== was), [label, changedFrom ?? ""], { timeout: 30000 });
+    const shown = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[2].textContent.trim(), label);
     await page.click("[data-account-close]");
     return shown;
 };
 
 await step("FUNDING, as a user does it: paid by another account, which WAITS in the wallet until the person accepts the token there; then the Deposit ticket is SENT from the exchange's page, the page shows the wallet's sentence and one button, the person approves on the wallet's approval page, and back on the exchange the same deposit goes through by itself as ONE transaction; for both tokens", async () => {
     await page.click("#account-button");
-    await until("#balances", details.quote.symbol);
+    await until("#balances", details.quote.label);
     // (A balance of nothing is said, "0 <token>": the figure is what stands before the token.)
     const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent.trim().split(" ")[0]).join(" "));
     expect(!/[1-9]/.test(before), `a new account already has a trading balance: ${before}`);
@@ -354,7 +354,7 @@ await step("FUNDING, as a user does it: paid by another account, which WAITS in 
     const first = await throughWallet("deposit", base(), amountText(2 * 10 ** 8, details.base.precision));
     const second = await throughWallet("deposit", quote(), amountText(3 * 10 ** 9, details.quote.precision));
     await page.click("#account-button");
-    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent)), details.quote.symbol, { timeout: 30000 });
+    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent)), details.quote.label, { timeout: 30000 });
     const rows = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => [...r.children].slice(0, 4).map((c) => c.textContent.trim()).join(" | ")));
     expect(rows.every((r) => /[1-9]/.test(r.split(" | ")[2])), `a trading balance is still empty: ${rows.join(" ;; ")}`);
     // (Nobody else can put funds there: a transfer by another account into what the exchange holds for this one is refused by the token service.)
@@ -606,7 +606,7 @@ await step("WITHDRAW from the exchange's own ticket: the percent button is the p
     const said = await text("#funds-how");
     expect(said.includes("Your wallet asks you to approve it") && !/transaction|plugin|browser/i.test(said), `the page says: ${said}`);
     // Declined: the wallet leads back, the page asks again by itself and is told no; nothing moved, and it does not ask in a loop.
-    const untouched = await tradingBalance(details.quote.symbol);
+    const untouched = await tradingBalance(details.quote.label);
     await page.click('[data-ticket="withdraw"]');
     await page.selectOption("#funds-form-token", String(quote()));
     await page.fill('#funds-form [name="amount"]', "1");
@@ -620,11 +620,11 @@ await step("WITHDRAW from the exchange's own ticket: the percent button is the p
     expect(no === "You declined it in your wallet. Nothing was moved.", `after a decline the page says "${no}"`);
     await ready();
     expect(!(await page.locator("#funds-need .need-user").isVisible().catch(() => false)), "after a decline the page asks again");
-    const still = await tradingBalance(details.quote.symbol);
+    const still = await tradingBalance(details.quote.label);
     expect(still === untouched, `a declined withdrawal moved the trading balance from ${untouched} to ${still}`);
-    const was = await tradingBalance(details.quote.symbol);
+    const was = await tradingBalance(details.quote.label);
     const visit = await throughWallet("withdraw", quote(), "12.5");
-    const now = await tradingBalance(details.quote.symbol, was);
+    const now = await tradingBalance(details.quote.label, was);
     // (The figure is what stands before the token; a token's name may itself hold digits and points: "maker.#3".)
     const number = (shown) => Number(shown.trim().split(" ")[0].replace(/,/g, ""));
     expect(Math.abs(number(was) - number(now) - 12.5) < 1e-9, `the trading balance went from ${was} to ${now}`);
@@ -659,8 +659,8 @@ await step("the account dialog: positions by kind (a connection), the history ta
     await until("#orders-content", "Limit");
     await page.click("#account-button");
     // Reserved: what the order keeps committed, from the plugin.
-    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[3].textContent)), details.quote.symbol, { timeout: 30000 });
-    const reserved = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[3].textContent, details.quote.symbol);
+    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[3].textContent)), details.quote.label, { timeout: 30000 });
+    const reserved = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[3].textContent, details.quote.label);
     await page.click('[data-account-tab="positions"]');
     await until("#own-position-rows", "Buy");
     const note = await text("#position-page-note");

@@ -206,7 +206,7 @@ await step("1a", `${K}, held by a key file, is brought to device A with its key`
     return `in as ${K}`;
 });
 
-await step("1b", `${K} accepts PSI and claims its welcome in the wallet: a sequenced transaction, and the account's txSequence on the chain is the sequence the plugin signed with`, a, async (page) => {
+await step("1b", `${K} accepts psi and claims its welcome in the wallet: a sequenced transaction, and the account's txSequence on the chain is the sequence the plugin signed with`, a, async (page) => {
     check((await txSequence(a, K)) === 0, `a new account's txSequence is ${await txSequence(a, K)}`);
     const before = a.signed.length;
     const at = Math.floor(Date.parse((await head(a)).time.replace(/\.\d+Z$/, "Z")) / 1000);

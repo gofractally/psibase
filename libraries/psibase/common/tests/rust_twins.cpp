@@ -54,7 +54,6 @@
 #include <services/user/Nft.hpp>
 #include <services/user/Packages.hpp>
 #include <services/user/Sites.hpp>
-#include <services/user/Symbol.hpp>
 #include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 
@@ -749,7 +748,6 @@ namespace
       f.interfaceNames<SystemService::Credentials>("credential");
       f.interfaceNames<UserService::Nft>("nft");
       f.interfaceNames<SystemService::StagedTxService>("staged-tx");
-      f.interfaceNames<UserService::Symbol>("symbol");
       f.interfaceNames<UserService::Tokens>("tokens");
       f.interfaceNames<SystemService::VirtualServer>("vserver");
       f.interfaceNames<SystemService::WsAuth>("wsauth");

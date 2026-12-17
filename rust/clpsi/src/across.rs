@@ -585,7 +585,7 @@ pub fn receiver(words: &[String]) -> Result<(String, String)> {
     match words {
         [to, at] if to == "to" => networks::name_at(at),
         [at] if at != "to" => networks::name_at(at),
-        _ => bail!("who receives it? clpsi send 10 PSI to bob@closed.localhost"),
+        _ => bail!("who receives it? clpsi send 10 psi to bob@closed.localhost"),
     }
 }
 
@@ -632,7 +632,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     }
     println!(
         "{}",
-        from_to_line(&from, &name, &network, &amount, &token.to_uppercase())
+        from_to_line(&from, &name, &network, &amount, &token)
     );
     let mut here = Side::open_saying(setup, &from, true, args.details).await?;
     // The person typed this network's address to clpsi itself: asking it
@@ -743,7 +743,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     let Some(receipt) = receipt else {
         bail!("Nothing was sent: the wallet and the bridge did not come to agree. Try again.")
     };
-    println!("Sent {amount} {} to {to}.", token.to_uppercase());
+    println!("Sent {amount} {token} to {to}.");
     if args.details {
         println!(
             "details: transaction {} in block {}",
@@ -1119,8 +1119,8 @@ mod tests {
             "This network cannot show it yet"
         );
         assert_eq!(
-            words("The balance is too low: 3 PSI"),
-            "The balance is too low: 3 PSI"
+            words("The balance is too low: 3 psi"),
+            "The balance is too low: 3 psi"
         );
         assert_eq!(
             words("declined: you did not approve"),
@@ -1130,12 +1130,12 @@ mod tests {
 
     #[test]
     fn the_wallets_question_is_its_id_and_its_sentence() {
-        let refusal = "needs-user: tokens 9f3a01: bridge asks to move 10 PSI out of your balance";
+        let refusal = "needs-user: tokens 9f3a01: bridge asks to move 10 psi out of your balance";
         assert_eq!(
             wallet_asks(refusal),
             Some((
                 "9f3a01".to_string(),
-                "bridge asks to move 10 PSI out of your balance".to_string()
+                "bridge asks to move 10 psi out of your balance".to_string()
             ))
         );
         assert_eq!(wallet_asks("needs-user: no-terminal: nobody is here"), None);
@@ -1223,8 +1223,8 @@ mod tests {
     fn what_a_person_reads() {
         let from = place("open.localhost:8841", "alice", true);
         assert_eq!(
-            from_to_line(&from, "bob", "closed.localhost:8843", "10", "PSI"),
-            "From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI"
+            from_to_line(&from, "bob", "closed.localhost:8843", "10", "psi"),
+            "From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 psi"
         );
         assert_eq!(
             named(

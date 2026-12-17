@@ -233,8 +233,8 @@ pub async fn in_market(
             continue;
         }
         receipt.note.push_str(&match one("collect", psio::to_pssz(&(market.id, token.id))).await {
-            Ok(paid) => format!(" · {} paid in a transaction of its own (block {})", token.symbol, paid.block),
-            Err(refused) => format!(" · {} is kept for you: its payment was refused ({}). Collect proceeds tries again.", token.symbol, refused.text()),
+            Ok(paid) => format!(" · {} paid in a transaction of its own (block {})", token.label, paid.block),
+            Err(refused) => format!(" · {} is kept for you: its payment was refused ({}). Collect proceeds tries again.", token.label, refused.text()),
         });
     }
     receipt.text.push_str(&receipt.note);

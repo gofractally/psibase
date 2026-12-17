@@ -74,7 +74,7 @@ fn line(label: &str, text: impl Into<String>) -> Line {
 }
 
 fn with(value: u128, token: &Token) -> String {
-    format!("{} {}", amount(value, token), token.symbol)
+    format!("{} {}", amount(value, token), token.label)
 }
 
 /// An amount written plainly: no grouping, trailing zeros dropped.
@@ -167,7 +167,7 @@ pub fn price_ticks(text: &str, market: &Market) -> Fallible<u64> {
     if denominator == 0 || numerator % denominator != 0 {
         return Err(format!(
             "Price must be an exact multiple of this market's price step ({} {}).",
-            market.price_step, market.quote.symbol
+            market.price_step, market.quote.label
         ));
     }
     u64::try_from(numerator / denominator)
@@ -298,7 +298,7 @@ pub fn asks_acceptance(kind: &str) -> bool {
 
 /// What a ticket's button says.
 pub fn action(draft: &Draft, market: Option<&Market>) -> String {
-    let base = market.map_or("", |m| m.base.symbol.as_str());
+    let base = market.map_or("", |m| m.base.label.as_str());
     let side = |yes: &str, no: &str| {
         if draft.side {
             yes.to_string()
@@ -312,9 +312,9 @@ pub fn action(draft: &Draft, market: Option<&Market>) -> String {
         "borrow" => format!(
             "Borrow {}",
             market.map_or("", |m| if draft.side {
-                m.quote.symbol.as_str()
+                m.quote.label.as_str()
             } else {
-                m.base.symbol.as_str()
+                m.base.label.as_str()
             })
         ),
         "repay" => "Repay and release collateral".to_string(),
@@ -425,7 +425,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             if size == 0 || size % lot != 0 {
                 return Err(format!(
                     "Order size must be a multiple of this market's smallest size ({} {}).",
-                    m.min_size, m.base.symbol
+                    m.min_size, m.base.label
                 ));
             }
             let total = size / lot * per_lot;
@@ -434,7 +434,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                 vec![
                     line(
                         "Limit price",
-                        format!("{} {}", price_text(p as u128, m), m.quote.symbol),
+                        format!("{} {}", price_text(p as u128, m), m.quote.label),
                     ),
                     line("Size", with(size, &m.base)),
                     line("Order value", with(total, &m.quote)),
@@ -477,7 +477,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                             "At or {} {} {}",
                             if sell { "below" } else { "above" },
                             price_text(trigger as u128, m),
-                            m.quote.symbol
+                            m.quote.label
                         ),
                     ),
                     line("Minimum amount at this stop price", with(minimum, input)),
@@ -533,7 +533,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             let mut lines = vec![
                 line(
                     "Liquidated at",
-                    format!("{} {}", price_text(p as u128, m), m.quote.symbol),
+                    format!("{} {}", price_text(p as u128, m), m.quote.label),
                 ),
                 line("Collateral locked", with(collateral, pledge)),
                 line("You receive", with(face - fee * units, debt)),
@@ -605,7 +605,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                     line("You lend", with(lent as u128, token)),
                     line(
                         "To",
-                        format!("the {} lending vault of {}", token.symbol, m.pair),
+                        format!("the {} lending vault of {}", token.label, m.pair),
                     ),
                 ],
                 plain(lent as u128, token.precision),
@@ -645,7 +645,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             done(
                 vec![
                     line("You receive", with(shares * nav / supply, token)),
-                    line("From", format!("the {} lending vault's cash", token.symbol)),
+                    line("From", format!("the {} lending vault's cash", token.label)),
                 ],
                 plain(shares * nav / supply, token.precision),
                 Send::Action("unlend", psio::to_pssz(&(m.id, draft.side, shares as u64))),
@@ -738,13 +738,13 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             let opening = quote_reserve as u128 * scale / base_reserve as u128;
             done(
                 vec![
-                    line("Market", format!("{}/{}", base.symbol, quote.symbol)),
+                    line("Market", format!("{}/{}", base.label, quote.label)),
                     line(
                         "Opening price",
                         format!(
                             "{} {}",
                             decimal(opening, quote.precision, quote.precision.min(6)),
-                            quote.symbol
+                            quote.label
                         ),
                     ),
                     line("Smallest order", with(lot as u128, base)),
@@ -929,8 +929,8 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
         draft
     };
     let (base, quote) = (
-        m.map_or("", |m| m.base.symbol.as_str()),
-        m.map_or("", |m| m.quote.symbol.as_str()),
+        m.map_or("", |m| m.base.label.as_str()),
+        m.map_or("", |m| m.quote.label.as_str()),
     );
     let side = |yes: &str, no: &str| {
         if draft.side {
@@ -1168,14 +1168,14 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
                 field(
                     "amount",
                     "Base reserve",
-                    context.token.map_or("", |t| t.symbol.as_str()),
+                    context.token.map_or("", |t| t.label.as_str()),
                     String::new(),
                     "1.0",
                 ),
                 field(
                     "second",
                     "Quote reserve",
-                    context.other.map_or("", |t| t.symbol.as_str()),
+                    context.other.map_or("", |t| t.label.as_str()),
                     String::new(),
                     "100.0",
                 ),
@@ -1215,18 +1215,18 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
             } else {
                 m.map_or(String::new(), |m| m.quote.id.to_string())
             };
-            let symbol = context
+            let label = context
                 .token
-                .map(|t| t.symbol.as_str())
+                .map(|t| t.label.as_str())
                 .or(if draft.token == 0 {
-                    m.map(|m| m.quote.symbol.as_str())
+                    m.map(|m| m.quote.label.as_str())
                 } else {
                     None
                 })
                 .unwrap_or("");
             form.fields = vec![
                 field("token", "Token number", "", token, "a token's number"),
-                field("amount", "Amount", symbol, String::new(), "0.00"),
+                field("amount", "Amount", label, String::new(), "0.00"),
             ];
             form.note = if deposit {
                 "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange."
@@ -1263,10 +1263,10 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
         // the exchange cannot see, where the terms are, and how to let it.
         form.notice = format!(
             "The exchange cannot see whether you accepted {}'s terms.",
-            token.symbol
+            token.label
         );
         form.link = token.terms_url.clone();
-        form.link_text = format!("{}'s terms", token.symbol);
+        form.link_text = format!("{}'s terms", token.label);
         form.ask = "Let the exchange read your balances".to_string();
     }
     if !matches!(
@@ -1339,13 +1339,13 @@ mod tests {
             id: 7,
             base: Token {
                 id: 2,
-                symbol: "BTC".to_string(),
+                label: "BTC".to_string(),
                 precision: 8,
                 ..Default::default()
             },
             quote: Token {
                 id: 3,
-                symbol: "USD".to_string(),
+                label: "USD".to_string(),
                 precision: 4,
                 ..Default::default()
             },

@@ -51,8 +51,6 @@ pub const DEFAULT_MARKETS: i32 = 20;
 pub struct Token {
     pub id: u32,
     pub precision: u8,
-    /// The symbol on the token; empty for none.
-    pub symbol: String,
     /// The account that issues the token; its site has the token's terms.
     pub issuer: String,
     /// Nobody but the parties of an address can ever change what is at
@@ -298,11 +296,6 @@ fn token_lookup(id: u32) -> Option<Token> {
     let found = Tokens::call().getToken(id).map(|t| Token {
         id: t.id,
         precision: t.precision,
-        symbol: if t.symbol.value == 0 {
-            String::new()
-        } else {
-            t.symbol.to_string()
-        },
         issuer: t.issuer.to_string(),
         firm: exchange::custody::is_firm(&t),
         settings: t.flags,
