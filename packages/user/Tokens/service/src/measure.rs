@@ -142,13 +142,28 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
             rows.len()
         );
     }
-    for (index, (key, value)) in table_rows(&chain, DbId::Service, 1, 1)
-        .into_iter()
-        .enumerate()
-    {
+    // THE NAME AND THE ICON, each a row of its own beside the record: the
+    // issuer names the token and gives it an icon, and the rows are read
+    // as stored (the name's row under its two keys).
+    a.setName(token, crate::TokenName::from_exact("usd-savings").unwrap())
+        .get()?;
+    a.setIcon(
+        token,
+        psibase::files_format::Cid::of_chunk(b"an icon, say").to_bytes(),
+    )
+    .get()?;
+    chain.finish_block();
+    for (what, table, index) in [
+        ("token name (NameTable)", 10u16, 0u8),
+        ("token name, second key (by issuer and name)", 10, 1),
+        ("token icon (IconTable)", 2, 0),
+    ] {
+        let rows = table_rows(&chain, DbId::Service, table, index);
+        let (key, value) = *rows.last().expect(what);
         println!(
-            "MEASURE row what=\"token record, second key (by symbol) entry {index}\" key_bytes={key} value_bytes={value} total={}",
-            key + value
+            "MEASURE row what=\"{what}\" key_bytes={key} value_bytes={value} total={} rows={}",
+            key + value,
+            rows.len()
         );
     }
 
