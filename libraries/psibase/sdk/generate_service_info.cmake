@@ -9,9 +9,9 @@ endif()
 if(PSIBASE_SCHEMA)
     string(APPEND result ",\"schema\":")
     file(READ ${PSIBASE_SCHEMA} schema)
-    string(APPEND result ${schema})
+    string(APPEND result "${schema}")
 endif()
 
 string(APPEND result "}")
 
-file(WRITE ${PSIBASE_OUTPUT} ${result})
+file(WRITE ${PSIBASE_OUTPUT} "${result}")
