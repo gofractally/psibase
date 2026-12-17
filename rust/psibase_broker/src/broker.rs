@@ -1205,18 +1205,18 @@ impl Broker {
         // own services answer as they did): carried only from a module of
         // contract 2 and only to one, an item of at most
         // [`MAX_ITEM_BYTES`]. What is not carried ends the request, in
-        // words. Each item gives the request its time again: a module that
-        // says nothing for [`REQUEST_TIMEOUT_MS`] is taken to have stopped.
+        // words. The time a request has is for its FIRST answer: once an
+        // item was carried the request is timed no more (a live query whose
+        // data does not change says nothing, for as long as it is open). It
+        // ends when its asker lets go of it, when either side ends, when
+        // its callee ends it, or with an item that is not carried.
         if method == NEXT && from != HOST {
             if let Some(why) = self.stream_refusal(id, body.len()) {
                 self.counters.refused += 1;
                 return self.end_here(id, &why);
             }
-            let now = self.now;
             if let Some(pending) = self.pending.get_mut(&id) {
-                if pending.deadline != 0 && !pending.held {
-                    pending.deadline = now + REQUEST_TIMEOUT_MS;
-                }
+                pending.deadline = 0;
             }
         }
         let Some(pending) = self.pending.get(&id) else {
@@ -8975,27 +8975,48 @@ mod tests {
     }
 
     #[test]
-    fn each_item_gives_a_stream_its_time_again_and_one_that_says_nothing_ends() {
+    fn a_stream_is_timed_until_its_first_item_and_not_after() {
+        // Before its first item it has a request's time.
+        let mut broker = Broker::new("alice", "c");
+        let (plugin, view) = (Fake::streams(), Fake::streams());
+        let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
+        assert_eq!(broker.next_deadline(), Some(REQUEST_TIMEOUT_MS));
+        broker.expire(REQUEST_TIMEOUT_MS, 0);
+        assert_eq!(broker.open_requests(), 0);
+        assert_eq!(words(&answers(&view, 5)[0]), "timed out");
+        assert_eq!(
+            withdrawn(&plugin),
+            [id],
+            "whoever served it is told that nobody waits"
+        );
+        // After its first item it has no time limit: it says nothing for
+        // as long as nothing changes, and is open all the same.
         let mut broker = Broker::new("alice", "c");
         let (plugin, view) = (Fake::streams(), Fake::streams());
         let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
         broker.expire(100_000, 0);
         plugin.send_next(item(id, NEXT, b"a"));
         poke(&mut broker, "tokens");
-        // Past the time the request had when it was made.
-        broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
-        assert_eq!(answers(&view, 5).len(), 1);
-        assert_eq!(broker.next_deadline(), Some(100_000 + REQUEST_TIMEOUT_MS));
-        broker.expire(100_000 + REQUEST_TIMEOUT_MS - 1, 0);
+        assert_eq!(broker.next_deadline(), None);
+        broker.expire(100_000 + 1000 * REQUEST_TIMEOUT_MS, 0);
         assert_eq!(broker.open_requests(), 1);
-        broker.expire(100_000 + REQUEST_TIMEOUT_MS, 0);
+        assert_eq!(answers(&view, 5).len(), 1);
+        assert!(withdrawn(&plugin).is_empty());
+        // What changes then is carried still,
+        plugin.send_next(item(id, NEXT, b"b"));
+        poke(&mut broker, "tokens");
+        assert_eq!(answers(&view, 5).len(), 2);
+        assert_eq!(broker.next_deadline(), None);
+        // and it ends by its asker's word.
+        view.send_next(Envelope {
+            to: HOST.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&5u64),
+            ..Envelope::default()
+        });
+        poke(&mut broker, "tokens/view");
+        assert_eq!(withdrawn(&plugin), [id]);
         assert_eq!(broker.open_requests(), 0);
-        assert_eq!(words(&answers(&view, 5)[1]), "timed out");
-        assert_eq!(
-            withdrawn(&plugin),
-            [id],
-            "whoever served it is told that nobody waits"
-        );
     }
 
     #[test]
