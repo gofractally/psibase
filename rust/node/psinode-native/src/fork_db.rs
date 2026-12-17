@@ -1118,8 +1118,10 @@ fn execute_checked_block_state(
         // it was received stays with the fork database for its peers.
         phase(0, &mut since);
         // Replay can outlive the parent's entry. Check the header against
-        // the reference saved at production, never against itself. Older
-        // stores without that copy still use the ordinary parent lookup.
+        // the reference saved at production, never against itself. With
+        // no saved reference the ordinary parent lookup is used: every
+        // block that is not a replay, and the replay of a head whose
+        // parent has no delta (the chain's second block).
         let previous = match replay_parent_delta {
             Some(reference) => Some(Some(reference)),
             None => previous_delta(system_context, writer, prev)?,
