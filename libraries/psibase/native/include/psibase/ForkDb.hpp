@@ -3384,7 +3384,10 @@ namespace psibase
             auto newest = get_state(get_block_id(irreversible));
             if (!newest)
                return;
-            auto     limit = newest->info.header.time - *confirmRetention;
+            // (in 64 bits: a block's time is unsigned, and the retention
+            // may be longer than the chain is old)
+            const std::int64_t limit =
+                secondsOf(newest->info.header.time) - confirmRetention->count();
             BlockNum pendingStart =
                 newest->nextProducers && !newest->endsJointConsensus()
                     ? newest->nextProducersBlockNum
@@ -3403,7 +3406,7 @@ namespace psibase
                if (num >= pendingStart || num >= irreversible)
                   return;
                auto block = get_block_by_num(num);
-               if (block && (*block)->block().header().time().unpack() >= limit)
+               if (block && secondsOf((*block)->block().header().time().unpack()) >= limit)
                   return;  // the rows from here on are newer
                if (!kept.contains(num))
                   systemContext->sharedDatabase.kvRemoveSubjective(*writer, DbId::blockConfirm,

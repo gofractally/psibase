@@ -24,7 +24,7 @@ The endpoint answers with the head block as a signer needs it, all four members 
   "refBlockIndex": 7,                       // Identifies block
   "refBlockSuffix": 3141592653,             // Identifies block
   "blockNum": 135,                          // The head block's number
-  "time": "2027-01-15T08:00:00.750000Z"     // The head block's time, as its header has it
+  "time": "2027-01-15T08:00:00Z"            // The head block's time, as its header has it (whole seconds)
 }
 ```
 

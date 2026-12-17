@@ -400,14 +400,14 @@ TEST_CASE("a test pushes blocks given their stored rows")
    const auto        stored = storedHeaderBytes(rows[0]);
    std::vector<char> header{stored.begin(), stored.end()};
    const auto        fixed = le32(header, 0);
-   REQUIRE(fixed == 156 + 2 * 4);
+   REQUIRE(fixed == 152 + 2 * 4);
    for (std::size_t more : {1, 3})
    {
       INFO(more << " more places");
       std::vector<char> longer;
       putLe32(longer, fixed + 4 * more);
-      longer.insert(longer.end(), header.begin() + 4, header.begin() + 4 + 156);
-      for (std::size_t at = 4 + 156; at < 4 + fixed; at += 4)
+      longer.insert(longer.end(), header.begin() + 4, header.begin() + 4 + 152);
+      for (std::size_t at = 4 + 152; at < 4 + fixed; at += 4)
          putLe32(longer, le32(header, at) + 4 * more);
       for (std::size_t i = 0; i < more; ++i)
          putLe32(longer, header.size() - 4 + 4 * more);

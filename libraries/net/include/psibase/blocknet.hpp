@@ -2102,9 +2102,12 @@ namespace psibase::net
          bool started      = false;
          try
          {
+            // (the clock's seconds become a block's time by the checked
+            // conversion: a clock outside 1970 to 2106 is refused here, as
+            // any other failure to open the block, and is not wrapped)
             chain().start_block(
-                TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())}, self,
-                current_term, commit_index);
+                blockTimeFrom(TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())}),
+                self, current_term, commit_index);
             started = true;
          }
          catch (std::exception& e)
@@ -2317,9 +2320,12 @@ namespace psibase::net
          {
             auto block_start  = floor2(Timer::clock_type::now(), _block_interval);
             auto commit_index = chain().commit_index();
+            // (the clock's seconds become a block's time by the checked
+            // conversion: a clock outside 1970 to 2106 is refused here, as
+            // any other failure to open the block, and is not wrapped)
             chain().start_block(
-                TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())}, self,
-                current_term, commit_index);
+                blockTimeFrom(TimePointSec{duration_cast<Seconds>(block_start.time_since_epoch())}),
+                self, current_term, commit_index);
             auto  cleanup = psibase::finally{[&]
                                          {
                                             if (!result)

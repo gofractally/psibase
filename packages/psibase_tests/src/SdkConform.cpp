@@ -254,7 +254,9 @@ std::tuple<std::uint32_t, std::int64_t> SdkConform::status()
 {
    auto native = proxyKvOpen(DbId::native, {}, KvMode::read);
    auto status = kvGet<StatusRow>(native, statusKey()).value();
-   return {status.current.blockNum, status.current.time.time_since_epoch().count()};
+   // The block time's count: seconds since 1970 (32 unsigned bits in the
+   // row, widened here; the Rust twin returns the same number).
+   return {status.current.blockNum, secondsOf(status.current.time)};
 }
 
 void SdkConform::tagPut(std::uint32_t id, SdkText tag)

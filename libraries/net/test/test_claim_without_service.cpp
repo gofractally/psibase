@@ -305,7 +305,7 @@ TEST_CASE("claim without service: a transaction's claim that names no service is
       t.claims.push_back(Claim{});
       SignedTransaction trx{psio::shared_pssz<Transaction>{t}, {c.proof}};
       BlockContext      bc{system, head->revision};
-      bc.start(head->info.header.time + 1s);
+      bc.start(blockTimeFrom(head->info.header.time + 1s));
       TransactionTrace trace;
       std::string      said;
       try

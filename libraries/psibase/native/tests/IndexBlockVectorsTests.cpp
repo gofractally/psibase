@@ -186,7 +186,7 @@ TEST_CASE("A block without an index request removes the erased rows of failed ev
       follower.apply(blocks[i]);
    }
    CHECK(failedRows(producer) == 5);
-   const auto later = blocks[2].header.time + std::chrono::minutes{61};
+   const auto later = blockTimeFrom(blocks[2].header.time + std::chrono::minutes{61});
    auto [made, id]  = producer.produce(later, {});
    CHECK(made.transactions.empty());
    CHECK(!made.failedEvents);

@@ -181,12 +181,12 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
    // (with a reader that skips) as the same header, and that header
    // packed again has the id the row gives; what the row holds is not a
    // header's bytes.
-   REQUIRE(at(plain, 0) == 156 + 8);  // two places after the fixed members
-   std::vector<char> longer = le32(156 + 8 + 12);
-   append(longer, plain, 4, 4 + 156);
+   REQUIRE(at(plain, 0) == 152 + 8);  // two places after the fixed members
+   std::vector<char> longer = le32(152 + 8 + 12);
+   append(longer, plain, 4, 4 + 152);
    for (std::size_t place = 0; place < 2; ++place)
    {
-      const auto shifted = le32(static_cast<std::uint32_t>(at(plain, 4 + 156 + 4 * place) + 12));
+      const auto shifted = le32(static_cast<std::uint32_t>(at(plain, 4 + 152 + 4 * place) + 12));
       longer.insert(longer.end(), shifted.begin(), shifted.end());
    }
    for (int i = 0; i < 3; ++i)
@@ -194,7 +194,7 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
       const auto end = le32(static_cast<std::uint32_t>(plain.size() - 4 + 12));
       longer.insert(longer.end(), end.begin(), end.end());
    }
-   append(longer, plain, 4 + 156 + 8, plain.size());
+   append(longer, plain, 4 + 152 + 8, plain.size());
    const auto        head      = 4 + at(packed, 4 + 36);
    const auto        consensus = 4 + at(packed, 4 + 40);
    std::vector<char> other(packed.begin(), packed.begin() + 4 + 40);

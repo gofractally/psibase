@@ -518,14 +518,23 @@ namespace psibase
        * Start a new pending block.  If a block is currently pending, finishes it first.
        * May push additional blocks if any time is skipped.
        *
-       * @param skip_milliseconds The amount of time to skip in addition to the 1s block time.
-       * truncated to a multiple of 1s.
+       * @param skip_milliseconds The amount of time to skip in addition to the 1s block time,
+       * in milliseconds. It must be a multiple of 1000: a block's time is a whole number of
+       * seconds, and a part of a second is refused ("a block's time must be a whole number of
+       * seconds"), not rounded.
        */
       void startBlock(int64_t skip_miliseconds = 0);
 
+      /// The time as RFC 3339 text. A fraction of zeros is taken; any other is refused with
+      /// the same text.
       void startBlock(std::string_view time);
 
       void startBlock(BlockTime tp);
+
+      /// A time that counts seconds in 64 bits (a transaction's expiration, or a block time
+      /// plus some seconds). Outside what a block's time can hold it is refused ("a block's
+      /// time must be within 1970 to 2106"); it is never wrapped into the range.
+      void startBlock(TimePointSec tp);
 
       /**
        * Finish the current pending block.  If no block is pending, creates an empty block.

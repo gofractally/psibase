@@ -403,7 +403,7 @@ type P2PSocketInfo {
 
 type EventBlockInfo {
   blockNum: Int
-  blockTime: DateTimeMicroseconds
+  blockTime: DateTimeSeconds_u32
 }
 
 type EvEdge {
@@ -427,6 +427,8 @@ scalar SocketEndpoint
 type TLSInfo {
   _: Boolean
 }
+
+scalar DateTimeSeconds_u32
 
 type Claim {
   service: AccountNumber!
