@@ -157,19 +157,20 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (31 and 9, the two lists of `doc/consensus/host-api.json` in its
-    // order: the chain's end with `sha256` and the three of index requests;
-    // the node-local ones end with `vault`)
-    assert_eq!(imports.len(), 40);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 31);
+    // (32 and 9, the two lists of `doc/consensus/host-api.json` in its
+    // order: the chain's end with `sha256`, the three of index requests
+    // and `getSequence`; the node-local ones end with `vault`)
+    assert_eq!(imports.len(), 41);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 32);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[18], "kvGetStorageUsage");
     assert_eq!(names[26], "emitEvent");
     assert_eq!(names[27], "sha256");
     assert_eq!(names[30], "indexGasStated");
-    assert_eq!(names[31], "fileAppend");
-    assert_eq!(names[38], "eventsWait");
+    assert_eq!(names[31], "getSequence");
+    assert_eq!(names[32], "fileAppend");
+    assert_eq!(names[39], "eventsWait");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
@@ -734,6 +735,7 @@ impl Host for Typed {
         index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
         index_set_root(root: Span) -> ();
         index_gas_stated() -> u64;
+        get_sequence() -> u64;
         sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
     }
 }
