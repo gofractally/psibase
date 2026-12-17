@@ -27,6 +27,10 @@
     const relisted = () => (unlisted(), S.listOnMarket(A, SHOP, 50));
     const bought = () => (relisted(), S.buy(C, SHOP));
 
+    const K = root.KeyHooks;
+    const profiled = () => (created(), S.setProfile(A, SHOP, { displayName: "Shop 2026", line: "Mugs, posters and tote bags." }));
+    const listedInStore = () => (uploaded(), S.listApp(B, SHOP, F.name, "Shopping"));
+    const store = (sub, more) => ({ page: "store", ...(sub ? { sub } : {}), ...(more || {}) });
     const home = { page: "home" };
     const page = (sub) => ({ page: "account", account: SHOP, ...(sub ? { sub } : {}) });
     const files = (folder) => ({ page: "files", account: SHOP, ...(folder ? { folder } : {}) });
@@ -35,8 +39,10 @@
 
     const flows = [
         { id: "1", name: "Create an account", goal: () => !!acc() && acc().owner === A && acc().control.manager === A && acc().recovery === A },
+        { id: "1b", name: "The Accounts app: Profile · Security · Authority", goal: () => S.profile(SHOP).line === "Mugs, posters and tote bags." && S.last()?.title === "Change the profile" && K.inUse(A) === "r1" && K.log().length === 1 },
         { id: "2", name: "Appoint a manager", goal: () => acc()?.owner === A && acc().control.kind === "one" && acc().control.manager === B },
         { id: "3", name: "The manager deploys", goal: () => acc()?.deployed?.address === `${SHOP}.${S.NETWORK}` && lastIs("Deploy") && S.last().signer === B },
+        { id: "3b", name: "List your app in the App Store", goal: () => acc()?.inStore?.name === "Shop" && acc().inStore.category === "Shopping" && !!acc().deployed && lastIs("List the app") && S.last().signer === B && S.last().actions.length === 5 },
         { id: "4", name: "Hand over ownership", goal: () => acc()?.owner === C && !acc().offeredTo && acc().recovery === C && acc().control.manager === B },
         { id: "4b", name: "On the market (side road)", goal: () => acc()?.owner === C && !acc().listing && lastIs("Buy the account") && S.log().filter((t) => t.title === "Put the account on the market").length === 2 },
         { id: "5", name: "Change how it is controlled", goal: () => acc()?.control.kind === "team" && acc().control.threshold === 2 && acc().control.members.length === 4 && acc().control.members.every((m) => m.weight === 1) && acc().control.members.some((m) => m.key && m.label === "Bob’s laptop key") && acc().recovery === A && !acc().pendingRecovery && lastIs("Cancel the owner reset") },
@@ -49,6 +55,17 @@
         { id: "1.2", flow: "1", title: "Name it", press: "Type a name (try “Shop  2026” — it is put right as you type), then press “Create account”.", who: A, at: { page: "new" }, prep: () => {}, will: [`${A} → accounts::newAccount(${SHOP})`], done: () => !!acc() },
         { id: "1.3", flow: "1", title: "It is yours", press: "Press “See how it is controlled”.", who: A, at: { page: "new", made: SHOP }, prep: created, done: (u) => u.route.page === "account" },
         { id: "1.4", flow: "1", title: "The account’s page", press: "End of the flow: alice is owner, manager and recovery contact. (Also reached from her menu: “Accounts you own”.)", who: A, at: page(), prep: created, end: true },
+
+        // ---- 1b. the Accounts app: psinet / Accounts, then the account's name and its tabs on the app's own page ----
+        { id: "1b.1", flow: "1b", title: "Open Accounts", press: "Press “Open” on Accounts.", who: A, at: home, prep: created, done: (u) => u.route.page === "accounts" },
+        { id: "1b.2", flow: "1b", title: "You, and the accounts you own", press: "Press “shop-2026”.", who: A, at: { page: "accounts" }, prep: created, done: (u) => u.route.page === "account" && u.route.account === SHOP },
+        { id: "1b.3", flow: "1b", title: "Profile", press: "Type a name and one line, then press “Save”.", who: A, at: { page: "account", account: SHOP, tab: "profile" }, prep: created, will: [`${A} → auth-delg::actAs(${SHOP}, [`, `    ${SHOP} → profiles::setProfile("…", "…")`, `])`], done: () => !!S.profile(SHOP).line },
+        { id: "1b.4", flow: "1b", title: "Profile, saved", press: "Press the “Security” tab.", who: A, at: { page: "account", account: SHOP, tab: "profile" }, prep: profiled, done: (u) => u.route.tab === "security" },
+        { id: "1b.5", flow: "1b", title: "Security of an account with no sign-in of its own", press: "Press “See Authority”.", who: A, at: { page: "account", account: SHOP, tab: "security" }, prep: profiled, done: (u) => u.route.tab === "authority" },
+        { id: "1b.6", flow: "1b", title: "Authority", press: "Owner, Manager, Recovery contact: flows 2, 4 and 5 start here. Now press “‹ Accounts”.", who: A, at: page(), prep: profiled, done: (u) => u.route.page === "accounts" },
+        { id: "1b.7", flow: "1b", title: "Back at the list", press: "Press your own account, “alice-2026”, then its “Security” tab.", who: A, at: { page: "accounts" }, prep: profiled, done: (u) => u.route.account === A && u.route.tab === "security" },
+        { id: "1b.8", flow: "1b", title: "Your own Security: sign-in and key type", press: "Choose “Standard, passkey-style”, press “Apply”, then “Continue” on the passkey stand-in. (The cards are the key-type mock’s.)", who: A, at: { page: "account", account: A, tab: "security" }, prep: profiled, will: [`${A} → auth-sig::setKey(<the r1 key from the same secret>)`], done: () => K.inUse(A) === "r1" },
+        { id: "1b.9", flow: "1b", title: "Saved", press: "End of the flow.", who: A, at: { page: "account", account: A, tab: "security" }, prep: profiled, end: true },
 
         // ---- 2. appoint a manager ----
         { id: "2.1", flow: "2", title: "From the menu to the account", press: "Press “shop-2026” under “Accounts you own”.", who: A, at: home, panel: "me", prep: created, done: (u) => u.route.page === "account" },
@@ -65,6 +82,14 @@
         { id: "3.6", flow: "3", title: "Deployed", press: "Press “Open” to see it live.", who: B, role: SHOP, at: files(F.name), prep: deployed, done: (u) => u.route.page === "site" },
         { id: "3.7", flow: "3", title: "Live at its address", press: "End of the flow.", who: B, role: SHOP, at: { page: "site", account: SHOP }, prep: deployed, end: true },
         { id: "3.8", flow: "3", title: "What a manager may not do", press: "Bob’s view of the account’s page: no “Change” for the owner or the recovery contact, and why. Nothing to press.", who: B, role: SHOP, at: page(), prep: deployed, aside: true },
+
+        // ---- 3b. list your app, in the App Store ----
+        { id: "3b.1", flow: "3b", title: "The App Store", press: "Press “Open” on App Store, then “List your app” at the foot of its page.", who: B, at: home, prep: uploaded, done: (u) => u.route.sub === "choose" },
+        { id: "3b.2", flow: "3b", title: "Which account, which folder", press: "shop-2026 is chosen (bob manages no other). Press “shop-site/”, then “Preview the listing”.", who: B, at: store("choose"), prep: uploaded, done: (u) => u.route.sub === "preview" },
+        { id: "3b.3", flow: "3b", title: "The preview, and what is missing", press: "One requirement fails, and says how to put it right. Press “Shopping” under the preview.", who: B, at: store("preview", { account: SHOP, folder: F.name }), prep: uploaded, done: (u) => !!u.form.category },
+        { id: "3b.4", flow: "3b", title: "Ready to list", press: "Press “List it”.", who: B, at: store("preview", { account: SHOP, folder: F.name }), form: { category: "Shopping" }, prep: uploaded, done: (u) => !!u.ask },
+        { id: "3b.5", flow: "3b", title: "Home asks, with the passkey", press: "Three things, each named with the app that owns it. Press “Approve with passkey”, then “Continue”.", who: B, at: store("preview", { account: SHOP, folder: F.name }), form: { category: "Shopping" }, ask: { kind: "list", category: "Shopping" }, prep: uploaded, will: [`${B} → auth-delg::actAs(${SHOP}, [`, `    ${SHOP} → setcode::authCode(${SHOP}, <sha-256 of ${F.code}>, 0, 0)`, `    ${SHOP} → ipfs::deploy("${F.name}", [${F.code}], site: true)`, `    ${SHOP} → app-store::list("/${F.site}", "Shop", "…", "Shopping")`, `])`], done: () => !!acc().inStore },
+        { id: "3b.6", flow: "3b", title: "Listed", press: "End of the flow. “Open” shows it live; “Update listing” is for next time.", who: B, at: store("app", { account: SHOP }), prep: listedInStore, end: true },
 
         // ---- 4. hand over ----
         { id: "4.1", flow: "4", title: "The owner’s view", press: "Press “Hand over” in the Owner line.", who: A, at: page(), prep: deployed, done: (u) => u.route.sub === "handover" },

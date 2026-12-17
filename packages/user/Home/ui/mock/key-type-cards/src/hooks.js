@@ -37,12 +37,15 @@
     };
     reset();
     const built = (t) => t.built || allBuilt;
+    /** The people of the mocks. Each has the first type until they change it. (An account that is no person has no key of its own.) */
+    const PEOPLE = ["alice-2026", "bob-2026", "carol-2026"];
+    const rowOf = (person) => (PEOPLE.includes(person) ? (state["auth-sig"][person] ??= row(person, TYPES[0])) : undefined);
     root.KeyHooks = {
         types: () => TYPES.map((t) => ({ ...t, built: built(t) })),
-        inUse: (person) => state["auth-sig"][person]?.type,
+        inUse: (person) => rowOf(person)?.type,
         apply: (person, typeId) => {
             const type = TYPES.find((t) => t.id === typeId);
-            const now = state["auth-sig"][person];
+            const now = rowOf(person);
             if (!now) return { ok: false, why: "Keys belong to a person. Return to your own account to change yours." };
             if (!type) return { ok: false, why: "That kind of key is not known here." };
             if (!built(type)) return { ok: false, why: "That kind of key is not available yet." };

@@ -3,6 +3,7 @@
 // (flows.js `goal`) and its last step. Then it writes a picture of every step.
 //   node walk.mjs [built-dir] [shots-dir]      (defaults: ./dist, ./shots)
 //   PLANT=setManager node walk.mjs             the planted fault: "appoint a manager" does nothing → the walk is red
+//   PLANT=listApp node walk.mjs                the planted fault: the App Store's "List it" sends nothing → red
 //   PLANT=approve node walk.mjs                the planted fault: a team member's approval does nothing → red
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>   CHROME=<Chromium's executable>
 import { existsSync, mkdirSync } from "node:fs";
@@ -36,6 +37,7 @@ const walkAt = async (browser, size) => {
     await page.goto(url);
     await page.waitForFunction(() => !!window.Mock);
     if (process.env.PLANT === "approve") await page.evaluate(() => (window.Mock.hooks.approve = () => ({ ok: true, tx: { title: "Approve, and it runs" } })));
+    if (process.env.PLANT === "listApp") await page.evaluate(() => (window.Mock.hooks.listApp = () => ({ ok: true, tx: {} })));
     if (process.env.PLANT === "setManager") await page.evaluate(() => (window.Mock.hooks.setManager = () => ({ ok: true })));
 
     mkdirSync(path.join(shots, size.name), { recursive: true });
@@ -86,6 +88,46 @@ const walkAt = async (browser, size) => {
     await press("#na-see");
     await reached("1", "1.4");
 
+    // ---- 1b. the Accounts app: the path, the About block, Profile, Security, Authority; a person's own key type ----
+    const inner = (selector) => page.locator(selector).innerText();
+    const about = async () => {
+        // (A phone: one line that opens. It stays as the person left it.)
+        if (!(await page.evaluate(() => document.getElementById("ax-about").open))) await press("#ax-about summary");
+        return inner("#ax-about");
+    };
+    await step("1b.1");
+    await press('[data-open="accounts"]');
+    check((await inner("#here b")) === "Accounts" && (await inner("#net b")) === "psinet", "the bar does not say psinet / Accounts");
+    await press('[data-account-open="shop-2026"]');
+    check((await page.locator("#top").innerText()).includes("shop-2026") === false, "the account's name is in the dock's bar: it belongs on the app's own page");
+    check((await page.locator(".ax-tabs .tab").allInnerTexts()).join("|") === "Profile|Security|Authority", "the tabs are not Profile, Security, Authority");
+    const made = await about();
+    check(/Created by\s+@alice-2026/.test(made) && /Status\s+Active/.test(made) && /No app/.test(made) && /Storage/.test(made) && /signed/.test(made), `the About block of an account somebody made lacks a fact: ${made}`);
+    await snap("01b-2a-about-an-account", "#ax-about");
+    await type("#ax-profile-name", "Shop 2026");
+    await type("#ax-profile-line", "Mugs, posters and tote bags.");
+    await press("#ax-profile-save");
+    await press("#ax-tab-security");
+    check(/no sign-in of its own/.test(await inner("#ax-security-none")) && (await page.locator(".kt-card").count()) === 0, "an account with no key of its own is offered key types");
+    await press("#ax-to-authority");
+    check((await page.locator("#ax-handover").count()) === 1, "Authority does not hold the owner's line");
+    await press("#ax-to-accounts");
+    await press('[data-account-open="alice-2026"]');
+    const mine = await about();
+    check(/Invited by\s+@dana-2026/.test(mine) && /Joined\s+12 Mar 2026/.test(mine) && /Owns 1 · manages 0/.test(mine), `the About block of a person lacks a fact: ${mine}`);
+    await snap("01b-7a-about-a-person", "#ax-about");
+    await press("#ax-tab-security");
+    check((await page.locator(".kt-card").count()) === 6 && (await page.locator("#kt-apply").isDisabled()), "a person's Security does not hold the key-type cards, or Apply is offered with nothing chosen");
+    await press('[data-type="r1"] .kt-face');
+    await press("#kt-apply");
+    await press("#pk-go");
+    check((await page.locator('[data-type="r1"]').getAttribute("data-state")) === "in-use", "the chosen key type is not marked in use");
+    await reached("1b", "1b.9");
+    await press("#mk-details-sum");
+    check(/auth-sig::setKey\(r1:/.test(await inner("#mk-actions")) && /NOT RECORDED TODAY/.test(await inner("#mk-about")), "Details does not show the change of key, or where the About facts come from");
+    await snap("01b-9a-details-about-sources", "#mk-about-head");
+    await press("#mk-details-sum");
+
     // ---- 2. appoint a manager ----
     await step("2.1");
     await press('[data-own-page="shop-2026"]');
@@ -113,6 +155,34 @@ const walkAt = async (browser, size) => {
     await absent("#ax-change-recovery", "a manager is offered a change of the recovery contact");
     check(/Only the owner can change this/.test(await page.locator("#ax-why").innerText()), "the manager is not told why");
     await refuses(() => !window.Mock.hooks.offerOwnership("bob-2026", "shop-2026", "bob-2026").ok && !window.Mock.hooks.setRecovery("bob-2026", "shop-2026", "bob-2026").ok, "the store lets a manager do an owner's things");
+
+    // ---- 3b. "List your app" in the App Store: account and folder, the preview and its requirements, one send ----
+    await step("3b.1");
+    await press('[data-open="appstore"]');
+    await snap("03b-1a-the-app-store-front", "#as-cards");
+    await snap("03b-1b-list-your-app-at-the-foot", "#as-list-your-app");
+    await press("#as-list-your-app");
+    check((await page.locator("#as-account-shop-2026").getAttribute("aria-checked")) === "true", "the one account bob manages is not chosen for him");
+    check((await page.locator("#as-preview").isDisabled()) && (await page.locator("#as-folder-drafts").isDisabled()), "a preview is offered before a folder is chosen, or a folder with no app in it can be chosen");
+    check(/Looks like an app/.test(await inner("#as-folder-shop-site")), "the folder that holds an app is not marked");
+    await press("#as-folder-shop-site");
+    await press("#as-preview");
+    check((await page.locator('.as-reqs li[data-ok="false"]').count()) === 1 && /Choose a category/.test(await inner('.as-reqs li[data-req="category"]')), "the failing requirement is not said with how to put it right");
+    check(await page.locator("#as-list-it").isDisabled(), "List it is offered while a requirement fails");
+    await refuses(() => !window.Mock.hooks.listApp("bob-2026", "shop-2026", "shop-site", "").ok && !window.Mock.hooks.account("shop-2026").inStore, "the store lists an app that fails a requirement");
+    await press("#as-cat-Shopping");
+    check((await page.locator('.as-reqs li[data-ok="false"]').count()) === 0 && (await page.locator(".as-reqs li").count()) === 9, "not every requirement passes after the category is chosen");
+    check(/Shopping/.test(await inner(".as-preview .as-card")), "the preview's card does not show the chosen category");
+    await press("#as-list-it");
+    check((await page.locator("#ask-approve-list .ax-from").allInnerTexts()).join("|") === "From the system|From Files|From the App Store", "Home's sheet does not name the owner of each line");
+    check(/asked by App Store/.test(await inner("#ask-why")) && /bob-2026 as shop-2026/.test(await inner("#ask-why")) && /pay/.test(await inner("#ask-bill")) && /because this replaces the program/.test(await inner("#ask-passkey-why")), "Home's sheet does not say who acts, who pays, or why the passkey is asked for");
+    await press("#ask-role-approve");
+    check((await page.locator("#ax-passkey").count()) === 1 && !(await page.evaluate(() => window.Mock.hooks.account("shop-2026").inStore)), "replacing a program did not ask for the passkey first");
+    await press("#pk-go");
+    await reached("3b", "3b.6");
+    check((await page.locator("#as-open").isVisible()) && (await page.locator("#as-update").isVisible()), "the listed page lacks Open or Update listing");
+    await press("#as-update");
+    check((await page.locator("#as-list-it").isDisabled()) && /Nothing has changed/.test(await inner("#as-same")), "an update with nothing changed can be sent");
 
     // ---- 4. hand over ----
     await step("4.1");

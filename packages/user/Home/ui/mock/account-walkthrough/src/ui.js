@@ -6,6 +6,7 @@
 (function (root) {
     "use strict";
     const S = root.AccountHooks;
+    const K = root.KeyHooks;
     const { flows, steps, A, B, C, SHOP } = root.Walk;
     const NET = "psinet";
     const $ = (id) => document.getElementById(id);
@@ -68,7 +69,7 @@
     };
     /** After a send: what it answered, said on the page. */
     const sent = (answer, onOk) => {
-        if (answer.ok) return onOk(answer);
+        if (answer.ok) return (ui.keyTx = null), onOk(answer);
         ui.form.refused = answer.why;
         draw();
     };
@@ -76,7 +77,7 @@
     // =====================================================================================================
     // THE DOCK'S BAR: the network, the app in front, the person and the role in use, fuel. Nothing of any app's.
     // =====================================================================================================
-    const HERE = { files: ["Files", "files"], account: ["Accounts", "accounts"], site: [SHOP, SHOP] };
+    const HERE = { files: ["Files", "files"], account: ["Accounts", "accounts"], accounts: ["Accounts", "accounts"], store: ["App Store", "appstore"], site: [SHOP, SHOP] };
     const fuelLine = () => h("span", { class: "fuel", "aria-hidden": "true" }, h("i", { style: "width:82%" }));
     const drawTop = () => {
         $("net").replaceChildren(mark(`network ${NET}`, "mark net"), h("b", {}, NET), h("span", { class: "caret", "aria-hidden": "true" }, "▾"));
@@ -163,10 +164,13 @@
     // HOME'S OWN PAGE: what waits for the person first, then their apps.
     // =====================================================================================================
     const APPS = [
+        ["accounts", "Accounts", "Your account and the accounts you own or manage"],
         ["files", "Files", "Your files and folders, and your website"],
+        ["appstore", "App Store", "Find apps, and list your own"],
         ["wallet", "Wallet", "What you hold, and sending it"],
         ["chat", "Chat", "Talk with people here"],
     ];
+    const OPENS = { files: (as) => ({ page: "files", account: as }), accounts: () => ({ page: "accounts" }), appstore: () => ({ page: "store" }) };
     const waitCard = (id, who, title, sub, press, quiet) =>
         h("div", { class: "ax-wait", id, role: "status" }, h("div", { class: "ax-wait-top" }, mark(who, "mark role big"), h("div", {}, h("b", {}, title), h("small", {}, sub))), h("div", { class: "row" }, press, quiet));
     const homePage = () => {
@@ -214,8 +218,8 @@
                 "div",
                 { id: "tiles" },
                 APPS.map(([id, name, about]) =>
-                    id === "files"
-                        ? h("a", { class: "app-row", href: "#", "data-open": id, "aria-label": `Open ${name}`, onclick: (e) => (e.preventDefault(), go({ page: "files", account: as })) }, mark(id), h("span", { class: "app-words" }, h("b", {}, name), h("small", {}, about)), h("span", { class: "app-open", "aria-hidden": "true" }, "Open"))
+                    OPENS[id]
+                        ? h("a", { class: "app-row", href: "#", "data-open": id, "aria-label": `Open ${name}`, onclick: (e) => (e.preventDefault(), go(OPENS[id](as))) }, mark(id), h("span", { class: "app-words" }, h("b", {}, name), h("small", {}, about)), h("span", { class: "app-open", "aria-hidden": "true" }, "Open"))
                         : h("div", { class: "app-row ax-inert", title: "Not part of this mock" }, mark(id), h("span", { class: "app-words" }, h("b", {}, name), h("small", {}, about))),
                 ),
             ),
@@ -305,12 +309,151 @@
     };
     const controlWords = (c) => (c.kind === "one" ? "One manager" : c.kind === "team" ? `A team of ${c.members.length}` : "Only the owner");
 
+    // THE PATH: psinet / Accounts (the dock's bar: the network and the app, nothing more) and then, on the app's OWN page,
+    // the account's name and its tabs: Profile · Security · Authority.
+    const TABS = [["profile", "Profile"], ["security", "Security"], ["authority", "Authority"]];
+    const standingOf = (name) => {
+        if (name === ui.person) return "Your account";
+        if (S.PEOPLE.includes(name)) return "A person’s account";
+        const st = S.standing(ui.person, name);
+        return `Account · ${st.owner ? "You are its owner" : st.manager ? "You manage it" : st.recovery ? "You are its recovery contact" : "You have no part in it"}`;
+    };
+    /**
+     * "ABOUT": the other facts of an account, in a person's words, over the tabs. Compact; on a phone it is one line
+     * that opens. (Where each fact comes from today, and which are not recorded at all: the mock's Details.)
+     */
+    const aboutBlock = (name) => {
+        const a = S.about(name);
+        if (!a) return null;
+        const narrow = document.body.dataset.width === "narrow";
+        const fact = (k, ...v) => h("div", { class: "ax-fact" }, h("dt", {}, k), h("dd", {}, v));
+        const open = ui.about ?? !narrow;
+        const made = h(
+            "details",
+            { class: "ax-about", id: "ax-about", open },
+            h("summary", {}, h("b", {}, "About"), h("span", { class: "dim" }, `${a.status} · ${a.person ? `Invited by @${a.by}` : `Created by @${a.by}`}`)),
+            h(
+                "dl",
+                {},
+                fact(a.person ? "Invited by" : "Created by", `@${a.by}`),
+                fact(a.person ? "Joined" : "Created", a.when),
+                fact("Status", a.status),
+                fact("Runs an app", a.app ? [`Yes — last updated ${a.app.updated}`, a.app.listed && h("button", { class: "ax-inline plain", type: "button", id: "ax-about-listing", onclick: () => go({ page: "store", sub: "app", account: name }) }, "See it in the App Store")] : "No app"),
+                a.website && fact("Website", a.website),
+                fact("Storage", a.storage),
+                fact("Activity", `${a.signed} thing${a.signed === 1 ? "" : "s"} signed`),
+                fact(a.person ? "Key last changed" : "Control last changed", a.changed === "never" ? "Not since it was created" : a.changed),
+                a.person && fact("Accounts", `Owns ${a.owns} · manages ${a.manages}`),
+            ),
+        );
+        made.addEventListener("toggle", () => (ui.about = made.open));
+        return made;
+    };
+    /** Where each fact of "About" comes from today, for the mock's Details. */
+    const ABOUT_SOURCES = [
+        ["Status, activity, key or control last changed", "accounts row { account, authService, authSequence, txSequence }, its frozen table and total count (accounts service)", "recorded (as counters, not as times)"],
+        ["Invited by", "invite's gift record { id, inviter, account, fromHost }", "recorded, but there is no lookup by account today"],
+        ["Created by, Joined / Created (the date)", "—", "NOT RECORDED TODAY: neither the creator nor the creation time"],
+        ["Runs an app, last updated", "setcode (code hash; the CodeSet event)", "recorded"],
+        ["Website, storage", "files", "recorded"],
+        ["App Store listing", "app-store", "recorded"],
+        ["Owns / manages", "PROPOSED: nft holder and the account rules of this mock", "not today"],
+    ];
+    const acctHead = (name, tab, standing) => [
+        h("nav", { class: "ax-path", "aria-label": "Where you are" }, h("button", { class: "back plain", type: "button", id: "ax-to-accounts", onclick: () => go({ page: "accounts" }) }, "‹ Accounts")),
+        h("div", { class: "acct-top" }, face(name, "lg"), h("div", {}, h("h1", { "data-account": name }, name), h("p", { class: "dim", id: "ax-standing" }, standing ?? standingOf(name)))),
+        aboutBlock(name),
+        h("div", { class: "ptabs ax-tabs", role: "tablist" }, TABS.map(([id, label]) => h("button", { class: `tab${tab === id ? " on" : ""}`, type: "button", role: "tab", id: `ax-tab-${id}`, "aria-selected": String(tab === id), onclick: () => go({ page: "account", account: name, tab: id }) }, label))),
+    ];
+    /** PROFILE: the name, the picture and one line others see. Changed by whoever manages the account. */
+    const profileTab = (name) => {
+        const may = S.mayManage(ui.person, name);
+        const f = ui.form;
+        if (f.displayName === undefined) Object.assign(f, S.profile(name));
+        const was = S.profile(name);
+        const save = h("button", { class: "go lg off", type: "submit", id: "ax-profile-save", disabled: true }, "Save");
+        const sync = () => ((save.disabled = f.displayName === was.displayName && f.line === was.line), save.classList.toggle("off", save.disabled));
+        const field = (id, key, label, example, max) => {
+            const input = h("input", { class: "na-field", id, value: f[key], placeholder: example, "aria-label": label, maxlength: String(max), autocomplete: "off", readonly: !may });
+            input.addEventListener("input", () => ((f[key] = input.value), sync(), ($("ax-profile-card-name").textContent = f.displayName || name), ($("ax-profile-card-line").textContent = f.line || "Nothing said yet.")));
+            return h("label", { class: "field" }, h("span", {}, label), input);
+        };
+        return [
+            ui.said && banner("ok", "✓", ui.said),
+            h("div", { class: "pcard ax-profile", id: "ax-profile-card" }, h("div", { class: "pc-head" }, face(name, "lg"), h("div", { class: "pc-words" }, h("h3", { id: "ax-profile-card-name" }, f.displayName || name), h("p", { class: "sub2" }, `@${name}`), h("p", { class: "sub2", id: "ax-profile-card-line" }, f.line || "Nothing said yet.")))),
+            may
+                ? h("form", { class: "form", novalidate: true, onsubmit: (e) => (e.preventDefault(), sent(S.setProfile(ui.person, name, { displayName: f.displayName.trim(), line: f.line.trim() }), () => go({ page: "account", account: name, tab: "profile" }, "Saved. This is what others see."))) }, field("ax-profile-name", "displayName", "Name", name === SHOP ? "Shop" : "Your name", 40), field("ax-profile-line", "line", "One line about it", "What it is, in a few words", 100), h("p", { class: "pays" }, "The picture is its letter until one is chosen. (Choosing a picture is not part of this mock.)"), refusedLine(), h("div", { class: "acts" }, save))
+                : h("p", { class: "reason", id: "ax-profile-why" }, `Only somebody who manages ${name} can change its profile.`),
+        ];
+    };
+    /** A PERSON'S OWN ACCOUNT: Profile; Security (their sign-in and the kind of key: the key-type cards); Authority (they own it themselves). */
+    const KEY_NAMES = { k1: "Standard", r1: "Standard, passkey-style", p384: "Stronger", mldsa44: "Quantum-safe", mldsa65: "Quantum-safe, stronger", fndsa512: "Quantum-safe, compact (experimental)" };
+    const KEY_ABOUT = { k1: "What most accounts use. Small and quick.", r1: "The same kind of key your phone or laptop keeps for passkeys. Small and quick.", p384: "A longer key of the same family, for a wider margin.", mldsa44: "Stays safe even against a future quantum computer.", mldsa65: "Quantum-safe with a wider margin.", fndsa512: "Quantum-safe and much smaller than the others. Experimental: it is new, and may change or be withdrawn." };
+    const keyCards = (name) => {
+        const inUse = K.inUse(name);
+        const f = ui.form;
+        const card = (t) => {
+            const on = (f.keyType ?? inUse) === t.id;
+            const times = t.bytes / K.types()[0].bytes;
+            return h(
+                "div",
+                { class: `kt-card${on ? " on" : ""}${t.built ? "" : " off"}`, "data-type": t.id, "data-state": !t.built ? "unavailable" : t.id === inUse ? "in-use" : "can" },
+                h("label", { class: "kt-face" }, h("input", { type: "radio", name: "kt", value: t.id, checked: on, disabled: !t.built, onchange: () => ((f.keyType = t.id === inUse ? undefined : t.id), (ui.said = null), draw()) }), h("span", { class: "kt-radio", "aria-hidden": "true" }), h("span", { class: "kt-words" }, h("b", {}, KEY_NAMES[t.id]), h("span", { class: "kt-about" }, KEY_ABOUT[t.id]), times > 1 && h("span", { class: "kt-cost" }, times < 2 ? "Each thing you sign is about one and a half times larger, so it uses a little more fuel." : `Each thing you sign is about ${Math.round(times)}× larger, so it costs more fuel every time.`)), t.id === inUse ? h("span", { class: "kt-chip use" }, "In use") : !t.built ? h("span", { class: "kt-chip" }, "Not available yet") : null),
+            );
+        };
+        const apply = () =>
+            withPasskey(`Change your account’s key to “${KEY_NAMES[f.keyType]}”`, () => {
+                const answer = K.apply(name, f.keyType);
+                if (!answer.ok) return (ui.form.refused = answer.why), draw();
+                go({ page: "account", account: name, tab: "security" }, `Saved. Your account now uses “${KEY_NAMES[answer.tx.changes[0].after.type]}”.`);
+                ui.keyTx = answer.tx;
+                draw();
+            });
+        return [
+            h("h2", { id: "kt-head" }, "Choose your key type"),
+            h("div", { class: "kt-cards", role: "radiogroup", "aria-labelledby": "kt-head" }, K.types().map(card)),
+            h("p", { class: "pays" }, "Whichever you choose, you sign in the same way. Nothing to copy, type or keep."),
+            refusedLine(),
+            h("div", { class: "acts" }, h("button", { class: `go lg${f.keyType ? "" : " off"}`, type: "button", id: "kt-apply", disabled: !f.keyType, onclick: apply }, "Apply")),
+        ];
+    };
+    const personPage = (name) => {
+        const tab = ui.route.tab || "profile";
+        const mine = name === ui.person;
+        if (tab === "profile") return frame(acctHead(name, tab), profileTab(name));
+        if (tab === "security")
+            return frame(
+                acctHead(name, tab),
+                ui.said && banner("ok", "✓", ui.said),
+                mine
+                    ? [h("div", { class: "pcard", id: "ax-sign-in" }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico ok", "aria-hidden": "true" }, "✓"), h("div", { class: "pc-words" }, h("h3", {}, "You sign in with a passkey"), h("p", { class: "sub2" }, "Kept by your device. Nothing to remember, nothing to type."))), h("div", { class: "pc-row" }, h("div", {}, h("b", {}, "This device"), h("small", {}, "Added when you joined")), h("span", { class: "val" }, "In use"))), keyCards(name)]
+                    : h("p", { class: "reason" }, `Only ${name} sees how ${name} signs in.`),
+            );
+        return frame(acctHead(name, tab), h("div", { class: "pcard", id: "ax-own-authority" }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", "aria-hidden": "true" }, "⚙"), h("div", { class: "pc-words" }, h("h3", {}, "How this account is controlled"), h("p", { class: "sub2" }, mine ? "This is your own account. You are its owner, and nobody manages it for you: you act as it by signing in." : `${name} is a person’s own account.`))), line("owner", "Owner", "Signs in as it.", whoChip(name, mine)), line("manager", "Manager", "Nobody else can act as it.", h("span", { class: "ax-who dim" }, "Nobody else")), line("recovery", "Recovery contact", "For a person’s own account, getting back in is part of Security. (Not part of this mock.)", h("span", { class: "ax-who dim" }, "—"))));
+    };
+    /** ACCOUNTS' FIRST PAGE: you, the accounts you own, the accounts you manage. */
+    const accountsPage = () => {
+        const owned = S.owned(ui.person);
+        const managed = S.managed(ui.person).filter((name) => !owned.includes(name));
+        const row = (name, small) => h("button", { class: "ax-acct-row", type: "button", "data-account-open": name, onclick: () => go({ page: "account", account: name, tab: "profile" }) }, face(name), h("span", { class: "ax-grow" }, h("b", {}, S.profile(name).displayName || name), h("small", {}, small)), h("span", { class: "dim", "aria-hidden": "true" }, "›"));
+        const group = (title, names, small) => (names.length ? [h("h2", {}, title), h("div", { class: "list" }, names.map((name) => row(name, small(name))))] : []);
+        const how = (n) => {
+            const c = S.account(n).control;
+            return c.kind === "one" ? (c.manager === ui.person ? "you manage it too" : `managed by ${c.manager}`) : controlWords(c).toLowerCase();
+        };
+        return frame(h("h1", {}, "Accounts"), h("p", { class: "lede" }, "Your own account, and the accounts you own or manage."), group("You", [ui.person], (n) => `@${n} · your own account`), group("Accounts you own", owned, (n) => `@${n} · ${how(n)}`), group("Accounts you manage", managed, (n) => `@${n} · owned by ${S.account(n).listing ? "the market" : S.account(n).owner}`), !owned.length && !managed.length && h("p", { class: "pays", id: "ax-accounts-none" }, "You own or manage no other account yet. Create one from your menu: “＋ Create a new account”."));
+    };
+
     const accountPage = () => {
         const name = ui.route.account;
+        if (S.PEOPLE.includes(name)) return personPage(name);
         const a = S.account(name);
         if (!a) return frame(h("p", { class: "dim" }, `There is no account named ${name}.`));
         const st = S.standing(ui.person, name);
         const sub = ui.route.sub;
+        const tab = ui.route.tab || "authority";
+        if (!sub && tab === "profile") return frame(acctHead(name, "profile"), profileTab(name));
+        if (!sub && tab === "security") return frame(acctHead(name, "security"), h("div", { class: "pcard", id: "ax-security-none" }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", "aria-hidden": "true" }, "⚿"), h("div", { class: "pc-words" }, h("h3", {}, `${name} has no sign-in of its own`), h("p", { class: "sub2" }, `Nobody signs in as ${name}. It is controlled through Authority: its owner and whoever manages it act as it, each with their own sign-in.`))), h("div", { class: "pc-acts" }, h("button", { class: "go", type: "button", id: "ax-to-authority", onclick: () => go({ page: "account", account: name, tab: "authority" }) }, "See Authority"))));
         if (sub === "control") return controlPage(name, a, st);
         if (sub === "recovery") return recoveryPage(name, a, st);
         if (sub === "handover") return handoverPage(name, a, st);
@@ -327,7 +470,7 @@
         const fresh = S.last();
         const boughtNow = st.owner && fresh?.title === "Buy the account" && fresh.signer === ui.person;
         return frame(
-            h("div", { class: "acct-top" }, face(name, "lg"), h("div", {}, h("h1", { "data-account": name }, name), h("p", { class: "dim", id: "ax-standing" }, `Account · ${standing}`))),
+            acctHead(name, "authority", `Account · ${standing}`),
             ui.said && banner("ok", "✓", ui.said),
             boughtNow &&
                 banner(
@@ -611,6 +754,143 @@
     };
     const sitePage = () => h("div", { class: "ax-site", id: "site" }, h("div", { class: "ax-site-bar" }, h("span", { "aria-hidden": "true" }, "🔒"), h("span", { id: "site-address" }, `${ui.route.account}.${S.NETWORK}`)), h("div", { class: "ax-site-body" }, h("h1", {}, "Shop 2026"), h("p", {}, "Open for orders. This is the website from the folder that was deployed."), h("div", { class: "ax-site-grid" }, ["Mug", "Poster", "Tote bag"].map((x) => h("div", { class: "ax-site-item" }, h("div", { class: "ax-site-pic" }), h("b", {}, x), h("small", {}, "12 PSI"))))));
 
+    // =====================================================================================================
+    // THE APP STORE, and "List your app": choose the account and a folder of its files, see the listing as shoppers
+    // will and every requirement checked, then ONE send that the store issues. (Drawn by hand to look like the store.)
+    // =====================================================================================================
+    const CATEGORIES = ["Shopping", "Social", "Money", "Tools", "Games"];
+    const SHELF = [
+        { account: "chat", name: "Chat", line: "Talk with people here, one to one or in groups.", category: "Social" },
+        { account: "wallet", name: "Wallet", line: "What you hold, and sending it.", category: "Money" },
+        { account: "forum", name: "Forum", line: "Long talks that keep.", category: "Social" },
+        { account: "files", name: "Files", line: "Your files and folders, and your website.", category: "Tools" },
+    ];
+    const storeIcon = (seed, name, cls = "") => {
+        let hue = 0;
+        for (const c of seed) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+        const icon = h("span", { class: "store-icon as-icon", "aria-hidden": "true" }, name.charAt(0).toUpperCase());
+        icon.style.setProperty("--h", String(hue));
+        return h("span", { class: `store-icon-wrap leading-none ${cls}` }, icon);
+    };
+    const storeCard = (app, onclick) => h(onclick ? "button" : "div", { class: "as-card", type: onclick ? "button" : null, "data-app": app.account, onclick }, storeIcon(app.account, app.name), h("span", { class: "as-card-words" }, h("b", {}, app.name), h("span", { class: "as-line" }, app.line), h("small", {}, `${app.category || "No category yet"} · Updated today`)));
+    const storeListing = (app, acts) =>
+        h(
+            "article",
+            { class: "as-listing" },
+            h("header", { class: "as-listing-top" }, storeIcon(app.account, app.name, "as-big"), h("div", { class: "as-grow" }, h("h1", {}, app.name), h("p", { class: "as-line" }, app.line), h("p", { class: "as-meta" }, `${app.category || "No category yet"} · by @${app.account}`), h("div", { class: "as-acts" }, acts))),
+            h("div", { class: "as-shots", "aria-label": "Screenshots" }, Array.from({ length: app.shots }, (_, i) => h("figure", { class: "as-shot" }, h("div", { class: "as-shot-bar" }), h("div", { class: "as-shot-body" }, ["Mug", "Poster", "Tote bag"].slice(0, 3 - i).map((x) => h("span", {}, x)))))),
+            h("section", {}, h("h2", {}, "About"), app.description.split("\n\n").map((para) => h("p", {}, para))),
+            h("section", { class: "as-terms" }, h("span", { class: "as-link" }, "Terms of service")),
+        );
+    const storeFrame = (...kids) => h("div", { class: "as-app", id: "store" }, h("div", { class: "as-wrap" }, kids));
+    const storeBack = (label, to) => h("button", { class: "as-back", type: "button", id: "as-back", onclick: () => go(to) }, `‹ ${label}`);
+    const storePage = () => {
+        const sub = ui.route.sub;
+        if (sub === "choose") return storeChoose();
+        if (sub === "preview") return storePreview();
+        if (sub === "app") return storeApp();
+        const listed = Object.values(S.state()["app-store"]);
+        return storeFrame(
+            h("h1", { class: "as-title" }, "App Store"),
+            h("div", { class: "as-search" }, h("span", { "aria-hidden": "true" }, "⌕"), h("span", {}, "Search apps")),
+            h("div", { class: "as-banner store-banner-plain" }, h("div", { class: "as-banner-words" }, storeIcon("chat", "Chat"), h("div", {}, h("b", {}, "Chat"), h("span", {}, "Talk with people here, one to one or in groups.")))),
+            h("div", { class: "as-chips" }, ["All", ...CATEGORIES].map((c, i) => h("span", { class: `as-chip${i ? "" : " on"}` }, c))),
+            h("h2", {}, "All apps"),
+            h("div", { class: "as-grid", id: "as-cards" }, listed.map((l) => storeCard({ account: l.account, name: l.name, line: l.line, category: l.category }, () => go({ page: "store", sub: "app", account: l.account }))), SHELF.map((app) => storeCard(app))),
+            // (A developer's way in, at the foot: not in a shopper's way.)
+            h("footer", { class: "as-dev" }, h("span", {}, "Made an app?"), h("button", { class: "as-link", type: "button", id: "as-list-your-app", onclick: () => go({ page: "store", sub: "choose" }) }, "List your app")),
+        );
+    };
+    const storeChoose = () => {
+        const f = ui.form;
+        const mine = S.managed(ui.person);
+        if (f.account === undefined) Object.assign(f, { account: mine.length === 1 ? mine[0] : "", folder: "" });
+        const folders = f.account ? S.account(f.account).folders : [];
+        const pick = (on, id, onclick, ico, title, small, chip, off) => h("button", { class: `as-pick${on ? " on" : ""}`, type: "button", role: "radio", "aria-checked": String(on), id, disabled: off, onclick }, h("span", { class: "as-radio", "aria-hidden": "true" }), ico, h("span", { class: "as-grow" }, h("b", {}, title), h("small", {}, small)), chip && h("span", { class: `as-mark${off ? "" : " ok"}` }, chip));
+        return storeFrame(
+            storeBack("App Store", { page: "store" }),
+            h("h1", { class: "as-title" }, "List your app"),
+            h("p", { class: "as-lede" }, "Choose the account the app will run as, and the folder of its files that holds the app."),
+            !mine.length && h("p", { class: "as-empty", id: "as-no-accounts" }, "You manage no account an app could run as. Create one from your menu: “＋ Create a new account”."),
+            mine.length ? [h("h2", {}, "Which account"), h("div", { class: "as-picks", role: "radiogroup", "aria-label": "Which account" }, mine.map((name) => pick(f.account === name, `as-account-${name}`, () => ((f.account = name), (f.folder = ""), draw()), face(name), name, S.standing(ui.person, name).owner ? "You own it" : "You manage it")))] : null,
+            f.account
+                ? [
+                      h("h2", {}, `Which folder of ${f.account}’s files`),
+                      folders.length
+                          ? h("div", { class: "as-picks", role: "radiogroup", "aria-label": "Which folder" }, folders.map((folder) => pick(f.folder === folder, `as-folder-${folder}`, () => ((f.folder = folder), draw()), h("span", { class: "as-folder", "aria-hidden": "true" }, "▸"), `${folder}/`, S.listingOf(f.account, folder) ? "A program, pages and a listing" : "Files only", S.listingOf(f.account, folder) ? "Looks like an app" : "No app in it", !S.listingOf(f.account, folder))), pick(false, "as-folder-drafts", null, h("span", { class: "as-folder", "aria-hidden": "true" }, "▸"), "drafts/", "Files only", "No app in it", true))
+                          : h("p", { class: "as-empty", id: "as-no-folders" }, `${f.account} has no folders yet. Upload the app’s folder in Files first.`),
+                  ]
+                : null,
+            h("div", { class: "as-foot" }, h("button", { class: "as-btn pri", type: "button", id: "as-preview", disabled: !f.folder, onclick: () => go({ page: "store", sub: "preview", account: f.account, folder: f.folder }) }, "Preview the listing")),
+        );
+    };
+    const storePreview = () => {
+        const { account, folder } = ui.route;
+        const f = ui.form;
+        const was = S.account(account).inStore;
+        if (f.category === undefined) f.category = was?.category ?? "";
+        const listing = S.listingOf(account, folder);
+        const app = { account, ...listing, category: f.category };
+        const reqs = S.requirements(listing, f.category);
+        const ready = reqs.every((r) => r.ok);
+        const same = !!was && was.category === f.category;
+        return storeFrame(
+            storeBack("Choose again", { page: "store", sub: "choose" }),
+            h("h1", { class: "as-title" }, was ? "Update your listing" : "Preview your listing"),
+            h("p", { class: "as-lede" }, `From ${account}/${folder}/. This is what shoppers will see; nothing is listed until you say so.`),
+            h(
+                "div",
+                { class: "as-two" },
+                h("div", { class: "as-preview" }, h("h2", {}, "In the list"), storeCard(app), h("h2", {}, "Its page"), h("div", { class: "as-page-frame" }, storeListing(app, h("span", { class: "as-btn pri as-fake" }, "Get"))), h("h2", { id: "as-cat-head" }, "Category"), h("div", { class: "as-chips", role: "radiogroup", "aria-labelledby": "as-cat-head" }, CATEGORIES.map((c) => h("button", { class: `as-chip${f.category === c ? " on" : ""}`, type: "button", role: "radio", "aria-checked": String(f.category === c), id: `as-cat-${c}`, onclick: () => ((f.category = c), (f.refused = ""), draw()) }, c)))),
+                h(
+                    "aside",
+                    { class: "as-check", id: "as-check" },
+                    h("h2", {}, ready ? "Ready to list" : "Before it can be listed"),
+                    h("ul", { class: "as-reqs" }, reqs.map((r) => h("li", { "data-req": r.id, "data-ok": String(r.ok) }, h("span", { class: "as-tick", "aria-hidden": "true" }, r.ok ? "✓" : "✕"), h("span", {}, h("b", {}, r.says), !r.ok && h("small", {}, r.fix))))),
+                    ui.form.refused && h("p", { class: "as-refused", role: "alert" }, ui.form.refused),
+                    same && h("p", { class: "as-lede", id: "as-same" }, "Nothing has changed since it was listed."),
+                    h("button", { class: "as-btn pri", type: "button", id: "as-list-it", disabled: !ready || same, onclick: () => ((ui.ask = { kind: "list", account, folder, category: f.category }), draw()) }, was ? "Update listing" : "List it"),
+                ),
+            ),
+        );
+    };
+    const storeApp = () => {
+        const account = ui.route.account;
+        const l = S.account(account)?.inStore;
+        if (!l) return storeFrame(storeBack("App Store", { page: "store" }), h("p", { class: "as-empty" }, `${account} is not in the App Store.`));
+        const may = S.mayManage(ui.person, account);
+        const folder = S.account(account).deployed.folder;
+        return storeFrame(
+            storeBack("App Store", { page: "store" }),
+            ui.said && h("p", { class: "as-said", id: "as-listed", role: "status" }, ui.said),
+            storeListing({ account, ...S.listingOf(account, folder), category: l.category }, [h("button", { class: "as-btn pri", type: "button", id: "as-open", onclick: () => go({ page: "site", account }) }, "Open"), may && h("button", { class: "as-btn", type: "button", id: "as-update", onclick: () => go({ page: "store", sub: "preview", account, folder }) }, "Update listing")]),
+        );
+    };
+    /** HOME'S SHEET for "List it" (the dock's own, not the store's): three things, each named with the app that owns it. THE PASSKEY IS ALWAYS ASKED FOR. */
+    const listSheet = () => {
+        const { account, folder, category } = ui.ask;
+        const listing = S.listingOf(account, folder);
+        const item = (what, from, details) => h("li", {}, h("span", { class: "what" }, what), h("small", { class: "ax-from" }, from), h("details", {}, h("summary", {}, "Details"), h("code", {}, details)));
+        const close = () => ((ui.ask = null), draw());
+        const approve = () => {
+            ui.ask = null;
+            withPasskey(`Replace the program ${account} runs, and list it`, () => sent(S.listApp(ui.person, account, folder, category), () => go({ page: "store", sub: "app", account }, `Listed. ${account} is in the App Store as “${listing.name}” under ${category}.`)));
+        };
+        return h(
+            "section",
+            { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "data-own": "" },
+            h("header", { tabindex: "-1" }, h("span", { id: "ask-mark" }, mark(account, "mark role")), h("div", { class: "grow" }, h("b", { id: "ask-app" }, `Sending as ${account}`), h("small", { id: "ask-why" }, `${ui.person} as ${account} · asked by App Store`)), h("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": "Close", onclick: close }, "×")),
+            h(
+                "div",
+                { id: "ask-role" },
+                h("div", { id: "ask-approve" }, h("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, item(`Replace the program ${account} runs`, "From the system", `with ${listing.program} from ${account}/${folder}/ · 212 KB`), item(`Make ${folder} the site of ${account}`, "From Files", `the folder ${listing.pages}/ becomes what ${account}.${S.NETWORK} shows`), item(`List ${account} in the App Store as “${listing.name}” under ${category}`, "From the App Store", `name, one line, icon, ${listing.shots} screenshots, description and terms, as previewed`))),
+                h("p", { class: "said bill", id: "ask-bill" }, `You (@${ui.person}) pay for sending it. All three happen together, or none does.`),
+                h("p", { class: "said", id: "ask-passkey-why" }, `Your passkey is asked for, because this replaces the program ${account} runs.`),
+                h("div", { id: "ask-role-foot" }, h("div", { class: "row" }, h("button", { class: "press", type: "button", id: "ask-role-approve", onclick: approve }, "Approve with passkey"), h("button", { class: "press quiet", type: "button", id: "ask-role-close", onclick: close }, "Cancel"))),
+            ),
+        );
+    };
+
     // ---- Home's approval sheet (dock.css `#ask`, roles.css `#ask-approve`): what will change, in a person's words ----
     const askSheet = () => {
         const { account, folder } = ui.ask;
@@ -645,10 +925,11 @@
     // =====================================================================================================
     // THE MOCK'S OWN STRIP: the steps, who you are, the scheme, and Details (what was sent, what changed).
     // =====================================================================================================
-    const COLS = { accounts: ["account", "ownerToken", "authService", "recovery", "pendingRecovery"], nft: ["id", "holder", "pendingTo"], "auth-delg": ["account", "manager"], "auth-multi": ["account", "members", "threshold"], proposals: ["id", "account", "by", "does", "approved"], files: ["path", "root"], setcode: ["account", "codeHash"], market: ["nft", "listingOwner", "price"] };
+    const COLS = { accounts: ["account", "ownerToken", "authService", "recovery", "pendingRecovery"], nft: ["id", "holder", "pendingTo"], "auth-delg": ["account", "manager"], "auth-multi": ["account", "members", "threshold"], proposals: ["id", "account", "by", "does", "approved"], files: ["path", "root"], setcode: ["account", "codeHash"], market: ["nft", "listingOwner", "price"], profiles: ["account", "displayName", "line"], "app-store": ["account", "name", "line", "category", "path"] };
+    const KEY_COLS = ["account", "verifier", "type", "keyFingerprint"];
     const cell = (v) => (v === null || v === undefined ? "—" : Array.isArray(v) ? `[${v.map((x) => (x && typeof x === "object" ? `{ ${x.account ?? `key ${x.fingerprint}`}, ${x.weight} }` : x)).join(", ")}]` : typeof v === "object" ? `{ newOwner: ${v.newOwner}, in: ${v.in} }` : String(v));
-    const changeTable = (c) => {
-        const cols = COLS[c.table];
+    const changeTable = (c, with_) => {
+        const cols = with_ ?? COLS[c.table];
         const row = (label, r, other) => h("tr", {}, h("th", {}, label), r ? cols.map((k) => h("td", { class: other && cell(r[k]) !== cell(other[k]) ? "mk-ch" : !other ? "mk-ch" : "" }, cell(r[k]))) : h("td", { colspan: String(cols.length), class: "mk-none" }, "(no row)"));
         return h("div", { class: "mk-table" }, h("div", { class: "mk-tname" }, h("code", {}, c.table), ` row `, h("code", {}, c.key)), h("table", {}, h("thead", {}, h("tr", {}, h("th", {}), cols.map((k) => h("th", {}, k)))), h("tbody", {}, row("before", c.before, c.after && c.before ? c.after : null), row("after", c.after, c.before))));
     };
@@ -660,7 +941,8 @@
     };
     const drawDetails = () => {
         const step = steps[ui.step];
-        const tx = S.last();
+        // (A change of key is the other mock's hooks': shown here while it is the last thing sent.)
+        const tx = ui.keyTx ?? S.last();
         $("mk-details").classList.toggle("open", ui.details);
         $("mk-details-sum").setAttribute("aria-expanded", String(ui.details));
         $("mk-details-sum").replaceChildren(h("span", { class: "mk-tri", "aria-hidden": "true" }, ui.details ? "▾" : "▸"), h("b", {}, "Details"), h("span", { class: "mk-dim" }, tx ? ` last sent: #${tx.no} ${tx.title} · ${tx.changes.length} row${tx.changes.length === 1 ? "" : "s"} changed` : " nothing sent yet"));
@@ -675,14 +957,16 @@
                     ? [h("div", { class: "mk-dim" }, `Last sent — transaction #${tx.no}: ${tx.title}`), h("pre", { id: "mk-actions" }, tx.actions.join("\n")), h("table", { class: "mk-kv" }, h("tbody", {}, h("tr", {}, h("th", {}, "Signs"), h("td", {}, tx.signer)), h("tr", {}, h("th", {}, "Pays"), h("td", {}, tx.payer)), h("tr", {}, h("th", {}, "Key"), h("td", {}, tx.key)))), h("ul", { class: "mk-notes" }, tx.notes.map((n) => h("li", {}, n)))]
                     : h("p", { class: "mk-dim" }, "Nothing has been sent yet."),
             ),
-            h("div", { class: "mk-col" }, h("h3", {}, "Changed"), tx ? tx.changes.map(changeTable) : h("p", { class: "mk-dim" }, "—"), h("h3", {}, "Chain state now (proposed tables)"), stateNow()),
+            h("div", { class: "mk-col" }, h("h3", {}, "Changed"), tx ? tx.changes.map((c) => changeTable(c, ui.keyTx ? KEY_COLS : undefined)) : h("p", { class: "mk-dim" }, "—"), h("h3", {}, "Chain state now (proposed tables)"), stateNow(), ui.route.page === "account" && !ui.route.sub && [h("h3", { id: "mk-about-head" }, "Where the About block’s facts come from today"), h("div", { class: "mk-table" }, h("table", { id: "mk-about" }, h("thead", {}, h("tr", {}, h("th", {}, "fact"), h("th", {}, "source"), h("th", {}, "today"))), h("tbody", {}, ABOUT_SOURCES.map(([fact, source, today]) => h("tr", {}, h("th", {}, fact), h("td", {}, source), h("td", { class: /NOT RECORDED/.test(today) ? "mk-ch" : "" }, today))))))]),
         );
     };
     const jump = (index) => {
         const step = steps[index];
         S.reset();
+        K.reset();
+        ui.keyTx = null;
         step.prep();
-        Object.assign(ui, { step: index, finished: false, person: step.who, role: step.role || null, route: { ...step.at }, panel: step.panel || null, ask: step.ask ? { account: SHOP, folder: F.name } : null, passkey: null, form: { ...(step.form || {}) }, said: null, steps: false });
+        Object.assign(ui, { about: undefined, step: index, finished: false, person: step.who, role: step.role || null, route: { ...step.at }, panel: step.panel || null, ask: step.ask ? { account: SHOP, folder: F.name, ...(step.ask === true ? {} : step.ask) } : null, passkey: null, form: { ...(step.form || {}) }, said: null, steps: false });
         draw();
         $("stage").scrollTop = 0;
     };
@@ -726,7 +1010,7 @@
         $("mk-steps").querySelector(".mk-step.on")?.scrollIntoView({ block: "nearest" });
     };
 
-    const PAGES = { home: homePage, new: newPage, account: accountPage, files: filesPage, site: sitePage };
+    const PAGES = { home: homePage, new: newPage, account: accountPage, accounts: accountsPage, files: filesPage, site: sitePage, store: () => storePage() };
     const draw = () => {
         advance();
         // (Which of the dock's two layouts: by the width the product has, as desk.ts `widthClass` does by the window's.)
@@ -740,7 +1024,7 @@
         $("panel-me").replaceChildren(...(ui.panel === "me" ? mePanel() : []));
         const stage = $("stage");
         const keep = stage.scrollTop;
-        stage.replaceChildren(PAGES[ui.route.page](), ...(ui.ask ? [askSheet()] : []), ...(ui.passkey ? [passkeySheet()] : []));
+        stage.replaceChildren(PAGES[ui.route.page](), ...(ui.ask ? [ui.ask.kind === "list" ? listSheet() : askSheet()] : []), ...(ui.passkey ? [passkeySheet()] : []));
         stage.scrollTop = keep;
         drawChrome();
     };

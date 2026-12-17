@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packages = path.resolve(here, "../../../../.."); // packages/
 const out = path.resolve(process.argv[2] ?? path.join(here, "dist"));
-const REAL = ["system/AuthSig/ui/site/base.css", "system/AuthSig/ui/site/shared.css", "system/AuthSig/ui/site/page.css", "user/Home/ui/src/dock.css", "user/Home/ui/src/roles.css"];
+const REAL = ["system/AuthSig/ui/site/base.css", "system/AuthSig/ui/site/shared.css", "system/AuthSig/ui/site/page.css", "user/Home/ui/src/dock.css", "user/Home/ui/src/roles.css", "user/AppStore/ui/src/store.css"];
 
 const began = Date.now();
 const sheets = REAL.map((file) => ({ file, text: readFileSync(path.join(packages, file), "utf8") }));
@@ -27,5 +27,11 @@ const product = sheets.map((s) => `/* ==== packages/${s.file} (copied unchanged 
 mkdirSync(path.join(out, "assets"), { recursive: true });
 writeFileSync(path.join(out, "assets/product.css"), product);
 for (const file of ["mock.css", "hooks.js", "flows.js", "ui.js"]) copyFileSync(path.join(here, "src", file), path.join(out, "assets", file));
+// THE KEY-TYPE CARDS are the other mock's (../key-type-cards): its hooks as they are, and the cards' part of its sheet.
+copyFileSync(path.join(here, "../key-type-cards/src/hooks.js"), path.join(out, "assets/key-hooks.js"));
+const cards = readFileSync(path.join(here, "../key-type-cards/src/mock.css"), "utf8");
+const from = cards.indexOf("/* ---- the cards");
+if (from < 0) throw new Error("the cards' part of ../key-type-cards/src/mock.css was not found");
+writeFileSync(path.join(out, "assets/key-cards.css"), cards.slice(from));
 copyFileSync(path.join(here, "src/index.html"), path.join(out, "index.html"));
 console.log(`built ${path.join(out, "index.html")} in ${Date.now() - began} ms`);

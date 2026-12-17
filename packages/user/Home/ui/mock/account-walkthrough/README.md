@@ -4,6 +4,10 @@
 apps as a person would see them, for five account flows (and one side road), with what each step would send and change
 behind "Details". Dummy data, no back end, no server.
 
+The flows: 1 create · 1b the Accounts app (the path `psinet / Accounts`, then on the app's own page the account's name,
+an About block and the tabs Profile · Security · Authority) · 2 appoint a manager · 3 the manager deploys from Files ·
+3b "List your app" in the App Store · 4 hand over · 4b the market as escrow · 5 control and recovery · 5b a team deploys.
+
 ## Rebuild (one command, milliseconds)
 
     PATH=/opt/homebrew/opt/node@22/bin:$PATH node build.mjs [out-dir]      # default ./dist; then open dist/index.html
@@ -11,11 +15,17 @@ behind "Details". Dummy data, no back end, no server.
 No bundler, no installs. `build.mjs` copies the product's real style sheets in unchanged, in reading order
 (`AuthSig/ui/site/{base,shared,page}.css`, `Home/ui/src/{dock,roles}.css`) as `assets/product.css`, plus one generated
 rule so the mock's Dark / Auto / Light switch can hold a scheme the device does not, then the four files of `src/`.
+Also copied: the App Store's own `store.css` (its icon shape and banner), and from the sibling mock
+`../key-type-cards` its hooks (`assets/key-hooks.js`) and the cards' part of its sheet: a person's Security tab IS that
+mock's section (the full one, with each card's Details and the "pretend all are built" switch, is
+`../key-type-cards/index.html` beside this folder).
 
 The walk (headless Chromium over `file://`, both sizes, writes the pictures):
 
     node walk.mjs [built-dir] [shots-dir]        # defaults ./dist ./shots
-    PLANT=setManager node walk.mjs               # the planted fault: flow 2 goes red
+    PLANT=setManager node walk.mjs               # planted faults, each red: flow 2
+    PLANT=approve node walk.mjs                  #   flow 5b (a team member's approval does nothing)
+    PLANT=listApp node walk.mjs                  #   flow 3b (the App Store's "List it" sends nothing)
 
 ## What is where
 
@@ -53,16 +63,20 @@ AccountHooks {
   listOnMarket(as, account, price)                   as → nft::credit(id, market) + as → market::list(id, price)   (one transaction)
   cancelListing(as, account)                         as → market::cancel(id)       only the listing owner; the token returns
   buy(as, account)                                   as → tokens::credit(market, price) + as → market::buy(id) + as → nft::debit(id)
+  setProfile(as, account, { displayName, line })     as → <rule>::actAs(account, [ account → profiles::setProfile(…) ])   (own account: direct)
+  listApp(as, account, folder, category)             ONE transaction, three inner actions: see "List your app" below
   // reads
   exists(name) account(name) standing(person, account) owned(person) managed(person)
   offersFor(person) resetsFor(person) listings() proposals(account) proposalsFor(person)
+  profile(name) mayManage(person, name) about(name) listingOf(account, folder) requirements(listing, category)
   cleanKey(text) fingerprintOf(text) state() last() log() reset()
 }
 ```
 
 Proposed tables, as Details draws them: `accounts { account, ownerToken, authService, recovery, pendingRecovery }`,
 `nft { id, holder, pendingTo }`, `auth-delg { account, manager }`, `auth-multi { account, members[ { account | key, weight } ], threshold }`, `proposals { id, account, by, does, approved[] }`,
-`files { path, root }`, `setcode { account, codeHash }`, `market { nft, listingOwner, price }`.
+`files { path, root }`, `setcode { account, codeHash }`, `market { nft, listingOwner, price }`,
+`profiles { account, displayName, line }`, `app-store { account, name, line, category, path }`.
 
 Rules the dummy implementation holds (the walk checks them): the token's holder is the only owner; only the owner may
 change control, recovery, or hand over; an offer or a listing suspends the former holder's owner powers; a reset only
@@ -95,6 +109,27 @@ sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by
   yours is the first approval", the button reads "Approve and ask the team", and the one transaction is
   `auth-multi::propose(account, [ files::deploy(…) ])`; Files then shows "Waiting for 1 more approval" and who can.
 
+## What the mock assumes of the App Store's "List your app" (flow 3b)
+
+- **Where:** a quiet line at the foot of the store's first page ("Made an app? List your app"), not in a shopper's way.
+- **Choose:** the account (those the person owns or manages; the only one is chosen for them) and a folder of that
+  account's files. A folder the store can read a listing from is marked "Looks like an app"; others cannot be chosen.
+- **What the store reads from the folder:** the program (`service.wasm`), the pages (`site/`), and `listing/`: icon,
+  description (`about.md`), terms (`terms.md`), screenshots; name and one line. The CATEGORY is not in the folder: it
+  is chosen in the preview (this is the one requirement that fails first, so the fixing is seen).
+- **Preview:** the card and the page as shoppers will see them, beside nine requirements, each passed or failed in
+  words; a failed one says how to put it right. "List it" is disabled until all pass; the store's hook refuses too.
+- **ONE transaction, issued from the App Store's side:**
+  `bob-2026 → auth-delg::actAs(shop-2026, [ shop-2026 → setcode::authCode(shop-2026, <sha-256 of service.wasm>, 0, 0), shop-2026 → ipfs::deploy("shop-site", [service.wasm], site: true), shop-2026 → app-store::list("/site", "Shop", "…", "Shopping") ])`.
+  State: the `setcode` row, the `files` site row, the `app-store` row.
+- **Home's sheet** (the dock's, not the store's): the three things in a person's words, each with the app that owns
+  it ("From the system", "From Files", "From the App Store"); "bob-2026 as shop-2026 · asked by App Store"; who
+  pays; and ALWAYS the passkey, with the one line why ("because this replaces the program shop-2026 runs").
+- **Listed:** the store's page of the app, "Open", and "Update listing" (opens the preview again; with nothing
+  changed it says so and sends nothing. An update of pages only would carry no `setcode::authCode` line and ask for
+  no passkey: proposed, not played).
+- bob is NOT in the role when he does this: he chose the account inside the store, and the bar still says bob-2026.
+
 ## What is faked
 
 - The folder chooser: "Upload folder" always picks the same `shop-site/` (5 files). No real files, sizes or hashes.
@@ -103,6 +138,14 @@ sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by
   is that person's, the switch opens the screen that step starts on (carol "arrives from the market's list").
 - The market is three screens (what listing means, listed, bought); there is no list of listings, no bids, no payment.
 - Time: the 7 days are never waited; `finishRecovery` exists in the hooks and in Details' notes, not on a screen.
+- The App Store is drawn by hand (`as-…`) after the real one's classes (its React and Tailwind page cannot be used
+  without a bundler); its other apps are a made-up shelf. Screenshots in the listing are drawn boxes.
+- The About block's numbers and dates are dummy ("12 Mar 2026", "42 things signed" plus what the walk sent);
+  "Frozen by the network" is not drawn. Who made an account is kept OUTSIDE the mock's tables, because no table
+  holds it today (Details says where each fact comes from).
+- Profile: name and one line only; no picture chooser. A person's Authority tab is one card of words.
+- The key-type cards on a person's Security tab are the sibling mock's hooks and styles with the first set of names;
+  the cards' own Details and the switches are only in that mock.
 - Wallet, Chat, Settings, Sign out, fuel, "Log in to another account", "New folder", `local/`: drawn, inert.
 - A team's approval is played once (flow 5b: bob proposes a deploy, "Waiting for 1 more approval", carol approves on
   Home, it runs). A KEY that is a member is drawn and counted but cannot approve here: nobody signs in as a key.
@@ -144,8 +187,8 @@ Things that had to be decided to make the screens coherent, or that would not co
 11. **The owner acting when not the manager**: the mock sends `accounts::actAsOwner(account, [ … ])` for everything
     an owner does, including a deploy. Is `actAsOwner` unlimited (any action as the account), and does the bar then
     say "carol-2026 as shop-2026 · Owner"?
-12. **Weights are a service change.** Today's auth-multi has LEVELS (View / Propose / Approve) and an approvals
-    COUNT, no weights and no bare keys as members. The team editor here (the owner's words: "people or keys with
+12. **Weights are a service change.** Today's auth-multi accepts an account OR a key as a member, with LEVELS
+    (View / Propose / Approve) and an approvals COUNT; what it lacks is weights. The team editor here (the owner's words: "people or keys with
     advanced mode offering to set weights and a threshold") needs `members[{ account | key, weight }]` and a
     `threshold`. **How do levels and weights combine?** Is a View member weight 0? May a Propose-only member's
     proposal count as an approval (here proposing counts as the proposer's own approval, at their weight)?
@@ -158,10 +201,29 @@ Things that had to be decided to make the screens coherent, or that would not co
 13. **The role row vs. the account's page.** The real menu's row enters the role; the mock adds a second section,
     "Accounts you own", whose rows open the account's page, and in a role the row "How shop-2026 is controlled".
     Should it be one row with two targets?
-14. **Where the account's page lives.** The bar says "Accounts" as the app in front. Today each auth service owns its
-    page (AuthSig's "Sign-in & security", MultiAuth's "Shared account"); the three lines Owner / Manager / Recovery
-    belong to no single auth service. Is this a page of the accounts service, with the auth service's own page under
-    "Change"?
+14. **Profile ?** (the owner asked it as a question: "psinet / Accounts / username / Profile ?"). Drawn as the first
+    tab of the account's page in Accounts. Or is Profile its own app (Profiles, as today), with only a link here?
+    If a tab: who may change an account's profile — the mock says whoever manages it.
+14a. **The path** is drawn as the owner said it: the bar says `psinet / Accounts` and nothing more; the account's
+    name and Security | Authority are on the app's own page. So today's "Sign-in & security" (AuthSig) and "Shared
+    account" (MultiAuth) pages become what Accounts shows under Security and Authority — framed, or rebuilt?
+14b. **Which tab opens first?** The list opens Profile; the menu's "Accounts you own" and the role's row open
+    Authority. For a person the owner named Security first.
+17. **Files "Deploy" and App Store "List your app": two doors to the same deploy?** Or is Files' button only "Update"
+    (pages and program of something already listed), and the first deploy always the store's?
+18. **May the App Store's plugin ask Files' plugin to deploy without Files' own permission prompt?** The mock shows
+    ONE sheet of Home's naming three apps; today each plugin's call to another may prompt on its own.
+19. **Un-listing and taking the app down** are two things (the listing row, and the program and site). Which does
+    "Remove from the App Store" do, and who may: the manager, or only the owner?
+20. **Choosing the account inside the store** (flow 3b) acts as shop-2026 without the person entering the role: the
+    bar still says bob-2026 while the sheet says "bob-2026 as shop-2026". Should the store instead ask Home to enter
+    the role first, so the bar says so?
+21. **Should the accounts row record the creator or inviter, and the creation time?** Neither is recorded today.
+    Under this model the creator is the first owner, manager and recovery contact anyway; the inviter is only in
+    invite's gift record `{ id, inviter, account, fromHost }`, with no lookup by account.
+22. **Is the inviter public?** The About block shows "Invited by @dana-2026" to anybody who opens the page.
+23. **"Activity" and "last changed"** come from counters (`txSequence`, `authSequence`): the chain can say how many,
+    not when. "2 days ago" needs a time recorded, or an event index.
 15. **The level chip in the bar** says "Manager" or "Owner" here; the real chip says View / Propose / Approve.
 16. **Who pays for what the account does** after a hand-over: the New account page says "Owned by @alice. You pay for
     what it does." Does the payer follow the token?

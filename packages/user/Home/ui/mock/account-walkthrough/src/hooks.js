@@ -39,16 +39,25 @@
             { path: "site/style.css", size: "2.3 KB", kind: "style sheet" },
             { path: "site/logo.svg", size: "1.2 KB", kind: "picture" },
             { path: "site/shop.js", size: "38 KB", kind: "script" },
+            { path: "listing/icon.svg", size: "1.9 KB", kind: "store icon" },
+            { path: "listing/about.md", size: "1.1 KB", kind: "store description" },
+            { path: "listing/terms.md", size: "0.8 KB", kind: "terms" },
+            { path: "listing/screen-1.png", size: "96 KB", kind: "screenshot" },
+            { path: "listing/screen-2.png", size: "88 KB", kind: "screenshot" },
         ],
+        /** What the App Store reads out of the folder for a listing. The category is NOT in the folder: it is chosen in the store. */
+        listing: { name: "Shop", line: "Mugs, posters and tote bags, made to order.", description: "A small shop. Pick a thing, pay in PSI, and it is made and sent within the week.\n\nOrders and their state are kept by the shop’s own account; nothing is kept about you beyond the order.", icon: true, shots: 2, terms: true },
     };
 
     const clone = (x) => JSON.parse(JSON.stringify(x));
     const MARKET = "market";
-    const fresh = () => ({ accounts: {}, nft: {}, "auth-delg": {}, "auth-multi": {}, proposals: {}, files: {}, setcode: {}, market: {} });
+    const fresh = () => ({ accounts: {}, nft: {}, "auth-delg": {}, "auth-multi": {}, proposals: {}, files: {}, setcode: {}, market: {}, profiles: {}, "app-store": {} });
     let state = fresh();
     let log = [];
     let nextNft = 1041;
     let fakeHash = 0;
+    /** Who made each account. NOT IN ANY TABLE: the chain does not record it today (README, questions). */
+    let madeBy = {};
     const hash = (tag) => `${tag}…${(0xa1c3 + 7919 * ++fakeHash).toString(16).slice(-4)}`;
 
     /** Rows that differ between two pictures of the state: [{ table, key, before, after }]. */
@@ -150,6 +159,7 @@
                 control: controlOf(name),
                 recovery: a.recovery,
                 pendingRecovery: a.pendingRecovery ? { ...a.pendingRecovery } : null,
+                inStore: state["app-store"][name] ? { ...state["app-store"][name] } : null,
                 deployed: state.setcode[name] ? { address: `${name}.${NETWORK}`, folder: state.setcode[name].folder } : null,
                 folders: Object.values(state.files)
                     .filter((f) => f.path.startsWith(`${name}/`) && !f.path.endsWith("(site)"))
@@ -178,6 +188,47 @@
         proposalsFor: (person) => Object.keys(state.accounts).flatMap((name) => hooks.proposals(name)).filter((p) => weightOf(p.account, person) > 0 && !p.approved.includes(person)),
         cleanKey,
         fingerprintOf,
+        /**
+         * THE "ABOUT" FACTS of an account, as its page says them. Dummy numbers; what a real page would read is in
+         * the mock's Details (where each fact comes from today, and what is not recorded at all).
+         */
+        about: (name) => {
+            const person = PEOPLE.includes(name);
+            const a = person ? undefined : hooks.account(name);
+            if (!person && !a) return undefined;
+            const mine = log.filter((t) => t.signer === name || t.actions.some((x) => x.includes(`${name} →`)));
+            const changed = [...log].reverse().find((t) => !person && t.changes.some((c) => ["accounts", "nft", "auth-delg", "auth-multi", "market"].includes(c.table)));
+            return {
+                person,
+                by: person ? "dana-2026" : madeBy[name],
+                when: person ? "12 Mar 2026" : "today",
+                status: "Active",
+                app: a?.deployed ? { updated: "today", listed: !!a.inStore } : null,
+                website: a?.deployed ? a.deployed.address : null,
+                storage: `${a?.folders.length ? "258 KB" : "0 KB"} of 1.0 GB`,
+                signed: (person ? 42 : 0) + mine.length,
+                changed: person ? "2 days ago" : changed ? "today" : "never",
+                owns: person ? hooks.owned(name).length : 0,
+                manages: person ? hooks.managed(name).filter((n) => !hooks.owned(name).includes(n)).length : 0,
+            };
+        },
+        /** The name, picture and one line others see for an account (a person's too). */
+        profile: (name) => ({ displayName: state.profiles[name]?.displayName ?? "", line: state.profiles[name]?.line ?? "" }),
+        mayManage: (person, name) => person === name || ownerOf(name) === person || managersOf(name).includes(person),
+        /** What the App Store finds in a folder for a listing, or undefined where there is no such folder. */
+        listingOf: (account, folder) => (state.files[`${account}/${folder}`] && folder === SHOP_SITE.name ? { ...SHOP_SITE.listing, program: SHOP_SITE.code, pages: SHOP_SITE.site } : undefined),
+        /** EVERY REQUIREMENT OF A LISTING, each passed or not, with how to put it right in a person's words. */
+        requirements: (listing, category) => [
+            { id: "icon", says: "Has an icon", ok: !!listing?.icon, fix: "Add a square picture named icon to the folder’s listing folder." },
+            { id: "name", says: "A name of 40 characters or fewer", ok: !!listing?.name && listing.name.length <= 40, fix: "Shorten the name to 40 characters." },
+            { id: "line", says: "One line of 100 characters or fewer", ok: !!listing?.line && listing.line.length <= 100, fix: "Say it in one line of 100 characters." },
+            { id: "category", says: "A category is chosen", ok: !!category, fix: "Choose a category under the preview." },
+            { id: "shot", says: "At least one screenshot", ok: (listing?.shots ?? 0) >= 1, fix: "Add a screenshot to the folder’s listing folder." },
+            { id: "description", says: "A description", ok: !!listing?.description, fix: "Add a description to the folder’s listing folder." },
+            { id: "terms", says: "Terms", ok: !!listing?.terms, fix: "Add your terms to the folder’s listing folder." },
+            { id: "program", says: "The app’s program is in the folder", ok: !!listing?.program, fix: "Put the app’s program in the folder." },
+            { id: "pages", says: "Its pages are in the folder", ok: !!listing?.pages, fix: "Put the app’s pages in a folder named site." },
+        ],
         listings: () => Object.keys(state.accounts).filter((name) => state.market[acct(name).ownerToken]).map((name) => ({ account: name, ...state.market[acct(name).ownerToken] })),
         owned: (person) => Object.keys(state.accounts).filter((name) => ownerOf(name) === person),
         managed: (person) => Object.keys(state.accounts).filter((name) => managersOf(name).includes(person) || ownerOf(name) === person),
@@ -193,6 +244,7 @@
         reset: () => {
             state = fresh();
             log = [];
+            madeBy = {};
             nextNft = 1041;
             fakeHash = 0;
         },
@@ -205,6 +257,7 @@
             return send({ title: "Create the account", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → accounts::newAccount(${name})`], notes: [`accounts mints the ownership token (nft ${id}) to ${as}, sets auth-delg with manager ${as}, and recovery ${as}.`] }, (s) => {
                 s.nft[id] = { id, holder: as, pendingTo: null };
                 s.accounts[name] = { account: name, ownerToken: id, authService: "auth-delg", recovery: as, pendingRecovery: null };
+                madeBy[name] = as;
                 s["auth-delg"][name] = { account: name, manager: as };
             });
         },
@@ -269,6 +322,36 @@
                 delete s.proposals[id];
                 s.setcode[p.account] = { account: p.account, codeHash: hash("sha256:9f2e"), folder: p.args.folder };
                 s.files[`${p.account}/ (site)`] = { path: `${p.account}/ (site)`, root: hash("bafy") };
+            });
+        },
+        setProfile: (as, account, profile) => {
+            if (!hooks.mayManage(as, account)) return no(`Only somebody who manages ${account} can change its profile.`);
+            const own = as === account;
+            const inner = `${account} → profiles::setProfile(${JSON.stringify(profile.displayName)}, ${JSON.stringify(profile.line)})`;
+            const wrap = own ? [inner] : [`${as} → ${ownerOf(account) === as && !managersOf(account).includes(as) ? "accounts::actAsOwner" : `${acct(account).authService}::actAs`}(${account}, [`, `    ${inner}`, `])`];
+            return send({ title: "Change the profile", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: wrap, notes: [own ? "A person's own profile: their own send." : `Whoever manages ${account} may: the account's own rule lets ${as} act as it.`] }, (s) => {
+                s.profiles[account] = { account, displayName: profile.displayName, line: profile.line };
+            });
+        },
+        /**
+         * "LIST YOUR APP", sent by the App Store: ONE transaction that sets the program the account runs, makes the
+         * folder its site, and lists it. Refused unless every requirement of a listing passes.
+         */
+        listApp: (as, account, folder, category) => {
+            if (!acct(account)) return no(`There is no account named ${account}.`);
+            if (!managersOf(account).includes(as) && ownerOf(account) !== as) return no(`You do not manage ${account}, so you cannot list it.`);
+            const listing = hooks.listingOf(account, folder);
+            if (!listing) return no(`There is no app in the folder ${folder}.`);
+            const failed = hooks.requirements(listing, category).filter((r) => !r.ok);
+            if (failed.length) return no(`Not ready to list yet. ${failed.map((r) => r.fix).join(" ")}`);
+            const control = controlOf(account);
+            if (control.kind === "team" && ownerOf(account) !== as && weightOf(account, as) < control.threshold) return no(`${account} is managed by a team. Listing by a team’s proposal is not part of this mock.`);
+            const code = hash("sha256:9f2e");
+            const wrap = ownerOf(account) === as && !managersOf(account).includes(as) ? "accounts::actAsOwner" : `${acct(account).authService}::actAs`;
+            return send({ title: "List the app", signer: as, payer: as, key: `${as}'s PASSKEY (ALWAYS asked for: it replaces the program an account runs)`, actions: [`${as} → ${wrap}(${account}, [`, `    ${account} → setcode::authCode(${account}, ${code}, 0, 0)`, `    ${account} → ipfs::deploy("${folder}", [${listing.program}], site: true)`, `    ${account} → app-store::list("/${listing.pages}", "${listing.name}", "…", "${category}")`, `])`], notes: ["ONE transaction, issued by the App Store's side (its client plugin asks Files' to deploy): the program, the site and the listing change together or not at all.", "Home's sheet names each line's owning service; the passkey is asked for because of the first line.", "An update that changes only pages sends no setcode::authCode line, and then asks for no passkey (proposed; not played)."] }, (s) => {
+                s.setcode[account] = { account, codeHash: code, folder };
+                s.files[`${account}/ (site)`] = { path: `${account}/ (site)`, root: hash("bafy") };
+                s["app-store"][account] = { account, name: listing.name, line: listing.line, category, path: `/${listing.pages}` };
             });
         },
         offerOwnership: (as, account, to, opts) => {
