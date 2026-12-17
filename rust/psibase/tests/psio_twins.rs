@@ -15,7 +15,7 @@
 //! here until Rust declares it.
 #![allow(non_upper_case_globals)]
 
-use psibase::services::token_types::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{ContentId, Decimal, Precision, Quantity, TokenName};
 use psibase::*;
 use psio::pssz::schema_ir::{self, schema_for, AnyType, AnyValue as V, ToPsszSchema};
 use std::collections::BTreeSet;
@@ -361,6 +361,15 @@ fn rust_and_cpp_declare_the_same_types() {
     same_key::<Decimal>(&f, "Decimal");
     same_text::<Decimal>(&f, "Decimal");
     same_serde_text::<Decimal>(&f, "Decimal");
+    // A token's name and a content id: their texts in JSON, their bytes in
+    // PSSZ. (A content id is not a key in Rust.)
+    same_schema_and_bytes::<TokenName>(&mut f, "TokenName");
+    same_key::<TokenName>(&f, "TokenName");
+    same_text::<TokenName>(&f, "TokenName");
+    same_serde_text::<TokenName>(&f, "TokenName");
+    same_schema_and_bytes::<ContentId>(&mut f, "ContentId");
+    same_text::<ContentId>(&f, "ContentId");
+    same_serde_text::<ContentId>(&f, "ContentId");
 
     // Core records (slice R3).
     same_schema_and_bytes::<BlockHeaderCode>(&mut f, "BlockHeaderCode");

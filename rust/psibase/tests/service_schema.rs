@@ -282,3 +282,96 @@ fn an_annotated_result_is_in_the_schema_and_is_what_a_caller_reads() {
     );
     assert!(names::result_from_pssz(&psio::to_pssz(&two)).is_err());
 }
+
+/// A token's name and a content id through `schema_handlers()`: the JSON
+/// the schema-driven codec writes of a record that holds them is the JSON
+/// the Rust type writes, and reads back to the same bytes. The numbers and
+/// texts here are the ones `libraries/psibase/common/tests/leaf_types.cpp`
+/// (C++ `psibase_types()`) and `packages/user/Supervisor/ui/src/host/
+/// pql.test.ts` (the browser host's table) hold: one value, three readers.
+#[test]
+fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
+    use psibase::services::token_types::{ContentId, TokenName};
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Named {
+        issuer: AccountNumber,
+        name: TokenName,
+        icon: ContentId,
+    }
+
+    // 1, raw, sha2-256, 32 bytes: 0, 1, 2 ... 31.
+    let mut handle = [0u8; 36];
+    handle[..4].copy_from_slice(&[1, 0x55, 0x12, 32]);
+    for (i, b) in handle[4..].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    const ICON: &str = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+    const NAME: u64 = 13531888208054955;
+    const PSSZ: &str = concat!(
+        "34",
+        "0092b086d4c58b0a",
+        "ab0ac83d2e133000",
+        "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    );
+    let value = Named {
+        issuer: "mybank".parse().unwrap(),
+        name: TokenName::from_exact("usd-savings").unwrap(),
+        icon: ContentId::new(handle),
+    };
+    assert_eq!(value.name.value, NAME);
+    let typed = psio::to_ijson(&value);
+    assert_eq!(
+        typed,
+        format!(r#"{{"issuer":"mybank","name":"usd-savings","icon":"{ICON}"}}"#)
+    );
+    assert_eq!(psio::from_ijson::<Named>(&typed).unwrap(), value);
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Named>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let bytes = psio::to_pssz(&value);
+    // The record's one header byte, then the account's 8 bytes, the
+    // name's 8 and the content id's 36, inline.
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    assert_eq!(hex(&bytes), PSSZ);
+    let (text, _) =
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, &bytes, &handlers).unwrap();
+    assert_eq!(text, typed);
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, typed.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+
+    // Text that is no name, and text that is no content id, is no value:
+    // through the schema as for the type.
+    let with = |from: &str, to: &str| {
+        let text = typed.replacen(from, to, 1);
+        assert_ne!(text, typed);
+        assert!(psio::from_ijson::<Named>(&text).is_err(), "typed: {text}");
+        assert!(
+            dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, text.as_bytes(), &handlers)
+                .is_err(),
+            "by schema: {text}"
+        );
+    };
+    for bad in ["USD", "1usd", "usd--savings", "abcdefghijklmnopqrs", ""] {
+        with("usd-savings", bad);
+    }
+    // The record under the id is not the value either.
+    with(r#""usd-savings""#, &format!(r#"{{"value":"{NAME}"}}"#));
+    let hex = hex(&handle);
+    let upper = ICON.to_uppercase();
+    // (The last: another codec than raw and dag-pb, written as a content id is.)
+    for bad in [
+        hex.as_str(),
+        "bafk",
+        upper.as_str(),
+        "",
+        "bafyreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4",
+    ] {
+        with(ICON, bad);
+    }
+}

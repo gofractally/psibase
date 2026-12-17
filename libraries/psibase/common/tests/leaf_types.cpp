@@ -4,8 +4,11 @@
 #include <catch2/catch_all.hpp>
 
 #include <psibase/AccountNumber.hpp>
+#include <psibase/ContentId.hpp>
 #include <psibase/MethodNumber.hpp>
+#include <psibase/TokenName.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/schema.hpp>
 #include <psibase/time.hpp>
 
 #include <psio/json.hpp>
@@ -619,4 +622,120 @@ TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
    packed.clear();
    REQUIRE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{text}, packed).ok());
    CHECK(packed == bytes);
+}
+
+// ── TokenName, ContentId ────────────────────────────────────────────────────
+
+namespace
+{
+   // The record of rust/psibase/tests/service_schema.rs
+   // (`a_token_name_and_a_content_id_are_their_texts_through_a_schema`).
+   struct Named
+   {
+      AccountNumber issuer;
+      TokenName     name;
+      ContentId     icon;
+      friend bool   operator==(const Named&, const Named&) = default;
+   };
+   PSIO_REFLECT(Named, issuer, name, icon)
+}  // namespace
+
+// The numbers and texts here are the ones the Rust test of
+// `psibase::schema_handlers()` (rust/psibase/tests/service_schema.rs) and the
+// test of the browser host's table (packages/user/Supervisor/ui/src/host/
+// pql.test.ts) hold: one value, three readers.
+TEST_CASE("TokenName and ContentId: their texts through psibase_types()")
+{
+   static_assert(psio::schema_custom_id<TokenName>() == "TokenName");
+   static_assert(psio::schema_custom_id<ContentId>() == "ContentId");
+
+   // 1, raw, sha2-256, 32 bytes: 0, 1, 2 ... 31.
+   site_files::Handle handle{1, 0x55, 0x12, 32};
+   for (std::size_t i = 0; i < 32; ++i)
+      handle[4 + i] = static_cast<std::uint8_t>(i);
+   const std::string icon = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+   const std::string handleHex =
+       "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+   CHECK(site_files::handleToString(handle) == icon);
+   CHECK(site_files::handleFromString(icon) == handle);
+
+   const auto name = TokenName::fromExact("usd-savings");
+   REQUIRE(name.has_value());
+   CHECK(name->value == 13531888208054955ull);
+   const Named value{AccountNumber{"mybank"}, *name, ContentId{handle}};
+
+   const auto        schema = psio::SchemaBuilder{}.insert<Named>("Named").build();
+   const st::AnyType root{st::Type{"Named"}};
+   // The schema names each by its id, over the record Rust declares.
+   {
+      const auto& object = std::get<st::Object>(root.resolve(schema)->value);
+      REQUIRE(object.members.size() == 3);
+      const auto* nameNode = std::get_if<st::Custom>(&object.members[1].type->resolve(schema)->value);
+      REQUIRE(nameNode);
+      CHECK(nameNode->id == "TokenName");
+      const auto* iconNode = std::get_if<st::Custom>(&object.members[2].type->resolve(schema)->value);
+      REQUIRE(iconNode);
+      CHECK(iconNode->id == "ContentId");
+      const auto* record = std::get_if<st::Object>(&iconNode->type->resolve(schema)->value);
+      REQUIRE(record);
+      REQUIRE(record->members.size() == 1);
+      CHECK(record->members[0].name == "bytes");
+   }
+
+   std::vector<char> bytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
+   // The record's one header byte, then the account's 8 bytes, the name's 8
+   // and the content id's 36, inline.
+   CHECK(hex(bytes) == "34" "0092b086d4c58b0a" "ab0ac83d2e133000" + handleHex);
+
+   const std::string typed = ijson(value);
+   CHECK(typed == R"({"issuer":"mybank","name":"usd-savings","icon":")" + icon + R"("})");
+
+   const auto  handlers = psibase_types();
+   std::string text;
+   REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{bytes}, text, nullptr,
+                            &handlers)
+               .ok());
+   CHECK(text == typed);
+   std::vector<char> packed;
+   REQUIRE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{typed}, packed,
+                            nullptr, psio::json_parser::automatic, &handlers)
+               .ok());
+   CHECK(packed == bytes);
+
+   // Text that is no name, and text that is no content id, is no value:
+   // through the schema as for the type.
+   auto refused = [&](std::string_view from, std::string_view to)
+   {
+      std::string bad = typed;
+      const auto  at  = bad.find(from);
+      REQUIRE(at != std::string::npos);
+      bad.replace(at, from.size(), to);
+      INFO(bad);
+      CHECK(ijsonRejected<Named>(bad));
+      std::vector<char> out;
+      CHECK_FALSE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{bad}, out,
+                                   nullptr, psio::json_parser::automatic, &handlers)
+                      .ok());
+   };
+   for (std::string_view bad : {"USD", "1usd", "usd--savings", "abcdefghijklmnopqrs", ""})
+      refused("usd-savings", bad);
+   // The record under the id is not the value either.
+   refused(R"("usd-savings")", R"({"value":"13531888208054955"})");
+   std::string upper = icon;
+   for (char& c : upper)
+      c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+   // (The last: another codec than raw and dag-pb, written as a content id is.)
+   for (std::string_view bad :
+        {std::string_view{handleHex}, std::string_view{"bafk"}, std::string_view{upper},
+         std::string_view{""},
+         std::string_view{"bafyreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4"}})
+      refused(icon, bad);
+   // Bits left over after the 36 bytes: the last character carries two.
+   {
+      std::string spare = icon;
+      spare.back()      = static_cast<char>(spare.back() + 1);
+      CHECK_FALSE(site_files::handleFromString(spare).has_value());
+      refused(icon, spare);
+   }
 }

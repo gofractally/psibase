@@ -45,6 +45,33 @@ describe("an action's arguments, read with the schema its service publishes", ()
     });
 });
 
+// A token's name and an icon's content id are shown as their texts, as the node and the supervisor write
+// them (Supervisor/ui/src/host/pql.test.ts holds the same record, bytes and texts; so do the Rust and C++
+// tests named there). NAMED is the schema Rust derives for `Named { issuer: AccountNumber, name:
+// TokenName, icon: ContentId }`.
+describe("the chain's leaf types among an action's arguments", () => {
+    const NAMED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Named","type":{"value":{"Object":{"members":[{"name":"issuer","type":{"value":{"Type":{"type":"AccountNumber"}}},"attributes":[]},{"name":"name","type":{"value":{"Type":{"type":"TokenName"}}},"attributes":[]},{"name":"icon","type":{"value":{"Type":{"type":"ContentId"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"AccountNumber","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"AccountNumber"}}},"attributes":[]},{"name":"@2","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"TokenName","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"TokenName"}}},"attributes":[]},{"name":"ContentId","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"bytes","type":{"value":{"Type":{"type":"@5"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"ContentId"}}},"attributes":[]},{"name":"@5","type":{"value":{"Custom":{"type":{"value":{"Array":{"type":{"value":{"Type":{"type":"@6"}}},"len":36}}},"id":"hex"}}},"attributes":[]},{"name":"@6","type":{"value":{"Int":{"bits":8,"isSigned":false}}},"attributes":[]}],"ir_version":1}';
+    const HANDLE = "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const ICON = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+    const named: PublishedSchema = { state: "published", text: `{"types":${NAMED},"actions":{"show":{"params":{"value":{"Type":{"type":"Named"}}}}}}` };
+    it("a token's name is its text, and a content id is its text", () => {
+        expect(readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${HANDLE}`)).toEqual({
+            shown: true,
+            arguments: [
+                { name: "issuer", value: "mybank" },
+                { name: "name", value: "usd-savings" },
+                { name: "icon", value: ICON },
+            ],
+        });
+    });
+    it("bytes that are no content id are shown in hex", () => {
+        const other = `02${HANDLE.slice(2)}`;
+        const read = readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${other}`);
+        expect(read.shown && read.arguments[2]).toEqual({ name: "icon", value: other });
+    });
+});
+
 describe("what is shown of a value", () => {
     it("a byte string is its length and at most its first 16 bytes; hex is for the eye only", () => {
         expect(bytesWords(new Uint8Array([]))).toBe("0 bytes");

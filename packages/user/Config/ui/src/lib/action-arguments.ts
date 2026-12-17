@@ -8,6 +8,7 @@
 // shown of each value.
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { cidFromText, cidText } from "../../../../CommonApi/common/packages/common-lib/src/cid";
 
 /** One argument: its name in the schema and its value as text. */
 export type Argument = { name: string; value: string };
@@ -29,8 +30,9 @@ export type PublishedSchema =
 
 export const NO_SCHEMA = "The service publishes no schema, so its arguments cannot be read.";
 
-// The text forms of the chain's own leaf types (psibase::schema_handlers):
-// each is a record of one number on the wire.
+// The text forms of the chain's own leaf types (psibase::schema_handlers;
+// the same ids as the supervisor's table, Supervisor/ui/src/host/pql.ts):
+// each is a record of one member on the wire.
 const numberOf = (value: unknown): bigint =>
     typeof value === "bigint"
         ? value
@@ -45,6 +47,20 @@ const handlers: psio.PsszCustomHandlers = {
     },
     MethodNumber: {
         toText: (value) => psio.numberToMethod(numberOf(value)),
+        fromText: refuse,
+    },
+    // A token's name (psio's coder of identifier names, not an account's).
+    TokenName: {
+        toText: (value) => psio.numberToName(numberOf(value)),
+        fromText: refuse,
+    },
+    // A content id's text; bytes that are none, in hex.
+    ContentId: {
+        toText: (value) => {
+            const bytes = (value as { bytes: Uint8Array }).bytes;
+            const text = cidText(bytes);
+            return cidFromText(text) ? text : psio.toHex(bytes);
+        },
         fromText: refuse,
     },
 };

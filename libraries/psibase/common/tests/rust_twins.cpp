@@ -11,11 +11,13 @@
 //
 // Native only (it reads and writes a file of the source tree).
 #include <psibase/AccountNumber.hpp>
+#include <psibase/ContentId.hpp>
 #include <psibase/Memo.hpp>
 #include <psibase/MethodNumber.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SocketInfo.hpp>
+#include <psibase/TokenName.hpp>
 #include <psibase/block.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/db.hpp>
@@ -250,6 +252,24 @@ namespace
           "Decimal",
           {Decimal{quantity(0), Precision{0}}, Decimal{quantity(15), Precision{1}},
            Decimal{quantity(1'0000), Precision{4}}, Decimal{quantity(max64), Precision{8}}});
+
+      // A token's name and a content id: their texts in JSON, their bytes
+      // in PSSZ. (A number that is no name's code, and bytes that are no
+      // content id, are not here: their text does not read back.)
+      // (constexpr: a text that is no name does not compile.)
+      constexpr TokenName psi = *TokenName::fromExact("psi"), usdSavings = *TokenName::fromExact("usd-savings"),
+                          btcMain = *TokenName::fromExact("btc-main"), a = *TokenName::fromExact("a");
+      f.add<TokenName>("TokenName", {psi, usdSavings, btcMain, a});
+      {
+         site_files::Handle raw{1, site_files::codecRaw, 0x12, 32};
+         site_files::Handle node{1, site_files::codecDagPb, 0x12, 32};
+         for (std::size_t i = 0; i < 32; ++i)
+         {
+            raw[4 + i]  = static_cast<std::uint8_t>(i);
+            node[4 + i] = static_cast<std::uint8_t>(0xff - 3 * i);
+         }
+         f.add<ContentId>("ContentId", {ContentId{raw}, ContentId{node}});
+      }
 
       // Core records.
       f.add<BlockHeaderCode>("BlockHeaderCode",

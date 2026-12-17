@@ -1,5 +1,7 @@
 #include <psibase/schema.hpp>
 
+#include <psibase/ContentId.hpp>
+#include <psibase/TokenName.hpp>
 #include <psibase/check.hpp>
 
 namespace st = psio::schema_types;
@@ -9,6 +11,8 @@ psio::pssz_ir::CustomHandlers psibase::psibase_types()
    psio::pssz_ir::CustomHandlers result;
    result.add<AccountNumber>();
    result.add<MethodNumber>();
+   result.add<TokenName>();
+   result.add<ContentId>();
    return result;
 }
 
