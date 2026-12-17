@@ -163,18 +163,27 @@ fn account(name: &str) -> Option<String> {
     AccountNumber::from_exact(name).ok().map(|n| n.to_string())
 }
 
+// THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
+// description for whoever reads this plugin's query schema (what it is, who
+// may select it, when it fails). Notes on how it is answered are `//`.
 #[psio::graphql_object(name = "Query")]
 impl Root {
-    /// An account's profile; null if it has made none.
+    /// An account's profile; null if the account has made none. The
+    /// Profiles app's own view may always select it. Another app's plugin
+    /// may once the user has let that app read profiles: until then the
+    /// field fails with `needs-permission` (the app asks with
+    /// `request_permission`), with `declined` if the user said no, and
+    /// with `not-signed-in` if nobody is signed in.
     fn profile(&self, account: String) -> Result<Option<Profile>, String> {
         self.may_read()?;
         let name = self::account(&account).ok_or_else(|| format!("{account} is not an account"))?;
         Ok(self.held(&name))
     }
 
-    /// The profiles of all these accounts: one for each, in the order
-    /// given; an account that has made none (or a name that is no account)
-    /// has its `account` and the rest empty.
+    /// The profiles of several accounts in one answer: one for each, in
+    /// the order given. An account that has made none (or a name that is no
+    /// account) has its `account` and the rest empty. At most 200 accounts.
+    /// Who may select it, and how it fails, is as for `profile`.
     fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Profile>, String> {
         self.may_read()?;
         if accounts.len() > live::MAX_PROFILES {
@@ -196,14 +205,19 @@ impl Root {
             .collect())
     }
 
-    /// An account's preferred provider; empty: it has named none.
+    /// An account's preferred provider (a node's origin, such as
+    /// `https://node.example`); empty if it has named none. Who may select
+    /// it, and how it fails, is as for `profile`.
     fn provider(&self, account: String) -> Result<String, String> {
         self.may_read()?;
         let name = self::account(&account).ok_or_else(|| format!("{account} is not an account"))?;
         Ok(self.provider_held(&name))
     }
 
-    /// Whether the asking app may read `what`, and since when.
+    /// Whether the asking app may read `what` (`profiles`), and since when.
+    /// Any app's plugin may select it, about itself, and it asks the user
+    /// nothing. It does not fail with `needs-permission` or `declined`: the
+    /// answer's `state` says which it is.
     fn permission(&self, what: String) -> Result<Permission, String> {
         if what != what::PROFILES {
             return Err(format!("{what} is nothing Profiles gives a permission for"));
@@ -218,7 +232,8 @@ impl Root {
         })
     }
 
-    /// The signed-in user's own profile.
+    /// The signed-in user's own profile. Only the Profiles app's own view
+    /// may select it; it fails with `not-signed-in` if nobody is signed in.
     fn me(&self) -> Result<Mine, String> {
         self.own()?;
         if self.user.is_empty() {
@@ -259,7 +274,8 @@ impl Root {
         Ok(mine)
     }
 
-    /// The apps the user let read profiles.
+    /// The apps the user let read profiles. Only the Profiles app's own
+    /// view may select it.
     fn permissions(&self) -> Result<Vec<Granted>, String> {
         self.own()?;
         Ok(self
@@ -268,7 +284,8 @@ impl Root {
             .unwrap_or_default())
     }
 
-    /// The apps the user said no to.
+    /// The apps the user said no to. Only the Profiles app's own view may
+    /// select it.
     fn declined(&self) -> Result<Vec<Granted>, String> {
         self.own()?;
         Ok(self
@@ -277,7 +294,8 @@ impl Root {
             .unwrap_or_default())
     }
 
-    /// The requests that wait for the user's decision.
+    /// The requests to read profiles that wait for the user's decision.
+    /// Only the Profiles app's own view may select it.
     fn requests(&self) -> Result<Vec<Asking>, String> {
         self.own()?;
         Ok(self
@@ -286,7 +304,9 @@ impl Root {
             .unwrap_or_default())
     }
 
-    /// One of them, by its id; null: it is not waiting (any more).
+    /// One request that waits for the user's decision, by its id; null if
+    /// it is not waiting (any more). Only the Profiles app's own view may
+    /// select it.
     fn request(&self, id: String) -> Result<Option<Asking>, String> {
         self.own()?;
         Ok(self

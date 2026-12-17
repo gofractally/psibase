@@ -70,23 +70,28 @@ pub mod state {
     pub const DECLINED: &str = "declined";
 }
 
-/// What an account says of itself.
+// THE `///` LINES FROM HERE ON ARE PUBLISHED: each is the description of
+// its type or field for whoever reads this plugin's query schema. They say
+// what the thing is and who may select it. What is about how the plugin
+// does it is written with `//`.
+
+/// What an account shows of itself: a display name, a few words and a picture.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Profile {
+    /// The account's name.
     pub account: String,
-    /// Empty: the account has given none.
+    /// The name the account shows; empty if it has given none.
     pub display_name: String,
+    /// A few words the account wrote about itself; empty if it has given none.
     pub bio: String,
-    /// Where its picture is: a path of the profiles service's own site
-    /// (`/avatar/<account>`). EMPTY: it has none, and nothing is to be
-    /// asked for.
+    /// The path of the account's picture on the Profiles app's own site
+    /// (`/avatar/<account>`); empty if it has no picture.
     pub picture: String,
-    /// The block in which the picture was last seen to change by this
-    /// plugin (0: not since it was first read). The picture's address stays
-    /// the same when the picture changes: who shows it asks again when this
-    /// does.
+    /// The block in which the picture was last seen to change; 0 if it has
+    /// not changed since it was first read. The picture's path stays the
+    /// same when the picture changes: fetch it again when this number changes.
     pub picture_block: u32,
 }
 
@@ -95,73 +100,92 @@ pub struct Profile {
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Picture {
-    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
+    /// The picture's type: `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
     pub content_type: String,
+    /// The picture's bytes.
     pub image: Vec<u8>,
 }
 
-/// The signed-in user's own profile, as their own view shows it.
+/// The signed-in user's own profile. Only the Profiles app's own view may select it.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Mine {
+    /// The user's account name.
     pub account: String,
+    /// The name the user shows; empty if none.
     pub display_name: String,
+    /// A few words the user wrote about themselves; empty if none.
     pub bio: String,
-    /// As [`Profile::picture`].
+    /// The path of the user's picture on the Profiles app's own site
+    /// (`/avatar/<account>`); empty if there is none.
     pub picture: String,
+    /// The block in which the picture was last seen to change; 0 if it has
+    /// not changed since it was first read.
     pub picture_block: u32,
-    /// The picture the user just set, while the chain has not yet said so:
-    /// its bytes (nothing serves it yet). None otherwise.
+    /// The picture the user has just set, as bytes, while the chain has not
+    /// yet confirmed it; null otherwise.
+    // (Nothing serves such a picture yet: the view shows it from these bytes.)
     pub unsaved_picture: Option<Picture>,
-    /// The user's preferred provider (a node's origin); empty: none named.
+    /// The user's preferred provider (a node's origin, such as
+    /// `https://node.example`); empty if none is named.
     pub provider: String,
 }
 
-/// Whether the asking app may read (`what`: a [`crate::what`]).
+/// Whether the asking app may read, by the user's decision.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Permission {
+    /// What the permission is for: `profiles`.
+    // (A [`crate::what`].)
     pub what: String,
-    /// A [`state`].
+    /// `none` (the user has not been asked), `asked` (a request waits for
+    /// the user's decision), `granted` or `declined`.
+    // (A [`state`].)
     pub state: String,
-    /// When the user gave their answer (granted, declined) or the request
-    /// was made (asked): seconds since 1970. 0: none.
+    /// When the user decided (`granted`, `declined`) or the request was
+    /// made (`asked`), in seconds since 1970; 0 for `none`.
     pub since: u64,
 }
 
-/// An app the user let read profiles, or said no to.
+/// An app and the user's decision about it: an app the user let read
+/// profiles, or one the user said no to.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Granted {
+    /// The app's account name.
     pub app: String,
-    /// A [`crate::what`].
+    /// What the decision is about: `profiles`.
+    // (A [`crate::what`].)
     pub what: String,
-    /// When the user said so: seconds since 1970.
+    /// When the user decided, in seconds since 1970.
     pub since: u64,
 }
 
-/// A request that waits for the user's decision. Everything in it but
-/// `why` is what the plugin recorded from the broker's word when the app
-/// asked; `why` is the app's own sentence.
+/// An app's request to read profiles that waits for the user's decision.
+// (Everything in it but `why` is what the plugin recorded from the broker's
+// word when the app asked; `why` is the app's own sentence.)
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Asking {
+    /// The request's id: what `request(id)` finds it by, and what the
+    /// user's decision names.
     pub id: String,
-    /// The app whose plugin asked.
+    /// The app that asks.
     pub app: String,
-    /// The app whose view the user was in when it asked.
+    /// The app the user was in when it asked.
     pub origin: String,
-    /// A [`crate::what`].
+    /// What it asks to read: `profiles`.
+    // (A [`crate::what`].)
     pub what: String,
-    /// Whose profile it wanted first; empty: it asked in so many words
-    /// (`request_permission`).
+    /// The account whose profile the app wanted first; empty if it asked
+    /// with `request_permission`.
     pub account: String,
-    /// The app's reason, in its words; empty: it gave none.
+    /// The app's reason, in its own words; empty if it gave none.
     pub why: String,
-    /// When: seconds since 1970.
+    /// When it asked, in seconds since 1970.
     pub asked_at: u64,
 }
