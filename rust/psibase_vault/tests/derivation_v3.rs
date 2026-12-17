@@ -1,0 +1,305 @@
+//! The suite-3 derivation (`psibase_vault::derivation`) against vectors made
+//! apart from it: `packages/user/Vault/vectors/derivation-v3.json`, written
+//! by a script of Python's standard library alone (hashlib and plain
+//! big-integer curve arithmetic), and read by the browser vault's tests too
+//! (`packages/user/Vault/ui/src/passkey/derivation-v3.test.ts`). Every
+//! public key here is made by a curve library from the private key this
+//! crate derives, so a vector that matches holds the hash chain, the
+//! reduction and the curve.
+
+use k256::elliptic_curve::bigint::{Encoding, NonZero, U384, U576};
+use k256::elliptic_curve::sec1::ToEncodedPoint;
+use psibase_vault::derivation::{self as d, signer, verifier};
+use serde_json::Value;
+use sha2::{Digest, Sha512};
+
+const VECTORS: &str = include_str!("../../../packages/user/Vault/vectors/derivation-v3.json");
+
+fn vectors() -> Value {
+    serde_json::from_str(VECTORS).expect("the vectors are JSON")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(value: &Value) -> Vec<u8> {
+    let text = value.as_str().expect("hex text");
+    assert!(text.len() % 2 == 0);
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect()
+}
+
+fn fixed<const N: usize>(value: &Value) -> [u8; N] {
+    unhex(value).try_into().expect("the length")
+}
+
+fn number(value: &Value) -> u64 {
+    value
+        .as_str()
+        .expect("a u64 as decimal text")
+        .parse()
+        .expect("a u64")
+}
+
+/// A type seed's private key and its compressed public key, by the type's
+/// rule and a curve library.
+fn key_of(verifier_name: &str, type_seed: &[u8; 64]) -> (Vec<u8>, Vec<u8>) {
+    match verifier_name {
+        "verify-k1" => {
+            let key = signer::secp256k1_private_key(type_seed);
+            let public = k256::SecretKey::from_slice(&key)
+                .expect("a secp256k1 private key")
+                .public_key()
+                .to_encoded_point(true);
+            (key.to_vec(), public.as_bytes().to_vec())
+        }
+        "verify-r1" => {
+            let key = signer::p256_private_key(type_seed);
+            let public = p256::SecretKey::from_slice(&key)
+                .expect("a P-256 private key")
+                .public_key()
+                .to_encoded_point(true);
+            (key.to_vec(), public.as_bytes().to_vec())
+        }
+        "verify-384" => {
+            let key = signer::p384_private_key(type_seed);
+            let public = p384::SecretKey::from_slice(&key)
+                .expect("a P-384 private key")
+                .public_key()
+                .to_encoded_point(true);
+            (key.to_vec(), public.as_bytes().to_vec())
+        }
+        other => panic!("no key type {other}"),
+    }
+}
+
+fn label_of(verifier_name: &str) -> u64 {
+    match verifier_name {
+        "verify-k1" => verifier::K1,
+        "verify-r1" => verifier::R1,
+        "verify-384" => verifier::P384,
+        other => panic!("no key type {other}"),
+    }
+}
+
+#[test]
+fn the_vectors_are_of_this_suite_and_these_key_types() {
+    let v = vectors();
+    assert_eq!(d::SUITE, 3);
+    assert_eq!(v["suite"], 3);
+    assert_eq!(v["prfInputs"]["first"], d::PRF_INPUT_FIRST);
+    assert_eq!(v["prfInputs"]["second"], d::PRF_INPUT_SECOND);
+    let purposes = &v["purposes"];
+    for (name, purpose) in [
+        ("root", d::purpose::ROOT),
+        ("guest", d::purpose::GUEST),
+        ("owner", d::purpose::OWNER),
+        ("active", d::purpose::ACTIVE),
+        ("listLocator", d::purpose::LIST_LOCATOR),
+        ("listKey", d::purpose::LIST_KEY),
+        ("vaultWrap", d::purpose::VAULT_WRAP),
+        ("vaultSecret", d::purpose::VAULT_SECRET),
+        ("typeSeed", d::purpose::TYPE_SEED),
+    ] {
+        assert_eq!(purposes[name], purpose, "{name}");
+    }
+    assert_eq!(purposes.as_object().unwrap().len(), 9);
+    // A key type's label is the account number of its verify service, as
+    // every other program computes an account's number.
+    let verifiers = v["verifiers"].as_object().unwrap();
+    assert_eq!(verifiers.len(), 3);
+    for name in ["verify-k1", "verify-r1", "verify-384"] {
+        let of_name = psibase_names::account_number_from_str(name);
+        assert_ne!(of_name, 0);
+        assert_eq!(label_of(name), of_name, "{name}");
+        assert_eq!(number(&verifiers[name]["number"]), of_name, "{name}");
+    }
+    assert!(v["cases"].as_array().unwrap().len() >= 3);
+}
+
+#[test]
+fn each_case_the_root_the_seeds_and_each_seeds_key_of_each_type() {
+    let v = vectors();
+    for case in v["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let chain: [u8; 32] = fixed(&case["chainId"]);
+        let account = number(&case["accountNumber"]);
+        assert_eq!(
+            psibase_names::account_number_from_str(case["account"].as_str().unwrap()),
+            account,
+            "{name}"
+        );
+        let out1: [u8; 32] = fixed(&case["out1"]);
+        let out2: [u8; 32] = fixed(&case["out2"]);
+        let root = d::root_from_outputs(&chain, &out1, &out2);
+        assert_eq!(hex(&root), case["root"], "{name}: root");
+        // A secret typed in place of the passkey is the two answers it stands for.
+        let typed: [u8; 64] = fixed(&case["typedSecret"]);
+        assert_eq!(typed[..32], out1);
+        assert_eq!(typed[32..], out2);
+        assert_eq!(d::root(&chain, &typed), root, "{name}: typed secret");
+
+        let owner = d::owner_seed(&chain, &root, account, number(&case["ownerSeq"]));
+        assert_eq!(hex(&owner), case["ownerSeed"], "{name}: owner seed");
+        let active = d::active_seed(&chain, &owner, account, number(&case["activeSeq"]));
+        assert_eq!(hex(&active), case["activeSeed"], "{name}: active seed");
+        let guest = d::guest_seed(&chain, &root);
+        assert_eq!(hex(&guest), case["guestSeed"], "{name}: guest seed");
+
+        for (seed, keys, types) in [
+            (&owner, &case["owner"], 3),
+            (&active, &case["active"], 3),
+            (&guest, &case["guest"], 1),
+        ] {
+            let keys = keys.as_object().unwrap();
+            assert_eq!(keys.len(), types, "{name}");
+            for (verifier_name, key) in keys {
+                let typed = d::type_seed(&chain, seed, label_of(verifier_name));
+                assert_eq!(hex(&typed), key["typeSeed"], "{name}: {verifier_name}");
+                let (private, public) = key_of(verifier_name, &typed);
+                assert_eq!(
+                    hex(&private),
+                    key["privateKey"],
+                    "{name}: {verifier_name} private key"
+                );
+                assert_eq!(
+                    hex(&public),
+                    key["publicKey"],
+                    "{name}: {verifier_name} public key"
+                );
+            }
+        }
+        // What an account's keys and the guest key are today: the secp256k1 key of the seed.
+        for (seed, keys) in [
+            (&owner, &case["owner"]),
+            (&active, &case["active"]),
+            (&guest, &case["guest"]),
+        ] {
+            assert_eq!(
+                hex(&d::k1_private_key(&chain, seed)),
+                keys["verify-k1"]["privateKey"],
+                "{name}"
+            );
+        }
+
+        // The root's other uses: the leading 32 bytes of their own hashes.
+        assert_eq!(
+            hex(&d::list_locator(&chain, &root)),
+            case["listLocator"],
+            "{name}"
+        );
+        assert_eq!(hex(&d::list_key(&chain, &root)), case["listKey"], "{name}");
+        assert_eq!(
+            hex(&d::vault_wrap_key(&chain, &root, account)),
+            case["vaultWrapKey"],
+            "{name}"
+        );
+        assert_eq!(
+            hex(&d::vault_secret(&chain, &root, account)),
+            case["vaultSecret"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_wide_number_is_reduced_to_a_private_key_at_the_edges() {
+    let v = vectors();
+    let reductions = v["reductions"].as_array().unwrap();
+    assert!(reductions.len() >= 27);
+    for r in reductions {
+        let wide = unhex(&r["wide"]);
+        let what = format!("{}: {}", r["curve"], r["what"]);
+        let key = match r["curve"].as_str().unwrap() {
+            "secp256k1" => {
+                assert_eq!(wide.len(), 48);
+                signer::reduce_wide(&wide, &signer::SECP256K1_ORDER).to_vec()
+            }
+            "P-256" => {
+                assert_eq!(wide.len(), 48);
+                signer::reduce_wide(&wide, &signer::P256_ORDER).to_vec()
+            }
+            "P-384" => {
+                assert_eq!(wide.len(), 72);
+                signer::reduce_wide(&wide, &signer::P384_ORDER).to_vec()
+            }
+            other => panic!("no curve {other}"),
+        };
+        assert_eq!(hex(&key), r["privateKey"], "{what}");
+    }
+}
+
+/// SHA-512(seed || 0) || SHA-512(seed || 1), cut to `W` bytes: the stream of
+/// the rule, written again here.
+fn stream<const W: usize>(seed: &[u8; 64]) -> [u8; W] {
+    let mut all = Vec::new();
+    for i in 0..2u8 {
+        let mut hash = Sha512::new();
+        hash.update(seed);
+        hash.update([i]);
+        all.extend_from_slice(&hash.finalize());
+    }
+    all[..W].try_into().unwrap()
+}
+
+#[test]
+fn a_private_key_is_never_zero_and_always_below_the_order_over_many_seeds() {
+    // The same reduction by a big-integer library, and the curve libraries'
+    // own test of a private key (1 <= d < n).
+    let below = |order: &[u8]| {
+        let mut wide = [0u8; 48];
+        wide[48 - order.len()..].copy_from_slice(order);
+        NonZero::new(U384::from_be_slice(&wide).wrapping_sub(&U384::ONE)).unwrap()
+    };
+    let k1 = below(&signer::SECP256K1_ORDER);
+    let r1 = below(&signer::P256_ORDER);
+    let p384 = {
+        let mut wide = [0u8; 72];
+        wide[24..].copy_from_slice(&signer::P384_ORDER);
+        NonZero::new(U576::from_be_slice(&wide).wrapping_sub(&U576::ONE)).unwrap()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for i in 0..2000u32 {
+        let seed: [u8; 64] = Sha512::digest(i.to_le_bytes()).into();
+
+        let key = signer::secp256k1_private_key(&seed);
+        k256::SecretKey::from_slice(&key).expect("1 <= d < n on secp256k1");
+        let want = U384::from_be_slice(&stream::<48>(&seed))
+            .rem(&k1)
+            .wrapping_add(&U384::ONE);
+        assert_eq!(key[..], want.to_be_bytes()[16..], "secp256k1 seed {i}");
+        assert_eq!(want.to_be_bytes()[..16], [0u8; 16]);
+        seen.insert(key.to_vec());
+
+        let key = signer::p256_private_key(&seed);
+        p256::SecretKey::from_slice(&key).expect("1 <= d < n on P-256");
+        let want = U384::from_be_slice(&stream::<48>(&seed))
+            .rem(&r1)
+            .wrapping_add(&U384::ONE);
+        assert_eq!(key[..], want.to_be_bytes()[16..], "P-256 seed {i}");
+        seen.insert(key.to_vec());
+
+        let key = signer::p384_private_key(&seed);
+        p384::SecretKey::from_slice(&key).expect("1 <= d < n on P-384");
+        let want = U576::from_be_slice(&stream::<72>(&seed))
+            .rem(&p384)
+            .wrapping_add(&U576::ONE);
+        assert_eq!(key[..], want.to_be_bytes()[24..], "P-384 seed {i}");
+        seen.insert(key.to_vec());
+    }
+    assert_eq!(seen.len(), 6000);
+}
+
+#[test]
+fn nothing_of_suite_2_is_left_in_the_module() {
+    let source = include_str!("../src/derivation.rs");
+    assert!(source.contains("pub const SUITE: u32 = 3;"));
+    // One hash, and it is SHA-512: no SHA-256, no counter tried again.
+    assert!(!source.contains("Sha256"));
+    assert!(!source.to_lowercase().contains("counter starts"));
+    assert_eq!(source.matches("Sha512::new()").count(), 2);
+    // Each of the root's uses and each seed takes 64 bytes.
+    assert_eq!(std::mem::size_of::<d::Wide>(), 64);
+}

@@ -2753,6 +2753,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "p256",
+ "p384",
  "pbkdf2",
  "percent-encoding",
  "phf_shared",
