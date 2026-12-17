@@ -625,12 +625,25 @@ await step("13. Home's Appearance is the page's: Dark, then Light, each after a 
 //   b. `clpsi open profiles --headless --size 120x30 --keys "until:Your_profile dump"`: the screen has "Your
 //      profile", "Display name  <the name saved in step 5>", "Picture        (none)   (c: choose one — PNG, JPEG, WebP
 //      or GIF, at most 100 KiB)", and no word of BUILT;
-//   c. LIVE, the browser to the terminal: with the view open (`--keys "until:Your_profile dump wait:20000 dump"`),
-//      the name is changed and saved on the page meanwhile; the second dump has the new name, and no key was sent
-//      to the terminal between the dumps;
-//   d. LIVE, the terminal to the browser: `--keys "until:Your_profile e …the edit's keys… Enter until:Saved dump"`;
-//      the first dump after Enter has "(saving…)" on the heading; the page open in the browser shows the new name
-//      with its mark (step 6's) still there;
+//   c. LIVE, the browser to the terminal: with the view open (`--keys "until:Your_profile dump until:<the new
+//      name> dump"`, the wait bounded at 5 s), the name is changed and saved on the page meanwhile; the second dump
+//      has the new name WITHIN A FEW SECONDS of the page's "Saved" (the terminal is another instance of the plugin:
+//      it learns of the change from the service's event, not from a read), and no key was sent to the terminal
+//      between the dumps;
+//   d. LIVE, the terminal to the browser, WITHIN A FEW SECONDS: the page is open in the browser (step 6's mark
+//      still on it) and is only looked at, as the second window is: it writes down what it shows and when. In the
+//      terminal: `--keys "until:Your_profile e …the edit's keys… Enter until:Saved dump"`; the first dump after
+//      Enter has "(saving…)" on the heading. The page shows the new name, on its card and in its form, with nothing
+//      pressed in it and without having been loaded again; from the terminal's "Saved" to the page showing it is
+//      measured and printed as a FELT line (RED above 5 s: there is no wait of a minute or more anywhere), the
+//      page's note "Not updating by itself right now. …" ([data-testid=not-followed]) is NOT shown, and the
+//      passkey is not asked for in the browser;
+//   i. NOT UPDATING BY ITSELF (a node started with room for no subscriber more, or the walk's own way to fill it):
+//      the page shows the note "Not updating by itself right now. It refreshes when you open this page or make a
+//      change." under the card, and the terminal view the same words with "this view". A name saved in the terminal
+//      does NOT show in the open page while it is only looked at (30 s); it shows when the page is opened again
+//      (Home's account menu, "Profile"), and when something is saved on the page. When the node has room again the
+//      note goes by itself, on the page and in the terminal, and step d holds again;
 //   e. a picture set on the page shows as "Picture        yes   (c: choose another, p: remove it)" in the open view,
 //      and `p` there removes it: the page's letter is back without a reload;
 //   g. a picture CHOSEN IN THE TERMINAL: `c` opens clpsi's own chooser of files (rust/clpsi/src/files.rs; headless:
@@ -646,7 +659,8 @@ await step("13. Home's Appearance is the page's: Dark, then Light, each after a 
 for (const part of [
     "the terminal view shows the profile (clpsi open profiles): outline b at the end of this file",
     "the terminal view follows a change made in the browser with no key pressed: outline c",
-    "a change made in the terminal view shows in the browser's open page: outline d",
+    "a change made in the terminal shows in the browser's open page within a few seconds, nothing pressed there: outline d",
+    "while the node sends no changes the page and the terminal say so, and show a change when opened or after a save: outline i",
     "the picture, set in the browser and removed in the terminal: outline e",
     "a picture chosen in the terminal with the host's chooser shows in the browser: outline g",
     "an app said no to is listed in the terminal and asked about again from there: outline h",

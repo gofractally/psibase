@@ -5,7 +5,7 @@
 //! by hand.
 
 use profiles_cli_view::model::{
-    lines, Ask, Heard, Kind, Model, ASK_HINT, DECLINED_HINT, EDIT_HINT, HINT,
+    lines, Ask, Heard, Kind, Model, ASK_HINT, DECLINED_HINT, EDIT_HINT, HINT, NOT_FOLLOWED,
 };
 use profiles_cli_view::queries;
 use profiles_client_plugin::api::live::{Asking, Granted};
@@ -20,8 +20,9 @@ fn answer(caller: Caller, decisions: &Decisions, request: &[u8]) -> Live {
     let root = Root::new(caller, "alice".to_string(), Some(decisions.clone()));
     let answer = psio::graphql::service::answer(&root, request, &psio::graphql::Limits::default());
     Live {
-        block: picture::head(),
+        block: 0,
         pending: root.pending.get(),
+        followed: true,
         answer,
     }
 }
@@ -96,6 +97,35 @@ fn words(display_name: &str, bio: &str) -> Change {
         }),
         ..Change::default()
     }
+}
+
+#[test]
+fn the_view_says_it_is_not_updating_by_itself_only_while_the_answer_says_so() {
+    let mut open = Open::new();
+    picture::confirm(picture::begin(words("Alice", "")), "alice", block(7));
+    open.pushed();
+    let note = format!("  {NOT_FOLLOWED}");
+    assert_eq!(
+        NOT_FOLLOWED,
+        "Not updating by itself right now. It refreshes when you open this view or make a change."
+    );
+    assert!(!open.has(&note), "{:#?}", open.text());
+    // The plugin's answer says changes made elsewhere do not arrive by themselves.
+    let me = queries::me::Variables {}.request().unwrap();
+    let not_followed = Live {
+        followed: false,
+        ..answer(Caller::Own, &open.decisions, &me)
+    };
+    open.model.me(Ok(not_followed));
+    assert!(open.has(&note), "{:#?}", open.text());
+    // Under the profile, which is shown as before.
+    let text = open.text();
+    let at = text.iter().position(|line| *line == note).unwrap();
+    assert!(text[at - 1].starts_with("  Provider"), "{text:#?}");
+    assert!(open.has("  Display name   Alice"));
+    // Followed again: it is gone.
+    open.pushed();
+    assert!(!open.has(&note));
 }
 
 #[test]

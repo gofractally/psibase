@@ -17,6 +17,10 @@ pub const DECLINED_HINT: &str =
     "a allow it   g ask me again   ↑↓ an app   e edit your profile   c choose a picture   Esc leave";
 pub const EDIT_HINT: &str = "Tab the other field   Enter save   Esc cancel";
 pub const ASK_HINT: &str = "a allow   d don't allow";
+/// Under the profile, only while changes made elsewhere do not arrive by
+/// themselves.
+pub const NOT_FOLLOWED: &str =
+    "Not updating by itself right now. It refreshes when you open this view or make a change.";
 
 /// The user's own profile, as last answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,6 +138,9 @@ pub struct Model {
     /// What is shown of the user's own profile includes what the chain has
     /// not yet said.
     pub unconfirmed: bool,
+    /// Changes to the user's own profile made elsewhere do not arrive by
+    /// themselves now, as its last answer said.
+    pub not_followed: bool,
     pub granted: Vec<Granted>,
     /// The apps the user said no to: a no is kept as a yes is.
     pub declined: Vec<Granted>,
@@ -180,7 +187,7 @@ impl Model {
             Ok(me::Answer::Data {
                 data: Some(me::Data { me: Some(mine) }),
                 ..
-            }) => Ok((live.pending, mine)),
+            }) => Ok((live.pending, live.followed, mine)),
             Ok(me::Answer::Data { errors, .. }) => Err(errors
                 .first()
                 .map(|e| e.message.clone())
@@ -192,8 +199,9 @@ impl Model {
             Err(why) => Err(why.to_string()),
         });
         match read {
-            Ok((pending, mine)) => {
+            Ok((pending, followed, mine)) => {
                 self.unconfirmed = pending;
+                self.not_followed = !followed;
                 self.mine = Some(Mine {
                     account: mine.account,
                     display_name: mine.display_name,
@@ -525,6 +533,9 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                 Kind::Plain,
                 format!("  Provider       {}", or(&mine.provider)),
             ));
+            if model.not_followed {
+                rows.push(row(Kind::Dim, format!("  {NOT_FOLLOWED}")));
+            }
         }
     }
     rows.push(row(Kind::Plain, ""));

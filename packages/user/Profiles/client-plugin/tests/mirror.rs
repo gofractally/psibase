@@ -1,9 +1,9 @@
-//! How long the Profiles plugin answers from what it last read: a profile
-//! that is there for a minute; "the signed-in user has no profile" for two
-//! seconds only (it is what a node a block behind the user's own first save
-//! says, and what the user's form is filled from); another account's
-//! missing profile for a minute as before. No node and no broker: a host is
-//! played here, and it counts what it is asked to read.
+//! What the Profiles plugin answers a CALL from (`profile`, `profiles`):
+//! while the service's events are not followed (no live query is open),
+//! from the node, each time it is asked and never because time passed.
+//! That a profile names a picture only where there is one, and that an
+//! answer of an earlier block never puts the old back. No node and no
+//! broker: a host is played here, and it counts what it is asked to read.
 
 mod common;
 
@@ -34,72 +34,56 @@ impl Reads for Host {
 }
 
 #[test]
-fn that_the_user_has_no_profile_is_held_for_two_seconds_and_then_asked_again() {
+fn a_call_while_nothing_is_followed_reads_the_node_and_nothing_is_read_as_time_passes() {
     let mut host = Host::start();
-    // Just started, nothing held: the node (a block behind the user's save of a moment ago) says there is none.
+    // No live query is open: the service's events are not followed.
     assert_eq!(host.mine().display_name, "");
-    assert_eq!(host.reads.len(), 1);
-    // The calls of one page as it opens are answered from that: the node is not asked for each.
-    broker::advance(500);
-    assert_eq!(host.mine().display_name, "");
-    broker::advance(1_400);
-    assert_eq!(host.mine().display_name, "");
-    assert_eq!(host.reads.len(), 1, "within two seconds the answer is held");
-    // The node has caught up meanwhile. Two seconds after the empty answer it is asked again: not a minute later.
+    assert_eq!(host.of("bob"), None);
+    assert_eq!(host.reads.len(), 2);
+    // Written elsewhere meanwhile. An hour passes: the plugin asks for nothing.
     host.node_has("alice", "Alice of the Host", "written elsewhere");
-    broker::advance(200);
+    host.node_has("bob", "Bob", "");
+    broker::advance(3_600_000);
+    host.serve();
+    assert_eq!((host.reads.len(), host.pauses), (2, 0));
+    // Asked again: read again, each time, and as the node has it now.
     let now = host.mine();
-    assert_eq!(
-        host.reads.len(),
-        2,
-        "after two seconds the node is asked again"
-    );
     assert_eq!(
         (now.display_name.as_str(), now.bio.as_str()),
         ("Alice of the Host", "written elsewhere")
     );
-    // What is there is held as long as before.
-    broker::advance(59_000);
-    assert_eq!(host.mine().display_name, "Alice of the Host");
-    assert_eq!(
-        host.reads.len(),
-        2,
-        "a profile that is there is held for a minute"
-    );
-    broker::advance(1_100);
-    host.mine();
-    assert_eq!(host.reads.len(), 3);
-}
-
-#[test]
-fn while_the_user_has_none_the_node_is_asked_at_most_once_in_two_seconds() {
-    let mut host = Host::start();
-    for _ in 0..20 {
-        assert_eq!(host.mine().display_name, "");
-        broker::advance(500);
-    }
-    // Ten seconds, twenty calls: one read for each two seconds begun.
-    assert_eq!(host.reads.len(), 5);
-}
-
-#[test]
-fn that_another_account_has_no_profile_is_held_for_a_minute_as_before() {
-    let mut host = Host::start();
-    assert_eq!(host.of("bob"), None);
-    broker::advance(30_000);
-    host.node_has("bob", "Bob", "");
-    assert_eq!(
-        host.of("bob"),
-        None,
-        "held: another account's missing profile is not asked for again every two seconds"
-    );
-    assert_eq!(host.reads.len(), 1);
-    broker::advance(30_100);
     assert_eq!(
         host.of("bob").map(|p| p.display_name),
         Some("Bob".to_string())
     );
-    assert_eq!(host.reads.len(), 2);
+    assert_eq!(host.reads.len(), 4);
+    host.mine();
+    assert_eq!((host.reads.len(), host.pauses), (5, 0));
+    assert!(host.subscriptions.is_empty(), "a call follows nothing");
+}
+
+#[test]
+fn the_profiles_of_one_call_are_one_read() {
+    let mut host = Host::start();
+    host.node_has("bob", "Bob", "");
+    host.node_has("carol", "Carol", "");
+    let names: Vec<String> = ["bob", "Not A Name", "carol", "dave"]
+        .map(str::to_string)
+        .into();
+    let all: Vec<Profile> =
+        psio::from_pssz(&host.view("profiles", psio::to_pssz(&(names,))).unwrap()).unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|p| (p.account.as_str(), p.display_name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("bob", "Bob"),
+            ("Not A Name", ""),
+            ("carol", "Carol"),
+            ("dave", "")
+        ]
+    );
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
 }
 
 /// A NEW ACCOUNT HAS NO PICTURE, and the address of a picture that is not
@@ -150,12 +134,10 @@ fn an_answer_of_an_earlier_block_than_the_users_own_change_does_not_put_the_old_
     .unwrap();
     // (Applied in block 42. This node still has block 41, and the old words.)
     host.node.block = 41;
-    broker::advance(61_000);
     let reads = host.reads.len();
     assert_eq!(host.mine().display_name, "Alice B.");
     assert_eq!(host.reads.len(), reads + 1, "it was asked");
     // The node caught up: its answer stands.
     host.node_has("alice", "Alice C.", "");
-    broker::advance(61_000);
     assert_eq!(host.mine().display_name, "Alice C.");
 }

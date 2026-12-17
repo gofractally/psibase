@@ -29,6 +29,7 @@ export const makeDummy = (options: DummyOptions = {}) => {
     let confirmed: Mine = { ...blank(), ...options.mine };
     let decisions: Decisions = { permissions: [], declined: [], requests: [], ...options.decisions };
     let unconfirmed: Change[] = [];
+    let followed = true;
     let block = 100;
     let asked = 0;
 
@@ -39,12 +40,12 @@ export const makeDummy = (options: DummyOptions = {}) => {
     /** What was asked of the hooks, in order: `save {...}`, `setPicture 3`, ... */
     const calls: string[] = [];
 
-    const mine = (): Live<Mine> => ({ pending: unconfirmed.length > 0, data: unconfirmed.reduce((now, change) => change.apply(now), confirmed) });
+    const mine = (): Live<Mine> => ({ pending: unconfirmed.length > 0, followed, data: unconfirmed.reduce((now, change) => change.apply(now), confirmed) });
     const tellMine = () => {
         if (session.user) for (const watcher of [...mineWatchers]) watcher(mine());
     };
     const tellDecisions = () => {
-        if (session.user) for (const watcher of [...decisionWatchers]) watcher({ pending: false, data: decisions });
+        if (session.user) for (const watcher of [...decisionWatchers]) watcher({ pending: false, followed, data: decisions });
     };
 
     /** The network has what was sent: it is as shown, no longer pending. */
@@ -91,7 +92,7 @@ export const makeDummy = (options: DummyOptions = {}) => {
         },
         watchDecisions: (onItem) => {
             decisionWatchers.add(onItem);
-            if (session.user) onItem({ pending: false, data: decisions });
+            if (session.user) onItem({ pending: false, followed, data: decisions });
             return () => void decisionWatchers.delete(onItem);
         },
         save: (change) => {
@@ -163,7 +164,13 @@ export const makeDummy = (options: DummyOptions = {}) => {
             tellMine();
         },
         /** The watched answer cannot be read. */
-        failMine: (error: string) => mineWatchers.forEach((watcher) => watcher({ pending: false, error })),
+        failMine: (error: string) => mineWatchers.forEach((watcher) => watcher({ pending: false, followed, error })),
+        /** Whether changes made elsewhere arrive by themselves from now on; every watcher is answered again. */
+        follow: (now: boolean) => {
+            followed = now;
+            tellMine();
+            tellDecisions();
+        },
         /** Another account, or nobody (""). What was shown is void. */
         signIn: (user: string, theirs: Partial<Mine> = {}) => {
             session = { ready: true, user, notice: "" };

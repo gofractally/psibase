@@ -1,13 +1,13 @@
 //! The plugin's live queries (`live(query)`): a prepared query answered
 //! from what the plugin holds, and answered again when what it selects
 //! changes: the user's own change at once (marked as not yet confirmed),
-//! then as the chain says; the user's decisions; anybody else's profile as
-//! it is read again. Who may open one, and that none ever asks the user
+//! then as the chain says; the user's decisions; anybody's profile as the
+//! service's events say it (more of that in `follow.rs`). Who may open one, and that none ever asks the user
 //! anything. No node and no broker: a host is played here.
 
 mod common;
 
-use common::{Host, Prepared, VIEW};
+use common::{changed, Host, Prepared, VIEW};
 use profiles_client_plugin::api::Words;
 use profiles_client_plugin::Asked;
 use psibase_client_plugin::rt::testing as broker;
@@ -440,33 +440,36 @@ fn the_profiles_of_a_page_are_one_stream_read_in_one_query_and_sent_again_when_o
         );
     }
     assert_eq!(
-        host.pauses(),
+        host.subscriptions.len(),
         1,
-        "one task asks again, however many queries are open"
+        "the service's events are followed"
     );
     let second = host.open("profiles", VIEW, people.request(&accounts(&["bob"])));
     host.item(second);
-    assert_eq!((host.reads.len(), host.pauses()), (1, 1));
+    assert_eq!(
+        (host.reads.len(), host.subscriptions.len()),
+        (1, 1),
+        "one subscription, however many queries are open"
+    );
 
-    // A minute on, nothing changed at the node: read again in ONE query, and nothing is said.
-    broker::advance(60_000);
-    assert_eq!(host.wake(), 1);
-    assert_eq!(host.reads.len(), 2);
+    // An hour on: nothing is read and nothing is said, and the plugin asked for no pause.
+    broker::advance(3_600_000);
+    host.block(43, vec![]);
     assert!(host.items(page).is_empty() && host.items(second).is_empty());
-    // Before the next minute is over nothing is read, whatever the node has.
-    host.node_has("bob", "Robert", "b");
-    broker::advance(30_000);
-    assert!(host.items(page).is_empty());
-    assert_eq!(host.reads.len(), 2);
-    // The minute is over: bob changed, dave made a profile, carol took her picture away. One query; each
-    // open query that selects one of them is answered again, whole.
-    host.node_has("dave", "Dave", "");
-    host.node.pictures.clear();
-    broker::advance(30_000);
-    host.wake();
-    assert_eq!(host.reads.len(), 3);
+    assert_eq!((host.reads.len(), host.pauses), (1, 0));
+    // Block 44: bob changed his name, dave made a profile, carol took her picture away. The events say
+    // it: each open query that selects one of them is answered again, whole, and the node is not read.
+    host.block(
+        44,
+        vec![
+            changed("bob", Some(("Robert", "b")), None, None),
+            changed("dave", Some(("Dave", "")), None, None),
+            changed("carol", None, Some(false), None),
+        ],
+    );
+    assert_eq!(host.reads.len(), 1);
     let item = host.item(page);
-    assert_eq!(item.block, 44);
+    assert_eq!((item.block, item.followed), (44, true));
     let rows = &people.read(&item.answer)["data"]["profiles"];
     assert_eq!(
         rows[0],
@@ -530,12 +533,20 @@ fn a_query_that_was_withdrawn_is_answered_no_more_and_nothing_is_read_for_it() {
         "not yet confirmed, then confirmed"
     );
     assert!(host.items(gone).is_empty());
-    // The last one withdrawn: the task that asks again ends at its next waking, and reads nothing.
+    // The last one withdrawn: the subscription is let go of at the node's next word, and nothing is read.
     host.withdraw(kept);
     let reads = host.reads.len();
     broker::advance(60_000);
-    host.wake();
-    assert_eq!((host.reads.len(), host.pauses()), (reads, 0));
+    host.block(
+        50,
+        vec![changed("alice", Some(("Alice C.", "")), None, None)],
+    );
+    assert_eq!((host.reads.len(), host.pauses), (reads, 0));
+    // A query opened after that is followed by a subscription of its own.
+    assert_eq!(host.subscriptions.len(), 1);
+    let again = host.open("profiles", VIEW, me.request("{}"));
+    host.item(again);
+    assert_eq!(host.subscriptions.len(), 2);
 }
 
 #[test]

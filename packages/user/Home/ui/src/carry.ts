@@ -711,13 +711,13 @@ export const carrier = (deps: {
                 // ONE ANSWER OF A PAGE'S LIVE QUERY: its bytes go on as they came, handed over to the page's window.
                 // What is not an answer as it is carried, or is more than one may be, ends the query: the page is
                 // told in words, and the supervisor that nobody waits.
-                const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; answer?: unknown };
+                const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown };
                 if (typeof item.id !== "number") return;
-                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
+                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || typeof item.followed !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
                     deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: item.id });
                     return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id: item.id, message: "what came for the live query is not an answer of one (or is more than 8 MiB)" } });
                 }
-                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
             }
             if (kind === "reply" && (m.payload as { beside?: unknown }).beside !== undefined) {
                 // A REPLY WITH ITS RESULT'S BYTE VALUES: they go on as they came, handed over to the page's window.

@@ -1,13 +1,13 @@
 //! The host the Profiles plugin's tests play: the plugin's persistent
 //! tables, a node that answers what the plugin reads of the profiles
-//! service, transactions, pauses, and what the plugin sent to its views.
-//! No node and no broker.
+//! service, the subscription to the service's events, transactions, and
+//! what the plugin sent to its views. No node and no broker.
 #![allow(dead_code)]
 
 use profiles_client_plugin::__dispatcher as plugin;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Action, Applied};
+use psibase_client_plugin::host::{Action, Applied, Update};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
@@ -50,8 +50,15 @@ pub struct Host {
     pub file_reads: Vec<(u64, u64, u32)>,
     /// Every other request to the host, by method (`present`, `dismiss`).
     pub other: Vec<String>,
-    /// The pauses the plugin is in.
-    sleeping: Vec<u64>,
+    /// How often the plugin asked the host for a pause.
+    pub pauses: usize,
+    /// Every subscription the plugin made, by request, in order.
+    pub subscriptions: Vec<u64>,
+    /// A subscription is not answered when it is made: the test says how
+    /// it goes (`answer_subscription`, `block`, `end_subscription`).
+    /// Otherwise the node answers it at once and its next block follows:
+    /// the plugin is sent the service's events from then on.
+    pub hold_subscriptions: bool,
     /// The replies that came, by the request they answer.
     replies: BTreeMap<u64, Envelope>,
     /// The items of the streams that are open, by request.
@@ -220,7 +227,33 @@ impl Host {
                         psio::to_pssz(&bytes[from..to].to_vec())
                     }
                     "sleep" => {
-                        self.sleeping.push(envelope.request);
+                        self.pauses += 1;
+                        continue;
+                    }
+                    "subscribe" => {
+                        self.subscriptions.push(envelope.request);
+                        if !self.hold_subscriptions {
+                            let block = self.node.block;
+                            for update in [
+                                Update {
+                                    block,
+                                    answer: Some(br#"{"data":{"provider":""}}"#.to_vec()),
+                                    events: vec![],
+                                },
+                                Update {
+                                    block: block + 1,
+                                    answer: None,
+                                    events: vec![],
+                                },
+                            ] {
+                                broker::reply(
+                                    plugin,
+                                    envelope.request,
+                                    NEXT,
+                                    psio::to_pssz(&update),
+                                );
+                            }
+                        }
                         continue;
                     }
                     other => {
@@ -255,18 +288,42 @@ impl Host {
         self.serve();
     }
 
-    /// The pauses the plugin is in are over.
-    pub fn wake(&mut self) -> usize {
-        let sleeping = std::mem::take(&mut self.sleeping);
-        for request in &sleeping {
-            broker::reply(plugin, *request, OK, Vec::new());
-        }
+    /// The node's next message on the plugin's newest subscription.
+    pub fn update(&mut self, update: Update) {
+        let request = *self.subscriptions.last().expect("a subscription");
+        broker::reply(plugin, request, NEXT, psio::to_pssz(&update));
         self.serve();
-        sleeping.len()
     }
 
-    pub fn pauses(&self) -> usize {
-        self.sleeping.len()
+    /// The newest subscription's query is answered, at the node's block.
+    pub fn answer_subscription(&mut self) {
+        self.update(Update {
+            block: self.node.block,
+            answer: Some(br#"{"data":{"provider":""}}"#.to_vec()),
+            events: vec![],
+        });
+    }
+
+    /// The block `block`, with these events of the service in it, as a
+    /// subscriber is sent it.
+    pub fn block(&mut self, block: u32, events: Vec<Vec<u8>>) {
+        self.update(Update {
+            block,
+            answer: None,
+            events,
+        });
+    }
+
+    /// The newest subscription ends, as the host says an end of `kind`.
+    pub fn end_subscription(&mut self, kind: &str) {
+        let request = *self.subscriptions.last().expect("a subscription");
+        broker::reply(
+            plugin,
+            request,
+            ERROR,
+            psio::to_pssz(&psibase_client_plugin::failure(kind, "as the host says it")),
+        );
+        self.serve();
     }
 
     /// Delivers a request of `from` on a chain of requests that `origin`'s
@@ -327,6 +384,16 @@ impl Host {
         self.send(origin, from, "live", psio::to_pssz(&(query,)))
     }
 
+    /// A page of Profiles' own view has the user's profile open: the
+    /// service's events are followed from here on, and what is held of
+    /// the user is answered from.
+    pub fn follow_me(&mut self) -> u64 {
+        let me = Prepared::new("{ me { displayName bio picture provider } }");
+        let page = self.open("profiles", VIEW, me.request("{}"));
+        self.items(page);
+        page
+    }
+
     /// The items the live query `request` was answered with since last asked.
     pub fn items(&mut self, request: u64) -> Vec<Live> {
         self.serve();
@@ -376,6 +443,49 @@ impl Host {
         self.events.retain(|e| e != event);
         count
     }
+}
+
+/// The profiles service's event that `account` changed these parts of its
+/// profile, as the node sends a subscriber an event of `service`.
+pub fn changed_by(
+    service: &str,
+    account: &str,
+    words: Option<(&str, &str)>,
+    picture: Option<bool>,
+    provider: Option<&str>,
+) -> Vec<u8> {
+    use psibase::{AccountNumber, UiEvents};
+    let event = profiles_core::ui::ProfilesUi::Changed {
+        account: AccountNumber::from_exact(account).unwrap(),
+        display_name: words.map(|w| w.0.to_string()),
+        bio: words.map(|w| w.1.to_string()),
+        picture,
+        provider: provider.map(str::to_string),
+    };
+    let bit = event.ui_event_bit();
+    // (The node writes the emitting service and the kind into the body.)
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(
+        &AccountNumber::from_exact(service)
+            .unwrap()
+            .value
+            .to_le_bytes(),
+    );
+    body.extend_from_slice(&((1u64 << 56) | (1u64 << bit)).to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&event.into_data());
+    body
+}
+
+/// The same, of the profiles service.
+pub fn changed(
+    account: &str,
+    words: Option<(&str, &str)>,
+    picture: Option<bool>,
+    provider: Option<&str>,
+) -> Vec<u8> {
+    changed_by("profiles", account, words, picture, provider)
 }
 
 /// A query prepared against the schema the plugin publishes, as a view

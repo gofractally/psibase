@@ -9,34 +9,37 @@
 //!   change laid over what is held; when the chain has applied it, what is
 //!   held is replaced as of that block; if the chain refuses, the change is
 //!   dropped and what was held shows again.
-//! - Anybody else's: the profiles service says nothing when a profile
-//!   changes, and the node pushes nothing. So what is held is ASKED FOR
-//!   AGAIN when it is older than [`FRESH_MS`] and is read: by a call, by a
-//!   live query as it is evaluated, and, while live queries are open, by
-//!   one task that wakes every [`FRESH_MS`] and reads, in one query, the
-//!   rows those queries select and that have become that old.
+//! - Anybody's, FOLLOWED: the service says every change of a profile to
+//!   everybody (`profiles_core::ui::ProfilesUi::Changed`, with the new
+//!   values). While a live query is open the plugin keeps ONE subscription
+//!   to its service; an event for an account whose row is held replaces
+//!   that row's parts, and the open queries are answered again. An event
+//!   for an account that is not held is dropped. Nothing is read.
+//! - Anybody's, NOT FOLLOWED (the node has no place for another
+//!   subscriber, nobody is signed in, the connection was lost and is not
+//!   yet back): NOTHING IS READ AS TIME PASSES. What a query selects is
+//!   read from the node when the query is OPENED, and once after a change
+//!   of the user's own was applied; a call (`profile`, `profiles`,
+//!   `provider`) reads what it is asked for. Every answer of a live query
+//!   says which of the two it is (`Live::followed`).
+//!
+//! THE SUBSCRIPTION ([`follow`]). When it ends, for whatever reason, the
+//! plugin subscribes again AT ONCE and keeps no pause of its own: the host
+//! holds the next subscription until the node can be asked (see
+//! `psibase_client_plugin::host::Update`). A node that is full ANSWERS the
+//! subscription's query and then ends it, again and again; so following
+//! counts as begun only with the first update AFTER the answer (the next
+//! block), and an answer alone changes nothing and reads nothing. When
+//! following begins, what is held as of a block before the subscription's
+//! answer may have missed a change: of that, what the open queries select
+//! is read once, and the rest when it is next asked for.
 
 use crate::api::Words;
+use profiles_core::ui::ProfilesUi;
+use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{self as pcp, host, stamp::Stamp, Error, Result, Signal};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// For how long a row that was read is answered from before the node is
-/// asked again.
-pub const FRESH_MS: u64 = 60_000;
-
-/// For how long an answer that says the SIGNED-IN USER has NO profile (or
-/// names no provider) is held: about two blocks, enough for what one page
-/// asks as it opens, and no more.
-///
-/// It is the one answer that must not be held as [`FRESH_MS`] long. A
-/// plugin that has just started holds nothing, so the node's first answer
-/// is all it has; "you have no profile" is what a node says that is a block
-/// behind the user's own first save (made in another session of theirs a
-/// moment ago), and it is the answer the user ACTS on: the form is shown
-/// empty, and saving it writes over what they had. Another account's
-/// missing profile, and any profile that is there, are held as long as any.
-pub const NONE_OF_MINE_FRESH_MS: u64 = 2_000;
 
 /// The most accounts one query to the service names.
 const READ_AT_ONCE: usize = 50;
@@ -53,17 +56,25 @@ pub struct Row {
     /// The block in which the picture was last seen to change (0: not
     /// since it was first read).
     pub picture_block: u32,
-    pub read_at: u64,
     /// The block this is as of: what is of an earlier block never replaces it.
     pub block: Option<Stamp>,
+    /// The first block whose events are not yet in this: the block after
+    /// the one it was read at; the block of the user's own change or of
+    /// the last event put into it (more of that block may follow).
+    pub events_from: u32,
+    /// It may have missed a change: it is read before it is answered from.
+    pub stale: bool,
 }
 
 /// An account's preferred provider as last read (empty: it names none).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Provider {
     pub origin: String,
-    pub read_at: u64,
     pub block: Option<Stamp>,
+    /// As [`Row::events_from`].
+    pub events_from: u32,
+    /// As [`Row::stale`].
+    pub stale: bool,
 }
 
 /// What the user did to their picture.
@@ -91,20 +102,43 @@ pub struct Reads {
     pub providers: BTreeSet<String>,
 }
 
+impl Reads {
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty() && self.providers.is_empty()
+    }
+}
+
+/// Where the one subscription to the service's events is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Status {
+    /// No live query is open: there is none.
+    #[default]
+    Idle,
+    /// Asked for, and the host has not yet said how it went.
+    Starting,
+    /// The node sends this plugin the service's events.
+    Following,
+    /// It ended, and the next one has not begun to be followed.
+    Ended,
+}
+
 #[derive(Default)]
 struct State {
     rows: BTreeMap<String, Row>,
     providers: BTreeMap<String, Provider>,
     /// In the order they were made.
     unconfirmed: Vec<(u64, Change)>,
-    /// The latest block anything held is as of.
-    head: u32,
     /// The open live queries, and what each selected last.
     readers: BTreeMap<u64, Reads>,
     /// What is being asked of the node now.
     reading: Reads,
-    /// Whether the task that asks again is running.
-    refreshing: bool,
+    /// Of what is being asked of the node: what was asked before following
+    /// began, whose answer may be of a block before it.
+    asked_before: Reads,
+    status: Status,
+    /// While following: the block of the subscription's answer. The
+    /// events of every block after it are delivered.
+    follow_from: u32,
     next: u64,
 }
 
@@ -131,62 +165,93 @@ pub fn announce() {
     CHANGED.with(Signal::notify_all);
 }
 
-/// The latest block anything held is as of.
-pub fn head() -> u32 {
-    with(|s| s.head)
+/// The latest block what is held of `selected` is as of: the block an
+/// answer made from it is as of. (0: nothing of it says a block.)
+pub fn as_of(selected: &Reads) -> u32 {
+    let number = |block: &Option<Stamp>| block.as_ref().map_or(0, |b| b.number);
+    with(|s| {
+        let rows = selected
+            .profiles
+            .iter()
+            .filter_map(|account| s.rows.get(account))
+            .map(|row| number(&row.block));
+        let providers = selected
+            .providers
+            .iter()
+            .filter_map(|account| s.providers.get(account))
+            .map(|held| number(&held.block));
+        rows.chain(providers).max().unwrap_or(0)
+    })
 }
 
-fn fresh_for(account: &str, nothing: bool) -> u64 {
-    if nothing && account == host::user() {
-        NONE_OF_MINE_FRESH_MS
-    } else {
-        FRESH_MS
-    }
+/// Whether the node sends this plugin the service's events now: what is
+/// held and not stale is as the chain has it, and is answered from.
+pub fn following() -> bool {
+    with(|s| s.status == Status::Following)
 }
 
-fn row_is_fresh(account: &str, row: &Row, now: u64) -> bool {
-    now.saturating_sub(row.read_at) < fresh_for(account, !row.found)
+/// What an answer says of itself ([`pcp::live::Live::followed`]): false
+/// once a subscription has ended and until the next is followed. (Asked
+/// for and not yet heard of counts as followed: what is held then was
+/// read just now, and what it missed until following begins is read
+/// then; if the subscription comes to nothing the answer is given again,
+/// saying so.)
+pub fn followed() -> bool {
+    with(|s| matches!(s.status, Status::Starting | Status::Following))
 }
 
-fn provider_is_fresh(account: &str, held: &Provider, now: u64) -> bool {
-    now.saturating_sub(held.read_at) < fresh_for(account, held.origin.is_empty())
-}
-
-/// The row held of `account`, whatever its age.
+/// The row held of `account`.
 pub fn row(account: &str) -> Option<Row> {
     with(|s| s.rows.get(account).cloned())
 }
 
-/// The provider held of `account`, whatever its age.
+/// The provider held of `account`.
 pub fn provider(account: &str) -> Option<String> {
     with(|s| s.providers.get(account).map(|held| held.origin.clone()))
 }
 
-/// Of `wanted`, what is not held or is held for longer than it is answered from.
+/// Of `wanted`, what is not held or may have missed a change.
 pub fn to_read(wanted: &Reads) -> Reads {
-    let now = pcp::now_ms();
     with(|s| Reads {
         profiles: wanted
             .profiles
             .iter()
-            .filter(|account| {
-                !s.rows
-                    .get(*account)
-                    .is_some_and(|row| row_is_fresh(account, row, now))
-            })
+            .filter(|account| !s.rows.get(*account).is_some_and(|row| !row.stale))
             .cloned()
             .collect(),
         providers: wanted
             .providers
             .iter()
-            .filter(|account| {
-                !s.providers
-                    .get(*account)
-                    .is_some_and(|held| provider_is_fresh(account, held, now))
-            })
+            .filter(|account| !s.providers.get(*account).is_some_and(|held| !held.stale))
             .cloned()
             .collect(),
     })
+}
+
+/// What is held of `wanted` is read before it is next answered from.
+pub fn stale(wanted: &Reads) {
+    with(|s| {
+        for account in &wanted.profiles {
+            if let Some(row) = s.rows.get_mut(account) {
+                row.stale = true;
+            }
+        }
+        for account in &wanted.providers {
+            if let Some(held) = s.providers.get_mut(account) {
+                held.stale = true;
+            }
+        }
+    })
+}
+
+/// Has `wanted` held as the node has it: from what is held while the
+/// service's events are followed, and read from the node otherwise.
+/// Whether anything held changed.
+pub async fn current(wanted: &Reads) -> Result<bool> {
+    if !following() {
+        stale(wanted);
+    }
+    ensure(wanted).await
 }
 
 // ------------------------------------------------- the user's own changes
@@ -234,50 +299,91 @@ pub fn drop_change(id: u64) {
 
 /// The chain applied it, in `block`: what is held of the user is what they
 /// said, as of that block, and a read answered at an earlier block never
-/// puts the old back.
+/// puts the old back. (What is already held as of that block or a later
+/// one has it: the service's event of it, or a read, came first.)
+///
+/// While the service's events are not followed, what the open queries
+/// select is then read from the node, once.
 pub fn confirm(id: u64, user: &str, block: Option<Stamp>) {
-    let now = pcp::now_ms();
-    with(|s| {
+    let known = with(|s| {
         let Some(at) = s.unconfirmed.iter().position(|(held, _)| *held == id) else {
-            return;
+            return false;
         };
         let (_, change) = s.unconfirmed.remove(at);
         let number = block.as_ref().map_or(0, |b| b.number);
-        s.head = s.head.max(number);
-        if let Some(words) = change.words {
-            // (Its picture is not changed by this: it is the one held, if any.)
-            let row = s.rows.entry(user.to_string()).or_default();
-            row.found = true;
-            row.display_name = words.display_name;
-            row.bio = words.bio;
-            row.read_at = now;
-            row.block = block.clone();
-        }
-        if let Some(picture) = change.picture {
-            // (An account of which nothing is held has nothing to change:
-            // it is read when it is asked about.)
-            if let Some(row) = s.rows.get_mut(user) {
-                row.picture = match picture {
-                    PictureChange::Set { .. } => format!("/avatar/{user}"),
-                    PictureChange::Removed => String::new(),
-                };
-                row.picture_block = number;
-                row.read_at = now;
+        let has_it = |held: &Option<Stamp>| {
+            block.is_some() && held.as_ref().is_some_and(|held| held.number >= number)
+        };
+        if !s.rows.get(user).is_some_and(|row| has_it(&row.block)) {
+            if let Some(words) = change.words {
+                // (Its picture is not changed by this: it is the one held, if any.)
+                let row = s.rows.entry(user.to_string()).or_default();
+                row.found = true;
+                row.display_name = words.display_name;
+                row.bio = words.bio;
                 row.block = block.clone();
+                row.events_from = number;
+            }
+            if let Some(picture) = change.picture {
+                // (An account of which nothing is held has nothing to change:
+                // it is read when it is asked about.)
+                if let Some(row) = s.rows.get_mut(user) {
+                    row.picture = match picture {
+                        PictureChange::Set { .. } => format!("/avatar/{user}"),
+                        PictureChange::Removed => String::new(),
+                    };
+                    row.picture_block = number;
+                    row.block = block.clone();
+                    row.events_from = number;
+                }
             }
         }
         if let Some(origin) = change.provider {
-            s.providers.insert(
-                user.to_string(),
-                Provider {
-                    origin,
-                    read_at: now,
-                    block,
-                },
-            );
+            if !s
+                .providers
+                .get(user)
+                .is_some_and(|held| has_it(&held.block))
+            {
+                s.providers.insert(
+                    user.to_string(),
+                    Provider {
+                        origin,
+                        block,
+                        events_from: number,
+                        stale: false,
+                    },
+                );
+            }
         }
+        true
     });
     announce();
+    if known && !following() {
+        pcp::spawn(read_selected());
+    }
+}
+
+/// What the open live queries select, all of it.
+fn selected() -> Reads {
+    with(|s| {
+        let mut all = Reads::default();
+        for reads in s.readers.values() {
+            all.profiles.extend(reads.profiles.iter().cloned());
+            all.providers.extend(reads.providers.iter().cloned());
+        }
+        all
+    })
+}
+
+/// What the open live queries select is read from the node, once; they
+/// are answered again if it changed.
+async fn read_selected() -> Result<()> {
+    let wanted = selected();
+    stale(&wanted);
+    if ensure(&wanted).await? {
+        announce();
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------- reading the node
@@ -327,13 +433,17 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
             .unwrap_or_default()
             .to_string()
     };
-    let now = pcp::now_ms();
     let got = read.block;
     let number = got.as_ref().map_or(0, |b| b.number);
     Ok(with(|s| {
-        s.head = s.head.max(number);
+        // An answer that was asked for before following began and is of a
+        // block before the subscription's answer may have missed a change:
+        // it is read once more.
+        let before = got.is_some() && s.status == Status::Following && number < s.follow_from;
+        let events_from = if got.is_some() { number + 1 } else { 0 };
         let mut changed = false;
         for (i, name) in profiles.iter().enumerate() {
+            let missed = s.asked_before.profiles.remove(name) && before;
             let held = s.rows.get(name);
             // An answer of an earlier block than what is held (the user's
             // own change, applied since; an answer that was on its way) is
@@ -343,7 +453,7 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
             }) {
                 // (It was asked about now, and what is held is later.)
                 if let Some(held) = s.rows.get_mut(name) {
-                    held.read_at = now;
+                    held.stale = false;
                 }
                 continue;
             }
@@ -359,8 +469,9 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
                     None => 0,
                 },
                 picture,
-                read_at: now,
                 block: got.clone(),
+                events_from,
+                stale: missed,
             };
             changed |= held.is_none_or(|held| {
                 (held.found, &held.display_name, &held.bio, &held.picture)
@@ -369,12 +480,13 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
             s.rows.insert(name.clone(), row);
         }
         for (i, name) in providers.iter().enumerate() {
+            let missed = s.asked_before.providers.remove(name) && before;
             let held = s.providers.get(name);
             if held.is_some_and(|held| {
                 pcp::stamp::order(held.block.as_ref(), got.as_ref()) == pcp::stamp::Order::Older
             }) {
                 if let Some(held) = s.providers.get_mut(name) {
-                    held.read_at = now;
+                    held.stale = false;
                 }
                 continue;
             }
@@ -384,8 +496,9 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
                 name.clone(),
                 Provider {
                     origin,
-                    read_at: now,
                     block: got.clone(),
+                    events_from,
+                    stale: missed,
                 },
             );
         }
@@ -393,9 +506,8 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
     }))
 }
 
-/// Has `wanted` held and no older than it is answered from, asking the
-/// node for what is not (once, whoever else wants the same just now).
-/// Whether anything held changed.
+/// Has `wanted` held and not stale, asking the node for what is not (once,
+/// whoever else wants the same just now). Whether anything held changed.
 pub async fn ensure(wanted: &Reads) -> Result<bool> {
     let mut changed = false;
     loop {
@@ -432,9 +544,11 @@ pub async fn ensure(wanted: &Reads) -> Result<bool> {
         with(|s| {
             for name in &profiles {
                 s.reading.profiles.remove(name);
+                s.asked_before.profiles.remove(name);
             }
             for name in &providers {
                 s.reading.providers.remove(name);
+                s.asked_before.providers.remove(name);
             }
         });
         READ.with(Signal::notify_all);
@@ -444,9 +558,12 @@ pub async fn ensure(wanted: &Reads) -> Result<bool> {
 
 // ---------------------------------------------------- the open live queries
 
-/// An open live query: what it selects is asked for again as it ages.
-/// Dropped (the query was withdrawn), it is forgotten.
-pub struct Reader(u64);
+/// An open live query. While any is open the service's events are
+/// followed. Dropped (the query was withdrawn), it is forgotten.
+pub struct Reader {
+    id: u64,
+    opened: Cell<bool>,
+}
 
 impl Reader {
     pub fn open() -> Reader {
@@ -454,18 +571,31 @@ impl Reader {
             s.next += 1;
             let id = s.next;
             s.readers.insert(id, Reads::default());
-            (id, !std::mem::replace(&mut s.refreshing, true))
+            let start = s.status == Status::Idle;
+            if start {
+                s.status = Status::Starting;
+            }
+            (id, start)
         });
         if start {
-            pcp::spawn(refresh());
+            pcp::spawn(follow());
         }
-        Reader(id)
+        Reader {
+            id,
+            opened: Cell::new(true),
+        }
+    }
+
+    /// Whether the query was opened just now and has not been asked this
+    /// before: once true, then false.
+    pub fn just_opened(&self) -> bool {
+        self.opened.replace(false)
     }
 
     /// What the query selected this time.
     pub fn selected(&self, reads: Reads) {
         with(|s| {
-            s.readers.insert(self.0, reads);
+            s.readers.insert(self.id, reads);
         });
     }
 }
@@ -476,35 +606,171 @@ impl Drop for Reader {
         // by the runtime, never from inside the plugin's own borrow.)
         let _ = STATE.try_with(|s| {
             if let Ok(mut s) = s.try_borrow_mut() {
-                s.readers.remove(&self.0);
+                s.readers.remove(&self.id);
             }
         });
     }
 }
 
-/// While live queries are open: every [`FRESH_MS`], what they select and
-/// has become that old is read again, in one query; they are answered
-/// again if it changed. It ends when no query is open.
-async fn refresh() -> Result<()> {
+// ------------------------------------------------- the service's events
+
+/// The subscription's query: it is there to be answered, and the least
+/// the service answers. (What the open queries select is read by itself.)
+fn subscription() -> String {
+    format!(r#"query {{ provider(account: "{}") }}"#, host::service())
+}
+
+/// One event of the service, as a subscriber is sent it, of `block`: put
+/// into what is held of the account it names. Whether anything held
+/// changed. An event of an account of which nothing is held, an event
+/// that is already in what is held, and what is no event of this service
+/// change nothing.
+fn fold(body: &[u8], block: u32) -> bool {
+    let Some((service, index, data)) = event_wire::unpack_body(body) else {
+        return false;
+    };
+    if AccountNumber::from_exact(&host::service())
+        .ok()
+        .map(|s| s.value)
+        != Some(service)
+    {
+        return false;
+    }
+    let Some(ProfilesUi::Changed {
+        account,
+        display_name,
+        bio,
+        picture,
+        provider,
+    }) = ProfilesUi::decode(1u64 << index, data)
+    else {
+        return false;
+    };
+    let name = account.to_string();
+    let as_of = |held: &mut Option<Stamp>| {
+        if !held.as_ref().is_some_and(|held| held.number >= block) {
+            *held = Some(Stamp {
+                number: block,
+                id: String::new(),
+            });
+        }
+    };
+    with(|s| {
+        let mut changed = false;
+        if let Some(row) = s.rows.get_mut(&name).filter(|row| block >= row.events_from) {
+            let before = row.clone();
+            if let Some(display_name) = display_name {
+                row.found = true;
+                row.display_name = display_name;
+            }
+            if let Some(bio) = bio {
+                row.found = true;
+                row.bio = bio;
+            }
+            if let Some(has) = picture {
+                row.picture = if has {
+                    format!("/avatar/{name}")
+                } else {
+                    String::new()
+                };
+                row.picture_block = block;
+            }
+            if *row != before {
+                row.events_from = block;
+                as_of(&mut row.block);
+                changed = true;
+            }
+        }
+        if let Some(origin) = provider {
+            if let Some(held) = s
+                .providers
+                .get_mut(&name)
+                .filter(|held| block >= held.events_from)
+            {
+                if held.origin != origin {
+                    held.origin = origin;
+                    held.events_from = block;
+                    as_of(&mut held.block);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    })
+}
+
+/// The node sends the service's events of every block after `answered`
+/// from now on: what is held as of an earlier block may have missed a
+/// change. Of that, what the open queries select is read, once.
+async fn begin_following(answered: u32) -> bool {
+    with(|s| {
+        s.status = Status::Following;
+        s.follow_from = answered;
+        s.asked_before = s.reading.clone();
+        // (Read at that block or later, it has all of the blocks before
+        // the events that come. Changed by an event or by the user in a
+        // block, it may lack what came later in that same block.)
+        for row in s.rows.values_mut() {
+            row.stale |= row.events_from <= answered;
+        }
+        for held in s.providers.values_mut() {
+            held.stale |= held.events_from <= answered;
+        }
+    });
+    // (The node not answering now: what is stale is read when a query is
+    // next evaluated.)
+    let _ = ensure(&selected()).await;
+    true
+}
+
+/// Follows the service's events for as long as a live query is open: one
+/// subscription, and when it ends the next, at once. THE HOST holds a
+/// subscription until the node can be asked; nothing here pauses, and
+/// nothing here reads because time passed.
+async fn follow() -> Result<()> {
     loop {
-        let slept = host::sleep(FRESH_MS as u32).await;
-        let wanted = with(|s| {
-            if s.readers.is_empty() || slept.is_err() {
-                s.refreshing = false;
-                return None;
+        // The block of this subscription's answer, once it came.
+        let mut answered = None;
+        let mut updates = host::subscribe(subscription());
+        loop {
+            let update = updates.next().await;
+            // No query is open any more: the subscription is let go of.
+            let over = with(|s| {
+                let over = s.readers.is_empty();
+                if over {
+                    s.status = Status::Idle;
+                    s.follow_from = 0;
+                }
+                over
+            });
+            if over {
+                return Ok(());
             }
-            let mut all = Reads::default();
-            for reads in s.readers.values() {
-                all.profiles.extend(reads.profiles.iter().cloned());
-                all.providers.extend(reads.providers.iter().cloned());
+            let Some(Ok(update)) = update else {
+                break;
+            };
+            let mut changed = false;
+            for body in &update.events {
+                changed |= fold(body, update.block);
             }
-            Some(all)
+            match (update.answer.is_some(), answered) {
+                (true, _) => answered = Some(update.block),
+                // The first update after the answer: the events come.
+                (false, Some(from)) if !following() => changed |= begin_following(from).await,
+                _ => {}
+            }
+            if changed {
+                announce();
+            }
+        }
+        // It ended (the node has no place, the connection was lost, the
+        // chain went another way, nobody is signed in): the open queries
+        // say so. What is held stays as it is and is not read.
+        let was = with(|s| {
+            s.follow_from = 0;
+            std::mem::replace(&mut s.status, Status::Ended)
         });
-        let Some(wanted) = wanted else {
-            return Ok(());
-        };
-        // (The node not answering now is not the end of it: next time.)
-        if let Ok(true) = ensure(&wanted).await {
+        if was != Status::Ended {
             announce();
         }
     }

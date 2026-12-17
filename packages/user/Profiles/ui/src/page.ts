@@ -57,6 +57,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     /** The profile as last answered, pending or not: what the card shows. */
     let shown: Mine | undefined;
     let pending = false;
+    /** Whether changes to the profile made elsewhere arrive by themselves, as its last answer said. */
+    let followed = true;
     /** How many things this page asked for and has not heard back about. */
     let busy = 0;
     /** The address the unsaved picture is shown from, made of its bytes: released when another takes its place. */
@@ -114,6 +116,7 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         $("shown-account").textContent = shown?.displayName && account ? `@${account}` : "";
         $("shown-bio").textContent = shown?.bio ?? "";
         $("pending").hidden = !pending;
+        $("not-followed").hidden = followed;
         const face = $("face");
         const src = shown?.unsavedPicture ? bytesUrl : shown?.picture ? hooks.pictureSrc(shown.picture, shown.pictureBlock) : "";
         const drawn = face.querySelector("img");
@@ -150,6 +153,7 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         const before = saved;
         shown = item.data;
         pending = item.pending;
+        followed = item.followed;
         // (The picture not yet confirmed is shown from its bytes.)
         if (bytesUrl) URL.revokeObjectURL(bytesUrl);
         const unsaved = shown.unsavedPicture;
@@ -343,6 +347,7 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     const forget = () => {
         saved = shown = undefined;
         pending = false;
+        followed = true;
         name.value = bio.value = provider.value = "";
         $("save-status").textContent = $("picture-status").textContent = "";
         $("waiting").hidden = $("refused").hidden = true;

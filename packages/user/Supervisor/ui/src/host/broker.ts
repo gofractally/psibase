@@ -57,7 +57,7 @@ export type Outside = {
      * One answer of a LIVE QUERY (`Broker.live`): then `method` is "next". `answer` is the bytes the plugin
      * evaluated, copied out of the broker's memory as they are; nothing here reads them.
      */
-    live?: { block: number; pending: boolean; answer: Uint8Array } | null;
+    live?: { block: number; pending: boolean; followed: boolean; answer: Uint8Array } | null;
     /**
      * THE BYTE VALUES OF A REPLY to a call made with `Broker.callBeside`: each is the bytes the plugin answered,
      * copied out of the broker's memory as they are; `json` holds its marker at its place. Nothing here reads them.
@@ -66,7 +66,7 @@ export type Outside = {
 };
 type BesideAt = { marker: string; bytes: { ptr: number; len: number }[] };
 /** An answer of a live query as the broker's outcome names it: where its bytes are in the broker's memory, until the next call. */
-type LiveAt = { block: number; pending: boolean; ptr: number; len: number };
+type LiveAt = { block: number; pending: boolean; followed: boolean; ptr: number; len: number };
 
 export type Outcome = {
     /** The call itself could not be made (bad arguments, ...). */
@@ -178,7 +178,7 @@ export class Broker {
         // its memory until then), and handed on as a `Uint8Array`. They are never text.
         for (const message of outcome.outside) {
             const at = message.live as unknown as LiveAt | null | undefined;
-            if (at) message.live = { block: at.block, pending: at.pending, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
+            if (at) message.live = { block: at.block, pending: at.pending, followed: at.followed, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
             // A REPLY'S BYTE VALUES ARE BYTES, the same way: copied out once, each a `Uint8Array` of its own.
             const beside = message.beside as unknown as BesideAt | null | undefined;
             if (beside) message.beside = { marker: beside.marker, bytes: beside.bytes.map((b) => memory.slice(b.ptr >>> 0, (b.ptr >>> 0) + (b.len >>> 0))) };

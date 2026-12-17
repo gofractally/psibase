@@ -411,10 +411,15 @@ export type ClientPluginSession =
       }
     | { unavailable: true };
 
-/** One answer of a live query: what it selects, packed (`answer`: bytes), as of `block`; `pending`: it includes what the user did and the chain has not yet said. */
+/**
+ * One answer of a live query: what it selects, packed (`answer`: bytes), as of `block`; `pending`: it includes what the user did and
+ * the chain has not yet said; `followed`: true, the node pushes the plugin its events, so changes by others arrive by themselves;
+ * false, the answer is as of the last action or navigation.
+ */
 export interface LiveItem {
     block: number;
     pending: boolean;
+    followed: boolean;
     answer: Uint8Array;
 }
 
@@ -576,8 +581,8 @@ const connect = (): ClientPlugin => {
                 post({ action: "live-stop", id });
                 return endLive(id, "what came for the live query is not an answer of one (or is more than 8 MiB)");
             }
-            const { block, pending, answer } = payload;
-            safely(() => query.onItem({ block, pending, answer }));
+            const { block, pending, followed, answer } = payload;
+            safely(() => query.onItem({ block, pending, followed, answer }));
         } else if (payload.kind === "live-end") {
             endLive(payload.id, typeof payload.message === "string" ? payload.message : undefined);
         } else if (payload.kind === "go") {

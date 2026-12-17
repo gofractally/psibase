@@ -5,9 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 
-type LiveItem = { block: number; pending: boolean; answer: Uint8Array };
+type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 const lib = vi.hoisted(() => {
-    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; answer: Uint8Array }) => void }[] = [];
+    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void }[] = [];
     const calls: { method: string; args: unknown; done: () => void; fail: (e: Error) => void }[] = [];
     return { opened, calls, state: { status: "live", user: "alice", reason: "" } };
 });
@@ -36,7 +36,7 @@ const at = (id: string) => document.getElementById(id)!;
 const settled = async () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
 };
-const answerOf = (id: string) => ({ block: 41, pending: false, answer: fixture(id) });
+const answerOf = (id: string) => ({ block: 41, pending: false, followed: true, answer: fixture(id) });
 
 const open = async (search: string) => {
     vi.resetModules();
@@ -83,7 +83,7 @@ it("decided elsewhere meanwhile: the page says so, having asked nothing again", 
 
 it("an answer of the watch that cannot be read is said to be so", async () => {
     await open(`?request=${ID}`);
-    lib.opened[0].onItem({ block: 41, pending: false, answer: new Uint8Array([9, 9]) });
+    lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: new Uint8Array([9, 9]) });
     expect([at("decide").hidden, at("other-title").textContent]).toEqual([true, "The request could not be read"]);
 });
 

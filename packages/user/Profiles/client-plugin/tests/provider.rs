@@ -49,7 +49,7 @@ impl Providers for Host {
 }
 
 #[test]
-fn an_accounts_provider_is_read_from_the_service_and_held() {
+fn an_accounts_provider_is_read_from_the_service() {
     let mut host = Host::start();
     host.node
         .providers
@@ -59,12 +59,15 @@ fn an_accounts_provider_is_read_from_the_service_and_held() {
         host.reads,
         vec![r#"query { v0: provider(account: "bob") }"#.to_string()]
     );
-    // Held for a minute, as a profile is.
-    broker::advance(59_000);
-    assert_eq!(host.provider("bob"), "https://node.example");
-    assert_eq!(host.reads.len(), 1);
-    broker::advance(1_100);
-    host.provider("bob");
+    // Nothing is followed (no live query is open): time reads nothing,
+    // and the next call reads the node again.
+    broker::advance(3_600_000);
+    host.serve();
+    assert_eq!((host.reads.len(), host.pauses), (1, 0));
+    host.node
+        .providers
+        .insert("bob".to_string(), "https://other.example".to_string());
+    assert_eq!(host.provider("bob"), "https://other.example");
     assert_eq!(host.reads.len(), 2);
     // An account that names none: empty. A name that is no account: a failure.
     assert_eq!(host.provider("carol"), "");
@@ -85,6 +88,7 @@ fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
     // THE FAULT THIS HOLDS: one press of Save going out as two transactions (to an account that acts through others'
     // approval: two questions and two proposals).
     let mut host = Host::start();
+    host.follow_me();
     let reply = host.save(Some(("Alice", "Hello")), Some("https://node.example"));
     assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
     assert_eq!(host.submitted.len(), 1, "one Save is one transaction");
@@ -121,6 +125,7 @@ fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
 #[test]
 fn the_provider_alone_is_one_transaction_of_set_provider_and_is_then_what_is_held() {
     let mut host = Host::start();
+    host.follow_me();
     assert_eq!(host.provider("alice"), "");
     let reply = host.set("http://psichat.localhost:8380");
     assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));

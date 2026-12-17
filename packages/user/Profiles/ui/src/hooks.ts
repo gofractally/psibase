@@ -24,6 +24,11 @@ export type Session = {
 export type Live<T> = {
     /** It includes what the person did and the network has not confirmed yet. */
     pending: boolean;
+    /**
+     * Changes made elsewhere arrive by themselves. False: what is shown is as of when it was opened or of the
+     * person's last change here.
+     */
+    followed: boolean;
     /** What is watched; undefined: it could not be read (`error` says why, in words). */
     data?: T;
     error?: string;

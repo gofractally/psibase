@@ -16,6 +16,8 @@ interface! {
     pub trait Api = "board" {
         /// The query's bytes and then the text, again whenever it is written.
         /// The query `big` is answered with more than a stream carries.
+        /// `pending` of a text that ends in `?`; `followed` but of one that
+        /// ends in `~`.
         fn live(query: Vec<u8>) -> Live;
         fn write(text: String);
         /// How often a live query was evaluated.
@@ -59,6 +61,9 @@ impl ApiHandler for Board {
             Ok(Live {
                 block,
                 pending: text.ends_with('?'),
+                // (Followed, but for a text that ends in `~`: the board's way
+                // to say it is not.)
+                followed: !text.ends_with('~'),
                 answer,
             })
         })

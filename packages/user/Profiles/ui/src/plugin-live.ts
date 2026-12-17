@@ -69,15 +69,15 @@ const watch = <Variables extends object, Data, T>(artifact: PqlArtifact, values:
                 try {
                     answer = prepared.read(item.answer);
                 } catch (e) {
-                    return onItem({ pending: item.pending, error: (e as Error)?.message ?? String(e) });
+                    return onItem({ pending: item.pending, followed: item.followed, error: (e as Error)?.message ?? String(e) });
                 }
                 // (A field that failed is null in the data, and its reason is the answer's first error.)
                 const message = answer.errors?.[0]?.message;
                 const picked = answer.data ? pick(answer.data) : undefined;
-                if (picked !== undefined) return onItem({ pending: item.pending, data: picked });
-                onItem({ pending: item.pending, error: PqlPrepared.otherDefinitions(item.answer) ? UPDATED : said(message) });
+                if (picked !== undefined) return onItem({ pending: item.pending, followed: item.followed, data: picked });
+                onItem({ pending: item.pending, followed: item.followed, error: PqlPrepared.otherDefinitions(item.answer) ? UPDATED : said(message) });
             },
-            (error) => onItem({ pending: false, error: said(error ?? "It ended.") }),
+            (error) => onItem({ pending: false, followed: false, error: said(error ?? "It ended.") }),
         );
     };
     const follow = (state: ClientPluginState) => {

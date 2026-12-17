@@ -108,7 +108,7 @@ fn provider_form(origin: &str) -> bool {
     let rest = origin
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"));
-    origin.len() <= 128
+    origin.len() <= profiles_core::MAX_PROVIDER
         && rest.is_some_and(|rest| {
             !rest.is_empty()
                 && !rest.bytes().any(|c| {
@@ -222,28 +222,35 @@ fn account_name(account: &str) -> Result<String> {
         .to_string())
 }
 
-/// The account's profile, from what is held or from the node.
+/// The profile held of `name`, if the account has made one.
+fn held(name: &str) -> Option<Profile> {
+    picture::row(name)
+        .filter(|row| row.found)
+        .map(|row| Profile {
+            account: name.to_string(),
+            display_name: row.display_name,
+            bio: row.bio,
+            avatar: row.picture,
+        })
+}
+
+/// The account's profile: from what is held while the service's events
+/// are followed, from the node otherwise.
 async fn read(account: &str) -> Result<Option<Profile>> {
     let name = account_name(account)?;
-    picture::ensure(&Reads {
+    picture::current(&Reads {
         profiles: [name.clone()].into(),
         ..Reads::default()
     })
     .await?;
-    Ok(picture::row(&name)
-        .filter(|row| row.found)
-        .map(|row| Profile {
-            account: name,
-            display_name: row.display_name,
-            bio: row.bio,
-            avatar: row.picture,
-        }))
+    Ok(held(&name))
 }
 
-/// The account's preferred provider, from what is held or from the node.
+/// The account's preferred provider: from what is held while the
+/// service's events are followed, from the node otherwise.
 async fn read_provider(account: &str) -> Result<String> {
     let name = account_name(account)?;
-    picture::ensure(&Reads {
+    picture::current(&Reads {
         providers: [name.clone()].into(),
         ..Reads::default()
     })
@@ -561,20 +568,26 @@ impl ApiHandler for Profiles {
             };
             allowed(&sender, &host::origin(), first, None).await?;
         }
-        let mut answer = Vec::with_capacity(accounts.len());
-        for account in accounts {
-            // A name that is no account has no profile: the entry is empty,
-            // and the others are still answered.
-            let profile = match AccountNumber::from_exact(&account) {
-                Ok(_) => read(&account).await?,
-                Err(_) => None,
-            };
-            answer.push(profile.unwrap_or_else(|| Profile {
-                account,
-                ..Profile::default()
-            }));
-        }
-        Ok(answer)
+        // A name that is no account has no profile: the entry is empty,
+        // and the others are still answered. All of them are one read.
+        let named = |account: &String| AccountNumber::from_exact(account).is_ok();
+        picture::current(&Reads {
+            profiles: accounts.iter().filter(|a| named(a)).cloned().collect(),
+            ..Reads::default()
+        })
+        .await?;
+        Ok(accounts
+            .into_iter()
+            .map(|account| {
+                Some(&account)
+                    .filter(|a| named(a))
+                    .and_then(|a| held(a))
+                    .unwrap_or_else(|| Profile {
+                        account,
+                        ..Profile::default()
+                    })
+            })
+            .collect())
     }
 
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
@@ -616,7 +629,7 @@ impl ApiHandler for Profiles {
             return Err(Error::new("nothing was changed: there is nothing to save"));
         }
         if let Some(words) = &profile {
-            if words.display_name.chars().count() > 50 || words.bio.chars().count() > 300 {
+            if profiles_core::words_refused(&words.display_name, &words.bio).is_some() {
                 return Err(Error::new(
                     "a display name is at most 50 characters, the words about yourself 300",
                 ));
@@ -658,8 +671,7 @@ impl ApiHandler for Profiles {
         // What is held of the user's own profile is what was just set, as
         // of the block the transaction was applied in: the plugin knows
         // what it said, and nothing is read again to learn of it. (The
-        // service emits no event for a profile changing: another device's
-        // change is seen when the row is next read.)
+        // service's event of it says the same, and changes nothing.)
         picture::confirm(change, &user, applied.block.clone());
         emit().profile_changed();
         Ok(applied.id)
@@ -843,13 +855,14 @@ impl ApiHandler for Profiles {
 }
 
 /// One answer of a live query: the query run over what is held, after
-/// what it selects and is not held (or is held for too long) was read.
+/// what it selects and is not held was read. A query that was just opened
+/// while the service's events are not followed reads all it selects.
 async fn evaluate(query: &[u8], caller: &Caller, reader: &picture::Reader) -> Result<Live> {
     let user = host::user();
     let mut decided = None;
     // (Each round reads what the round before noted; a query selects a
     // fixed set of rows, so the second round has all of it. The bound is
-    // for a row that ages while another is read.)
+    // for a row that goes stale while another is read.)
     for _ in 0..4 {
         let root = query::Root::new(caller.clone(), user.clone(), decided.clone());
         let answer =
@@ -859,15 +872,22 @@ async fn evaluate(query: &[u8], caller: &Caller, reader: &picture::Reader) -> Re
             decided = Some(decisions().await?);
             continue;
         }
-        let missing = picture::to_read(&reads);
-        if !missing.profiles.is_empty() || !missing.providers.is_empty() {
-            picture::ensure(&reads).await?;
+        if reader.just_opened() && !picture::following() {
+            picture::stale(&reads);
+        }
+        if !picture::to_read(&reads).is_empty() {
+            // (What was read is also another open query's to say.)
+            if picture::ensure(&reads).await? {
+                picture::announce();
+            }
             continue;
         }
+        let block = picture::as_of(&reads);
         reader.selected(reads);
         return Ok(Live {
-            block: picture::head(),
+            block,
             pending: root.pending.get(),
+            followed: picture::followed(),
             answer,
         });
     }

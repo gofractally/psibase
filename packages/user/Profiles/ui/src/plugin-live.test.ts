@@ -7,10 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Live } from "./hooks";
 
-type LiveItem = { block: number; pending: boolean; answer: Uint8Array };
+type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 type State = { status: string; user: string; reason: string };
 const lib = vi.hoisted(() => {
-    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
+    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const calls: [string, unknown][] = [];
@@ -72,16 +72,29 @@ describe("the page's prepared queries", () => {
     it("read the person's own profile from the plugin's answer", () => {
         const { items, onItem } = heard();
         watchMine(onItem);
-        lib.opened[0].onItem({ block: 41, pending: false, answer: fixture("me.answer") });
+        lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: fixture("me.answer") });
         expect(items).toEqual([
-            { pending: false, data: { account: "alice", displayName: "Alice", bio: "of the host", picture: "", pictureBlock: 0, unsavedPicture: null, provider: "https://node.example" } },
+            { pending: false, followed: true, data: { account: "alice", displayName: "Alice", bio: "of the host", picture: "", pictureBlock: 0, unsavedPicture: null, provider: "https://node.example" } },
+        ]);
+    });
+
+    it("hand on whether the plugin's answer is followed, as the plugin said it", () => {
+        const { items, onItem } = heard();
+        watchMine(onItem);
+        lib.opened[0].onItem({ block: 41, pending: false, followed: false, answer: fixture("me.answer") });
+        lib.opened[0].onItem({ block: 42, pending: false, followed: true, answer: fixture("me.answer") });
+        lib.opened[0].onItem({ block: 43, pending: false, followed: false, answer: new Uint8Array([9, 9, 9]) });
+        expect(items.map((item) => [item.followed, item.data !== undefined])).toEqual([
+            [false, true],
+            [true, true],
+            [false, false],
         ]);
     });
 
     it("read what is not confirmed yet as marked so, the picture just chosen as its bytes", () => {
         const { items, onItem } = heard<{ displayName: string; unsavedPicture: { contentType: string; image: Uint8Array } | null }>();
         watchMine(onItem as never);
-        lib.opened[0].onItem({ block: 41, pending: true, answer: fixture("me.unconfirmed.answer") });
+        lib.opened[0].onItem({ block: 41, pending: true, followed: true, answer: fixture("me.unconfirmed.answer") });
         expect(items[0].pending).toBe(true);
         expect(items[0].data?.displayName).toBe("Alice L.");
         const picture = items[0].data!.unsavedPicture!;
@@ -92,9 +105,9 @@ describe("the page's prepared queries", () => {
     it("read the apps allowed and said no to, with the day of each, and an app that asks with its reason", () => {
         const { items, onItem } = heard();
         watchDecisions(onItem);
-        lib.opened[0].onItem({ block: 41, pending: false, answer: fixture("decisions.answer") });
-        lib.opened[0].onItem({ block: 41, pending: false, answer: fixture("decisions.asking.answer") });
-        expect(items[0]).toEqual({ pending: false, data: { permissions: [{ app: "chat", since: 1_700_000_000 }], declined: [{ app: "forum", since: 1_700_000_000 }], requests: [] } });
+        lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: fixture("decisions.answer") });
+        lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: fixture("decisions.asking.answer") });
+        expect(items[0]).toEqual({ pending: false, followed: true, data: { permissions: [{ app: "chat", since: 1_700_000_000 }], declined: [{ app: "forum", since: 1_700_000_000 }], requests: [] } });
         expect(items[1].data).toMatchObject({
             requests: [{ id: REQUEST_ID, app: "shop", origin: "shop", account: "", why: "to show who you trade with", askedAt: 1_700_000_000 }],
         });
@@ -103,20 +116,20 @@ describe("the page's prepared queries", () => {
     it("read one request by its id", () => {
         const { items, onItem } = heard();
         watchRequest(REQUEST_ID, onItem);
-        lib.opened[0].onItem({ block: 41, pending: false, answer: fixture("request.answer") });
-        expect(items).toEqual([{ pending: false, data: { id: REQUEST_ID, app: "shop", origin: "shop", account: "", why: "to show who you trade with", askedAt: 1_700_000_000 } }]);
+        lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: fixture("request.answer") });
+        expect(items).toEqual([{ pending: false, followed: true, data: { id: REQUEST_ID, app: "shop", origin: "shop", account: "", why: "to show who you trade with", askedAt: 1_700_000_000 } }]);
     });
 
     it("say in words what failed: nobody signed in; an answer that is none", () => {
         const { items, onItem } = heard();
         watchMine(onItem);
-        lib.opened[0].onItem({ block: 41, pending: false, answer: fixture("me.nobody.answer") });
-        lib.opened[0].onItem({ block: 41, pending: false, answer: new Uint8Array([9, 9, 9]) });
+        lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: fixture("me.nobody.answer") });
+        lib.opened[0].onItem({ block: 41, pending: false, followed: true, answer: new Uint8Array([9, 9, 9]) });
         lib.opened[0].onEnd?.("the session ended");
-        expect(items[0]).toEqual({ pending: false, error: "Sign in first." });
+        expect(items[0]).toEqual({ pending: false, followed: true, error: "Sign in first." });
         expect(items[1].data).toBeUndefined();
         expect(items[1].error).toBeTruthy();
-        expect(items[2]).toEqual({ pending: false, error: "the session ended" });
+        expect(items[2]).toEqual({ pending: false, followed: false, error: "the session ended" });
     });
 });
 

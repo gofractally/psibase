@@ -73,12 +73,12 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         const board = await h.page();
         h.host.live(board.channel, 1, QUERY);
         await turns();
-        expect(board.of("live")).toEqual([{ kind: "live", id: 1, block: 1, pending: false, answer: answerOf("first") }]);
+        expect(board.of("live")).toEqual([{ kind: "live", id: 1, block: 1, pending: false, followed: true, answer: answerOf("first") }]);
         expect(board.of("live")[0].answer).toBeInstanceOf(Uint8Array);
         // What the plugin reads changes: the next answer, unasked. (`pending`: the board says so of a text that ends in `?`.)
         await board.call("write", { text: "second?" });
         expect(board.of("live")).toHaveLength(2);
-        expect(board.of("live")[1]).toEqual({ kind: "live", id: 1, block: 2, pending: true, answer: answerOf("second?") });
+        expect(board.of("live")[1]).toEqual({ kind: "live", id: 1, block: 2, pending: true, followed: true, answer: answerOf("second?") });
         expect(await board.call("evaluated")).toBe(2);
         // The page stops it: nothing more comes, and the plugin evaluates for nobody.
         h.host.liveStop(board.channel, 1);
@@ -89,7 +89,7 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         // Opened again it is answered as of now; then the page goes away.
         h.host.live(board.channel, 2, QUERY);
         await turns();
-        expect(board.of("live")[2]).toEqual({ kind: "live", id: 2, block: 3, pending: false, answer: answerOf("third") });
+        expect(board.of("live")[2]).toEqual({ kind: "live", id: 2, block: 3, pending: false, followed: true, answer: answerOf("third") });
         h.host.detach(board.channel);
         const next = await h.page();
         expect(await next.call("evaluated")).toBe(3);
@@ -113,7 +113,10 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         inner.process(inner.broker.tick(now));
         expect(board.of("live-end")).toEqual([]);
         await board.call("write", { text: "later" });
-        expect(board.of("live").at(-1)).toEqual({ kind: "live", id: 1, block: 2, pending: false, answer: answerOf("later") });
+        expect(board.of("live").at(-1)).toEqual({ kind: "live", id: 1, block: 2, pending: false, followed: true, answer: answerOf("later") });
+        // (`followed`: the board says it is not of a text that ends in `~`; the plugin's word reaches the page as it is.)
+        await board.call("write", { text: "away~" });
+        expect(board.of("live").at(-1)).toEqual({ kind: "live", id: 1, block: 3, pending: false, followed: false, answer: answerOf("away~") });
         h.host.end();
     });
 

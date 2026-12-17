@@ -61,14 +61,15 @@ export const LIVE_ITEM_MAX_BYTES = 8 * 1024 * 1024;
 export const isBytes = (value: unknown, most: number): value is Uint8Array =>
     Object.prototype.toString.call(value) === "[object Uint8Array]" && (value as Uint8Array).byteLength <= most;
 
-/** Whether `payload` is one answer of a live query as it is carried: a block, whether it is pending, and bytes of at most `LIVE_ITEM_MAX_BYTES`. */
-export const isLiveItem = (payload: any): payload is { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array } =>
+/** Whether `payload` is one answer of a live query as it is carried: a block, whether it is pending, whether it is followed, and bytes of at most `LIVE_ITEM_MAX_BYTES`. */
+export const isLiveItem = (payload: any): payload is { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array } =>
     !!payload &&
     payload.kind === "live" &&
     typeof payload.id === "number" &&
     Number.isInteger(payload.block) &&
     payload.block >= 0 &&
     typeof payload.pending === "boolean" &&
+    typeof payload.followed === "boolean" &&
     isBytes(payload.answer, LIVE_ITEM_MAX_BYTES);
 
 /**
@@ -280,8 +281,11 @@ export type ClientPluginPayload =
           /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
           needsUser?: { app: string; hop: string };
       }
-    /** One answer of the live query `id`, as of `block`; `pending`: it includes what the user did and the chain has not yet said. `answer`: BYTES. */
-    | { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array }
+    /**
+     * One answer of the live query `id`, as of `block`; `pending`: it includes what the user did and the chain has not yet said;
+     * `followed`: true, changes by others arrive by themselves; false, it is as of the last action or navigation. `answer`: BYTES.
+     */
+    | { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array }
     /** The live query `id` is over. `message`: why, in words; none: its plugin ended it. */
     | { kind: "live-end"; id: number; message?: string }
     /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */

@@ -88,7 +88,7 @@ export type Payload =
      */
     | { kind: "go"; app: string; path: string }
     /** One answer of the page's live query `id` (`live`): `answer` is BYTES, as the plugin evaluated them. */
-    | { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array }
+    | { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array }
     /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
     | { kind: "live-end"; id: number; message?: string }
     /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
@@ -860,7 +860,7 @@ export class ClientHost {
                 if (asked.live) {
                     // A LIVE QUERY'S ANSWER: the request stays open for the next. Its bytes go on as they came.
                     if (message.method === "next" && message.live) {
-                        asked.channel.send({ kind: "live", id: asked.id, block: message.live.block, pending: message.live.pending, answer: message.live.answer });
+                        asked.channel.send({ kind: "live", id: asked.id, block: message.live.block, pending: message.live.pending, followed: message.live.followed, answer: message.live.answer });
                         continue;
                     }
                     // Its end: the plugin's own ("ok"), or why, in words.

@@ -66,9 +66,11 @@
 //!                                      prepared, passed as they are (the crate's `live`).
 //!                                      `request` in the outcome numbers its answers. Each answer
 //!                                      comes in `outside` with `method` "next" and `live`:
-//!                                      `{ "block", "pending", "ptr", "len" }`, where ptr and len
-//!                                      are the answer's BYTES in this module's memory, valid
-//!                                      until the next call; its end with `method` "ok" (the
+//!                                      `{ "block", "pending", "followed", "ptr", "len" }`, where
+//!                                      ptr and len are the answer's BYTES in this module's
+//!                                      memory, valid until the next call (`followed`: the
+//!                                      plugin's word, passed as it is; see the crate's `Live`);
+//!                                      its end with `method` "ok" (the
 //!                                      plugin ended it) or "error" (json: the words). The query
 //!                                      has a request's time until its first answer and none
 //!                                      after; it ends by `cancel`
@@ -253,6 +255,7 @@ struct BytesAt {
 struct LiveItemOut {
     block: u32,
     pending: bool,
+    followed: bool,
     ptr: u32,
     len: u32,
 }
@@ -362,6 +365,7 @@ impl State {
                     let item = LiveItemOut {
                         block: live.block,
                         pending: live.pending,
+                        followed: live.followed,
                         ptr,
                         len,
                     };

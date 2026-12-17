@@ -70,6 +70,23 @@ describe("what you say of yourself", () => {
         expect(p.can("save")).toBe(false);
     });
 
+    it("says that it is not updating by itself only while its answer says so, and what it shows stays", () => {
+        const p = open();
+        expect(p.at("not-followed").hidden).toBe(true);
+        p.dummy.follow(false);
+        expect([p.at("not-followed").hidden, p.words("not-followed")]).toEqual([false, "Not updating by itself right now. It refreshes when you open this page or make a change."]);
+        expect([p.words("shown-name"), p.value("display-name")]).toEqual(["Alice", "Alice"]);
+        // A change made elsewhere that reaches the page while it says so still shows.
+        p.dummy.changedElsewhere({ displayName: "Alice of the terminal" });
+        expect([p.words("shown-name"), p.at("not-followed").hidden]).toEqual(["Alice of the terminal", false]);
+        p.dummy.follow(true);
+        expect([p.at("not-followed").hidden, p.words("shown-name")]).toEqual([true, "Alice of the terminal"]);
+        // Nobody signed in: nothing is shown, and nothing is said of it.
+        p.dummy.follow(false);
+        p.dummy.signIn("");
+        expect(p.at("not-followed").hidden).toBe(true);
+    });
+
     it("an account that has said nothing is shown by its name", () => {
         const p = open({ mine: {} });
         expect([p.words("shown-name"), p.words("shown-account")]).toEqual(["@alice", ""]);

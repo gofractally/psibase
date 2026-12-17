@@ -10,6 +10,7 @@ const SHOW = {
     empty: "A new account",
     asks: "An app asks",
     fails: "Sending fails",
+    still: "Not updating by itself",
     out: "Signed out",
 } as const;
 type Show = keyof typeof SHOW;
@@ -34,6 +35,7 @@ const dummy = makeDummy({
     settleAfterMs: 1200,
     sendFails: show === "fails" ? () => "the network did not take it" : undefined,
 });
+if (show === "still") dummy.follow(false);
 if (show === "asks") dummy.appAsks("teams", "To show your team mates' names and pictures.");
 
 const bar = document.createElement("nav");

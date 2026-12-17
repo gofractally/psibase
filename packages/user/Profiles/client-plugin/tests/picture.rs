@@ -83,6 +83,7 @@ fn what_is_not_a_picture_or_is_too_large_is_refused_and_nothing_is_sent() {
 fn the_picture_shows_on_the_profile_that_is_held() {
     let mut host = Host::start();
     host.node_has("alice", "Alice", "");
+    host.follow_me();
     assert_eq!(host.mine().avatar, "");
     let reads = host.reads.len();
     assert_eq!(host.set_picture(b"hello", "image/png").method, OK);
@@ -104,6 +105,7 @@ fn taking_the_picture_away_is_one_transaction_of_remove_avatar_and_the_profile_h
     let mut host = Host::start();
     host.node_has("alice", "Alice", "");
     host.node.pictures.insert("alice".to_string());
+    host.follow_me();
     assert_eq!(host.mine().avatar, "/avatar/alice");
     let reads = host.reads.len();
     let id: String =
@@ -149,6 +151,7 @@ fn choose(host: &mut Host) -> Result<bool, String> {
 fn a_chosen_file_is_read_from_the_host_and_is_one_transaction_of_upload_avatar() {
     let mut host = Host::start();
     host.node_has("alice", "Alice", "");
+    host.follow_me();
     assert_eq!(host.mine().avatar, "");
     let file = png(5000);
     host.chosen = vec![("me.png".to_string(), file.clone())];

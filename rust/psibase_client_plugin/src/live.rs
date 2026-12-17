@@ -10,7 +10,7 @@
 //! ```ignore
 //! async fn live(&self, query: Vec<u8>) -> Result<Live> {
 //!     live::serve(&CHANGED, || async {
-//!         Ok(Live { block: head(), pending: has_pending(), answer: evaluate(&query)? })
+//!         Ok(Live { block: head(), pending: has_pending(), followed: followed(), answer: evaluate(&query)? })
 //!     })
 //!     .await
 //! }
@@ -52,6 +52,10 @@ pub struct Live {
     /// The answer includes what the user did and the chain has not yet
     /// said: it is replaced when the chain does.
     pub pending: bool,
+    /// true: the node pushes this plugin its events, so changes by others
+    /// arrive by themselves; false: the answer is as of the last action or
+    /// navigation.
+    pub followed: bool,
     /// What the query selects, packed.
     pub answer: Vec<u8>,
 }
