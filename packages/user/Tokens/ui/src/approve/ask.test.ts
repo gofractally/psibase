@@ -42,7 +42,7 @@ const hex = (text: string) =>
         .join("")
         .padEnd(32, "0");
 
-/** The exchange asks alice to deposit 5.0000 PSI into her account there. */
+/** The exchange asks alice to deposit 5.0000 psi into her account there. */
 const deposit = (over: Partial<Asking> = {}): Asking => ({
     id: "5f2c9a1e0b7d4c3a8e6f1d2b9c0a7e54",
     asker: "exchange",
@@ -50,7 +50,7 @@ const deposit = (over: Partial<Asking> = {}): Asking => ({
     user: "alice",
     what: "payment",
     token: 1,
-    label: "PSI",
+    label: "psi",
     amount: "5.0000",
     units: "50000",
     from: {
@@ -225,13 +225,14 @@ describe("who is asking", () => {
 
     it("is on the button with the amount", () => {
         expect(approveLabel(deposit())).toBe(
-            "Approve 5.0000 PSI for @exchange",
+            "Approve 5.0000 psi for @exchange",
         );
     });
 
-    it("calls a token by its symbol, or by its number when it has none", () => {
-        expect(labelOf({ symbol: "psi" }, 1)).toBe("PSI");
-        expect(labelOf({ symbol: "" }, 7)).toBe("#7");
+    it("calls a token by its label as given, or by its number when it has none", () => {
+        expect(labelOf({ label: "psi" }, 1)).toBe("psi");
+        expect(labelOf({ label: "" }, 7)).toBe("#7");
+        expect(labelOf({}, 7)).toBe("#7");
         expect(labelOf(null, 7)).toBe("#7");
     });
 });
@@ -239,14 +240,14 @@ describe("who is asking", () => {
 describe("what is asked, in words", () => {
     it("says where the funds are and where they go, for the user", () => {
         expect(said(askWords, deposit(), "alice")).toBe(
-            "Move 5.0000 PSI from your balance to your account at @exchange.",
+            "Move 5.0000 psi from your balance to your account at @exchange.",
         );
         expect(said(meaningWords, deposit(), "alice")).toBe(
             "It stays yours: @exchange holds it for you and gives it back under its own rules.",
         );
         // The names are marked as names, for the page to show them as such.
         expect(askWords(deposit(), "alice")).toEqual([
-            "Move 5.0000 PSI from ",
+            "Move 5.0000 psi from ",
             "your balance",
             " to ",
             "your account at ",
@@ -266,7 +267,7 @@ describe("what is asked, in words", () => {
             },
         });
         expect(said(askWords, pay, "alice")).toBe(
-            "Move 5.0000 PSI from your balance to @shop.",
+            "Move 5.0000 psi from your balance to @shop.",
         );
         // Never a name in the possessive: the sentence is turned.
         expect(said(meaningWords, pay, "alice")).toBe("@shop will own it.");
@@ -313,7 +314,7 @@ describe("what is asked, in words", () => {
             to: { trustee: "alice", beneficiary: "alice", kind: 0, tag: "", name: "" },
         });
         expect(said(askWords, home, "alice")).toBe(
-            "Take 5.0000 PSI out of your account at @bridge into your balance.",
+            "Take 5.0000 psi out of your account at @bridge into your balance.",
         );
         expect(said(meaningWords, home, "alice")).toBe(
             "It is yours already: @bridge holds it for you. After this it is in your own balance.",
@@ -333,7 +334,7 @@ describe("what is asked, in words", () => {
         );
         const move = deposit({ to: savings });
         expect(said(askWords, move, "alice")).toBe(
-            "Move 5.0000 PSI from your balance to your account “savings”.",
+            "Move 5.0000 psi from your balance to your account “savings”.",
         );
         expect(said(meaningWords, move, "alice")).toBe("It stays yours.");
         // A tag the plugin does not call a name is told apart by its first digits,
@@ -417,7 +418,7 @@ describe("what else was asked, where the page may give it", () => {
             standing: { each: "5.0000", total: "50.0000", days: 30 },
         });
         expect(plain(standingOffer(asked))).toBe(
-            "@exchange also asks to make payments like this one without asking again: up to 5.0000 PSI each, and 50.0000 PSI in any 30 days.",
+            "@exchange also asks to make payments like this one without asking again: up to 5.0000 psi each, and 50.0000 psi in any 30 days.",
         );
         expect(
             plain(
@@ -427,7 +428,7 @@ describe("what else was asked, where the page may give it", () => {
                     }),
                 ),
             ),
-        ).toContain("2.0000 PSI in any one day.");
+        ).toContain("2.0000 psi in any one day.");
         expect(standingLabel(asked)).toBe(
             "Approve, and allow @exchange this in future",
         );
@@ -521,17 +522,17 @@ describe("where the user is sent back", () => {
 describe("what is left", () => {
     it("is said when the payment comes out of the user's own balance", () => {
         expect(balanceText(deposit(), "alice", "12.0000", 4)).toEqual({
-            text: "You have 12.0000 PSI. After this: 7.0000 PSI.",
+            text: "You have 12.0000 psi. After this: 7.0000 psi.",
             enough: true,
         });
         expect(balanceText(deposit(), "alice", "5.0000", 4)?.text).toBe(
-            "You have 5.0000 PSI. After this: 0.0000 PSI.",
+            "You have 5.0000 psi. After this: 0.0000 psi.",
         );
     });
 
     it("says when there is not enough", () => {
         expect(balanceText(deposit(), "alice", "3.0000", 4)).toEqual({
-            text: "You have 3.0000 PSI: not enough for this.",
+            text: "You have 3.0000 psi: not enough for this.",
             enough: false,
         });
     });
@@ -639,16 +640,14 @@ describe("what the approval page calls a token", () => {
     it("is what the wallet's plugin worked out: an unnamed token of another issuer is <issuer>.#<number>, never the number alone", () => {
         // (The owner's case: the Exchange's page showed `maker.#3`, and
         // the wallet's approval page must say the same.)
-        expect(labelOf({ label: "maker.#3", symbol: "" }, 3)).toBe("maker.#3");
-        expect(labelOf({ label: "bridge.open.PSI", symbol: "" }, 4)).toBe("bridge.open.PSI");
-        // A symbol registered on this network is the label.
-        expect(labelOf({ label: "PSI", symbol: "psi" }, 1)).toBe("PSI");
+        expect(labelOf({ label: "maker.#3" }, 3)).toBe("maker.#3");
+        expect(labelOf({ label: "bridge-a.btc-main" }, 4)).toBe("bridge-a.btc-main");
         // Only a token the plugin could not read is called by its number.
         expect(labelOf(null, 9)).toBe("#9");
         expect(labelOf(undefined, 9)).toBe("#9");
     });
     it("is in the question itself", () => {
-        const words = `${"1.5000"} ${labelOf({ label: "maker.#3", symbol: "" }, 3)}`;
+        const words = `${"1.5000"} ${labelOf({ label: "maker.#3" }, 3)}`;
         expect(words).toBe("1.5000 maker.#3");
     });
 });

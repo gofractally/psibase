@@ -40,7 +40,7 @@ fn marks(row: &api::GroupRow) -> Vec<&str> {
 #[test]
 fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     let g = the("a new account").groups();
-    assert_eq!(g.title, "PSI · genesis.PSI");
+    assert_eq!(g.title, "psi");
     assert!(!g.accepted);
     // YOURS: nothing yet, and always shown; no rows without a sub-account.
     assert_eq!(
@@ -86,7 +86,7 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     assert_eq!(welcome.what, row::WAITING);
     assert_eq!(
         labels(&welcome.actions),
-        ["Accept PSI's terms to claim", "Send back"]
+        ["Accept psi's terms to claim", "Send back"]
     );
     let accept = &welcome.actions[0];
     assert!(accept.primary && accept.form);
@@ -143,7 +143,7 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     // What waits of a token not accepted, in one line.
     assert_eq!(
         g.to_claim,
-        "100.0000 waiting from @genesis: accept PSI's terms to claim it"
+        "100.0000 waiting from @genesis: accept psi's terms to claim it"
     );
     assert_eq!(g.names, ["genesis"]);
     assert!(g.more.is_empty() && g.notes.is_empty());
@@ -243,13 +243,13 @@ fn a_waiting_payment_is_claimed_accepted_with_its_terms_or_only_sent_back() {
     assert_eq!(labels(&waiting.actions), ["Send back"]);
     assert_eq!(
         waiting.note,
-        "The issuer has rejected this account for PSI: you cannot take this payment."
+        "The issuer has rejected this account for psi: you cannot take this payment."
     );
-    assert_eq!(g.to_claim, "5.0000 waiting from @bob: the issuer has rejected this account for PSI, so it can only be sent back");
+    assert_eq!(g.to_claim, "5.0000 waiting from @bob: the issuer has rejected this account for psi, so it can only be sent back");
 
     // Two senders: the line names none; a long memo is cut in the name.
     let g = the("payments that wait from two senders").groups();
-    assert_eq!(g.to_claim, "7.5000 waiting: accept PSI's terms to claim it");
+    assert_eq!(g.to_claim, "7.5000 waiting: accept psi's terms to claim it");
     assert_eq!(
         row_of(&g.held_for_you, "bob").name,
         "rent for December… · waiting"
@@ -557,7 +557,7 @@ fn nothing_of_a_cancelled_token_is_offered() {
         row_of(&g.held_for_you, "exchange").note,
         "The token is cancelled: nothing of it moves again."
     );
-    assert_eq!(g.notes, ["PSI is cancelled, to be removed: its issuer, @genesis, cancelled it. Nothing of it can be sent, accepted or claimed again, and what anyone held of it is gone."]);
+    assert_eq!(g.notes, ["psi is cancelled, to be removed: its issuer, @psi, cancelled it. Nothing of it can be sent, accepted or claimed again, and what anyone held of it is gone."]);
     assert!(g.to_claim.is_empty());
     assert_eq!(
         the("a cancelled token").figures().status,
@@ -701,6 +701,6 @@ fn the_list_of_tokens_shows_the_three_figures_of_the_three_groups() {
     );
     assert_eq!(
         f.to_claim,
-        "100.0000 waiting from @genesis: accept PSI's terms to claim it"
+        "100.0000 waiting from @genesis: accept psi's terms to claim it"
     );
 }

@@ -52,11 +52,10 @@ impl Case {
 pub fn psi() -> api::TokenInfo {
     api::TokenInfo {
         id: 1,
-        symbol: "psi".into(),
-        name: "PSI".into(),
-        issuer_name: "genesis.PSI".into(),
+        name: "psi".into(),
+        label: "psi".into(),
         precision: 4,
-        issuer: "genesis".into(),
+        issuer: "psi".into(),
         issued: "1000000.0000".into(),
         max_issued: "1000000000.0000".into(),
         ..Default::default()
@@ -319,9 +318,8 @@ pub fn cases() -> Vec<Case> {
         Case {
             token: api::TokenInfo {
                 id: 9,
-                symbol: "books".into(),
-                name: "BOOKS".into(),
-                issuer_name: "bookkeeper.BOOKS".into(),
+                name: "books".into(),
+                label: "bookkeeper.books".into(),
                 precision: 2,
                 issuer: "bookkeeper".into(),
                 proxies: api::proxy::READ | api::proxy::TRANSFER,
@@ -338,9 +336,8 @@ pub fn cases() -> Vec<Case> {
         Case {
             token: api::TokenInfo {
                 id: 9,
-                symbol: "books".into(),
-                name: "BOOKS".into(),
-                issuer_name: "bookkeeper.BOOKS".into(),
+                name: "books".into(),
+                label: "bookkeeper.books".into(),
                 precision: 2,
                 issuer: "bookkeeper".into(),
                 proxies: api::proxy::READ,
@@ -356,9 +353,8 @@ pub fn cases() -> Vec<Case> {
         Case {
             token: api::TokenInfo {
                 id: 3,
-                symbol: String::new(),
                 name: String::new(),
-                issuer_name: format!("{ME}.#3"),
+                label: format!("{ME}.#3"),
                 precision: 0,
                 issuer: ME.into(),
                 ..psi()

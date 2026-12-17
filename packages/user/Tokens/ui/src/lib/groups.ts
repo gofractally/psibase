@@ -14,10 +14,7 @@ export const zPluginToken = z
     .object({
         id: z.number().int(),
         precision: z.number().int(),
-        symbol: z.string(),
         name: z.string().default(""),
-        group: z.string().default(""),
-        issuer_name: z.string().default(""),
         label: z.string().default(""),
         issuer: z.string(),
         unrecallable: z.boolean(),
@@ -38,10 +35,7 @@ export const zPluginToken = z
         (t): TokenInfo => ({
             id: t.id,
             precision: t.precision,
-            symbol: t.symbol,
             name: t.name,
-            group: t.group,
-            issuerName: t.issuer_name,
             label: t.label,
             issuer: t.issuer,
             unrecallable: t.unrecallable,

@@ -14,7 +14,7 @@ const VIEW: &str = "tokens/view";
 
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -419,7 +419,7 @@ fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     assert!(list.nodes().any(|a| a.id == id
         && a.what == "payment"
         && a.amount.as_deref() == Some("1.5000")
-        && a.token == "PSI"));
+        && a.token == "psi"));
 }
 
 #[test]

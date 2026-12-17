@@ -5,7 +5,7 @@ import { FormScreen } from "@/components/screen";
 import { TokenIcon } from "@/components/token-icon";
 
 import { useCommand } from "@/hooks/use-command";
-import { useFoundToken, useToken } from "@/hooks/use-tokens";
+import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { leaveTo, rootHost } from "@/lib/host";
 import { commands } from "@/lib/commands";
@@ -42,10 +42,9 @@ export const InvoicePage = () => {
     const invoice = "invoice" in asked ? asked.invoice : undefined;
     const [done, setDone] = useState<"paid" | undefined>();
 
-    // The token, by its number or by a symbol in the address; from the
-    // wallet if it mentions it, otherwise read once.
-    const named = useFoundToken(invoice?.symbol ?? "");
-    const tokenId = invoice?.token ?? named.data?.id;
+    // The token, by its number in the address; from the wallet if it
+    // mentions it, otherwise read once.
+    const tokenId = invoice?.token;
     const mentioned =
         tokenId === undefined ? undefined : tokenOf(wallet, tokenId);
     const looked = useToken(tokenId, tokenId !== undefined && !mentioned);
@@ -76,9 +75,7 @@ export const InvoicePage = () => {
         );
     }
 
-    const searching =
-        (invoice.token === undefined && named.isPending) ||
-        (tokenId !== undefined && !token && looked.isPending);
+    const searching = !token && looked.isPending;
     const amount = token
         ? normalizeAmount(invoice.amount, token.precision)
         : null;

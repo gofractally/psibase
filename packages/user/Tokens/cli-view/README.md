@@ -27,8 +27,11 @@ amount and what the row's terms let the user do; `↑↓` step through the
 rows, the row's actions are done by the keys the line below says, `i`
 shows the token's facts, and after a form the token's screen comes back;
 `2` Waiting (`a` accept, `d` decline, `c` take back), `3` Activity (paged
-history), `4` Requests; `s` the send form; `:` a command line (`:send bob 5 psi lunch`,
-`:burn 1 psi`, `:accept psi`, `:watch 3`, `:token psi`, `:q`); `q` leaves.
+history), `4` Requests; `s` the send form; `:` a command line (`:send bob 5 alice.gold lunch`,
+`:send bob 5 psi`, `:burn 1 #3`, `:accept mybank.usd-savings`, `:watch 3`,
+`:token 3`, `:create gold 4 1000000`, `:q`: a token is written as what it is
+called, `psi`, `alice.gold` or `alice.#3`, or as its number; a name is in
+small letters, and capitals typed are read as small); `q` leaves.
 The mouse selects a row, switches tabs, scrolls.
 
 ## Whose words
@@ -73,7 +76,7 @@ It imports `psi.send`, `psi.log`, `psi.now_ms` and nothing else.
 
 ```sh
 cd packages/user && cargo test -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # native: keys and events in, the frame's text out
-clpsi --dev tokens=<dir> open tokens --headless --keys 'until:PSI dump'
+clpsi --dev tokens=<dir> open tokens --headless --keys 'until:Yours dump'
 rust/clpsi/tests/wallet_test.py                        # the screens against a real node
 ```
 

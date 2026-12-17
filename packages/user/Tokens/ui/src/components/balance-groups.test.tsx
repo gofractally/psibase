@@ -22,8 +22,6 @@ import { TokenList } from "./token-list";
 const words = (markup: string) =>
     markup
         .replace(/<b class="font-medium" data-name="true">|<\/b>/g, "")
-        // (The token's name and the rest of its title are one heading.)
-        .replace(/<\/span><span class="text-muted-foreground whitespace-nowrap[^>]*>/g, "")
         .replace(/<[^>]*>/g, " ")
         .replace(/&#x27;/g, "'")
         .replace(/&quot;/g, '"')
@@ -107,7 +105,10 @@ describe("one token's balances in three groups, as the plugin answers them", () 
             ["alice", "bob"],
         ]);
         const text = words(markup);
-        expect(text).toContain("genesis Welcome · waiting 100.0000 Accept PSI's terms to claim Send back");
+        // (The button's words are the plugin's, with the token's label in them.)
+        const claim = groups.held_for_you.rows[0].actions[0].label;
+        expect(claim).toMatch(/^Accept .+'s terms to claim$/);
+        expect(text).toContain(`genesis Welcome · waiting 100.0000 ${claim} Send back`);
         expect(text).toContain("vserver Fuel 122.4500 only @vserver moves it");
         expect(text).toContain("bob Payment · waiting 25.0000 Take back");
         // The headings of the columns are the plugin's.

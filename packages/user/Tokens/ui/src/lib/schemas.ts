@@ -4,20 +4,12 @@ import { z } from "zod";
 export const zTokenInfo = z.object({
     id: z.number().int(),
     precision: z.number().int(),
-    /** The token's symbol ("cfe"); empty if it has none. */
-    symbol: z.string(),
-    /**
-     * What its issuer named it ("PSI") and the group the issuer put it in
-     * ("open"), each empty for none; and the issuer's name of it, whole
-     * ("bridge.open.PSI"; "alice.#7" while its issuer has not named it).
-     */
+    /** What its issuer named it ("gold"); empty for none. */
     name: z.string().default(""),
-    group: z.string().default(""),
-    issuerName: z.string().default(""),
     /**
-     * WHAT THE TOKEN IS CALLED, as the plugin worked it out: its symbol
-     * on this network, or else its issuer's name of it. A page shows
-     * this and decides nothing.
+     * WHAT THE TOKEN IS CALLED, as the plugin gives it ("psi", "alice.gold";
+     * "alice.#7" while its issuer has not named it). A page shows this
+     * as it is and decides nothing.
      */
     label: z.string().default(""),
     /** The token's issuer: the account that created it, for good. */

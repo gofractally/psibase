@@ -72,19 +72,17 @@ export type Requested = {
  */
 export type TokenFacts = { issuer: string; unrecallable: boolean; unfreezable: boolean };
 
-/** A request with the label of its token ("PSI", "#7"), which the page reads from the plugin. */
+/** A request with the label of its token ("alice.gold", "#7"), which the page reads from the plugin. */
 export type Asking = Requested & { label: string; facts?: TokenFacts };
 
 /**
- * How a token is called: what the wallet's plugin worked out (`label`:
- * its symbol on this network, or else its issuer's name of it); "#7" for
- * a token the plugin could not read.
+ * How a token is called: the wallet's plugin's `label`, as it is; "#7"
+ * for a token the plugin could not read.
  */
 export const labelOf = (
-    token: { label?: string; symbol?: string } | null | undefined,
+    token: { label?: string } | null | undefined,
     id: number,
-): string =>
-    token?.label || (token?.symbol ? token.symbol.toUpperCase() : `#${id}`);
+): string => token?.label || `#${id}`;
 
 /** What the page shows. */
 export type Screen =
@@ -299,7 +297,7 @@ export const staysMine = (ask: Requested, me: string): boolean =>
 export const receiver = (ask: Requested, me: string): string | undefined =>
     ask.to && ask.to.beneficiary !== me ? ask.to.beneficiary : undefined;
 
-/** "5.0000 PSI" */
+/** "5.0000 psi" */
 export const amountText = (ask: Asking): string =>
     `${ask.amount} ${ask.label}`.trim();
 
@@ -549,7 +547,7 @@ export function decimal(count: bigint, precision: number): string {
 
 /**
  * What the user has and what is left, when the payment comes out of their
- * own balance: "You have 12.0000 PSI. After this: 7.0000 PSI." Or that it
+ * own balance: "You have 12.0000 psi. After this: 7.0000 psi." Or that it
  * cannot be paid. Nothing when the balance is not known.
  */
 export function balanceText(

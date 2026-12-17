@@ -40,10 +40,30 @@ fn texts(parts: &[&String]) -> Vec<String> {
         .collect()
 }
 
-fn token(id: u32, symbol: &str, precision: u8) -> api::TokenInfo {
+/// A token by what it is called (`label`, the one rule: "psi" is the
+/// token `psi` of the account `psi`, "alice.gold" is alice's `gold`,
+/// "alice.#9" is one alice has not named).
+fn token(id: u32, label: &str, precision: u8) -> api::TokenInfo {
+    let (issuer, name) = match label.rsplit_once('.') {
+        Some((issuer, number)) if number.starts_with('#') => (issuer, ""),
+        Some((issuer, name)) => (issuer, name),
+        None => (label, label),
+    };
+    // (No label: a token the wallet has no record of.)
+    assert!(
+        label.is_empty()
+            || tokens_core::name::label(
+            issuer,
+            tokens_core::name::TokenName::parse(name).as_ref(),
+            id
+        ) == label,
+        "a case's token is called by the rule: {label}"
+    );
     api::TokenInfo {
         id,
-        symbol: symbol.to_string(),
+        name: name.to_string(),
+        label: label.to_string(),
+        issuer: issuer.to_string(),
         precision,
         issued: "1000000.0000".into(),
         max_issued: "1000000000.0000".into(),
@@ -219,7 +239,7 @@ fn rows() -> Vec<Value> {
         }),
     );
     add(
-        "a token without a symbol",
+        "a token the wallet has no record of",
         show::account_row(account(own.clone(), &token(3, "", 0), "7")),
     );
     add(
@@ -306,7 +326,7 @@ fn rows() -> Vec<Value> {
 fn waiting() -> Vec<Value> {
     let transfer = |incoming: bool| api::PendingTransfer {
         token_id: 1,
-        token: "PSI".into(),
+        token: "psi".into(),
         creditor: if incoming { "bob" } else { "alice" }.into(),
         debitor: if incoming { "alice" } else { "bob" }.into(),
         amount: "5.0000".into(),
@@ -349,10 +369,10 @@ fn waiting() -> Vec<Value> {
             ..transfer(incoming)
         };
         let row = api::WaitingRow {
-            shown: show::waiting_shown(&t, "PSI", first, from_now_on),
+            shown: show::waiting_shown(&t, "psi", first, from_now_on),
             transfer: t,
         };
-        let mut lists = row_says(&row.shown, "PSI", false);
+        let mut lists = row_says(&row.shown, "psi", false);
         // The memo as it was written: shown, and never a name.
         lists["says"]
             .as_array_mut()
@@ -379,7 +399,7 @@ fn movement(kind_: &str, from: Place, to: Place, effect: &str, me: &str) -> api:
     let activity = api::Activity {
         kind: kind_.into(),
         token_id: 1,
-        token: "PSI".into(),
+        token: "psi".into(),
         from_holder: from.0.into(),
         from_owner: from.1.into(),
         to_holder: to.0.into(),
@@ -867,7 +887,7 @@ fn activity() -> Vec<Value> {
         .map(|(kind_, from, to, effect, me, sentence)| {
             let row = movement(kind_, *from, *to, effect, me);
             assert_eq!(&row.title, sentence, "{kind_} {from:?} {to:?} as {me}");
-            assert_eq!((row.figure.clone(), row.amount.clone()), (format!("{}5.0000", row.sign), "5.0000 PSI".to_string()));
+            assert_eq!((row.figure.clone(), row.amount.clone()), (format!("{}5.0000", row.sign), "5.0000 psi".to_string()));
             json!({ "name": format!("{kind_}: {sentence}"), "me": me, "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] })
         })
         .collect();
@@ -900,7 +920,7 @@ fn activity() -> Vec<Value> {
         ("thanks", "for lunch")
     );
     out.push(json!({ "name": "a transfer that waited, accepted: both memos", "me": "alice", "row": record(&row), "says": [row.title, row.figure, row.sent_memo, row.memo], "says_among_tokens": [row.token_name] }));
-    // A large amount is grouped; a token without a symbol is named by its number.
+    // A large amount is grouped; a token the wallet has no record of is named by its number.
     let big = api::Activity {
         amount: "1234567".into(),
         token_id: 3,
@@ -908,7 +928,7 @@ fn activity() -> Vec<Value> {
         ..movement("minted", own("alice"), own("alice"), "incoming", "alice").activity
     };
     let row = show::activity_row(big, &token(3, "", 0), "alice");
-    out.push(json!({ "name": "a large amount of a token without a symbol", "me": "alice", "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] }));
+    out.push(json!({ "name": "a large amount of a token the wallet has no record of", "me": "alice", "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] }));
     out
 }
 
@@ -1109,7 +1129,7 @@ fn forms() -> Vec<Value> {
     );
     add(
         "a send of a token that does not exist",
-        send("bob", "5", "nope", ""),
+        send("bob", "5", "alice.nope", ""),
         &Context {
             token: None,
             balance: None,
@@ -1133,7 +1153,7 @@ fn forms() -> Vec<Value> {
     // Every refusal of a typed amount, said in a form.
     for (text, places, amount) in TYPED {
         if let (Some(places), None, false) = (places, amount, text.trim().is_empty()) {
-            let t = token(9, "tst", *places);
+            let t = token(9, "alice.tst", *places);
             let ctx = Context {
                 token: Some(t),
                 balance: Some(show::largest_amount(*places)),
@@ -1141,7 +1161,7 @@ fn forms() -> Vec<Value> {
             };
             add(
                 &format!("a send of {text:?} of a token with {places} places"),
-                send("bob", text, "tst", ""),
+                send("bob", text, "alice.tst", ""),
                 &ctx,
             );
         }
@@ -1467,7 +1487,7 @@ fn forms() -> Vec<Value> {
             })
             .collect(),
         eligible,
-        sums: vec![format!("{rows}.0000 PSI"), "3.00 CAT".to_string()],
+        sums: vec![format!("{rows}.0000 psi"), "3.00 alice.cat".to_string()],
     };
     add(
         "accepting every transfer that waits",
@@ -1524,8 +1544,39 @@ fn forms() -> Vec<Value> {
     add(
         "a new token",
         Draft {
+            name: "gold".into(),
             option: "4".into(),
             second: "1,000,000".into(),
+            ..Draft::of(kind::CREATE)
+        },
+        &none,
+    );
+    add(
+        "a new token whose name is typed in capitals: kept in small letters",
+        Draft {
+            name: "USD-Savings".into(),
+            option: "2".into(),
+            second: "1000".into(),
+            ..Draft::of(kind::CREATE)
+        },
+        &none,
+    );
+    add(
+        "a new token whose name is not a name",
+        Draft {
+            name: "my gold".into(),
+            option: "4".into(),
+            second: "1000".into(),
+            ..Draft::of(kind::CREATE)
+        },
+        &none,
+    );
+    add(
+        "a new token whose name is too long to store",
+        Draft {
+            name: "q9q9q9q9q9q9q9q9q9".into(),
+            option: "4".into(),
+            second: "1000".into(),
             ..Draft::of(kind::CREATE)
         },
         &none,
@@ -1709,7 +1760,7 @@ fn forms() -> Vec<Value> {
         },
         &a,
     );
-    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_TOKEN, kind::UNNAME_TOKEN] {
+    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_TOKEN] {
         add(
             &format!("{kind_} of a token"),
             Draft {
@@ -1719,75 +1770,6 @@ fn forms() -> Vec<Value> {
             &a,
         );
     }
-    add(
-        "a symbol's price",
-        Draft {
-            option: "cat".into(),
-            ..Draft::of(kind::PRICE)
-        },
-        &none,
-    );
-    let price = |taken: bool, for_sale: bool| {
-        Some(Ok(api::Price {
-            symbol: "cat".into(),
-            taken,
-            for_sale,
-            token_id: 1,
-            token: "PSI".into(),
-            price: "1250.0000".into(),
-        }))
-    };
-    let buy = Draft {
-        option: "cat".into(),
-        token_text: "3".into(),
-        ..Draft::of(kind::BUY_SYMBOL)
-    };
-    let third = Context {
-        token: Some(token(3, "", 0)),
-        balance: Some("7".into()),
-        ..a.clone()
-    };
-    add(
-        "buying a symbol: the price to confirm",
-        buy.clone(),
-        &Context {
-            price: price(false, true),
-            ..third.clone()
-        },
-    );
-    add(
-        "buying a symbol that is taken",
-        buy.clone(),
-        &Context {
-            price: price(true, false),
-            ..third.clone()
-        },
-    );
-    add(
-        "buying a symbol that is not for sale",
-        buy.clone(),
-        &Context {
-            price: price(false, false),
-            ..third.clone()
-        },
-    );
-    add(
-        "buying a symbol for at most a price",
-        Draft {
-            second: "1300".into(),
-            ..buy
-        },
-        &third,
-    );
-    add(
-        "putting a symbol on a token",
-        Draft {
-            token_text: "3".into(),
-            option: "cat".into(),
-            ..Draft::of(kind::NAME_TOKEN)
-        },
-        &third,
-    );
     add(
         "what the user offers as a keeper",
         Draft {
@@ -1875,7 +1857,7 @@ fn forms() -> Vec<Value> {
     );
     add(
         "an invoice for a token that does not exist",
-        asked("/invoice", "to=storeapp&token=nope&amount=1"),
+        asked("/invoice", "to=storeapp&token=99&amount=1"),
         &none,
     );
     add(
@@ -1937,7 +1919,7 @@ fn forms() -> Vec<Value> {
     // THE ACTIONS OF A ROW OF A TOKEN'S GROUPS, each as the row gives its
     // draft (tests/group_cases): what it does in a sentence, the memo or
     // the amount it asks, and its own words on the button.
-    let genesis = Context {
+    let network = Context {
         token: Some(group_cases::psi()),
         ..a.clone()
     };
@@ -1969,7 +1951,7 @@ fn forms() -> Vec<Value> {
                     "a row's action: {} ({}, {})",
                     action.label, row.name, case.name
                 );
-                add(&name, action.draft.clone(), &genesis);
+                add(&name, action.draft.clone(), &network);
             }
         }
     }
@@ -2122,11 +2104,11 @@ fn links() -> Vec<Value> {
         ("/send".into(), "amount=1..2".into()),
         ("/send".into(), format!("to=Not+An+Account&token=-1&amount=lots&memo={}", "x".repeat(81))),
         ("/send".into(), "token=0".into()),
-        ("/send".into(), "token=CFE".into()),
+        ("/send".into(), "token=psi".into()),
         ("/send".into(), "token=ab".into()),
         ("/send".into(), "token=cf3".into()),
         ("/invoice".into(), "to=storeapp&token=3&amount=12.50&memo=order+17".into()),
-        ("/invoice".into(), "to=storeapp&token=CFE&amount=1".into()),
+        ("/invoice".into(), "to=storeapp&token=psi&amount=1".into()),
         ("/invoice".into(), "token=3&amount=1".into()),
         ("/invoice".into(), "to=NOT+AN+ACCOUNT&token=3&amount=1".into()),
         ("/invoice".into(), "to=storeapp&amount=1".into()),
@@ -2134,15 +2116,14 @@ fn links() -> Vec<Value> {
         ("/invoice".into(), "to=storeapp&token=3&amount=0.00".into()),
         ("/invoice".into(), "to=storeapp&token=3&amount=-5".into()),
         ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=12.50".into()),
-        ("/withdraw".into(), "custodian=exchange&kind=255&token=CFE".into()),
+        ("/withdraw".into(), "custodian=exchange&kind=255&token=psi".into()),
         ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=1e9".into()),
         ("/deposit".into(), "custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory".into()),
         ("/deposit".into(), "kind=16&token=3".into()),
         ("/deposit".into(), "custodian=NOT+AN+ACCOUNT&kind=16&token=3".into()),
         ("/deposit".into(), "custodian=exchange&kind=16".into()),
         ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice".into()),
-        ("/permission-request".into(), "app=storeapp&token=CFE&each=1&total=2&days=1".into()),
-        ("/permission-request".into(), "app=storeapp&symbol=CFE&each=1&total=2&days=1".into()),
+        ("/permission-request".into(), "app=storeapp&token=psi&each=1&total=2&days=1".into()),
         ("/permission-request".into(), "token=3&each=5.00&total=50&days=30".into()),
         ("/permission-request".into(), "app=Store+App&token=3&each=5.00&total=50&days=30".into()),
         ("/permission-request".into(), "app=storeapp&each=5.00&total=50&days=30".into()),
@@ -2160,7 +2141,7 @@ fn links() -> Vec<Value> {
         ("/issuer".into(), String::new()),
         ("/token/3".into(), String::new()),
         ("/token/3/exchange/16".into(), String::new()),
-        ("/token/CFE".into(), String::new()),
+        ("/token/psi".into(), String::new()),
         ("/nowhere".into(), String::new()),
     ];
     for kind_ in [
@@ -2283,7 +2264,7 @@ fn said() -> Vec<Value> {
         creditor: "bob",
         amount: "1250.0000",
         token: 1,
-        token_name: "PSI",
+        token_name: "psi",
         memo: "for the bike, @carol says hi",
     };
     for (name, home) in [
@@ -2324,9 +2305,9 @@ fn said() -> Vec<Value> {
         say("home", json!(name), record(&home), says);
     }
     for (done, block) in [
-        ("Sent 5.0000 PSI to @bob", Some(12)),
+        ("Sent 5.0000 psi to @bob", Some(12)),
         (
-            "It is in your balance, 12.5000 PSI from @exchange",
+            "It is in your balance, 12.5000 psi from @exchange",
             Some(40),
         ),
         (
@@ -2353,8 +2334,8 @@ fn said() -> Vec<Value> {
     // `unknown-outcome` whose sentence is the plugin's (never a receipt).
     // Its ending is the verb's: a send's own, every other's "trying again".
     for (done, send) in [
-        ("Sent 5.0000 PSI to @bob", true),
-        ("Accepted 1.0000 PSI from @carol", false),
+        ("Sent 5.0000 psi to @bob", true),
+        ("Accepted 1.0000 psi from @carol", false),
     ] {
         let text = show::not_known_text(done, send);
         say(

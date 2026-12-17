@@ -34,7 +34,7 @@ fn not_the_caller() -> String {
 
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -51,7 +51,7 @@ fn left(out: &[Envelope]) -> Vec<&str> {
 
 /// The host's storage answered until the plugin rests; everything else
 /// the plugin sent is returned. The subscription is answered once, with
-/// the wallet of alice (10 PSI... 100.0000 of token 1).
+/// the wallet of alice (100.0000 of token 1, psi).
 fn serve(store: &mut Store) -> Vec<Envelope> {
     let mut rest = Vec::new();
     for _ in 0..500 {
@@ -247,9 +247,10 @@ fn an_app_the_person_lets_read_is_still_refused_the_wallets_own_views_reads() {
 }
 
 /// (2) A PLUGIN THE WALLET CALLED WHILE SERVING ITS OWN VIEW gives no
-/// command back. The wallet's view asked the wallet, which asked symbol's
-/// plugin: what symbol's plugin sends while it serves that is on a chain
-/// that began in tokens, and is sent by symbol. No transaction is made,
+/// command back. The wallet's view asked the wallet, which asked profiles'
+/// plugin (`profile_of`): what profiles' plugin sends while it serves that
+/// is on a chain that began in tokens, and is sent by profiles. No
+/// transaction is made,
 /// nothing is written, nothing is told to the host.
 #[test]
 fn a_plugin_the_wallet_called_for_its_own_view_gives_the_wallet_no_command() {
@@ -261,7 +262,7 @@ fn a_plugin_the_wallet_called_for_its_own_view_gives_the_wallet_no_command() {
         (
             "allow",
             psio::to_pssz(&(
-                "symbol".to_string(),
+                "profiles".to_string(),
                 1u32,
                 "5".to_string(),
                 "12".to_string(),
@@ -287,11 +288,11 @@ fn a_plugin_the_wallet_called_for_its_own_view_gives_the_wallet_no_command() {
         ("watch", psio::to_pssz(&(9u32, true))),
     ];
     for (method, body) in commands {
-        let (outcome, out) = stamped(&mut store, "tokens", "symbol", method, body);
+        let (outcome, out) = stamped(&mut store, "tokens", "profiles", method, body);
         let Outcome::NotTheCaller(why) = &outcome else {
-            panic!("{method}, from symbol's plugin on the wallet's own chain: {outcome:?}; the host was asked {:?}", left(&out));
+            panic!("{method}, from profiles' plugin on the wallet's own chain: {outcome:?}; the host was asked {:?}", left(&out));
         };
-        assert!(why.starts_with("symbol may not "), "{method}: {why}");
+        assert!(why.starts_with("profiles may not "), "{method}: {why}");
         assert_eq!(left(&out), [""; 0], "{method}: no transaction, no question");
         assert!(
             out.iter().all(|e| e.to != HOST || e.in_reply_to.is_some()),
@@ -301,7 +302,7 @@ fn a_plugin_the_wallet_called_for_its_own_view_gives_the_wallet_no_command() {
     }
     // Nor does it read what the view reads.
     for (method, body) in private_reads() {
-        let (outcome, _) = stamped(&mut store, "tokens", "symbol", method, body);
+        let (outcome, _) = stamped(&mut store, "tokens", "profiles", method, body);
         assert!(outcome.refused(), "{method}: {outcome:?}");
     }
 }
@@ -519,9 +520,8 @@ fn what_is_public_is_answered_whoever_asks() {
         ("tokens", VIEW),
         ("shop", "shop"),
         ("shop", "bank"),
-        // Symbol's plugin, while it serves the wallet's own view (it asks
-        // how the wallet calls a token, to say it in its own answer).
-        ("tokens", "symbol"),
+        // Profiles' plugin, while it serves the wallet's own view.
+        ("tokens", "profiles"),
     ] {
         fresh(move || {
             let mut store = wallet_of_alice();
@@ -547,7 +547,7 @@ fn what_is_public_is_answered_whoever_asks() {
         // Asked of the node: not refused.
         for (method, body) in [
             ("token_stats", psio::to_pssz(&(1u32,))),
-            ("find_token", psio::to_pssz(&("cat".to_string(),))),
+            ("find_token", psio::to_pssz(&("alice.cat".to_string(),))),
         ] {
             fresh(move || {
                 let mut store = wallet_of_alice();
@@ -559,19 +559,20 @@ fn what_is_public_is_answered_whoever_asks() {
     }
 }
 
-/// SYMBOL'S PLUGIN ASKS THE WALLET FOR SYMBOL'S OWN PAGE: the tokens the
-/// person created, under the grant the person gave it (asked for first);
-/// and the payment for a symbol, which the wallet puts to the person.
-/// The stamps of each: sent by symbol, on a chain symbol's view began.
+/// A PLUGIN THE WALLET ALSO CALLS (profiles') ASKS THE WALLET FOR ITS OWN
+/// PAGE: the tokens the person created, under the grant the person gave
+/// it (asked for first); and a payment, which the wallet puts to the
+/// person. The stamps of each: sent by profiles, on a chain profiles' view
+/// began. The same asked while it serves the wallet's view is not that.
 #[test]
-fn symbols_plugin_asks_for_its_own_page_under_the_grant_and_the_person_is_asked_about_the_payment()
-{
+fn a_plugin_the_wallet_calls_asks_for_its_own_page_under_the_grant_and_not_while_it_serves_the_wallet(
+) {
     let mut store = wallet_of_alice();
     let listed = |store: &mut Store| {
         stamped(
             store,
-            "symbol",
-            "symbol",
+            "profiles",
+            "profiles",
             "issued_by_user",
             psio::to_pssz(&(page(),)),
         )
@@ -581,29 +582,29 @@ fn symbols_plugin_asks_for_its_own_page_under_the_grant_and_the_person_is_asked_
         panic!("without the grant")
     };
     assert!(
-        said.starts_with("not-granted: ") && said.contains("symbol"),
+        said.starts_with("not-granted: ") && said.contains("profiles"),
         "{said}"
     );
-    grant(&mut store, "symbol");
+    grant(&mut store, "profiles");
     // (The list is read at the node the first time: the wallet asks it.)
     assert_eq!(listed(&mut store), Outcome::Working);
 
-    let into_symbols_escrow = psio::to_pssz(&(
+    let into_its_escrow = psio::to_pssz(&(
         9u64,
         1u32,
         "1.5".to_string(),
         api::Address::default(),
-        api::Address::held("symbol", "alice", 16),
-        "symbol gold".to_string(),
+        api::Address::held("profiles", "alice", 16),
+        "a picture".to_string(),
         None::<api::Limits>,
         "/buy".to_string(),
     ));
     let (outcome, out) = stamped(
         &mut store,
-        "symbol",
-        "symbol",
+        "profiles",
+        "profiles",
         "request_payment",
-        into_symbols_escrow.clone(),
+        into_its_escrow.clone(),
     );
     let Outcome::Failed(said) = outcome else {
         panic!("{outcome:?}")
@@ -617,15 +618,15 @@ fn symbols_plugin_asks_for_its_own_page_under_the_grant_and_the_person_is_asked_
         !out.iter().any(|e| e.method.starts_with("tx_add")),
         "nothing is added before the person decides"
     );
-    // The same asked while symbol's plugin serves the WALLET's view (the
-    // wallet called it): not symbol's own page, so not asked at all.
+    // The same asked while profiles' plugin serves the WALLET's view (the
+    // wallet called it): not profiles' own page, so not asked at all.
     let before = store.clone();
     for (method, body) in [
-        ("request_payment", into_symbols_escrow),
+        ("request_payment", into_its_escrow),
         ("issued_by_user", psio::to_pssz(&(page(),))),
         ("request_read", psio::to_pssz(&())),
     ] {
-        let (outcome, out) = stamped(&mut store, "tokens", "symbol", method, body);
+        let (outcome, out) = stamped(&mut store, "tokens", "profiles", method, body);
         assert!(outcome.refused(), "{method}: {outcome:?}");
         assert_eq!(left(&out), [""; 0], "{method}");
         assert_eq!(store, before, "{method}");
@@ -652,7 +653,7 @@ fn the_card_is_for_the_landing_pages_plugin_on_its_own_page() {
         ("shop", "shop"),
         ("shop", "www"),
         ("tokens", "www"),
-        ("tokens", "symbol"),
+        ("tokens", "profiles"),
     ] {
         let (outcome, _) = stamped(&mut store, origin, from, "card", psio::to_pssz(&()));
         assert!(outcome.refused(), "{from} on {origin}: {outcome:?}");
@@ -740,7 +741,6 @@ const FOR_ANYONE: &[&str] = &[
     "token",
     "token_stats",
     "find_token",
-    "symbol_price",
     "to_units",
     "to_decimal",
 ];
@@ -800,7 +800,7 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
         // Another app's plugin, for its own page.
         ("shop", "shop", Some(Caller::OtherApp)),
         // A plugin the wallet called while serving its own view.
-        ("tokens", "symbol", None),
+        ("tokens", "profiles", None),
         // A plugin another app's plugin called.
         ("shop", "bank", None),
         // The wallet's own plugin.
@@ -987,47 +987,48 @@ mod through_the_broker {
         (broker, store)
     }
 
-    /// THE COMBINATION. The wallet's view asks the wallet what a symbol
-    /// costs; the wallet asks symbol's plugin; symbol's plugin, while it
-    /// serves that, sends the wallet `send`. The broker stamps that
-    /// message: sent by symbol, on a chain tokens' view began. The wallet
+    /// THE COMBINATION. The wallet's view asks the wallet who an account
+    /// is (`profile_of`); the wallet asks profiles' plugin; profiles'
+    /// plugin, while it serves that, sends the wallet `send`. The broker
+    /// stamps that message: sent by profiles, on a chain tokens' view
+    /// began. The wallet
     /// refuses it; no transaction reaches the host (which, for a
     /// transaction of the wallet's own actions on a chain its own view
     /// began, would have signed without a question).
     #[test]
     fn a_plugin_the_wallet_calls_for_its_own_view_cannot_have_the_wallet_send() {
         let (mut broker, mut store) = started();
-        let (view, symbol) = (Scripted::default(), Scripted::default());
-        assert!(broker.add_plugin("symbol", Box::new(symbol.clone())));
+        let (view, profiles) = (Scripted::default(), Scripted::default());
+        assert!(broker.add_plugin("profiles", Box::new(profiles.clone())));
         view.send_next(request(
             "tokens",
-            "symbol_price",
+            "profile_of",
             1,
-            psio::to_pssz(&("gold".to_string(),)),
+            psio::to_pssz(&("bob".to_string(),)),
         ));
         assert!(broker.add_view("tokens", Box::new(view.clone())));
         run(&mut broker, &mut store);
-        let quote = symbol.asked("quote");
+        let quote = profiles.asked("profile");
         assert_eq!(
             (quote.from.as_str(), quote.origin.as_deref()),
             ("tokens", Some("tokens"))
         );
-        // Symbol's plugin, serving the wallet's request: first a command...
-        symbol.send_next(Envelope {
+        // Profiles' plugin, serving the wallet's request: first a command...
+        profiles.send_next(Envelope {
             on_behalf_of: Some(quote.request),
             ..request("tokens", "send", 71, send_to("mallory"))
         });
         // ...and a read of what the view reads.
-        symbol.send_next(Envelope {
+        profiles.send_next(Envelope {
             on_behalf_of: Some(quote.request),
             ..request("tokens", "balances", 72, psio::to_pssz(&(page(),)))
         });
         // (A read of what is public is answered, on the same stamps.)
-        symbol.send_next(Envelope {
+        profiles.send_next(Envelope {
             on_behalf_of: Some(quote.request),
             ..request("tokens", "token", 73, psio::to_pssz(&(1u32,)))
         });
-        broker.notify("symbol", "poke", vec![]);
+        broker.notify("profiles", "poke", vec![]);
         let before = store.clone();
         let calls = run(&mut broker, &mut store);
         assert_eq!(
@@ -1038,13 +1039,13 @@ mod through_the_broker {
         assert_eq!(broker.open_transactions(), 0);
         assert_eq!(store, before);
         for request in [71, 72] {
-            let said = symbol.answered(request).expect("an answer").unwrap_err();
+            let said = profiles.answered(request).expect("an answer").unwrap_err();
             assert!(
-                said.starts_with(&format!("{}symbol may not ", not_the_caller())),
+                said.starts_with(&format!("{}profiles may not ", not_the_caller())),
                 "{said}"
             );
         }
-        assert!(symbol.answered(73).expect("an answer").is_ok());
+        assert!(profiles.answered(73).expect("an answer").is_ok());
     }
 
     /// The shop's view asks the shop's plugin, which asks the wallet for

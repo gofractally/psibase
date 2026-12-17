@@ -481,7 +481,7 @@ await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
 // tools/signup/open-signup.sh sets the sign-up service: 100.0000 of the network's token, and a buffer of fuel).
 // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
 // window, accepts the token and takes the 100.0000, so they are its own when it first sees the wallet and nothing
-// waits. (Before, the 100.0000 waited, held by genesis, until the person accepted PSI and claimed them on PSI's
+// waits. (Before, the 100.0000 waited, held by genesis, until the person accepted the token and claimed them on its
 // screen: welcome.mjs, which this script no longer walks.) The fuel is held by vserver and needs no acceptance.
 const PSI = cli.networkToken() || 0;
 /** An amount of a token with 4 decimal places as the wallet writes it, to its smallest unit and back. */
@@ -493,7 +493,10 @@ const amount4 = (units) => {
 if (PSI) {
     await step("0c", "a new account has the invite's gift as its own: 100.0000 of the network's token, which the sign-up accepted and took; nothing waits for it", b, async (page) => {
         const row = tokenRow(page, PSI);
-        await row.locator('[data-testid="token-name"]', { hasText: "PSI" }).waitFor({ timeout: 60000 });
+        // (Its label is whatever the plugin gives: not asserted here, so that the network's token may be renamed.)
+        await row.locator('[data-testid="token-name"]').waitFor({ timeout: 60000 });
+        const psiLabel = (await row.locator('[data-testid="token-name"]').innerText()).trim();
+        if (!psiLabel || /^Token #/.test(psiLabel)) throw new Error(`the network's token is listed as "${psiLabel}"`);
         await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
         if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`the row says something waits: "${(await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim()}"`);
         // The row's three figures: yours 100.0000; held by you, nothing; and held for you whatever of the fuel
@@ -502,7 +505,7 @@ if (PSI) {
         const heldForYou = units4((await row.locator('[data-testid="token-held-for-you"]').innerText()).trim());
         await row.locator('[data-testid="token-held-by-you"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
         if (await banner(page).count()) throw new Error(`something waits for a decision: "${(await banner(page).first().innerText()).replace(/\s+/g, " ").slice(0, 120)}"`);
-        return `held for it (fuel in escrow) at sign-up: ${amount4(heldForYou)} PSI; ${await snap(b, "new-account")}`;
+        return `held for it (fuel in escrow) at sign-up: ${amount4(heldForYou)} ${psiLabel}; ${await snap(b, "new-account")}`;
     });
     await step("0d", "A has the same, and both are given fuel for this script's transactions", null, async () => {
         const out = [];
@@ -518,9 +521,6 @@ if (PSI) {
         // the wallet and not what fuel costs. The gift itself is not touched.
         cli.fuel(A);
         cli.fuel(B);
-        // And the symbol service, which this script acts as from the
-        // command line: a service's own transactions are paid for too.
-        cli.fuel("symbol");
         return out.join("; ");
     });
 }
@@ -575,9 +575,12 @@ const createToken = async (page, precision, max) => {
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     // What its issuer calls it: the token is then shown as "<issuer>.<name>".
-    const name = `T${String.fromCharCode(65 + called.size)}`;
-    await page.fill("#create-name", name.toLowerCase());
-    await main(page).locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${A}.${name}.`).waitFor({ timeout: T });
+    // (Small letters, as a name is stored; nothing is put in capitals.)
+    const name = `t${String.fromCharCode(97 + called.size)}`;
+    // (Typed with a capital: the field shows it as it will be stored. The
+    // page says nothing of what is a name: the plugin refuses one that is not.)
+    await page.fill("#create-name", name.charAt(0).toUpperCase() + name.slice(1));
+    if ((await page.inputValue("#create-name")) !== name) throw new Error(`the name field shows ${await page.inputValue("#create-name")}, not ${name}`);
     await page.fill("#create-precision", precision);
     await page.fill("#create-max", max);
     await page.getByRole("button", { name: "Create token" }).click();
@@ -799,8 +802,10 @@ await step("3b.2", "B taps the banner, which opens the token: B has not accepted
     // in the page.
     const link = panel.locator('[data-testid="issuer-terms-link"]');
     const href = await link.getAttribute("href");
-    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token has no symbol, so by its number.
-    const termsOf = Number(await panel.getAttribute("data-token"));
+    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token by its own name (this script named
+    // it when it created it), else by its number.
+    const termsId = Number(await panel.getAttribute("data-token"));
+    const termsOf = called.has(termsId) ? called.get(termsId).slice(A.length + 1) : termsId;
     if (href !== `https://${A}.${root}/token/${termsOf}/terms`) throw new Error(`the link to the token's terms is ${href}`);
     if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
     if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
@@ -1329,68 +1334,36 @@ const cliAccount = (name) => cli.account(name);
         await nav(page, "Wallet");
     });
 
-    // A token with a symbol is called by it, everywhere, and a symbol is
-    // taken wherever a token's number is. The symbol service gives an
-    // issuer a symbol (what it otherwise sells), and the issuer puts it
-    // on a token it made.
+    // A token its issuer has not named is called `<issuer>.#<number>`,
+    // everywhere; and a token is taken by its issuer's name of it
+    // wherever its number is.
     const issuer = `tki${rand()}`;
-    const symbol = `q${rand()}`;
-    const NAME = symbol.toUpperCase();
     let sym = 0;
-    // THESE FIVE STEPS ACT AS THE SYMBOL SERVICE from the command line
-    // (it gives an issuer a symbol it otherwise sells). On a chain whose
-    // service accounts cannot be acted as that way (one booted as the
-    // demo is: its producer signs), they are SKIPPED, and said so.
-    let symbolService = true;
-    try {
-        cli.pushed([{ sender: "symbol", service: "symbol", method: "getSymbol", data: { symbol: "zzzzzzz" } }], "symbol", "getSymbol");
-    } catch {
-        symbolService = false;
-        console.log("SKIP 3s.1 to 3s.5: the symbol service's account cannot be acted as from the command line on this chain");
-    }
-    const none = async () => true;
-    const symStep = symbolService ? step : none;
-    const symLive = symbolService ? liveStep : none;
-    await symStep("3s.1", `an issuer, ${issuer}, makes a token, puts the symbol ${symbol} on it and sends B 4.00`, b, async () => {
+    let NAME = "";
+    await step("3s.1", `an issuer, ${issuer}, makes a token, does not name it, and sends B 4.00`, b, async () => {
         cliAccount(issuer);
         const as = (service, method, data) => ({ sender: issuer, service, method, data });
         sym = pushed([as("tokens", "create", { precision: 2, max_issued: { value: 1000000 } })], "tokens", "create");
         if (!sym) throw new Error("the new token's number was not returned");
-        const nft = pushed(
-            [
-                { sender: "symbol", service: "symbol", method: "admin_create", data: { symbol, recipient: issuer } },
-                as("symbol", "getSymbol", { symbol }),
-            ],
-            "symbol",
-            "getSymbol",
-        )?.ownerNft;
-        if (!nft) throw new Error("the symbol's NFT was not returned");
-        // The issuer accepts the symbol's NFT, then offers it to the
-        // symbol service, which holds it while the symbol is in use.
-        cli.push([
-            as("nft", "debit", { nftId: nft, memo: "" }),
-            as("nft", "credit", { nft_id: nft, debitor: "symbol", memo: "symbol for a token" }),
-            as("symbol", "assign", { token_id: sym, symbol }),
-        ]);
+        NAME = `${issuer}.#${sym}`;
         cli.push([
             as("tokens", "mint", { token_id: sym, amount: { value: 50000 }, memo: "" }),
-            as("tokens", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", flags: 0, terms: 0 }),
+            as("tokens", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "not named", data: "", flags: 0, terms: 0 }),
         ]);
-        return `${tn(sym)} is ${NAME}`;
+        return `token #${sym} is ${NAME}`;
     });
-    await symLive("3s.2", "what waits for B is named by the symbol, on the banner and on the list, with its letter on the mark; B accepts and it is listed by its symbol", b, async (page, { reloaded } = {}) => {
+    await liveStep("3s.2", "what waits for B is named by the token's label, on the banner and on the list; B accepts and it is listed by that label", b, async (page, { reloaded } = {}) => {
         await banner(page).getByText(`${issuer} sent you 4.00 ${NAME}`).waitFor({ timeout: T });
         const row = tokenRow(page, sym);
         await rowFigure(page, sym, "held-for-you").getByText("4.00", { exact: true }).waitFor({ timeout: T });
-        if ((await row.locator('[data-testid="token-name"]').innerText()).trim() !== NAME) throw new Error("the token is not called by its symbol on the list");
-        if ((await row.locator("span[aria-hidden]").first().innerText()).trim() !== NAME[0]) throw new Error("the mark does not carry the symbol's letter");
+        if ((await row.locator('[data-testid="token-name"]').innerText()).trim() !== NAME) throw new Error("the token is not called by its label on the list");
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
-        const file = await snap(b, "symbol-waits");
+        const file = await snap(b, "label-waits");
         await row.click();
         // A token B has not accepted: the panel names its issuer, and the
         // payment's button accepts the token with it.
         if ((await acceptPanel(page, sym).locator('[data-testid="token-issuer"]').innerText()).trim() !== issuer) throw new Error("the panel does not name the token's issuer");
-        // (The button names the token by its symbol.)
+        // (The button names the token by its label.)
         await act(page, heldFor(main(page), issuer, { what: "waiting" }), `Accept ${NAME}'s terms to claim`, { submit: "Accept token and claim", says: [`You have not accepted ${NAME}`] });
         await toast(page, "It is in your balance");
         await balanceIs(page, "4.00");
@@ -1402,50 +1375,53 @@ const cliAccount = (name) => cli.account(name);
         await asked.waitFor({ state: "detached", timeout: T });
         return file;
     });
-    await symStep("3s.3", "the token's screen, Activity and the Send form call it by its symbol", b, async (page) => {
-        if ((await main(page).locator('[data-testid="token-title"]').innerText()).trim() !== NAME) throw new Error("the token's screen does not name it by its symbol");
-        const file = await snap(b, "symbol-token");
+    await step("3s.3", "the token's screen, Activity and the Send form call it by its label", b, async (page) => {
+        if ((await main(page).locator('[data-testid="token-title"]').innerText()).trim() !== NAME) throw new Error("the token's screen does not name it by its label");
+        const file = await snap(b, "label-token");
         await nav(page, "Activity");
-        await card(page, "History").locator("li", { hasText: "with a symbol" }).first().getByText(NAME).waitFor({ timeout: T });
+        await card(page, "History").locator("li", { hasText: "not named" }).first().getByText(NAME).waitFor({ timeout: T });
         await nav(page, "Send");
         await chooseToken(page, page.locator("#send-token"), sym, NAME);
-        if (!(await page.locator("#send-token").innerText()).includes(NAME)) throw new Error("the Send form does not name it by its symbol");
+        if (!(await page.locator("#send-token").innerText()).includes(NAME)) throw new Error("the Send form does not name it by its label");
         if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         await nav(page, "Wallet");
         return file;
     });
-    await symStep("3s.4", "Request takes a symbol where it takes a token's number, and says which token it found", a, async (page) => {
-        // A holds none of it and has never been told about it.
+    await step("3s.4", "Request takes a token's name with its issuer where it takes a token's number, and says which token it found", a, async (page) => {
         await nav(page, "Request");
         await see(page, "Make a link that opens the payer's wallet");
-        const entry = main(page).getByLabel("Token symbol or number");
+        const entry = main(page).getByLabel("Token name or number");
         // Beside an open token (a wide window) the form starts with that
-        // token chosen; a token A does not hold is named by hand.
+        // token chosen; a token is named by hand under "Another token".
         if (!(await entry.count())) {
             await page.locator("#request-token").click();
             await page.getByRole("option", { name: "Another token, or let them choose" }).click();
         }
-        await entry.fill(symbol);
+        // By its issuer's name of it: A's own token, as this script named it.
+        await entry.fill(tn(token));
         const found = main(page).locator('[data-testid="request-token-found"]');
-        await found.getByText(`${NAME}, token #${sym}`).waitFor({ timeout: T });
+        await found.getByText(tn(token), { exact: true }).waitFor({ timeout: T });
         const byName = new URL(await page.locator("#request-link").inputValue()).searchParams.get("token");
-        if (byName !== String(sym)) throw new Error(`the link names the token ${byName}`);
-        const file = await snap(a, "request-by-symbol");
-        // Its number, with or without the sign, finds the same token.
-        await entry.fill(`#${sym}`);
-        await found.getByText(`${NAME}, token #${sym}`).waitFor({ timeout: T });
-        await entry.fill("zzzzzzz");
+        if (byName !== String(token)) throw new Error(`the link names the token ${byName}`);
+        const file = await snap(a, "request-by-name");
+        // A number, with or without the sign, finds a token A holds none
+        // of and has never been told about, and it is shown by its label.
+        for (const typed of [`#${sym}`, String(sym)]) {
+            await entry.fill(typed);
+            await found.getByText(NAME, { exact: true }).waitFor({ timeout: T });
+        }
+        await entry.fill(`${issuer}.nosuch`);
         await see(page, "There is no such token.");
-        await entry.fill("x1");
-        await see(page, "Enter a token's symbol or its number.");
+        await entry.fill("x 1");
+        await see(page, "Enter a token's number, or what it is called, like psi or alice.gold.");
         if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
         return file;
     });
-    await symStep("3s.5", "an address with the symbol in it finds the token: /token/<symbol>, and a payment link written by hand", b, async (page) => {
-        await page.goto(`${APP}/token/${symbol}`);
-        await page.waitForURL(`${APP}/token/${sym}`, { timeout: 60000 });
-        await main(page).locator('[data-testid="token-title"]', { hasText: NAME }).waitFor({ timeout: T });
-        await page.goto(`${APP}/send?to=${issuer}&token=${NAME}&amount=1.5&memo=back`);
+    await step("3s.5", "an address with a token's name in it goes on to the token's number: /token/<issuer>.<name>; and a payment link written by hand names the token by its number", b, async (page) => {
+        await page.goto(`${APP}/token/${encodeURIComponent(tn(token))}`);
+        await page.waitForURL(`${APP}/token/${token}`, { timeout: 60000 });
+        await main(page).locator('[data-testid="token-title"]', { hasText: tn(token) }).waitFor({ timeout: T });
+        await page.goto(`${APP}/send?to=${issuer}&token=${sym}&amount=1.5&memo=back`);
         await see(page, "This is a payment request", 60000);
         await page.waitForFunction((name) => document.querySelector("#send-token")?.textContent?.includes(name), NAME, { timeout: T });
         const got = {
@@ -1453,7 +1429,7 @@ const cliAccount = (name) => cli.account(name);
             amount: await page.locator("#send-amount").inputValue(),
         };
         if (got.to !== issuer || got.amount !== "1.5") throw new Error("the form holds " + JSON.stringify(got));
-        const file = await snap(b, "send-by-symbol");
+        const file = await snap(b, "send-by-link");
         await main(page).getByRole("button", { name: "Send", exact: true }).click();
         await toast(page, "Sent");
         // The issuer has said nothing about its own token: it waits.
@@ -1467,22 +1443,6 @@ const cliAccount = (name) => cli.account(name);
         return file;
     });
 
-    // SYMBOLS ARE THE SYMBOL APP'S: bought, put on a token and taken off
-    // there. The wallet's Issue page shows a token's symbol (or that it
-    // has none and what it is called instead) and links to that app with
-    // the token; it does nothing of the symbol service's itself.
-    await step("3s.6", "on Issue, A's token says it has no symbol and what it is called instead, and links to the Symbol app with the token; the (i) explains a symbol", a, async (page) => {
-        await nav(page, "Issue");
-        const row = main(page).locator(`[data-testid="owned-token"][data-token="${token}"] [data-testid="token-symbol"]`);
-        await row.locator('[data-testid="token-symbol-none"]').getByText(tn(token)).waitFor({ timeout: T });
-        const href = await row.locator('[data-testid="token-symbol-link"]').getAttribute("href");
-        if (href !== `https://symbol.${root}/?token=${token}`) throw new Error(`the link to the Symbol app is ${href}`);
-        if (await row.getByRole("button").filter({ hasNotText: /^$/ }).filter({ hasText: /Put on|Take it off|Buy/ }).count()) throw new Error("the wallet's page still offers to buy or move a symbol itself");
-        await row.locator('[data-testid="info"]').click();
-        await page.locator('[data-testid="info-text"]').getByText("A symbol is a short name").waitFor({ timeout: T });
-        await page.keyboard.press("Escape");
-        return `link: ${href}; ${await snap(a, "issue-symbol-link")}`;
-    });
 }
 
 // Another app asks to be paid (here A's account stands for the app): it

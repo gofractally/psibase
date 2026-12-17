@@ -13,7 +13,9 @@
 #include <limits>
 #include <optional>
 #include <psibase/check.hpp>
+#include <psibase/AccountNumber.hpp>
 #include <psio/adapter.hpp>
+#include <psio/name.hpp>
 #include <psio/reflect.hpp>
 #include <span>
 #include <string>
@@ -353,6 +355,104 @@ namespace UserService
       }
    };
 
+   /// A token's name: the 64-bit code of a text of at most 18 characters
+   /// `a`-`z`, `0`-`9` and `-`, a letter first, no two hyphens together
+   /// (`psio::name_to_number`). A token is `issuer.name`; the issuer groups
+   /// its tokens by hyphens inside the name (`usd-savings`).
+   ///
+   /// NOT an account number: an account's name has at most 10 characters and
+   /// another coder, so the same text is two different numbers. Compare the
+   /// texts.
+   ///
+   /// In every binary format a name is its 64-bit value. In JSON it is its
+   /// text, and in a schema it is the custom type `TokenName` over that
+   /// record.
+   struct TokenName
+   {
+      std::uint64_t value = 0;
+
+      constexpr TokenName() = default;
+      constexpr explicit TokenName(std::uint64_t value) : value(value) {}
+
+      /// The name a text is, or nothing where the text is not a name (empty,
+      /// longer than 18 characters, a character outside the alphabet, a digit
+      /// or a hyphen first, two hyphens together, or a long text whose code
+      /// does not fit 64 bits).
+      static constexpr std::optional<TokenName> fromExact(std::string_view text)
+      {
+         const auto value = psio::name_to_number(text);
+         if (value == 0)
+            return std::nullopt;
+         return TokenName{value};
+      }
+
+      /// The name's text, or nothing where the number is no name's code.
+      std::optional<std::string> text() const
+      {
+         if (value == 0)
+            return std::nullopt;
+         auto text = psio::number_to_name(value);
+         if (psio::name_to_number(text) != value)
+            return std::nullopt;
+         return text;
+      }
+
+      friend auto operator<=>(const TokenName&, const TokenName&) = default;
+      PSIO_REFLECT(TokenName, definitionWillNotChange(), value)
+   };
+
+   /// The text form of a TokenName: the name. Read strictly: any other text
+   /// is not a value. (A number that is no name's code is written as the
+   /// text it decodes to, which does not read back.)
+   struct TokenNameText
+   {
+      static constexpr std::string_view schema_id = "TokenName";
+
+      static std::size_t packsize(const TokenName& name)
+      {
+         return psio::number_to_name(name.value).size();
+      }
+      static void encode(const TokenName& name, std::string& out)
+      {
+         out += psio::number_to_name(name.value);
+      }
+      static TokenName decode(std::span<const char> text)
+      {
+         return TokenName{psio::name_to_number(std::string_view{text.data(), text.size()})};
+      }
+      static psio::codec_status validate(std::span<const char> text) noexcept
+      {
+         if (psio::name_to_number(std::string_view{text.data(), text.size()}) != 0)
+            return psio::codec_ok();
+         return psio::codec_fail("TokenName: not a token name", 0, "TokenName");
+      }
+      static psio::codec_status validate_strict(std::span<const char> text) noexcept
+      {
+         return validate(text);
+      }
+   };
+
+   /// HOW A TOKEN IS CALLED, everywhere one is shown: its name alone where
+   /// that is its issuer's account name (the token `psi` of the account
+   /// `psi` is `psi`); `issuer.name` for any other name
+   /// (`mybank.usd-savings`); and `issuer.#number` for a token its issuer has
+   /// not named, or named with a number that is no name's code (`alice.#7`).
+   /// Lower case, as stored. The one rule in C++, as
+   /// `psibase::services::token_types::label` is in Rust.
+   inline std::string tokenLabel(psibase::AccountNumber          issuer,
+                                 const std::optional<TokenName>& name,
+                                 TID                             id)
+   {
+      const auto account = issuer.str();
+      if (name)
+      {
+         if (const auto text = name->text())
+            return *text == account ? *text : account + "." + *text;
+      }
+      return account + ".#" + std::to_string(id);
+   }
+
 }  // namespace UserService
 
 PSIO_ADAPTER(UserService::Decimal, psio::text_category, UserService::DecimalText)
+PSIO_ADAPTER(UserService::TokenName, psio::text_category, UserService::TokenNameText)

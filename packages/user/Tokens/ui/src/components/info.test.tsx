@@ -4,20 +4,15 @@ import { describe, expect, it } from "vitest";
 import { noteTokens } from "../lib/wallet";
 import { Info, TokenName } from "./info";
 
-// A TOKEN'S NAME ON A PAGE: what the plugin calls it; and where that is a
-// symbol registered on this network, the (i) beside it, behind which is
-// the issuer's own name of the token. A token called by its issuer's
-// name has no (i): there is nothing more to say.
+// A TOKEN'S NAME ON A PAGE: its label, exactly as the plugin gives it,
+// with nothing beside it.
 
-const token = (id: number, symbol: string, issuerName: string) => ({
+const token = (id: number, label: string) => ({
     id,
     precision: 4,
-    symbol,
-    name: "PSI",
-    group: "open",
-    issuerName,
-    label: symbol ? symbol.toUpperCase() : issuerName,
-    issuer: "bridge",
+    name: "btc-main",
+    label,
+    issuer: "bridge-a",
     unrecallable: false,
     unfreezable: false,
     approvesHolders: false,
@@ -34,21 +29,22 @@ const token = (id: number, symbol: string, issuerName: string) => ({
 });
 
 describe("a token's name, as every screen shows it", () => {
-    noteTokens([token(1, "", "bridge.open.PSI"), token(2, "psi", "bridge.closed.PSI")]);
+    noteTokens([token(1, "bridge-a.btc-main"), token(2, "psi")]);
 
-    it("is its issuer's name of it where no symbol is registered, with nothing to explain", () => {
+    it("is its label, with nothing to explain", () => {
         const markup = renderToStaticMarkup(<TokenName tokenId={1} />);
-        expect(markup).toContain(">bridge.open.PSI<");
+        expect(markup).toContain(">bridge-a.btc-main<");
         expect(markup).not.toContain('data-testid="info"');
     });
 
-    it("is its symbol where one is registered, with an (i) for the issuer's name", () => {
+    it("is written as given: no capitals are put in", () => {
         const markup = renderToStaticMarkup(<TokenName tokenId={2} />);
-        expect(markup).toContain(">PSI<");
-        expect(markup).toContain('data-testid="info"');
-        expect(markup).toContain('aria-label="About PSI"');
-        // (What the (i) opens is not in the page until it is pressed.)
-        expect(markup).not.toContain("bridge.closed.PSI");
+        expect(markup).toContain(">psi<");
+        expect(markup).not.toContain('data-testid="info"');
+    });
+
+    it("is the name a row came with, where the plugin gave one", () => {
+        expect(renderToStaticMarkup(<TokenName tokenId={2} name="alice.gold" />)).toContain(">alice.gold<");
     });
 
     it("is its number for a token nothing was told of", () => {

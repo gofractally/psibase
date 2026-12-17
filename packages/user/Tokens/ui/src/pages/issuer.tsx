@@ -4,10 +4,10 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { AmountDialog } from "@/components/amount-dialog";
-import { Info, TokenName } from "@/components/info";
+import { TokenName } from "@/components/info";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
-import { TokenSymbol } from "@/components/token-symbol";
+import { TokenNameField } from "@/components/token-name-field";
 
 import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
@@ -45,9 +45,8 @@ import {
     zHolderStanding,
 } from "@/lib/schemas";
 import { callWallet, callWalletAs } from "@/lib/plugin";
-import { ACCOUNT_PATTERN, ISSUER_NAME_PATTERN, tokenName } from "@/lib/wallet";
+import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
 
-import { cn } from "@shared/lib/utils";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -94,6 +93,10 @@ const useRefreshOwned = (user: string) => {
 const CreateToken = ({ user }: { user: string }) => {
     const refresh = useRefreshOwned(user);
     const [nameText, setNameText] = useState("");
+    // Why the last one was not created, in the words it was refused
+    // with (a text that is no name: the plugin's sentence), until the
+    // name is changed.
+    const [refused, setRefused] = useState("");
     const [precisionText, setPrecisionText] = useState("4");
     const [maxIssued, setMaxIssued] = useState("");
     // Whether the issuer may read every balance and transfer of the token:
@@ -110,6 +113,9 @@ const CreateToken = ({ user }: { user: string }) => {
             success: "Token created",
             error: "Could not create the token",
         },
+        // Whether the name is one is the plugin's to say: its words, as
+        // given, stay in the form until the name is changed.
+        onError: (error) => setRefused(error.message),
         onSuccess: () => {
             setNameText("");
             setMaxIssued("");
@@ -119,9 +125,9 @@ const CreateToken = ({ user }: { user: string }) => {
             refresh();
         },
     });
-    // What the issuer calls the token: in capitals, as it will be shown.
-    const name = nameText.trim().toUpperCase();
-    const nameOk = ISSUER_NAME_PATTERN.test(name);
+    // What the issuer calls the token, as typed (in small letters). The
+    // page has no rule for it: the plugin reads it and says what is wrong.
+    const name = nameText.trim();
 
     const precision = /^\d{1,2}$/.test(precisionText)
         ? Number(precisionText)
@@ -143,7 +149,7 @@ const CreateToken = ({ user }: { user: string }) => {
         }
     }
     const ready =
-        nameOk && precisionOk && normalized !== null && maxError === null;
+        name !== "" && precisionOk && normalized !== null && maxError === null;
 
     return (
         <Card>
@@ -162,6 +168,7 @@ const CreateToken = ({ user }: { user: string }) => {
                         e.preventDefault();
                         if (!ready || normalized === null || create.isPending)
                             return;
+                        setRefused("");
                         create.mutate([
                             name,
                             precision,
@@ -171,47 +178,23 @@ const CreateToken = ({ user }: { user: string }) => {
                         ]);
                     }}
                 >
-                    <div className="space-y-1.5">
-                        <Label
-                            htmlFor="create-name"
-                            className="flex items-center gap-1"
-                        >
-                            Name
-                            <Info about="About a token's name">
-                                A short name of your choosing, up to 6 letters
-                                and digits. Your token is shown as your account
-                                and this name, like <b>{user}.GOLD</b>, so two
-                                issuers can use the same name without being
-                                mistaken for each other. You can also register
-                                a short symbol for it later.
-                            </Info>
-                        </Label>
-                        <Input
-                            id="create-name"
-                            data-testid="create-name"
-                            value={nameText}
-                            onChange={(e) => setNameText(e.target.value)}
-                            placeholder="GOLD"
-                            maxLength={6}
-                            autoCapitalize="characters"
-                            className="w-32 uppercase"
-                        />
+                    <TokenNameField
+                        user={user}
+                        value={nameText}
+                        onChange={(typed) => {
+                            setNameText(typed);
+                            setRefused("");
+                        }}
+                    />
+                    {refused !== "" && (
                         <p
-                            data-testid="create-name-hint"
-                            className={cn(
-                                "text-xs",
-                                nameText.trim() === "" || nameOk
-                                    ? "text-muted-foreground"
-                                    : "text-destructive",
-                            )}
+                            role="alert"
+                            data-testid="create-refused"
+                            className="text-destructive text-sm"
                         >
-                            {nameText.trim() !== "" && !nameOk
-                                ? "Up to 6 letters and digits, starting with a letter."
-                                : nameOk
-                                  ? `Your token will be shown as ${user}.${name}. This cannot be changed later.`
-                                  : "This cannot be changed later."}
+                            {refused}
                         </p>
-                    </div>
+                    )}
                     <div className="space-y-1.5">
                         <Label htmlFor="create-precision">Decimal places</Label>
                         <Input
@@ -1461,8 +1444,6 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                 />
 
                 <SeenByIssuer token={token} user={user} />
-
-                <TokenSymbol token={token} />
 
                 <IconUpload token={token} onDone={refresh} />
             </CardContent>

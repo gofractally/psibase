@@ -11,7 +11,7 @@ describe("where the wallet's page runs", () => {
     });
     it("reaches another app of this network by a plain link", () => {
         expect(appLink("bridge", "/", HERE)).toBe("https://bridge.open.localhost:8851/");
-        expect(appLink("symbol", "/buy?x=1", HERE)).toBe("https://symbol.open.localhost:8851/buy?x=1");
+        expect(appLink("exchange", "/buy?x=1", HERE)).toBe("https://exchange.open.localhost:8851/buy?x=1");
     });
 });
 

@@ -10,7 +10,7 @@
 //              a chain booted with a key (boot-chain.sh's BOOT_KEY). It
 //              signs what is sent as `prod` and what is sent as the
 //              producers': `root` and the services' own accounts
-//              (`symbol` ...) end at the producers' authority, which the
+//              (`tokens` ...) end at the producers' authority, which the
 //              producers' ACCOUNTS prove, and `psibase create` sends as
 //              `root`. A chain booted without a key needs none.
 //   BOOT_BLOCK_KEY  the producer's BLOCK-SIGNING key file (default:

@@ -88,7 +88,9 @@ fn token_json(l: &MemLedger, id: u32) -> serde_json::Value {
             "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
             "issued": t.issued.to_string(), "retired": t.retired.to_string(),
             "maxIssued": t.max_issued.to_string(),
-            "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
+            "iconHash": t.icon.as_ref().map(|h| to_hex(h)),
+            // (Its text, in small letters; null while the token is unnamed.)
+            "name": t.name.and_then(|n| n.text()),
         }),
         None => serde_json::Value::Null,
     }
@@ -105,7 +107,9 @@ fn snapshot_json(l: &MemLedger, me: u64, watch: &[u32], limit: usize) -> String 
             "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
             "issued": t.issued.to_string(), "retired": t.retired.to_string(),
             "maxIssued": t.max_issued.to_string(),
-            "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
+            "iconHash": t.icon.as_ref().map(|h| to_hex(h)),
+            // (Its text, in small letters; null while the token is unnamed.)
+            "name": t.name.and_then(|n| n.text()),
         }),
         None => Value::Null,
     };
@@ -629,15 +633,14 @@ fn another_app_is_given_what_the_user_can_spend_and_nothing_else() {
     // Alice sends bob some, which waits; bob has chosen to accept nothing
     // yet, so he holds none of it.
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
-    let mut alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
-    alice.tokens.get_mut(&t).unwrap().symbol = account_value("cfe").unwrap();
+    let alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
     let lines = user_balances(&wallet(&alice, &Memos::new()));
     assert_eq!(
         lines,
         vec![UserBalanceLine {
             token_id: t,
             balance: "974.50".into(),
-            symbol: "cfe".into(),
+            label: "alice.#1".into(),
             precision: 2,
             icon_hash: String::new(),
         }]
@@ -649,16 +652,14 @@ fn another_app_is_given_what_the_user_can_spend_and_nothing_else() {
 }
 
 #[test]
-fn the_card_lists_balances_by_symbol_and_counts_what_waits() {
+fn the_card_lists_balances_by_label_and_counts_what_waits() {
     let (mut l, t) = world();
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
-    let mut alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
+    let alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
     assert_eq!(
         card(&alice).lines,
         vec![("alice.#1".to_string(), "974.50".to_string())]
     );
-    alice.tokens.get_mut(&t).unwrap().symbol = account_value("cfe").unwrap();
-    assert_eq!(card(&alice).lines[0].0, "CFE");
     let bob = snapshot(&l, n("bob"), 1, &BTreeSet::new());
     assert_eq!(
         card(&bob).lines,
@@ -668,32 +669,101 @@ fn the_card_lists_balances_by_symbol_and_counts_what_waits() {
 }
 
 #[test]
-fn a_token_is_named_by_number_or_by_symbol() {
+fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token_of_that_account() {
+    let code = |text: &str| tokens_core::name::TokenName::parse(text).unwrap();
+    let named = |issuer: &str, name: &str| TokenName::Named {
+        issuer: issuer.to_string(),
+        name: code(name),
+    };
+    // By its number.
     assert_eq!(token_name("3").unwrap(), TokenName::Number(3));
     assert_eq!(token_name(" #12 ").unwrap(), TokenName::Number(12));
-    assert_eq!(token_name("CFE").unwrap(), TokenName::Symbol("cfe".into()));
-    assert_eq!(token_name("btc").unwrap(), TokenName::Symbol("btc".into()));
-    assert!(token_name("0").is_err());
-    assert!(token_name("").is_err());
-    assert!(token_name("#").is_err());
-    assert!(token_name("not a name!").is_err());
-    assert!(token_by_symbol_query("cfe").contains(r#"tokenBySymbol(symbol: "cfe")"#));
-    let found = token_by_symbol_from_json(
-        r#"{"data":{"tokenBySymbol":{"id":3,"precision":2,"flags":1,"issuer":"alice","issued":"5","retired":"1",
-            "maxIssued":"9","iconHash":null,"symbol":"cfe"}}}"#,
-    )
-    .unwrap()
-    .unwrap();
+    assert_eq!(token_name("alice.#3").unwrap(), TokenName::Number(3));
+    // By its issuer's name of it; the name may have hyphens.
+    assert_eq!(token_name("alice.gold").unwrap(), named("alice", "gold"));
     assert_eq!(
-        (found.0, found.1.symbol),
-        (3, account_value("cfe").unwrap())
+        token_name("mybank.usd-savings").unwrap(),
+        named("mybank", "usd-savings")
     );
-    assert_eq!(token_details(found.0, &found.1).symbol, "cfe");
-    assert!(token_details(found.0, &found.1).unrecallable);
-    assert!(
-        token_by_symbol_from_json(r#"{"data":{"tokenBySymbol":null}}"#)
-            .unwrap()
-            .is_none()
+    // ONE WORD is the token of that name issued by the account of that
+    // name: the network's token is `psi`.
+    assert_eq!(token_name("psi").unwrap(), named("psi", "psi"));
+    assert_eq!(token_name("btc").unwrap(), named("btc", "btc"));
+    // Letters are read in either case: names have small letters only.
+    assert_eq!(token_name("PSI").unwrap(), named("psi", "psi"));
+    assert_eq!(token_name("Alice.Gold").unwrap(), named("alice", "gold"));
+    // Not a token.
+    for bad in [
+        "0",
+        "#0",
+        "alice.#0",
+        "",
+        "#",
+        "alice.",
+        ".gold",
+        "not a name",
+        "not a name!",
+        "alice.1gold",
+        "alice.go--ld",
+        // (19 characters.)
+        "alice.abcdefghijklmnopqrs",
+        // (Well-formed, and its code does not fit 64 bits.)
+        "alice.q9q9q9q9q9q9q9q9q9",
+        // (The issuer is no account's name.)
+        "not_an_account.gold",
+    ] {
+        assert!(token_name(bad).is_err(), "{bad}");
+    }
+    // The node is asked by the two texts.
+    assert!(token_by_name_query("mybank", &code("usd-savings"))
+        .contains(r#"tokenByName(issuer: "mybank", name: "usd-savings")"#));
+}
+
+#[test]
+fn a_token_is_called_by_one_rule_from_what_the_node_answers() {
+    let answer = |id: u32, issuer: &str, name: &str| {
+        format!(
+            r#"{{"data":{{"token":{{"id":{id},"precision":4,"flags":0,"issuer":"{issuer}","issued":"0","retired":"0","maxIssued":"100","iconHash":null,"name":{name}}}}}}}"#
+        )
+    };
+    let called = |id: u32, issuer: &str, name: &str| {
+        let (id, info) = token_from_json(&answer(id, issuer, name)).unwrap().unwrap();
+        let details = token_details(id, &info);
+        (details.name, details.label)
+    };
+    // A name that is its issuer's account name: the name alone.
+    assert_eq!(
+        called(1, "psi", r#""psi""#),
+        ("psi".to_string(), "psi".to_string())
+    );
+    // Any other name: `issuer.name`, in small letters as stored.
+    assert_eq!(
+        called(5, "mybank", r#""usd-savings""#),
+        ("usd-savings".to_string(), "mybank.usd-savings".to_string())
+    );
+    assert_eq!(
+        called(6, "alice", r#""psi""#),
+        ("psi".to_string(), "alice.psi".to_string())
+    );
+    // Not named: `issuer.#number`.
+    assert_eq!(
+        called(7, "alice", "null"),
+        (String::new(), "alice.#7".to_string())
+    );
+    // The node answers a name's text: anything else is not an answer.
+    for bad in [r#""GOLD""#, r#""""#, r#""two words""#] {
+        assert!(token_from_json(&answer(7, "alice", bad)).is_err(), "{bad}");
+    }
+    // A token named with a number that is no name's code (the chain keeps
+    // the number as it was given) is called as an unnamed one.
+    let odd = tokens_core::name::TokenName::from_number(u64::MAX).unwrap();
+    assert_eq!(odd.text(), None);
+    let (_, mut info) = token_from_json(&answer(8, "alice", "null")).unwrap().unwrap();
+    info.name = Some(odd);
+    let details = token_details(8, &info);
+    assert_eq!(
+        (details.name.as_str(), details.label.as_str()),
+        ("", "alice.#8")
     );
 }
 
@@ -1133,7 +1203,7 @@ fn one_tokens_balance_is_asked_for_by_its_key_and_reads_as_its_line_in_the_list(
                 "id": token, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
                 "issued": t.issued.to_string(), "retired": t.retired.to_string(),
                 "maxIssued": t.max_issued.to_string(),
-                "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
+                "iconHash": t.icon.as_ref().map(|h| to_hex(h)),
             }})
         });
         serde_json::json!({ "data": { "address": row } }).to_string()
@@ -1179,7 +1249,7 @@ fn mine_page_json(l: &MemLedger, me: u64, after: RowKey, limit: usize, block: u3
                     "id": t, "precision": token.precision, "flags": token.flags, "proxies": token.proxies, "mayProxy": token.may_proxy, "cancelled": token.cancelled, "issuer": account_name(token.issuer),
                     "issued": token.issued.to_string(), "retired": token.retired.to_string(),
                     "maxIssued": token.max_issued.to_string(),
-                    "iconHash": token.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(token.symbol),
+                    "iconHash": token.icon.as_ref().map(|h| to_hex(h)),
                 },
             }})
         })
@@ -2001,7 +2071,6 @@ fn a_tokens_settings_read_as_what_its_issuer_may_do() {
                 retired: 0,
                 max_issued: 100,
                 icon: None,
-                symbol: 0,
                 name: None,
             },
         )

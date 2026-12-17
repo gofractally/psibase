@@ -1,5 +1,5 @@
 // The rules of a token's terms page (the page every issuer serves at
-// /token/<symbol or number>/terms): its script's own module, as the
+// /token/<name or number>/terms): its script's own module, as the
 // issuers serve it (`../../../terms/assets/terms-logic.js`).
 import { describe, expect, it } from "vitest";
 
@@ -15,8 +15,8 @@ import {
 import { readersOf } from "./readers";
 
 const facts = (over: Partial<Facts> = {}): Facts => ({
-    name: "PSI",
-    issuer: "genesis",
+    name: "psi",
+    issuer: "psi",
     cancelled: false,
     approves: false,
     user: "alice",
@@ -49,7 +49,7 @@ describe("what a token's terms page shows", () => {
 
     it("offers an account that has not accepted the token Accept and Reject", () => {
         const v = view(facts());
-        expect(v.status).toBe("alice has not accepted PSI.");
+        expect(v.status).toBe("alice has not accepted psi.");
         expect(v.accept?.does).toBe("accept");
         expect(v.accept?.says).toContain("It is not undone");
         expect(v.reject?.does).toBe("decline");
@@ -65,7 +65,7 @@ describe("what a token's terms page shows", () => {
 
     it("tells an account that has accepted so, and offers the other choice: to refuse it from now on", () => {
         const v = view(facts({ standing: "accepted" }));
-        expect(v.status).toBe("alice has accepted PSI.");
+        expect(v.status).toBe("alice has accepted psi.");
         expect(v.accept).toBeNull();
         expect(v.reject?.does).toBe("refuse");
         expect(v.reject?.says).toContain("You keep what you hold");
@@ -84,7 +84,7 @@ describe("what a token's terms page shows", () => {
             expect(v.accept).toBeNull();
             expect(v.reject).toBeNull();
             expect(v.signIn).toBe(false);
-            expect(v.status).toContain("genesis has cancelled PSI");
+            expect(v.status).toContain("psi has cancelled psi");
         }
     });
 });
@@ -98,9 +98,9 @@ describe("what a button of the terms page does", () => {
         expect(call("decline", 7)).toBeNull();
         expect(done("decline", facts())).toContain("Nothing was sent");
         expect(done("decline", facts())).toContain("keeps no record of a refusal");
-        expect(done("accept", facts())).toBe("You accepted PSI.");
-        expect(done("refuse", facts())).toBe("You refuse PSI from now on.");
-        expect(done("allow", facts())).toBe("PSI can be sent to you again.");
+        expect(done("accept", facts())).toBe("You accepted psi.");
+        expect(done("refuse", facts())).toBe("You refuse psi from now on.");
+        expect(done("allow", facts())).toBe("psi can be sent to you again.");
     });
 
     it("goes on after the wallet was asked only where the button still means what it said", () => {
@@ -118,12 +118,12 @@ describe("what a button of the terms page does", () => {
 });
 
 describe("the return address of the terms page", () => {
-    const HERE = "https://genesis.psibase.localhost:8080/token/psi/terms?return=x";
+    const HERE = "https://psi.psibase.localhost:8080/token/psi/terms?return=x";
     it("is shown for an https address of an app's host on this network", () => {
         expect(returnAddress("https://exchange.psibase.localhost:8080/markets?pair=1#top", HERE)).toBe(
             "https://exchange.psibase.localhost:8080/markets?pair=1#top",
         );
-        expect(returnAddress("https://exchange.example.org/", "https://genesis.example.org/token/1/terms")).toBe(
+        expect(returnAddress("https://exchange.example.org/", "https://psi.example.org/token/psi/terms")).toBe(
             "https://exchange.example.org/",
         );
     });
@@ -147,7 +147,7 @@ describe("the return address of the terms page", () => {
             "https://psibase.localhost:8080/",
             "https://exchange.psibase.localhost:8080.evil.org/",
             // A user in the address, which a browser shows as if it were the host.
-            "https://genesis.psibase.localhost:8080@evil.org/",
+            "https://psi.psibase.localhost:8080@evil.org/",
             "https://user:pw@exchange.psibase.localhost:8080/",
             // One of the node's own hosts is no app's.
             "https://x-admin.psibase.localhost:8080/",

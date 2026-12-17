@@ -59,22 +59,24 @@ fn reply<T: psio::pssz::PsszPack<psio::Pssz>>(
     sent()
 }
 
-fn token(id: u32, symbol: &str) -> api::TokenInfo {
+/// A token called `label` ("psi", "alice.gold", "alice.#7"); an empty label: one the
+/// plugin has no record of.
+fn token(id: u32, label: &str) -> api::TokenInfo {
     api::TokenInfo {
         id,
         precision: 4,
-        symbol: symbol.to_string(),
+        label: label.to_string(),
         ..api::TokenInfo::default()
     }
 }
 
 /// A token's row in the list, as the plugin answers one (its figures are
 /// made up here: the plugin's own are the cases', further down).
-fn balance(id: u32, symbol: &str, amount: &str) -> api::TokenFigures {
-    let name = if symbol.is_empty() {
+fn balance(id: u32, label: &str, amount: &str) -> api::TokenFigures {
+    let name = if label.is_empty() {
         format!("Token #{id}")
     } else {
-        symbol.to_uppercase()
+        label.to_string()
     };
     let figure = |id: &str, label: &str, figure: &str| api::Figure {
         id: id.into(),
@@ -83,7 +85,7 @@ fn balance(id: u32, symbol: &str, amount: &str) -> api::TokenFigures {
         zero: figure == "0.0000",
     };
     api::TokenFigures {
-        token: token(id, symbol),
+        token: token(id, label),
         token_name: name,
         route: format!("/token/{id}"),
         figures: vec![
@@ -243,7 +245,9 @@ fn the_tokens_are_listed_with_their_three_figures_and_an_event_reads_them_again(
         "{screen}"
     );
     assert!(
-        screen.lines().any(|l| l.contains("PSI")
+        // (The label as given: no capitals are put in.)
+        screen.lines().any(|l| l.contains("psi")
+            && !l.contains("PSI")
             && l.contains("100.0000")
             && l.matches("0.0000").count() >= 3),
         "{screen}"
@@ -416,24 +420,53 @@ fn a_form_is_the_plugins_and_what_is_typed_goes_into_its_draft() {
     );
     let (frame, _) = reply(
         &asked[0],
-        &receipt("Sent 2.5000 PSI to @bob: applied in block 41"),
+        &receipt("Sent 2.5000 psi to @bob: applied in block 41"),
     );
     let screen = frame.unwrap();
     assert!(
-        screen.contains("Sent 2.5000 PSI to @bob: applied in block 41"),
+        screen.contains("Sent 2.5000 psi to @bob: applied in block 41"),
         "the plugin's words for it:\n{screen}"
     );
+}
+
+#[test]
+fn a_token_is_listed_by_what_it_is_called_whole_and_in_small_letters() {
+    // The longest a token can be called: an account's ten characters, a
+    // point, a name's eighteen.
+    let longest = "bridgebank.usd-savings-main-x";
+    assert_eq!(longest.len(), 29);
+    let screen = open(
+        vec![
+            balance(1, "psi", "100.0000"),
+            balance(5, "mybank.usd-savings", "12.0000"),
+            balance(6, longest, "6.0000"),
+            balance(7, "alice.#7", "3.0000"),
+        ],
+        false,
+    );
+    let line = |label: &str, amount: &str| {
+        screen.lines().any(|l| {
+            l.split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w[0] == label && w[1] == amount)
+        })
+    };
+    assert!(line("psi", "100.0000"), "{screen}");
+    assert!(line("mybank.usd-savings", "12.0000"), "{screen}");
+    assert!(line(longest, "6.0000"), "{screen}");
+    assert!(line("alice.#7", "3.0000"), "{screen}");
 }
 
 #[test]
 fn a_command_line_is_a_forms_fields_in_order_and_a_failure_is_said() {
     open(vec![balance(1, "psi", "100.0000")], false);
     key(":");
-    for ch in "send bob 5 psi for lunch".chars() {
+    for ch in "send bob 5 alice.gold for lunch".chars() {
         key(&ch.to_string());
     }
     let (frame, _) = key("x");
-    assert!(frame.unwrap().contains(":send bob 5 psi for lunchx"));
+    assert!(frame.unwrap().contains(":send bob 5 alice.gold for lunchx"));
     key("Backspace");
     // The form says which words these are; then the draft, filled in.
     let (_, asked) = key("Enter");
@@ -450,7 +483,7 @@ fn a_command_line_is_a_forms_fields_in_order_and_a_failure_is_said() {
             filled.token_text.as_str(),
             filled.memo.as_str()
         ),
-        ("bob", "5", "psi", "for lunch")
+        ("bob", "5", "alice.gold", "for lunch")
     );
     let (_, asked) = reply(&asked[0], &send_form(&filled, true));
     assert_eq!(asked[0].method, "place");
@@ -575,12 +608,12 @@ fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the
     );
     for said in [
         "@shop asks the wallet to move your tokens",
-        "Pay     1.5000 PSI",
+        "Pay     1.5000 psi",
         "From    your balance (@alice)",
         "To      what @shop holds for @alice (type 16)",
         "Memo    tea",
         "You have not approved anything for @shop on this device before.",
-        "a   Approve 1.5000 PSI for @shop",
+        "a   Approve 1.5000 psi for @shop",
         "f   Approve, and let @shop do the like in future (you set the limits)",
         "d   Decline",
     ] {
@@ -606,7 +639,7 @@ fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the
     let (frame, _) = reply(&asked[0], &api::Back::default());
     let frame = frame.unwrap();
     assert!(
-        frame.contains("Approved for @shop: 1.5000 PSI") && !frame.contains("asks the wallet"),
+        frame.contains("Approved for @shop: 1.5000 psi") && !frame.contains("asks the wallet"),
         "decided: the screen is left\n{frame}"
     );
 }
@@ -680,7 +713,7 @@ fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
         days: 30,
     });
     let screen = presented(&request);
-    assert!(screen.contains("@shop also asks to do the like in future without asking: 2 PSI a payment, 5 PSI in any 30 days."), "{screen}");
+    assert!(screen.contains("@shop also asks to do the like in future without asking: 2 psi a payment, 5 psi in any 30 days."), "{screen}");
     let (frame, asked) = key("f");
     assert!(asked.is_empty(), "nothing is decided by opening the limits");
     let frame = frame.unwrap();
@@ -689,8 +722,8 @@ fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
         "{frame}"
     );
     assert!(
-        frame.contains("At most, a payment (PSI)")
-            && frame.contains("Enter   Approve 1.5000 PSI and these limits for @shop"),
+        frame.contains("At most, a payment (psi)")
+            && frame.contains("Enter   Approve 1.5000 psi and these limits for @shop"),
         "{frame}"
     );
     // What was proposed is filled in; the user changes the first field to 1.
@@ -710,12 +743,12 @@ fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
     let (frame, _) = reply(&asked[0], &api::Back::default());
     let frame = frame.unwrap();
     assert!(
-        frame.contains("Approved for @shop: 1.5000 PSI")
-            && frame.contains("; in future up to 1 PSI a payment, 5 PSI in any 30 days"),
+        frame.contains("Approved for @shop: 1.5000 psi")
+            && frame.contains("; in future up to 1 psi a payment, 5 psi in any 30 days"),
         "{frame}"
     );
     assert!(
-        !frame.contains("2 PSI a payment") && !frame.contains("also asks"),
+        !frame.contains("2 psi a payment") && !frame.contains("also asks"),
         "the proposal is not shown as what was given\n{frame}"
     );
 }
@@ -762,7 +795,7 @@ fn an_id_nothing_is_under_shows_nothing_of_a_request() {
     let frame = frame.unwrap();
     assert!(
         frame.contains("No such request waits here")
-            && frame.contains("PSI")
+            && frame.contains("psi")
             && !frame.contains("Approve"),
         "{frame}"
     );
@@ -885,7 +918,7 @@ fn every_tokens_three_groups_of_the_cases_are_drawn_with_all_their_words() {
             open_with(
                 WIDE,
                 &home(),
-                vec![balance(groups.token.id, &groups.token.symbol, "1.0000")],
+                vec![balance(groups.token.id, &groups.token.label, "1.0000")],
                 false,
             );
             let screen = open_token(&groups.token, &groups);
@@ -956,7 +989,7 @@ fn the_approved_layout_is_three_groups_in_the_tokens_screen() {
             .unwrap_or_else(|| panic!("no line with {needle:?}:\n{screen}"))
             .to_string()
     };
-    assert!(screen.contains("PSI · genesis.PSI"), "{screen}");
+    assert!(!groups.title.is_empty() && screen.contains(&groups.title), "{screen}");
     assert!(line("YOURS").trim_end().ends_with("0.0000"), "{screen}");
     assert!(
         line("HELD FOR YOU").contains("(yours, kept by someone else)")
@@ -969,10 +1002,12 @@ fn the_approved_layout_is_three_groups_in_the_tokens_screen() {
         "{screen}"
     );
     let welcome = line("Welcome · waiting");
+    let claim = &groups.held_for_you.rows[0].actions[0].label;
     assert!(
-        welcome.contains("@genesis")
+        claim.starts_with("Accept ")
+            && welcome.contains("@genesis")
             && welcome.contains("100.0000")
-            && welcome.contains("Accept PSI's terms to claim"),
+            && welcome.contains(claim.as_str()),
         "{screen}"
     );
     let fuel = line("Fuel ");
@@ -1022,11 +1057,13 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_com
     // The welcome's row: the first under HELD FOR YOU.
     let (frame, _) = key("Down");
     let screen = frame.unwrap();
+    let welcome = &groups.held_for_you.rows[0];
+    // (Its words are the plugin's, with the token's label in them.)
+    let claim = &welcome.actions[0].label;
     assert!(
-        words(&screen).contains("c Accept PSI's terms to claim e Send back"),
+        claim.starts_with("Accept ") && words(&screen).contains(&format!("c {claim} e Send back")),
         "{screen}"
     );
-    let welcome = &groups.held_for_you.rows[0];
     // It asks first (the terms, a memo): its form, as the plugin says it.
     let (_, asked) = key("c");
     assert_eq!(asked[0].method, "form");
@@ -1039,14 +1076,15 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_com
             f["name"]
                 .as_str()
                 .unwrap()
-                .starts_with("a row's action: Accept PSI's terms to claim")
+                .starts_with(&format!("a row's action: {claim}"))
         })
         .unwrap()["form"]);
     let (frame, _) = reply(&asked[0], &form);
     let screen = frame.unwrap();
     assert!(
-        words(&screen).contains("Accept PSI and claim 100.0000")
-            && words(&screen).contains("agreeing to the terms of its issuer, @genesis"),
+        form.title.ends_with("and claim 100.0000")
+            && words(&screen).contains(&form.title)
+            && words(&screen).contains("agreeing to the terms of its issuer, @psi"),
         "{screen}"
     );
     // Enter on its one field (the memo, which may be empty) does it.
@@ -1058,7 +1096,7 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_com
     // Done: the receipt's words, and the token's screen again, read anew.
     let (_, asked) = reply(
         &asked[0],
-        &receipt("Accepted 100.0000 PSI from @genesis: applied in block 41"),
+        &receipt("Accepted 100.0000 psi from @genesis: applied in block 41"),
     );
     let again = asked
         .iter()
@@ -1068,7 +1106,7 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_com
     let screen = frame.unwrap();
     assert!(
         screen.contains("HELD FOR YOU")
-            && screen.contains("Accepted 100.0000 PSI from @genesis: applied in block 41"),
+            && screen.contains("Accepted 100.0000 psi from @genesis: applied in block 41"),
         "{screen}"
     );
 
@@ -1383,7 +1421,7 @@ fn asked_form(draft: &api::Draft) -> api::Form {
     }
     form.title = "Payment request".into();
     form.asks = Some("@storeapp asks you to pay. Nothing is sent until you press Pay.".into());
-    form.action = "Pay 12.5000 PSI".into();
+    form.action = "Pay 12.5000 psi".into();
     form.decline = Some("Decline".into());
     form.names = vec!["storeapp".into()];
     form
@@ -1441,7 +1479,7 @@ fn what_a_link_asks_for_is_shown_and_is_not_typed_over() {
         "To storeapp",
         "Amount 12.50",
         "Memo (optional) order 17",
-        "Enter Pay 12.5000 PSI Esc Decline",
+        "Enter Pay 12.5000 psi Esc Decline",
         "Afterwards you stay in your wallet.",
     ] {
         assert!(screen.contains(text), "{text:?}\n{screen}");

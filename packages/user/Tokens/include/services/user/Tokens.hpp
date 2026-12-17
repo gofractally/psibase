@@ -71,14 +71,11 @@ namespace UserService
       std::uint64_t issued     = 0;
       std::uint64_t retired    = 0;
       std::uint64_t max_issued = 0;
-      /// The symbol the symbol service has put on the token; the account
-      /// number 0 for none.
-      psibase::AccountNumber symbol;
       /// 0, or the issuance is cancelled and this is the time (seconds) from
       /// which anyone may sweep what is left of it.
       std::uint32_t cancelled  = 0;
    };
-   PSIO_REFLECT(TokensToken, id, precision, flags, proxies, may_proxy, issuer, issued, retired, max_issued, symbol, cancelled)
+   PSIO_REFLECT(TokensToken, id, precision, flags, proxies, may_proxy, issuer, issued, retired, max_issued, cancelled)
 
    /// What is at an address, as `getEscrow` answers it: the row.
    struct TokensEscrow
@@ -92,16 +89,14 @@ namespace UserService
    };
    PSIO_REFLECT(TokensEscrow, amount, terms, orders, exists)
 
-   /// A token's name, as `getName` answers it: its issuer, and the group and
-   /// the name the issuer gave it. Shown as `issuer.group.name`, or
-   /// `issuer.name` where the group is empty.
+   /// A token's name, as `getName` answers it: its issuer, and the name the
+   /// issuer gave it. How it is shown: `tokenLabel` (tokenTypes.hpp).
    struct TokensName
    {
       psibase::AccountNumber issuer;
-      std::string            group;
-      std::string            name;
+      TokenName              name;
    };
-   PSIO_REFLECT(TokensName, issuer, attr(group, utf8), attr(name, utf8))
+   PSIO_REFLECT(TokensName, issuer, name)
 
    /// The key of an offer, as `sweep` takes it.
    struct TokensOfferKey
@@ -217,8 +212,7 @@ namespace UserService
                                 Quantity     max_issued,
                                 std::uint8_t settings,
                                 std::uint8_t may_proxy,
-                                std::string  group,
-                                std::string  name);
+                                TokenName    name);
       /// The same as `transfer` from `{sender, sender, unissued}` to the
       /// sender's own balance: only the token's issuer can.
       void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
@@ -309,14 +303,12 @@ namespace UserService
       /// The token's icon: the hash of a file kept by `sites`.
       void setIcon(std::uint32_t token_id, psibase::Checksum256 hash, std::uint8_t kind);
       void removeIcon(std::uint32_t token_id);
-      /// Only the symbol service: the symbol that is on a token now.
-      void setSymbol(std::uint32_t token_id, std::optional<psibase::AccountNumber> symbol);
-      /// The issuer names its token, once: `name` 1 to 6 of A-Z and 0-9, a
-      /// letter first; `group` empty or 1 to 12 of a-z and 0-9, a letter
-      /// first. Unique for the issuer.
-      void setName(std::uint32_t token_id, std::string group, std::string name);
+      /// The issuer names its token, once and for good: a TokenName, made
+      /// from its text with `TokenName::fromExact`. Unique for the issuer.
+      /// The service refuses only the number 0.
+      void setName(std::uint32_t token_id, TokenName name);
       std::optional<TokensName>    getName(std::uint32_t token_id);
-      std::optional<std::uint32_t> getNamed(psibase::AccountNumber issuer, std::string group, std::string name);
+      std::optional<std::uint32_t> getNamed(psibase::AccountNumber issuer, TokenName name);
 
       std::optional<TokensToken> getToken(std::uint32_t token_id);
       /// What `account` can spend itself; answered to the account, and to the
@@ -384,7 +376,7 @@ namespace UserService
       method(init),
       method(create, precision, max_issued),
       method(createWith, precision, max_issued, settings, may_proxy),
-      method(createNamed, precision, max_issued, settings, may_proxy, attr(group, utf8), attr(name, utf8)),
+      method(createNamed, precision, max_issued, settings, may_proxy, name),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
       method(transfer, token_id, from, to, amount, memo, data, flags, terms),
@@ -406,10 +398,9 @@ namespace UserService
       method(setTokenConf, token_id, index, enabled),
       method(setIcon, token_id, hash, kind),
       method(removeIcon, token_id),
-      method(setSymbol, token_id, symbol),
-      method(setName, token_id, attr(group, utf8), attr(name, utf8)),
+      method(setName, token_id, name),
       method(getName, token_id),
-      method(getNamed, issuer, attr(group, utf8), attr(name, utf8)),
+      method(getNamed, issuer, name),
       method(getToken, token_id),
       method(getBalance, token_id, account),
       method(getEscrow, token_id, address),

@@ -34,7 +34,13 @@ import { isZero } from "@/lib/decimal";
 import { rowsOf } from "@/lib/groups";
 import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
-import { acceptedIn, stateOf, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    TOKEN_NAME_PATTERN,
+    acceptedIn,
+    stateOf,
+    tokenName,
+    tokenOf,
+} from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
@@ -123,14 +129,15 @@ const CancelledToken = ({
 };
 
 /**
- * /token/<number>, or /token/<symbol>, which goes on to the number: a
- * token's number never changes, and its symbol can.
+ * /token/<number>, or /token/<what the token is called> ("psi",
+ * "alice.gold", "alice.#7"), which goes on to the number: the address
+ * of a token's screen is its number, which never changes.
  */
 export const TokenPage = () => {
     const { id = "" } = useParams();
-    const bySymbol = /^[A-Za-z]{3,7}$/.test(id);
-    const found = useFoundToken(bySymbol ? id : "");
-    if (!bySymbol) {
+    const byName = !/^#?\d+$/.test(id) && TOKEN_NAME_PATTERN.test(id);
+    const found = useFoundToken(byName ? id : "");
+    if (!byName) {
         // A screen of its own for each token: what was opened on one
         // (its details) is not open on the next.
         return (

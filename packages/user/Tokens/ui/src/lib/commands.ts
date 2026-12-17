@@ -20,10 +20,9 @@
 //
 // NOT HERE YET, and still given through the legacy plugins, which name no
 // account (they act as whoever the wallet is entered as when they run):
-//   - setting a token's icon, putting a symbol on a token and taking it
-//     off, buying a symbol: their transactions are filled by another
-//     service's plugin (sites, symbol), and the host of client plugins
-//     does not load those for the wallet yet;
+//   - setting a token's icon: its transaction is filled by another
+//     service's plugin (sites), and the host of client plugins does not
+//     load that for the wallet yet;
 //   - standing permissions (allowing one, taking one back): they are kept
 //     by the legacy plugin on this device and make no transaction.
 import { thisApp } from "./host";
@@ -167,8 +166,10 @@ export const commands = {
     // The account that creates a token is its issuer, for good. Whether
     // it may read every balance and transfer of the token is said here or
     // never.
-    // It is created with the name its issuer gives it ("GOLD": the
-    // token is then called `<issuer>.GOLD`), which is never changed.
+    // It is created with the name its issuer gives it ("gold": the
+    // token is then called `<issuer>.gold`), which is never changed.
+    // `name` is the text as typed: the plugin reads it (in small letters)
+    // and refuses, in its own words, a text that is no name.
     // `mayProxy` (0 for none): the groups of its actions the issuer's own
     // contract may come to run, said here or never.
     create: command(

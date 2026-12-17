@@ -162,8 +162,8 @@ pub enum Mode {
     Command(String),
     /// A token's details.
     Token(api::TokenInfo),
-    /// Something the plugin says first (a price): Enter then places the
-    /// form's draft.
+    /// Something the plugin says first (`Form::confirm`): Enter then
+    /// places the form's draft.
     Confirm(Box<api::Form>),
     /// Another app's request that the user decides here: the client
     /// brought this view forward for it (or the user opened it from the
@@ -176,7 +176,7 @@ pub enum Mode {
 /// they chose "and in future".
 pub struct Approval {
     pub request: api::Requested,
-    /// The token's label ("PSI", "#7").
+    /// The token's label ("psi", "alice.gold", "alice.#7").
     pub token: String,
     /// The limits of a standing permission, being set: each, total, days.
     pub limits: Option<Limits>,
@@ -227,8 +227,6 @@ pub struct Wallet {
     pub fuel_use: bool,
     pub requests: List<api::Request>,
     pub owned: List<api::TokenInfo>,
-    /// The user's symbols that are on no token (the first page).
-    pub symbols: Vec<api::HeldSymbol>,
     pub permissions: List<api::StandingPermission>,
     /// What other apps asked that waits for the user's decision.
     pub asked: Vec<api::Asking>,
@@ -277,7 +275,6 @@ thread_local! {
         fuel_use: false,
         requests: List::default(),
         owned: List::default(),
-        symbols: Vec::new(),
         permissions: List::default(),
         asked: Vec::new(),
         groups: None,
@@ -547,11 +544,6 @@ async fn load_owned() -> Result<()> {
             });
             let rows = plugin().issued_tokens(page).await?;
             with(|w| w.owned.set(rows));
-            // The symbols that could be put on one. Another app's word
-            // (symbol's plugin, through the wallet's): shown if it comes.
-            if let Ok(symbols) = plugin().symbols(Page::first(20)).await {
-                with(|w| w.symbols = symbols.edges.into_iter().map(|e| e.node).collect());
-            }
             Ok(())
         })
         .await
@@ -793,7 +785,7 @@ fn word(text: &str) -> String {
 /// it is (`api::draft::*`), and what the command itself says of it
 /// (`Draft::option`). A command's other words are its form's fields, in
 /// the form's order; `-` leaves one empty and the last takes the rest.
-const COMMANDS: [(&str, &str, &str); 32] = [
+const COMMANDS: [(&str, &str, &str); 28] = [
     ("send", api::draft::SEND, ""),
     ("burn", api::draft::BURN, ""),
     ("deposit", api::draft::DEPOSIT, ""),
@@ -814,10 +806,6 @@ const COMMANDS: [(&str, &str, &str); 32] = [
     ("icon", api::draft::ICON, ""),
     ("noicon", api::draft::REMOVE_ICON, ""),
     ("accepttoken", api::draft::ACCEPT_TOKEN, ""),
-    ("price", api::draft::PRICE, ""),
-    ("buy", api::draft::BUY_SYMBOL, ""),
-    ("name", api::draft::NAME_TOKEN, ""),
-    ("unname", api::draft::UNNAME_TOKEN, ""),
     ("sub new", api::draft::NEW_ACCOUNT, ""),
     ("sub in", api::draft::PUT_IN, ""),
     ("sub out", api::draft::TAKE_OUT, ""),
@@ -830,9 +818,8 @@ const COMMANDS: [(&str, &str, &str); 32] = [
 
 const HELP: &str = "send <to> <amount> <token> [memo] · burn <amount> <token> · deposit <amount> <token> <custodian> <type> [memo] · \
 depositfor <amount> <token> <custodian> <beneficiary> <type> [memo] · withdraw <amount> <token> <custodian> <type> [tag] · \
-accept|ask|reject <token> · watch|unwatch <token> · token <token> · create <decimals> <at most> · mint <amount> <token> [memo] · \
+accept|ask|reject <token> · watch|unwatch <token> · token <token> · create <name> <decimals> <at most> · mint <amount> <token> [memo] · \
 take|takeback <amount> <token> <from> [memo] · freeze|unfreeze <token> <account> · flag <token> unrecallable|unfreezable|uncancellable|approves-holders|open-to-all on|off · icon <token> <file> · noicon <token> · own <token> · \
-price <symbol> · buy <symbol> <token> [at most] · name <token> <symbol> · unname <token> · \
 sub new <name> <token> <amount> [keep] · sub in|out <name> <token> <amount> · sub move <from> <to> <token> <amount> · \
 allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <address of the wallet's> · q";
 
@@ -892,7 +879,7 @@ async fn opened() {
 
 /// What a form does when it is sent: the plugin places its draft, and
 /// says what that did. An icon's file is the client's to read (the user
-/// named it); a price is confirmed first.
+/// named it); what the form says to confirm is confirmed first.
 async fn send(form: api::Form) {
     if !form.confirm.is_empty() {
         with(|w| {
@@ -1024,12 +1011,7 @@ async fn line(text: String) {
         };
         draft.set(&field.name, word(&value));
     }
-    // `buy <symbol> <token> <at most>`: the most to pay is said by whoever
-    // writes the line (a form shows the price to confirm instead).
-    if kind == &api::draft::BUY_SYMBOL && rest.len() == asked.fields.len() + 1 {
-        draft.set(&asked.fields[last].name, word(rest[last]));
-        draft.second = word(rest[last + 1]);
-    } else if rest.len() > asked.fields.len() && asked.fields.is_empty() {
+    if rest.len() > asked.fields.len() && asked.fields.is_empty() {
         return failed(format!("commands: {HELP}"));
     }
     match plugin().form(draft).await {
@@ -1308,7 +1290,7 @@ async fn open_request(id: String) {
                     .await
                     .ok()
                     .flatten()
-                    .map(|t| t.label())
+                    .map(|t| t.label.clone())
                     .unwrap_or_else(|| format!("#{id}")),
             };
             with(|w| {
@@ -1930,16 +1912,6 @@ impl Wallet {
             }),
             "i" => Act::Form(of(api::draft::ICON)),
             "x" => Act::Place(of(api::draft::REMOVE_ICON)),
-            "y" => Act::Form(of(api::draft::BUY_SYMBOL)),
-            "e" => Act::Form(api::Draft {
-                option: self
-                    .symbols
-                    .first()
-                    .map(|held| held.symbol.clone())
-                    .unwrap_or_default(),
-                ..of(api::draft::NAME_TOKEN)
-            }),
-            "u" => Act::Place(of(api::draft::UNNAME_TOKEN)),
             _ => Act::Nothing,
         }
     }
@@ -1965,7 +1937,7 @@ impl Wallet {
             (_, Tab::Balances) => "1-7 screens   ↑↓ move   Enter token   s send   : command   q quit",
             (_, Tab::Waiting) => "1-7 screens   ↑↓ move   a accept   d decline   c take back   q quit",
             (_, Tab::Activity) => "1-7 screens   ↑↓ move (more is loaded as you go)   f with or without fuel use   s send   : command   q quit",
-            (_, Tab::Issuer) => "n new  m mint  r take+destroy  t take  z freeze  v unfreeze  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
+            (_, Tab::Issuer) => "n new  m mint  r take+destroy  t take  z freeze  v unfreeze  f recallable  i icon  x no icon  o own",
             (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   r name it   Esc leave",
             (_, Tab::Permissions) => "1-7 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",
             _ => "1-7 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",

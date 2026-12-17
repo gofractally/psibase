@@ -123,65 +123,123 @@ fn formats_sums_and_recognises_zero() {
 }
 
 #[test]
-fn names_a_token_by_its_symbol_or_its_issuers_name_and_knows_what_may_be_typed_for_one() {
-    // THE ONE RULE (`api::TokenInfo::label`): the symbol this chain
-    // registered for the token, or else its issuer's name of it; and
-    // beside a symbol, on request, the issuer's name.
-    let token = |symbol: &str, issuer_name: &str| api::TokenInfo {
+fn names_a_token_by_its_issuers_name_and_knows_what_may_be_typed_for_one() {
+    // THE ONE RULE (`api::TokenInfo::label`): the token's issuer's name
+    // of it, whole and as it is given (never put in capitals here).
+    let token = |label: &str| api::TokenInfo {
         id: 4,
-        symbol: symbol.into(),
-        issuer_name: issuer_name.into(),
+        label: label.into(),
         ..Default::default()
     };
-    let wrapped = token("", "bridge.open.PSI");
-    assert_eq!(
-        (show::name_of(&wrapped).as_str(), wrapped.label_note()),
-        ("bridge.open.PSI", "")
-    );
-    let registered = token("psi", "bridge.open.PSI");
-    assert_eq!(
-        (show::name_of(&registered).as_str(), registered.label_note()),
-        ("PSI", "bridge.open.PSI")
-    );
-    let unnamed = token("", "alice.#4");
-    assert_eq!(show::name_of(&unnamed), "alice.#4");
+    assert_eq!(show::name_of(&token("bridge-a.btc-main")), "bridge-a.btc-main");
+    assert_eq!(show::name_of(&token("alice.gold")), "alice.gold");
+    assert_eq!(show::name_of(&token("alice.#4")), "alice.#4");
     // A token nothing is known of: its number.
-    assert_eq!(show::name_of(&token("", "")), "Token #4");
+    assert_eq!(show::name_of(&token("")), "Token #4");
     assert_eq!(show::unknown_token(2), "Token #2");
-    // What an issuer may call its token: put in capitals.
-    assert_eq!(show::issuer_token_name(" gold "), Some("GOLD".to_string()));
-    assert_eq!(show::issuer_token_name("a1"), Some("A1".to_string()));
-    for bad in ["", "toolong", "1a", "a.b", "a b"] {
-        assert_eq!(show::issuer_token_name(bad), None, "{bad}");
+    // What an issuer may call its token, as typed: capitals are read as
+    // small letters, and the name is the text's exact code.
+    let code = |text: &str| tokens_core::name::TokenName::parse(text).unwrap();
+    assert_eq!(show::issuer_token_name(" gold "), Ok(code("gold")));
+    assert_eq!(show::issuer_token_name("GOLD"), Ok(code("gold")));
+    assert_eq!(show::issuer_token_name("a1"), Ok(code("a1")));
+    assert_eq!(
+        show::issuer_token_name("usd-savings"),
+        Ok(code("usd-savings"))
+    );
+    // The code sent is the SDK's code of the same text.
+    assert_eq!(
+        code("usd-savings").number(),
+        psibase::services::token_types::TokenName::from_exact("usd-savings")
+            .unwrap()
+            .value
+    );
+    // A text of a bad form: the rule, in words.
+    for bad in [
+        "",
+        "1a",
+        "-a",
+        "a.b",
+        "a b",
+        "a_b",
+        "a--b",
+        "abcdefghijklmnopqrs",
+    ] {
+        assert_eq!(
+            show::issuer_token_name(bad),
+            Err("A token's name is 1 to 18 letters, digits and hyphens, starting with a letter, with no two hyphens together."),
+            "{bad}"
+        );
     }
+    // A well-formed text whose code needs more than 64 bits.
+    // (18 characters can fit: a name's code is shorter where its letters
+    // are common ones or run on.)
+    assert!(show::issuer_token_name("zzzzzzzzzzzzzzzzzz").is_ok());
+    for long in ["q9q9q9q9q9q9q9q9q9", "qz9qz9qz9qz9", "aaaaaaaaaaaaaaaaaa"] {
+        assert!(
+            psibase::services::token_types::TokenName::from_exact(long).is_none(),
+            "{long}"
+        );
+        assert_eq!(
+            show::issuer_token_name(long),
+            Err("That name is too long to store: a name is kept in 64 bits, and this one needs more. Try a shorter one."),
+            "{long}"
+        );
+    }
+    // WHAT MAY BE TYPED FOR A TOKEN: what it is called, or its number.
+    // One word is the token of that name issued by the account of that
+    // name; capitals are read as small letters.
     for ok in [
+        "psi",
+        "PSI",
+        " psi ",
+        "ab",
+        "cf3",
+        "mybank.usd-savings",
+        "alice.gold",
+        "Alice.Gold",
+        "bridge-a.btc-main",
+        "alice.#3",
         "3",
         "#3",
-        "cfe",
-        "CFE",
-        "abcdefg",
-        "alice.GOLD",
-        "alice.gold",
-        "bridge.open.PSI",
-        "alice.#7",
     ] {
         assert!(show::is_token_name(ok), "{ok}");
     }
     for bad in [
         "",
         "0",
-        "ab",
-        "abcdefgh",
-        "cf3",
-        "#cfe",
-        "3 ",
-        "alice.",
-        ".GOLD",
-        "alice.TOOLONG",
+        "#0",
         "alice.#0",
+        "alice.",
+        ".gold",
+        "not a name",
+        "#cfe",
+        "1abc",
+        "alice.1abc",
+        "alice.a--b",
+        "alice.abcdefghijklmnopqrs",
+        // (A well-formed name whose code does not fit 64 bits.)
+        "alice.q9q9q9q9q9q9q9q9q9",
     ] {
         assert!(!show::is_token_name(bad), "{bad}");
     }
+    // The same reading, as what the plugin looks up.
+    use tokens_core::name::Typed;
+    let named = |issuer: &str, name: &str| Typed::Named {
+        issuer: issuer.to_string(),
+        name: code(name),
+    };
+    let read = |text: &str| tokens_client_plugin::logic::token_name(text).ok();
+    assert_eq!(read("psi"), Some(named("psi", "psi")));
+    assert_eq!(read("PSI"), Some(named("psi", "psi")));
+    assert_eq!(
+        read("mybank.usd-savings"),
+        Some(named("mybank", "usd-savings"))
+    );
+    assert_eq!(read("alice.#3"), Some(Typed::Number(3)));
+    assert_eq!(read("3"), Some(Typed::Number(3)));
+    assert_eq!(read("#3"), Some(Typed::Number(3)));
+    assert_eq!(read("not a name"), None);
     assert!(
         show::is_account("alice")
             && show::is_account("a-1")
@@ -252,13 +310,6 @@ fn a_link_keeps_only_what_has_the_right_form() {
         nothing
     );
     assert_eq!(show::link("/send", "token=0", ROOT).draft, nothing);
-    // A token named by its symbol; not a symbol and not a number.
-    assert_eq!(
-        show::link("/send", "token=CFE", ROOT).draft.token_text,
-        "cfe"
-    );
-    assert_eq!(show::link("/send", "token=ab", ROOT).draft, nothing);
-    assert_eq!(show::link("/send", "token=cf3", ROOT).draft, nothing);
 }
 
 #[test]
@@ -280,12 +331,6 @@ fn an_invoice_says_who_is_paid_which_token_how_much_and_what_for() {
             got.draft.memo.as_str()
         ),
         ("storeapp", 3, "12.50", "order 17")
-    );
-    assert_eq!(
-        show::link("/invoice", "to=storeapp&token=CFE&amount=1", ROOT)
-            .draft
-            .token_text,
-        "cfe"
     );
     let problem = |query: &str| show::link("/invoice", query, ROOT).problem;
     assert_eq!(
@@ -391,18 +436,6 @@ fn a_permission_request_says_everything_or_is_not_one() {
         ),
         (kind::ALLOW, "storeapp", 3, "5.00", "50", "30")
     );
-    // A token by its symbol, either way of naming it.
-    for query in [
-        "app=storeapp&token=CFE&each=1&total=2&days=1",
-        "app=storeapp&symbol=CFE&each=1&total=2&days=1",
-    ] {
-        let got = read(query);
-        assert_eq!(
-            (got.draft.token, got.draft.token_text.as_str()),
-            (0, "cfe"),
-            "{query}"
-        );
-    }
     let without = |name: &str| {
         read(
             &ALL.split('&')
@@ -489,16 +522,16 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
             "12.50"
         )
     );
-    // Without an amount the user types one; a token by its symbol.
-    let bare = show::link("/withdraw", "custodian=exchange&kind=255&token=CFE", ROOT);
+    // Without an amount the user types one.
+    let bare = show::link("/withdraw", "custodian=exchange&kind=255&token=3", ROOT);
     assert_eq!(
         (
             bare.draft.kind.as_str(),
             bare.draft.type_text.as_str(),
-            bare.draft.token_text.as_str(),
+            bare.draft.token,
             bare.draft.amount.as_str()
         ),
-        (kind::WITHDRAW, "255", "cfe", "")
+        (kind::WITHDRAW, "255", 3, "")
     );
     // An amount that is not one is dropped, not shown.
     assert_eq!(
@@ -680,24 +713,24 @@ fn liveness_is_said_from_what_was_heard_and_when() {
         "Connecting"
     );
     assert_eq!(
-        show::receipt_text("Sent 5.0000 PSI to @bob", Some(12)),
-        "Sent 5.0000 PSI to @bob: applied in block 12"
+        show::receipt_text("Sent 5.0000 psi to @bob", Some(12)),
+        "Sent 5.0000 psi to @bob: applied in block 12"
     );
     // Applied, and the host named no block (`host::Applied::block` is optional).
     assert_eq!(show::receipt_text("Saved", None), "Saved: applied");
     assert_eq!(show::receipt_text("Saved", Some(0)), "Saved: applied");
     // Not known to be applied is never "applied".
     // A send's ending is its own; every other verb's is "trying again".
-    let not_known = show::not_known_text("Sent 5.0000 PSI to @bob", true);
-    assert_eq!(not_known, "Sent 5.0000 PSI to @bob; it is not known whether it was applied. Look at the token's activity before sending it again.");
+    let not_known = show::not_known_text("Sent 5.0000 psi to @bob", true);
+    assert_eq!(not_known, "Sent 5.0000 psi to @bob; it is not known whether it was applied. Look at the token's activity before sending it again.");
     assert_eq!(
-        show::not_known_text("Deposited 5.0000 PSI with @exchange", false),
-        "Deposited 5.0000 PSI with @exchange; it is not known whether it was applied. Look at the token's activity before trying again."
+        show::not_known_text("Deposited 5.0000 psi with @exchange", false),
+        "Deposited 5.0000 psi with @exchange; it is not known whether it was applied. Look at the token's activity before trying again."
     );
     assert!(not_known.contains(tokens_client_plugin::api::NOT_KNOWN));
     assert_eq!(
-        show::waiting_text("Sent 5.0000 PSI to @bob"),
-        "Sent 5.0000 PSI to @bob; waiting to hear that it was applied"
+        show::waiting_text("Sent 5.0000 psi to @bob"),
+        "Sent 5.0000 psi to @bob; waiting to hear that it was applied"
     );
 }
 
@@ -707,7 +740,7 @@ fn drawn(linked: &api::Linked) -> String {
     use tokens_client_plugin::ticket::{self, Context};
     let psi = api::TokenInfo {
         id: 3,
-        symbol: "cfe".into(),
+        label: "alice.cfe".into(),
         precision: 2,
         ..Default::default()
     };
@@ -874,7 +907,7 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
     use tokens_client_plugin::ticket::{self, Context};
     let token = api::TokenInfo {
         id: 3,
-        symbol: "cfe".into(),
+        label: "alice.cfe".into(),
         precision: 2,
         ..Default::default()
     };
@@ -912,7 +945,7 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
         (
             "Payment request",
             Some("@storeapp asks you to pay. Nothing is sent until you press Pay."),
-            "Pay 12.50 CFE",
+            "Pay 12.50 alice.cfe",
             Some("Decline"),
             true
         )
@@ -940,11 +973,11 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
     );
     assert_eq!(
         problem("to=storeapp&token=3&amount=1.234", &ctx),
-        "Amount: CFE has 2 decimal places, and the amount asked has more."
+        "Amount: alice.cfe has 2 decimal places, and the amount asked has more."
     );
     assert_eq!(
         problem("to=storeapp&token=3&amount=100.01", &ctx),
-        "Amount: You have 100.00 CFE as of block 120, which is less than it asks."
+        "Amount: You have 100.00 alice.cfe as of block 120, which is less than it asks."
     );
     assert_eq!(
         problem(
@@ -954,7 +987,7 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
                 ..ctx.clone()
             }
         ),
-        "Token: You have no CFE as of block 120."
+        "Token: You have no alice.cfe as of block 120."
     );
     assert_eq!(
         problem(
@@ -1003,7 +1036,7 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
     );
     assert_eq!(
         problem("app=storeapp&token=3&each=5.001&total=50&days=30"),
-        "Each: CFE has 2 decimal places, and an amount asked has more."
+        "Each: alice.cfe has 2 decimal places, and an amount asked has more."
     );
     // About another account than the one signed in: said, with the names.
     let other = show::asked_as(
@@ -1085,17 +1118,17 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
 #[test]
 fn a_send_that_names_no_token_is_of_the_one_held_or_of_none() {
     use tokens_client_plugin::ticket;
-    let token = |id: u32, symbol: &str| api::TokenInfo {
+    let token = |id: u32, label: &str| api::TokenInfo {
         id,
-        symbol: symbol.into(),
+        label: label.into(),
         precision: 4,
         ..Default::default()
     };
     let (one, two) = (
-        vec![(token(7, "cat"), "1.0000".to_string())],
+        vec![(token(7, "alice.cat"), "1.0000".to_string())],
         vec![
             (token(1, "psi"), "1.0000".to_string()),
-            (token(7, "cat"), "1.0000".to_string()),
+            (token(7, "alice.cat"), "1.0000".to_string()),
         ],
     );
     let send = Draft::of(kind::SEND);

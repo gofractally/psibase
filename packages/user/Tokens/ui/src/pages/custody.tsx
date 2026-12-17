@@ -11,7 +11,7 @@ import { TokenIcon } from "@/components/token-icon";
 
 import { useCommand } from "@/hooks/use-command";
 import { useCustody } from "@/hooks/use-custody";
-import { useFoundToken, useToken } from "@/hooks/use-tokens";
+import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { commands } from "@/lib/commands";
 import {
@@ -111,13 +111,11 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
     // An address filled this page, unless the wallet's own press led here.
     const byLink = openedByLink(useLocation().state);
 
-    // The token, by its number or by a symbol in the address; from the
-    // wallet if it mentions it, otherwise read once.
-    const named = useFoundToken(request.symbol ?? "");
-    const tokenId = request.token ?? named.data?.id;
-    const mentioned =
-        tokenId === undefined ? undefined : tokenOf(wallet, tokenId);
-    const looked = useToken(tokenId, tokenId !== undefined && !mentioned);
+    // The token, by its number in the address; from the wallet if it
+    // mentions it, otherwise read once.
+    const tokenId = request.token;
+    const mentioned = tokenOf(wallet, tokenId);
+    const looked = useToken(tokenId, !mentioned);
     const token = mentioned ?? looked.data ?? undefined;
 
     // What an account holds for itself is its balance.
@@ -219,9 +217,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
         },
     );
 
-    const searching =
-        (request.token === undefined && named.isPending) ||
-        (tokenId !== undefined && !token && looked.isPending);
+    const searching = !token && looked.isPending;
     const reading = !searching && !!token && !own && custody.isPending;
 
     // Why nothing can be done here at all, in the order a person would

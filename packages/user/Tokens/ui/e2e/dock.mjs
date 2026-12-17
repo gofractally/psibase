@@ -11,6 +11,7 @@
 // that keeps a framed origin's storage apart for each top-level page
 // (Safari's rule and Firefox's), with Vault/e2e/partitioned.mjs:
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 node --import <…>/partitioned.mjs dock.mjs <port>
+import { NETWORK_TOKEN, namesNetworkToken } from "./welcome.mjs";
 import { HOME, T, carryOn, check, done, dockState, frameOf, person, rand, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
 
 const A = `dw${rand()}`;
@@ -57,16 +58,12 @@ await step(p, `${A} signs up and the dock opens as ${A}`, async () => {
     return quiet ? "entered by itself" : "after pressing Sign in";
 });
 
-await step(p, "the wallet, from the dock: its own page in a frame, the account's PSI by name and what waits, live, with no supervisor frame of its own and no chrome the dock draws", async () => {
+await step(p, "the wallet, from the dock: its own page in a frame, the account's network token by its label and what waits, live, with no supervisor frame of its own and no chrome the dock draws", async () => {
     const asked = await open("tokens", () => !!document.querySelector('[data-testid="token-name"]'));
     const f = frameOf(page, "tokens");
-    await f.locator('[data-testid="token-name"]', { hasText: "PSI" }).first().waitFor({ timeout: T });
+    await f.locator('[data-testid="token-name"]', { hasText: NETWORK_TOKEN }).first().waitFor({ timeout: T });
     await f.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
-    // The (i) beside the symbol: the issuer's own name of the token.
-    await f.locator('[data-testid="info"]').first().click();
-    await f.locator('[data-testid="token-issuer-name"]').getByText("genesis.PSI").first().waitFor({ timeout: T });
-    await page.keyboard.press("Escape");
-    // The 100.0000 welcome waits (the account has not accepted PSI yet).
+    // The 100.0000 welcome waits (the account has not accepted the token yet).
     await f.getByText(/100\.0000 waiting from @genesis/).first().waitFor({ timeout: T });
     // WHOSE SUPERVISOR: the dock's one. The wallet's page makes none.
     const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => new URL(x.url() || "about:blank").host.split(".")[0]);
@@ -79,13 +76,15 @@ await step(p, "the wallet, from the dock: its own page in a frame, the account's
     return `${asked}; frames of the wallet's page: ${own.join(", ") || "none"}`;
 });
 
-await step(p, "in the frame, the Issue page asks a new token's name and says how the token will be shown", async () => {
+await step(p, "in the frame, the Issue page asks a new token's name and shows it in small letters as it is typed", async () => {
     const f = frameOf(page, "tokens");
     await f.getByRole("link", { name: "Issue" }).first().click();
-    await f.locator("#create-name").fill("gold");
-    await f.locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${A}.GOLD.`).waitFor({ timeout: T });
+    await f.locator("#create-name").fill("Gold");
+    const shown = await f.locator("#create-name").inputValue();
+    if (shown !== "gold") throw new Error(`the name field shows ${shown}, not gold`);
+    await f.locator('[data-testid="create-name-hint"]').getByText("This cannot be changed later.").waitFor({ timeout: T });
     await shot("dock-wallet-issue");
-    return "the create form says the token will be shown as <account>.GOLD";
+    return "the create form takes the name gold, in small letters, and says it is for good";
 });
 
 /** Answers the dock's own question ("<App> has not been opened as <account> on this device yet"), if it is asking. */
@@ -111,18 +110,18 @@ const inWallet = async (flow) => {
 };
 const SHORT = 15000;
 
-await step(p, "in the frame, the person accepts PSI and claims the welcome (one press and its form): the balance is 100.0000", async () => {
+await step(p, "in the frame, the person accepts the network token and claims the welcome (one press and its form): the balance is 100.0000", async () => {
     return inWallet(async (f) => {
         await f.getByRole("link", { name: "Wallet" }).first().click({ timeout: SHORT });
-        await f.locator('[data-testid="token-name"]', { hasText: "PSI" }).first().click({ timeout: SHORT });
+        await f.locator('[data-testid="token-name"]', { hasText: NETWORK_TOKEN }).first().click({ timeout: SHORT });
         const balance = f.locator('[data-testid="token-balance"]').getByText("100.0000", { exact: true });
         if (!(await balance.isVisible().catch(() => false))) {
-            await f.getByRole("button", { name: "Accept PSI's terms to claim" }).first().click({ timeout: SHORT });
+            await f.getByRole("button", { name: `Accept ${NETWORK_TOKEN}'s terms to claim` }).first().click({ timeout: SHORT });
             await f.getByRole("button", { name: "Accept token and claim" }).click({ timeout: SHORT });
         }
         await balance.waitFor({ timeout: T / 2 });
         await shot("dock-wallet-claimed");
-        return "100.0000 PSI in the balance";
+        return `100.0000 ${NETWORK_TOKEN} in the balance`;
     });
 }, false);
 
@@ -199,7 +198,7 @@ await step(p, "the approval page under the wallet host's own session: asked for 
     // As ANOTHER account than the wallet's host is entered as.
     const wrong = await framedApproval(other);
     check(wrong.text.includes(`The wallet is open as @${A} here, not as @${other}.`), `the page says: ${wrong.text}`);
-    check(!/100\.0000|PSI|Approve|Decline|balance/i.test(wrong.text), `the page shows more than the one line: ${wrong.text}`);
+    check(!/100\.0000|Approve|Decline|balance/i.test(wrong.text) && !namesNetworkToken(wrong.text), `the page shows more than the one line: ${wrong.text}`);
     const buttons = await wrong.f.locator("button:visible").count();
     check(buttons === 0, `${buttons} button(s) are offered in the frame`);
     await shot("dock-approval-other-account");
@@ -211,7 +210,7 @@ await step(p, "the approval page under the wallet host's own session: asked for 
     return `as another account: "${wrong.text}"; as the same account: "${right.text.slice(0, 70)}"`;
 }, false);
 
-await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, and its token facts say the issuer's name of it", async () => {
+await step(p, "the Terminal, from the dock: the wallet's text screen shows the network token by its label, and its token facts say that name and the token's number", async () => {
     const asked = await open("cli", () => window.__cli?.ready === true);
     const f = frameOf(page, "cli");
     const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
@@ -229,15 +228,16 @@ await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, 
     check(card, `no card for the wallet on the landing screen:\n${landing}`);
     await f.locator("#terminal").click();
     await page.keyboard.press(card);
-    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI/.test(t), "the wallet's screen with PSI");
-    // PSI's own screen, and its facts under i: the issuer's name of it.
+    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && namesNetworkToken(t.split("\n").slice(1).join("\n")), `the wallet's screen with ${NETWORK_TOKEN}`);
+    // The token's own screen, headed by its label, and its facts under i: its name and number.
+    const named = (line) => line.trim().replace(/\s+/g, " ").startsWith(`name ${NETWORK_TOKEN} (token #`);
     await page.keyboard.press("Enter");
-    await until((t) => /PSI · genesis\.PSI/.test(t), "the token's screen headed PSI · genesis.PSI");
+    await until((t) => t.split("\n").some((l) => l.trim() === NETWORK_TOKEN), `the token's screen headed ${NETWORK_TOKEN}`);
     await page.keyboard.press("i");
-    const facts = await until((t) => /name\s+genesis\.PSI/.test(t), "the token's facts with its issuer's name of it");
+    const facts = await until((t) => t.split("\n").some(named), "the token's facts with its name");
     await shot("dock-terminal-wallet");
     await page.keyboard.press("Escape");
-    return `${asked}; the facts say: "${facts.split("\n").find((l) => /name\s+genesis\.PSI/.test(l)).trim().replace(/\s+/g, " ")}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
+    return `${asked}; the facts say: "${facts.split("\n").find(named).trim().replace(/\s+/g, " ")}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
 }, false);
 
 await done();

@@ -14,7 +14,7 @@ interface Props {
 /**
  * A token's icon, from this app's own site. Without one (or if it does
  * not load): a disc in the token's own colour with the first letter of
- * its name (of its symbol, or else of what its issuer named it), or its
+ * its name (of what its issuer named it), or its
  * number if it has neither.
  */
 export const TokenIcon = ({ tokenId, iconHash, className }: Props) => {

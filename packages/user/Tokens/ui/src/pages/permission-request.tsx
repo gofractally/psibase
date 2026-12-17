@@ -7,7 +7,7 @@ import { FormScreen } from "@/components/screen";
 import { TokenIcon } from "@/components/token-icon";
 
 import { useAllowStanding, useStanding } from "@/hooks/use-standing";
-import { useFoundToken, useToken } from "@/hooks/use-tokens";
+import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { leaveTo, rootHost } from "@/lib/host";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
@@ -47,10 +47,9 @@ export const PermissionRequestPage = () => {
     const request = "request" in asked ? asked.request : undefined;
     const [done, setDone] = useState(false);
 
-    // The token, by its number or by a symbol in the address; from the
-    // wallet if it mentions it, otherwise read once.
-    const named = useFoundToken(request?.symbol ?? "");
-    const tokenId = request?.token ?? named.data?.id;
+    // The token, by its number in the address; from the wallet if it
+    // mentions it, otherwise read once.
+    const tokenId = request?.token;
     const mentioned =
         tokenId === undefined ? undefined : tokenOf(wallet, tokenId);
     const looked = useToken(tokenId, tokenId !== undefined && !mentioned);
@@ -84,9 +83,7 @@ export const PermissionRequestPage = () => {
     }
 
     const { app } = request;
-    const searching =
-        (request.token === undefined && named.isPending) ||
-        (tokenId !== undefined && !token && looked.isPending);
+    const searching = !token && looked.isPending;
     const each = token ? normalizeAmount(request.each, token.precision) : null;
     const total = token
         ? normalizeAmount(request.total, token.precision)

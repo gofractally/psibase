@@ -269,9 +269,12 @@ const createToken = async (page, precision, max, { seesAll = false, mayProxy = [
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     // What its issuer calls it: the token is then shown as "<issuer>.<name>".
-    const name = `T${String.fromCharCode(65 + called.size)}`;
-    await page.fill("#create-name", name.toLowerCase());
-    await main(page).locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${A}.${name}.`).waitFor({ timeout: T });
+    // (Small letters, as a name is stored; nothing is put in capitals.)
+    const name = `t${String.fromCharCode(97 + called.size)}`;
+    // (Typed with a capital: the field shows it as it will be stored. The
+    // page says nothing of what is a name: the plugin refuses one that is not.)
+    await page.fill("#create-name", name.charAt(0).toUpperCase() + name.slice(1));
+    if ((await page.inputValue("#create-name")) !== name) throw new Error(`the name field shows ${await page.inputValue("#create-name")}, not ${name}`);
     await page.fill("#create-precision", precision);
     await page.fill("#create-max", max);
     const sees = page.locator("#create-sees-all");
@@ -346,12 +349,12 @@ let fuelAtStart = 0;
 if (PSI) {
     // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
     // window, accepts the network's token and takes the invite's 100.0000, so they are its own when it first sees
-    // the wallet and nothing waits. (Before, the 100.0000 waited, held by genesis, and each of the two accepted PSI
+    // the wallet and nothing waits. (Before, the 100.0000 waited, held by genesis, and each of the two accepted the token
     // and claimed them here through welcome.mjs's claimWelcome, which has nothing left to claim.) The steps below
     // add fuel from the balance: this says each has it.
-    await step("0b.1", "A and B each have the invite's gift as their own on PSI's screen of the wallet, accepted and taken by the sign-up: 100.0000, and nothing waits to be claimed; each chooses to take PSI in automatically", null, async () => {
+    await step("0b.1", "A and B each have the invite's gift as their own on the network token's screen of the wallet, accepted and taken by the sign-up: 100.0000, and nothing waits to be claimed; each chooses to take it in automatically", null, async () => {
         const out = [];
-        // (The sign-up does not choose that later payments land: the person does, as "Always accept PSI" did before.)
+        // (The sign-up does not choose that later payments land: the person does, as "Always accept <the token>" did before.)
         for (const p of [a, b]) out.push(`${p.label}: ${await giftIsOwn(p.page, { root, psi: PSI, always: true })}`);
         return out.join("; ");
     });
@@ -451,8 +454,10 @@ await step("1.3", "the accept panel names the issuer, says each right the issuer
     await right(panel, "sees", false, "The issuer cannot see your balance and transfers of this token");
     const link = panel.locator('[data-testid="issuer-terms-link"]');
     const href = await link.getAttribute("href");
-    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token has no symbol, so by its number.
-    const termsOf = Number(await panel.getAttribute("data-token"));
+    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token by its own name (this script named
+    // it when it created it), else by its number.
+    const termsId = Number(await panel.getAttribute("data-token"));
+    const termsOf = called.has(termsId) ? called.get(termsId).slice(A.length + 1) : termsId;
     if (href !== `https://${A}.${root}/token/${termsOf}/terms`) throw new Error(`the link to the token's terms is ${href}`);
     if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
     if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
