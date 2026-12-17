@@ -583,7 +583,11 @@ await step("13. Home's Appearance is the page's: Dark, then Light, each after a 
     const set = async (which) => {
         await page.bringToFront();
         // (Where the page is Home's frame, Home is brought back by loading it: Settings are Home's own.)
-        if (windowOf(first) === page) await page.goto(`${HOME}/`);
+        if (windowOf(first) === page) {
+            await page.goto(`${HOME}/`);
+            // (Home is pressed once it has drawn itself for the account, as a person waits for it.)
+            await until(`Home as ${NAME}, loaded again`, async () => (await homeState()).account === NAME);
+        }
         if (!(await page.locator("#settings").isVisible().catch(() => false))) {
             if (!(await page.locator("#panel-me.open").isVisible().catch(() => false))) await press(page, "#me", "the bar's account button", "end");
             await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
