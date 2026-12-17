@@ -650,6 +650,34 @@ ExternalProject_Add(SupervisorWasm
     INSTALL_COMMAND     ""
 )
 
+# The signer module of the verify-384 key type (gofractally/psibase#2554):
+# `signer.wasm`, the one program that makes a P-384 public key and proof, in
+# a browser's Vault and on the command line. A crate with a workspace and a
+# lock file of its own (it has no import, and nothing of the system
+# workspace may reach it); the module is put where its package takes it
+# from, packages/system/VerifyP384/signer/dist/signer.wasm.
+set(VERIFY_P384_SIGNER_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/signer)
+set(VERIFY_P384_SIGNER_WASM ${VERIFY_P384_SIGNER_SOURCE}/dist/signer.wasm)
+# The module is published: it must not carry this machine's paths (a panic's
+# location names the source file of a dependency, under cargo's home) and
+# must be the same file wherever it is built with the same compiler.
+if(DEFINED ENV{CARGO_HOME})
+    set(VERIFY_P384_SIGNER_CARGO_HOME $ENV{CARGO_HOME})
+else()
+    set(VERIFY_P384_SIGNER_CARGO_HOME $ENV{HOME}/.cargo)
+endif()
+set(VERIFY_P384_SIGNER_RUSTFLAGS "build.rustflags=[\"--remap-path-prefix=${VERIFY_P384_SIGNER_CARGO_HOME}=/cargo\", \"--remap-path-prefix=${VERIFY_P384_SIGNER_SOURCE}=/signer\"]")
+ExternalProject_Add(VerifyP384Signer
+    SOURCE_DIR          ${VERIFY_P384_SIGNER_SOURCE}
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --locked --target wasm32-unknown-unknown --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer --config ${VERIFY_P384_SIGNER_RUSTFLAGS}
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${VERIFY_P384_SIGNER_SOURCE}/dist
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer/wasm32-unknown-unknown/release/verify_p384_signer.wasm ${VERIFY_P384_SIGNER_WASM}
+    BUILD_BYPRODUCTS    ${VERIFY_P384_SIGNER_WASM}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
