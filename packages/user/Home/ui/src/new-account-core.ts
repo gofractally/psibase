@@ -21,15 +21,37 @@ export interface NameRule {
     digit: boolean;
     /** What it may not start with. */
     reserved: readonly string[];
+    /** It may have two hyphens in a row. */
+    doubleHyphen: boolean;
 }
+
+/** The longest a rule may say a name is, and the most starts it may set aside: an answer beyond them is no rule. */
+const MOST = 64;
+/**
+ * THE RULE AS THE NETWORK ANSWERED IT, READ STRICTLY: every fact of the right kind, the lengths in order, something
+ * to type a name of. Undefined: it is no rule (nothing can be made here; never a rule of the page's own instead).
+ */
+export const ruleOf = (said: unknown): NameRule | undefined => {
+    const of = said as Partial<Record<keyof NameRule, unknown>> | null | undefined;
+    if (!of || typeof of !== "object") return undefined;
+    const { min, max, allowed, firstLetter, lastHyphen, digit, reserved, doubleHyphen } = of;
+    const whole = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n);
+    if (!whole(min) || !whole(max) || min < 1 || max < min || max > MOST) return undefined;
+    if (typeof allowed !== "string" || !allowed || allowed.length > 2 * MOST || new Set(allowed).size !== [...allowed].length) return undefined;
+    if (typeof firstLetter !== "boolean" || typeof lastHyphen !== "boolean" || typeof digit !== "boolean" || typeof doubleHyphen !== "boolean") return undefined;
+    if (!Array.isArray(reserved) || reserved.length > MOST || !reserved.every((p) => typeof p === "string" && p.length > 0 && p.length <= MOST)) return undefined;
+    return { min, max, allowed, firstLetter, lastHyphen, digit, reserved: [...(reserved as string[])], doubleHyphen };
+};
 
 const isLetter = (c: string) => c >= "a" && c <= "z";
 const isDigit = (c: string) => c >= "0" && c <= "9";
 
 /**
  * WHAT IS TYPED BECOMES A NAME AS IT IS TYPED: lower case; what a name cannot have (a space, the "@" of a pasted
- * "@name", anything else) is left out; what cannot come first is left out from the front; never longer than the
- * longest. The person is never asked to fix any of that.
+ * "@name", anything else) is left out; what cannot come first is left out from the front (a digit where a letter
+ * must be first; a character that is by itself a start set aside, as a hyphen is); a second hyphen in a row is not
+ * entered where two may not stand together; never longer than the longest. The person is never asked to fix any of
+ * that.
  */
 export const converted = (rule: NameRule, text: string): string => {
     let name = "";
@@ -37,13 +59,15 @@ export const converted = (rule: NameRule, text: string): string => {
         if (name.length >= rule.max) break;
         if (!rule.allowed.includes(c)) continue;
         if (!name && rule.firstLetter && !isLetter(c)) continue;
+        if (!name && rule.reserved.includes(c)) continue;
+        if (!rule.doubleHyphen && c === "-" && name.endsWith("-")) continue;
         name += c;
     }
     return name;
 };
 
 /** What a name still lacks; in the order it is said (one thing at a time). */
-export type NameState = { is: "empty" } | { is: "reserved"; prefix: string } | { is: "short"; more: number } | { is: "hyphen" } | { is: "digit" } | { is: "ok" };
+export type NameState = { is: "empty" } | { is: "reserved"; prefix: string } | { is: "short"; more: number } | { is: "hyphen" } | { is: "doubled" } | { is: "digit" } | { is: "ok" };
 
 export const stateOf = (rule: NameRule, name: string): NameState => {
     if (!name) return { is: "empty" };
@@ -51,6 +75,7 @@ export const stateOf = (rule: NameRule, name: string): NameState => {
     if (prefix !== undefined) return { is: "reserved", prefix };
     if (name.length < rule.min) return { is: "short", more: rule.min - name.length };
     if (!rule.lastHyphen && name.endsWith("-")) return { is: "hyphen" };
+    if (!rule.doubleHyphen && name.includes("--")) return { is: "doubled" };
     if (rule.digit && ![...name].some(isDigit)) return { is: "digit" };
     return { is: "ok" };
 };
@@ -74,6 +99,8 @@ export const stateWords = (rule: NameRule, state: NameState): string => {
             return state.more === 1 ? "1 more character" : `${state.more} more characters`;
         case "hyphen":
             return "Add a letter or number after the hyphen";
+        case "doubled":
+            return "Use one hyphen at a time";
         case "digit":
             return "Add a number";
         case "ok":
@@ -98,10 +125,22 @@ export interface Refusal {
     details: string;
 }
 
+/** Words of how it is built: a refusal that has one is not a sentence for a person. */
+const PLUMBING = /plugin|transaction|service|abort|action|sender|\bauth|\bwasm|\bkey\b|error|exception|schema|query|http|\bnode\b|panic/i;
+/**
+ * WHETHER A REFUSAL IS A SENTENCE WRITTEN FOR A PERSON (the owning service's own: "The name shop-2026 is already
+ * taken. Choose another."): it starts with a capital, ends as a sentence does, is short, and has no mark or word
+ * of how it is built. Such a sentence IS the reason the page says, in front; anything else stays behind "Details".
+ */
+export const isSentence = (raw: string): boolean => raw.length <= 200 && /^[A-Z][^{}_:;<>()[\]\\/=|`]*[.!?]$/.test(raw) && !PLUMBING.test(raw);
+
 export const refusalOf = (answer: Exclude<Created, { ok: true } | { why: "unavailable" }>): Refusal => {
     if (answer.why === "silent") return { kind: "silent", line: "No answer yet. Check your roles before trying again.", details: "" };
     const raw = answer.raw;
-    if (/already exists|already taken|is taken/i.test(raw)) return { kind: "taken", line: "That one is taken. Try another.", details: raw };
+    const taken = /already exists|already taken|is taken/i.test(raw);
+    // (The service's own sentence is the line: it is not said a second time behind "Details".)
+    if (isSentence(raw)) return { kind: taken ? "taken" : "other", line: raw, details: "" };
+    if (taken) return { kind: "taken", line: "That one is taken. Try another.", details: raw };
     if (/fuel|resource|insufficient|not enough|billing/i.test(raw)) return { kind: "fuel", line: "You don’t have enough fuel to create it.", details: raw };
     if (/invalid|must |may not|cannot|can't|too short|too long|character|hyphen|prefix|length/i.test(raw)) return { kind: "rule", line: "That one can’t be used. Try another.", details: raw };
     return { kind: "other", line: "It could not be created.", details: raw };

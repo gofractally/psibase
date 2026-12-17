@@ -4,32 +4,26 @@
 // one FOR THE UNIT TESTS ONLY; nothing of it is in the dock's pages.
 //
 // WHERE THE NETWORK CANNOT BE ASKED, THAT IS WHAT IS ANSWERED ("unavailable"): never a made-up success.
-import type { Created, NameRule } from "./new-account-core";
+import { type Created, type NameRule, ruleOf } from "./new-account-core";
 
 export interface NewAccountHooks {
     /** The facts of the rule a new name follows. Undefined: the network cannot say (nothing can be made here). */
     nameRule(): Promise<NameRule | undefined>;
     /** Whether an account of that name exists. Undefined: it could not be asked (nothing is said; the making answers). */
     exists(name: string): Promise<boolean | undefined>;
-    /** ONE TRANSACTION, the person's: an account of that name, owned by the account signed in. */
+    /** ONE TRANSACTION, the person's: an account of that name, owned by the person in use (the service says who that is; the page names no owner). */
     create(name: string): Promise<Created>;
 }
 
 /**
- * The service whose client plugin makes an account owned by another (`api.new-account(name, owner)`): BY ITS ACCOUNT
- * (`auth-delg`, AuthDelegate.hpp `service`), which is what the dock asks an app by. Its package and its plugin's
- * crate are named `auth-delegate`: that is no account (an account's name is 10 characters at the most), and the
- * supervisor's frame refuses a channel that names it, whole, so that nothing ever answered ("No answer yet").
+ * The service whose client plugin makes an account owned by the person in use (`new_account(name)`) and says the
+ * rule a name follows (`name_rule()`): BY ITS ACCOUNT (`auth-delg`, AuthDelegate.hpp `service`), which is what the
+ * dock asks an app by. Its package is named `auth-delegate`: that is no account (an account's name is 10 characters
+ * at the most), and the supervisor's frame refuses a channel that names it, whole.
  */
 export const OWNED_APP = "auth-delg";
 const METHOD = "new_account";
-
-/**
- * THE RULE AS THE NETWORK HAS IT TODAY. NOT BUILT against the chain: no service can be asked its rule yet, so it is
- * written in this one place, and this is the one place that changes (to a question of the service) when the rule
- * does. The page's words and conversion are made from the answer, whatever it is (new-account-core.ts).
- */
-export const RULE_TODAY: NameRule = { min: 8, max: 10, allowed: "abcdefghijklmnopqrstuvwxyz0123456789-", firstLetter: true, lastHyphen: false, digit: false, reserved: ["x-"] };
+const RULE = "name_rule";
 
 /** What the dock's asking says when it did not ask at all (carry.ts `ask`; main.ts before the supervisor's frame is there). */
 const NOT_ASKED: ReadonlySet<string> = new Set(["not asked", "no supervisor yet"]);
@@ -52,16 +46,18 @@ export const connectNewAccount = (ask: Ask, who: typeof person, exists: typeof e
 };
 
 export const newAccount: NewAccountHooks = {
-    nameRule: () => Promise.resolve(RULE_TODAY),
+    // THE RULE IS THE SERVICE'S ANSWER AND NOTHING ELSE: where it cannot be asked, or what it answers is no rule,
+    // there is none (the page says nothing can be made here). The page has no rule of its own to fall back on.
+    nameRule: () => plugin(OWNED_APP, RULE, {}).then(ruleOf, () => undefined),
     exists: (name) => existsAsked(name).then(
         (is) => is,
         () => undefined,
     ),
     create: async (name) => {
-        const owner = person();
-        if (!owner) return { ok: false, why: "unavailable" };
+        // (Nobody signed in: nothing is asked. The owner is not an argument: the service takes the person in use.)
+        if (!person()) return { ok: false, why: "unavailable" };
         try {
-            await plugin(OWNED_APP, METHOD, { name, owner });
+            await plugin(OWNED_APP, METHOD, { name });
             return { ok: true };
         } catch (thrown) {
             const raw = thrown instanceof Error ? thrown.message : String(thrown);
@@ -74,6 +70,9 @@ export const newAccount: NewAccountHooks = {
 
 // ---------------------------------------------------------------------
 // A MADE-UP NETWORK, for the unit tests.
+
+/** The made-up network's own rule (the unit tests'; nothing of the dock's pages reads it). */
+export const DUMMY_RULE: NameRule = { min: 8, max: 10, allowed: "abcdefghijklmnopqrstuvwxyz0123456789-", firstLetter: true, lastHyphen: false, digit: false, reserved: ["x-"], doubleHyphen: true };
 
 export interface Dummy {
     rule?: NameRule;
@@ -94,7 +93,7 @@ export const dummyNewAccount = (story: Dummy = {}): NewAccountHooks & { made: st
     return {
         made,
         pressed,
-        nameRule: () => Promise.resolve(story.notBuilt ? undefined : (story.rule ?? RULE_TODAY)),
+        nameRule: () => Promise.resolve(story.notBuilt ? undefined : (story.rule ?? DUMMY_RULE)),
         exists: (name) => Promise.resolve(story.deaf ? undefined : taken().includes(name)),
         create: (name) => {
             pressed.push(name);

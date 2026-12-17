@@ -547,8 +547,8 @@ try {
     // k. AN OWNED ACCOUNT (ROLES_OWNED=1: a chain whose auth-delg answers the roles hooks and whose registry lists
     // owned accounts). No layer has a page of its own: the dock's own sheet is the asking.
     if (process.env.ROLES_OWNED === "1") {
-        // (A name with a digit: the free names' rule to come.)
-        const owned = "ow" + rand() + "7";
+        // (A name with a digit: the free names' rule to come. It is typed with a hyphen after its second letter, below.)
+        let owned = "ow" + rand() + "7";
         /** How often the passkey was asked so far: the uses the browser's passkey device counts, over all its passkeys. */
         const prompts = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
         /** A press where the thing is drawn: in the window as it stands, and nothing drawn over it there. */
@@ -577,42 +577,61 @@ try {
         // k0. THE DOCK'S OWN PAGE "New account" MAKES IT: the menu's row, a name typed, one press of "Create account".
         await page.goto(`${HOME}/`);
         await page.waitForFunction(() => window.__home?.account && !window.__home.role?.path, null, { timeout: T });
+        await menu();
+        await pressSeen("#panel-me #me-new-account", "the menu's row to make an account");
+        const field = page.locator("#new-account .na-field");
+        const unavailable = page.locator("#new-account #na-unavailable");
+        await field.or(unavailable).first().waitFor({ state: "visible", timeout: 30000 });
+        if (await unavailable.isVisible()) {
+            // (The rule could not be asked of the owning service: what the browser was answered for its plugin is said.)
+            say(false, `k0. THE "New account" PAGE HAS NO FIELD: "${(await page.locator("#new-account").innerText()).replace(/\s+/g, " ").trim()}"; ${p.log.filter((l) => /auth-delg/.test(l) && /^\[(http|failed)/.test(l)).slice(-6).join(" | ") || "nothing of auth-delg was answered worse than 200"}`);
+            throw new Error("the New account page cannot be typed in: nothing of an owned account can be walked");
+        }
+        const wordsOf = async () => (await page.locator("#new-account").evaluate((el) => el.textContent ?? "").catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 400);
+        // k0a. A NAME THAT IS TAKEN (the person's own), sent before the page has asked whether it is (Enter, as it is
+        // typed): the owning service's own sentence is the reason the person reads, in front; nothing is made.
+        await pressSeen("#new-account .na-field", "the New account page's field");
+        from = p.log.length;
+        before = applied();
+        await page.keyboard.type(name, { delay: 5 });
+        await page.keyboard.press("Enter");
+        const refusal = page.locator("#new-account #na-refusal p").first();
+        const refusedUp = await refusal.waitFor({ state: "visible", timeout: 60000 }).then(() => true, () => false);
+        const refusalLine = refusedUp ? (await refusal.innerText()).trim() : await wordsOf();
+        const refusalBox = refusedUp ? await refusal.boundingBox() : null;
+        await shot("k-new-account-taken");
+        say(refusedUp && refusalLine === `The name ${name} is already taken. Choose another.` && !!refusalBox && refusalBox.y + refusalBox.height <= page.viewportSize().height && applied() === before && (await page.locator("#new-account #na-use").count()) === 0, `k0. A TAKEN NAME (${name}) IS REFUSED IN THE OWNING SERVICE'S OWN SENTENCE, in front and in the window, and nothing is made: "${refusalLine}"; applied ${applied() - before}`);
+        // k0b. WHAT IS TYPED BECOMES A NAME AS IT IS TYPED: a hyphen first, capitals, two hyphens together and a space
+        // are typed, and the field holds a name that can be made, with nothing for the person to fix.
+        const typed = `-${owned.slice(0, 2).toUpperCase()}--${owned.slice(2).toUpperCase()} `;
+        owned = `${owned.slice(0, 2)}-${owned.slice(2)}`;
+        await pressSeen("#new-account .na-field", "the New account page's field");
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type(typed, { delay: 20 });
+        const held = await field.inputValue();
+        const canCreate = await page.locator("#new-account #na-go:not([disabled])").waitFor({ timeout: 30000 }).then(() => true, () => false);
+        // (The page has asked whether it is taken by now, and says so.)
+        const hint = await page.locator("#new-account #na-hint", { hasText: /\S/ }).waitFor({ timeout: 15000 }).then(() => page.locator("#new-account #na-hint").innerText(), () => "");
+        say(held === owned && canCreate && hint.trim() === "Available" && (await page.locator("#new-account #na-refusal").isHidden()), `k0. "${typed}" TYPED IS ${held} IN THE FIELD, A NAME THAT CAN BE MADE, with nothing to fix: the page says "${hint.trim()}", Create account is ${canCreate ? "on" : "off"}`);
+        await shot("k-new-account");
         const prompts0 = await prompts();
         from = p.log.length;
         before = applied();
-        await menu();
-        await pressSeen("#panel-me #me-new-account", "the menu's row to make an account");
-        await page.locator("#new-account .na-field").waitFor({ state: "visible", timeout: 30000 });
-        await pressSeen("#new-account .na-field", "the New account page's field");
-        await page.keyboard.type(owned, { delay: 20 });
-        const canCreate = await page.locator("#new-account #na-go:not([disabled])").waitFor({ timeout: 30000 }).then(() => true, () => false);
-        const hint = (await page.locator("#new-account #na-hint").innerText().catch(() => "")).trim();
-        await shot("k-new-account");
         if (canCreate) await pressSeen("#new-account #na-go", "the New account page's Create account");
         const made = await page.locator("#new-account #na-use").waitFor({ state: "visible", timeout: 90000 }).then(() => true, () => false);
         // (Every word of the page, with the service's own behind "Details".)
-        const page0 = (await page.locator("#new-account").evaluate((el) => el.textContent ?? "").catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 400);
+        const page0 = await wordsOf();
         await shot("k-new-account-made");
         sent = published(from);
         const prompts1 = await prompts();
-        say(canCreate && made && sent.length === 1 && /^auth-delg::newaccount$/i.test(sent[0].join()) && applied() - before === 1, `k0. THE DOCK'S "New account" PAGE MAKES AN ACCOUNT OWNED BY THE PERSON IN ONE TRANSACTION: the name typed: "${hint}"; the page then: "${page0}"; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts for it: ${prompts1 - prompts0}`);
-        if (made) {
-            // ("Use <name>": the page's one way on, into the account just made.)
-            await pressSeen("#new-account #na-use", "the New account page's Use");
-            const inIt = await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T }).then(() => true, () => false);
-            say(inIt && (await page.locator("#new-account").isHidden()), `k0. "Use ${owned}" ENTERS IT: role ${JSON.stringify(await rolePath())}; the page's note: "${(await page.locator("#new-account .na-hint").last().innerText().catch(() => "")).trim()}"`);
-            if (!inIt) throw new Error(`${owned} was not entered`);
-        } else {
-            // THE PAGE MADE NONE (said above, and counted): so that the sheet is walked all the same, the account is
-            // made from the command line as anybody may make one that names a person its owner, and entered by its row.
-            console.log(`(k: ${owned} is made from the command line, the page having made none, and entered by the menu's row)`);
-            push([{ sender: "prod", service: "auth-delg", method: "newAccount", data: { name: owned, owner: name, mode: "requireNew" } }]);
-            await page.goto(`${HOME}/`);
-            await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
-            await menu();
-            await pressSeen(`[data-role-enter="${owned}"]`, "the menu's row of the owned account");
-            await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T });
-        }
+        say(canCreate && made && sent.length === 1 && /^auth-delg::newaccount$/i.test(sent[0].join()) && applied() - before === 1 && prompts1 - prompts0 <= 1, `k0. THE DOCK'S "New account" PAGE MAKES AN ACCOUNT OWNED BY THE PERSON IN ONE TRANSACTION: the page then: "${page0}"; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts for it: ${prompts1 - prompts0}`);
+        // (NO STAND-IN: an account the page did not make is not made another way. What the browser was answered is said.)
+        if (!made) throw new Error(`the New account page did not make ${owned}: nothing of an owned account can be walked. ${p.log.filter((l) => /auth-delg/.test(l) && /^\[(http|failed)/.test(l)).slice(-6).join(" | ")}`);
+        // ("Use <name>": the page's one way on, into the account just made.)
+        await pressSeen("#new-account #na-use", "the New account page's Use");
+        const inIt = await page.waitForFunction(() => window.__home.role?.path?.length === 2, null, { timeout: T }).then(() => true, () => false);
+        say(inIt && (await page.locator("#new-account").isHidden()), `k0. "Use ${owned}" ENTERS IT: role ${JSON.stringify(await rolePath())}`);
+        if (!inIt) throw new Error(`${owned} was not entered: "${await wordsOf()}"`);
         const signedBefore = () => page.evaluate(() => window.__home.roleSigned.length);
         // k1. CANCEL: the sheet lists what the app asked for; no key is used and nothing is sent.
         ({ f, from, before } = await typeAndSave("Owned " + owned));
