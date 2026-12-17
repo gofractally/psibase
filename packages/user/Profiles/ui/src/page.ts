@@ -50,6 +50,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     $<HTMLAnchorElement>("home-link").href = hooks.links.home();
 
     let session: Session = hooks.session();
+    /** Whose what is read and typed here is; undefined: nobody's yet. */
+    let owner: string | undefined = session.ready ? session.user : undefined;
     /** The profile as the network has it: the last answer that was not pending. What the form is compared with. */
     let saved: Mine | undefined;
     /** The profile as last answered, pending or not: what the card shows. */
@@ -349,9 +351,14 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
 
     const stops = [
         hooks.onSession((next) => {
-            const other = next.user !== session.user || next.ready !== session.ready;
+            // ANOTHER ACCOUNT (or nobody): nothing read, and nothing typed, is theirs. While it is not known who (the
+            // plugin is being started again) nothing is thrown away: the same account back finds what it typed.
+            const other = next.ready && next.user !== owner;
             session = next;
-            if (other) forget();
+            if (other) {
+                owner = next.user;
+                forget();
+            }
             drawSession();
         }),
         hooks.watchMine(onMine),

@@ -151,6 +151,17 @@ describe("what you say of yourself", () => {
         expect(p.can("save")).toBe(true);
     });
 
+    it("the plugin started again for the same account: what you typed is still there, and can be saved", async () => {
+        const p = open({ decisions: { permissions: [{ app: "chat", since: NOW }] } });
+        p.type("display-name", "Alice typing");
+        p.dummy.startedAgain();
+        expect([p.who(), p.value("display-name"), p.value("bio"), p.words("shown-name")]).toEqual(["@alice", "Alice typing", "of the host", "Alice"]);
+        expect(p.words("granted")).toContain("@chat");
+        p.press("save");
+        await settled();
+        expect(p.dummy.calls).toEqual([`save ${JSON.stringify({ words: { displayName: "Alice typing", bio: "of the host" }, provider: null })}`]);
+    });
+
     it("an answer that could not be read is said, and what was shown stays", () => {
         const p = open();
         p.dummy.failMine("It could not be read.");

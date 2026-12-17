@@ -174,6 +174,16 @@ export const makeDummy = (options: DummyOptions = {}) => {
             tellMine();
             tellDecisions();
         },
+        /** The plugin is started again for the same account: for a moment it is not known who is signed in, then all is answered anew. */
+        startedAgain: () => {
+            const was = session;
+            session = { ready: false, user: "", notice: "" };
+            sessionHandlers.forEach((handler) => handler(session));
+            session = was;
+            sessionHandlers.forEach((handler) => handler(session));
+            tellMine();
+            tellDecisions();
+        },
         notice: (notice: string) => {
             session = { ...session, notice };
             sessionHandlers.forEach((handler) => handler(session));
