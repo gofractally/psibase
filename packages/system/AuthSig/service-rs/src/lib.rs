@@ -242,8 +242,20 @@ pub mod service {
         )
     }
 
-    // A key is stored only with a verifier that accepts it; otherwise
-    // nothing could ever authorize with it.
+    // The name of a key type in the words of a refusal
+    fn key_type_name(key_type: KeyType) -> &'static str {
+        match key_type {
+            KeyType::Secp256k1 => "secp256k1",
+            KeyType::Secp256r1 => "P-256",
+            KeyType::Secp384r1 => "P-384",
+        }
+    }
+
+    // A key is stored only with a verifier that accepts it, and only if
+    // that verifier is a verify service of this chain; otherwise nothing
+    // could ever authorize with it. The table of verifiers
+    // (psibase::verifier) says which services may verify a type of key;
+    // which of them a chain has is the chain's choice of packages.
     fn resolve(spec: KeySpec) -> AuthKey {
         let Some(default_verifier) = verifier_for(&spec.key.0) else {
             abort_message("unsupported public key")
@@ -253,6 +265,19 @@ pub mod service {
             is_allowed_verifier(verifier, &spec.key.0),
             "verifier is not allowed for this type of key",
         );
+        let code = kv_get::<CodeRow, _>(
+            &KvHandle::new(DbId::Native, &[], KvMode::Read),
+            &code_key(verifier),
+        )
+        .unwrap();
+        if !code.is_some_and(|code| {
+            code.codeHash != Checksum256::default() && code.flags & CodeRow::IS_VERIFY != 0
+        }) {
+            abort_message(&format!(
+                "this chain has no {verifier} service: {} keys cannot be used here",
+                key_type_name(verified_key_type(verifier).unwrap())
+            ))
+        }
         AuthKey {
             verifier,
             key: spec.key,

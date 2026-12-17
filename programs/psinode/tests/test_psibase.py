@@ -646,9 +646,11 @@ class TestPsibase(unittest.TestCase):
         transaction on a chain to carry such a claim: the sender is an
         auth-any account, so the claim is checked by Transact and its
         verify service and by nothing else. Then an account whose auth-sig
-        key is the P-384 key.'''
+        key is the P-384 key. The chain has the key type because it names
+        VerifyP384: no package depends on that one (the DevDefault and
+        ProdDefault sets name it too).'''
         a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig', 'VerifyP384'])
         def psibase_output(args):
             return a.run_psibase(args, stdout=subprocess.PIPE, encoding='utf-8').stdout
         def new_account(name):
@@ -674,8 +676,8 @@ class TestPsibase(unittest.TestCase):
         refused = a.run_psibase(['key', 'show', '--private', key_file], check=False, stderr=subprocess.PIPE, encoding='utf-8')
         self.assertNotEqual(refused.returncode, 0)
 
-        # verify-384 is on every chain that has auth-sig: a P-384 key is an
-        # account key, so the package that stores keys depends on its verifier.
+        # verify-384 is in the chain's first block, with its other verifiers
+        self.assertIn('VerifyP384', psibase_output(['list', '--installed'] + a.node_args()))
         a.wait(new_block())
         a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('fffff12345'), text=True)
         a.wait(new_block())
@@ -709,6 +711,82 @@ class TestPsibase(unittest.TestCase):
         a.wait(new_block())
         res = a.graphql('accounts', 'query { getAccount(accountName: "alice") { authService } }')
         self.assertEqual(res['getAccount']['authService'], 'auth-any')
+
+    @testutil.psinode_test
+    def test_p384_needs_its_verifier(self, cluster):
+        '''A chain of the Minimal set has no verify-384, and there a P-384
+        key cannot become an account's key (gofractally/psibase#2554): the
+        account could never sign. A key of a type the chain verifies still
+        can.
+
+        FAULT: a package of the Minimal set that depends on VerifyP384;
+        auth-sig storing a key whose verify service the chain does not
+        have; the refusal reaching the key types the chain does have.'''
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer'])
+        def psibase_output(args):
+            return a.run_psibase(args, stdout=subprocess.PIPE, encoding='utf-8').stdout
+        def new_account(name):
+            return json.dumps(
+                [{"sender":"root",
+                  "service":"accounts",
+                  "method":"newAccount",
+                  "data":{"name":name,"authService":"auth-any","mode":2}}])
+        def auth_service(name):
+            res = a.graphql('accounts', 'query { getAccount(accountName: "%s") { authService } }' % name)
+            return res['getAccount'] and res['getAccount']['authService']
+
+        # No package of the set is VerifyP384, and no account is verify-384;
+        # the verifiers of the 256-bit curves are there (auth-sig's own).
+        installed = psibase_output(['list', '--installed'] + a.node_args())
+        self.assertIn('AuthSig', installed)
+        self.assertIn('VerifyK1', installed)
+        self.assertNotIn('VerifyP384', installed)
+        self.assertIsNone(auth_service('verify-384'))
+        self.assertIsNotNone(auth_service('verify-k1'))
+
+        key_file = os.path.join(a.dir, 'p384.pem')
+        a.run_psibase(['key', 'generate', '--type', 'p384', '-o', key_file])
+        public_file = os.path.join(a.dir, 'p384.pub')
+        with open(public_file, 'w') as f:
+            f.write(psibase_output(['key', 'show', key_file]))
+
+        # A claim for the key cannot be checked, and the transaction that
+        # carries it is refused: the claim is not ignored.
+        a.wait(new_block())
+        refused = a.run_psibase(['push', '--sign', key_file] + a.node_args(), input=new_account('eeeee12345'), text=True, check=False, stderr=subprocess.PIPE)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('verify-384::verifysys', refused.stderr)
+        self.assertIsNone(auth_service('eeeee12345'))
+
+        # The key is refused as an account's key, with or without its
+        # verifier named, for a new account and for one that exists
+        words = 'this chain has no verify-384 service: P-384 keys cannot be used here'
+        for key in (public_file, 'verify-384=' + public_file):
+            refused = a.run_psibase(['create', 'alice', '-k', key] + a.node_args(), check=False, stderr=subprocess.PIPE, encoding='utf-8')
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(words, refused.stderr)
+        self.assertIsNone(auth_service('alice'))
+        a.run_psibase(['create', 'carol', '-i'] + a.node_args())
+        a.wait(new_block())
+        refused = a.run_psibase(['modify', 'carol', '-k', public_file] + a.node_args(), check=False, stderr=subprocess.PIPE, encoding='utf-8')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(words, refused.stderr)
+        self.assertEqual(auth_service('carol'), 'auth-any')
+
+        # A secp256k1 key is an account's key as before, and signs
+        k1_file = os.path.join(a.dir, 'k1.key')
+        a.run_psibase(['key', 'generate', '-o', k1_file])
+        a.run_psibase(['create', 'alice', '-k', k1_file] + a.node_args())
+        a.wait(new_block())
+        self.assertEqual(auth_service('alice'), 'auth-sig')
+        other_file = os.path.join(a.dir, 'other.key')
+        a.run_psibase(['key', 'generate', '-o', other_file])
+        refused = a.run_psibase(['modify', 'alice', '-i', '--sign', other_file] + a.node_args(), check=False, stderr=subprocess.PIPE, encoding='utf-8')
+        self.assertNotEqual(refused.returncode, 0)
+        a.run_psibase(['modify', 'alice', '-i', '--sign', k1_file] + a.node_args())
+        a.wait(new_block())
+        self.assertEqual(auth_service('alice'), 'auth-any')
 
     @testutil.psinode_test
     def test_staged_install(self, cluster):
