@@ -1850,7 +1850,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 31);
+   CHECK(all.size() == 32);
    // (writeConsole is one of them: the rule of a debug chain)
    using psibase::AdmissionScope;
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));
