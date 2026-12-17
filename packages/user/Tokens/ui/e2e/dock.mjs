@@ -36,6 +36,24 @@ const pressApp = async (app) => {
     if (!(await row.isVisible().catch(() => false))) await page.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
     await row.click({ timeout: T });
 };
+/**
+ * THE DOCK OPENS ONLY AN ACCOUNT'S OWN APPS: one that is not among them yet is added first, from the store's list on
+ * the dock's front page ("Add"), as a person adds it (Bridge/ui/e2e/bridge.mjs, `addToDock`). Whether it was added.
+ */
+const addToDock = async (app) => {
+    await page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
+    // (The account's apps are the tiles of the dock's front page, drawn or not.)
+    if (await page.locator(`#tiles [data-open="${app}"]`).count()) return false;
+    await page.click("#net");
+    await page.waitForSelector("#panel-net.open", { timeout: T });
+    await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
+    await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
+    const add = page.locator(`#desktop [data-add="${app}"]`);
+    if (!(await add.count())) throw new Error(`${app} is neither among ${A}'s apps nor in the store's list on the dock's front page`);
+    await add.first().click();
+    await page.waitForSelector(`#tiles [data-open="${app}"]`, { timeout: T });
+    return true;
+};
 const open = async (app, up) => {
     await pressApp(app);
     const end = Date.now() + T;
@@ -140,6 +158,8 @@ await step(p, "in the frame, the network token's own screen: the balance is 100.
 }, false);
 
 await step(p, "in the frame, a send to bob@other-net.example is handed to the bridge: the wallet says who and where, and its button is a plain link that the dock follows to the Bridge app with who, which token and how much; the top page does not navigate for it", async () => {
+    // (The Bridge among the account's apps first: the dock opens no app for another that the account has not added.)
+    const added = await addToDock("bridge");
     const said = await inWallet(async (f) => {
         await f.getByRole("link", { name: "Send" }).first().click({ timeout: SHORT });
         await f.locator("#send-to").fill("bob@other-net.example", { timeout: SHORT });
@@ -180,7 +200,7 @@ await step(p, "in the frame, a send to bob@other-net.example is handed to the br
     check(heard.path.startsWith("/?") && want.get("to") === "bob@other-net.example" && want.get("token") === "1" && want.get("amount") === "10.0000", `the address asked for is ${heard.path}`);
     check(new URL(page.url()).host === `home.${root}`, "the top page is not the dock's");
     await shot("dock-bridge-from-wallet");
-    return `the wallet said: "${said}"; the frame asked the dock to open bridge at ${heard.path}; ${asked ? "the dock asked once to open Bridge as the account; " : ""}Bridge is in front`;
+    return `${added ? "the Bridge was added from the store's list first; " : ""}the wallet said: "${said}"; the frame asked the dock to open bridge at ${heard.path}; ${asked ? "the dock asked once to open Bridge as the account; " : ""}Bridge is in front`;
 }, false);
 
 await step(p, "the approval page under the wallet host's own session: asked for as another account than the one the wallet's host is entered as, it shows one line and nothing of a request, of a balance or of the account's figures, and offers nothing to press in a frame; asked for as the same account, it goes on to the request", async () => {
@@ -209,6 +229,9 @@ await step(p, "the approval page under the wallet host's own session: asked for 
             await page.waitForTimeout(200);
         }
     };
+    // (The frame this step puts over the dock's page is taken away however the step ends: left there, it covers
+    // what the next step presses.)
+    try {
     // As ANOTHER account than the wallet's host is entered as.
     const wrong = await framedApproval(other);
     check(wrong.text.includes(`The wallet is open as @${A} here, not as @${other}.`), `the page says: ${wrong.text}`);
@@ -220,12 +243,15 @@ await step(p, "the approval page under the wallet host's own session: asked for 
     // (This frame is not one the dock made, so the plugin may not answer it: what is held is that the page is past the check.)
     const right = await framedApproval(A, { settle: true });
     check(!right.text.includes("The wallet is open as"), `asked for as the same account, the page says: ${right.text}`);
-    await page.evaluate(() => document.getElementById("probe-approval")?.remove());
     return `as another account: "${wrong.text}"; as the same account: "${right.text.slice(0, 70)}"`;
+    } finally {
+        await page.evaluate(() => document.getElementById("probe-approval")?.remove()).catch(() => undefined);
+    }
 }, false);
 
 await step(p, "the Terminal, from the dock: the wallet's text screen shows the network token by its label, and its token facts say that name and the token's number", async () => {
-    const asked = await open("cli", () => window.__cli?.ready === true);
+    const added = await addToDock("cli");
+    const asked = `${added ? "the Terminal was added from the store's list first; " : ""}${await open("cli", () => window.__cli?.ready === true)}`;
     const f = frameOf(page, "cli");
     const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
     const until = async (ok, why) => {
@@ -244,14 +270,16 @@ await step(p, "the Terminal, from the dock: the wallet's text screen shows the n
     await page.keyboard.press(card);
     const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && namesNetworkToken(t.split("\n").slice(1).join("\n")), `the wallet's screen with ${NETWORK_TOKEN}`);
     // The token's own screen, headed by its label, and its facts under i: its name and number.
-    const named = (line) => line.trim().replace(/\s+/g, " ").startsWith(`name ${NETWORK_TOKEN} (token #`);
+    // (A line of the facts' box, without the box's own sides.)
+    const inBox = (line) => line.replace(/[\u2500-\u257f|]/g, " ").trim().replace(/\s+/g, " ");
+    const named = (line) => /^name \S+ \(token #\d+\)$/.test(inBox(line)) && inBox(line).startsWith(`name ${NETWORK_TOKEN} (token #`);
     await page.keyboard.press("Enter");
     await until((t) => t.split("\n").some((l) => l.trim() === NETWORK_TOKEN), `the token's screen headed ${NETWORK_TOKEN}`);
     await page.keyboard.press("i");
     const facts = await until((t) => t.split("\n").some(named), "the token's facts with its name");
     await shot("dock-terminal-wallet");
     await page.keyboard.press("Escape");
-    return `${asked}; the facts say: "${facts.split("\n").find(named).trim().replace(/\s+/g, " ")}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
+    return `${asked}; the facts say: "${inBox(facts.split("\n").find(named))}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
 }, false);
 
 await done();
