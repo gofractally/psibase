@@ -179,3 +179,87 @@ tr.und td { background: var(--bg2); }
 .nodesc { color: var(--dim); font-style: italic; font-size: 13px; }
 .badge.warn { color: var(--err); border-color: var(--err); margin-left: 6px; }
 td.ty code { background: none; padding: 0; }
+
+/* ---- the Schema tab: the interface as GraphQL schema documents ---- */
+:root { --kw: #8a3ab9; --str: #76592a; --dir: #a04a00; --fn: #1a1d23; }
+@media (prefers-color-scheme: dark) { :root { --kw: #d59cf5; --str: #d4b683; --dir: #f0a868; --fn: #ffffff; } }
+.sbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 6px 0 4px; }
+.sw { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.sw button { border: 0; background: var(--bg2); padding: 5px 12px; font-size: 13.5px; cursor: pointer; color: var(--dim); }
+.sw button + button { border-left: 1px solid var(--line); }
+.sw button[aria-pressed="true"] { background: var(--accent); color: var(--bg); font-weight: 600; }
+.sact { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; font-size: 12.5px; }
+.sact button { border: 1px solid var(--line); background: var(--bg2); border-radius: 5px; padding: 2px 9px; font-size: 12.5px; cursor: pointer; }
+.sact button:hover { border-color: var(--accent); }
+#sdone { color: var(--type); min-width: 4em; }
+.schema .lead { max-width: 900px; margin: 8px 0; font-size: 14px; }
+.schema .sg { font-family: var(--mono); font-size: 12.8px; overflow-wrap: anywhere; line-height: 1.5; }
+.schema .kw { color: var(--kw); }
+.schema .tn { color: var(--type); font-weight: 700; }
+.schema .fn { color: var(--fn); font-weight: 700; }
+.schema .an { color: var(--dim); }
+.schema a.ty, .schema span.ty { color: var(--type); }
+.schema .dn { color: var(--dir); }
+.schema .st { color: var(--str); }
+.schema .cm { color: var(--dim); }
+.sroot { margin: 16px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.sroot > header { display: flex; align-items: baseline; gap: 10px; padding: 6px 10px; background: var(--bg2); border-bottom: 1px solid var(--line);
+  border-radius: 8px 8px 0 0; position: sticky; top: 38px; z-index: 5; }
+.sroot > header .sg { font-size: 14px; }
+.sroot > header .ops { margin-left: auto; display: flex; gap: 6px; }
+.sroot > .rootd { padding: 4px 12px 2px; color: var(--dim); font-size: 13px; max-width: 900px; }
+.sroot > .rootd p { margin: 3px 0; }
+.sroot > .close { padding: 4px 10px 6px; }
+.sd { border-top: 1px solid var(--line); }
+.sroot > .sd:first-of-type { border-top: 0; }
+.schema > .sd:last-child, .schema > .sd + h3 { border-bottom: 0; }
+.srow { position: relative; padding: 5px 10px 6px 26px; cursor: pointer; }
+.srow:hover { background: var(--bg2); }
+.srow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.srow .tw-i { position: absolute; left: 11px; top: 11px; border: 4.5px solid transparent; border-left: 6px solid var(--dim); transition: transform .1s; transform-origin: 3px 50%; }
+.sd.open > .srow .tw-i { transform: rotate(90deg); }
+.sd.open > .srow { background: var(--bg2); }
+.srow .sg { display: block; }
+.srow .sum { display: block; color: var(--dim); font-size: 13.2px; line-height: 1.4; margin-top: 1px; max-width: 920px; }
+.srow .sum code { font-size: .86em; }
+.srow .sum.none { font-style: italic; color: var(--err); }
+.sd.hit > .srow, .f.hit { box-shadow: inset 3px 0 0 var(--accent); }
+.sbody { padding: 6px 14px 14px 26px; border-top: 1px dashed var(--line); max-width: 980px; }
+.sbody .prose p { margin: 7px 0; }
+.sbody h4 { margin: 14px 0 3px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
+dl.ar, dl.tr { margin: 4px 0; display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); gap: 4px 14px; font-size: 13.5px; }
+dl.ar dt { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
+dl.ar dd, dl.tr dd { margin: 0; min-width: 0; }
+dl.ar dd p { margin: 0 0 4px; }
+dl.tr { margin-top: 12px; padding: 8px 10px; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; }
+dl.tr dt { font-weight: 600; font-size: 12.5px; color: var(--dim); white-space: nowrap; }
+dl.tr q { quotes: '"' '"'; color: var(--err); }
+dl.tr dd a.ref { font-family: var(--mono); font-size: 12.5px; }
+details.dirs, details.entry { margin: 10px 0 0; border: 1px solid var(--line); border-radius: 6px; }
+details.dirs > summary, details.entry > summary { cursor: pointer; padding: 4px 10px; color: var(--dim); font-size: 13px; }
+details.dirs .dr { font-family: var(--mono); font-size: 12.2px; padding: 2px 12px; overflow-wrap: anywhere; }
+details.entry > .detail { border-top: 1px solid var(--line); padding-left: 12px; }
+.tf { margin: 8px 0 0; border: 1px solid var(--line); border-radius: 6px; }
+.tf .f { padding: 6px 10px; border-top: 1px solid var(--line); }
+.tf .f:first-child { border-top: 0; }
+.tf .fd { font-size: 13.5px; color: var(--fg); margin: 1px 0 0 14px; max-width: 880px; }
+.tf .fd p { margin: 2px 0 4px; }
+.tf dl.tr { margin: 4px 0 2px; padding: 3px 8px; font-size: 12.8px; }
+.src-k { display: inline-block; margin-left: 8px; font: 600 10.5px/1.6 var(--sans); padding: 0 6px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--bg3); color: var(--dim); vertical-align: 1px; white-space: nowrap; cursor: help; }
+.src-k.k-chain { color: var(--type); border-color: var(--type); }
+.src-k.k-derived { color: var(--kw); border-color: var(--kw); }
+.src-k.k-resolved { color: var(--dir); border-color: var(--dir); }
+.src-k.k-not-established { color: var(--err); border-color: var(--err); }
+h3.sh { margin: 22px 0 4px; font-size: 16px; padding-bottom: 4px; border-bottom: 2px solid var(--line); }
+@media (max-width: 860px) {
+  .sroot > header { top: 36px; flex-wrap: wrap; }
+  .srow { padding-left: 22px; }
+  .srow .tw-i { left: 8px; }
+  .sbody { padding: 6px 8px 12px 12px; }
+  dl.ar, dl.tr { grid-template-columns: minmax(0, 1fr); gap: 0 0; }
+  dl.ar dt, dl.tr dt { margin-top: 6px; white-space: normal; }
+  .sact { margin-left: 0; }
+  .sd:not(.open) > .srow .sg { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .tf .fd { margin-left: 4px; }
+}

@@ -272,10 +272,12 @@ SPEC = {
     'note':          ('note', 'note', 'doc'),
     'dependency':    ('dependency', 'dependency', 'doc'),
     'open-question': ('open', 'open-question', 'doc'),
+    'planned':       ('planned', 'planned', 'doc'),
     'error':         ('error', 'error', 'service'),
 }
 
 TABS = [
+    ('schema', 'Schema'),
     ('overview', 'Overview'),
     ('concepts', 'Concepts'),
     ('tutorial', 'Tutorial'),
@@ -287,6 +289,7 @@ TABS = [
     ('deps', 'Dependencies'),
     ('errors', 'Errors'),
     ('open', 'Open questions'),
+    ('planned', 'Planned'),
 ]
 
 
@@ -489,7 +492,13 @@ def read_document(path):
                 target = 'tab-deps'
             elif mm[1] == '7':
                 dom = 'service' if h3n == '7.1' else 'query' if h3n == '7.2' else 'plugin'
-                m = doc.add('open-question', G('open', 'open', 'Open questions', open_=True), name, body, number=h3n, line=lineno)
+                if re.match(r'^planned\b', name, re.I):
+                    # decided or proposed and not built: its own tab, never among what is unsettled
+                    m = doc.add('planned', G('planned', 'planned', 'Planned changes: decided or proposed, not built', open_=True),
+                                name, body, number=h3n, line=lineno)
+                    dom = 'service'
+                else:
+                    m = doc.add('open-question', G('open', 'open', 'Open questions', open_=True), name, body, number=h3n, line=lineno)
                 m['domain_ctx'] = dom
                 target = m['id']
             else:
@@ -1738,6 +1747,80 @@ def build(path, package=None, listing=None):
     return doc, model
 
 
+def schemas(doc, model, path, package, opts):
+    """The interface as GraphQL schema documents (sdl.py, client_sdl.py), linted; and, in the
+    model, what the page draws of them. -> (exit code, {file name: text})"""
+    import sdl
+    import client_sdl
+    import lint_schema
+    import gql
+    account = model['service']['name']
+    root = os.path.normpath(os.path.join(os.path.dirname(path), '..'))
+    files = ['service/src/lib.rs', 'service/src/tables.rs', 'core/src/lib.rs', 'core/src/events.rs',
+             'query-service/src/lib.rs', 'query-service/src/types.rs', client_sdl.API] + client_sdl.SHARED + \
+            [v[1] for v in sdl.DECLARED_SCALARS.values()] + [sdl.PSIO_CONNECTION]
+    src = sdl.Sources(root, files, model)
+    built = [sdl.chain_schema(src, doc.declared, package, account, model)]
+    origin_path = opts.get('--origin', os.path.join(HERE, 'client_origin.json'))
+    origin = None
+    if doc.declared['plugin-method'] and os.path.exists(origin_path):
+        origin = client_sdl.load_origin(origin_path)
+        built.append(client_sdl.client_schema(src, doc.declared, account, origin))
+    elif doc.declared['plugin-method']:
+        notes.append('the client plugin has no schema document: %s is not there' % origin_path)
+
+    def render(text, brief, ctx):
+        text = re.sub(r'\[`?([^\]`]+)`?\]\((?:crate|std|super|self)::[^)]*\)', r'`\1`', text)   # rustdoc's own links
+        if brief:
+            return inline(doc, text, ctx.but(errors=False))
+        return render_blocks(doc, parse_blocks(text.split('\n')), ctx, name_cols=())
+
+    out, failed = {}, False
+    model['schemas'] = []
+    for S in built:
+        text = S.text()
+        invalid = gql.check(gql.parse(text))
+        faults = lint_schema.lint(gql.parse(text))
+        out[S.name] = text
+        c = S.counts()
+        by = Counter(p for _, _, p, _ in S.prov)
+        print('%s: %s' % (S.name, ', '.join('%d %s' % (v, k) for k, v in c.items())))
+        print('  descriptions: %d from the source comments, %d from the document, %d the generator\'s own, %d missing'
+              % (by['source'], by['document'], by['generator'], by['missing']))
+        listed = [(e, w, p, at) for e, w, p, at in S.prov if p in ('document', 'missing')]
+        if listed:
+            print('  not from a source comment (%d): a comment to write or to put in a form that can be taken' % len(listed))
+            for e, w, p, at in listed:
+                print('    - [%s] %s %s' % (p, w, e))
+        for n in S.notes:
+            print('  note: %s' % n)
+        for n in getattr(S, 'unclassified', []):
+            print('  not classified as read or write (written under Mutation): %s' % n)
+        if getattr(S, 'not_established', None):
+            print('  source of the value not established (%d): %s' % (len(S.not_established), ', '.join(S.not_established)))
+        stream = sys.stdout if opts.get('--allow-undescribed') else sys.stderr
+        for p in invalid:
+            stream.write('%s: not a valid schema: %s\n' % (S.name, p))
+        for line, element, fault in faults:
+            stream.write('%s:%d: %s %s\n' % (S.name, line, element, fault))
+        if invalid or (faults and not opts.get('--allow-undescribed')):
+            failed = True
+        print('  lint: %s' % ('%d fault(s)' % len(faults) if faults else 'every element is described'))
+        ctx = Ctx(doc, None, 'plugin' if S is not built[0] else 'service')
+        page = sdl.page_schema(S, text, lambda t, brief: render(t, brief, ctx), lambda i: i in doc.by_id)
+        page['counts'] = dict(c)
+        page['descriptions'] = dict(by)
+        model['schemas'].append(page)
+    if origin is not None:
+        model['supplied'] = client_sdl.supplied(built[-1], origin)
+        model['contacts'] = origin.get('contacts', '')
+    if failed:
+        sys.stderr.write('md_to_model: the schema documents have faults (listed above); nothing written. '
+                         '--allow-undescribed writes them all the same\n')
+        return 1, {}
+    return 0, out
+
+
 DEFAULT_PACKAGE = os.environ.get('TOKENS_PSI', os.path.expanduser(
     '~/agents/app/boot-store-listings/build/share/psibase/packages/Tokens.psi'))
 DEFAULT_LISTING = os.environ.get('TOKENS_LISTING', os.path.expanduser(
@@ -1747,12 +1830,15 @@ DEFAULT_LISTING = os.environ.get('TOKENS_LISTING', os.path.expanduser(
 def main(argv):
     """md_to_model.py [document.md] [--out DIR] [--package Tokens.psi] [--listing schema-docs.md]
     [--allow-mismatch]   write the model although the document and the declared schema disagree
-    [--no-schema]        do not join the declared types (no Type column from the build)"""
+    [--no-schema]        do not join the declared types (no Type column from the build)
+    [--no-graphql]       do not write the interface as GraphQL schema documents
+    [--allow-undescribed]  write the schema documents although lint_schema.py finds faults in them
+    [--origin FILE]      where the client plugin's fields come from (default: client_origin.json beside this file)"""
     opts = {}
     args = []
     it = iter(argv[1:])
     for a in it:
-        if a in ('--out', '--package', '--listing'):
+        if a in ('--out', '--package', '--listing', '--origin'):
             opts[a] = next(it)
         elif a.startswith('--'):
             opts[a] = True
@@ -1790,6 +1876,14 @@ def main(argv):
         return 1
     name = model['service']['name']
     os.makedirs(out, exist_ok=True)
+    schema_files = {}
+    if package and not opts.get('--no-graphql'):
+        code, schema_files = schemas(doc, model, path, package, opts)
+        if code:
+            return code
+    for fname, text in schema_files.items():
+        with open(os.path.join(out, fname), 'w', encoding='utf-8') as f:
+            f.write(text)
     text = json.dumps(model, ensure_ascii=False, separators=(',', ':'))
     with open(os.path.join(out, name + '.docs.json'), 'w', encoding='utf-8') as f:
         f.write(text + '\n')

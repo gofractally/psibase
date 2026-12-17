@@ -16,7 +16,7 @@
     'query-field': 'query field', 'query-action': 'query-service action', 'table': 'table', 'type': 'type',
     'constant': 'constants', 'plugin-method': 'plugin method', 'plugin-event': 'plugin event', 'error': 'error',
     'concept': 'concept', 'tutorial-step': 'tutorial', 'indexer': 'indexer', 'dependency': 'dependencies',
-    'note': 'note', 'open-question': 'open questions',
+    'note': 'note', 'open-question': 'open questions', 'planned': 'planned, not built',
   };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const el = (tag, cls, html) => {
@@ -42,7 +42,7 @@
     return `${num}<b>${esc(m.name)}</b>`;
   }
   function rowHtml(m, g, mixed) {
-    const words = !m.signatureHtml && /^(concept|tutorial-step|open-question|note|dependency|indexer|error)$/.test(m.kind);
+    const words = !m.signatureHtml && /^(concept|tutorial-step|open-question|planned|note|dependency|indexer|error)$/.test(m.kind);
     const badge = mixed ? `<span class="badge">${KIND[m.kind]}</span>` : '';
     let h = `<span class="sig${words ? ' words' : ''}">${sigHtml(m)}${badge}</span>`;
     for (const c of g.cols) h += `<span class="x">${(m.extra && m.extra[c]) || ''}</span>`;
@@ -195,6 +195,7 @@
       sec.setAttribute('role', 'tabpanel');
       const groups = t.groups.map((i) => groupById.get(i));
       let h = `<h2>${esc(t.title)}</h2>`;
+      if (t.id === 'schema') { sec.innerHTML = h; main.append(sec); tabEls.set(t.id, sec); buildSchemaTab(sec); continue; }
       if (t.id === 'overview') h += overviewHtml();
       if (t.id === 'transactions' && D.service.publicIntro) h += `<div class="prose">${D.service.publicIntro}</div>`;
       if (groups.length > 1) {
@@ -204,6 +205,7 @@
       sec.innerHTML = h;
       for (const g of groups) sec.append(groupEl(g));
       if (t.id === 'apps') sec.append(typesUsed(groups));
+      if (t.id === 'deps' && D.supplied) sec.append(suppliedEl());
       if (t.id === 'overview') sec.querySelector('.diagram').append(diagram());
       main.append(sec);
       tabEls.set(t.id, sec);
@@ -244,7 +246,7 @@
   }
 
   function showTab(id) {
-    if (!tabEls.has(id)) id = 'overview';
+    if (!tabEls.has(id)) id = HOME;
     for (const [k, sec] of tabEls) sec.hidden = k !== id;
     for (const a of tabsNav.children) a.setAttribute('aria-selected', a.id === 'tabbtn-' + id ? 'true' : 'false');
     const on = $('tabbtn-' + id);
@@ -259,8 +261,9 @@
     document.body.classList.remove('menu');
     $('menu').setAttribute('aria-expanded', 'false');
     for (const x of document.querySelectorAll('.m.hit')) x.classList.remove('hit');
-    if (!h) { showTab('overview'); return; }
+    if (!h) { showTab(HOME); return; }
     if (h.startsWith('tab-')) { showTab(h.slice(4)); window.scrollTo(0, 0); return; }
+    if (h.startsWith('s-') && schemaRoute(h)) return;
     const g = groupById.get(h);
     if (g) { showTab(g.tab); $(h).scrollIntoView({ block: 'start' }); return; }
     const m = byId.get(h);
@@ -272,7 +275,254 @@
       node.scrollIntoView({ block: 'start' });
       return;
     }
-    showTab('overview');
+    const any = document.getElementById(h), tab = any && any.closest('.tab');
+    if (tab) { showTab(tab.id.slice(4)); any.scrollIntoView({ block: 'start' }); return; }
+    showTab(HOME);
+  }
+
+  // ---------------------------------------------------------------- the schema tab
+  // The interface as GraphQL schema documents (D.schemas, from the .graphql files the converter
+  // wrote): drawn as their text, each definition folding to its signature and first sentence.
+  const SCH = D.schemas || [];
+  const HOME = SCH.length ? 'schema' : 'overview';
+  const schById = new Map(SCH.map((s) => [s.id, s]));
+  const BUILTIN = new Set(['Int', 'Float', 'String', 'Boolean', 'ID']);
+  const ROOTS = new Set(['Query', 'Mutation', 'Subscription']);
+  let schemaTab = null, schemaShown = null;
+  const sid = (s, name) => `s-${s.id}-${name}`;
+  function typeHtml(s, t) {
+    return esc(t).replace(/[A-Za-z_]\w*/g, (n) => (s.typeSet.has(n) ? `<a class="ty" href="#${sid(s, n)}">${n}</a>` : BUILTIN.has(n) ? `<span class="ty">${n}</span>` : n));
+  }
+  function argsHtml(s, f, broken) {
+    if (!f.args || !f.args.length) return '';
+    const parts = f.args.map((a) => `<span class="an">${esc(a.name)}</span>: ${typeHtml(s, a.type)}`);
+    return broken ? '(<br>' + parts.map((p) => '&nbsp;&nbsp;&nbsp;&nbsp;' + p).join('<br>') + '<br>&nbsp;&nbsp;)' : '(' + parts.join(', ') + ')';
+  }
+  function dirValue(v) {
+    if (Array.isArray(v)) return v.length === 2 && v[0] === 'enum' ? esc(v[1]) : '[' + v.map(dirValue).join(', ') + ']';
+    return typeof v === 'string' ? `<span class="st">${esc(JSON.stringify(v))}</span>` : esc(String(v));
+  }
+  function dirsHtml(ds) {
+    return (ds || []).map((x) => `<div class="dr"><span class="dn">@${esc(x.name)}</span>${Object.keys(x.args).length ? '(' + Object.entries(x.args).map(([k, v]) => `<span class="an">${esc(k)}</span>: ${dirValue(v)}`).join(', ') + ')' : ''}</div>`).join('');
+  }
+  const dirOf = (e, name) => (e.directives || []).find((x) => x.name === name);
+  function sourceBadge(f) {
+    const x = dirOf(f, 'source');
+    if (!x) return '';
+    const k = x.args.kind, label = k === 'resolved' ? `resolved: ${x.args.app}.${x.args.method}` : k;
+    return `<span class="src-k k-${esc(k.replace(/ /g, '-'))}" title="${esc(x.args.from || '')}${x.args.where ? ' (' + esc(x.args.where) + ')' : ''}">${esc(label)}</span>`;
+  }
+  const summaryHtml = (e) => (e.desc ? `<span class="sum">${e.desc.summary}</span>` : '<span class="sum none">no description</span>');
+  function names(s, root, list) {
+    return list.map((n) => (s.fieldSet.has(root + '.' + n) ? `<a class="ref" href="#${sid(s, root + '.' + n)}">${esc(n)}</a>` : esc(n))).join(', ');
+  }
+  function trailersHtml(s, e) {
+    const t = (e.desc && e.desc.trailers) || [];
+    if (!t.length) return '';
+    let h = '<dl class="tr">';
+    for (const [k, v] of t) {
+      let dd = esc(v);
+      const em = dirOf(e, 'emits'), by = dirOf(e, 'emittedBy');
+      if (k === 'Emits' && em && em.args.events.length) dd = names(s, 'Subscription', em.args.events);
+      else if (k === 'Emitted by' && by) dd = names(s, 'Mutation', by.args.actions);
+      else if (k === 'Refused when') dd = esc(v).replace(/&quot;([^&]+(?:&(?!quot;)[^&]*)*)&quot;/g, '<q>$1</q>');
+      else dd = esc(v).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      h += `<dt>${esc(k)}</dt><dd>${dd}</dd>`;
+    }
+    return h + '</dl>';
+  }
+  function fieldBody(s, d, f) {
+    let h = '';
+    if (f.desc) h += `<div class="prose">${f.desc.html}</div>`;
+    if (f.args && f.args.length) {
+      h += '<h4>Arguments</h4><dl class="ar">' + f.args.map((a) => `<dt><span class="an">${esc(a.name)}</span>: ${typeHtml(s, a.type)}</dt><dd>${a.desc ? a.desc.html : '<span class="nodesc">no description</span>'}</dd>`).join('') + '</dl>';
+    }
+    h += trailersHtml(s, f);
+    if (f.directives && f.directives.length) h += `<details class="dirs"><summary>As directives (the same facts, as data)</summary>${dirsHtml(f.directives)}</details>`;
+    const m = f.member && byId.get(f.member);
+    if (m) h += `<details class="entry"><summary>The reference entry of <code>${esc(m.name)}</code>: effects, conditions of each refusal, source</summary><div class="detail">${detailHtml(m)}</div></details>`;
+    return h;
+  }
+  function typeBody(s, d) {
+    let h = '';
+    if (d.desc) h += `<div class="prose">${d.desc.html}</div>${trailersHtml(s, d)}`;
+    if (d.fields) {
+      h += '<div class="tf">' + d.fields.map((f) => `<div class="f" id="${sid(s, d.name + '.' + f.name)}"><div class="sg"><span class="fn">${esc(f.name)}</span>${argsHtml(s, f)}: ${typeHtml(s, f.type)}${sourceBadge(f)}</div>` +
+        `<div class="fd">${f.desc ? f.desc.html : '<span class="nodesc">no description</span>'}${trailersHtml(s, f)}</div></div>`).join('') + '</div>';
+    }
+    if (d.kind === 'directive') h += `<p class="cap">May be written on: ${d.on.map(esc).join(', ')}</p>`;
+    const m = d.member && byId.get(d.member);
+    if (m) h += `<p class="cap">In the reference: <a class="ref${m.kind === 'type' ? ' t' : ''}" href="#${m.id}">${esc(m.name)}</a></p>`;
+    return h;
+  }
+  function headLine(s, d) {
+    if (d.kind === 'directive') return `<span class="kw">directive</span> <span class="dn">@${esc(d.name)}</span>(${d.args.map((a) => `<span class="an">${esc(a.name)}</span>: ${typeHtml(s, a.type)}`).join(', ')})`;
+    const n = d.fields ? ` <span class="cm">{ ${d.fields.length} ${d.fields.length === 1 ? 'field' : 'fields'} }</span>` : '';
+    const ds = (d.directives || []).map((x) => ` <span class="dn">@${esc(x.name)}</span>${x.name === 'wire' ? `(<span class="st">"${esc(x.args.type)}"</span>)` : ''}`).join('');
+    return `<span class="kw">${esc(d.kind)}</span> <span class="tn">${esc(d.name)}</span>${ds}${n}`;
+  }
+  function foldEl(id, head, sum, body) {
+    const node = el('div', 'sd');
+    node.id = id;
+    const row = el('div', 'srow', `<span class="tw-i" aria-hidden="true"></span><span class="sg">${head}</span>${sum}`);
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    row.setAttribute('aria-expanded', 'false');
+    const b = el('div', 'sbody');
+    b.hidden = true;
+    node.append(row, b);
+    node._body = body;
+    return node;
+  }
+  function setFold(node, open) {
+    const b = node.querySelector(':scope > .sbody');
+    if (open && !b.dataset.done) { b.innerHTML = node._body(); b.dataset.done = '1'; }
+    b.hidden = !open;
+    node.classList.toggle('open', open);
+    node.querySelector(':scope > .srow').setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  function schemaEl(s) {
+    s.typeSet = new Set(s.types);
+    s.fieldSet = new Set(s.defs.flatMap((d) => (d.fields || []).map((f) => d.name + '.' + f.name)));
+    const box = el('div', 'schema');
+    box.id = 'schema-' + s.id;
+    const c = s.counts || {};
+    let h = `<p class="lead">${s.lead}</p>`;
+    h += `<details class="intro"><summary>About this document: what it is made from, and how to read it</summary><div class="prose">${s.note ? s.note.html : ''}` +
+      `<p class="cap">${Object.entries(c).map(([k, v]) => `${v} ${esc(k)}`).join(', ')}. Descriptions: ${(s.descriptions || {}).source || 0} from the source's doc comments, ${(s.descriptions || {}).document || 0} from the document, ${(s.descriptions || {}).generator || 0} the generator's own.</p></div></details>`;
+    h += '<div class="jump">' + s.defs.filter((d) => ROOTS.has(d.name)).map((d) => `<a href="#${sid(s, d.name)}">${d.name}<span class="n">${d.fields.length}</span></a>`).join('') +
+      `<a href="#${sid(s, 'types')}">Types, inputs, scalars<span class="n">${s.defs.filter((d) => !ROOTS.has(d.name) && d.kind !== 'directive').length}</span></a>` +
+      `<a href="#${sid(s, 'directives')}">Directives<span class="n">${s.defs.filter((d) => d.kind === 'directive').length}</span></a></div>`;
+    box.innerHTML = h;
+    let marked = { types: false, directives: false };
+    for (const d of s.defs) {
+      if (ROOTS.has(d.name)) {
+        const sec = el('section', 'sroot');
+        sec.id = sid(s, d.name);
+        sec.innerHTML = `<header><div class="sg"><span class="kw">type</span> <span class="tn">${d.name}</span> {</div><span class="ops"><button type="button" data-sop="open">Expand all</button><button type="button" data-sop="close">Collapse all</button></span></header>` +
+          (d.desc ? `<div class="rootd">${d.desc.html}</div>` : '');
+        for (const f of d.fields) {
+          const long = f.args.length > 3;
+          sec.append(foldEl(sid(s, d.name + '.' + f.name), `<span class="fn">${esc(f.name)}</span>${argsHtml(s, f)}: ${typeHtml(s, f.type)}`, summaryHtml(f), () => fieldBody(s, d, f)));
+        }
+        sec.append(el('div', 'sg close', '}'));
+        box.append(sec);
+        continue;
+      }
+      const which = d.kind === 'directive' ? 'directives' : 'types';
+      if (!marked[which]) {
+        marked[which] = true;
+        const hd = el('h3', 'sh', which === 'types' ? 'Types, inputs and scalars' : 'Directives');
+        hd.id = sid(s, which);
+        box.append(hd);
+      }
+      box.append(foldEl(sid(s, d.kind === 'directive' ? '@' + d.name : d.name), headLine(s, d), summaryHtml(d), () => typeBody(s, d)));
+    }
+    return box;
+  }
+  function showSchema(id) {
+    if (!schById.has(id)) id = SCH[0].id;
+    schemaShown = id;
+    for (const s of SCH) {
+      document.getElementById('schema-' + s.id).hidden = s.id !== id;
+      document.getElementById('sw-' + s.id).setAttribute('aria-pressed', s.id === id ? 'true' : 'false');
+    }
+    document.getElementById('sfile').textContent = schById.get(id).file;
+  }
+  function buildSchemaTab(sec) {
+    schemaTab = sec;
+    if (!SCH.length) { sec.append(el('p', 'cap', 'No schema document was generated.')); return; }
+    const bar = el('div', 'sbar');
+    bar.innerHTML = '<div class="sw" role="group" aria-label="Which schema">' + SCH.map((s) => `<button type="button" id="sw-${s.id}" data-schema="${s.id}">${esc(s.title)}</button>`).join('') + '</div>' +
+      '<div class="sact"><code id="sfile"></code><button type="button" id="scopy">Copy schema</button><button type="button" id="sdown">Download .graphql</button><span id="sdone" role="status"></span></div>';
+    sec.append(bar);
+    for (const s of SCH) sec.append(schemaEl(s));
+    showSchema(SCH[0].id);
+    sec.addEventListener('click', (ev) => {
+      const sw = ev.target.closest('button[data-schema]');
+      if (sw) { showSchema(sw.dataset.schema); history.replaceState(null, '', '#s-' + sw.dataset.schema); return; }
+      const op = ev.target.closest('button[data-sop]');
+      if (op) { for (const n of op.closest('.sroot').querySelectorAll(':scope > .sd')) setFold(n, op.dataset.sop === 'open'); return; }
+      if (ev.target.id === 'scopy') { copyText(schById.get(schemaShown).text); return; }
+      if (ev.target.id === 'sdown') {
+        const s = schById.get(schemaShown);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([s.text], { type: 'application/graphql' }));
+        a.download = s.file;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        said('Saved as ' + s.file);
+        return;
+      }
+      if (ev.target.closest('a')) return;
+      const row = ev.target.closest('.srow');
+      if (row && !window.getSelection().toString()) {
+        const node = row.parentNode, open = !node.classList.contains('open');
+        setFold(node, open);
+        if (open) history.replaceState(null, '', '#' + node.id);
+      }
+    });
+    sec.addEventListener('keydown', (ev) => {
+      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList && ev.target.classList.contains('srow')) { ev.target.click(); ev.preventDefault(); }
+    });
+  }
+  function said(text) {
+    const o = document.getElementById('sdone');
+    o.textContent = text;
+    setTimeout(() => { if (o.textContent === text) o.textContent = ''; }, 2500);
+  }
+  function copyText(text) {
+    const done = () => said('Copied');
+    const old = () => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.append(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+      window.__copied = text;      // what was handed to the clipboard, for a test that cannot read it
+      said(ok ? 'Copied' : 'Could not copy: use Download');
+    };
+    window.__copied = text;
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, old); else old();
+  }
+  // #s-<schema>, #s-<schema>-<Type>, #s-<schema>-<Type>.<field>
+  function schemaRoute(h) {
+    const s = SCH.filter((x) => h === 's-' + x.id || h.startsWith('s-' + x.id + '-')).sort((a, b) => b.id.length - a.id.length)[0];
+    if (!s) return false;
+    showTab('schema');
+    showSchema(s.id);
+    if (h === 's-' + s.id) { window.scrollTo(0, 0); return true; }
+    let node = document.getElementById(h);
+    if (!node) {
+      // a field of a type that is still folded: open the type, which draws its fields
+      const name = h.slice(('s-' + s.id + '-').length), dot = name.indexOf('.');
+      const parent = dot > 0 && document.getElementById(sid(s, name.slice(0, dot)));
+      if (parent && parent.classList.contains('sd')) { setFold(parent, true); node = document.getElementById(h); }
+    }
+    if (!node) return true;
+    if (node.classList.contains('sd')) setFold(node, true);
+    const fold = node.closest('.sd');
+    if (fold && fold !== node) setFold(fold, true);
+    for (const x of document.querySelectorAll('.hit')) x.classList.remove('hit');
+    node.classList.add('hit');
+    node.scrollIntoView({ block: 'start' });
+    return true;
+  }
+  function suppliedEl() {
+    const sec = el('section', 'group');
+    sec.id = 'group-supplied';
+    const cs = SCH.find((s) => /client/.test(s.id));
+    const link = (f) => (cs ? `<a class="ref" href="#${sid(cs, f)}"><code>${esc(f)}</code></a>` : `<code>${esc(f)}</code>`);
+    sec.innerHTML = `<header><h3>What other apps' client plugins supply</h3><span class="n">${D.supplied.length}</span></header>` +
+      '<p class="cap">Every call the client plugin makes to another app\'s plugin, and the fields of its results whose value is that app\'s answer (in the client plugin\'s schema: <code>Source: resolved from app.method</code>). Established by reading the code; the place of each call is given.</p>' +
+      '<div class="tw"><table><thead><tr><th>App and method</th><th>What for</th><th>Fields it supplies</th><th>Where</th></tr></thead><tbody>' +
+      D.supplied.map((r) => `<tr><td><code>${esc(r.app)}.${esc(r.method)}</code></td><td>${r.why.map(esc).join(' ')}</td><td>${r.fields.length ? r.fields.map(link).join(', ') : '<span class="nodesc">none: a command, or its answer is not put in a field</span>'}</td><td>${r.where.map((w) => `<code>${esc(w)}</code>`).join(' ')}</td></tr>`).join('') +
+      '</tbody></table></div>' + (D.contacts ? `<p class="cap"><strong>Contacts.</strong> ${esc(D.contacts)}</p>` : '');
+    return sec;
   }
 
   // ---------------------------------------------------------------- diagram
@@ -397,6 +647,23 @@
     const types = ((m.signature || '') + ' ' + (m.args || []).concat(m.fields || []).map((a) => a.type || '').join(' ')).toLowerCase();
     return { m, name: (m.names && m.names.length ? m.names.join(' ') : m.name).toLowerCase(), title: m.name.toLowerCase(), args, types, brief: (m.brief || '').toLowerCase() };
   });
+  for (const s of SCH) {
+    for (const d of s.defs) {
+      const tag = 'schema: ' + (/client/.test(s.id) ? 'client plugin' : 'chain');
+      const strip = (h) => (h || '').replace(/<[^>]+>/g, '');
+      if (!ROOTS.has(d.name)) {
+        const name = (d.kind === 'directive' ? '@' : '') + d.name;
+        index.push({ m: { id: 's-' + s.id + '-' + name, name: name, kind: '_s', tag: tag + ' ' + d.kind, brief: d.desc ? strip(d.desc.summary) : '' },
+          name: d.name.toLowerCase(), title: d.name.toLowerCase(), args: (d.fields || []).map((f) => f.name.toLowerCase()), types: (d.fields || []).map((f) => f.type).join(' ').toLowerCase(), brief: d.desc ? strip(d.desc.summary).toLowerCase() : '' });
+        continue;
+      }
+      for (const f of d.fields) {
+        index.push({ m: { id: 's-' + s.id + '-' + d.name + '.' + f.name, name: d.name + '.' + f.name, kind: '_s', tag: tag, brief: f.desc ? strip(f.desc.summary) : '' },
+          name: f.name.toLowerCase(), title: (d.name + '.' + f.name).toLowerCase(), args: f.args.map((a) => a.name.toLowerCase()),
+          types: (f.type + ' ' + f.args.map((a) => a.type).join(' ')).toLowerCase(), brief: f.desc ? strip(f.desc.summary).toLowerCase() : '' });
+      }
+    }
+  }
   function search(q) {
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length) return null;
@@ -418,7 +685,7 @@
       }
       if (ok) out.push({ e, score, why });
     }
-    out.sort((a, b) => b.score - a.score || a.e.name.length - b.e.name.length);
+    out.sort((a, b) => b.score - a.score || (a.e.m.kind === '_s') - (b.e.m.kind === '_s') || a.e.name.length - b.e.name.length);
     return out;
   }
   const q = $('q'), results = $('results');
@@ -431,7 +698,7 @@
     const shown = found.slice(0, 80);
     results.innerHTML = (shown.length ? '' : '<div class="none">Nothing matches.</div>') + shown.map((r, i) => {
       const m = r.e.m;
-      return `<a role="option" href="#${m.id}" data-i="${i}"><span class="nm">${esc(m.name)}</span><span class="badge">${KIND[m.kind]}</span><span class="why">${r.why ? `<mark>${esc(r.why)}</mark> ` : ''}${esc(m.brief || '')}</span></a>`;
+      return `<a role="option" href="#${m.id}" data-i="${i}"><span class="nm">${esc(m.name)}</span><span class="badge">${m.kind === '_s' ? esc(m.tag) : KIND[m.kind]}</span><span class="why">${r.why ? `<mark>${esc(r.why)}</mark> ` : ''}${esc(m.brief || '')}</span></a>`;
     }).join('') + (found.length > shown.length ? `<div class="none">${found.length - shown.length} more: type more letters.</div>` : '');
     active = shown.length ? 0 : -1;
     paintActive();

@@ -1055,7 +1055,8 @@ pub mod source {
 /// told it: `from` is what the app names in `request_payment`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Source {
-    /// [`source`]'s words.
+    /// What kind of place it is, in the words of [`source`]: "balance",
+    /// "sub-account" or "holding".
     pub what: String,
     /// All empty for the user's own balance.
     pub from: Address,
@@ -1831,7 +1832,7 @@ pub struct TokenFigures {
     pub token: TokenInfo,
     /// The token as it is called: "PSI", "Token #3".
     pub token_name: String,
-    /// `/token/<id>`.
+    /// The wallet's page of the token: the path `/token/<id>`.
     pub route: String,
     /// Yours, held for you, held by you: always the three, in this order.
     pub figures: Vec<Figure>,
@@ -2491,6 +2492,10 @@ interface! {
         /// `createWith(precision, max_issued, settings 16 (issuer sees
         /// all), may_proxy 0)`; without it `create(precision,
         /// max_issued)`. Own view, signed in.
+        ///
+        /// - `issuer_sees_all`: whether the token is created letting its
+        ///   issuer read every balance and every transfer of it. Given here
+        ///   or never.
         fn create_with(precision: u8, max_issued: String, issuer_sees_all: bool) -> Receipt;
         /// A NEW TOKEN WITH ITS NAME: `name` is what the user, its issuer,
         /// calls it (1 to 6 letters and digits, a letter first; written
@@ -2657,6 +2662,11 @@ interface! {
         /// balance. One action: `transfer(token, the sub-account, {user,
         /// user, 0}, amount, empty memo, no data, 0, 0)`. Refusals as
         /// `sub_deposit`. Own view, signed in.
+        ///
+        /// - `token`: the number of the token moved from the sub-account
+        ///   back into the user's balance.
+        /// - `name`: the sub-account's name.
+        /// - `amount`: how much to move.
         fn sub_withdraw(token: u32, name: String, amount: String) -> Receipt;
         /// From one of the user's sub-accounts (`from`, a name) to
         /// another (`to`). One action: `transfer(token, the one, the
@@ -2931,6 +2941,8 @@ interface! {
         /// more (read them with `my_permission`). Limits that could not
         /// be given are refused before the user is asked. Only the app
         /// the user is in asks. Another app's plugin, signed in.
+        ///
+        /// - `each`, `total`, `days`: the proposed limits, as in `allow`.
         fn request_permission(token: u32, each: String, total: String, days: u32) -> bool;
         /// The calling app asks the wallet to move `amount` of `token` from
         /// `from` (the user's: an address whose beneficiary is the user;
