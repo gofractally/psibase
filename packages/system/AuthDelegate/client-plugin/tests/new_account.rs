@@ -90,11 +90,11 @@ fn applied(host_request: u64) {
     );
 }
 
-/// A call by Home's page that the host applies: its answer and what was sent.
+/// A call as the dock makes it (the app's own view) that the host applies: its answer and what was sent.
 fn create(request: u64, name: &str, sent: &mut Vec<Sent>) -> Result<Vec<u8>, String> {
     ask(
-        "home/view",
-        "home",
+        "auth-delg/view",
+        "auth-delg",
         request,
         "new_account",
         psio::to_pssz(&(name.to_string(),)),
@@ -163,8 +163,8 @@ fn an_owner_named_by_the_caller_is_never_used() {
     start("alice");
     let mut sent = Vec::new();
     ask(
-        "home/view",
-        "home",
+        "auth-delg/view",
+        "auth-delg",
         5,
         "new_account",
         psio::to_pssz(&("shop-2026".to_string(), "mallory".to_string())),
@@ -212,29 +212,40 @@ fn each_bad_name_is_refused_in_its_words_and_nothing_is_sent() {
     assert!(sent.is_empty(), "nothing was sent for a bad name");
 }
 
-/// FAULT: an app other than Home (its page or its plugin), Home's own
-/// plugin, or a page under another app's chain of requests, has an
-/// account made in the person's name.
+/// FAULT: the rule is wider than this app's own view: Home's plugin,
+/// another app's view or plugin, or this app's view under ANOTHER app's
+/// origin, has an account made in the person's name. Or the own view (the
+/// dock's ask) is refused, so nobody can make one.
 #[test]
-fn only_homes_page_may_create() {
-    assert!(may_create("home", "home/view"));
+fn only_the_apps_own_view_may_create() {
+    // As the dock asks (the broker's `request`): admitted, and it is sent.
+    assert!(may_create("auth-delg", "auth-delg/view", "auth-delg"));
+    start("alice");
+    let mut sent = Vec::new();
+    create(19, "shop-2025", &mut sent).unwrap();
+    assert_eq!(sent.len(), 1);
+
     start("alice");
     let mut sent = Vec::new();
     for (request, (from, origin)) in [
-        ("chat/view", "chat"),
-        ("chat", "chat"),
         ("home", "home"),
-        ("chat/view", "home"),
-        ("home/view", "chat"),
-        ("auth-delg/view", "auth-delg"),
+        ("home/view", "home"),
+        ("tokens/view", "tokens"),
+        ("tokens", "tokens"),
+        ("auth-delg/view", "tokens"),
+        ("auth-delg/view", "home"),
+        ("tokens/view", "auth-delg"),
         ("auth-delg", "auth-delg"),
-        ("homex/view", "home"),
+        ("auth-delgx/view", "auth-delg"),
         ("", ""),
     ]
     .into_iter()
     .enumerate()
     {
-        assert!(!may_create(origin, from), "{from} from {origin}");
+        assert!(
+            !may_create(origin, from, "auth-delg"),
+            "{from} from {origin}"
+        );
         ask(
             from,
             origin,
@@ -246,7 +257,7 @@ fn only_homes_page_may_create() {
             .expect("an answer at once")
             .unwrap_err();
         assert!(
-            refused.contains("Only Home may create an account for you here."),
+            refused.contains("Another app may not create an account for you."),
             "{from} from {origin}: {refused}"
         );
     }
@@ -287,8 +298,8 @@ fn the_chains_refusal_is_said_in_words() {
     {
         let request = 30 + request as u64;
         ask(
-            "home/view",
-            "home",
+            "auth-delg/view",
+            "auth-delg",
             request,
             "new_account",
             psio::to_pssz(&("shop-2026".to_string(),)),
@@ -321,10 +332,10 @@ fn a_name_on_its_way_is_not_sent_twice() {
     start("alice");
     let mut sent = Vec::new();
     let body = || psio::to_pssz(&("shop-2026".to_string(),));
-    ask("home/view", "home", 40, "new_account", body());
+    ask("auth-delg/view", "auth-delg", 40, "new_account", body());
     assert!(look(40, &mut sent).is_none());
     assert_eq!(sent.len(), 1);
-    ask("home/view", "home", 41, "new_account", body());
+    ask("auth-delg/view", "auth-delg", 41, "new_account", body());
     let refused = look(41, &mut sent).unwrap().unwrap_err();
     assert!(
         refused.contains("The account shop-2026 is being created."),
@@ -333,8 +344,8 @@ fn a_name_on_its_way_is_not_sent_twice() {
     assert_eq!(sent.len(), 1, "no second transaction");
     // Another name meanwhile is its own.
     ask(
-        "home/view",
-        "home",
+        "auth-delg/view",
+        "auth-delg",
         42,
         "new_account",
         psio::to_pssz(&("shop-2027".to_string(),)),
@@ -344,13 +355,13 @@ fn a_name_on_its_way_is_not_sent_twice() {
     // The first is refused by the chain: it is no longer on its way.
     broker::reply(plugin, sent[0].request, ERROR, b"chain: no".to_vec());
     assert!(look(40, &mut sent).unwrap().is_err());
-    ask("home/view", "home", 43, "new_account", body());
+    ask("auth-delg/view", "auth-delg", 43, "new_account", body());
     assert!(look(43, &mut sent).is_none());
     assert_eq!(sent.len(), 3, "asked again after the refusal");
     // Applied: no longer on its way either.
     applied(sent[2].request);
     assert!(look(43, &mut sent).unwrap().is_ok());
-    ask("home/view", "home", 44, "new_account", body());
+    ask("auth-delg/view", "auth-delg", 44, "new_account", body());
     assert!(look(44, &mut sent).is_none());
     assert_eq!(sent.len(), 4);
 }
