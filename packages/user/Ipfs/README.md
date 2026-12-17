@@ -102,7 +102,12 @@ and `..` are refused). With no grant, `app_request` and `app_write` put ONE ques
 user in this app's own page (`/approve.html`: who asks, for how much, an amount the user can
 change) and answer `needs-user`; a refusal is kept and not asked again. With a grant a
 write is one transaction (`putChunks` if the bytes are new, `setAppPath`), sent under the
-grant: no question. For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
+grant: no question. `app_write_into(tx, path, bytes)` and `app_remove_from(tx, path)` are
+the same two, AS PART OF A TRANSACTION THE CALLING PLUGIN OPENED (`tx`: its handle): the
+actions are added to it with this plugin's word that the user allowed them (the grant, read
+from the chain just before), nothing is submitted here, and the write answers the file's
+content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothing is added
+(the write asks the user, the remove is refused). For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
 delete)`, and the two calls of the approval page.
 
 **The page**: "Apps" under the user's own files: each app, what it uses of its quota,
@@ -113,8 +118,9 @@ delete)`, and the two calls of the approval page.
   node has (a transaction can check it is stored), in ONE transaction. `tier` is in the
   calls and only `files` (0) is taken; `x-files` is refused for now.
 - THE DEFAULT (IP-O26): no size below which an app need not ask. Instead a bundled app has
-  a small default the user can see and end: today the dock (`home`), 64 KiB, set by this
-  package's install. A PROPOSAL, not the owner's decision.
+  a small default the user can see and end: today the dock (`home`), 64 KiB, and Profiles
+  (`profiles`), 128 KiB, for the person's picture, set by this package's install. A
+  PROPOSAL, not the owner's decision.
 - The book's `setAppPath` has no removal and does not make folders; here an empty id
   removes and the folders above the file are made, so that an app's write is one action.
 - An ended app's files stay and still count as the user's storage; "Stop and delete" removes

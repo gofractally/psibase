@@ -38,6 +38,9 @@ postinstall = [
     # `@<user>/apps/home/`, for the dock's one small settings file, without the user being asked. A user sees
     # it in Files' Apps list and can end it. (A proposal, not yet the owner's decision: REVISIT.md.)
     { sender = "ipfs", service = "ipfs", method = "setDefault", data = { app = "home", quota = 65536 } },
+    # PROFILES' FOLDER, BY DEFAULT (gofractally/psibase#2592): 128 KiB at `@<user>/apps/profiles/`, for the
+    # person's picture (Profiles holds it to 100 KB) and little else, without the user being asked.
+    { sender = "ipfs", service = "ipfs", method = "setDefault", data = { app = "profiles", quota = 131072 } },
 ]
 
 [dependencies]

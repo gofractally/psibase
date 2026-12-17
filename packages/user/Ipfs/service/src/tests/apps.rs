@@ -270,6 +270,8 @@ fn the_networks_default_grant_is_small_shown_and_ended_by_the_user(
         said,
         vec![
             ("home".to_string(), true, 77, false),
+            // (Profiles' folder: the network's default, which she decided nothing about.)
+            ("profiles".to_string(), true, 131072, true),
             ("shop".to_string(), true, 5000, false)
         ]
     );
@@ -278,7 +280,7 @@ fn the_networks_default_grant_is_small_shown_and_ended_by_the_user(
         &chain,
         &format!("{{ appFolders(user: \"ipfs\") {{ {FIELDS} }} }}"),
     );
-    // (Two: the one this test set, and the dock's, which the package's install sets: Cargo.toml `postinstall`.)
+    // (Three: the one this test set, and the dock's and Profiles', which the package's install sets: Cargo.toml `postinstall`.)
     let defaults: Vec<(&str, u64, bool)> = reply["data"]["appFolders"]
         .as_array()
         .unwrap()
@@ -291,7 +293,14 @@ fn the_networks_default_grant_is_small_shown_and_ended_by_the_user(
             )
         })
         .collect();
-    assert_eq!(defaults, vec![("home", 65536, true), ("shop", 1000, true)]);
+    assert_eq!(
+        defaults,
+        vec![
+            ("home", 65536, true),
+            ("profiles", 131072, true),
+            ("shop", 1000, true)
+        ]
+    );
 
     // The default taken away: who relied on it has no grant; who granted keeps theirs.
     own.setDefault(SHOP, 0).get()?;
