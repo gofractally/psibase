@@ -239,6 +239,12 @@ namespace psibase
       // The sum of the gas stated in the index requests of the transaction
       // so far. For a privileged service, in a transaction.
       std::uint64_t indexGasStated();
+      // A number no other call returns in the life of the chain
+      // (gofractally/psibase#2580): the block the run belongs to in the
+      // high half, then a byte for the database root the caller writes (0:
+      // the main state), then how many calls the block has answered before
+      // this one. For a transaction; any service.
+      std::uint64_t getSequence();
 
       // Plain files of the calling node-local service (FileStore.hpp)
       std::int32_t fileAppend(std::uint32_t name,

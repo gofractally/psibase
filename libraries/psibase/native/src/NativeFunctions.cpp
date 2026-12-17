@@ -1463,6 +1463,44 @@ namespace psibase
       return transactionContext.blockContext.indexGasStated;
    }
 
+   std::uint64_t NativeFunctions::getSequence()
+   {
+      HOST_ENTERS(getSequence);
+      // A service that was told of an abort gets no number, as it gets
+      // nothing else.
+      transactionContext.failIfAborting();
+      // The same on every node that applies the block: counted only where
+      // every node runs the same calls in the same order, which is a
+      // transaction and an index request. A query, a subjective callback
+      // and the checking of a proof run on some nodes, or apart from the
+      // block, and are refused.
+      check(!dbMode.isSubjective && dbMode.isSync, Cause::refused,
+            "getSequence can only be called by a transaction");
+      // The block context is the caller's own: the block's for a
+      // transaction, the index thread's for an index request, so each
+      // database root counts apart and neither moves the other's count.
+      auto& block = transactionContext.blockContext;
+      // No number is given twice: the count never wraps within a block.
+      check(block.sequenceCount <= maxSequenceCount, Cause::refused,
+            "getSequence: the block has no more sequence numbers");
+      const std::uint64_t count = block.sequenceCount++;
+      // The root: 0 for the main state, which is all a transaction writes;
+      // for an index request the number of the events database its thread
+      // writes.
+      const std::uint64_t root = dbMode.indexThread ? *dbMode.indexThread : 0;
+      // The high half is the block's time in whole seconds: the block being
+      // produced or applied for a transaction, the block whose events are
+      // being indexed for an index request (the thread's block context is
+      // given that block's time). A block's time is a whole second later
+      // than its parent's (BlockContext::start), so the count, which begins
+      // again in every block, never meets the same high half twice.
+      const auto seconds = std::chrono::duration_cast<Seconds>(
+                               block.current.header.time.time_since_epoch())
+                               .count();
+      return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(seconds)) << 32) |
+             (root << 24) | count;
+   }
+
    void NativeFunctions::setMaxCpuTime(uint64_t nanoseconds)
    {
       HOST_ENTERS(setMaxCpuTime);

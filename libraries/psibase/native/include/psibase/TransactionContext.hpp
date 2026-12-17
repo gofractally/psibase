@@ -66,6 +66,9 @@ namespace psibase
       // it emitted is forgotten, like its writes.
       BlockContext::EventMark eventStart      = {};
       UiEventBlock::Mark      streamStart     = {};
+      // The block's count of sequence numbers when this context began
+      // (getSequence): put back with the events if it ends by an exception.
+      std::uint32_t sequenceStart = 0;
       int                       uncaughtAtStart = 0;
 
       // Whether this context keeps a trace (SystemContext::trace)

@@ -79,6 +79,8 @@ namespace psibase
           // A hash: sha256Byte for each byte of its input, not hostByte,
           // and nothing for the 32 bytes it writes
           {"sha256", charged(hostCall)},
+          // A sequence number of the thread's own root (no bytes)
+          {"getSequence", charged(hostCall)},
           // Everything else: other services, the clock, chance, this
           // node's own limits and stores, the network, and the events a
           // transaction makes (no database by its number, whatever the
