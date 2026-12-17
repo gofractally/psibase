@@ -19,7 +19,9 @@ await step(c, `${C} signs up with a passkey that gives no secret: after the user
     await toFirstScreen(page);
     check((await passwordFieldsAt(page)) === "", "the first screen has a password field");
     const did = await signUp(c, C);
-    check(did.join() === "provider-page,name,keep-password", `the visitor had to: ${did.join(", ")}`);
+    // (As sign-in-flow.mjs holds a sign-up: the sign-up service's page, the invite's page for the name, then here the
+    // password shown once, and on to the app. A provider with a page of its own adds "provider-page".)
+    check(did.filter((d) => d !== "provider-page").join() === "how,name,keep-password,to-app,continue", `the visitor had to: ${did.join(", ")}`);
     check(c.keepForm.name === C && c.keepForm.readOnly && c.keepForm.autocomplete === "new-password", `the form: ${JSON.stringify(c.keepForm)}`);
     check(/^[0-9a-f]{128}$/.test(c.password ?? ""), "the password is not in the form a manager is told to save");
     check(c.visited.some((u) => new URL(u).host === VAULT_HOST && u.includes("/passkey.html")), "the password was not shown on the vault's page");
