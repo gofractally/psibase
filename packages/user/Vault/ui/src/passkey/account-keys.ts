@@ -1,29 +1,47 @@
-// Key derivation for passkey accounts (gofractally/psibase#2275, section 4).
-// Suite 2. Every input is fixed-width binary.
+// Key derivation for passkey accounts (gofractally/psibase#2275, section 4; gofractally/psibase#2554).
+// Suite 3. Every input is fixed-width binary; every result of H is 64 bytes.
 //
-//   H(purpose, fields...) = SHA-256( u32le(2) || u8(purpose) || chainId[32] || fields... )
+//   H(purpose, fields...) = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields... )
 //
-//   root          = H(1, prfOutput[32])
-//   guest secret  = scalar(H(2, root[32], counter u8))
-//   owner secret  = scalar(H(3, root[32], account u64le, ownerSeq u64le, counter u8))
-//   active secret = scalar(H(4, ownerSecret[32], account u64le, activeSeq u64le, counter u8))
-//   list locator  = H(5, root[32])        list key = H(6, root[32])
+//   passkey secret = out1[32] || out2[32]: the passkey's two answers, to `prfInputs()`, of ONE use of it
+//   root          = H(1, passkeySecret[64])                                64 bytes
+//   owner seed    = H(3, root[64],      account u64le, ownerSeq  u64le)    64 bytes
+//   active seed   = H(4, ownerSeed[64], account u64le, activeSeq u64le)    64 bytes
+//   guest seed    = H(2, root[64])                                         64 bytes
+//   type seed     = H(9, seed[64], typeLabel u64le)                        64 bytes: ONE seed's key of ONE type.
+//                   `typeLabel` is the account number of the service that verifies keys of the type (`VERIFIER`)
+//   private key   = the type's own rule, from the type seed alone (signer-rules.ts)
 //
-// scalar(): the 32 bytes as a big-endian integer d; the counter starts at 0
-// and increases until 1 <= d < n (secp256k1), so every result is a valid
-// private key. `account` is the account's binary number, not its name.
+//   The root's other uses, each the LEADING 32 BYTES of its H:
+//   list locator  = H(5, root[64])[0..32]            list key     = H(6, root[64])[0..32]
+//   vault wrap    = H(7, root[64], account u64le)[0..32]
+//   vault secret  = H(8, root[64], account u64le)[0..32]     (P: derive.ts and the app keys start from it)
 //
-// The root and the owner secret exist only while a passkey prompt is being
+// `account` is the account's binary number, not its name. An account's keys and the guest key are secp256k1 keys
+// today: type seed under `VERIFIER.k1`, then signer-rules.ts `secp256k1PrivateKey`.
+//
+// The root and the owner seed exist only while a passkey prompt is being
 // acted on. Nothing in this module stores anything.
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha256";
+import { sha512 } from "@noble/hashes/sha512";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-export const SUITE = 2;
+import { secp256k1PrivateKey } from "./signer-rules";
 
-/** The PRF input is constant, so one passkey always gives one root per network. */
-export const prfInput = (): Uint8Array =>
-    utf8ToBytes("psibase/prf/application-key/v1");
+export const SUITE = 3;
+
+/** How long a passkey's secret, a root and every seed are. */
+export const WIDE = 64;
+
+/**
+ * The passkey's two PRF inputs: constant, so one passkey always gives one root per network. Both are asked of the
+ * passkey in ONE use of it (WebAuthn's `prf` extension, `eval.first` and `eval.second`).
+ */
+export const prfInputs = (): { first: Uint8Array; second: Uint8Array } => ({
+    first: utf8ToBytes("psibase/prf/application-key/v1"),
+    second: utf8ToBytes("psibase/prf/application-key/v1/2"),
+});
 
 const PURPOSE = {
     root: 1,
@@ -34,6 +52,7 @@ const PURPOSE = {
     listKey: 6,
     vaultWrap: 7,
     vaultSecret: 8,
+    typeSeed: 9,
 } as const;
 
 const u32le = (v: number) => {
@@ -54,7 +73,7 @@ const need = (bytes: Uint8Array, n: number, what: string) => {
 };
 
 const H = (chainId: Uint8Array, purpose: number, ...fields: Uint8Array[]) =>
-    sha256(
+    sha512(
         concatBytes(
             u32le(SUITE),
             Uint8Array.of(purpose),
@@ -63,60 +82,115 @@ const H = (chainId: Uint8Array, purpose: number, ...fields: Uint8Array[]) =>
         ),
     );
 
-const scalar = (chainId: Uint8Array, purpose: number, ...fields: Uint8Array[]) => {
-    for (let counter = 0; counter < 256; ++counter) {
-        const candidate = H(chainId, purpose, ...fields, Uint8Array.of(counter));
-        const d = BigInt("0x" + bytesToHex(candidate));
-        if (d >= 1n && d < secp256k1.CURVE.n) return candidate;
-    }
-    throw new Error("Key derivation failed");
+/** A use of the root that is a 32-byte secret or locator: the leading 32 bytes of its H; the rest is wiped. */
+const leading32 = (wide: Uint8Array): Uint8Array => {
+    const out = wide.slice(0, 32);
+    wide.fill(0);
+    return out;
 };
 
-export const rootFrom = (chainId: Uint8Array, prfOutput: Uint8Array) =>
-    H(chainId, PURPOSE.root, need(prfOutput, 32, "passkey secret"));
+/** `passkeySecret`: the passkey's two answers, the first then the second (passkey.ts `bothOutputs`). */
+export const rootFrom = (chainId: Uint8Array, passkeySecret: Uint8Array) =>
+    H(chainId, PURPOSE.root, need(passkeySecret, WIDE, "passkey secret"));
 
 /**
  * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options").
- * The 32 bytes typed STAND WHERE THE PASSKEY'S SECRET STANDS: they are the input of `rootFrom`, so one secret key,
- * like one passkey, gives a root of its own on every network, and there is one derivation, not two.
- *
- * THIS ONE LINE IS THE WHOLE CHOICE. Were the bytes typed to be the root itself (what `rootFrom` gives, which is
- * one network's), it would read `(_chainId, typed) => need(typed, 32, "secret key").slice()`, and nothing else
- * would change.
+ * The 64 bytes typed STAND WHERE THE PASSKEY'S TWO ANSWERS STAND: they are the input of `rootFrom`, so one secret
+ * key, like one passkey, gives a root of its own on every network, and there is one derivation, not two.
  */
 export const rootFromSecretKey: typeof rootFrom = rootFrom;
-export const guestSecret = (chainId: Uint8Array, root: Uint8Array) =>
-    scalar(chainId, PURPOSE.guest, need(root, 32, "root"));
-export const ownerSecret = (
+
+export const ownerSeed = (
     chainId: Uint8Array,
     root: Uint8Array,
     account: bigint,
     ownerSeq: bigint,
 ) =>
-    scalar(
+    H(
         chainId,
         PURPOSE.owner,
-        need(root, 32, "root"),
+        need(root, WIDE, "root"),
         u64le(account),
         u64le(ownerSeq),
     );
-export const activeSecret = (
+export const activeSeed = (
     chainId: Uint8Array,
     owner: Uint8Array,
     account: bigint,
     activeSeq: bigint,
 ) =>
-    scalar(
+    H(
         chainId,
         PURPOSE.active,
-        need(owner, 32, "owner secret"),
+        need(owner, WIDE, "owner seed"),
         u64le(account),
         u64le(activeSeq),
     );
+
+/** One seed's key of one type: `typeLabel` is the account number of the type's verify service (`VERIFIER`). */
+export const typeSeed = (chainId: Uint8Array, seed: Uint8Array, typeLabel: bigint) =>
+    H(chainId, PURPOSE.typeSeed, need(seed, WIDE, "seed"), u64le(typeLabel));
+
+/** The secp256k1 private key (32 bytes) of a seed: its type seed under `VERIFIER.k1`, by that type's rule. */
+const k1KeyOf = (chainId: Uint8Array, seed: Uint8Array): Uint8Array => {
+    const type = typeSeed(chainId, seed, VERIFIER.k1);
+    try {
+        return secp256k1PrivateKey(type);
+    } finally {
+        type.fill(0);
+    }
+};
+
+/** The guest key: the root's one use that signs. A secp256k1 private key, 32 bytes. */
+export const guestSecret = (chainId: Uint8Array, root: Uint8Array) => {
+    const seed = H(chainId, PURPOSE.guest, need(root, WIDE, "root"));
+    try {
+        return k1KeyOf(chainId, seed);
+    } finally {
+        seed.fill(0);
+    }
+};
+
+/** The account's owner private key (secp256k1, 32 bytes). */
+export const ownerSecret = (
+    chainId: Uint8Array,
+    root: Uint8Array,
+    account: bigint,
+    ownerSeq: bigint,
+) => {
+    const seed = ownerSeed(chainId, root, account, ownerSeq);
+    try {
+        return k1KeyOf(chainId, seed);
+    } finally {
+        seed.fill(0);
+    }
+};
+
+/**
+ * The account's active private key (secp256k1, 32 bytes). It comes from the owner SEED, which is made here from
+ * the root and wiped: an owner private key does not lead to it.
+ */
+export const activeSecret = (
+    chainId: Uint8Array,
+    root: Uint8Array,
+    account: bigint,
+    ownerSeq: bigint,
+    activeSeq: bigint,
+) => {
+    const owner = ownerSeed(chainId, root, account, ownerSeq);
+    const seed = activeSeed(chainId, owner, account, activeSeq);
+    try {
+        return k1KeyOf(chainId, seed);
+    } finally {
+        owner.fill(0);
+        seed.fill(0);
+    }
+};
+
 export const listLocator = (chainId: Uint8Array, root: Uint8Array) =>
-    H(chainId, PURPOSE.listLocator, need(root, 32, "root"));
+    leading32(H(chainId, PURPOSE.listLocator, need(root, WIDE, "root")));
 export const listKey = (chainId: Uint8Array, root: Uint8Array) =>
-    H(chainId, PURPOSE.listKey, need(root, 32, "root"));
+    leading32(H(chainId, PURPOSE.listKey, need(root, WIDE, "root")));
 
 /**
  * The key an account's vault secret is wrapped under
@@ -124,18 +198,19 @@ export const listKey = (chainId: Uint8Array, root: Uint8Array) =>
  * nothing else of what the passkey unlocked.
  */
 export const vaultWrapKey = (chainId: Uint8Array, root: Uint8Array, account: bigint) =>
-    H(chainId, PURPOSE.vaultWrap, need(root, 32, "root"), u64le(account));
+    leading32(H(chainId, PURPOSE.vaultWrap, need(root, WIDE, "root"), u64le(account)));
 
 /**
  * THE VAULT SECRET V OF AN ACCOUNT, FROM ITS PASSKEY (decided 2026-12-10; the
- * Vault's README, "V comes from the passkey"): H(8, root, account). The same
+ * Vault's README, "V comes from the passkey"): the leading 32 bytes of
+ * H(8, root, account). The same
  * on every device that has the passkey, with nothing fetched from anywhere.
  * A vault made from now on has this as its V; a vault from before keeps the
  * V it has and holds this beside it (session.ts `openWith`). Made where the
  * wrap key is made, while the passkey's prompt is up, and wiped with it.
  */
 export const vaultSecretOf = (chainId: Uint8Array, root: Uint8Array, account: bigint) =>
-    H(chainId, PURPOSE.vaultSecret, need(root, 32, "root"), u64le(account));
+    leading32(H(chainId, PURPOSE.vaultSecret, need(root, WIDE, "root"), u64le(account)));
 
 // ------------------------------------------------- account name -> number
 // As psibase::AccountNumber (NameEncoder<u64, 10>{36}): at most 10 characters.
@@ -179,6 +254,19 @@ export const accountNumber = (name: string): bigint => {
     if (!allowsEnd) return 0n;
     return result << 8n;
 };
+
+/**
+ * THE KEY TYPES: each is named by the account number of the service that verifies its keys, and that number is the
+ * type's label in `typeSeed`.
+ */
+export const VERIFIER = {
+    /** secp256k1 */
+    k1: accountNumber("verify-k1"),
+    /** P-256 */
+    r1: accountNumber("verify-r1"),
+    /** P-384 */
+    p384: accountNumber("verify-384"),
+} as const;
 
 // ------------------------------------------------------------------ keys
 
@@ -285,7 +373,7 @@ export const accountKeys = (
     const account = accountNumber(name);
     if (account === 0n) throw new Error(`${name} is not a valid account name.`);
     const owner = ownerSecret(chainId, root, account, ownerSeq);
-    const active = activeSecret(chainId, owner, account, activeSeq);
+    const active = activeSecret(chainId, root, account, ownerSeq, activeSeq);
     try {
         return {
             owner: { key: publicKeyHex(owner), seq: ownerSeq.toString() },

@@ -110,8 +110,8 @@ mod service {
     /// of 3 to 32 small letters, digits and hyphens. `picture`: the binary
     /// content id (36 bytes) of a file kept in Files, as hex; empty for
     /// none. `accent`: a hue, 0 to 359. `admins`: in the order they were
-    /// set. `public` is true and `keeper` is what was given: neither has
-    /// any behaviour yet.
+    /// set. `public` is true and `keeper` is what was given.
+    // (`public` and `keeper`: neither has any behaviour yet.)
     #[derive(psio::GraphqlObject)]
     pub struct Room {
         pub name: String,
@@ -405,8 +405,9 @@ mod service {
         }
 
         /// `user`'s mail that it has not acknowledged and whose time has
-        /// not run out (see the top of this file), oldest first (by id).
+        /// not run out, oldest first (by id).
         /// The user only.
+        // (When a mail's time runs out: see the top of this file.)
         ///
         /// A page has at most `first` mails (50 at most, 25 if not given)
         /// and at most 256 KiB of bodies. `pageInfo.endCursor` is where the
@@ -728,7 +729,7 @@ mod service {
         let status = status();
         let now = status
             .as_ref()
-            .map_or(0, |status| (status.current.time.ticks() / 1_000_000) as u32);
+            .map_or(0, |status| status.current.time.ticks());
         let head_block = status
             .and_then(|status| status.head)
             .map_or(0, |head| head.header.blockNum);

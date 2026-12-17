@@ -6,7 +6,8 @@ import {
 
 import { zAccountNumber } from "@shared/lib/schemas/account";
 
-/** psibase emits timestamps like 2026-09-08T20:31:15.000000Z (6 fractional digits). */
+/** psibase emits timestamps like 2026-09-08T20:31:15.000000Z (6 fractional digits); a
+ *  block's time has no fraction (2026-09-08T20:31:15Z). Both are read. */
 export const parseChainTime = (time: string): Date => {
     const trimmed = time.replace(/\.(\d{3})\d*Z$/, ".$1Z");
     return new Date(trimmed);

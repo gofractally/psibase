@@ -135,4 +135,8 @@ export {
     CLIENT_HOST_ANSWERS,
     type ClientHostAnswer,
     isClientHostReady,
+    LIVE_QUERY_MAX_BYTES,
+    LIVE_ITEM_MAX_BYTES,
+    isBytes,
+    isLiveItem,
 } from "./client-plugin";

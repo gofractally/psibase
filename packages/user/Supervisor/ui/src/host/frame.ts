@@ -499,6 +499,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
                 },
                 event.origin,
+                // (A live query's answer is bytes: handed over to the page's window, not copied.)
+                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : [],
             );
         if (request.action === "open") {
             if (pages.has(key)) return;
@@ -722,6 +724,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const found = user && legacy.preferences ? await legacy.preferences(user, tokenOf(page.origin, user)).catch(() => undefined) : undefined;
             if (page.closed || page.user !== user) return;
             return post(found ? { kind: "user-preferences", id: request.id, ok: true, preferences: found } : { kind: "user-preferences", id: request.id, ok: false });
+        }
+        if (request.action === "live") {
+            // A LIVE QUERY ON THE PAGE'S OWN APP'S PLUGIN: which app is this frame's word (the channel it made from
+            // the origin that posted), as for a call; the message names none. The query is bytes, passed as they are.
+            if (page.host) page.host.live(page.channel, request.id, request.query);
+            else post({ kind: "live-end", id: request.id, message: "the host could not start" });
+            return;
+        }
+        if (request.action === "live-stop") {
+            page.host?.liveStop(page.channel, request.id);
+            return;
         }
         if (request.action === "network-name") {
             if (page.host) page.host.networkName(page.channel, request.id);

@@ -953,13 +953,13 @@ impl Query {
         )
     }
 
-    /// INTERIM: this and `candles` read the node's history through
-    /// r-events' `sqlQuery` and the events service's index rows
-    /// (`exchange::trades`, `exchange::candles`), the path the REST
-    /// endpoints used. It is replaced when the events' typed history can
-    /// be read over pql. Until then the only paging promised is what any
-    /// history reader can keep: newest first, older rows after a cursor.
-    ///
+    // INTERIM: this and `candles` read the node's history through
+    // r-events' `sqlQuery` and the events service's index rows
+    // (`exchange::trades`, `exchange::candles`), the path the REST
+    // endpoints used. It is replaced when the events' typed history can
+    // be read over pql. Until then the only paging promised is what any
+    // history reader can keep: newest first, older rows after a cursor.
+    //
     /// A market's executions, the newest first, from the node's history
     /// (which a node may prune). `first` rows after `after` are older
     /// ones; with `before`, only those newer than that cursor. This list
@@ -1188,10 +1188,10 @@ impl Query {
     /// every payout owed (`collect`) of
     /// theirs, in that order and each in the order of its own list, with
     /// the amounts in the market's two tokens, which may be nothing. Read
-    /// from its start only: `first` rows after `after`. Each row is a few
-    /// point reads; whether the ledger still holds the book's funds is not
-    /// asked here (an action against a short book is refused in the
-    /// service's words). The user only.
+    /// from its start only: `first` rows after `after`. The user only.
+    // Each row is a few point reads; whether the ledger still holds the
+    // book's funds is not asked here (an action against a short book is
+    // refused in the service's words).
     async fn claims(
         &self,
         user: AccountNumber,

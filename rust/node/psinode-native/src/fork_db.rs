@@ -814,7 +814,7 @@ fn of_the_past(info: &BlockInfo) -> bool {
     let now = crate::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as i64);
-    old_enough(info.header.time.ticks(), now)
+    old_enough(crate::block_context::block_micros(info.header.time), now)
 }
 
 /// A block made at `block_micros` is of the past at `now_micros`. (The
@@ -1036,7 +1036,7 @@ fn published_block(
         block_num: header.blockNum,
         block_id: *id,
         previous: header.previous,
-        time_us: header.time.ticks(),
+        time_us: crate::block_context::block_micros(header.time),
         producer: header.producer,
         commit_num: header.commitNum,
         events,

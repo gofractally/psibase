@@ -204,6 +204,7 @@ namespace psibase
       assert(blockContext.writer || dbMode.isReadOnly());
       eventStart      = blockContext.eventCount;
       streamStart     = blockContext.streamedEvents();
+      sequenceStart   = blockContext.sequenceCount;
       uncaughtAtStart = std::uncaught_exceptions();
    }
 
@@ -212,6 +213,7 @@ namespace psibase
       if (std::uncaught_exceptions() > uncaughtAtStart)
       {
          blockContext.rollbackEvents(eventStart, streamStart);
+         blockContext.sequenceCount = sequenceStart;
          // For failTrace: the failure in flight is a service's own abort
          if (serviceAbort)
             transactionTrace.cause = 0;

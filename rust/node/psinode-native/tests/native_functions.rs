@@ -1120,3 +1120,111 @@ fn a_transactions_claim_that_names_no_service_is_refused() {
     }
     assert_eq!(cases, 2);
 }
+
+/// A service that calls `getSequence` once.
+const SEQUENCE_WAT: &str = r#"
+(module
+  (import "env" "getSequence" (func $getSequence (result i64)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (drop (call $getSequence))))
+"#;
+
+/// `getSequence` (gofractally/psibase#2580) by the kind of run: a
+/// transaction and a trial run may call it, a query, a callback and proof
+/// verification may not; and the call that would pass 2^24 - 1 for a
+/// block fails.
+#[test]
+fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
+    use psinode_native::native_functions::MAX_SEQUENCE_COUNT;
+    let mut chain = Chain::with("sequence", None, &wat::parse_str(SEQUENCE_WAT).unwrap())
+        .unwrap_or_else(|e| panic!("genesis: {e}"));
+    // (a verify service, so that it runs in proof verification at all;
+    // in a transaction it may call like any other)
+    chain.set_privileged(true);
+    let run = |bc: &Rc<BlockContext>, mode: DbMode| -> Option<String> {
+        let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::from("run"),
+                rawData: Vec::new(),
+            },
+        )
+        .err()
+        .map(|e| e.what())
+    };
+    const REFUSED: &str = "getSequence can only be called by a transaction";
+    let bc = chain.block();
+    for (name, mode, expected) in [
+        ("transaction", DbMode::transaction(), None),
+        ("speculative", DbMode::speculative(), None),
+        ("rpc", DbMode::rpc(), Some(REFUSED)),
+        ("callback", DbMode::callback(), Some(REFUSED)),
+        ("verify", DbMode::verify(), Some(REFUSED)),
+    ] {
+        assert_eq!(run(&bc, mode).as_deref(), expected, "{name}");
+    }
+    // Only the two calls that were answered counted
+    assert_eq!(bc.sequence_count.get(), 2);
+    // The last number of a block, and the call after it
+    bc.sequence_count.set(MAX_SEQUENCE_COUNT);
+    assert_eq!(run(&bc, DbMode::transaction()), None);
+    assert_eq!(
+        run(&bc, DbMode::transaction()).as_deref(),
+        Some("getSequence: the block has no more sequence numbers")
+    );
+    // A new block counts from 0
+    assert_eq!(chain.block().sequence_count.get(), 0);
+}
+
+/// The time of a block (gofractally/psibase#2580, gofractally/psibase#2581):
+/// later than its parent's, so no two blocks have the same second, which
+/// is what `getSequence` numbers by, and at most 2^32 - 2 seconds since
+/// 1970.
+#[test]
+fn a_blocks_time_is_later_than_its_parents_and_within_range() {
+    let mut chain = Chain::new("block-time");
+    // (a block's time is a whole number of seconds from 0, so the chain is
+    // taken on until its head has a second before it: a time earlier than
+    // the parent's has to be one a block can be given)
+    while chain.block().current.borrow().header.time.ticks() < 3 {
+        let bc = chain.block();
+        chain.finish(bc);
+    }
+    // (a block without a time is one second after its parent)
+    let next = chain.block().current.borrow().header.time;
+    assert!(next.ticks() >= 3);
+    let start_at = |time: psibase::BlockTime| -> Option<String> {
+        let bc = BlockContext::new(
+            &chain.system_context,
+            chain.revision.clone(),
+            chain.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(Some(time), AccountNumber::default(), 0, 0)
+            .err()
+            .map(|e| e.what())
+    };
+    let start = |seconds_offset: i64| -> Option<String> {
+        start_at(
+            psibase::block_time_from_seconds(i64::from(next.ticks()) + seconds_offset).unwrap(),
+        )
+    };
+    assert_eq!(start(0), None);
+    assert_eq!(start(5), None);
+    // In its parent's second, and before it
+    assert_eq!(start(-1).as_deref(), Some("block is in the past"));
+    assert_eq!(start(-2).as_deref(), Some("block is in the past"));
+    // The last time a block can have is 2^32 - 2 seconds
+    assert_eq!(
+        start_at(psibase::BlockTime::from_ticks(u32::MAX)).as_deref(),
+        Some("a block's time must be within 1970 to 2106")
+    );
+    assert_eq!(start_at(psibase::BlockTime::from_ticks(u32::MAX - 1)), None);
+}

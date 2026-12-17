@@ -274,8 +274,14 @@ fn extension_results(credential: &Credential, public_key: &Value) -> Result<Valu
         .is_some_and(|p| !p.is_null())
     {
         let mut prf_out = json!({ "enabled": true });
+        // One answer for each input asked, in the one ceremony: `second`
+        // only where a second input was asked with the first.
         if let Some(input) = bytes_at(public_key, &["extensions", "prf", "eval", "first"])? {
-            prf_out["results"] = json!({ "first": b64(&prf(credential, &input)) });
+            let mut answers = json!({ "first": b64(&prf(credential, &input)) });
+            if let Some(input) = bytes_at(public_key, &["extensions", "prf", "eval", "second"])? {
+                answers["second"] = json!(b64(&prf(credential, &input)));
+            }
+            prf_out["results"] = answers;
         }
         results.insert("prf".to_string(), prf_out);
     }
@@ -727,7 +733,10 @@ mod tests {
         }
     }
 
+    // The two inputs the vault's page asks in one use of a passkey
+    // (packages/user/Vault/ui/src/passkey/account-keys.ts `prfInputs`).
     const PRF_INPUT: &[u8] = b"psibase/prf/application-key/v1";
+    const PRF_INPUT_2: &[u8] = b"psibase/prf/application-key/v1/2";
 
     fn creation(user: &str) -> Value {
         json!({
@@ -735,7 +744,7 @@ mod tests {
             "user": { "id": b64(user.as_bytes()), "name": user, "displayName": user },
             "challenge": b64(&[7; 32]),
             "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }, { "type": "public-key", "alg": -257 }],
-            "extensions": { "prf": { "eval": { "first": b64(PRF_INPUT) } }, "largeBlob": { "support": "preferred" } },
+            "extensions": { "prf": { "eval": { "first": b64(PRF_INPUT), "second": b64(PRF_INPUT_2) } }, "largeBlob": { "support": "preferred" } },
         })
     }
 
@@ -743,7 +752,7 @@ mod tests {
         json!({
             "challenge": b64(&[9; 32]),
             "allowCredentials": allow.iter().map(|id| json!({ "type": "public-key", "id": id })).collect::<Vec<_>>(),
-            "extensions": { "prf": { "eval": { "first": b64(PRF_INPUT) } }, "largeBlob": blob },
+            "extensions": { "prf": { "eval": { "first": b64(PRF_INPUT), "second": b64(PRF_INPUT_2) } }, "largeBlob": blob },
         })
     }
 
@@ -764,6 +773,12 @@ mod tests {
         assert_eq!(made["extensions"]["largeBlob"]["supported"], true);
         let secret = un64(&made["extensions"]["prf"]["results"]["first"]);
         assert_eq!(secret.len(), 32);
+        // BOTH inputs are answered in the one ceremony, each with its own
+        // 32 bytes. (The fault: a device that answers the first input only,
+        // which the vault's page refuses.)
+        let second = un64(&made["extensions"]["prf"]["results"]["second"]);
+        assert_eq!(second.len(), 32);
+        assert_ne!(second, secret);
 
         // The attested data: the relying party is the page's host, the user
         // was present and verified, the key is the one `publicKey` gives.
@@ -794,6 +809,21 @@ mod tests {
         assert_eq!(used["id"], id);
         assert_eq!(un64(&used["userHandle"]), b"alice@00");
         assert_eq!(un64(&used["extensions"]["prf"]["results"]["first"]), secret);
+        assert_eq!(
+            un64(&used["extensions"]["prf"]["results"]["second"]),
+            second
+        );
+        // (One input asked: one answer, and no `second`.)
+        let mut one = request(&[&id], json!({ "read": true }));
+        one["extensions"]["prf"]["eval"] = json!({ "first": b64(PRF_INPUT) });
+        let alone = a.handle(&origin(), "get", &one).unwrap();
+        assert_eq!(
+            un64(&alone["extensions"]["prf"]["results"]["first"]),
+            secret
+        );
+        assert!(alone["extensions"]["prf"]["results"]
+            .get("second")
+            .is_none());
         let key = VerifyingKey::from_sec1_bytes(&spki[26..]).unwrap();
         let mut signed = un64(&used["authenticatorData"]);
         assert_eq!(signed[32], FLAG_USER_PRESENT | FLAG_USER_VERIFIED);

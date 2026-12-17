@@ -4013,6 +4013,7 @@ dependencies = [
  "hmac",
  "k256",
  "p256",
+ "p384",
  "pbkdf2",
  "psibase_app_keys",
  "psibase_names",

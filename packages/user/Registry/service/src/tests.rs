@@ -4,7 +4,7 @@ mod tests {
     use constants::app_status;
     use constants::MAX_NAME_SIZE;
     use psibase::services::http_server;
-    use psibase::{account, ChainEmptyResult, Push, TimePointUSec};
+    use psibase::{account, ChainEmptyResult, Push};
     use serde_json::{json, Value};
     use service::AppMetadata;
 
@@ -12,7 +12,7 @@ mod tests {
         AppMetadata {
             account_id: account!("cooking"),
             status: app_status::DRAFT,
-            created_at: TimePointUSec::from_ticks(0),
+            created_at: psibase::BlockTime::from_ticks(0),
             name: "Super Cooking App".to_string(),
             short_desc: "Alice's Cooking App".to_string(),
             long_desc: "Super cooking app".to_string(),

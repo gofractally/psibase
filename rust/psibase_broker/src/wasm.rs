@@ -38,7 +38,28 @@
 //!                                      the next time
 //!   listen(app)                        a view of `app` is attached: its events come out
 //!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
-//!                                      `request` in the outcome is the number its reply carries
+//!                                      `request` in the outcome is the number its reply carries.
+//!                                      A plugin of contract 2 may answer more than once: each
+//!                                      answer but the last has `method` "next", and the request
+//!                                      stays open until one that has not, or until
+//!   cancel(app, request, now) -> out   the view of `app` lets go of the request `call` or `live`
+//!                                      numbered `request`: nothing more comes for it, and the
+//!                                      plugin that serves it is told
+//!   live(app, query, now) -> out       (app: ptr, len of text; query: ptr, len of BYTES) a view of
+//!                                      `app` opens a live query on its own app's plugin, which
+//!                                      must be of contract 2: `query` is the bytes the page
+//!                                      prepared, passed as they are (the crate's `live`).
+//!                                      `request` in the outcome numbers its answers. Each answer
+//!                                      comes in `outside` with `method` "next" and `live`:
+//!                                      `{ "block", "pending", "ptr", "len" }`, where ptr and len
+//!                                      are the answer's BYTES in this module's memory, valid
+//!                                      until the next call; its end with `method` "ok" (the
+//!                                      plugin ended it) or "error" (json: the words). The query
+//!                                      has a request's time until its first answer and none
+//!                                      after; it ends by `cancel`
+//!   member_contract(member, contract)  before `add_plugin`: what the module the host numbered
+//!                                      `member` gave from its export `contract`. A host that
+//!                                      never says is taken to run modules of contract 1.
 //!   host_reply(id, method, json, now) -> out   the answer to a host call: `method` is "ok",
 //!                                      "error" (json: a string) or "next"; json is the
 //!                                      result by the host interface's schema
@@ -48,7 +69,7 @@
 //!     "request": number,
 //!     "hostCalls": [{ "id", "from", "app", "origin", "root", "own", "method", "json", "notification",
 //!                     "confirm", "under": string|null, "fuel": number }],
-//!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json" }],
+//!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json", "live": {..}|null }],
 //!     "log": [string], "nextDeadline": number (0: none) }
 //! ```
 //!
@@ -80,8 +101,9 @@
 //! answered "no client plugin"; the host may add it and the caller retry.
 
 use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
+use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
-use psibase_client_plugin::envelope::{view_address, Envelope, ERROR};
+use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psio::JsonText;
 use std::cell::RefCell;
@@ -96,9 +118,13 @@ extern "C" {
 struct Member(u32);
 
 thread_local! {
+    /// What the host said each module declared (`member_contract`).
+    static CONTRACTS: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
     static SENT: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
     static STATE: RefCell<Option<State>> = RefCell::new(None);
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+    /// The bytes of the live answers of the outcome given last (`LiveItemOut`).
+    static ANSWERS: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
 }
 
 impl ModuleIo for Member {
@@ -115,6 +141,11 @@ impl ModuleIo for Member {
             .filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok())
             .collect())
     }
+    fn contract(&self) -> u32 {
+        CONTRACTS
+            .with(|c| c.borrow().get(&self.0).copied())
+            .unwrap_or(psibase_client_plugin::CONTRACT)
+    }
 }
 
 struct State {
@@ -130,6 +161,8 @@ struct State {
     /// by id. A host that answers one with an error did not show the view,
     /// and the presentation is ended for it (`host_reply`).
     presenting: HashMap<u64, (String, String)>,
+    /// The live queries pages have open.
+    live: LiveCalls,
 }
 
 #[derive(Default, JsonText)]
@@ -169,6 +202,19 @@ struct OutsideOut {
     in_reply_to: Option<u64>,
     method: String,
     json: String,
+    /// An answer of a live query (`live`): then `method` is "next".
+    live: Option<LiveItemOut>,
+}
+
+/// One answer of a live query: `ptr`, `len` are its bytes in this module's
+/// memory, until the next call.
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct LiveItemOut {
+    block: u32,
+    pending: bool,
+    ptr: u32,
+    len: u32,
 }
 
 #[derive(Default, JsonText)]
@@ -264,11 +310,45 @@ impl State {
     }
 
     fn outside(&mut self, message: Outside) -> OutsideOut {
+        if let Some(out) = self.live.out(&mut self.broker, &message) {
+            let (method, json, live) = match out {
+                LiveOut::Item(live) => {
+                    let (ptr, len) = ANSWERS.with(|kept| {
+                        let mut kept = kept.borrow_mut();
+                        kept.push(live.answer);
+                        let bytes = kept.last().unwrap();
+                        (bytes.as_ptr() as u32, bytes.len() as u32)
+                    });
+                    let item = LiveItemOut {
+                        block: live.block,
+                        pending: live.pending,
+                        ptr,
+                        len,
+                    };
+                    (NEXT.to_string(), "null".to_string(), Some(item))
+                }
+                LiveOut::End(None) => ("ok".to_string(), "null".to_string(), None),
+                LiveOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
+            };
+            return OutsideOut {
+                to: message.to,
+                from: message.from,
+                in_reply_to: message.in_reply_to,
+                method,
+                json,
+                live,
+            };
+        }
         let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
         let (method, json) = match message.in_reply_to {
             Some(id) => {
-                let asked = self.calls.remove(&id);
-                self.broker.forget_shown(id);
+                // An item of a stream: the call stays open for what follows.
+                let asked = if message.method == NEXT {
+                    self.calls.get(&id).cloned()
+                } else {
+                    self.broker.forget_shown(id);
+                    self.calls.remove(&id)
+                };
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body)
                         .unwrap_or_else(|_| "failed".to_string());
@@ -300,20 +380,28 @@ impl State {
             in_reply_to: message.in_reply_to,
             method,
             json,
+            live: None,
         }
     }
 
     /// Carries messages until every module waits, and says what came of it.
     fn settle(&mut self, now: u64, mut outcome: Outcome) -> u64 {
         self.broker.set_now(now);
-        let calls = self.broker.pump();
+        ANSWERS.with(|kept| kept.borrow_mut().clear());
+        let mut calls = self.broker.pump();
+        loop {
+            let said = self.broker.take_outside();
+            if said.is_empty() {
+                break;
+            }
+            for message in said {
+                let out = self.outside(message);
+                outcome.outside.push(out);
+            }
+            // (What was ended here on the way is told to whoever served it.)
+            calls.extend(self.broker.pump());
+        }
         outcome.host_calls = calls.into_iter().map(|c| self.host_call(c)).collect();
-        outcome.outside = self
-            .broker
-            .take_outside()
-            .into_iter()
-            .map(|m| self.outside(m))
-            .collect();
         outcome.log = std::mem::take(&mut self.broker.log);
         outcome.next_deadline = self.broker.next_deadline().unwrap_or(0);
         give(&outcome)
@@ -371,6 +459,7 @@ pub unsafe extern "C" fn start(
             calls: HashMap::new(),
             host_calls: HashMap::new(),
             presenting: HashMap::new(),
+            live: LiveCalls::default(),
         })
     });
 }
@@ -526,6 +615,58 @@ pub unsafe extern "C" fn call(
         now,
         false,
     )
+}
+
+/// The view of `app` lets go of a request it made with `call`.
+#[no_mangle]
+pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, now: u64) -> u64 {
+    let app = text(app, app_len);
+    with(|state| {
+        state.broker.set_now(now);
+        if !state.live.stop(&mut state.broker, &app, request) && !state.live.has(request) {
+            state.broker.cancel_as(&view_address(&app), request);
+            state.calls.remove(&request);
+            state.broker.forget_shown(request);
+        }
+        state.settle(now, Outcome::default())
+    })
+}
+
+/// A view of `app` opens a live query on its own app's plugin: `query` is
+/// bytes, passed as they are (see the module's text, and `crate::live`).
+#[no_mangle]
+pub unsafe extern "C" fn live(
+    app: *const u8,
+    app_len: usize,
+    query: *const u8,
+    query_len: usize,
+    now: u64,
+) -> u64 {
+    let app = text(app, app_len);
+    let query = std::slice::from_raw_parts(query, query_len);
+    with(|state| {
+        state.broker.set_now(now);
+        match state.live.open(&mut state.broker, &app, query) {
+            Err(error) => give(&Outcome {
+                error: Some(error),
+                ..Outcome::default()
+            }),
+            Ok(request) => state.settle(
+                now,
+                Outcome {
+                    request,
+                    ..Outcome::default()
+                },
+            ),
+        }
+    })
+}
+
+/// What the module the host numbered `member` declared (its export
+/// `contract`): said before it is added.
+#[no_mangle]
+pub extern "C" fn member_contract(member: u32, contract: u32) {
+    CONTRACTS.with(|c| c.borrow_mut().insert(member, contract));
 }
 
 /// `call`, for a request made through a page that can show ANOTHER app's

@@ -153,7 +153,7 @@ fn now_ms(chain: &Chain) -> u64 {
         .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
         .unwrap()
         .unwrap();
-    (status.current.time.ticks() / 1000) as u64
+    u64::from(status.current.time.ticks()) * 1000
 }
 
 /// A chain with the host registered at psibase.io and this node configured as it, by an administrator who
@@ -167,12 +167,13 @@ fn set_up(chain: &mut Chain) -> Vault {
     // x-files is not one of a node's default services: its owner installs it.
     chain.install_local(&["XFiles"]);
     // The service reads the wall clock and refuses when the head block is
-    // old, so the simulated chain is brought to now.
+    // old, so the simulated chain is brought to now (a block's time is a
+    // whole number of seconds: the second that has begun).
     let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as i64;
-    chain.start_block_at(TimePointUSec::from_ticks(wall));
+        .as_secs() as i64;
+    chain.start_block_at(psibase::BlockTime::from_ticks(u32::try_from(wall).unwrap()));
     for who in [HOSTA, HOSTB, ALICE, BOB, CAROL] {
         chain.new_account(who).unwrap();
     }

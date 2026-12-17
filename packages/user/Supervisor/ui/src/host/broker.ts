@@ -49,10 +49,17 @@ export type Outside = {
     to: string;
     from: string;
     inReplyTo: number | null;
-    /** A reply: "ok" or "error". An event: its name. */
+    /** A reply: "ok" or "error"; an answer with more to follow: "next". An event: its name. */
     method: string;
     json: string;
+    /**
+     * One answer of a LIVE QUERY (`Broker.live`): then `method` is "next". `answer` is the bytes the plugin
+     * evaluated, copied out of the broker's memory as they are; nothing here reads them.
+     */
+    live?: { block: number; pending: boolean; answer: Uint8Array } | null;
 };
+/** An answer of a live query as the broker's outcome names it: where its bytes are in the broker's memory, until the next call. */
+type LiveAt = { block: number; pending: boolean; ptr: number; len: number };
 
 export type Outcome = {
     /** The call itself could not be made (bad arguments, ...). */
@@ -82,6 +89,12 @@ type Exports = {
     host_loads_plugins?(): void;
     plugin_loaded?(app: number, appLen: number, added: number, now: bigint): bigint;
     call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    /** What the module numbered `member` said its contract is: before `add_plugin`. */
+    member_contract(member: number, contract: number): void;
+    /** A live query of `app`'s own view on its plugin: the query is BYTES. */
+    live(app: number, appLen: number, query: number, queryLen: number, now: bigint): bigint;
+    /** The view of `app` lets go of the request numbered `request`. */
+    cancel(app: number, appLen: number, request: bigint, now: bigint): bigint;
     /** `call`, for a request made through the dock: another app's view is shown for it (gofractally/psibase#2444). */
     call_shown?(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
@@ -149,14 +162,23 @@ export class Broker {
     private outcome(out: bigint): Outcome {
         const ptr = Number(out >> 32n);
         const len = Number(out & 0xffff_ffffn);
-        const text = this.decoder.decode(new Uint8Array(this.exports.memory.buffer).subarray(ptr, ptr + len));
-        return JSON.parse(text) as Outcome;
+        const memory = new Uint8Array(this.exports.memory.buffer);
+        const outcome = JSON.parse(this.decoder.decode(memory.subarray(ptr, ptr + len))) as Outcome;
+        // AN ANSWER OF A LIVE QUERY IS BYTES: copied out here, once, before the broker is called again (they are
+        // its memory until then), and handed on as a `Uint8Array`. They are never text.
+        for (const message of outcome.outside) {
+            const at = message.live as unknown as LiveAt | null | undefined;
+            if (at) message.live = { block: at.block, pending: at.pending, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
+        }
+        return outcome;
     }
 
     /** `app`'s client plugin was started as `module`: it is delivered its login. */
     addPlugin(app: string, module: PluginModule, now: number): Outcome {
         const schema = module.schema();
         const member = this.members.push(module) - 1;
+        // (Before it is added: the broker carries more than one answer only between modules that said contract 2.)
+        this.exports.member_contract(member, module.contract);
         const [a, al] = this.put(app);
         const [s, sl] = this.put(schema);
         return this.outcome(this.exports.add_plugin(a, al, member, s, sl, BigInt(Math.floor(now))));
@@ -233,6 +255,23 @@ export class Broker {
         const [m, ml] = this.put(method);
         const [j, jl] = this.put(json);
         return this.outcome(this.exports.call(a, al, m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * A view of `app` opens a LIVE QUERY on its own app's plugin: `query` is the prepared query's bytes, passed as
+     * they are. `request` numbers its answers (`Outside.live`, then its end: "ok" or "error"). `error`: it was not
+     * opened (the plugin is not of contract 2, the query is over the size taken).
+     */
+    live(app: string, query: Uint8Array, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [q, ql] = this.put(query);
+        return this.outcome(this.exports.live(a, al, q, ql, BigInt(Math.floor(now))));
+    }
+
+    /** The view of `app` lets go of the request `request` (a live query it stopped, or its page is gone): nothing more comes for it, and the plugin that serves it is told. */
+    cancel(app: string, request: number, now: number): Outcome {
+        const [a, al] = this.put(app);
+        return this.outcome(this.exports.cancel(a, al, BigInt(request), BigInt(Math.floor(now))));
     }
 
     /**

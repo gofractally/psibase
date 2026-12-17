@@ -62,8 +62,29 @@ pub struct EmittedEvent {
     pub event: Vec<u8>,
 }
 
-fn one_second() -> psibase::MicroSeconds {
-    psibase::MicroSeconds::from_ticks(1_000_000)
+/// A block's time in microseconds since 1970 (what clocks, logs and the
+/// UI's block event count in).
+pub fn block_micros(time: BlockTime) -> i64 {
+    i64::from(time.ticks()) * 1_000_000
+}
+
+/// The refusal of a block's time that 32 bits of seconds cannot hold
+/// (gofractally/psibase#2581).
+pub const BLOCK_TIME_RANGE: &str = "a block's time must be within 1970 to 2106";
+
+/// The second after `time`: the time of the next block when none is
+/// given, and what the status row says of the block after the head.
+fn second_after(time: BlockTime) -> Result<BlockTime> {
+    match time.ticks().checked_add(1) {
+        Some(next) => Ok(BlockTime::from_ticks(next)),
+        None => Err(Error::msg(BLOCK_TIME_RANGE)),
+    }
+}
+
+/// A block's time is at most 2^32 - 2: the status row a block leaves
+/// names the second after it, on every node.
+fn check_block_time(time: BlockTime) -> Result<()> {
+    check(time.ticks() < u32::MAX, BLOCK_TIME_RANGE)
 }
 
 /// A `StatusRow` as the C++ default-constructs it.
@@ -278,6 +299,18 @@ pub struct BlockContext {
     /// The sum of the gas stated in the index requests of the transaction
     /// being executed (`indexGasStated`): what it is billed for them.
     pub index_gas_stated: Cell<u64>,
+    /// `getSequence`: how many numbers this block has given out under
+    /// this context's database root. Only in memory: a node that applies
+    /// the block makes the same calls in the same order. Put back when a
+    /// transaction (on an index thread: an event) is not kept.
+    pub sequence_count: Cell<u32>,
+    /// On an index thread: the time in seconds of the block whose events
+    /// are indexed, and the
+    /// thread's root number (the number of its `events`
+    /// database, from 1). `None` on the
+    /// main state, where the time is that of the block being executed and
+    /// the root is 0.
+    pub sequence_root: Cell<Option<(u32, u8)>>,
     cannot_fail_count: Cell<u32>,
     cannot_fail_tx_start: Cell<u32>,
     /// Which services were index services that cannot fail when the
@@ -439,6 +472,8 @@ impl BlockContext {
             index_event_count: Cell::new(0),
             index_tx_start: Cell::new(0),
             index_gas_stated: Cell::new(0),
+            sequence_count: Cell::new(0),
+            sequence_root: Cell::new(None),
             cannot_fail_count: Cell::new(0),
             cannot_fail_tx_start: Cell::new(0),
             cannot_fail_services: RefCell::default(),
@@ -583,9 +618,20 @@ impl BlockContext {
     }
 
     fn status(&self) -> Result<Option<StatusRow>> {
-        Ok(self
+        // A database of a node from before a change of the row's form
+        // (the last: a block's time in 32 bits, gofractally/psibase#2581)
+        // is not read and not converted: the node says so and stops.
+        match self
             .db
-            .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
+            .kv_get_raw(StatusRow::DB, &psio::to_key(&nt::status_key()))?
+        {
+            None => Ok(None),
+            Some(bytes) => psio::from_pssz(&bytes).map(Some).map_err(|e| {
+                Error::msg(format!(
+                    "the status row of this database cannot be read ({e}): it was not written by a node of this version"
+                ))
+            }),
+        }
     }
 
     // TODO (C++): (or elsewhere) graceful shutdown when db size hits threshold
@@ -610,15 +656,19 @@ impl BlockContext {
             current.header.blockNum = head.header.blockNum + 1;
             if let Some(time) = time {
                 check(time > head.header.time, "block is in the past")?;
+                check_block_time(time)?;
                 current.header.time = time;
             } else {
-                current.header.time = head.header.time + one_second();
+                let time = second_after(head.header.time)?;
+                check_block_time(time)?;
+                current.header.time = time;
             }
         } else {
             self.is_genesis_block.set(true);
             self.need_genesis_action.set(true);
             current.header.blockNum = 2;
             if let Some(time) = time {
+                check_block_time(time)?;
                 current.header.time = time;
             }
         }
@@ -675,6 +725,7 @@ impl BlockContext {
             self.transactions_applied.set(0);
             self.index_event_count.set(0);
             self.index_tx_start.set(0);
+            self.sequence_count.set(0);
             self.cannot_fail_count.set(0);
             self.cannot_fail_tx_start.set(0);
             self.cannot_fail_services.borrow_mut().clear();
@@ -802,7 +853,7 @@ impl BlockContext {
         }
         let transaction = psibase::Transaction {
             tapos: Tapos {
-                expiration: (header.time + one_second()).ceil::<psio::time::Seconds>(),
+                expiration: psibase::TimePointSec::from_ticks(i64::from(header.time.ticks()) + 1),
                 ..Default::default()
             },
             actions: vec![Action {
@@ -1343,7 +1394,7 @@ impl BlockContext {
         // block.
         status.current.previous = block_id;
         status.current.blockNum = head.header.blockNum + 1;
-        status.current.time = head.header.time + one_second();
+        status.current.time = second_after(head.header.time)?;
         status.head = Some(head);
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
@@ -1869,6 +1920,7 @@ impl BlockContext {
         let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
         self.index_tx_start.set(index_before);
         self.index_gas_stated.set(0);
+        let sequence_before = self.sequence_count.get();
         let cannot_fail_before = self.cannot_fail_count.get();
         self.cannot_fail_tx_start.set(cannot_fail_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
@@ -1955,6 +2007,9 @@ impl BlockContext {
             // Not in the block: its index requests are forgotten and
             // their numbers are the next transaction's.
             self.index_event_count.set(index_before);
+            // (and the numbers `getSequence` gave it: a node that applies
+            // the block never runs it)
+            self.sequence_count.set(sequence_before);
             self.cannot_fail_count.set(cannot_fail_before);
             if let (Some(index), Some(mark)) = (self.index.borrow_mut().as_mut(), &index_mark) {
                 index.rollback(mark);

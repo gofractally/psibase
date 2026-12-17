@@ -4457,9 +4457,9 @@ const start = (account_: string | null) => {
         return;
     }
     carry ??= startCarrier(originOf("supervisor", here), {
-        tell: (id, message) => {
+        tell: (id, message, transfer) => {
             const shown = pages.get(id);
-            shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here));
+            shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here), transfer ?? []);
         },
         who: () => who,
         // (IN A ROLE a page is told the role account, never the person: roles-core.ts `appSession`.)

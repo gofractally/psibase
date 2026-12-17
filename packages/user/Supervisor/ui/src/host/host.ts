@@ -85,6 +85,10 @@ export type Payload =
      * app's name; no origin and no whole address is ever a plugin's or a page's word.
      */
     | { kind: "go"; app: string; path: string }
+    /** One answer of the page's live query `id` (`live`): `answer` is BYTES, as the plugin evaluated them. */
+    | { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array }
+    /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
+    | { kind: "live-end"; id: number; message?: string }
     /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
     | { kind: "event"; session: number; name: string; json: string; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
@@ -404,7 +408,10 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
     if (block > sub.told) sub.told = block;
     return true;
 };
-type Open = { channel: Channel; id: number };
+/** `live`: the request is a live query (`ClientHost.live`): it is answered more than once, and is open until its end or the page's stop. */
+type Open = { channel: Channel; id: number; live?: true };
+/** The most live queries one page may have open. */
+export const MAX_LIVE_PER_PAGE = 64;
 
 export class ClientHost {
     private broker: Broker | undefined;
@@ -443,6 +450,8 @@ export class ClientHost {
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
     private open = new Map<number, Open>();
+    /** A page's live queries: its own number for each → the broker's request number (undefined: it is being opened). */
+    private lives = new Map<Channel, Map<number, number | undefined>>();
     /** THE DOCK: `<app>\n<request>` of a request whose approval page the dock was told to show → the channel of the page that asked. */
     private shown = new Map<string, Channel>();
     /**
@@ -564,6 +573,14 @@ export class ClientHost {
         this.channels.delete(channel);
         this.served.delete(channel);
         this.floors.delete(channel);
+        // THE PAGE'S LIVE QUERIES ARE STOPPED AT THEIR PLUGIN: nobody is there to be answered.
+        const lives = this.lives.get(channel);
+        this.lives.delete(channel);
+        for (const request of lives?.values() ?? [])
+            if (request !== undefined) {
+                this.open.delete(request);
+                if (this.broker && !this.ended) this.process(this.broker.cancel(channel.app, request, this.deps.now()));
+            }
         for (const [request, open] of this.open)
             if (open.channel === channel) {
                 this.open.delete(request);
@@ -645,6 +662,55 @@ export class ClientHost {
     }
 
     /**
+     * A page opens a LIVE QUERY on its own app's plugin (`channel.app`: the frame's word, from the page's origin; a
+     * page names no app). `query` is bytes and is passed as they are. Every answer is a `live` with `id`, until a
+     * `live-end` with it. The rule of who may ask is the call's: the broker is asked as the app's own view. At most
+     * `MAX_LIVE_PER_PAGE` are open for a page; a number of the page's that is open is not opened again.
+     */
+    live(channel: Channel, id: number, query: Uint8Array) {
+        const end = (message: string) => channel.send({ kind: "live-end", id, message });
+        let mine = this.lives.get(channel);
+        if (mine?.has(id)) return;
+        if (!this.channels.has(channel)) return end("the page is not attached");
+        if ((mine?.size ?? 0) >= MAX_LIVE_PER_PAGE) return end(`too many live queries are open on this page (${MAX_LIVE_PER_PAGE}): stop one first`);
+        if (!mine) this.lives.set(channel, (mine = new Map()));
+        mine.set(id, undefined);
+        /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
+        const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
+        const fail = (message: string) => {
+            if (!wanted()) return;
+            mine!.delete(id);
+            end(message);
+        };
+        void this.plugin(channel.app).then(
+            (there) => {
+                if (!wanted()) return;
+                if (this.ended) return fail("the session ended");
+                if (!there) return fail(`${channel.app} has no client plugin`);
+                const outcome = this.broker!.live(channel.app, query, this.deps.now());
+                if (outcome.error !== null) fail(outcome.error);
+                else {
+                    mine!.set(id, outcome.request);
+                    this.open.set(outcome.request, { channel, id, live: true });
+                }
+                this.process(outcome);
+            },
+            (e) => fail(String((e as Error)?.message ?? e)),
+        );
+    }
+
+    /** The page lets go of its live query `id`: it is told nothing more of it, and the plugin that serves it is told. */
+    liveStop(channel: Channel, id: number) {
+        const mine = this.lives.get(channel);
+        if (!mine?.has(id)) return;
+        const request = mine.get(id);
+        mine.delete(id);
+        if (request === undefined) return;
+        this.open.delete(request);
+        if (this.broker && !this.ended) this.process(this.broker.cancel(channel.app, request, this.deps.now()));
+    }
+
+    /**
      * The network's name, for a page's own chrome. THE HOST'S OWN QUERY, not
      * a plugin's: one stamped query of the branding service as the host's
      * user (a guest's token is taken too), kept in memory with its block.
@@ -689,9 +755,10 @@ export class ClientHost {
         this.ended = true;
         this.socket?.stop();
         this.deps.clearTimeout(this.timer);
-        for (const { channel, id } of this.open.values())
-            channel.send({ kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
+        for (const { channel, id, live } of this.open.values())
+            channel.send(live ? { kind: "live-end", id, message: "the session ended" } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
         this.open.clear();
+        this.lives.clear();
         this.channels.clear();
         this.served.clear();
         this.floors.clear();
@@ -779,7 +846,35 @@ export class ClientHost {
             if (message.inReplyTo !== null) {
                 const asked = this.open.get(message.inReplyTo);
                 if (!asked) continue;
+                if (asked.live) {
+                    // A LIVE QUERY'S ANSWER: the request stays open for the next. Its bytes go on as they came.
+                    if (message.method === "next" && message.live) {
+                        asked.channel.send({ kind: "live", id: asked.id, block: message.live.block, pending: message.live.pending, answer: message.live.answer });
+                        continue;
+                    }
+                    // Its end: the plugin's own ("ok"), or why, in words.
+                    this.open.delete(message.inReplyTo);
+                    this.lives.get(asked.channel)?.delete(asked.id);
+                    let why: string | undefined;
+                    if (message.method !== "ok") {
+                        try {
+                            why = String(JSON.parse(message.json));
+                        } catch {
+                            why = message.json;
+                        }
+                    }
+                    asked.channel.send({ kind: "live-end", id: asked.id, ...(why === undefined ? {} : { message: why }) });
+                    continue;
+                }
                 this.open.delete(message.inReplyTo);
+                if (message.method === "next") {
+                    // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
+                    // that began to answer this one so is told that nobody waits.
+                    this.refused.delete(message.inReplyTo);
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", message: `${app}'s plugin answers this more than once: a page opens it as a live query` });
+                    if (this.broker && !this.ended) this.process(this.broker.cancel(app, message.inReplyTo, this.deps.now()));
+                    continue;
+                }
                 if (message.method === "error") {
                     let text: string;
                     try {

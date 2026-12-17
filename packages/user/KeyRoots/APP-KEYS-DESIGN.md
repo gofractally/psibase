@@ -80,11 +80,15 @@ signing is ruled.
 The tree's own pattern, from `packages/user/Vault/ui/src/derive.ts` and `passkey/account-keys.ts`:
 
 ```
-H(purpose, fields…)   = SHA-256( u32le(2) || u8(purpose) || chainId[32] || fields… )                account-keys.ts
+H(purpose, fields…)   = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields… )   64 bytes     account-keys.ts (suite 3, #2554)
 K(key, kind, fields…) = HMAC-SHA-256( key, u32le(1) || u8(kind) || chainId[32] || account u64le || fields… )  derive.ts
-root  = H(1, passkey PRF output)       owner = scalar(H(3, root, account, ownerSeq))     active = scalar(H(4, owner, …))
-P     = H(8, root, account)            the vault secret from the passkey; V of every vault made since 2026-12-10
+root  = H(1, the passkey's two PRF outputs[64])    owner seed = H(3, root, account, ownerSeq)    active seed = H(4, owner seed, …)
+P     = H(8, root, account)[0..32]     the vault secret from the passkey; V of every vault made since 2026-12-10
 ```
+
+(Since suite 3 the root and the account's seeds are 64 bytes. P IS THE LEADING 32 BYTES of its hash, and everything
+below starts from P exactly as before: `K` is still HMAC-SHA-256 with 32-byte keys, and nothing below changed
+form. The account's own keys no longer use `scalar()`: `passkey/signer-rules.ts`.)
 
 New, all under `K` (so K's suite number `u32le(1)`, the network and the ACCOUNT are in every step: two accounts on
 one passkey never share a key). Kinds 1 to 7 are derive.ts's; 8 and 9 are the two roots'.
@@ -98,7 +102,7 @@ extended : seed = K(E_app, 13, app u64le, u8(len) || label, u8(counter))
 first contact : seed = K(M, 14, u8(counter));  I = HMAC-SHA-512( key = "psibase/first-contact/v1", seed )   same form
 ```
 
-- `scalar()` and the counter are account-keys.ts's: the 32 bytes as a big-endian number, the counter from 0 until
+- `scalar()` and the counter (key-roots.ts; account-keys.ts had them under suite 2): the 32 bytes as a big-endian number, the counter from 0 until
   `1 <= d < n` (rejection, not reduction). Curve: secp256k1. Public keys: compressed SEC1, 33 bytes.
 - `app` is the app's account NUMBER (`psibase::AccountNumber`), not its text. `label`: 1 to 32 bytes of
   `[a-z0-9][a-z0-9._-]*`, chosen by the app, meaningful only under ITS extension.
@@ -121,7 +125,8 @@ first contact : seed = K(M, 14, u8(counter));  I = HMAC-SHA-512( key = "psibase/
   kept blob holds (the old M: sealed messages open, wallets and settings need their own backup; or the old P:
   everything opens and the blob is worth the wallets) is **WAITS** (3). Nothing of it is built.
 - THE SUITE a row names is `psibase_app_keys::APP_KEYS_SUITE` = 2 (the two roots' rows keep `SUITE` = 1). K's
-  prefix (`VAULT_SUITE`, `u32le(1)`) and `ACCOUNT_SUITE` do not move.
+  prefix (`VAULT_SUITE`, `u32le(1)`) does not move. (The account keys' own suite, account-keys.ts `SUITE`, is 3 since
+  #2554; no row names it.)
 - Sealing is unchanged: the KEM (`psibase/vault/app-kem/v1`: ECDH on a checked point, HKDF with the network,
   account, app, both public keys and the context), the box (`eph[33] || AES-256-GCM`).
 - From P and never from a V that is not P, as the roots today: where P is not in the vault yet, `locked` with

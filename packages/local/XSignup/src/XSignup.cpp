@@ -740,8 +740,8 @@ namespace
       PSIBASE_SUBJECTIVE_TX
       {
          to<XHttp>().autoClose(pending.client, true);
-         to<XHttp>().sendReply(pending.client, reply);
       }
+      to<XHttp>().sendReply(pending.client, reply);
    }
 
    // Reads a dot-separated path out of a provider's JSON as text.
@@ -2240,8 +2240,8 @@ namespace
       PSIBASE_SUBJECTIVE_TX
       {
          to<XHttp>().autoClose(waiting.client, true);
-         to<XHttp>().sendReply(waiting.client, reply);
       }
+      to<XHttp>().sendReply(waiting.client, reply);
    }
 
    // Looks at every waiting invite request, and answers the ones whose
@@ -2588,8 +2588,8 @@ namespace
       PSIBASE_SUBJECTIVE_TX
       {
          to<XHttp>().autoClose(pending.client, true);
-         to<XHttp>().sendReply(pending.client, reply);
       }
+      to<XHttp>().sendReply(pending.client, reply);
    }
 
    // The provider did not say who the visitor is: a round trip of a ticket

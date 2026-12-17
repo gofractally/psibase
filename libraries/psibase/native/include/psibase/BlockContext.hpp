@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <functional>
 #include <map>
 #include <optional>
@@ -28,6 +29,9 @@ namespace psibase
    {
       using std::runtime_error::runtime_error;
    };
+
+   // The low 24 bits of a sequence number (getSequence) are the count
+   inline constexpr std::uint32_t maxSequenceCount = (std::uint32_t{1} << 24) - 1;
 
    struct BlockContext
    {
@@ -121,6 +125,18 @@ namespace psibase
       void rollbackEvents(const EventMark& mark, const UiEventBlock::Mark& streamed);
       // Where the ring stands, for a transaction to return to
       UiEventBlock::Mark streamedEvents() const;
+
+      // Sequence numbers (getSequence, gofractally/psibase#2580): how many
+      // the block has given so far. In memory only: 0 when a block starts,
+      // before its block-start transaction, and put back to what it was
+      // when a transaction began if that transaction is not in the block,
+      // so a node that never ran the transaction counts the same. The
+      // largest count a call may return is maxSequenceCount; the call
+      // after it fails its transaction.
+      // On an index thread the context is the thread's for one block: it
+      // has that block's time, counts from 0, and a request that fails puts
+      // back what it took (IndexThreads.cpp).
+      std::uint32_t sequenceCount = 0;
 
       // Index requests (indexEvent; psibase/indexRequests.hpp, the Rust
       // node's INDEX-THREADS.md, "Index requests"). How many the block has
@@ -260,6 +276,18 @@ namespace psibase
                       AccountNumber            producer = {},
                       TermNum                  term     = {},
                       BlockNum                 irr      = {});
+      // A time of another width or unit is not taken: std::chrono would
+      // cut a 64-bit count of seconds to a block's 32 bits without a word
+      // (time.hpp). It becomes a block's time by blockTimeFrom or
+      // blockTimeFromSeconds (block.hpp), which refuse what does not fit.
+      // (This is the one way a block made here gets its time; ForkDb's
+      // start_block hands its arguments on to it.)
+      template <typename Duration>
+         requires(!std::same_as<Duration, BlockTime::duration>)
+      StatusRow start(std::chrono::time_point<std::chrono::system_clock, Duration>,
+                      AccountNumber = {},
+                      TermNum       = {},
+                      BlockNum      = {}) = delete;
       void      start(Block&& src);
       void      callStartBlock();
       void      callOnBlock();

@@ -110,10 +110,7 @@ pub mod tables {
             allowed_actions: Vec<MethodNumber>,
         ) -> u32 {
             let id = CredentialId::next_id();
-            let now = Transact::call()
-                .currentBlock()
-                .time
-                .floor::<psibase::psio::time::Seconds>();
+            let now = psibase::seconds_of(Transact::call().currentBlock().time);
 
             let table = CredentialTable::read_write();
             assert!(

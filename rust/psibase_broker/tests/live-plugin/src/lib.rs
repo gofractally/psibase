@@ -1,0 +1,73 @@
+//! A board: one text and the block it was written in, read by a live query.
+//! Exported with `contract: 2`; with the feature `contract-1`, without a
+//! contract (the same module, for the refusal a host gives a module that
+//! does not say it answers more than once).
+
+use psibase_client_plugin::{self as pcp, interface, live, live::Live, Result, Signal};
+use std::cell::{Cell, RefCell};
+
+thread_local! {
+    static TEXT: RefCell<(u32, String)> = RefCell::new((1, "first".to_string()));
+    static CHANGED: Signal = Signal::new();
+    static EVALUATED: Cell<u32> = const { Cell::new(0) };
+}
+
+interface! {
+    pub trait Api = "board" {
+        /// The query's bytes and then the text, again whenever it is written.
+        /// The query `big` is answered with more than a stream carries.
+        fn live(query: Vec<u8>) -> Live;
+        fn write(text: String);
+        /// How often a live query was evaluated.
+        fn evaluated() -> u32;
+    }
+}
+
+struct Board;
+
+impl ApiHandler for Board {
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        let changed = CHANGED.with(|c| c.clone());
+        live::serve(&changed, || async {
+            EVALUATED.with(|e| e.set(e.get() + 1));
+            let (block, text) = TEXT.with(|t| t.borrow().clone());
+            let mut answer = match query.as_slice() {
+                b"big" => vec![0; live::MAX_ITEM_BYTES + 1],
+                query => query.to_vec(),
+            };
+            answer.extend_from_slice(text.as_bytes());
+            Ok(Live {
+                block,
+                pending: text.ends_with('?'),
+                answer,
+            })
+        })
+        .await
+    }
+    async fn write(&self, text: String) -> Result<()> {
+        TEXT.with(|t| {
+            let mut t = t.borrow_mut();
+            *t = (t.0 + 1, text);
+        });
+        CHANGED.with(|c| c.notify_all());
+        Ok(())
+    }
+    async fn evaluated(&self) -> Result<u32> {
+        Ok(EVALUATED.with(|e| e.get()))
+    }
+}
+
+#[cfg(not(feature = "contract-1"))]
+pcp::export! {
+    contract: 2,
+    interfaces: [api::Tag],
+    tables: [],
+    dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
+}
+
+#[cfg(feature = "contract-1")]
+pcp::export! {
+    interfaces: [api::Tag],
+    tables: [],
+    dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
+}

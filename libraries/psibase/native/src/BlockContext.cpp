@@ -214,6 +214,21 @@ namespace psibase
    }
 
    // TODO: (or elsewhere) graceful shutdown when db size hits threshold
+   // A block's time is a whole number of seconds by its type (BlockTime,
+   // 32 bits of seconds; issues 2580 and 2581): a header cannot carry a part
+   // of one. With the rule that it is later than its parent's, no two blocks
+   // of a chain share a second, which is what makes a sequence number
+   // (getSequence: the block's second, a root and a count per block) unique
+   // for the life of the chain.
+   //
+   // The second after a block's time. Not time + 1: the type's arithmetic is
+   // unsigned and would wrap after the last second it holds (2106), where
+   // this refuses.
+   static BlockTime secondAfter(BlockTime time)
+   {
+      return blockTimeFromSeconds(secondsOf(time) + 1);
+   }
+
    StatusRow BlockContext::start(std::optional<BlockTime> time,
                                  AccountNumber            producer,
                                  TermNum                  term,
@@ -237,7 +252,7 @@ namespace psibase
          }
          else
          {
-            current.header.time = status->head->header.time + Seconds(1);
+            current.header.time = secondAfter(status->head->header.time);
          }
       }
       else
@@ -246,8 +261,24 @@ namespace psibase
          needGenesisAction       = true;
          current.header.blockNum = 2;
          if (time)
+         {
             current.header.time = *time;
+         }
       }
+      // THE LAST SECOND IS NO BLOCK'S TIME. When a block is written the
+      // status row names the second after it (writeRevision: what a query
+      // sees as the block under way), and the row is state every node
+      // must hold alike; so that second has to be one the 32 bits hold. A
+      // block's time is at most 2^32 - 2 (2106-02-07T06:28:14Z): a block
+      // made and a block received alike, refused here before anything of
+      // it runs, with the text of the range.
+      //
+      // A context that makes no block (a query, a posted run, a
+      // transaction tried before it is in a block) writes no status row
+      // and is not refused: a chain whose head is at 2^32 - 2 has no next
+      // block, and can still be read.
+      if (!isReadOnly)
+         (void)secondAfter(current.header.time);
       // (delta-set-attestation.md, C9: read before this block promotes it)
       const bool changePendingBefore = status->head && status->consensus.next;
       if (status->consensus.next &&
@@ -304,6 +335,7 @@ namespace psibase
          maxBlockSize    = config.maxBlockSize;
          maxEvents       = {config.maxUiEvents, config.maxHistoryEvents};
          eventCount      = {};
+         sequenceCount   = 0;
          // Index requests: none yet, and for the thread of the services
          // that cannot fail the limits the block before left
          // (IndexConfigRow, a row of its own; absent, the defaults).
@@ -1339,7 +1371,7 @@ namespace psibase
       // and RPC modes.
       status->current.previous = status->head->blockId;
       status->current.blockNum = status->head->header.blockNum + 1;
-      status->current.time     = status->head->header.time + Seconds(1);
+      status->current.time     = secondAfter(status->head->header.time);
 
       db.kvPut(StatusRow::db, status->key(), *status);
 
@@ -1569,6 +1601,9 @@ namespace psibase
       // The index requests of a transaction that is not in the block are
       // forgotten, and their numbers are the next transaction's.
       const auto indexBefore   = indexMark();
+      // Nor does it take sequence numbers: the next transaction is given
+      // the ones it was given (getSequence).
+      const auto sequenceBefore = sequenceCount;
       bool       reachedCommit = false;
       indexTxStart             = indexBefore.events;
       indexGasStated           = 0;
@@ -1576,7 +1611,10 @@ namespace psibase
       finally forgetIndexRequests{[&]
                                   {
                                      if (!reachedCommit)
+                                     {
                                         rollbackIndexRequests(indexBefore);
+                                        sequenceCount = sequenceBefore;
+                                     }
                                   }};
       try
       {
@@ -1875,6 +1913,8 @@ namespace psibase
 
    std::vector<char> BlockContext::blockEvent(const BlockHeader& header, const Checksum256& blockId)
    {
+      // (The UI's block event keeps its time as a 64-bit count of
+      // microseconds: a UI field, not consensus. Issue 2581, "What stays".)
       BlockEvent block{
           .blockNum  = header.blockNum,
           .time      = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -1914,7 +1954,7 @@ namespace psibase
       auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
       if (!status || !(status->head))
       {
-         return psibase::TimePointSec{};
+         return psibase::BlockTime{};
       }
       else
       {

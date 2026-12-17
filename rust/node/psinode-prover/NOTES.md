@@ -181,6 +181,16 @@ target/debug/p2p-dump reduce /tmp/psinode-rs-prover-out/tap-a.p2pcap \
     psinode-prover/fixtures/tap-a.reduced.p2pcap.gz --max 65536
 ```
 
+A refresh from the Rust node (`--psinode-rs <psinode-rs> --tools <dir>
+--scenario main`, last made 2026-12-17) replaces `keys.json` and the tap
+only: `fixtures/prover-check.json` stays the record of the C++ run of
+2026-12-02, which `tests/cpp_keys.rs` reads (the four encodings the C++ node
+took and this crate refuses). On the Rust node the key made for `verify-r1`
+is the vault's block-signing key (`psinode/src/producer.rs`, `new_key`): it
+has no config line and its public key is not compressed, so the script makes
+no config line or compressed-point check for it and records a note, and
+`keys.json` has 14 `config_vectors`, 2 of them node generated.
+
 (`cargo clippy -p ...` without `--no-deps` also lints the `psibase` crate,
 which has lints of its own that are errors; it is not this crate's.)
 

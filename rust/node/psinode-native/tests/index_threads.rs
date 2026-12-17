@@ -162,6 +162,12 @@ enum Load {
     /// 3, which hashes too, and one to `idxshabad` on thread 2, which
     /// expects a digest that is not the hash and so fails.
     Sha,
+    /// `transact` calls `getSequence` twice in every transaction and
+    /// makes a request to `idxseq` on thread 2 whose value is the two
+    /// numbers and a byte: 1 from a transaction with an action. `idxseq`
+    /// ([`sequencing`]) calls `getSequence` twice too and fails if the
+    /// byte is 1. A transaction with a large action fails after all that.
+    Sequence,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -314,6 +320,7 @@ fn transact(load: Load) -> Vec<u8> {
             | Load::Requests(..)
             | Load::Bench(_)
             | Load::SlowIfAction
+            | Load::Sequence
     ) {
         // B: its key is A's event number, its value what was read
         rest += &format!(
@@ -327,6 +334,16 @@ fn transact(load: Load) -> Vec<u8> {
             );
         }
         rest += &format!("(drop {})\n", request(0, 1, "idxroot", (49, 1), (40, 5)));
+    }
+    if load == Load::Sequence {
+        rest += "(i64.store (i32.const 400) (call $getSequence))\n";
+        rest += "(i64.store (i32.const 408) (call $getSequence))\n";
+        rest += "(i32.store8 (i32.const 416) (i32.gt_u (local.get $size) (i32.const 400)))\n";
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 2, "idxseq", (48, 1), (400, 17))
+        );
+        rest += "(if (i32.gt_u (local.get $size) (i32.const 800)) (then unreachable))\n";
     }
     if load == Load::SlowIfAction {
         rest += &format!(
@@ -358,6 +375,7 @@ fn transact(load: Load) -> Vec<u8> {
         r#"
 (module
   {IMPORTS}
+  {more_imports}
   (memory (export "memory") 1)
   (data (i32.const 16) "n")
   (data (i32.const 32) "k1")
@@ -385,6 +403,11 @@ fn transact(load: Load) -> Vec<u8> {
     {rest}))
 "#,
         events1 = DbId::Events3 as u32,
+        more_imports = if load == Load::Sequence {
+            GET_SEQUENCE
+        } else {
+            ""
+        },
         // (`idxa`'s count, by the key it has in the database)
         count_key = escaped(&key_of("idxa", b"n")).0,
         failed_key = psio::to_key(&psibase::failed_index_event_key(3, 2))
@@ -430,6 +453,45 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
     (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     {fail}))
+"#,
+    ))
+}
+
+/// The import of `getSequence`, for the services of [`Load::Sequence`]
+/// alone: the other services are as the recorded vectors have them.
+const GET_SEQUENCE: &str = r#"(import "env" "getSequence" (func $getSequence (result i64)))"#;
+
+/// An index service that calls `getSequence` twice for every event and
+/// stores the two numbers under `s` and the count of the events before
+/// (kept in row `n`), and the action it was given under `e` and that
+/// count. It fails, after all of that, if the last byte of the action
+/// (the last of the event's value) is 1.
+fn sequencing() -> Vec<u8> {
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  {GET_SEQUENCE}
+  (memory (export "memory") 2)
+  (global $opened (mut i32) (i32.const -1))
+  (data (i32.const 16) "n")
+  (func $called (param $self i64) (param $sender i64) (param $size i32)
+    (local $h i32)
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $own (local.get $self)))))
+    (local.set $h (global.get $opened))
+    (i32.store (i32.const 24) (i32.const 0))
+    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (i64.store (i32.const 64) (call $getSequence))
+    (i64.store (i32.const 72) (call $getSequence))
+    (i32.store8 (i32.const 23) (i32.const 115))
+    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
+    (i32.store8 (i32.const 23) (i32.const 101))
+    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
+    (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
+    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
+      (then unreachable))))
 "#,
     ))
 }
@@ -1123,6 +1185,9 @@ fn genesis(load: Load) -> SignedTransaction {
             .push(service("idxsha", CodeRow::IS_VERIFY, hashing(false, &[])));
         data.services
             .push(service("idxshabad", CodeRow::IS_VERIFY, hashing(true, &[])));
+    }
+    if load == Load::Sequence {
+        data.services.push(service("idxseq", 0, sequencing()));
     }
     if load == Load::Library {
         // A service built with the service library and not by this test
@@ -2150,8 +2215,19 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     assert_eq!(before.eventsRoots, None);
     assert_eq!(psio::to_pssz(&before).len(), 65);
 
-    node.produce(3);
-    inline.produce(3);
+    // (at a time that has two hours before it: a block's time is a whole
+    // number of seconds from 0, and the chain's first blocks are at its
+    // first seconds)
+    let at = psibase::block_time_from_seconds(1_700_000_000).unwrap();
+    for node in [&mut node, &mut inline] {
+        let transactions = (0..3)
+            .map(|_| {
+                node.next += 1;
+                transaction(node.next)
+            })
+            .collect();
+        node.produce_at(at, transactions);
+    }
     let with = checksum(&node);
     assert_eq!(with, checksum(&inline));
     let root = |node: &Node, db: DbId| {
@@ -2182,7 +2258,7 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
         .expect("a failed event");
     let old = psibase::FailedIndexEventRow {
         blockNum: 1,
-        blockTime: time - psibase::MicroSeconds::from_ticks(2 * 3_600_000_000),
+        blockTime: time - psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(2 * 3_600),
         eventNum: 0,
         service: account("idxfail"),
         emitter: psibase::TRANSACTION_SERVICE,
@@ -3232,7 +3308,9 @@ fn a_service_is_what_it_was_when_the_block_began() {
 /// reads the same and a node that follows reaches the same blocks.
 #[test]
 fn a_failed_event_is_read_for_an_hour() {
-    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
+    let minutes = |n: i64| {
+        psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(u32::try_from(n * 60).unwrap())
+    };
     let mut producer = Node::new("expiry", Mode::Threads);
     let mut inline = Node::new("expiry-inline", Mode::Inline);
     let mut follower = Node::new("expiry-follower", Mode::Threads);
@@ -3472,7 +3550,7 @@ fn recorded_blocks_vectors() {
 # Lines, fields separated by a tab (\"-\": no bytes), in the order of the blocks:
 #   block     number, the block's id, the block (psibase::Block, packed) in hexadecimal. A node that starts
 #             empty and applies the blocks in order holds what the lines after each say.
-#   header    number, time in microseconds, previous, trxHash, eventMerkleRoot (the root the chain's
+#   header    number, time in seconds, previous, trxHash, eventMerkleRoot (the root the chain's
 #             root service reported; zeros while the chain names none)
 #   record    number, the count of index requests of the block, the numbers of the events that failed
 #             (\"none\": the block has no record: it made no index request)
@@ -3493,7 +3571,7 @@ fn recorded_blocks_vectors() {
 #   block 6  61 minutes after block 5, one transaction: the five rows of failed events of blocks 3 and 4
 #            are erased and the block removes them; it adds its own
 ";
-    let time = |seconds: i64| BlockTime::from_ticks(1_700_000_000_000_000 + seconds * 1_000_000);
+    let time = |seconds: i64| psibase::block_time_from_seconds(1_700_000_000 + seconds).unwrap();
     let plan: Vec<(BlockTime, Vec<SignedTransaction>)> = vec![
         (
             time(0),
@@ -3619,7 +3697,9 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
         ),
         (64, 2)
     );
-    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
+    let minutes = |n: i64| {
+        psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(u32::try_from(n * 60).unwrap())
+    };
     let mut producer = Node::new("removal", Mode::Threads);
     let mut inline = Node::new("removal-inline", Mode::Inline);
     let mut follower = Node::new("removal-follower", Mode::Threads);
@@ -4376,8 +4456,10 @@ fn built_from_deltas(
 
 #[test]
 fn a_node_built_from_deltas_has_the_same_events_databases() {
-    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
-    let t0 = psibase::BlockTime::from_ticks(1_800_000_000_000_000);
+    let minutes = |n: i64| {
+        psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(u32::try_from(n * 60).unwrap())
+    };
+    let t0 = psibase::BlockTime::from_ticks(1_800_000_000);
     let failing = |from: u32, count: u32| {
         (from..from + count)
             .map(failing_transaction)
@@ -4727,4 +4809,119 @@ fn index_refusal_vectors() {
         "{stated} stated lines, {numbered} trx lines"
     );
     println!("index-refusal-vectors: {calls} calls, {refused} refused on every node, {postponed} postponed by a producer");
+}
+
+/// A number of `getSequence`: the block's time in seconds, the root, the
+/// count.
+fn sequence(seconds: u32, root: u8, count: u32) -> u64 {
+    (u64::from(seconds) << 32) | (u64::from(root) << 24) | u64::from(count)
+}
+
+/// What `idxseq` stored ([`sequencing`]): for each event that did not
+/// fail, the two numbers of the transaction that made it and the two of
+/// the event.
+fn sequenced(rows: &Map) -> Vec<[u64; 4]> {
+    let rows = rows_of(rows, "idxseq");
+    let count = rows
+        .get(&b"n"[..])
+        .map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
+    let number = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap());
+    (0..count)
+        .map(|i| {
+            let key = |tag: u8| [&[tag][..], &i.to_le_bytes()].concat();
+            let given = &rows[&key(b'e')];
+            // (the event's value is the last of the action: 17 bytes)
+            let given = &given[given.len() - 17..];
+            assert_eq!(given[16], 0, "an event that fails stores nothing");
+            let own = &rows[&key(b's')];
+            [
+                number(&given[..8]),
+                number(&given[8..16]),
+                number(&own[..8]),
+                number(&own[8..]),
+            ]
+        })
+        .collect()
+}
+
+/// A transaction with an action of this many bytes.
+fn transaction_of(n: u32, action: usize) -> SignedTransaction {
+    signed(Transaction {
+        tapos: Tapos {
+            refBlockSuffix: n,
+            ..Default::default()
+        },
+        actions: vec![Action {
+            rawData: vec![0; action],
+            ..Default::default()
+        }],
+        claims: Vec::new(),
+    })
+}
+
+/// `getSequence` (gofractally/psibase#2580): the block's time, the root and a
+/// count per root. A transaction that is not in the block and an index
+/// request that fails leave no trace on the count, so a node that applies
+/// the block (and never runs the transaction that failed) has the same
+/// numbers.
+#[test]
+fn sequence_numbers_are_the_same_on_every_node() {
+    let mut node = Node::new("sequence", Mode::Threads);
+    let mut inline = Node::new("sequence-inline", Mode::Inline);
+    let mut follower = Node::new("sequence-follower", Mode::Threads);
+    let load = Load::Sequence;
+    let (genesis_block, _) = node.produce_genesis(load);
+    inline.produce_genesis(load);
+    follower.apply(&genesis_block).unwrap();
+    // Each transaction and whether it is in the block
+    let produce = |node: &mut Node, transactions: &[(SignedTransaction, bool)]| {
+        let bc = node.begin();
+        for (transaction, included) in transactions {
+            let (trace, result) = bc.push_transaction(transaction.clone(), true, true);
+            assert_eq!(result.is_ok(), *included, "{trace}");
+        }
+        node.finish(&bc)
+    };
+    let mut expected = Vec::new();
+    let mut times = std::collections::BTreeSet::new();
+    let mut next = 0;
+    for _ in 0..2 {
+        let transactions = [
+            // counts 0 and 1; its event on thread 2: counts 0 and 1
+            (transaction(next + 1), true),
+            // fails after its two calls: not in the block
+            (transaction_of(next + 2, 1000), false),
+            // counts 2 and 3; its event fails after its two calls
+            (transaction_of(next + 3, 500), true),
+            // counts 4 and 5; its event: counts 2 and 3
+            (transaction(next + 4), true),
+        ];
+        next += 4;
+        let (block, id) = produce(&mut node, &transactions);
+        assert_eq!(block.transactions.len(), 3);
+        // (the event that failed is marked in the block's record)
+        assert_eq!(record_of(&block).map(|(_, failed)| failed.len()), Some(1));
+        // (the block's time in whole seconds: one second after its parent's)
+        let b = psinode_native::native_functions::sequence_seconds(block.header.time);
+        assert!(times.insert(b), "two blocks in one second");
+        expected.push([
+            sequence(b, 0, 0),
+            sequence(b, 0, 1),
+            sequence(b, 2, 0),
+            sequence(b, 2, 1),
+        ]);
+        expected.push([
+            sequence(b, 0, 4),
+            sequence(b, 0, 5),
+            sequence(b, 2, 2),
+            sequence(b, 2, 3),
+        ]);
+        assert_eq!(sequenced(&node.rows(DbId::Events2)), expected);
+        assert_eq!(produce(&mut inline, &transactions).1, id);
+        // A node that follows is given the three transactions of the block
+        assert_eq!(follower.apply(&block).unwrap(), id);
+        assert_eq!(sequenced(&follower.rows(DbId::Events2)), expected);
+    }
+    assert_eq!(follower.events(), node.events());
+    assert_eq!(inline.events(), node.events());
 }

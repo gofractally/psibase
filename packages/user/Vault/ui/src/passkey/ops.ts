@@ -104,7 +104,7 @@ const numberOf = (account: string): bigint => {
 export const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): { owner: KeySpec; active: KeySpec } => {
     const n = numberOf(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, ownerSeq);
-    const active = activeSecret(kept.chainId, owner, n, activeSeq);
+    const active = activeSecret(kept.chainId, kept.root, n, ownerSeq, activeSeq);
     try {
         return {
             owner: { key: publicKeyHex(owner), seq: ownerSeq.toString() },
@@ -164,13 +164,7 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
 
 /** The account's active private key under what `kept` holds: used here, and wiped by the caller. */
 export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Uint8Array => {
-    const n = numberOf(account);
-    const owner = ownerSecret(kept.chainId, kept.root, n, ownerSeq);
-    try {
-        return activeSecret(kept.chainId, owner, n, activeSeq);
-    } finally {
-        owner.fill(0);
-    }
+    return activeSecret(kept.chainId, kept.root, numberOf(account), ownerSeq, activeSeq);
 };
 
 /**

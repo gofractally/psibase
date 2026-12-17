@@ -389,7 +389,7 @@ fn a_table_row() {
     // A row with a digest and a time: a staged transaction's header.
     use psibase::services::staged_tx::service::StagedTx;
     let text = format!(
-        r#"{{"id":7,"txid":"{}","propose_block":12,"propose_date":"2026-11-22T10:15:30.000000Z","proposer":"alice","action_list":{{"actions":[]}},"auto_exec":true}}"#,
+        r#"{{"id":7,"txid":"{}","propose_block":12,"propose_date":"2026-11-22T10:15:30Z","proposer":"alice","action_list":{{"actions":[]}},"auto_exec":true}}"#,
         "AB".repeat(32)
     );
     let row: StagedTx = psio::from_ijson(&text).unwrap();

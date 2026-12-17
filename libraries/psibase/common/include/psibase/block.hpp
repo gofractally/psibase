@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bit>
+#include <limits>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/MethodNumber.hpp>
 #include <psibase/check.hpp>
@@ -20,7 +21,28 @@ namespace psibase
 {
    using BlockNum = uint32_t;
 
-   using BlockTime = TimePointUSec;
+   // A block's time: whole seconds since 1970 in 32 unsigned bits
+   // (TimePointSec32, time.hpp; gofractally/psibase#2581). Everywhere a
+   // block's time is carried it is this type: the header, and through it
+   // the status row, peer messages and records; index requests; the rows
+   // and events of services that keep the time of a block.
+   using BlockTime = TimePointSec32;
+
+   // A block's time from a 64-bit count of seconds. No such count becomes
+   // a block's time by a cast: a count the 32 bits cannot hold is refused
+   // here, not wrapped.
+   inline constexpr const char* blockTimeRangeError = "a block's time must be within 1970 to 2106";
+
+   inline BlockTime blockTimeFromSeconds(std::int64_t seconds)
+   {
+      check(seconds >= 0 && seconds <= std::int64_t{std::numeric_limits<std::uint32_t>::max()},
+            blockTimeRangeError);
+      return BlockTime{seconds32(static_cast<std::uint32_t>(seconds))};
+   }
+   inline BlockTime blockTimeFrom(TimePointSec time)
+   {
+      return blockTimeFromSeconds(time.time_since_epoch().count());
+   }
 
    /// A synchronous call
    ///

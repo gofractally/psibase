@@ -70,11 +70,12 @@ await context.addInitScript(() => {
             // it, where it must never be.
             return orig(o).then((made) => {
                 try {
-                    const first = made?.getClientExtensionResults?.().prf?.results?.first;
-                    if (first)
+                    // (Its two answers, the first then the second: 64 bytes.)
+                    const { first, second } = made?.getClientExtensionResults?.().prf?.results ?? {};
+                    if (first && second)
                         console.log(
                             "PASSKEY_SECRET " +
-                                Array.from(new Uint8Array(first.slice(0)), (b) => b.toString(16).padStart(2, "0")).join(""),
+                                [first, second].map((out) => Array.from(new Uint8Array(out.slice(0)), (b) => b.toString(16).padStart(2, "0")).join("")).join(""),
                         );
                 } catch {
                     // Not a passkey.
@@ -233,19 +234,27 @@ await step("the app's page cannot reach the vault itself", async () => {
     check((await text("#s-direct")) === "refused: no answer to this page", `the page says: ${await text("#s-direct")}`);
 });
 
-// The derivations of #2275 and #2334 (sign-in/account-keys.ts), to know
-// what must not be found outside the vault's origin.
-const sha256 = (...parts) => {
-    const h = crypto.createHash("sha256");
+// The derivations of #2275, #2334 and #2554 (Vault ui/src/passkey/account-keys.ts and signer-rules.ts, suite 3), to
+// know what must not be found outside the vault's origin.
+const sha512 = (...parts) => {
+    const h = crypto.createHash("sha512");
     for (const p of parts) h.update(p);
     return h.digest();
+};
+/** The secp256k1 private key of a seed: its type seed under `verify-k1`, then the wide reduction. */
+const K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const k1KeyOf = (chainId, seed) => {
+    const typeSeed = H(chainId, 9, seed, u64le(accountNumber("verify-k1")));
+    const wide = sha512(typeSeed, Buffer.from([0])).subarray(0, 48);
+    const d = (BigInt(`0x${wide.toString("hex")}`) % (K1_ORDER - 1n)) + 1n;
+    return Buffer.from(d.toString(16).padStart(64, "0"), "hex");
 };
 const u64le = (v) => {
     const b = Buffer.alloc(8);
     b.writeBigUInt64LE(v);
     return b;
 };
-const H = (chainId, purpose, ...fields) => sha256(Buffer.from([2, 0, 0, 0, purpose]), chainId, ...fields);
+const H = (chainId, purpose, ...fields) => sha512(Buffer.from([3, 0, 0, 0, purpose]), chainId, ...fields);
 /** As psibase::AccountNumber. */
 const accountNumber = (name) => {
     const tail = [{ withSep: 1n, withoutSep: 0n }];
@@ -281,16 +290,31 @@ const searchStorage = async () => {
     const chainId = Buffer.from(await (await context.request.get(`${SUPERVISOR}/common/chainid`)).json(), "hex");
     const account = u64le(accountNumber(A));
     const secret = Buffer.from(firstSecret, "hex");
+    if (secret.length !== 64) throw new Error(`the passkey's secret is ${secret.length} bytes: its two answers are 64`);
     const rootKey = H(chainId, 1, secret);
-    const guest = H(chainId, 2, rootKey, Buffer.from([0]));
-    const owner = H(chainId, 3, rootKey, account, u64le(0n), Buffer.from([0]));
-    const active = H(chainId, 4, owner, account, u64le(0n), Buffer.from([0]));
-    const wrap = H(chainId, 7, rootKey, account);
+    const guestSeed = H(chainId, 2, rootKey);
+    const ownerSeed = H(chainId, 3, rootKey, account, u64le(0n));
+    const activeSeed = H(chainId, 4, ownerSeed, account, u64le(0n));
+    const [guest, owner, active] = [guestSeed, ownerSeed, activeSeed].map((seed) => k1KeyOf(chainId, seed));
+    const wrap = H(chainId, 7, rootKey, account).subarray(0, 32);
     // Something the test puts there itself, to know that the search finds
     // a key where there is one: inside a key file's text.
     const control = crypto.randomBytes(32);
     const planted = `-----BEGIN PRIVATE KEY-----\n${Buffer.concat([Buffer.from("303e020100301006072a8648ce3d020106052b8104000a042730250201010420", "hex"), control]).toString("base64")}\n-----END PRIVATE KEY-----\n`;
-    const needles = Object.entries({ "passkey secret": secret, root: rootKey, "guest key": guest, "owner key": owner, "active key": active, "wrap key": wrap, control }).map(
+    const needles = Object.entries({
+        "passkey secret": secret,
+        "passkey's first answer": secret.subarray(0, 32),
+        "passkey's second answer": secret.subarray(32),
+        root: rootKey,
+        "guest seed": guestSeed,
+        "owner seed": ownerSeed,
+        "active seed": activeSeed,
+        "guest key": guest,
+        "owner key": owner,
+        "active key": active,
+        "wrap key": wrap,
+        control,
+    }).map(
         ([name, bytes]) => ({ name, hex: bytes.toString("hex") }),
     );
     // Everything script on an origin can read back: its local storage and

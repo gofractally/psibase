@@ -198,7 +198,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
    JointConsensus newState{state};
    newBlock.block.header.previous  = info.blockId;
    newBlock.block.header.blockNum  = info.header.blockNum + 1;
-   newBlock.block.header.time      = info.header.time + Seconds(1);
+   newBlock.block.header.time      = blockTimeFrom(info.header.time + Seconds(1));
    newBlock.block.header.producer  = AccountNumber{producer};
    newBlock.block.header.term      = view;
    newBlock.block.header.commitNum = commitNum;
@@ -294,7 +294,7 @@ TestBlock makeSibling(const TestBlock& block)
       SignedBlock copy = block.block.block->unpack();
       // The time is not what makes a block valid here, and it is the one
       // field that nothing else depends on.
-      copy.block.header.time = copy.block.header.time + psibase::MicroSeconds(i);
+      copy.block.header.time = psibase::blockTimeFrom(copy.block.header.time + psibase::Seconds(i));
       TestBlock result{BlockMessage{copy}, block.state};
       if (result.id() > id)
          return result;

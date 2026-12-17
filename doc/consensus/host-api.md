@@ -308,6 +308,36 @@ The subjective set (`call`'s run-mode flags, checkout / commit / abort of subjec
 sockets, files, `emitEvent` and the index calls, `clockTimeGet` / `getRandom` (with their run
 modes), `setMaxCpuTime`. Where one of them answers with bytes it follows section 1.
 
+### `getSequence` (gofractally/psibase#2580)
+`env.getSequence () -> i64`: a number no other call returns for the life of the chain, and a
+time stamp. `(seconds << 32) | (root << 24) | count`. `seconds`: the time of the block the run
+belongs to, `header.time`, which is the 32 bits themselves since gofractally/psibase#2581 (it was
+`header.time / 1,000,000`, its low 32 bits: the same number) (in an index request the `blockTime`
+it is handed; in a trial run the head's time and one second). `root`: 0 on the main state, and in
+an index request the number of the `events` database it writes (1, 2, 3). `count`: the calls
+answered before this one under that root in that block; 0 when the block starts, before its
+block-start transaction.
+- THE BLOCK-TIME RULE it rests on: a block is valid only if its time is later than its
+  parent's (`block is in the past`), a block made and a block received alike. A block's time
+  is a whole number of seconds by its type (unsigned 32 bits of seconds since 1970,
+  gofractally/psibase#2581; under #2580 alone it was 64 bits of microseconds and a part of a
+  second was refused in the node). So no two blocks share a second. What can still be handed
+  a part of a second is a tester's call that starts a block (a skip in milliseconds, a time as
+  text): it refuses it with `a block's time must be a whole number of seconds`; nothing is
+  rounded. A 64-bit count of seconds that the 32 bits cannot hold is refused with
+  `a block's time must be within 1970 to 2106`, never wrapped; and the last second the type
+  holds (2^32 - 1) is no block's time, because the status row of a written block names the
+  second after it.
+- Allowed where the run is objective and synchronous: a transaction, a trial run, an index
+  request. Refused everywhere else (a query, every subjective callback, proof verification,
+  after a switch to a subjective run mode): `getSequence can only be called by a transaction`.
+  Not privileged. After the transaction was told of an abort the call fails as `emitEvent` does.
+- The call after count `0xffffff` fails the transaction:
+  `getSequence: the block has no more sequence numbers`.
+- A transaction that is not included, an index request that fails and a block-end call of the
+  root service that fails put the count back to what it was before them. Nothing is stored.
+- Index gas: `HOST_CALL`.
+
 ## 11. Guest SDKs (C++ and Rust)
 `kvGet`, `kvScan` (a view of `ScanResult`), `first` / `last` over one-row scans; table
 iterators hold a batch and refill; `get`, `lower_bound`, range-for, `put`, `erase` keep their
