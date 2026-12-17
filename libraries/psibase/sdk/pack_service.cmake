@@ -472,16 +472,25 @@ function(psibase_package)
         EXPORTS ${exports}
     )
     string(REGEX REPLACE "/[^/]+/?$" "" output-dir ${_OUTPUT})
+    # The file is written by pack_psi.py and not by `cmake -E tar`: a package is named by
+    # the IPFS handle of its file, so its bytes must follow from its contents alone, and
+    # `cmake -E tar --format=zip` writes each staged file's time, mode and owner, and the
+    # entries of a directory in the order the filesystem lists them
+    # (gofractally/psibase#2563). The rule is the one cargo-psibase's packer follows, and
+    # is stated in pack_psi.py. It needs Python 3.7 or later and nothing beyond it.
+    if(NOT PSIBASE_PYTHON)
+        find_program(PSIBASE_PYTHON NAMES python3 python REQUIRED)
+    endif()
     add_custom_command(
         OUTPUT ${_OUTPUT}
-        DEPENDS ${zip-deps} ${_DEPENDS}
+        DEPENDS ${zip-deps} ${_DEPENDS} ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/pack_psi.py
         WORKING_DIRECTORY ${outdir}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${output-dir}
         COMMAND ${CMAKE_COMMAND} -E remove -f ${_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${outdir}/data
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${outdir}/site
         ${copy-contents}
-        COMMAND cd ${outdir} && ${CMAKE_COMMAND} -E tar cf ${_OUTPUT} --format=zip ${contents}
+        COMMAND ${PSIBASE_PYTHON} -I ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/pack_psi.py ${_OUTPUT} ${outdir} ${contents}
     )
     # The package target is normally named after the package. If a service target
     # has the same name in a different case ("Example" packaging "example"), the
@@ -498,6 +507,11 @@ function(psibase_package)
         endif()
     endforeach()
     add_custom_target(${package_target} ALL DEPENDS ${_OUTPUT})
+    # For a test that packs the package again (sdk/test/test_pack_psi.py).
+    set_target_properties(${package_target} PROPERTIES
+        PSIBASE_PACKAGE_FILE "${_OUTPUT}"
+        PSIBASE_PACKAGE_STAGING "${outdir}"
+        PSIBASE_PACKAGE_CONTENTS "${contents}")
 endfunction()
 
 # Description:              - Use this function when you want to add additional details to a package that is 
