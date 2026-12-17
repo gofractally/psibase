@@ -61,6 +61,17 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         "set_name_from",
         1,
     ),
+    // accounts, the front of setcode: `setcode.setCode` for the calling app's transaction. 1. `Allowed::Once`:
+    // after `erase_if` used up the record of exactly this request (this app, this account, the SHA-256 of these
+    // bytes), approved by the person in accounts' own view. 2. `Allowed::Standing`: after the row of `Trusted`
+    // for (account, app) was read, which the person wrote in accounts' own view ("Always trust <app> for
+    // this") and the host was told of (`vouch`). Before either: the account is the signed-in one, the caller
+    // is an app's own plugin on that app's own page, and the program parses.
+    (
+        "packages/system/Accounts/client-plugin/src/lib.rs",
+        "add_for_app",
+        2,
+    ),
 ];
 
 /// (file, function): adds to a joined transaction WITHOUT the word. What

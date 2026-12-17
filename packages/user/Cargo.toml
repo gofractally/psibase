@@ -113,6 +113,9 @@ members = [
     "../system/MultiAuth/cli-view",
     "../system/Roles/client-plugin",
     "../system/Roles/client-plugin/api",
+    # accounts' client plugin (packages/system/Accounts): the front of setcode.
+    "../system/Accounts/client-plugin",
+    "../system/Accounts/client-plugin/api",
     "../local/XFiles/wire",
     "../local/XFiles/service",
     "../local/XFiles/client",
