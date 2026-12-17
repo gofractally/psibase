@@ -2784,15 +2784,14 @@ const mePanel = (): (Node | string)[] => {
         ...(fuel === "none" && !isListed(WALLET_APP) ? [] : [el("div", { class: "rule" })]),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
-        // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
-        // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
-        // (The dock's own page "New account", `openNewAccount`, is not opened from here yet.)
-        ...accountWays(isListed(INVITE_APP)).map((row) =>
+        // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one, owned by this one: the
+        // dock's own page "New account" (`openNewAccount`). The words and the order are desk.ts `accountWays`.
+        ...accountWays().map((row) =>
             row.way === "rule"
                 ? el("div", { class: "rule" })
                 : row.way === "log-in"
                   ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
-                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
+                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-do": "new-account" }, row.label),
         ),
         el("div", { class: "rule" }),
         // THE ROLES: the accounts this one may adopt (none, and "could not be read", are each said: `rolesSection`). And why a role was left, once.
