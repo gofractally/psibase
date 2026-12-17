@@ -73,6 +73,20 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       CHECK(header.previousDelta.has_value() == c["hasPreviousDelta"].GetBool());
       CHECK(psio::to_pssz(header) == packed);
 
+      // The members as the file names them. Bytes that only go round do not
+      // show two members of one size changing places, and with the time in
+      // 32 bits it has three neighbours of its size (blockNum, term,
+      // commitNum), as the three hashes after them always had each other.
+      const auto& members = c["members"];
+      CHECK(header.previous == checksum(members["previous"]));
+      CHECK(secondsOf(header.time) == members["timeSeconds"].GetInt64());
+      CHECK(header.producer.str() == members["producer"].GetString());
+      CHECK(header.term == members["term"].GetUint());
+      CHECK(header.commitNum == members["commitNum"].GetUint());
+      CHECK(header.consensusState == checksum(members["consensusState"]));
+      CHECK(header.trxHash == checksum(members["trxHash"]));
+      CHECK(header.eventMerkleRoot == checksum(members["eventMerkleRoot"]));
+
       // The id of the header, as every part of the node makes it
       CHECK(BlockInfo{header}.blockId == id);
 
