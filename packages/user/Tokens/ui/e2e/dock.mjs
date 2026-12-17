@@ -203,10 +203,69 @@ await step(p, "in the frame, a send to bob@other-net.example is handed to the br
     return `${added ? "the Bridge was added from the store's list first; " : ""}the wallet said: "${said}"; the frame asked the dock to open bridge at ${heard.path}; ${asked ? "the dock asked once to open Bridge as the account; " : ""}Bridge is in front`;
 }, false);
 
-await step(p, "the approval page under the wallet host's own session: asked for as another account than the one the wallet's host is entered as, it shows one line and nothing of a request, of a balance or of the account's figures, and offers nothing to press in a frame; asked for as the same account, it goes on to the request", async () => {
+// THE APPROVAL PAGE IN THE DOCK. Since the dock's one session serves every app in it (2026-12-10; common-lib
+// `account`: "dock account for framed apps"), nothing enters the wallet's own host there, and a framed page takes
+// the account from THE DOCK, for a load the dock itself started (the word of the load: common-lib dock.ts). So the
+// page is opened here as the dock opens any page of the wallet's: at the wallet's asking, by a link to the dock's
+// own address for it. (A frame put over the dock's page by anybody else gets no word; that is the step's last part.)
+await step(p, "the approval page in the dock: asked for as another account than the dock's, it shows one line and nothing of a request, of a balance or of the account's figures, and offers nothing to press in a frame; asked for as the dock's account, it goes on to the request; in a frame the dock did not make it shows nothing of a request whichever account is named", async () => {
     const other = `zz${rand()}`;
-    const framedApproval = async (user, { settle = false } = {}) => {
-        // The page as the dock raises it: a frame of the dock's page, the account in its address.
+    const request = "ab".repeat(16);
+    const SAYS = /The wallet is open as|This request is not known|not known here/;
+    const approvalOf = (user) => page.frames().find((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `tokens.${root}` && x.url().includes("/approve.html") && x.url().includes(`user=${user}`));
+    const said = async (user, what) => {
+        const end = Date.now() + T;
+        for (;;) {
+            const f = approvalOf(user);
+            const text = f ? (await f.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim() : "";
+            if (f && SAYS.test(text)) return { f, text };
+            if (Date.now() > end) throw new Error(`the approval page ${what}, asked for as ${user}, shows: ${text.slice(0, 200) || "(no such frame)"}; the dock's page is ${page.url()}`);
+            await page.waitForTimeout(200);
+        }
+    };
+    /**
+     * The dock shows the wallet's approval page, at the wallet's asking: a link in the wallet's page to the dock's
+     * own address for it, pressed (the library hands such a link to the dock, which loads the place in the
+     * wallet's frame: a load the dock started, so the page is given the dock's word and the dock's account).
+     */
+    const inTheDock = async (user) => {
+        if ((await dockState(page)).active !== "tokens" || !frameOf(page, "tokens")) await open("tokens", () => !!document.querySelector("main, #other, #wait, #decide"));
+        const f = frameOf(page, "tokens");
+        await f.evaluate(
+            ([href]) => {
+                document.getElementById("probe-link")?.remove();
+                const link = document.createElement("a");
+                link.id = "probe-link";
+                link.href = href;
+                link.textContent = "the approval page";
+                link.style.cssText = "position:fixed;left:8px;top:8px;z-index:99999;background:#fff;padding:4px";
+                document.body.append(link);
+            },
+            [`${HOME}/@tokens/approve.html?${new URLSearchParams({ request, user })}`],
+        );
+        await f.locator("#probe-link").click();
+        return said(user, "the dock opened");
+    };
+    const nothingOfARequest = (shown, where) => {
+        check(!/100\.0000|Approve|Decline|balance/i.test(shown) && !namesNetworkToken(shown), `${where}, the page shows more than the one line: ${shown}`);
+    };
+    // As ANOTHER account than the dock's.
+    const wrong = await inTheDock(other);
+    check(wrong.text.includes(`The wallet is open as @${A} here, not as @${other}.`), `the page says: ${wrong.text}`);
+    nothingOfARequest(wrong.text, "asked for as another account");
+    const buttons = await wrong.f.locator("button:visible").count();
+    check(buttons === 0, `${buttons} button(s) are offered in the frame`);
+    await shot("dock-approval-other-account");
+    // As the dock's account: the page goes on and asks the plugin, which knows no such request.
+    const right = await inTheDock(A);
+    check(!right.text.includes("The wallet is open as"), `asked for as the dock's account, the page says: ${right.text}`);
+    check(/This request is not known|not known here/.test(right.text), `asked for as the dock's account, the page says: ${right.text}`);
+    // A FRAME THE DOCK DID NOT MAKE (put over its page by a script) is given no word of the dock's, so it is not
+    // for the dock's account: it asks the wallet's own host, which under the dock is entered as nobody (or, on a
+    // device where the wallet was once opened on its own, as whoever that was). Named the dock's own account or
+    // another, it draws nothing of a request and offers nothing to press.
+    let stray;
+    try {
         await page.evaluate(
             ([src]) => {
                 document.getElementById("probe-approval")?.remove();
@@ -216,37 +275,28 @@ await step(p, "the approval page under the wallet host's own session: asked for 
                 frame.style.cssText = "position:fixed;right:0;bottom:0;width:420px;height:420px;z-index:99999;background:#fff";
                 document.body.append(frame);
             },
-            [`https://tokens.${root}/approve.html?request=${"ab".repeat(16)}&user=${user}`],
+            [`https://tokens.${root}/approve.html?request=${request}&user=${other}&probe=1`],
         );
         const end = Date.now() + T;
         for (;;) {
-            const f = page.frames().find((x) => x.parentFrame() === page.mainFrame() && x.url().includes("/approve.html") && x.url().includes(`user=${user}`));
+            const f = page.frames().find((x) => x.parentFrame() === page.mainFrame() && x.url().includes("probe=1"));
             const text = f ? (await f.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim() : "";
-            if (f && /The wallet is open as|This request is not known|not known here/.test(text)) return { f, text };
-            // (`settle`: a page that is past the check and waits for its plugin is an answer too.)
-            if (settle && f && Date.now() > end - T + 15000) return { f, text };
-            if (Date.now() > end) throw new Error(`the approval page asked for as ${user} shows: ${text.slice(0, 200)}`);
+            if (f && SAYS.test(text)) {
+                stray = { f, text };
+                break;
+            }
+            if (Date.now() > end) throw new Error(`the approval page in a frame the dock did not make shows: ${text.slice(0, 200)}`);
             await page.waitForTimeout(200);
         }
-    };
-    // (The frame this step puts over the dock's page is taken away however the step ends: left there, it covers
-    // what the next step presses.)
-    try {
-    // As ANOTHER account than the wallet's host is entered as.
-    const wrong = await framedApproval(other);
-    check(wrong.text.includes(`The wallet is open as @${A} here, not as @${other}.`), `the page says: ${wrong.text}`);
-    check(!/100\.0000|Approve|Decline|balance/i.test(wrong.text) && !namesNetworkToken(wrong.text), `the page shows more than the one line: ${wrong.text}`);
-    const buttons = await wrong.f.locator("button:visible").count();
-    check(buttons === 0, `${buttons} button(s) are offered in the frame`);
-    await shot("dock-approval-other-account");
-    // As the account the wallet's host IS entered as: the page goes on and asks the plugin (which knows no such request).
-    // (This frame is not one the dock made, so the plugin may not answer it: what is held is that the page is past the check.)
-    const right = await framedApproval(A, { settle: true });
-    check(!right.text.includes("The wallet is open as"), `asked for as the same account, the page says: ${right.text}`);
-    return `as another account: "${wrong.text}"; as the same account: "${right.text.slice(0, 70)}"`;
+        check(new RegExp(`The wallet is open as (nobody|@${A}) here, not as @${other}\\.`).test(stray.text), `in a frame the dock did not make, the page says: ${stray.text}`);
+        nothingOfARequest(stray.text, "in a frame the dock did not make");
+        const pressed = await stray.f.locator("button:visible").count();
+        check(pressed === 0, `${pressed} button(s) are offered in a frame the dock did not make`);
     } finally {
+        // (Taken away however the step ends: left there, it covers what the next step presses.)
         await page.evaluate(() => document.getElementById("probe-approval")?.remove()).catch(() => undefined);
     }
+    return `as another account: "${wrong.text}"; as the dock's account: "${right.text.slice(0, 70)}"; in a frame the dock did not make: "${stray.text}"`;
 }, false);
 
 await step(p, "the Terminal, from the dock: the wallet's text screen shows the network token by its label, and its token facts say that name and the token's number", async () => {
