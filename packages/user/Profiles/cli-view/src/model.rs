@@ -11,7 +11,10 @@ use crate::queries::{decisions, me};
 use psibase_client_plugin::live::Live;
 
 pub const HINT: &str =
-    "e edit your profile   p remove your picture   ↑↓ an app   x stop it reading   Esc leave";
+    "e edit your profile   c choose a picture   p remove your picture   ↑↓ an app   x stop it reading   Esc leave";
+/// While an app the user said no to is the one pointed at.
+pub const DECLINED_HINT: &str =
+    "a allow it   g ask me again   ↑↓ an app   e edit your profile   c choose a picture   Esc leave";
 pub const EDIT_HINT: &str = "Tab the other field   Enter save   Esc cancel";
 pub const ASK_HINT: &str = "a allow   d don't allow";
 
@@ -48,7 +51,19 @@ pub enum Ask {
         bio: String,
     },
     RemovePicture,
+    /// The user chooses a picture among their own files: the host shows its
+    /// chooser and the plugin reads the file from the host. No byte of it
+    /// passes through this view.
+    ChoosePicture,
     Revoke {
+        app: String,
+    },
+    /// An app the user said no to is let read after all.
+    Grant {
+        app: String,
+    },
+    /// A no is forgotten: the app is asked about the next time.
+    AskAgain {
         app: String,
     },
     Answer {
@@ -64,6 +79,16 @@ pub enum Ask {
 pub enum Heard {
     Saved(Result<(), String>),
     PictureRemoved(Result<(), String>),
+    /// True: a picture was set. False: nothing was chosen.
+    PictureChosen(Result<bool, String>),
+    Granted {
+        app: String,
+        result: Result<(), String>,
+    },
+    AskedAgain {
+        app: String,
+        result: Result<(), String>,
+    },
     Revoked {
         app: String,
         result: Result<(), String>,
@@ -110,7 +135,10 @@ pub struct Model {
     /// not yet said.
     pub unconfirmed: bool,
     pub granted: Vec<Granted>,
+    /// The apps the user said no to: a no is kept as a yes is.
+    pub declined: Vec<Granted>,
     pub waiting: Vec<Asking>,
+    /// The app pointed at: one of `granted`, then one of `declined`.
     pub selected: usize,
     /// Editing: the display name and the words, and which is typed into.
     pub edit: Option<([String; 2], usize)>,
@@ -185,10 +213,11 @@ impl Model {
                 data:
                     Some(decisions::Data {
                         permissions: Some(permissions),
+                        declined: Some(declined),
                         requests: Some(requests),
                     }),
                 ..
-            }) => Ok((permissions, requests)),
+            }) => Ok((permissions, declined, requests)),
             Ok(decisions::Answer::Data { errors, .. }) => Err(errors
                 .first()
                 .map(|e| e.message.clone())
@@ -200,7 +229,14 @@ impl Model {
             Err(why) => Err(why.to_string()),
         });
         match read {
-            Ok((permissions, requests)) => {
+            Ok((permissions, declined, requests)) => {
+                self.declined = declined
+                    .into_iter()
+                    .map(|row| Granted {
+                        app: row.app,
+                        since: row.since,
+                    })
+                    .collect();
                 self.granted = permissions
                     .into_iter()
                     .map(|row| Granted {
@@ -218,7 +254,7 @@ impl Model {
                         why: row.why,
                     })
                     .collect();
-                self.selected = self.selected.min(self.granted.len().saturating_sub(1));
+                self.selected = self.selected.min(self.apps().saturating_sub(1));
             }
             Err(why) => self.say(Err(why)),
         }
@@ -230,11 +266,25 @@ impl Model {
         self.waiting.iter().find(|ask| ask.id == *id)
     }
 
+    /// How many apps are listed: those let read, then those said no to.
+    fn apps(&self) -> usize {
+        self.granted.len() + self.declined.len()
+    }
+
+    /// The app the user said no to that is pointed at, if one is.
+    fn declined_selected(&self) -> Option<&Granted> {
+        self.selected
+            .checked_sub(self.granted.len())
+            .and_then(|at| self.declined.get(at))
+    }
+
     pub fn hint(&self) -> &'static str {
         if self.request().is_some() {
             ASK_HINT
         } else if self.edit.is_some() {
             EDIT_HINT
+        } else if self.declined_selected().is_some() {
+            DECLINED_HINT
         } else {
             HINT
         }
@@ -295,15 +345,33 @@ impl Model {
                     return vec![Ask::RemovePicture];
                 }
             }
-            // A granted app pointed at: selected (x then takes it back).
+            "c" => {
+                self.message.clear();
+                self.failed = false;
+                return vec![Ask::ChoosePicture];
+            }
+            // An app pointed at: selected (x then takes a permission back;
+            // a and g change a no).
             row if row.starts_with("row:") => {
                 if let Ok(row) = row[4..].parse::<usize>() {
-                    self.selected = row.min(self.granted.len().saturating_sub(1));
+                    self.selected = row.min(self.apps().saturating_sub(1));
                 }
             }
             "Up" | "k" => self.selected = self.selected.saturating_sub(1),
-            "Down" | "j" => {
-                self.selected = (self.selected + 1).min(self.granted.len().saturating_sub(1))
+            "Down" | "j" => self.selected = (self.selected + 1).min(self.apps().saturating_sub(1)),
+            "a" => {
+                if let Some(declined) = self.declined_selected() {
+                    return vec![Ask::Grant {
+                        app: declined.app.clone(),
+                    }];
+                }
+            }
+            "g" => {
+                if let Some(declined) = self.declined_selected() {
+                    return vec![Ask::AskAgain {
+                        app: declined.app.clone(),
+                    }];
+                }
             }
             // A request that waits: decide it now.
             "r" => self.asking = self.waiting.first().map(|ask| ask.id.clone()),
@@ -325,6 +393,14 @@ impl Model {
         let said = match heard {
             Heard::Saved(result) => result.map(|_| "Saved".to_string()),
             Heard::PictureRemoved(result) => result.map(|_| "Your picture was removed".to_string()),
+            Heard::PictureChosen(result) => result.map(|set| match set {
+                true => "Your picture was set".to_string(),
+                false => "No file was chosen".to_string(),
+            }),
+            Heard::Granted { app, result } => result.map(|_| format!("{app} may read profiles")),
+            Heard::AskedAgain { app, result } => result.map(|_| {
+                format!("{app} is asked about again the next time it wants to read profiles")
+            }),
             Heard::Revoked { app, result } => result.map(|_| {
                 format!("{app} may no longer read profiles: it is asked about again next time")
             }),
@@ -430,13 +506,21 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
             rows.push(edit(format!("  Account        {}", mine.account)));
             rows.push(edit(format!("  Display name   {}", or(&mine.display_name))));
             rows.push(edit(format!("  About you      {}", or(&mine.bio))));
-            rows.push(row(
-                Kind::Plain,
-                format!(
-                    "  Picture        {}",
-                    if mine.has_picture { "yes" } else { "(none)" }
-                ),
-            ));
+            // The picture's line: pointing at it chooses one.
+            rows.push(Row {
+                hit: Some("c".to_string()),
+                ..row(
+                    Kind::Plain,
+                    format!(
+                        "  Picture        {}",
+                        if mine.has_picture {
+                            "yes   (c: choose another, p: remove it)"
+                        } else {
+                            "(none)   (c: choose one — PNG, JPEG, WebP or GIF, at most 100 KiB)"
+                        }
+                    ),
+                )
+            });
             rows.push(row(
                 Kind::Plain,
                 format!("  Provider       {}", or(&mine.provider)),
@@ -468,6 +552,31 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                 ),
             )
         });
+    }
+    if !model.declined.is_empty() {
+        rows.push(row(Kind::Plain, ""));
+        rows.push(row(Kind::Head, "Apps you said no to"));
+        for (i, declined) in model.declined.iter().enumerate() {
+            let at = model.granted.len() + i;
+            let chosen = at == model.selected;
+            rows.push(Row {
+                hit: Some(format!("row:{at}")),
+                ..row(
+                    if chosen { Kind::Bold } else { Kind::Plain },
+                    format!(
+                        "{} {:<14} since {}{}",
+                        if chosen { "▸" } else { " " },
+                        declined.app,
+                        when(declined.since),
+                        if chosen {
+                            "   (a: allow, g: ask me again)"
+                        } else {
+                            ""
+                        }
+                    ),
+                )
+            });
+        }
     }
     if !model.waiting.is_empty() {
         rows.push(row(Kind::Plain, ""));

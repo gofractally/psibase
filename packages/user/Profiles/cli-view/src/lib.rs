@@ -124,6 +124,22 @@ async fn run(asks: Vec<Ask>) {
                     .await,
             )),
             Ask::RemovePicture => Heard::PictureRemoved(words(plugin().remove_picture().await)),
+            // (The host's own chooser; the plugin reads the file from the
+            // host. This view is told only whether a picture was set.)
+            Ask::ChoosePicture => Heard::PictureChosen(
+                plugin()
+                    .choose_picture()
+                    .await
+                    .map_err(|e| e.text().to_string()),
+            ),
+            Ask::Grant { app } => Heard::Granted {
+                result: words(plugin().grant(app.clone()).await),
+                app,
+            },
+            Ask::AskAgain { app } => Heard::AskedAgain {
+                result: words(plugin().ask_again(app.clone()).await),
+                app,
+            },
             Ask::Revoke { app } => Heard::Revoked {
                 result: words(plugin().revoke(app.clone()).await),
                 app,

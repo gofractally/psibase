@@ -13,5 +13,5 @@ psio_pql_macros::pql_query! {
     pub mod decisions,
     schema = "../client-plugin/api/schema.bin",
     scalars(UInt64 = u64),
-    query = "{ permissions { app since } requests { id app origin account why } }",
+    query = "{ permissions { app since } declined { app since } requests { id app origin account why } }",
 }

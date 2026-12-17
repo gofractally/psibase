@@ -4,7 +4,9 @@
 //! writes. What the view asks its plugin to DO is collected and answered
 //! by hand.
 
-use profiles_cli_view::model::{lines, Ask, Heard, Kind, Model, ASK_HINT, EDIT_HINT, HINT};
+use profiles_cli_view::model::{
+    lines, Ask, Heard, Kind, Model, ASK_HINT, DECLINED_HINT, EDIT_HINT, HINT,
+};
 use profiles_cli_view::queries;
 use profiles_client_plugin::api::live::{Asking, Granted};
 use profiles_client_plugin::api::Words;
@@ -73,6 +75,11 @@ impl Open {
         (row.text.trim().to_string(), row.kind)
     }
 }
+
+/// The picture's line, without one and with one.
+const NO_PICTURE: &str =
+    "  Picture        (none)   (c: choose one — PNG, JPEG, WebP or GIF, at most 100 KiB)";
+const A_PICTURE: &str = "  Picture        yes   (c: choose another, p: remove it)";
 
 fn block(number: u32) -> Option<Stamp> {
     Some(Stamp {
@@ -152,7 +159,7 @@ fn a_save_the_chain_refuses_says_why_and_the_live_answer_shows_what_is_there() {
 #[test]
 fn the_picture_is_removed_with_one_key_only_where_there_is_one() {
     let mut open = Open::new();
-    assert!(open.has("  Picture        (none)"));
+    assert!(open.has(NO_PICTURE));
     assert_eq!(open.model.press("p", false), vec![], "none to remove");
     // (A profile, and a picture set on the page.)
     let made = picture::begin(words("Alice", ""));
@@ -166,18 +173,18 @@ fn the_picture_is_removed_with_one_key_only_where_there_is_one() {
     });
     picture::confirm(set, "alice", block(8));
     open.pushed();
-    assert!(open.has("  Picture        yes"));
+    assert!(open.has(A_PICTURE));
     assert_eq!(open.model.press("p", false), vec![Ask::RemovePicture]);
     let removed = picture::begin(Change {
         picture: Some(PictureChange::Removed),
         ..Change::default()
     });
     open.pushed();
-    assert!(open.has("  Picture        (none)") && open.has("Your profile   (saving…)"));
+    assert!(open.has(NO_PICTURE) && open.has("Your profile   (saving…)"));
     picture::confirm(removed, "alice", block(9));
     open.pushed();
     open.model.heard(Heard::PictureRemoved(Ok(())));
-    assert!(open.has("  Picture        (none)") && open.has("Your profile"));
+    assert!(open.has(NO_PICTURE) && open.has("Your profile"));
     assert_eq!(
         open.said(),
         ("Your picture was removed".to_string(), Kind::Good)
@@ -342,4 +349,146 @@ fn an_answer_that_does_not_say_what_was_asked_is_said_in_words_and_what_was_show
     // The query ended.
     open.model.decisions(Err("the query ended".to_string()));
     assert_eq!(open.said(), ("the query ended".to_string(), Kind::Bad));
+}
+
+#[test]
+fn the_apps_said_no_to_are_listed_with_their_dates_and_a_no_is_changed_where_it_is_listed() {
+    let mut open = Open::new();
+    // (None: no such heading.)
+    assert!(!open.has("Apps you said no to"));
+    open.decisions.granted = vec![granted("chat", 1_700_000_000)];
+    open.decisions.declined = vec![
+        granted("shop", 1_700_086_400),
+        granted("forum", 1_700_172_800),
+    ];
+    open.pushed();
+    assert!(open.has("Apps you said no to"));
+    assert!(open.has("  shop           since 2023-11-15"));
+    assert!(open.has("  forum          since 2023-11-16"));
+    // On an app that may read, the keys that change a no do nothing.
+    assert_eq!(open.model.hint(), HINT);
+    assert_eq!(open.model.press("a", false), vec![]);
+    assert_eq!(open.model.press("g", false), vec![]);
+    // Down to the first app said no to: the line says what can be done, and the hint.
+    assert_eq!(open.model.press("Down", false), vec![]);
+    assert!(open.has("▸ shop           since 2023-11-15   (a: allow, g: ask me again)"));
+    assert_eq!(open.model.hint(), DECLINED_HINT);
+    // (A no is not a permission: there is nothing to stop.)
+    assert_eq!(open.model.press("x", false), vec![]);
+    // g: the no is forgotten, by the plugin's `ask_again`, for THAT app.
+    assert_eq!(
+        open.model.press("g", false),
+        vec![Ask::AskAgain {
+            app: "shop".to_string()
+        }]
+    );
+    open.model.heard(Heard::AskedAgain {
+        app: "shop".to_string(),
+        result: Ok(()),
+    });
+    assert_eq!(
+        open.said(),
+        (
+            "shop is asked about again the next time it wants to read profiles".to_string(),
+            Kind::Good
+        )
+    );
+    // (What is listed is what the live answer says: until it comes the line stays.)
+    assert!(open.has("▸ shop           since 2023-11-15   (a: allow, g: ask me again)"));
+    open.decisions.declined.remove(0);
+    open.pushed();
+    assert!(!open.text().iter().any(|l| l.contains("shop  ")));
+    // The one that is left is pointed at now; a: it is let read after all.
+    assert!(open.has("▸ forum          since 2023-11-16   (a: allow, g: ask me again)"));
+    assert_eq!(
+        open.model.press("a", false),
+        vec![Ask::Grant {
+            app: "forum".to_string()
+        }]
+    );
+    open.model.heard(Heard::Granted {
+        app: "forum".to_string(),
+        result: Err("not-signed-in".to_string()),
+    });
+    assert_eq!(open.said(), ("not-signed-in".to_string(), Kind::Bad));
+    open.model.heard(Heard::Granted {
+        app: "forum".to_string(),
+        result: Ok(()),
+    });
+    assert_eq!(
+        open.said(),
+        ("forum may read profiles".to_string(), Kind::Good)
+    );
+    // The last no is gone: the pointer is on an app that is listed, and the heading is gone.
+    open.decisions.declined.clear();
+    open.decisions.granted.push(granted("forum", 1_700_259_200));
+    open.pushed();
+    assert!(!open.has("Apps you said no to"));
+    assert_eq!(open.model.hint(), HINT);
+    assert!(open.has("▸ forum          since 2023-11-17"));
+    // Pointing at a line of the list selects it, in either part.
+    open.decisions.declined = vec![granted("shop", 1_700_086_400)];
+    open.pushed();
+    let rows = lines(&open.model).0;
+    let shop = rows.iter().find(|r| r.text.contains("shop")).unwrap();
+    assert_eq!(shop.hit.as_deref(), Some("row:2"));
+    assert_eq!(open.model.press("row:2", false), vec![]);
+    assert_eq!(open.model.hint(), DECLINED_HINT);
+}
+
+#[test]
+fn a_picture_is_chosen_with_one_key_and_the_view_is_told_only_what_became_of_it() {
+    let mut open = Open::new();
+    picture::confirm(picture::begin(words("Alice", "")), "alice", block(1));
+    open.pushed();
+    // No picture yet: the line says how to choose one, and what a picture is.
+    assert!(open.has(NO_PICTURE));
+    let rows = lines(&open.model).0;
+    let line = rows
+        .iter()
+        .find(|r| r.text.starts_with("  Picture"))
+        .unwrap();
+    assert_eq!(line.hit.as_deref(), Some("c"));
+    assert!(HINT.contains("c choose a picture"));
+    // c: the plugin is asked to have the user choose; nothing else is asked, and the view holds no byte of a file.
+    assert_eq!(open.model.press("c", false), vec![Ask::ChoosePicture]);
+    // Nothing chosen.
+    open.model.heard(Heard::PictureChosen(Ok(false)));
+    assert_eq!(open.said(), ("No file was chosen".to_string(), Kind::Good));
+    // A file that is no picture, or is too large: the plugin's own words.
+    for why in [
+        "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image.",
+        "That file is 3412 KiB: a picture is at most 100 KiB.",
+    ] {
+        assert_eq!(open.model.press("c", false), vec![Ask::ChoosePicture]);
+        // (What was said before is cleared when the key is pressed.)
+        assert_eq!(open.said(), (String::new(), Kind::Good));
+        open.model.heard(Heard::PictureChosen(Err(why.to_string())));
+        assert_eq!(open.said(), (why.to_string(), Kind::Bad));
+    }
+    // Set: said, and the line changes when the live answer says there is one.
+    assert_eq!(open.model.press("c", false), vec![Ask::ChoosePicture]);
+    open.model.heard(Heard::PictureChosen(Ok(true)));
+    assert_eq!(
+        open.said(),
+        ("Your picture was set".to_string(), Kind::Good)
+    );
+    assert!(open.has(NO_PICTURE));
+    picture::confirm(
+        picture::begin(Change {
+            picture: Some(PictureChange::Set {
+                content_type: "image/png".to_string(),
+                image: vec![1, 2, 3],
+            }),
+            ..Change::default()
+        }),
+        "alice",
+        block(2),
+    );
+    open.pushed();
+    assert!(open.has(A_PICTURE));
+    // While a field is typed into, c is a letter.
+    assert_eq!(open.model.press("e", false), vec![]);
+    assert_eq!(open.model.press("c", false), vec![]);
+    assert_eq!(open.model.hint(), EDIT_HINT);
 }
