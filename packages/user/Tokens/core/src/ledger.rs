@@ -361,7 +361,8 @@ pub trait Ledger {
     fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>);
 
     /// What the token's issuer has recorded for `account` in advance of
-    /// its accepting the token. Read by `Accept` and `SetHolder` only.
+    /// its accepting the token. Read by `Accept`, and by `SetHolder` and
+    /// `Sweep` to know what to change.
     fn holder(&self, token: Tid, account: Account) -> Option<Holder>;
     /// `None` removes the record.
     fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>);

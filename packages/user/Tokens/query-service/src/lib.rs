@@ -764,8 +764,9 @@ mod service {
         /// rejected. For the account itself and the token's issuer (who
         /// recorded it); anybody else is refused.
         ///
-        /// This is the issuer's record made with `setHolder`, which is
-        /// read when the account accepts the token and by nothing else.
+        /// This is the issuer's record made with `setHolder`. Of the
+        /// service's rules only `accept` is decided by it (`setHolder`
+        /// and `sweep` read it to know what to change).
         /// It does not say whether the account holds the token, nor
         /// whether it has accepted it: 0 is also the answer for a token
         /// that takes no such record, and for one that does not exist

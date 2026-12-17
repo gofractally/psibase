@@ -1405,9 +1405,10 @@ fn check_terms(offered: u8) -> Result<()> {
 /// trustee `TRUSTEE_PROVES`, the beneficiary `BENEFICIARY_PROVES`; an
 /// account that is both, both), without moving funds. Anybody else is
 /// refused, the issuer too: it has no bit, and uses `PROVE` on its own
-/// transfers. It never changes an amount or the freeze bit. Two gets
-/// (the token's record, which every action reads first, and the row),
-/// one put.
+/// transfers. It never changes an amount or the freeze bit. On a row
+/// that exists: two gets (the token's record, which every action reads
+/// first, and the row), one put. Opening a row reads more (the
+/// trustee's own balance, the offer).
 ///
 /// SETTING UP AN ESCROW BEFORE IT IS FUNDED. Where the address has no
 /// row, setting the order opens one, empty, with the sender's bit (the

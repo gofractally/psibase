@@ -491,12 +491,17 @@ pub mod service {
     /// Who: the token's issuer. After: `issued` and the issuer's balance
     /// are `amount` higher.
     ///
-    /// Emits: `Transferred` (from the unissued address to the issuer's
-    /// balance, `by` the issuer; to the issuer), then `Supply` (public).
+    /// Emits: `DayClosed` (public) first, where this is the first
+    /// movement of a new day; `Transferred` (from the unissued address to
+    /// the issuer's balance, `by` the issuer; to the issuer); then
+    /// `Supply` (public).
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
     /// token's owner may do this"; "max issued supply exceeded"; "amount
-    /// must be more than zero"; "memo longer than 80 bytes".
+    /// must be more than zero"; "memo longer than 80 bytes"; "this
+    /// address is frozen" (the issuer's own balance is frozen and the
+    /// token is unrecallable, so the freeze binds the issuer); "amount
+    /// too large" (the balance would pass 2^64 - 1).
     #[action]
     fn mint(token_id: u32, amount: Quantity, memo: Memo) {
         run(Action::Mint {
@@ -518,9 +523,10 @@ pub mod service {
     /// Who: any account, from its own balance. After: the balance is
     /// `amount` lower and the token's `retired` `amount` higher.
     ///
-    /// Emits: `Transferred` (to the retired address; to the sender and the
-    /// issuer), then `Supply` (public); the merkle event `proven` where
-    /// the sender's balance has a standing order.
+    /// Emits: `DayClosed` (public) first, where this is the first
+    /// movement of a new day; `Transferred` (to the retired address; to
+    /// the sender and the issuer); then `Supply` (public); the merkle
+    /// event `proven` where the sender's balance has a standing order.
     ///
     /// Refused: as `transfer` from an own balance ("insufficient balance",
     /// "this address is frozen", ...).
@@ -809,7 +815,9 @@ pub mod service {
     /// - `bits`: the groups given up (the bits of `setProxies`). They are
     ///   taken out of `may_proxy` and out of `proxies`. Giving up 2
     ///   (accept) makes the token open to all: what `setHolder` recorded
-    ///   stops binding. 0 changes nothing.
+    ///   stops binding. WITH 0 NOTHING IS GIVEN UP, AND THE CALL ACTS AS
+    ///   `setProxies(token_id, 0)`: `proxies` becomes 0 (all proxying
+    ///   stops for now) and `may_proxy` is unchanged.
     ///
     /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
     /// anything changed.
@@ -859,8 +867,9 @@ pub mod service {
     /// funds of it are left); at most 32 things in all. The caller names
     /// them: the query service lists what is left. By the issuer from
     /// the cancellation, by anyone from its deadline; and by anyone at
-    /// any time for a token whose record is already gone. The storage
-    /// freed is refunded to whoever pays for the transaction.
+    /// any time for a token whose record is already gone. (What becomes
+    /// of the storage freed is the network's billing service's rule, not
+    /// this service's.)
     ///
     /// - `rows`: addresses whose rows are removed, with whatever they
     ///   hold; each lowers the token's `issued` by its amount.

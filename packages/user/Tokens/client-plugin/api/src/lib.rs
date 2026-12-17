@@ -59,7 +59,10 @@ pub struct Summary {
     pub waiting_for_me: u32,
     /// How many transfers the user sent that wait for their receiver.
     pub waiting_from_me: u32,
-    /// Escrows others hold for the user, other than waiting transfers.
+    /// How many rows the plugin holds of what is held for the user, other
+    /// than waiting transfers: escrows whose beneficiary is the user. The
+    /// user's own sub-accounts (the user is trustee and beneficiary) are
+    /// counted too.
     pub held_for_me: u32,
     /// Commands that are not finished: asked and neither applied nor failed.
     pub open_requests: u32,
@@ -172,7 +175,10 @@ pub struct TokenStats {
 impl TokenInfo {
     /// HOW THE TOKEN IS CALLED, the one rule for every view: the symbol
     /// this chain registered for it ("PSI"), or else its issuer's name
-    /// of it ("bridge.open.PSI"). ("#7": a token nothing is known of.)
+    /// of it ("bridge.open.PSI"; "alice.#7" for a token its issuer has
+    /// not named). "#7" only where this record has no issuer's name at
+    /// all. (A token the plugin has no record of is written "Token #7" by
+    /// the plugin, not by this rule.)
     pub fn label(&self) -> String {
         if !self.symbol.is_empty() {
             self.symbol.to_ascii_uppercase()
@@ -221,14 +227,18 @@ pub struct BalanceLine {
     /// What the user can spend: the amount of their own balance, as
     /// decimal text with the token's places.
     pub amount: String,
-    /// The total of what other accounts hold for the user of this token
-    /// (the user is the beneficiary), as decimal text. Of the rows the
+    /// The total, as decimal text, of the rows of this token whose
+    /// beneficiary is the user and whose terms let the beneficiary
+    /// withdraw, the own balance excepted. So it includes transfers that
+    /// wait for the user and the user's own sub-accounts, and leaves out
+    /// what the user cannot take out (prepaid fuel). Of the rows the
     /// plugin holds.
     pub held_for_me: String,
-    /// The total of what the user holds for other accounts of this token
-    /// (the user is the trustee), as decimal text: transfers the user
-    /// sent that wait, and escrows the user keeps. Of the rows the plugin
-    /// holds.
+    /// The total, as decimal text, of the rows of this token whose
+    /// trustee is the user, the own balance excepted: transfers the user
+    /// sent that wait, escrows the user keeps for others, and the user's
+    /// own sub-accounts (which are therefore in both totals). Of the rows
+    /// the plugin holds.
     pub held_for_others: String,
     /// What happens to what others send to this balance: one of
     /// `state::*` ("ask", "accept", "reject").
@@ -249,7 +259,8 @@ pub struct BalanceLine {
 pub struct PendingTransfer {
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "#7").
+    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// for a token the plugin has no record of).
     pub token: String,
     /// Who sent it.
     pub creditor: String,
@@ -293,7 +304,8 @@ pub const ACCEPT_ALL_MOST: u32 = 16;
 pub struct Held {
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "#7").
+    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// for a token the plugin has no record of).
     pub token: String,
     /// The escrow's trustee: the account that holds the amount.
     pub custodian: String,
@@ -346,7 +358,8 @@ pub struct EscrowTerms {
 pub struct SubAccount {
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "#7").
+    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// for a token the plugin has no record of).
     pub token: String,
     /// What it is called: the name its tag is; else the name this device
     /// was told for it; else the first 8 hex digits of its tag followed
@@ -625,7 +638,7 @@ pub fn is_no_request(error: &psibase_client_plugin::Error) -> bool {
 pub const PAYMENT_WITHIN: u64 = 900;
 /// The most requests of one app that wait for one user at a time.
 pub const MAX_WAITING: usize = 8;
-/// The longest return path a request records.
+/// The longest return path a request records, in bytes.
 pub const MAX_BACK: usize = 512;
 
 /// What a token's issuer has recorded for an account, in advance of its
@@ -702,7 +715,8 @@ pub struct Activity {
     pub kind: String,
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "#7").
+    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// for a token the plugin has no record of).
     pub token: String,
     /// The trustee of the address the funds left.
     pub from_holder: String,
@@ -836,7 +850,8 @@ pub struct StandingPermission {
     pub app: String,
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "#7").
+    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// for a token the plugin has no record of).
     pub token: String,
     /// The most one payment may be, as decimal text with the token's
     /// places.
@@ -1009,7 +1024,9 @@ pub struct Price {
     pub price: String,
 }
 
-/// One of the user's balances, as another app is told it.
+/// One line of the user's balance table, as another app is told it: one
+/// per token the plugin holds a balance line for, including lines whose
+/// amount is zero (a token only held for the user, or only waiting).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct UserBalance {
     /// The token's number.
@@ -1706,7 +1723,8 @@ pub struct GroupRow {
     /// What else can be done to it, which a view keeps a step away: the
     /// user's own standing order, the issuer's freeze and take.
     pub more: Vec<RowAction>,
-    /// The accounts written `@name` in `note` and `detail`.
+    /// The accounts written `@name` in `note`, in `detail` and in the
+    /// text of `marks`.
     pub names: Vec<String>,
 }
 
@@ -1746,9 +1764,12 @@ pub struct Group {
 pub struct Groups {
     /// The token's details.
     pub token: TokenInfo,
-    /// The token as it is called: "PSI", "Token #3".
+    /// The token as it is called (`TokenInfo::label`): "PSI",
+    /// "alice.GOLD", "alice.#3".
     pub token_name: String,
-    /// The screen's title: "PSI · Token #1".
+    /// The screen's title: `token_name`, and where the token has a symbol
+    /// also its issuer's name of it: "PSI · genesis.PSI". Without a
+    /// symbol, `token_name` alone.
     pub title: String,
     /// The user has accepted the token (it has a balance of it, which may
     /// be empty).
@@ -1834,8 +1855,10 @@ pub struct Home {
     pub title: String,
     /// "Nothing is waiting for you", "2 transfers waiting for you".
     pub waiting: String,
-    /// The newest transfer that waits for the user: "@bob sent you 5.0000
-    /// PSI". Empty for none.
+    /// One transfer that waits for the user: "@bob sent you 5.0000
+    /// PSI". It is the LAST of those the plugin holds in the order of
+    /// their keys (token, then address), which is not the order of time.
+    /// Empty for none.
     pub banner: String,
     /// That transfer's memo, as its sender wrote it; never searched for
     /// names. Empty for none.
@@ -2204,8 +2227,9 @@ interface! {
         fn profile_of(account: String) -> Option<Person>;
 
         // ---- display-ready: the same words in every view ----
-        /// The head of the first screen: how many tokens, what waits, the
-        /// newest transfer to decide, and the liveness line. From what
+        /// The head of the first screen: how many tokens, what waits, one
+        /// transfer to decide (the last in key order), and the liveness
+        /// line. From what
         /// the plugin holds. Where nobody is signed in it says so
         /// (`empty`). Own view.
         fn home() -> Home;
@@ -2278,8 +2302,9 @@ interface! {
         /// before; empty for the first. Own view, signed in.
         fn holders(token: u32, first: u32, after: String) -> HolderPage;
         /// What the issuer of `token` recorded for `account` in advance:
-        /// `standing::*`. The record is public on the chain (the query
-        /// names no reader); the method is for the wallet's own view.
+        /// `standing::*`. The query service answers the record to
+        /// `account` itself and to the token's issuer and refuses
+        /// anybody else. The method is for the wallet's own view.
         fn holder(token: u32, account: String) -> String;
         /// What a command asks, and what is wrong with the draft as it
         /// is: the fields in order, each with its problem; the note and
@@ -2838,8 +2863,9 @@ interface! {
         /// the read grant. Another app's plugin, signed in.
         fn acceptances(page: Page) -> Connection<AcceptanceOf>;
         /// The user's OWN balances (what each can spend), by token
-        /// number; what others hold for the user is not in them (each
-        /// trustee knows its own). `page`: any page of the wallet's
+        /// number: one line per row of the plugin's balance table, a line
+        /// with amount zero included. What others hold for the user is
+        /// not in the amounts (each trustee knows its own). `page`: any page of the wallet's
         /// tables (the user's first hundred lines). Under the read grant.
         /// Another app's plugin, signed in.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
