@@ -3,7 +3,8 @@
 //! (packages/system/Accounts/ui/src/page.test.ts), key by key.
 
 use accounts_cli_view::model::{
-    fingerprint_words, lines, size_words, when, Ask, Heard, Model, ProgramState, Step, PROGRAM,
+    fingerprint_words, lines, refusal_words, size_words, when, Ask, Heard, Model, ProgramState,
+    Step, PROGRAM,
 };
 use accounts_client_api::{always, question, Asking, Chosen, TrustedApp};
 
@@ -166,36 +167,43 @@ fn text_file() -> Chosen {
 }
 
 #[test]
-fn the_path_the_tabs_and_the_placeholders() {
+fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
     let mut open = Open::new("alice", Dummy::default());
     let text = open.text();
     assert!(text.starts_with("psinet / Accounts / alice\n"), "{text}");
-    assert!(
-        text.contains(" Profile   Security   Authority  [Program]"),
-        "{text}"
-    );
+    // Only the tabs the view can answer: no tab that says where else to go.
+    assert!(text.contains("\n Profile  [Program]\n"), "{text}");
 
     assert!(open.press("1").text().contains("[Profile]"));
     let profile = open.text();
-    assert!(profile.contains("  @alice\n  More to come."), "{profile}");
+    assert!(
+        profile
+            .contains("  @alice\n  You can act as this account because you are signed in as it."),
+        "{profile}"
+    );
     assert!(!profile.contains("Trusted apps"));
-    let security = open.press("Right").text();
-    assert!(
-        security.contains("[Security]")
-            && security.contains("managed in the Account app today")
-            && security.contains("clpsi open auth-sig"),
-        "{security}"
-    );
-    let authority = open.press("Right").text();
-    assert!(
-        authority.contains("[Authority]")
-            && authority.contains("managed in the Shared account app today")
-            && authority.contains("clpsi open auth-multi"),
-        "{authority}"
-    );
     assert!(open.press("Right").text().contains("[Program]"));
     assert!(open.press("Right").text().contains("[Profile]"));
     assert!(open.press("Left").text().contains("[Program]"));
+    // A key for a tab there is not does nothing.
+    assert!(open.press("3").press("4").text().contains("[Program]"));
+    let mut all = open.text() + &open.press("1").text();
+    all.make_ascii_lowercase();
+    for gone in [
+        "security",
+        "authority",
+        "clpsi open",
+        "auth-sig",
+        "auth-multi",
+        "to come",
+        "today",
+    ] {
+        assert!(
+            !all.contains(gone),
+            "the terminal still says: {gone}\n{all}"
+        );
+    }
+    open.press("2");
     // Leaving is asked of the client, and of nobody else.
     open.press("Esc");
     assert_eq!(open.dummy.did, ["leave"]);
@@ -258,7 +266,13 @@ fn whether_the_account_runs_a_program_is_said_only_where_known() {
     };
     let none = with(ProgramState::None);
     assert!(none.contains("  @alice runs no program.\n"), "{none}");
-    assert!(none.contains("  Enter   Replace program") && none.contains("  No app is trusted."));
+    // It has none to replace: the action is to add one.
+    assert!(
+        none.contains("  Adding one takes effect at once.\n\n  Enter   Add a program")
+            && !none.contains("Replace")
+            && none.contains("  No app is trusted."),
+        "{none}"
+    );
     assert!(with(ProgramState::Runs { since: None }).contains("  @alice runs a program.\n"));
     let since = with(ProgramState::Runs {
         since: Some(1_776_000_000),
@@ -273,7 +287,7 @@ fn whether_the_account_runs_a_program_is_said_only_where_known() {
 }
 
 #[test]
-fn a_file_that_is_no_program_is_refused_in_the_checks_words_and_cannot_be_sent() {
+fn a_file_that_is_no_program_is_refused_in_plain_words_and_cannot_be_sent() {
     let mut open = Open::new(
         "alice",
         Dummy {
@@ -282,11 +296,25 @@ fn a_file_that_is_no_program_is_refused_in_the_checks_words_and_cannot_be_sent()
         },
     );
     let text = open.press("Enter").text();
+    // What a program is made of is not a person's to read: the check's own words are in Details.
     assert!(
-        text.contains(
-            "  notes.txt\n  This file is not a WebAssembly program (magic header not detected).\n"
-        ),
+        text.contains("  notes.txt\n  This file is not a program an account can run.\n"),
         "{text}"
+    );
+    assert!(
+        !text.to_lowercase().contains("webassembly") && !text.contains("magic"),
+        "{text}"
+    );
+    let opened = open.press("i").text();
+    assert!(
+        opened.contains("    What the check said   This file is not a WebAssembly program (magic header not detected)."),
+        "{opened}"
+    );
+    open.press("i");
+    // A refusal a person can act on is said as it is, with nothing more in Details.
+    assert_eq!(
+        refusal_words("There is no program to send: the file is empty."),
+        ("There is no program to send: the file is empty.", None)
     );
     assert!(
         text.contains("  Enter   Choose another file") && !text.contains("Replace program"),
@@ -312,7 +340,7 @@ fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     let mut open = Open::new(
         "alice",
         Dummy {
-            program: ProgramState::None,
+            program: ProgramState::Runs { since: None },
             picks: vec![program_file(), program_file()],
             ..Dummy::default()
         },
@@ -342,7 +370,7 @@ fn a_program_is_shown_before_it_is_sent_and_sent_only_on_the_confirming_key() {
     // Cancelled: nothing sent, nothing said.
     open.press("Esc");
     assert!(open.dummy.did.is_empty() && open.model.message.is_empty());
-    assert!(open.text().contains("  @alice runs no program."));
+    assert!(open.text().contains("  @alice runs a program."));
 
     // Chosen again and confirmed: sent once, and the account runs it.
     let done = open.press("Enter").press("Enter").text();
@@ -365,7 +393,7 @@ fn a_program_that_was_not_taken_says_why_and_can_be_tried_again() {
     let mut open = Open::new(
         "alice",
         Dummy {
-            program: ProgramState::None,
+            program: ProgramState::Runs { since: None },
             picks: vec![program_file()],
             send_fails: Some("alice has too little to pay for this.".into()),
             ..Dummy::default()
@@ -545,10 +573,50 @@ fn a_trusted_app_is_removed_that_one_and_no_other() {
     );
     // Not from another tab, and not while a file waits to be confirmed.
     open.press("1").press("x");
-    open.press("4");
+    open.press("2");
     open.model.step = Step::Confirm(program_file());
     open.press("x");
     assert_eq!(open.dummy.did.len(), 1);
+}
+
+#[test]
+fn an_accounts_first_program_is_added_not_replaced_and_the_words_say_so_at_each_step() {
+    let mut open = Open::new(
+        "alice",
+        Dummy {
+            program: ProgramState::None,
+            picks: vec![program_file(), program_file()],
+            send_fails: Some("too little to pay for it".into()),
+            ..Dummy::default()
+        },
+    );
+    assert_eq!(
+        open.model.hint(),
+        "Enter add a program   ↑↓ a trusted app   x remove it   ←→ a tab   Esc leave"
+    );
+    let text = open.press("Enter").text();
+    assert!(
+        text.contains("  Add service.wasm as the program of @alice?\n  The file was checked on this device and is a program.\n\n  Enter   Add program\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Replace") && !text.contains("stops being used"),
+        "{text}"
+    );
+    assert_eq!(
+        open.model.hint(),
+        "Enter add program   i details   Esc cancel"
+    );
+    let failed = open.press("Enter").text();
+    assert!(
+        failed.contains("  Not added: too little to pay for it\n\n  Enter   Try again"),
+        "{failed}"
+    );
+    open.dummy.send_fails = None;
+    let done = open.press("Enter").text();
+    assert!(done.ends_with("  The program was added."), "{done}");
+    // Now it has one, the action is to replace it.
+    assert!(done.contains("  Enter   Replace program"), "{done}");
 }
 
 #[test]
@@ -568,18 +636,24 @@ fn the_words_are_the_pages() {
     let page =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/page.ts")).unwrap();
     for words in [
-        "More to come.",
-        "How you sign in, your keys and recovery are managed in the Account app today.",
-        "Who may act for this account, and how many must agree, is managed in the Shared account app today.",
+        "You can act as this account because you are signed in as it.",
+        "This file is not a program an account can run.",
+        "What the check said",
+        "Add a program",
+        "Add program",
+        "The program was added.",
+        "Not added",
+        " as the program of ",
         "The program was replaced.",
-        "The file was checked on this device and is a program. The one that runs now stops being used.",
+        "The file was checked on this device and is a program.",
+        " The one that runs now stops being used.",
         "These apps replace the program without asking you each time.",
         "No app is trusted.",
         "Replace program",
         "Choose another file",
         "Try again",
         "Don't allow",
-        "Not replaced: ",
+        "Not replaced",
         "Replace the program of ",
     ] {
         assert!(page.contains(words), "the page does not say: {words}");
@@ -587,7 +661,7 @@ fn the_words_are_the_pages() {
     let mut open = Open::new(
         "alice",
         Dummy {
-            program: ProgramState::None,
+            program: ProgramState::Runs { since: None },
             picks: vec![program_file()],
             send_fails: Some("no".into()),
             ..Dummy::default()
@@ -596,15 +670,12 @@ fn the_words_are_the_pages() {
     let mut said = open.text();
     said += &open.press("Enter").text();
     said += &open.press("Enter").text();
-    said += &open.press("1").text();
     open.model.step = Step::Idle;
-    for tab in ["1", "2", "3"] {
+    for tab in ["1", "2"] {
         said += &open.press(tab).text();
     }
     for words in [
-        "More to come.",
-        "How you sign in, your keys and recovery are managed in the Account app today.",
-        "Who may act for this account, and how many must agree, is managed in the Shared account app today.",
+        "You can act as this account because you are signed in as it.",
         "The file was checked on this device and is a program. The one that runs now stops being used.",
         "These apps replace the program without asking you each time.",
         "No app is trusted.",

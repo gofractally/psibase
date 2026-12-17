@@ -10,8 +10,39 @@
 
 use accounts_client_api::{Asking, Chosen, TrustedApp};
 
-pub const TABS: [&str; 4] = ["Profile", "Security", "Authority", "Program"];
-pub const PROGRAM: usize = 3;
+/// THE TABS THERE ARE. The page's design has four (Profile, Security,
+/// Authority, Program: ui/SPEC.md lists every item and what it needs). A
+/// view shows only what its hooks can say, and a tab they can say nothing
+/// of is not among the tabs: the accounts plugin answers the account's name
+/// and its program today, so these two. Security and Authority come here
+/// when the plugin has their calls, in the page's words.
+pub const TABS: [&str; 2] = ["Profile", "Program"];
+pub const PROGRAM: usize = 1;
+
+/// What a refusal says of what a program is made of stays inside Details
+/// (the page's `refusalWords`): the plain words, and the check's own where
+/// they are not for a person to read.
+pub const NOT_A_PROGRAM: &str = "This file is not a program an account can run.";
+pub fn refusal_words(problem: &str) -> (&str, Option<&str>) {
+    let lower = problem.to_lowercase();
+    let inside = [
+        "webassembly",
+        "wasm",
+        "module",
+        "component",
+        "magic",
+        "header",
+        "hash",
+        "sha256",
+        "sha-256",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    match inside {
+        true => (NOT_A_PROGRAM, Some(problem)),
+        false => (problem, None),
+    }
+}
 
 /// Whether the account runs a program; `Unknown`: it cannot be said, and
 /// the view then says nothing of it. `since`: seconds, where known.
@@ -162,6 +193,11 @@ impl Model {
         ]
     }
 
+    /// The account is known to run no program: it is given its first, not a replacement.
+    pub fn first(&self) -> bool {
+        self.program == ProgramState::None
+    }
+
     fn say(&mut self, result: Result<String, String>) {
         (self.message, self.failed) = match result {
             Ok(text) => (text, false),
@@ -181,11 +217,15 @@ impl Model {
             return "←→ a tab   Esc leave";
         }
         match self.step {
+            Step::Idle if self.first() => {
+                "Enter add a program   ↑↓ a trusted app   x remove it   ←→ a tab   Esc leave"
+            }
             Step::Idle => {
                 "Enter replace program   ↑↓ a trusted app   x remove it   ←→ a tab   Esc leave"
             }
             Step::Choosing | Step::Sending(_) => "",
             Step::Refused(_) => "Enter choose another file   i details   Esc cancel",
+            Step::Confirm(_) if self.first() => "Enter add program   i details   Esc cancel",
             Step::Confirm(_) => "Enter replace program   i details   Esc cancel",
             Step::Failed(..) => "Enter try again   i details   Esc cancel",
         }
@@ -230,7 +270,7 @@ impl Model {
                 self.tab = (self.tab + TABS.len() - 1) % TABS.len()
             }
             "Right" | "Tab" if self.resting() => self.tab = (self.tab + 1) % TABS.len(),
-            "1" | "2" | "3" | "4" if self.resting() => self.tab = key.parse::<usize>().unwrap() - 1,
+            "1" | "2" if self.resting() => self.tab = key.parse::<usize>().unwrap() - 1,
             "q" if self.resting() => return vec![Ask::Leave],
             "Esc" if self.resting() => return vec![Ask::Leave],
             _ if self.tab != PROGRAM => {}
@@ -316,7 +356,11 @@ impl Model {
                     Ok(()) => {
                         self.step = Step::Idle;
                         self.details = false;
-                        self.say(Ok("The program was replaced.".to_string()));
+                        self.say(Ok(match self.first() {
+                            true => "The program was added.",
+                            false => "The program was replaced.",
+                        }
+                        .to_string()));
                     }
                     Err(why) => self.step = Step::Failed(chosen, why),
                 }
@@ -468,21 +512,12 @@ pub fn lines(model: &Model) -> Vec<String> {
     );
     lines.push(String::new());
     let user = &model.user;
+    let first = model.first();
     match model.tab {
         0 => {
             lines.push(format!("  @{user}"));
-            lines.push("  More to come.".to_string());
-        }
-        1 => {
-            lines.push(
-                "  How you sign in, your keys and recovery are managed in the Account app today."
-                    .to_string(),
-            );
-            lines.push("  In a terminal: clpsi open auth-sig".to_string());
-        }
-        2 => {
-            lines.push("  Who may act for this account, and how many must agree, is managed in the Shared account app today.".to_string());
-            lines.push("  In a terminal: clpsi open auth-multi".to_string());
+            lines
+                .push("  You can act as this account because you are signed in as it.".to_string());
         }
         _ => {
             match &model.step {
@@ -498,34 +533,47 @@ pub fn lines(model: &Model) -> Vec<String> {
                         }
                     }
                     lines.push("  A program makes an account an app: it answers when the account is called.".to_string());
-                    lines.push("  Replacing it takes effect at once.".to_string());
+                    lines.push(match first {
+                        true => "  Adding one takes effect at once.".to_string(),
+                        false => "  Replacing it takes effect at once.".to_string(),
+                    });
                     lines.push(String::new());
                     lines.push(match model.step {
                         Step::Choosing => "  Choosing…".to_string(),
+                        _ if first => "  Enter   Add a program".to_string(),
                         _ => "  Enter   Replace program".to_string(),
                     });
                 }
                 Step::Refused(chosen) => {
+                    let (words, inside) = refusal_words(&chosen.problem);
                     lines.push(format!("  {}", chosen.name));
-                    lines.push(format!("  {}", chosen.problem));
+                    lines.push(format!("  {words}"));
                     lines.push(String::new());
                     lines.push("  Enter   Choose another file".to_string());
                     lines.push("  Esc     Cancel".to_string());
-                    lines.extend(details(model, facts(chosen)));
+                    let mut facts = facts(chosen);
+                    if let Some(inside) = inside {
+                        facts.push(format!("    What the check said   {inside}"));
+                    }
+                    lines.extend(details(model, facts));
                 }
                 Step::Confirm(chosen) | Step::Sending(chosen) | Step::Failed(chosen, _) => {
-                    lines.push(format!(
-                        "  Replace the program of @{user} with {}?",
-                        chosen.name
-                    ));
+                    lines.push(match first {
+                        true => format!("  Add {} as the program of @{user}?", chosen.name),
+                        false => format!("  Replace the program of @{user} with {}?", chosen.name),
+                    });
                     lines.push(match &model.step {
+                        Step::Failed(_, why) if first => format!("  Not added: {why}"),
                         Step::Failed(_, why) => format!("  Not replaced: {why}"),
+                        _ if first => "  The file was checked on this device and is a program.".to_string(),
                         _ => "  The file was checked on this device and is a program. The one that runs now stops being used.".to_string(),
                     });
                     lines.push(String::new());
                     lines.push(match model.step {
+                        Step::Sending(_) if first => "  Adding…".to_string(),
                         Step::Sending(_) => "  Replacing…".to_string(),
                         Step::Failed(..) => "  Enter   Try again".to_string(),
+                        _ if first => "  Enter   Add program".to_string(),
                         _ => "  Enter   Replace program".to_string(),
                     });
                     if !matches!(model.step, Step::Sending(_)) {

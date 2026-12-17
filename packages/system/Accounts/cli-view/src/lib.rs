@@ -1,7 +1,8 @@
 //! Accounts on a terminal: `accounts`'s `/cli/cli.wasm`.
 //!
 //! The same view as accounts' page (packages/system/Accounts/ui), in the
-//! same steps and words: the tabs, replacing the account's program from a
+//! same steps and words: the tabs it can answer today (Profile, Program;
+//! `model::TABS` says why), replacing the account's program from a
 //! file the person chooses in the terminal's own chooser, the requests of
 //! other apps to replace it, and the apps always trusted to. What is shown
 //! and what each key does is `model` (no terminal in it; tests/screen.rs).
