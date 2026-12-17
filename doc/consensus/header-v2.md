@@ -494,6 +494,23 @@ A reader that takes members by their place in the first 152 bytes of the
 fixed part (the `Relay` service's `read_header`) reads every form above
 unchanged.
 
+**A database of before the 4-byte time is refused.** No row of a database
+says which version wrote it, and nothing converts one. A header or a
+status row written while `time` was 8 bytes is not read as one of now by
+any of PSIO's readers, the one that trusts its input included (C++:
+`libraries/psibase/common/tests/block_time.cpp`). The first row a node
+reads when it opens a database is the status row, and a node that cannot
+read it does not start and says:
+
+    the status row of this database cannot be read (<the reader's words>): it was not written by a node of this version
+
+The C++ node reads the row through a read-only opening of the store
+before it opens it to write (`psinode`, `checkStatusAtOpen`), so a
+database it refuses is left as it was, byte for byte, and the node that
+wrote it still runs it. One that was not closed cleanly is first
+recovered by the storage engine, which writes; the check comes after
+that, and before anything of the node's is written.
+
 ## 5. What a node does with the two members
 
 In the order a received block meets them:

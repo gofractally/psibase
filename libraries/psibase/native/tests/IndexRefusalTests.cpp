@@ -1596,6 +1596,43 @@ TEST_CASE("A block's time is a whole second later than its parent's", "[sequence
    chain.startBlock();
 }
 
+// A database of another version (mail 0439: no version is stored, and none
+// is checked): the first row a node reads when it opens a database is the
+// status row, and if that row cannot be read the node says what it is and
+// what it means. (That a row written before issue 2581 cannot be read, by
+// any of PSIO's readers: psibase-common-tests, block_time.cpp.)
+TEST_CASE("A status row that cannot be read refuses the database, in these words", "[status]")
+{
+   REQUIRE(registered);
+   Chain chain{0};
+   // The row as this node wrote it
+   {
+      auto status = readStatusAtOpen(chain.block->db);
+      REQUIRE(status);
+      CHECK(status->current.blockNum == chain.block->current.header.blockNum);
+      CHECK_NOTHROW(checkStatusAtOpen(chain.database));
+   }
+   // The row cut short, in the block under way (which is never written)
+   const auto key   = psio::encode(psio::key{}, statusKey());
+   const auto whole = chain.block->db.kvGetRaw(StatusRow::db, key);
+   REQUIRE(whole);
+   const std::vector<char> cut(whole->begin(), whole->begin() + whole->size() / 2);
+   chain.block->db.kvPutRaw(StatusRow::db, key, cut);
+   std::string said;
+   try
+   {
+      (void)readStatusAtOpen(chain.block->db);
+   }
+   catch (std::exception& e)
+   {
+      said = e.what();
+   }
+   INFO(said);
+   CHECK(said.starts_with("the status row of this database cannot be read (pssz: "));
+   CHECK(said.ends_with("): it was not written by a node of this version"));
+   chain.block.reset();
+}
+
 // The end of the range (in 2106). The status row of a written block names
 // the second after it, so the last second the type holds is no block's
 // time: the last block a chain can have is at 2^32 - 2, and after it no

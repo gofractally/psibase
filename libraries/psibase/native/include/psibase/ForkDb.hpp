@@ -4147,7 +4147,8 @@ namespace psibase
 
          Database db{sc->sharedDatabase, sc->sharedDatabase.getHead()};
          auto     session = db.startRead();
-         auto     status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+         // (a row that cannot be read: the database is not this version's)
+         auto status = readStatusAtOpen(db);
          if (!status || !status->head)
          {
             // Initialize new chain state

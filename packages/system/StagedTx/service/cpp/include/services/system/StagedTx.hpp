@@ -103,7 +103,7 @@ namespace SystemService
             void updated(
                 psibase::Checksum256   txid,       // The txid of the staged transaction
                 psibase::AccountNumber actor,      // The sender of the action causing the event
-                psibase::TimePointUSec datetime,   // The time of the event emission
+                psibase::BlockTime     datetime,   // The time of the event emission (its block's)
                 std::string            event_type  // The type of event
             );
          };
