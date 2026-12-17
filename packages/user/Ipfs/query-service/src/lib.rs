@@ -307,17 +307,7 @@ pub mod read {
     /// Where a chunk's bytes are: 0 objective, 1 replicated; -1: not
     /// stored. A node or a folder is objective.
     pub fn tier(cid: &Cid) -> i32 {
-        if cid.is_raw() {
-            ChunkTable::with_service(IPFS)
-                .get_index_pk()
-                .get(&cid.digest)
-                .filter(|c| c.refs > 0)
-                .map_or(-1, |c| c.tier as i32)
-        } else if stored(cid) {
-            0
-        } else {
-            -1
-        }
+        store::stored_whole(IPFS, cid).map_or(-1, |found| found.tier as i32)
     }
 
     pub fn stored(cid: &Cid) -> bool {
@@ -327,52 +317,16 @@ pub mod read {
     /// A stored chunk, file or folder as an entry that names it would
     /// have it (without a name), and a file's bytes. None: not stored.
     pub fn stat(cid: &Cid) -> Option<(Entry, u64)> {
-        if cid.is_raw() {
-            let chunk = ChunkTable::with_service(IPFS)
-                .get_index_pk()
-                .get(&cid.digest)
-                .filter(|c| c.refs > 0)?;
-            return Some((
-                Entry {
-                    name: String::new(),
-                    cid: *cid,
-                    tsize: chunk.size as u64,
-                    kind: FILE,
-                    encoding: core::PLAIN,
-                },
-                chunk.size as u64,
-            ));
-        }
-        if let Some(node) = NodeTable::with_service(IPFS)
-            .get_index_pk()
-            .get(&cid.digest)
-        {
-            return (node.refs > 0 && !node.releasing).then(|| {
-                (
-                    Entry {
-                        name: String::new(),
-                        cid: *cid,
-                        tsize: node.tsize,
-                        kind: FILE,
-                        encoding: core::PLAIN,
-                    },
-                    node.size,
-                )
-            });
-        }
-        let folder = FolderTable::with_service(IPFS)
-            .get_index_pk()
-            .get(&cid.digest)
-            .filter(|f| f.refs > 0 && !f.releasing)?;
+        let found = store::stored_whole(IPFS, cid)?;
         Some((
             Entry {
                 name: String::new(),
                 cid: *cid,
-                tsize: folder.tsize,
-                kind: FOLDER,
+                tsize: found.tsize,
+                kind: found.kind,
                 encoding: core::PLAIN,
             },
-            0,
+            found.size,
         ))
     }
 

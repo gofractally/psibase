@@ -44,6 +44,25 @@ pub mod service {
         DocRootTable::new().put(&DocRoot { folder }).unwrap();
     }
 
+    /// Keeps `bytes` at `path` of this app's own files and asks the store
+    /// about what it kept, in this one action, as a service that takes
+    /// bytes as an argument does (gofractally/psibase#2592). Answers the
+    /// id `put` gave and what `stat` said of it and of `other`, in order
+    /// ("<kind> <size> <tier>", or "none").
+    #[action]
+    fn keep(path: String, bytes: Vec<u8>, other: String) -> Vec<String> {
+        let store = psibase::services::ipfs::Wrapper::call();
+        let id = store.put(path, bytes, 0);
+        let mut said = vec![id.clone()];
+        for stat in store.stat(vec![id, other]) {
+            said.push(match stat {
+                Some(stat) => format!("{} {} {}", stat.kind, stat.size, stat.tier),
+                None => "none".to_string(),
+            });
+        }
+        said
+    }
+
     #[action]
     #[allow(unused_variables)]
     fn serveSys(

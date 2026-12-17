@@ -1,0 +1,337 @@
+//! On a simulated chain: what a service needs of the store inside its own
+//! action (gofractally/psibase#2592). `put` is `putChunks` of one chunk and
+//! `setPath` in one step and gives the same id; `stat` says what is stored
+//! under ids, in order, from the small rows; and `contentType` is the
+//! site's table.
+
+use super::*;
+use crate::Stat;
+
+fn ask(chain: &Chain, account: &str, target: &str) -> HttpReply {
+    chain
+        .http(&HttpRequest {
+            host: format!("{account}.psibase.io"),
+            method: "GET".into(),
+            target: target.into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: Vec::new(),
+        })
+        .unwrap()
+}
+
+fn work_waiting(chain: &Chain) -> usize {
+    rows::<Work, WorkTable>(chain)
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn put_gives_the_id_the_same_bytes_have_when_put_as_a_chunk_and_set_at_a_path(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    // No bytes, one byte, a whole chunk: each is the id the IPFS tools
+    // compute (`VECTORS`), and the id of the other way of storing it.
+    for (i, (size, vector)) in VECTORS[..3].iter().enumerate() {
+        let bytes = core::pattern(*size);
+        let path = format!("/file{i}");
+        let id = a.put(path.clone(), bytes.clone(), core::OBJECTIVE).get()?;
+        assert_eq!(&id, vector, "{size} bytes: the id the IPFS tools give");
+        let other = put(&chain, bob, &path, &bytes);
+        assert_eq!(id, other.to_string(), "{size} bytes: the id of putChunks");
+        // The same entry, and the same row of the one chunk: counted once,
+        // by the one folder that is both accounts' files (the same files
+        // are the same folder, which the two top rows name).
+        assert_eq!(
+            entry_at(&chain, alice, &path),
+            entry_at(&chain, bob, &path),
+            "{size} bytes"
+        );
+        let row = chunk(&chain, &bytes).unwrap();
+        assert_eq!(
+            (row.size as usize, row.refs, row.tier),
+            (*size, 1, core::OBJECTIVE)
+        );
+        assert_eq!(
+            bytes_in(&chain, DbId::Service, &core::sha256(&bytes)).as_deref(),
+            Some(&bytes[..])
+        );
+    }
+    // The same files are the same folder: the two accounts' files are one id.
+    assert_eq!(root_of(&chain, alice), root_of(&chain, bob));
+    assert!(root_of(&chain, alice).is_some());
+    // Nothing is left held: the path names it.
+    assert_eq!(rows::<Hold, HoldTable>(&chain), 0);
+    every_count_is_exact(&chain, "after the puts");
+
+    // Replicated: the same id, and the bytes where no transaction reads them.
+    let apart = b"kept apart".to_vec();
+    let id = a
+        .put("/apart".into(), apart.clone(), core::REPLICATED)
+        .get()?;
+    assert_eq!(id, Cid::of_chunk(&apart).to_string());
+    assert_eq!(chunk(&chain, &apart).unwrap().tier, core::REPLICATED);
+    assert!(bytes_in(&chain, DbId::Service, &core::sha256(&apart)).is_none());
+    assert_eq!(
+        bytes_in(&chain, DbId::WriteOnly, &core::sha256(&apart)).as_deref(),
+        Some(&apart[..])
+    );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn put_refuses_more_than_one_chunk_and_what_set_path_refuses_and_stores_nothing_then(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let over = core::pattern(CHUNK + 1);
+    let said = a
+        .put("/big".into(), over.clone(), core::OBJECTIVE)
+        .trace
+        .error_text()
+        .expect("the action was refused");
+    assert!(said.contains("at most 1048576 bytes"), "{said}");
+    assert!(root_of(&chain, alice).is_none());
+    assert_eq!(rows::<Chunk, ChunkTable>(&chain), 0);
+
+    let said = a
+        .put("/x".into(), b"x".to_vec(), 2)
+        .trace
+        .error_text()
+        .expect("the action was refused");
+    assert!(said.contains("a tier is 0"), "{said}");
+    // The folder above must be there, as for setPath: and the chunk is not kept.
+    let said = a
+        .put("/no/such/x".into(), b"x".to_vec(), core::OBJECTIVE)
+        .trace
+        .error_text()
+        .expect("the action was refused");
+    assert!(said.contains("there is no folder no"), "{said}");
+    // An account's whole files are a folder, never a file.
+    let said = a
+        .put("/".into(), b"x".to_vec(), core::OBJECTIVE)
+        .trace
+        .error_text()
+        .expect("the action was refused");
+    assert!(said.contains("an account's files are a folder"), "{said}");
+    assert_eq!(rows::<Chunk, ChunkTable>(&chain), 0);
+    assert_eq!(rows::<Hold, HoldTable>(&chain), 0);
+
+    // A whole chunk is not over.
+    a.put("/whole".into(), over[..CHUNK].to_vec(), core::OBJECTIVE)
+        .get()?;
+    assert_eq!(
+        entry_at(&chain, alice, "/whole").unwrap().tsize,
+        CHUNK as u64
+    );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn put_replaces_what_was_at_the_path_and_releases_it_in_the_same_action_and_unpin_removes(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let (old, new, shared) = (b"the old picture", b"the new picture", b"bob has it too");
+    a.mkdir("/pics".into()).get()?;
+    a.put("/pics/me".into(), old.to_vec(), core::OBJECTIVE)
+        .get()?;
+    assert_eq!(chunk(&chain, old).unwrap().refs, 1);
+
+    // One action: the path names the new file, and the old one, which
+    // nothing else names, is gone (its row and its bytes), with nothing
+    // left waiting for a `collect`.
+    let id = a
+        .put("/pics/me".into(), new.to_vec(), core::OBJECTIVE)
+        .get()?;
+    let entry = entry_at(&chain, alice, "/pics/me").unwrap();
+    assert_eq!(
+        (entry.cid.to_string(), entry.kind, entry.tsize),
+        (id, FILE, new.len() as u64)
+    );
+    assert_eq!(
+        entries_of(
+            &chain,
+            &entry_at(&chain, alice, "/pics").unwrap().cid.digest
+        )
+        .len(),
+        1
+    );
+    assert!(chunk(&chain, old).is_none(), "the old file's row is gone");
+    assert!(bytes_in(&chain, DbId::Service, &core::sha256(old)).is_none());
+    assert_eq!(work_waiting(&chain), 0);
+    every_count_is_exact(&chain, "after the replacement");
+
+    // What something else names stays: only alice's name for it goes.
+    put(&chain, bob, "/kept", shared);
+    a.put("/pics/me".into(), shared.to_vec(), core::OBJECTIVE)
+        .get()?;
+    assert!(chunk(&chain, new).is_none());
+    assert_eq!(chunk(&chain, shared).unwrap().refs, 2);
+    a.put("/pics/me".into(), new.to_vec(), core::OBJECTIVE)
+        .get()?;
+    assert_eq!(chunk(&chain, shared).unwrap().refs, 1);
+
+    // The same bytes again: nothing changes, and nothing is lost.
+    let root = root_of(&chain, alice);
+    a.put("/pics/me".into(), new.to_vec(), core::OBJECTIVE)
+        .get()?;
+    assert_eq!(root_of(&chain, alice), root);
+    assert_eq!(chunk(&chain, new).unwrap().refs, 1);
+
+    // Removal is `unpin`: the name is gone, and the file with it, in that action.
+    a.unpin("/pics/me".into()).get()?;
+    assert!(entry_at(&chain, alice, "/pics/me").is_none());
+    assert!(chunk(&chain, new).is_none());
+    assert!(bytes_in(&chain, DbId::Service, &core::sha256(new)).is_none());
+    assert_eq!(work_waiting(&chain), 0);
+    every_count_is_exact(&chain, "at the end");
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn stat_answers_in_the_order_asked_with_nothing_for_what_is_not_stored_whole(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let small = Cid::parse(
+        &a.put("/small".into(), b"12345".to_vec(), core::OBJECTIVE)
+            .get()?,
+    )
+    .unwrap();
+    // Two chunks and a node: the size is the whole file's, not a chunk's
+    // and not the node's.
+    let large = core::pattern(CHUNK + 300);
+    let big = put(&chain, alice, "/big", &large);
+    assert!(!big.is_raw());
+    let apart = Cid::parse(
+        &a.put("/apart".into(), b"replicated".to_vec(), core::REPLICATED)
+            .get()?,
+    )
+    .unwrap();
+    a.mkdir("/folder".into()).get()?;
+    a.put("/folder/in".into(), b"inside".to_vec(), core::OBJECTIVE)
+        .get()?;
+    let folder = entry_at(&chain, alice, "/folder").unwrap().cid;
+    let never = Cid::of_chunk(b"never stored");
+    let never_node = Cid::node(core::sha256(b"no node"));
+
+    let file = |size: usize, tier: u8| {
+        Some(Stat {
+            kind: FILE,
+            size: size as u64,
+            tier,
+        })
+    };
+    let ids = |list: &[Cid]| list.iter().map(|cid| cid.to_string()).collect::<Vec<_>>();
+    // Asked by another account: what is stored is anyone's to ask about.
+    let said = b
+        .stat(ids(&[never, big, folder, small, never_node, apart, small]))
+        .get()?;
+    assert_eq!(
+        said,
+        vec![
+            None,
+            file(CHUNK + 300, core::OBJECTIVE),
+            Some(Stat {
+                kind: FOLDER,
+                size: 0,
+                tier: core::OBJECTIVE
+            }),
+            file(5, core::OBJECTIVE),
+            None,
+            // A replicated file's size and tier are on its row: known here.
+            file(10, core::REPLICATED),
+            file(5, core::OBJECTIVE),
+        ]
+    );
+    // The other order is the other answer; text that is no id is nothing.
+    assert_eq!(
+        b.stat(vec![small.to_string(), "junk".into(), big.to_string()])
+            .get()?,
+        vec![file(5, 0), None, file(CHUNK + 300, 0)]
+    );
+    assert_eq!(b.stat(Vec::new()).get()?, Vec::new());
+    // A chunk of the large file is a chunk: its own size.
+    assert_eq!(
+        b.stat(ids(&[Cid::of_chunk(&large[CHUNK..])])).get()?,
+        vec![file(300, 0)]
+    );
+
+    // 64 at most.
+    let many = |n: usize| vec![small.to_string(); n];
+    assert_eq!(b.stat(many(64)).get()?, vec![file(5, 0); 64]);
+    let said = b
+        .stat(many(65))
+        .trace
+        .error_text()
+        .expect("the action was refused");
+    assert!(said.contains("at most 64 content ids"), "{said}");
+
+    // Taken out of the files: not stored any more.
+    a.unpin("/big".into()).get()?;
+    a.unpin("/small".into()).get()?;
+    assert_eq!(
+        b.stat(ids(&[big, small, apart])).get()?,
+        vec![None, None, file(10, 1)]
+    );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
+fn a_service_that_puts_bytes_in_its_own_action_sees_its_file_in_that_action(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let app = account!("site-app");
+    let bytes = b"a picture, say".to_vec();
+    let never = Cid::of_chunk(b"never stored").to_string();
+    // Alice sends the action; the service is the store's sender.
+    let said = site_app::Wrapper::push_from(&chain, alice)
+        .keep("/kept.bin".into(), bytes.clone(), never)
+        .get()?;
+    let id = Cid::of_chunk(&bytes);
+    assert_eq!(
+        said,
+        vec![
+            id.to_string(),
+            format!("{FILE} {} {}", bytes.len(), core::OBJECTIVE),
+            "none".to_string()
+        ]
+    );
+    // In the SERVICE's files, and not in the files of who sent the action.
+    assert_eq!(entry_at(&chain, app, "/kept.bin").unwrap().cid, id);
+    assert!(root_of(&chain, alice).is_none());
+    assert_eq!(chunk(&chain, &bytes).unwrap().refs, 1);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn content_type_is_the_type_an_accounts_site_serves_a_file_of_that_name_with(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.mkdir("/site".into()).get()?;
+    for name in ["logo.png", "index.html", "data.unknown"] {
+        a.put(format!("/site/{name}"), name.as_bytes().to_vec(), 0)
+            .get()?;
+    }
+    chain.finish_block();
+    for (name, expected) in [
+        ("logo.png", "image/png"),
+        ("index.html", "text/html"),
+        ("data.unknown", "application/octet-stream"),
+    ] {
+        let served = ask(&chain, "alice", &format!("/{name}"));
+        assert_eq!(served.status, 200, "{name}");
+        let said = a.contentType(name.into()).get()?;
+        assert_eq!(said, served.contentType.to_string(), "{name}");
+        assert_eq!(said, expected, "{name}");
+    }
+    Ok(())
+}

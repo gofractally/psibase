@@ -119,3 +119,13 @@ delete)`, and the two calls of the approval page.
   removes and the folders above the file are made, so that an app's write is one action.
 - An ended app's files stay and still count as the user's storage; "Stop and delete" removes
   the folder in the same transaction.
+
+## From a service, inside its own action (gofractally/psibase#2592)
+
+| Action | |
+|---|---|
+| `put(path, bytes, tier) -> id` | stores `bytes` (at most 1,048,576) as one file at `path` of the SENDER's files, in place of what was there, and answers its content id (text): `putChunks` of one chunk and `setPath` in one step, with the same id |
+| `stat(ids) -> [{kind, size, tier} or nothing]` | for at most 64 content ids, in the order asked: file or folder, a file's whole size, where its bytes are kept; nothing for what is not stored whole. Reads small rows only: a replicated file's size is known, its bytes are not readable |
+| `contentType(name) -> text` | the type a file of that name is served with on an account's site (the store's one table) |
+
+Taking a file out is `unpin(path)`. FORMAT.md, "An account's files", has the contract.
