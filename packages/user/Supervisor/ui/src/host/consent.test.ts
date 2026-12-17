@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, checkHostTransaction, checkSubmit, denied, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
@@ -130,6 +130,60 @@ describe("OWN: a page's own app's actions, unasked", () => {
     it("an account-control service's own page sends its own actions (the denylist is not about OWN)", async () => {
         expect(await check([act("auth-sig", "setKey")], { page: "auth-sig" })).toBe("own");
         expect(await check([act("accounts", "setAuthServ")], { page: "accounts" })).toBe("own");
+    });
+    it("THE DOCK: an account-control service's own page there sends its own actions, under the dock's session; THE TERMINAL PAGE still sends none", async () => {
+        const at = { page: "accounts", opener: "accounts" };
+        const mine = [act("accounts", "setAuthServ")];
+        expect(await check(mine, { ...at, shell: "home" }, { entered: { home: "alice" } })).toBe("own");
+        expect(await check([act("auth-sig", "setKey")], { page: "auth-sig", opener: "auth-sig", shell: "home" }, { entered: { home: "alice" } })).toBe("own");
+        // Its own actions, no more than at its own address.
+        expect(await check([...mine, act("tokens", "transfer")], { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of another service is not signed for a page of accounts unasked/);
+        // The terminal page, at its own address and run by the dock: refused as it was.
+        expect(await check(mine, { ...at, shell: "cli" }, { entered: { cli: "alice" } })).toBe("an action of accounts is sent from its own page only, not from the terminal page");
+        expect(await check(mine, { ...at, shell: "home", terminal: true }, { entered: { home: "alice" } })).toBe("an action of accounts is sent from its own page only, not from the terminal page");
+    });
+});
+
+describe("A FRONT: a service that names a front has no client plugin and no page of its own; its actions are judged as its front's", () => {
+    const deploy = act("setcode", "setCode");
+    it("step 0 is one pair: setcode names accounts, and nothing else names a front", () => {
+        expect(FRONT).toEqual({ setcode: "accounts" });
+        expect(ownerOf("setcode")).toBe("accounts");
+        for (const service of ["accounts", "tokens", "auth-sig", "toString", "constructor", ""]) expect(ownerOf(service)).toBe(service);
+    });
+    it("OWN on a page of the front: accounts' actions and setcode's, together and setcode's alone; in the dock too", async () => {
+        const at = { page: "accounts", opener: "accounts" };
+        expect(await check([act("accounts", "setAuthServ"), deploy], at)).toBe("own");
+        expect(await check([deploy], at)).toBe("own");
+        expect(await check([deploy], { ...at, shell: "home" }, { entered: { home: "alice" } })).toBe("own");
+        // The front's page has its own and what it fronts, and nothing more.
+        expect(await check([deploy, act("staged-tx", "propose")], at)).toMatch(/an action of another service is not signed for a page of accounts unasked/);
+    });
+    it("refused: a page of setcode itself. It has no page: nothing of setcode's or of accounts' is signed for one, at its own address or in the dock", async () => {
+        const rx = /^setcode has no page of its own: the plugin of accounts builds its actions, and they are sent from a page of accounts$/;
+        const at = { page: "setcode", opener: "setcode" };
+        expect(await check([deploy], at)).toMatch(rx);
+        expect(await check([act("accounts", "setAuthServ")], at)).toMatch(rx);
+        expect(await check([deploy], { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(rx);
+        expect(await check([act("tokens"), deploy], { ...at, joined: [{ service: "tokens", how: "once" }] })).toMatch(rx);
+        // Not by accounts' word either: a page of setcode is nobody's page, so accounts joins nothing there.
+        expect(await check([deploy], { ...at, joined: [{ service: "accounts", how: "once" }] })).toMatch(rx);
+    });
+    it("refused: setcode's action as the OWN of any other page, alone or beside the page's own", async () => {
+        for (const page of ["forum", "shop", "tokens", "auth-sig", "packages"]) {
+            const rx = new RegExp(`an action of another service is not signed for a page of ${page} unasked`);
+            expect(await check([deploy], { page, opener: page }), page).toMatch(rx);
+            expect(await check([act(page), deploy], { page, opener: page }), page).toMatch(rx);
+        }
+        // And the terminal page for the front or for another app: as it was.
+        expect(await check([deploy], { page: "accounts", shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/not from the terminal page/);
+        expect(await check([deploy], { page: "forum", shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/an action of another service is not signed for a page of forum unasked/);
+    });
+    it("refused under a standing permission: of setcode, of accounts, and setcode's action under another service's", async () => {
+        expect(await check([deploy], { under: "setcode" }, { vouches: [["alice", "setcode", "shop"]] })).toBe("an action of setcode is never signed under a standing permission");
+        expect(await check([deploy], { under: "accounts" }, { vouches: [["alice", "accounts", "shop"]] })).toBe("an action of accounts is never signed under a standing permission");
+        expect(await check([act("accounts", "setAuthServ"), deploy], { under: "accounts" }, { vouches: [["alice", "accounts", "shop"]] })).toBe("an action of accounts is never signed under a standing permission");
+        expect(await check([deploy], { under: "tokens" }, { vouches: [["alice", "tokens", "shop"]] })).toMatch(/an action of another service is not signed under a standing permission of tokens/);
     });
 });
 
@@ -307,11 +361,59 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         expect(await check(both, { joined: "tokens" as unknown as [] })).toMatch(/not a list/);
         expect(await check(both, { joined: [null] as unknown as [] })).toMatch(/a joined service is not an app/);
     });
-    it("refused: an account-control service's action, whoever's word it has", async () => {
-        for (const service of ["accounts", "auth-sig"]) {
+    it("refused: an account-control service's action, whoever's word it has; all of them but the one that may join", async () => {
+        for (const service of ["auth-sig", "auth-any", "auth-delg", "staged-tx", "packages", "transact"]) {
             expect(denied(service)).toBe(true);
-            expect(await check([act("shop"), act(service, "setKey")], { joined: [{ service, how: "once" }] })).toMatch(new RegExp(`an action of ${service} is sent from its own page only`));
+            for (const how of ["once", "standing"])
+                expect(await check([act("shop"), act(service, "setKey")], { joined: [{ service, how }] }, { vouches: [["alice", service, "shop"]] }), service).toMatch(
+                    new RegExp(`an action of ${service} is sent from its own page only, never from another app's`),
+                );
         }
+        expect([...JOINABLE_GUARDED]).toEqual(["accounts"]);
+    });
+    describe("ACCOUNTS MAY JOIN another app's page (the app store asks accounts to set code), with its own actions and those it fronts", () => {
+        const at = { page: "app-store", opener: "app-store" };
+        const deploy = act("setcode", "setCode");
+        const once = [{ service: "accounts", how: "once" }];
+        const standing = [{ service: "accounts", how: "standing" }];
+        it("signed, allowed once on accounts' plugin's word: a setcode action, alone, beside the page's own, beside accounts' own", async () => {
+            expect(await check([deploy], { ...at, joined: once })).toBe("joined");
+            expect(await check([act("app-store", "publish"), deploy], { ...at, joined: once })).toBe("joined");
+            expect(await check([act("app-store", "publish"), act("accounts", "newAccount"), deploy], { ...at, joined: once })).toBe("joined");
+            expect(await check([act("accounts", "newAccount")], { ...at, joined: once })).toBe("joined");
+            // In the dock, under the dock's session.
+            expect(await check([act("app-store", "publish"), deploy], { ...at, joined: once, shell: "home" }, { entered: { home: "alice" } })).toBe("joined");
+        });
+        it("`standing` needs the host's record of what the user gave in accounts' own page, as for any joined service", async () => {
+            const rx = /accounts holds no standing permission the host saw alice give app-store/;
+            expect(await check([deploy], { ...at, joined: standing })).toMatch(rx);
+            expect(await check([deploy], { ...at, joined: standing }, { vouches: [["alice", "accounts", "shop"]] })).toMatch(rx);
+            expect(await check([deploy], { ...at, joined: standing }, { vouches: [["alice", "accounts", "app-store"]] })).toBe("joined");
+        });
+        it("accounts is entered as the user, as any joined service is", async () => {
+            expect(await check([deploy], { ...at, joined: once }, { entered: { "app-store": "alice" } })).toMatch(/^not-signed-in: accounts, whose plugin allowed its action, is not entered as alice/);
+        });
+        it("refused: `setcode` NAMED as the joined service (it has no plugin that could have joined), whatever else is said", async () => {
+            const rx = /^setcode has no client plugin of its own: the plugin of accounts builds its actions, and it is accounts that joins$/;
+            expect(await check([act("app-store", "publish"), deploy], { ...at, joined: [{ service: "setcode", how: "once" }] })).toMatch(rx);
+            expect(await check([deploy], { ...at, joined: [{ service: "setcode", how: "standing" }] }, { vouches: [["alice", "setcode", "app-store"]] })).toMatch(rx);
+            expect(await check([act("accounts", "newAccount"), deploy], { ...at, joined: [...once, { service: "setcode", how: "once" }] })).toMatch(rx);
+        });
+        it("refused: a setcode action with NOBODY's word, or with another joined service's and not accounts'", async () => {
+            expect(await check([act("app-store", "publish"), deploy], at)).toMatch(/an action of another service is not signed for a page of app-store unasked/);
+            expect(await check([act("tokens", "transfer"), deploy], { ...at, joined: [{ service: "tokens", how: "once" }] })).toMatch(/neither app-store nor one whose plugin said the user allowed it/);
+        });
+        it("refused: accounts said to have joined, and no action is its or its fronted service's", async () => {
+            expect(await check([act("app-store", "publish")], { ...at, joined: once })).toMatch(/accounts is said to have joined, and no action is its/);
+        });
+        it("refused still: accounts as what vouches (`under`), with the very record that lets it join, and by confirmation", async () => {
+            const VOUCHED: [string, string, string][] = [["alice", "accounts", "app-store"]];
+            expect(await check([deploy], { ...at, under: "accounts" }, { vouches: VOUCHED })).toBe("an action of accounts is never signed under a standing permission");
+            expect(await check([act("accounts", "newAccount")], { ...at, under: "accounts" }, { vouches: VOUCHED })).toBe("an action of accounts is never signed under a standing permission");
+            expect(await check([deploy], { ...at, confirm: true })).toMatch(/^declined: this needs your confirmation/);
+            // And never from the terminal page.
+            expect(await check([deploy], { ...at, joined: once, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/not from the terminal page/);
+        });
     });
     it("refused: the joined service is not entered as the user in this browser (nobody, or another account)", async () => {
         const rx = /^not-signed-in: tokens, whose plugin allowed its action, is not entered as alice/;
@@ -716,8 +818,10 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
         expect(publicationSuffix(actionsOf(packed(alone)), "key-roots")).toBe(0);
         expect(await check([act("key-roots", "removeAppKey", Uint8Array.of(1)), pubAccount(), pubKey("key-roots")], at)).toBe("own");
-        // From the dock or the terminal page a page of key-roots is refused, as it was.
-        expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the dock/);
+        // In the dock its page sends them as from its own address; from the terminal page it is refused, as it was.
+        expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toBe("own");
+        expect(await check(alone, { ...at, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the terminal page/);
+        expect(await check(alone, { ...at, shell: "home", terminal: true }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the terminal page/);
     });
     it("refused: THE VAULT COULD NOT SAY (locked, not here), and a place that has no vault to ask; never signed on the sender's word", async () => {
         // ONLY A LOCKED VAULT sends the person to open it.

@@ -53,7 +53,7 @@ const hex = "010203";
 
 describe("the host's record of a standing permission", () => {
     it("is never written for an account-control service, though its own page asked: nothing is signed under one", async () => {
-        for (const service of ["auth-sig", "accounts", "transact", "setcode", "staged-tx", "packages", "auth-new"]) {
+        for (const service of ["auth-sig", "transact", "setcode", "staged-tx", "packages", "key-roots", "auth-new"]) {
             const h = made();
             h.page(service, 7);
             const id = h.call("vouch", { app: service, origin: service, root: 7 }, { service, app: "shop" });
@@ -62,6 +62,19 @@ describe("the host's record of a standing permission", () => {
             expect(answer?.json, service).toMatch(/no standing permission of .* is recorded/);
             expect(h.vouches.all(), service).toEqual([]);
         }
+    });
+    it("IS written for accounts, the one account-control service that may join another app's page: in a page of accounts only", async () => {
+        const h = made();
+        h.page("accounts", 7);
+        const id = h.call("vouch", { app: "accounts", origin: "accounts", root: 7 }, { service: "accounts", app: "app-store" });
+        expect((await h.answerTo(id))?.method).toBe("ok");
+        expect(h.vouches.all()).toEqual([JSON.stringify(["c0ffee", "alice", "accounts", "app-store"])]);
+        // Not on a request another app's page started.
+        const other = made();
+        other.page("app-store", 8);
+        const refused = await other.answerTo(other.call("vouch", { app: "accounts", origin: "app-store", root: 8 }, { service: "accounts", app: "app-store" }));
+        expect(refused?.method).toBe("error");
+        expect(other.vouches.all()).toEqual([]);
     });
     it("is written when the granting service's plugin says so on a call from a page of that service", async () => {
         const h = made();

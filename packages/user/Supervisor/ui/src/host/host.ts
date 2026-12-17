@@ -36,7 +36,7 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
+import { type ConsentStores, type Evidence, FUEL_APP, JOINABLE_GUARDED, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
@@ -1184,7 +1184,9 @@ export class ClientHost {
                 if (call.method === "vouch") {
                     // No record is kept for an account-control service: nothing is ever signed under one
                     // (consent.ts, DENYLIST), so a record of one would only be something to get wrong later.
-                    if (denied(service))
+                    // EXCEPT the one that may be a JOINED service on another app's page (`JOINABLE_GUARDED`): its
+                    // `standing` joined action is signed by this record, so it is kept. Still nothing `under` it.
+                    if (denied(service) && !JOINABLE_GUARDED.has(service))
                         return call.notification || this.fail(id, failure("host", `no standing permission of ${service} is recorded: its actions are sent from its own pages only`));
                     const page = pageThatAsked(this.open, call.root, call.origin);
                     if (typeof page === "string" || page.app !== service)
