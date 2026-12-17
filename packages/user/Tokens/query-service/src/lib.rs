@@ -784,8 +784,9 @@ mod service {
         /// `day` is the day of the last movement that was counted (0
         /// before the first). Amounts are in the token's smallest unit.
         /// Null where there is no token of that
-        /// number. What counts as a transfer and what as a custody move
-        /// is decided in `tokens_core::stats::counted`.
+        /// number.
+        // (What counts as a transfer and what as a custody move is
+        // decided in `tokens_core::stats::counted`.)
         fn tokenStats(&self, tokenId: TokenId) -> Option<TokenStats> {
             read_stats(&ledger(), tokenId.0)
         }

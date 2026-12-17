@@ -108,12 +108,13 @@ pub struct Token {
     /// issuer has not named it (or named it with a number that is the
     /// code of no text).
     pub name: Option<psibase::services::token_types::TokenName>,
-    /// WHAT THE TOKEN IS CALLED (`tokens_core::name::label`), which is
+    /// WHAT THE TOKEN IS CALLED, which is
     /// what every page shows and what a person types for it: its name
     /// alone where that is its issuer's account name ("psi" for the
     /// token `psi` of the account `psi`); else `issuer.name`
     /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
     /// named it.
+    // (The rule is `tokens_core::name::label`.)
     pub label: String,
 }
 
@@ -329,8 +330,9 @@ fn stored_bytes<'de, D: serde::Deserializer<'de>>(
     }
 }
 
-/// A TOKEN'S PUBLIC TOTALS (gofractally/psibase#2470): how much it is
+/// A TOKEN'S PUBLIC TOTALS: how much it is
 /// used. Amounts and volumes are in the token's smallest unit.
+// (gofractally/psibase#2470.)
 #[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
 pub struct TokenStats {
     /// Movements after which the funds were another account's, and how
