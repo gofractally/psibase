@@ -13,8 +13,8 @@ interface Props {
 }
 
 /**
- * A token's icon, loaded from the Files host by its content id
- * (`iconAddress`). Without one (or if it does
+ * A token's icon, loaded from the Files app by its content id, through
+ * this page's own host (`iconAddress`). Without one (or if it does
  * not load): a disc in the token's own colour with the first letter of
  * its name (of what its issuer named it), or its
  * number if it has neither.

@@ -72,13 +72,18 @@ export const iconOf = (written: string): string => {
 };
 
 /**
- * WHERE AN ICON IS LOADED FROM: the Files host of this page's own network,
- * by the image's content id, `https://ipfs.<network>/ipfs/<content id>`.
- * The address names the bytes themselves, so a replaced icon is another
- * address and nothing stale is ever shown from cache.
+ * WHERE AN ICON IS LOADED FROM. The image is a file of the Files app, named
+ * by its content id: `https://ipfs.<network>/ipfs/<content id>`. A PAGE OF
+ * THIS NETWORK ASKS FOR IT THROUGH ITS OWN HOST,
+ * `/proxy/ipfs/ipfs/<content id>`: the node refuses what one app's page
+ * asks of another app's host (403, "a page may not ask another app's host;
+ * use /proxy/<service>/ on its own host"), a picture included, so an image
+ * addressed at the Files host is never drawn on the wallet's page. The
+ * address names the bytes themselves, so a replaced icon is another address
+ * and nothing stale is ever shown from cache.
  */
 export const iconAddress = (icon: string, from: string = window.location.href) =>
-    appLink(FILES_APP, `/ipfs/${icon}`, from);
+    `${new URL(from).origin}/proxy/${FILES_APP}/ipfs/${icon}`;
 
 // ---- an account on another network ----
 

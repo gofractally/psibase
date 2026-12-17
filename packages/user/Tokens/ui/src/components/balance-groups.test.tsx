@@ -226,16 +226,20 @@ describe("a token's icon", () => {
     });
 
     // FAULT: the icon asked of the wallet's own site (`/icon/<id>`, which
-    // is gone), or of the Files host by anything but the content id.
-    it("is loaded from the Files host of the page's own network, by its content id", () => {
+    // is gone), or of the Files app by anything but the content id; or
+    // (met in the browser: net::ERR_BLOCKED_BY_ORB, the lettered disc
+    // drawn for a token that has an icon) asked of the Files app's own
+    // host, which the node refuses a page of another app.
+    it("is loaded from the Files app of the page's own network, by its content id, through the page's own host", () => {
         const icon = token(HANDLE).icon;
         // `b`, then the 36 bytes in base32, lower case, no padding: 59 characters.
         expect(icon).toMatch(/^b[a-z2-7]{58}$/);
         expect(icon).toBe(iconOf(HANDLE.toLowerCase()));
         g.window = { location: { href: "https://tokens.open.localhost:8080/token/7" } };
         const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon={icon} />);
-        expect(markup).toContain(`<img src="https://ipfs.open.localhost:8080/ipfs/${icon}"`);
+        expect(markup).toContain(`<img src="https://tokens.open.localhost:8080/proxy/ipfs/ipfs/${icon}"`);
         expect(markup).not.toContain("/icon/");
+        expect(markup).not.toContain("//ipfs.");
         // Another image is another address.
         expect(iconOf(`01551220${"cd".repeat(32)}`)).not.toBe(icon);
     });
