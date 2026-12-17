@@ -690,7 +690,7 @@ branches, as expected.
 3. **C++ services and tests decode `BlockHeader` and `Block` with the
    C++ `block.hpp`**, which has neither member: `Explorer.cpp`
    (`psio::from_pssz<BlockHeader>` of what `db` returns; a header with
-   `previousDelta` has a fixed part of 168 bytes), `Db.cpp` (`idOf`'s last
+   `previousDelta` has a fixed part of 164 bytes), `Db.cpp` (`idOf`'s last
    resort), `Explorer-test.cpp`, `Db-test.cpp` and
    `packages/psibase_tests/test/test_subjective.cpp` (`kvGet<Block>` of
    the block log, which is a stored row). They follow the C++ twin.

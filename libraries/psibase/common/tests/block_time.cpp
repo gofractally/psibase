@@ -226,6 +226,23 @@ TEST_CASE("block time: a header or a status row of before the change is not read
       }
       CHECK(taken == 0);
       CHECK(otherWords == 1);
+      // The values at the other end of the 32 bits, where a place added to
+      // the start of the fixed part or to a size would wrap to one inside
+      // the bytes: the last 1024, and the middle of the range
+      int  takenHigh = 0;
+      auto high      = [&](std::uint32_t tail)
+      {
+         std::memcpy(bytes.data() + 4 + 152, &tail, 4);
+         const auto said = trusted(bytes, [](auto b) { (void)psio::from_pssz<BlockHeader>(b); });
+         if (psio::validate_pssz<BlockHeader>(std::span<const char>{bytes}).ok() ||
+             isExactPssz<BlockHeader>(bytes) || !said.starts_with("pssz: "))
+            ++takenHigh;
+      };
+      for (std::uint32_t back = 1; back <= 1024; ++back)
+         high(0u - back);
+      for (std::uint32_t tail : {0x7fff'fffeu, 0x7fff'ffffu, 0x8000'0000u, 0x8000'0001u})
+         high(tail);
+      CHECK(takenHigh == 0);
    }
    // The status row: with and without a head, hashes of zeros or not, the
    // head's header with a previousDelta or not, `debug` there or not

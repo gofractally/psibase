@@ -272,7 +272,13 @@ namespace psibase
       // block's time is at most 2^32 - 2 (2106-02-07T06:28:14Z): a block
       // made and a block received alike, refused here before anything of
       // it runs, with the text of the range.
-      (void)secondAfter(current.header.time);
+      //
+      // A context that makes no block (a query, a posted run, a
+      // transaction tried before it is in a block) writes no status row
+      // and is not refused: a chain whose head is at 2^32 - 2 has no next
+      // block, and can still be read.
+      if (!isReadOnly)
+         (void)secondAfter(current.header.time);
       // (delta-set-attestation.md, C9: read before this block promotes it)
       const bool changePendingBefore = status->head && status->consensus.next;
       if (status->consensus.next &&

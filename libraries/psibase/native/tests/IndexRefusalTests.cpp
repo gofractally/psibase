@@ -1637,6 +1637,7 @@ TEST_CASE("A status row that cannot be read refuses the database, in these words
 // the second after it, so the last second the type holds is no block's
 // time: the last block a chain can have is at 2^32 - 2, and after it no
 // block is made. Refused with the text of the range, never given 1970.
+// A context that makes no block is not refused.
 TEST_CASE("The last second a block's time can hold is no block's time", "[sequence]")
 {
    REQUIRE(registered);
@@ -1692,4 +1693,11 @@ TEST_CASE("The last second a block's time can hold is no block's time", "[sequen
    // and no other time is later than the head's
    CHECK(contains(start(lastBlock), "block is in the past"));
    CHECK(contains(start(psibase::BlockTime{}), "block is in the past"));
+   // The chain has ended and can still be read: a context that makes no
+   // block (a query's) starts, at the last second
+   {
+      psibase::BlockContext reading{chain.system, chain.database.getHead()};
+      CHECK_NOTHROW(reading.start());
+      CHECK(reading.current.header.time == last);
+   }
 }

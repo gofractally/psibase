@@ -525,8 +525,9 @@ namespace psibase
        */
       void startBlock(int64_t skip_miliseconds = 0);
 
-      /// The time as RFC 3339 text. A fraction of zeros is taken; any other is refused with
-      /// the same text.
+      /// The time as RFC 3339 text. A fraction of zeros is taken; a part of a second of up
+      /// to six digits is refused with the same text; a text that is no time, or one with a
+      /// non-zero digit after the sixth, with "bad time".
       void startBlock(std::string_view time);
 
       void startBlock(BlockTime tp);

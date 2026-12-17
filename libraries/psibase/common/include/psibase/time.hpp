@@ -25,8 +25,13 @@ namespace psibase
    // ITS ARITHMETIC IS UNSIGNED. The difference of two of them is a
    // Seconds32 and wraps when the first is the earlier one: take a
    // difference in 64 bits (secondsOf below, or convert one side to
-   // TimePointSec first). Adding a signed 64-bit duration gives a 64-bit
-   // time point, which does not wrap.
+   // TimePointSec first). Adding a signed 64-bit duration (psibase::Seconds,
+   // std::chrono::seconds) gives a 64-bit time point, which does not wrap.
+   // Adding a duration whose count is 32 bits does NOT: the sum stays in 32
+   // unsigned bits and wraps at either end before anything can check it.
+   // std::chrono::days and weeks count in int everywhere, and minutes and
+   // hours count in long, which is 32 bits in a service (wasm32). Add
+   // Seconds{...}, or work on secondsOf.
    //
    // AND std::chrono NARROWS WITHOUT A WORD: a 64-bit count of seconds, or a
    // 64-bit time point in seconds, converts to these implicitly (only the
