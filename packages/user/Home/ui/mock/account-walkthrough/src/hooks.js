@@ -12,6 +12,8 @@
 //     acceptOwnership(as, account)                      nft::debit
 //     takeBack(as, account)                             nft::uncredit (+ accounts::setRecovery back)
 //     setControl(as, account, control)                  accounts::actAsOwner [ accounts::setAuthServ, <service>::set… ]
+//                                                       a team: members [{ account | key, weight }] and a threshold
+//     approve(as, proposalId)                           auth-multi::approve (the one that reaches the threshold runs it)
 //     setRecovery(as, account, contact)                 accounts::actAsOwner [ accounts::setRecovery ]
 //     startRecovery(as, account, newOwner)              accounts::startRecovery
 //     cancelRecovery(as, account)                       accounts::cancelRecovery
@@ -42,7 +44,7 @@
 
     const clone = (x) => JSON.parse(JSON.stringify(x));
     const MARKET = "market";
-    const fresh = () => ({ accounts: {}, nft: {}, "auth-delg": {}, "auth-multi": {}, files: {}, setcode: {}, market: {} });
+    const fresh = () => ({ accounts: {}, nft: {}, "auth-delg": {}, "auth-multi": {}, proposals: {}, files: {}, setcode: {}, market: {} });
     let state = fresh();
     let log = [];
     let nextNft = 1041;
@@ -80,14 +82,24 @@
         const a = acct(name);
         if (!a) return [];
         if (a.authService === "auth-delg") return [state["auth-delg"][name].manager];
-        if (a.authService === "auth-multi") return state["auth-multi"][name].members.slice();
+        if (a.authService === "auth-multi") return state["auth-multi"][name].members.filter((m) => m.account).map((m) => m.account);
         return [];
+    };
+    const weightOf = (name, person) => state["auth-multi"][name]?.members.find((m) => m.account === person)?.weight ?? 0;
+    /** A member as Details writes one: { account | key, weight }. */
+    const memberText = (m) => `{ ${m.account ?? `key ${m.fingerprint}`}, ${m.weight} }`;
+    /** A KEY AS IT WAS PASTED, in any usual form: spaces, line breaks and a PEM's header lines are dropped. Never handed back to be fixed. */
+    const cleanKey = (text) => String(text).replace(/-----[^-]*-----/g, "").replace(/\s+/g, "");
+    const fingerprintOf = (text) => {
+        let x = 2166136261;
+        for (const c of cleanKey(text)) x = Math.imul(x ^ c.charCodeAt(0), 16777619) >>> 0;
+        return `${x.toString(16).padStart(8, "0").slice(0, 4)}…${((x * 2654435761) >>> 0).toString(16).padStart(8, "0").slice(-4)}`;
     };
     const controlOf = (name) => {
         const a = acct(name);
         if (!a) return undefined;
         if (a.authService === "auth-delg") return { kind: "one", manager: state["auth-delg"][name].manager };
-        if (a.authService === "auth-multi") return { kind: "team", members: state["auth-multi"][name].members.slice(), approvals: state["auth-multi"][name].approvals };
+        if (a.authService === "auth-multi") return { kind: "team", members: clone(state["auth-multi"][name].members), threshold: state["auth-multi"][name].threshold };
         return { kind: "owner" };
     };
     const known = (name) => PEOPLE.includes(name) || !!acct(name);
@@ -105,7 +117,7 @@
         const actions = [];
         if (was !== service) actions.push(`${account} → accounts::setAuthServ(${service})`);
         if (control.kind === "one") actions.push(`${account} → auth-delg::setManager(${control.manager})`);
-        if (control.kind === "team") actions.push(`${account} → auth-multi::setRecord({ members: [${control.members.join(", ")}], approvals: ${control.approvals} })`);
+        if (control.kind === "team") actions.push(`${account} → auth-multi::setRecord({ members: [ ${control.members.map(memberText).join(", ")} ], threshold: ${control.threshold} })`);
         return { service, actions };
     };
     const applyControl = (s, account, control) => {
@@ -114,7 +126,7 @@
         delete s["auth-delg"][account];
         delete s["auth-multi"][account];
         if (control.kind === "one") s["auth-delg"][account] = { account, manager: control.manager };
-        if (control.kind === "team") s["auth-multi"][account] = { account, members: control.members.slice(), approvals: control.approvals };
+        if (control.kind === "team") s["auth-multi"][account] = { account, members: clone(control.members), threshold: control.threshold };
     };
 
     const hooks = {
@@ -152,6 +164,20 @@
             offered: token(account)?.pendingTo === person,
             lister: !!acct(account) && state.market[acct(account).ownerToken]?.listingOwner === person,
         }),
+        /** What waits for approval at an account: who asked, who approved, how far it is, who else can approve. */
+        proposals: (account) =>
+            Object.values(state.proposals)
+                .filter((p) => p.account === account)
+                .map((p) => {
+                    const team = state["auth-multi"][account];
+                    const have = p.approved.reduce((sum, m) => sum + weightOf(account, m), 0);
+                    const rest = team.members.filter((m) => !p.approved.includes(m.account));
+                    return { id: p.id, account, by: p.by, folder: p.args.folder, approved: p.approved.slice(), have, need: team.threshold, plain: team.members.every((m) => m.weight === 1), rest: rest.map((m) => m.account ?? m.label) };
+                }),
+        /** What waits for THIS person's approval. */
+        proposalsFor: (person) => Object.keys(state.accounts).flatMap((name) => hooks.proposals(name)).filter((p) => weightOf(p.account, person) > 0 && !p.approved.includes(person)),
+        cleanKey,
+        fingerprintOf,
         listings: () => Object.keys(state.accounts).filter((name) => state.market[acct(name).ownerToken]).map((name) => ({ account: name, ...state.market[acct(name).ownerToken] })),
         owned: (person) => Object.keys(state.accounts).filter((name) => ownerOf(name) === person),
         managed: (person) => Object.keys(state.accounts).filter((name) => managersOf(name).includes(person) || ownerOf(name) === person),
@@ -189,7 +215,9 @@
             if (control.kind === "one" && !PEOPLE.includes(control.manager)) return no(`There is no person named ${control.manager || "that"}.`);
             if (control.kind === "team") {
                 if (control.members.length < 2) return no("A team has at least two members.");
-                if (control.approvals < 1 || control.approvals > control.members.length) return no("The approvals needed must be between 1 and the number of members.");
+                if (control.members.some((m) => !(m.weight >= 1) || (!m.key && !PEOPLE.includes(m.account)))) return no("Every member is a person here or a key, and counts for at least 1.");
+                if (control.threshold < 1) return no("At least one approval is needed.");
+                if (control.threshold > control.members.reduce((sum, m) => sum + m.weight, 0)) return no("That can never be met: raise a weight or lower what is needed.");
             }
             const { actions } = controlActions(account, control, acct(account).authService);
             const title = control.kind === "one" ? "Appoint the manager" : control.kind === "team" ? "Hand the managing to a team" : "Only the owner acts";
@@ -209,12 +237,38 @@
             const isOwner = ownerOf(account) === as;
             if (!isOwner && !managersOf(account).includes(as)) return no(`You do not manage ${account}, so you cannot deploy to it.`);
             if (!state.files[`${account}/${folder}`]) return no(`Upload the folder ${folder} first.`);
-            if (!isOwner && control.kind === "team" && control.approvals > 1) return no(`${account} is managed by a team: ${control.approvals} members must approve a deploy. (Proposals are not part of this mock.)`);
+            const inner0 = `${account} → files::deploy(${account}/${folder}, code: ${code}, site: ${site}/)`;
+            // A TEAM, and this member's weight alone is not enough: it becomes a proposal that waits for the others.
+            if (!isOwner && control.kind === "team" && weightOf(account, as) < control.threshold) {
+                if (Object.values(state.proposals).some((p) => p.account === account)) return no(`A deploy of ${account} is already waiting for approval.`);
+                const id = Object.keys(state.proposals).length + log.filter((t) => t.title === "Propose the deploy").length + 1;
+                const answer = send({ title: "Propose the deploy", signer: as, payer: as, key: `${as}'s own key, after ONE Approve on Home's sheet`, actions: [`${as} → auth-multi::propose(${account}, [`, `    ${inner0}`, `])`], notes: [`${as} counts for ${weightOf(account, as)} of the ${control.threshold} needed, so nothing runs yet: the proposal waits. Proposing counts as ${as}'s own approval.`, "The inner action runs, as ONE transaction with the approval that completes it, when the weights of those who approved reach the threshold."] }, (s) => {
+                    s.proposals[id] = { id, account, by: as, does: `files::deploy(${folder})`, approved: [as], args: { folder, code, site } };
+                });
+                return { ...answer, waiting: hooks.proposals(account)[0] };
+            }
             const inner = `${account} → files::deploy(${account}/${folder}, code: ${code}, site: ${site}/)`;
             const wrap = isOwner && !managersOf(account).includes(as) ? `accounts::actAsOwner` : `${acct(account).authService}::actAs`;
             return send({ title: "Deploy", signer: as, payer: as, key: `${as}'s own key, after ONE Approve on Home's sheet (no extra passkey prompt)`, actions: [`${as} → ${wrap}(${account}, [`, `    ${inner}`, `])`], notes: [`ONE transaction. ${wrap} checks that ${as} may act as ${account}; files::deploy then sets the code and the site in the same transaction, so both change or neither.`] }, (s) => {
                 s.setcode[account] = { account, codeHash: hash("sha256:9f2e"), folder };
                 s.files[`${account}/ (site)`] = { path: `${account}/ (site)`, root: hash("bafy") };
+            });
+        },
+        /** A member approves what waits. The approval that reaches the threshold runs it, in the same transaction. */
+        approve: (as, id) => {
+            const p = state.proposals[id];
+            if (!p) return no("That is no longer waiting.");
+            if (!weightOf(p.account, as)) return no(`You are not a member of the team that manages ${p.account}.`);
+            if (p.approved.includes(as)) return no("You have approved it already.");
+            const need = state["auth-multi"][p.account].threshold;
+            const have = [...p.approved, as].reduce((sum, m) => sum + weightOf(p.account, m), 0);
+            const runs = have >= need;
+            const inner = `${p.account} → files::deploy(${p.account}/${p.args.folder}, code: ${p.args.code}, site: ${p.args.site}/)`;
+            return send({ title: runs ? "Approve, and it runs" : "Approve", signer: as, payer: as, key: `${as}'s own key (no extra prompt)`, actions: [`${as} → auth-multi::approve(${p.account}, ${id})`, ...(runs ? [`    ⤷ runs: ${inner}`] : [])], notes: [`Weights of those who approved: ${have} of ${need} needed.`, runs ? `Reached: auth-multi runs the proposed action as ${p.account} inside this same transaction, and the proposal is gone.` : "Not reached yet: it keeps waiting."] }, (s) => {
+                if (!runs) return void s.proposals[id].approved.push(as);
+                delete s.proposals[id];
+                s.setcode[p.account] = { account: p.account, codeHash: hash("sha256:9f2e"), folder: p.args.folder };
+                s.files[`${p.account}/ (site)`] = { path: `${p.account}/ (site)`, root: hash("bafy") };
             });
         },
         offerOwnership: (as, account, to, opts) => {

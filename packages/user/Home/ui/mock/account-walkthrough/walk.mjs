@@ -3,6 +3,7 @@
 // (flows.js `goal`) and its last step. Then it writes a picture of every step.
 //   node walk.mjs [built-dir] [shots-dir]      (defaults: ./dist, ./shots)
 //   PLANT=setManager node walk.mjs             the planted fault: "appoint a manager" does nothing → the walk is red
+//   PLANT=approve node walk.mjs                the planted fault: a team member's approval does nothing → red
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>   CHROME=<Chromium's executable>
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -34,8 +35,12 @@ const walkAt = async (browser, size) => {
     page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
     await page.goto(url);
     await page.waitForFunction(() => !!window.Mock);
+    if (process.env.PLANT === "approve") await page.evaluate(() => (window.Mock.hooks.approve = () => ({ ok: true, tx: { title: "Approve, and it runs" } })));
     if (process.env.PLANT === "setManager") await page.evaluate(() => (window.Mock.hooks.setManager = () => ({ ok: true })));
 
+    mkdirSync(path.join(shots, size.name), { recursive: true });
+    /** A picture of a moment inside a step, which the prepared states do not show. */
+    const snap = async (name, selector) => (await page.locator(selector).scrollIntoViewIfNeeded(), await page.evaluate(() => document.activeElement?.blur()), page.screenshot({ path: path.join(shots, size.name, `${name}-light.png`), animations: "disabled" }));
     const words = async () => {
         const product = await page.locator("#device").innerText();
         const hit = PLUMBING.exec(product);
@@ -154,11 +159,54 @@ const walkAt = async (browser, size) => {
     await step("5.1");
     await press("#ax-change-manager");
     await press("#ax-kind-team");
+    const text = (selector) => page.locator(selector).innerText();
+    const times = async (selector, n) => { for (let i = 0; i < n; i++) await press(selector); };
+    // (People: found or not is said as the name is typed; a name nobody has cannot be added.)
+    await type("#ax-member", "nobody-99");
+    check(/Nobody by that name/.test(await text("#ax-person-found")) && (await page.locator("#ax-add").isDisabled()), "somebody who is not here can be added to a team");
+    await page.locator("#ax-member").fill("");
     await type("#ax-member", "bob-2026");
+    check(/Found/.test(await text("#ax-person-found")), "a person who is here is not marked found");
     await press("#ax-add");
     await type("#ax-member", "ALICE--2026", "alice-2026");
     await press("#ax-add");
+    // (A key, pasted as it comes, header lines and line breaks and all; then named.)
+    check(await page.locator("#ax-add-key").isDisabled(), "a key can be added before one is pasted");
+    await page.locator("#ax-key").fill("-----BEGIN PUBLIC KEY-----  MFkwEwYHKoZIzj0CAQYI KoZIzj0DAQcDQgAE9f3c -----END PUBLIC KEY-----");
+    await press("#ax-add-key");
+    check((await page.locator("#ax-members .ax-mem").count()) === 4 && (await page.locator('[data-member="key-3"] .ax-key-name').inputValue()) === "Key 1", "the pasted key did not become a member with a name");
+    await page.locator('[data-member="key-3"] .ax-key-name').fill("Bob’s laptop key");
+    await page.keyboard.press("Tab");
+    await press('[data-member="key-3"] summary');
+    check(/Fingerprint \w{4}…\w{4}/.test(await text('[data-member="key-3"] details')), "the key's fingerprint is not behind its Details");
+    // (Simple: N of M; never 0, never more than M.)
+    check((await text("#ax-approvals")) === "1" && (await page.locator("#ax-approvals-less").isDisabled()), "how many must approve can be set to 0");
+    await times("#ax-approvals-more", 3);
+    check((await text("#ax-approvals")) === "4" && (await page.locator("#ax-approvals-more").isDisabled()), "how many must approve can exceed the number of members");
+    await times("#ax-approvals-less", 2);
+    check(/^2 of 4\. Any two of the four must approve\./.test(await text("#ax-simple-words")), `the simple view does not say 2 of 4: ${await text("#ax-simple-words")}`);
+    await snap("005-2a-team-people-and-a-key-2-of-4", "#ax-advanced");
+    // (Advanced, closed until asked for: a weight each and a threshold, and what they mean in words.)
+    check((await page.locator("#ax-threshold").count()) === 0, "Advanced is open before it is asked for");
+    await press("#ax-advanced");
+    await press("#ax-weight-0-more");
+    check((await text("#ax-means")) === "carol alone is enough; or any two of bob, alice and Bob’s laptop key.", `the weights are not said in words: ${await text("#ax-means")}`);
+    await snap("005-2b-team-advanced-weights", "#ax-means");
+    await press("#ax-advanced");
+    check(/Weights are in use/.test(await text("#ax-weights-in-use")) && (await page.locator("#ax-simple").count()) === 0, "the simple view does not say that weights are in use");
+    await snap("005-2c-team-weights-are-in-use", "#ax-advanced");
+    await press("#ax-advanced");
+    check((await text("#ax-weight-0")) === "2", "closing Advanced did not keep the weights");
+    await times("#ax-threshold-more", 4);
+    check(/^Cannot be met/.test(await text("#ax-means")) && (await page.locator("#ax-save").isDisabled()), "a threshold nobody can reach can be saved");
+    await snap("005-2d-team-cannot-be-met", "#ax-save");
+    await refuses(() => !window.Mock.hooks.setControl("carol-2026", "shop-2026", { kind: "team", members: [{ account: "carol-2026", weight: 2 }, { account: "bob-2026", weight: 1 }], threshold: 6 }).ok, "the store saves a threshold that cannot be met");
+    await times("#ax-threshold-less", 4);
+    await press("#ax-weight-0-less");
+    await press("#ax-advanced");
+    check(/^2 of 4\./.test(await text("#ax-simple-words")), "back in the simple view it is not 2 of 4");
     await press("#ax-save");
+    check(/members: \[ \{ carol-2026, 1 \}, \{ bob-2026, 1 \}, \{ alice-2026, 1 \}, \{ key \w{4}…\w{4}, 1 \} \], threshold: 2/.test(await page.evaluate(() => window.Mock.hooks.last().actions.join(" "))), "what was sent does not hold the members, their weights and the threshold");
     await press("#ax-change-recovery");
     await type("#ax-contact", "alice-2026");
     await press("#ax-save");
@@ -171,9 +219,24 @@ const walkAt = async (browser, size) => {
     await press("#reset-cancel");
     await reached("5", "5.10");
 
+    // ---- 5b. a team deploys: one member proposes, it waits, another approves, it goes through ----
+    await step("5b.1");
+    const codeBefore = await page.evaluate(() => window.Mock.hooks.state().setcode["shop-2026"].codeHash);
+    await press("#fl-deploy");
+    check((await page.locator("#ask-approve-list li").count()) === 4, "Home's sheet does not say that it waits for the team");
+    await press("#ask-role-approve");
+    check(/^Waiting for 1 more approval$/.test(await page.locator("#fl-waiting b").innerText()), "the one who proposed is not told that it waits for 1 more approval");
+    check((await page.evaluate(() => window.Mock.hooks.state().setcode["shop-2026"].codeHash)) === codeBefore, "a proposal that only waits changed what the account runs");
+    check(await page.locator("#fl-deploy").isDisabled(), "a second deploy can be proposed while one waits");
+    await refuses(() => !window.Mock.hooks.approve("bob-2026", 1).ok, "the one who proposed can approve a second time");
+    await press("#mk-as-carol");
+    await press("#proposal-approve");
+    check((await page.evaluate(() => window.Mock.hooks.state().setcode["shop-2026"].codeHash)) !== codeBefore, "the approved deploy did not go through");
+    await reached("5b", "5b.4");
+
     // ---- Details says what was sent and what changed, from the store ----
     await press("#mk-details-sum");
-    check(/accounts::cancelRecovery\(shop-2026\)/.test(await page.locator("#mk-actions").innerText()), "Details does not show what was sent");
+    check(/auth-multi::approve\(shop-2026, 1\)/.test(await page.locator("#mk-actions").innerText()), "Details does not show what was sent");
     check((await page.locator("#mk td.mk-ch").count()) > 0, "Details marks no changed cell");
     await press("#mk-details-sum");
     check(!errors.length, `[${size.name}] the page reported errors: ${errors.join(" | ")}`);

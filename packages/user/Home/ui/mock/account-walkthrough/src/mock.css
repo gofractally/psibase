@@ -102,6 +102,26 @@
 .ax-need > div:first-child { flex: 1; min-width: 0; }
 .ax-need small { display: block; }
 .ax-tap { min-height: 44px; min-width: 44px; }
+.pic.ax-key { background: var(--track); color: var(--text); border-radius: 8px; }
+.ax-mem { flex-wrap: wrap; }
+.ax-mem-name { flex: 1 1 140px; min-width: 0; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.ax-mem .x { margin-left: 0; }
+.ax-key-name { flex: 1 1 120px; min-width: 0; min-height: 36px; padding: 0 8px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text); font: inherit; font-weight: 650; }
+.ax-key-name:hover, .ax-key-name:focus { border-color: var(--line); background: var(--bg); outline: 0; }
+.ax-key-more { font-size: 12.5px; color: var(--dim); }
+.ax-key-more summary { display: inline-flex; align-items: center; min-height: 32px; color: var(--acc); cursor: pointer; list-style: none; }
+.ax-key-more summary::-webkit-details-marker { display: none; }
+.ax-weight { display: flex; align-items: center; gap: 8px; }
+.ax-found { display: block; min-height: 1.3em; margin-top: 5px; font-size: 12.5px; color: var(--warn); }
+.ax-found[data-tone="good"] { color: var(--ok); }
+.field .ax-add { margin-top: 0; }
+.field .ax-add .na-field { flex: 1; min-width: 0; }
+.ax-adv { display: inline-flex; align-items: center; min-height: 44px; margin-top: 10px; color: var(--acc); }
+.ax-means { margin: 10px 0 0 !important; padding: 10px 12px; border-radius: 10px; background: var(--hi); font-weight: 600; }
+.ax-means.bad { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }
+.fl-note.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent); }
+body[data-width="narrow"] .ax-key-name, body[data-width="narrow"] .ax-key-more summary { min-height: 44px; }
+body[data-width="narrow"] .ax-found, body[data-width="narrow"] .ax-key-more { font-size: 14px; }
 .ax-check { display: flex; gap: 12px; align-items: flex-start; margin-top: 12px; padding: 12px 14px; min-height: 44px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); cursor: pointer; }
 .ax-check input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--acc); }
 .ax-check small { display: block; color: var(--dim); font-size: 12.5px; margin-top: 2px; }

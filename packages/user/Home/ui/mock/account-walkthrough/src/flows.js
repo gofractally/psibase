@@ -15,9 +15,13 @@
     const deployed = () => (uploaded(), S.deploy(B, SHOP, F.name, F.code, F.site));
     const offered = () => (deployed(), S.offerOwnership(A, SHOP, C, { dropRecovery: true }));
     const accepted = () => (offered(), S.acceptOwnership(C, SHOP));
-    const team = () => (accepted(), S.setControl(C, SHOP, { kind: "team", members: [C, B, A], approvals: 2 }));
+    const BOBS_KEY = "PUB_K1_6MRyAjQq8ud7hVNYcfnVPJqcVpscN5So8BhtHuGYqET5GDW5CV";
+    const TEAM = { kind: "team", members: [{ account: C, weight: 1 }, { account: B, weight: 1 }, { account: A, weight: 1 }, { key: BOBS_KEY, label: "Bob’s laptop key", fingerprint: S.fingerprintOf(BOBS_KEY), weight: 1 }], threshold: 2 };
+    const team = () => (accepted(), S.setControl(C, SHOP, TEAM));
     const contact = () => (team(), S.setRecovery(C, SHOP, A));
     const resetting = () => (contact(), S.startRecovery(A, SHOP, A));
+    const proposed = () => (contact(), S.deploy(B, SHOP, F.name, F.code, F.site));
+    const approved = () => (proposed(), S.approve(C, S.proposals(SHOP)[0].id));
     const listed = () => (deployed(), S.listOnMarket(A, SHOP, 50));
     const unlisted = () => (listed(), S.cancelListing(A, SHOP));
     const relisted = () => (unlisted(), S.listOnMarket(A, SHOP, 50));
@@ -35,7 +39,8 @@
         { id: "3", name: "The manager deploys", goal: () => acc()?.deployed?.address === `${SHOP}.${S.NETWORK}` && lastIs("Deploy") && S.last().signer === B },
         { id: "4", name: "Hand over ownership", goal: () => acc()?.owner === C && !acc().offeredTo && acc().recovery === C && acc().control.manager === B },
         { id: "4b", name: "On the market (side road)", goal: () => acc()?.owner === C && !acc().listing && lastIs("Buy the account") && S.log().filter((t) => t.title === "Put the account on the market").length === 2 },
-        { id: "5", name: "Change how it is controlled", goal: () => acc()?.control.kind === "team" && acc().control.approvals === 2 && acc().recovery === A && !acc().pendingRecovery && lastIs("Cancel the owner reset") },
+        { id: "5", name: "Change how it is controlled", goal: () => acc()?.control.kind === "team" && acc().control.threshold === 2 && acc().control.members.length === 4 && acc().control.members.every((m) => m.weight === 1) && acc().control.members.some((m) => m.key && m.label === "Bob’s laptop key") && acc().recovery === A && !acc().pendingRecovery && lastIs("Cancel the owner reset") },
+        { id: "5b", name: "A team deploys (2 must approve)", goal: () => !S.proposals(SHOP).length && lastIs("Approve, and it runs") && S.last().signer === C && S.log().some((t) => t.title === "Propose the deploy" && t.signer === B) },
     ];
 
     const steps = [
@@ -81,7 +86,7 @@
 
         // ---- 5. control ----
         { id: "5.1", flow: "5", title: "The owner’s view (carol now)", press: "Press “Change” in the Manager line.", who: C, at: page(), prep: accepted, done: (u) => u.route.sub === "control" },
-        { id: "5.2", flow: "5", title: "One manager, a team, or only the owner", press: "Press “A team”, add “bob-2026” and “alice-2026” (type, then “Add”), then press “Save”.", who: C, at: page("control"), prep: accepted, will: [`${C} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setAuthServ(auth-multi)`, `    ${SHOP} → auth-multi::setRecord({ members: [${C}, ${B}, ${A}], approvals: 2 })`, `])`], done: () => acc().control.kind === "team" },
+        { id: "5.2", flow: "5", title: "One manager, a team, or only the owner", press: "Press “A team”: add bob-2026, alice-2026 and a pasted key, set 2 to approve, “Save”. “Advanced” has weights.", who: C, at: page("control"), prep: accepted, will: [`${C} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setAuthServ(auth-multi)`, `    ${SHOP} → auth-multi::setRecord({ members: [ { ${C}, 1 }, { ${B}, 1 }, { ${A}, 1 }, { key …, 1 } ], threshold: 2 })`, `])`], done: () => acc().control.kind === "team" },
         { id: "5.3", flow: "5", title: "A team manages it", press: "Press “Change” in the Recovery contact line.", who: C, at: page(), prep: team, done: (u) => u.route.sub === "recovery" },
         { id: "5.4", flow: "5", title: "The recovery contact", press: "Type “alice-2026”, then press “Save”.", who: C, at: page("recovery"), prep: team, will: [`${C} → accounts::actAsOwner(${SHOP}, [`, `    ${SHOP} → accounts::setRecovery(${A})`, `])`], done: () => acc().recovery === A },
         { id: "5.5", flow: "5", title: "Saved", press: "Now see a reset: switch to alice (press “alice” after “You are”).", who: C, at: page(), prep: contact, done: (u) => u.person === A },
@@ -90,6 +95,12 @@
         { id: "5.8", flow: "5", title: "The wait has begun", press: "Nothing has changed yet. Switch to carol (press “carol” after “You are”).", who: A, at: page(), prep: resetting, done: (u) => u.person === C },
         { id: "5.9", flow: "5", title: "The owner is told at once", press: "Press “Cancel the reset”.", who: C, at: home, prep: resetting, will: [`${C} → accounts::cancelRecovery(${SHOP})`], done: () => !acc().pendingRecovery },
         { id: "5.10", flow: "5", title: "Cancelled", press: "End of the flow.", who: C, at: page(), prep: () => (resetting(), S.cancelRecovery(C, SHOP)), end: true },
+
+        // ---- 5b. a team deploys ----
+        { id: "5b.1", flow: "5b", title: "Bob, one of the team, deploys", press: "Press “Deploy again”, read Home’s sheet, then press “Approve and ask the team”.", who: B, role: SHOP, at: files(F.name), prep: contact, will: [`${B} → auth-multi::propose(${SHOP}, [`, `    ${SHOP} → files::deploy(${SHOP}/${F.name}, code: ${F.code}, site: ${F.site}/)`, `])`], done: () => S.proposals(SHOP).length === 1 },
+        { id: "5b.2", flow: "5b", title: "Waiting for 1 more approval", press: "Nothing has changed yet. Switch to carol (press “carol” after “You are”).", who: B, role: SHOP, at: files(F.name), prep: proposed, done: (u) => u.person === C },
+        { id: "5b.3", flow: "5b", title: "Carol is asked", press: "Press “Approve”.", who: C, at: home, prep: proposed, will: [`${C} → auth-multi::approve(${SHOP}, 1)`, `    ⤷ runs: ${SHOP} → files::deploy(…)`], done: () => lastIs("Approve, and it runs") },
+        { id: "5b.4", flow: "5b", title: "It went through", press: "End of the flow.", who: C, at: page(), prep: approved, end: true },
     ];
 
     root.Walk = { flows, steps, A, B, C, SHOP };

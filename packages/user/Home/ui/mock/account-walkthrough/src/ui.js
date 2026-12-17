@@ -93,7 +93,7 @@
             me.replaceChildren(
                 h("span", { class: "crumbs" }, h("span", { class: "crumb" }, mark(ui.person, "avatar"), h("span", {}, ui.person)), h("span", { class: "sep", "aria-hidden": "true" }, "as"), h("span", { class: "crumb last" }, mark(ui.role, "mark role"), h("span", {}, ui.role))),
                 h("span", { class: "deep" }, mark(ui.role, "mark role"), h("b", {}, ui.role), h("i", {}, "·1")),
-                h("span", { class: "lvl", id: "role-level" }, owner ? "Owner" : "Manager"),
+                h("span", { class: "lvl", id: "role-level" }, owner ? "Owner" : S.account(ui.role).control.kind === "team" ? "Member" : "Manager"),
                 h("span", { class: "caret", "aria-hidden": "true" }, "▾"),
             );
             return;
@@ -189,6 +189,16 @@
                     h("button", { class: "press quiet", type: "button", onclick: () => go({ page: "account", account: r.account }) }, `See ${r.account}`),
                 ),
             ),
+            ...(ui.role ? [] : S.proposalsFor(ui.person)).map((p) =>
+                waitCard(
+                    "approve-card",
+                    p.account,
+                    `${p.by} asks ${p.account} to deploy ${p.folder}`,
+                    `${p.plain ? `${p.have} of ${p.need} approvals so far` : `A weight of ${p.have} of the ${p.need} needed so far`}. If you approve, ${F.code} becomes the app ${p.account} runs and ${F.site}/ its website${p.have + (S.account(p.account).control.members.find((m) => m.account === ui.person)?.weight ?? 0) >= p.need ? ", at once" : ", once enough have approved"}.`,
+                    h("button", { class: "press", type: "button", id: "proposal-approve", onclick: () => sent(S.approve(ui.person, p.id), (answer) => go({ page: "account", account: p.account }, answer.tx.title === "Approve" ? "Approved. It still waits for more." : `Approved. ${p.account} is deployed.`)) }, "Approve"),
+                    h("button", { class: "press quiet", type: "button", onclick: () => go({ page: "account", account: p.account }) }, `See ${p.account}`),
+                ),
+            ),
             ...offers.map((o) =>
                 waitCard(
                     "offer-card",
@@ -257,7 +267,43 @@
     const change = (id, label, onclick) => h("button", { class: "go quiet", type: "button", id, onclick }, label);
     const back = (account, label) => h("button", { class: "back plain", type: "button", id: "ax-back", onclick: () => go({ page: "account", account }) }, `‹ ${label || account}`);
     const refusedLine = () => ui.form.refused && h("div", { class: "banner bad", role: "alert", id: "ax-refused" }, h("span", { class: "ico", "aria-hidden": "true" }, "!"), h("div", {}, h("b", {}, "Not done"), h("small", {}, ui.form.refused)));
-    const controlWords = (c) => (c.kind === "one" ? "One manager" : c.kind === "team" ? `A team: ${c.approvals} of ${c.members.length} must approve` : "Only the owner");
+    const memberName = (m) => (m.account ? short(m.account) : m.label);
+    const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+    const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight"];
+    /**
+     * WHAT A TEAM'S WEIGHTS AND THRESHOLD MEAN, in a person's words: who is enough alone, which few together; or that
+     * it can never be met. `met`: whether anybody can ever reach it.
+     */
+    const meaning = (members, need) => {
+        const total = members.reduce((sum, m) => sum + m.weight, 0);
+        if (!members.length || need > total) return { met: false, words: "Cannot be met — raise a weight or lower the threshold." };
+        if (members.every((m) => m.weight === members[0].weight)) {
+            const k = Math.ceil(need / members[0].weight);
+            return { met: true, words: k === 1 ? "Any one member is enough." : k === members.length ? `All ${COUNT[k] ?? k} must approve.` : `Any ${COUNT[k] ?? k} of the ${COUNT[members.length] ?? members.length} must approve.` };
+        }
+        const alone = members.filter((m) => m.weight >= need);
+        const rest = members.filter((m) => m.weight < need);
+        // (The smallest groups of the others that reach it: every group none of whose members could be left out.)
+        const groups = [];
+        for (let bits = 1; bits < 1 << rest.length; bits++) {
+            const group = rest.filter((_, i) => bits & (1 << i));
+            const sum = group.reduce((x, m) => x + m.weight, 0);
+            if (sum >= need && group.every((m) => sum - m.weight < need)) groups.push(group);
+        }
+        const parts = [];
+        if (alone.length) parts.push(`${andList(alone.map(memberName)).replace(/ and /, " or ")} alone is enough`);
+        if (groups.length) {
+            const size = groups[0].length;
+            const inAny = rest.filter((m) => groups.some((g) => g.includes(m)));
+            const choose = (n, k) => (k === 0 ? 1 : (n * choose(n - 1, k - 1)) / k);
+            if (groups.every((g) => g.length === size) && groups.length === choose(inAny.length, size)) parts.push(size === inAny.length ? `${andList(inAny.map(memberName))} together` : `any ${COUNT[size] ?? size} of ${andList(inAny.map(memberName))}`);
+            else parts.push(...groups.slice(0, 3).map((g) => g.map(memberName).join(" with ")), ...(groups.length > 3 ? [`${groups.length - 3} other ways`] : []));
+        }
+        const words = parts.join("; or ");
+        // (A name is never given a capital it does not have.)
+        return { met: true, words: `${alone.length ? words : words.charAt(0).toUpperCase() + words.slice(1)}.` };
+    };
+    const controlWords = (c) => (c.kind === "one" ? "One manager" : c.kind === "team" ? `A team of ${c.members.length}` : "Only the owner");
 
     const accountPage = () => {
         const name = ui.route.account;
@@ -276,8 +322,8 @@
         const standing = st.owner ? "You are its owner" : st.lister ? "You put it on the market" : st.manager ? "You manage it" : st.recovery ? "You are its recovery contact" : st.offered ? "It is offered to you" : listed ? "On the market" : "You have no part in it";
         const why = listed ? (st.lister ? "It is on the market. Take it off the market to change this." : "It is on the market.") : a.offeredTo && st.owner ? `It is offered to ${a.offeredTo}. Take the offer back to change this.` : "Only the owner can change this.";
         const c = a.control;
-        const managerWho = c.kind === "one" ? whoChip(c.manager, c.manager === ui.person) : c.kind === "team" ? h("span", { class: "ax-who" }, h("span", { class: "faces" }, c.members.map((m) => face(m, "sm"))), h("span", {}, `${c.approvals} of ${c.members.length}`)) : h("span", { class: "ax-who dim" }, "Nobody else");
-        const managerSmall = c.kind === "one" ? "Runs it day to day: can act as it, deploy to it, use its apps." : c.kind === "team" ? `${c.members.join(", ")}. ${c.approvals} of them must approve what it does.` : "Nobody but the owner can act as it.";
+        const managerWho = c.kind === "one" ? whoChip(c.manager, c.manager === ui.person) : c.kind === "team" ? h("span", { class: "ax-who" }, h("span", { class: "faces" }, c.members.map((m) => (m.account ? face(m.account, "sm") : h("span", { class: "pic sm ax-key", "aria-hidden": "true" }, "⚿")))), h("span", {}, `Team of ${c.members.length}`)) : h("span", { class: "ax-who dim" }, "Nobody else");
+        const managerSmall = c.kind === "one" ? "Runs it day to day: can act as it, deploy to it, use its apps." : c.kind === "team" ? `${andList(c.members.map((m) => m.account ?? m.label))}. ${meaning(c.members, c.threshold).words}` : "Nobody but the owner can act as it.";
         const fresh = S.last();
         const boughtNow = st.owner && fresh?.title === "Buy the account" && fresh.signer === ui.person;
         return frame(
@@ -331,40 +377,84 @@
 
     // ---- "How this account is controlled": one manager, a team, or only the owner ----
     const personHint = (name, self) => (!name ? ["", ""] : !S.PEOPLE.includes(name) ? [name.length >= 4 ? "Nobody here has that name." : "", "stop"] : name === self ? ["That is you.", "good"] : [`${name} is here.`, "good"]);
+    /**
+     * "A TEAM": people and keys; how many must approve. ADVANCED (closed until asked for): a weight for each member and
+     * a threshold, with what that means said in words as it changes. Nothing typed is handed back to be fixed.
+     */
+    const teamEditor = (name, f, sync) => {
+        const weighted = f.members.some((m) => m.weight !== 1);
+        const total = f.members.reduce((sum, m) => sum + m.weight, 0);
+        const means = meaning(f.members, f.threshold);
+        const redraw = () => draw();
+        const stepper = (id, value, less, more, label) => h("div", { class: "stepper" }, h("button", { class: "plain", type: "button", id: `${id}-less`, "aria-label": `${label}: one fewer`, disabled: !less, onclick: () => (less(), redraw()) }, "−"), h("span", { class: "v", id }, String(value)), h("button", { class: "plain", type: "button", id: `${id}-more`, "aria-label": `${label}: one more`, disabled: !more, onclick: () => (more(), redraw()) }, "+"));
+        const remove = (m) => {
+            f.members = f.members.filter((x) => x !== m);
+            // (The simple view never leaves a number that cannot be met; the advanced one says so and stops Save.)
+            if (!f.advanced && !f.members.some((x) => x.weight !== 1)) f.threshold = Math.max(1, Math.min(f.threshold, f.members.length));
+        };
+        const row = (m, i) =>
+            h(
+                "div",
+                { class: "mem ax-mem", "data-member": m.account ?? `key-${i}` },
+                m.account ? face(m.account) : h("span", { class: "pic ax-key", "aria-hidden": "true" }, "⚿"),
+                m.account
+                    ? h("span", { class: "ax-mem-name" }, h("b", {}, m.account), m.account === ui.person && h("span", { class: "you" }, "you"))
+                    : h("span", { class: "ax-mem-name" }, h("input", { class: "ax-key-name", value: m.label, "aria-label": "A name for this key", autocomplete: "off", oninput: (e) => (m.label = e.target.value), onchange: () => redraw() }), h("details", { class: "ax-key-more" }, h("summary", {}, "Details"), h("span", {}, `A key, not a person. Fingerprint ${m.fingerprint}.`))),
+                f.advanced && h("span", { class: "ax-weight" }, h("small", { class: "dim" }, "Weight"), stepper(`ax-weight-${i}`, m.weight, m.weight > 1 && (() => m.weight--), m.weight < 9 && (() => m.weight++), `Weight of ${memberName(m)}`)),
+                h("button", { class: "x rm plain ax-tap", type: "button", "aria-label": `Remove ${memberName(m)}`, onclick: () => (remove(m), redraw()) }, "Remove"),
+            );
+        const personFound = h("span", { class: "ax-found", id: "ax-person-found", role: "status" });
+        const addPerson = h("button", { class: "go quiet", type: "button", id: "ax-add", onclick: () => (f.members.push({ account: f.add, weight: 1 }), (f.add = ""), redraw(), $("ax-member")?.focus()) }, "Add");
+        const personSync = (n) => {
+            f.add = n;
+            const has = f.members.some((m) => m.account === n);
+            const found = S.PEOPLE.includes(n);
+            personFound.textContent = !n ? "" : has ? "Already a member" : found ? "✓ Found" : n.length >= 4 ? "Nobody by that name" : "";
+            personFound.dataset.tone = found && !has ? "good" : "stop";
+            addPerson.disabled = !found || has;
+        };
+        const person = nameField("ax-member", f.add, "bob-2026", "Name of a person to add", personSync);
+        personSync(f.add);
+        const addKey = h("button", { class: "go quiet", type: "button", id: "ax-add-key", disabled: !S.cleanKey(f.key), onclick: () => {
+            const fingerprint = S.fingerprintOf(f.key);
+            if (!f.members.some((m) => m.fingerprint === fingerprint)) f.members.push({ key: S.cleanKey(f.key), label: `Key ${f.members.filter((m) => m.key).length + 1}`, fingerprint, weight: 1 });
+            f.key = "";
+            redraw();
+        } }, "Add");
+        const key = h("input", { class: "na-field", id: "ax-key", value: f.key, placeholder: "Paste a key", "aria-label": "A key to add, pasted in any form", autocomplete: "off", spellcheck: "false" });
+        key.addEventListener("input", () => ((f.key = key.value), (addKey.disabled = !S.cleanKey(f.key))));
+        return [
+            h("h2", {}, "Members"),
+            h("div", { class: "list", id: "ax-members" }, f.members.map(row)),
+            h("label", { class: "field" }, h("span", {}, "Add a person"), h("span", { class: "ax-add" }, person, addPerson), personFound),
+            h("label", { class: "field" }, h("span", {}, "Add a key"), h("span", { class: "ax-add" }, key, addKey), h("small", {}, "For a device or a person with no account here. Paste it as you have it; you can name it afterwards.")),
+            !f.advanced && !weighted && h("div", { class: "ax-need", id: "ax-simple" }, h("div", {}, h("b", {}, "How many must approve"), h("small", { class: "dim", id: "ax-simple-words" }, `${Math.min(f.threshold, f.members.length)} of ${f.members.length}. ${means.words}`)), stepper("ax-approvals", Math.min(f.threshold, f.members.length), f.threshold > 1 && (() => f.threshold--), f.threshold < f.members.length && (() => f.threshold++), "How many must approve")),
+            !f.advanced && weighted && h("div", { class: "ax-need", id: "ax-weights-in-use" }, h("div", {}, h("b", {}, "Weights are in use"), h("small", { class: "dim" }, `${means.words} Open Advanced to change them.`))),
+            h("button", { class: "ax-adv plain", type: "button", id: "ax-advanced", "aria-expanded": String(f.advanced), onclick: () => ((f.advanced = !f.advanced), redraw()) }, h("span", { "aria-hidden": "true" }, f.advanced ? "▾ " : "▸ "), "Advanced: weights and a threshold"),
+            f.advanced && h("div", { class: "ax-need", id: "ax-threshold-row" }, h("div", {}, h("b", {}, "Approvals needed"), h("small", { class: "dim" }, `A weight total of ${f.threshold}, out of ${total} in all.`)), stepper("ax-threshold", f.threshold, f.threshold > 1 && (() => f.threshold--), f.threshold < 99 && (() => f.threshold++), "Weight total needed")),
+            f.advanced && h("p", { class: `ax-means${means.met ? "" : " bad"}`, id: "ax-means", role: "status" }, means.words),
+        ];
+    };
     const controlPage = (name, a) => {
         const f = ui.form;
-        if (!f.kind) Object.assign(f, { kind: a.control.kind, manager: a.control.kind === "one" && a.control.manager !== ui.person ? a.control.manager : "", members: a.control.kind === "team" ? a.control.members.slice() : [ui.person], approvals: a.control.kind === "team" ? a.control.approvals : 2, add: "" });
+        if (!f.kind) Object.assign(f, { kind: a.control.kind, manager: a.control.kind === "one" && a.control.manager !== ui.person ? a.control.manager : "", members: a.control.kind === "team" ? a.control.members : [{ account: ui.person, weight: 1 }], threshold: a.control.kind === "team" ? a.control.threshold : 1, advanced: false, add: "", key: "" });
         const preset = (kind, title, small) => h("button", { class: `preset${f.kind === kind ? " on" : ""}`, type: "button", role: "radio", "aria-checked": String(f.kind === kind), id: `ax-kind-${kind}`, onclick: () => ((f.kind = kind), (f.refused = ""), draw()) }, h("span", { class: "radio", "aria-hidden": "true" }), h("span", {}, h("b", {}, title), h("small", {}, small)));
         const save = h("button", { class: "go lg", type: "submit", id: "ax-save" }, "Save");
         const hint = h("p", { class: "na-hint", role: "status", id: "ax-hint" });
         const sync = () => {
-            const need = Math.min(f.approvals, Math.max(f.members.length, 1));
             if (f.kind === "one") {
                 const [words, tone] = personHint(f.manager, ui.person);
                 hint.textContent = words || " ";
                 hint.dataset.tone = tone;
                 save.disabled = !S.PEOPLE.includes(f.manager);
-            } else save.disabled = f.kind === "team" && (f.members.length < 2 || need < 1);
+            } else save.disabled = f.kind === "team" && (f.members.length < 2 || !meaning(f.members, f.threshold).met);
             save.classList.toggle("off", save.disabled);
         };
         const body =
             f.kind === "one"
                 ? [h("label", { class: "field" }, h("span", {}, "Who manages it"), nameField("ax-manager", f.manager, "bob-2026", "Name of the manager", (n) => ((f.manager = n), sync())), hint), h("p", { class: "pays" }, `The manager can act as ${name}, deploy to it and use its apps. You stay the owner, and can change the manager whenever you like.`)]
                 : f.kind === "team"
-                  ? [
-                        h("h2", {}, "Members"),
-                        h("div", { class: "list", id: "ax-members" }, f.members.map((m) => h("div", { class: "mem" }, face(m), h("b", {}, m), m === ui.person && h("span", { class: "you" }, "you"), h("button", { class: "x rm plain ax-tap", type: "button", "aria-label": `Remove ${m}`, onclick: () => ((f.members = f.members.filter((x) => x !== m)), (f.approvals = Math.max(1, Math.min(f.approvals, f.members.length))), draw()) }, "Remove")))),
-                        h(
-                            "div",
-                            { class: "ax-add" },
-                            nameField("ax-member", f.add, "bob-2026", "Name of a member to add", (n) => {
-                                f.add = n;
-                                $("ax-add").disabled = !S.PEOPLE.includes(n) || f.members.includes(n);
-                            }),
-                            h("button", { class: "go quiet", type: "button", id: "ax-add", disabled: !S.PEOPLE.includes(f.add) || f.members.includes(f.add), onclick: () => (f.members.push(f.add), (f.add = ""), draw(), $("ax-member")?.focus()) }, "Add"),
-                        ),
-                        h("div", { class: "ax-need" }, h("div", {}, h("b", {}, "Approvals needed"), h("small", { class: "dim" }, `${Math.min(f.approvals, f.members.length)} of ${f.members.length} members must approve before ${name} does something.`)), h("div", { class: "stepper" }, h("button", { class: "plain", type: "button", id: "ax-less", "aria-label": "One fewer", disabled: f.approvals <= 1, onclick: () => (f.approvals--, draw()) }, "−"), h("span", { class: "v", id: "ax-approvals" }, String(Math.min(f.approvals, f.members.length))), h("button", { class: "plain", type: "button", id: "ax-more", "aria-label": "One more", disabled: f.approvals >= f.members.length, onclick: () => (f.approvals++, draw()) }, "+"))),
-                    ]
+                  ? teamEditor(name, f, sync)
                   : [h("p", { class: "pays" }, `Nobody but the owner will be able to act as ${name}. Whoever owns it later gets the same and nobody else.`)];
         const form = h(
             "form",
@@ -373,8 +463,8 @@
                 novalidate: true,
                 onsubmit: (e) => {
                     e.preventDefault();
-                    const control = f.kind === "one" ? { kind: "one", manager: f.manager } : f.kind === "team" ? { kind: "team", members: f.members, approvals: Math.min(f.approvals, f.members.length) } : { kind: "owner" };
-                    sent(control.kind === "one" ? S.setManager(ui.person, name, control.manager) : S.setControl(ui.person, name, control), () => go({ page: "account", account: name }, control.kind === "one" ? `${control.manager} now manages ${name}. You are still the owner.` : control.kind === "team" ? `A team now manages ${name}. You are still the owner.` : `Only you can act as ${name} now.`));
+                    const control = f.kind === "one" ? { kind: "one", manager: f.manager } : f.kind === "team" ? { kind: "team", members: f.members, threshold: f.threshold } : { kind: "owner" };
+                    sent(control.kind === "one" ? S.setManager(ui.person, name, control.manager) : S.setControl(ui.person, name, control), () => go({ page: "account", account: name }, control.kind === "one" ? `${control.manager} now manages ${name}. You are still the owner.` : control.kind === "team" ? `A team now manages ${name}. ${meaning(control.members, control.threshold).words} You are still the owner.` : `Only you can act as ${name} now.`));
                 },
             },
             h("div", { class: "presets ax-three", role: "radiogroup", "aria-label": "Who manages it" }, preset("one", "One manager", "One person runs it."), preset("team", "A team", "Several people; some must approve."), preset("owner", "Only the owner", "Nobody else can act as it.")),
@@ -483,6 +573,7 @@
     // FILES, as the account in use: upload a folder, deploy it. (Drawn by hand to look like the Files app.)
     // =====================================================================================================
     const F = S.SHOP_SITE;
+    const waitingWords = (p) => (p.plain ? `Waiting for ${p.need - p.have} more approval${p.need - p.have === 1 ? "" : "s"}` : `Waiting for more approvals: a weight of ${p.have} of the ${p.need} needed so far`);
     const filesPage = () => {
         const name = ui.route.account;
         const a = S.account(name);
@@ -490,10 +581,11 @@
         const has = !!a && a.folders.includes(F.name);
         const open = has && ui.route.folder === F.name;
         const live = !!a?.deployed;
+        const waits = a ? S.proposals(name)[0] : undefined;
         const may = own || S.standing(ui.person, name).manager || S.standing(ui.person, name).owner;
         const side = h("aside", { class: "fl-side" }, h("h4", {}, "Where your files are"), h("button", { class: "fl-place on", type: "button" }, h("span", { "aria-hidden": "true" }, "⛓"), h("span", {}, h("b", {}, `${name}/`), h("small", {}, `on ${NET}`))), h("button", { class: "fl-place", type: "button", "data-inert": "", title: "Not part of this mock" }, h("span", { "aria-hidden": "true" }, "💻"), h("span", {}, h("b", {}, "local/"), h("small", {}, "kept in this browser"))));
         const upload = h("button", { class: `fl-btn${has ? "" : " pri"}`, type: "button", id: "fl-upload", disabled: !may || has, onclick: () => sent(S.upload(ui.person, name, F), () => go({ page: "files", account: name, folder: F.name }, `Uploaded ${F.files.length} files to ${F.name}.`)) }, "Upload folder");
-        const deploy = has && h("button", { class: `fl-btn${live ? "" : " pri"}`, type: "button", id: "fl-deploy", onclick: () => ((ui.ask = { account: name, folder: F.name }), draw()) }, live ? "Deploy again" : "Deploy");
+        const deploy = has && h("button", { class: `fl-btn${live ? "" : " pri"}`, type: "button", id: "fl-deploy", disabled: !!waits, onclick: () => ((ui.ask = { account: name, folder: F.name }), draw()) }, live ? "Deploy again" : "Deploy");
         const rows = !has
             ? [h("div", { class: "fl-empty", id: "fl-empty" }, h("b", {}, "Nothing here yet"), h("span", {}, may ? "Upload a folder to start. A folder with an app and a website in it can be deployed." : `You do not manage ${name}.`))]
             : open
@@ -508,6 +600,7 @@
                 { class: "fl-main" },
                 h("div", { class: "fl-head" }, h("h1", {}, h("span", { "aria-hidden": "true" }, "⛓ "), open ? [h("button", { class: "fl-crumb", type: "button", id: "fl-up", onclick: () => go({ page: "files", account: name }) }, `${name}/`), ` ${F.name}/`] : `${name}/`), h("p", { class: "fl-use" }, has ? h("b", {}, "258 KB") : h("b", {}, "0 KB"), " of 1.0 GB kept"), h("div", { class: "fl-meter" }, h("i", { style: `width:${has ? 3 : 0}%` }))),
                 live && h("div", { class: "fl-note ok", id: "fl-deployed", role: "status" }, h("div", {}, h("b", {}, "Deployed"), h("small", {}, `Live at ${a.deployed.address} — the app from ${F.code}, the website from ${F.site}/.`)), h("button", { class: "fl-btn pri", type: "button", id: "fl-open-live", onclick: () => go({ page: "site", account: name }) }, "Open")),
+                waits && h("div", { class: "fl-note warn", id: "fl-waiting", role: "status" }, h("div", {}, h("b", {}, waitingWords(waits)), h("small", {}, `${waits.by} asked to deploy ${waits.folder}. ${andList(waits.rest).replace(/ and /, " or ")} can approve. Nothing changes until then.`))),
                 open && !live && h("div", { class: "fl-note", id: "fl-can-deploy" }, h("div", {}, h("b", {}, "This folder can be deployed"), h("small", {}, `It holds an app (${F.code}) and a website (${F.site}/). Deploying makes both live at ${name}.${S.NETWORK}.`))),
                 ui.said && !live && h("p", { class: "fl-said", role: "status" }, ui.said),
                 ui.form.refused && h("div", { class: "fl-note bad", role: "alert" }, h("div", {}, h("b", {}, "Not done"), h("small", {}, ui.form.refused))),
@@ -523,6 +616,9 @@
         const { account, folder } = ui.ask;
         const item = (what, details) => h("li", {}, h("span", { class: "what" }, what), h("details", {}, h("summary", {}, "Details"), h("code", {}, details)));
         const close = () => ((ui.ask = null), draw());
+        const c = S.account(account).control;
+        const mine = c.kind === "team" && !S.standing(ui.person, account).owner ? c.members.find((m) => m.account === ui.person)?.weight ?? 0 : Infinity;
+        const waits = c.kind === "team" && mine < c.threshold;
         return h(
             "section",
             { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "data-own": "" },
@@ -530,14 +626,14 @@
             h(
                 "div",
                 { id: "ask-role" },
-                h("div", { id: "ask-approve" }, h("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, item(`Make ${F.code} the app that ${account} runs`, `from ${account}/${folder}/${F.code} · 212 KB · replaces what it runs now`), item(`Make ${F.site}/ the website at ${account}.${S.NETWORK}`, `from ${account}/${folder}/${F.site}/ · 4 files · replaces the website there now`), item(`You pay for sending it`, `${ui.person} pays the usual cost. Both changes happen together, or neither does.`))),
+                h("div", { id: "ask-approve" }, h("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, item(`Make ${F.code} the app that ${account} runs`, `from ${account}/${folder}/${F.code} · 212 KB · replaces what it runs now`), item(`Make ${F.site}/ the website at ${account}.${S.NETWORK}`, `from ${account}/${folder}/${F.site}/ · 4 files · replaces the website there now`), item(`You pay for sending it`, `${ui.person} pays the usual cost. Both changes happen together, or neither does.`), waits && item(`It waits for the team: yours is the first approval`, `${meaning(c.members, c.threshold).words} Nothing changes until enough have approved.`))),
                 h(
                     "div",
                     { id: "ask-role-foot" },
                     h(
                         "div",
                         { class: "row" },
-                        h("button", { class: "press", type: "button", id: "ask-role-approve", onclick: () => ((ui.ask = null), sent(S.deploy(ui.person, account, folder, F.code, F.site), () => go({ page: "files", account, folder }))) }, "Approve"),
+                        h("button", { class: "press", type: "button", id: "ask-role-approve", onclick: () => ((ui.ask = null), sent(S.deploy(ui.person, account, folder, F.code, F.site), () => go({ page: "files", account, folder }))) }, waits ? "Approve and ask the team" : "Approve"),
                         h("button", { class: "press quiet", type: "button", id: "ask-role-close", onclick: close }, "Cancel"),
                     ),
                 ),
@@ -549,8 +645,8 @@
     // =====================================================================================================
     // THE MOCK'S OWN STRIP: the steps, who you are, the scheme, and Details (what was sent, what changed).
     // =====================================================================================================
-    const COLS = { accounts: ["account", "ownerToken", "authService", "recovery", "pendingRecovery"], nft: ["id", "holder", "pendingTo"], "auth-delg": ["account", "manager"], "auth-multi": ["account", "members", "approvals"], files: ["path", "root"], setcode: ["account", "codeHash"], market: ["nft", "listingOwner", "price"] };
-    const cell = (v) => (v === null || v === undefined ? "—" : Array.isArray(v) ? `[${v.join(", ")}]` : typeof v === "object" ? `{ newOwner: ${v.newOwner}, in: ${v.in} }` : String(v));
+    const COLS = { accounts: ["account", "ownerToken", "authService", "recovery", "pendingRecovery"], nft: ["id", "holder", "pendingTo"], "auth-delg": ["account", "manager"], "auth-multi": ["account", "members", "threshold"], proposals: ["id", "account", "by", "does", "approved"], files: ["path", "root"], setcode: ["account", "codeHash"], market: ["nft", "listingOwner", "price"] };
+    const cell = (v) => (v === null || v === undefined ? "—" : Array.isArray(v) ? `[${v.map((x) => (x && typeof x === "object" ? `{ ${x.account ?? `key ${x.fingerprint}`}, ${x.weight} }` : x)).join(", ")}]` : typeof v === "object" ? `{ newOwner: ${v.newOwner}, in: ${v.in} }` : String(v));
     const changeTable = (c) => {
         const cols = COLS[c.table];
         const row = (label, r, other) => h("tr", {}, h("th", {}, label), r ? cols.map((k) => h("td", { class: other && cell(r[k]) !== cell(other[k]) ? "mk-ch" : !other ? "mk-ch" : "" }, cell(r[k]))) : h("td", { colspan: String(cols.length), class: "mk-none" }, "(no row)"));

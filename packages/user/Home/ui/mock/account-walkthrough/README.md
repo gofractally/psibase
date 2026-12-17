@@ -37,11 +37,15 @@ AccountHooks {
   setManager(as, account, manager)                   as → accounts::actAsOwner(account, [ account → auth-delg::setManager(manager) ])
   upload(as, account, folder)                        as → files::upload(account/folder/…)            (as's own sends)
   deploy(as, account, folder, code, site)            as → auth-delg::actAs(account, [ account → files::deploy(folder, code, site) ])
+                                                     a team member whose weight alone is under the threshold:
+                                                     as → auth-multi::propose(account, [ … ]) and the answer has `waiting`
   offerOwnership(as, account, to, { dropRecovery })  [as → accounts::actAsOwner(account, [ account → accounts::setRecovery(to) ]),] as → nft::credit(id, to)
   acceptOwnership(as, account)                       as → nft::debit(id)
   takeBack(as, account)                              as → nft::uncredit(id) [+ setRecovery back]
   setControl(as, account, control)                   as → accounts::actAsOwner(account, [ account → accounts::setAuthServ(svc), account → svc::set…(…) ])
-        control = { kind: "one", manager } | { kind: "team", members[], approvals } | { kind: "owner" }
+        control = { kind: "one", manager } | { kind: "team", members[], threshold } | { kind: "owner" }
+        member  = { account, weight } | { key, label, fingerprint, weight }       weight ≥ 1; threshold ≤ the weights' total
+  approve(as, proposalId)                            as → auth-multi::approve(account, id)   the approval that reaches the threshold runs it
   setRecovery(as, account, contact)                  as → accounts::actAsOwner(account, [ account → accounts::setRecovery(contact) ])
   startRecovery(as, account, newOwner)               as → accounts::startRecovery(account, newOwner)     sets pendingRecovery
   cancelRecovery(as, account)                        owner → accounts::cancelRecovery(account)
@@ -51,12 +55,13 @@ AccountHooks {
   buy(as, account)                                   as → tokens::credit(market, price) + as → market::buy(id) + as → nft::debit(id)
   // reads
   exists(name) account(name) standing(person, account) owned(person) managed(person)
-  offersFor(person) resetsFor(person) listings() state() last() log() reset()
+  offersFor(person) resetsFor(person) listings() proposals(account) proposalsFor(person)
+  cleanKey(text) fingerprintOf(text) state() last() log() reset()
 }
 ```
 
 Proposed tables, as Details draws them: `accounts { account, ownerToken, authService, recovery, pendingRecovery }`,
-`nft { id, holder, pendingTo }`, `auth-delg { account, manager }`, `auth-multi { account, members[], approvals }`,
+`nft { id, holder, pendingTo }`, `auth-delg { account, manager }`, `auth-multi { account, members[ { account | key, weight } ], threshold }`, `proposals { id, account, by, does, approved[] }`,
 `files { path, root }`, `setcode { account, codeHash }`, `market { nft, listingOwner, price }`.
 
 Rules the dummy implementation holds (the walk checks them): the token's holder is the only owner; only the owner may
@@ -86,7 +91,9 @@ sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by
   service.wasm, the website from site/", with **Open** (the site at that address). The button becomes "Deploy again".
   The account's page gains a card "It is live" with the same address.
 - **Refusals in words:** not a manager ("You do not manage shop-2026, so you cannot deploy to it."); folder not
-  uploaded; a team that needs more than one approval ("…2 members must approve a deploy" — proposals are not in the mock).
+  uploaded. A member of a team whose weight alone is not enough is NOT refused: the sheet says "It waits for the team:
+  yours is the first approval", the button reads "Approve and ask the team", and the one transaction is
+  `auth-multi::propose(account, [ files::deploy(…) ])`; Files then shows "Waiting for 1 more approval" and who can.
 
 ## What is faked
 
@@ -97,7 +104,11 @@ sets `pendingRecovery` and moves nothing for 7 days; the manager is untouched by
 - The market is three screens (what listing means, listed, bought); there is no list of listings, no bids, no payment.
 - Time: the 7 days are never waited; `finishRecovery` exists in the hooks and in Details' notes, not on a screen.
 - Wallet, Chat, Settings, Sign out, fuel, "Log in to another account", "New folder", `local/`: drawn, inert.
-- Team approval (a proposal waiting for 2 of 3) is not played: after flow 5 a team member's deploy is refused in words.
+- A team's approval is played once (flow 5b: bob proposes a deploy, "Waiting for 1 more approval", carol approves on
+  Home, it runs). A KEY that is a member is drawn and counted but cannot approve here: nobody signs in as a key.
+  Rejecting or withdrawing a proposal, and a proposal's expiry, are not drawn.
+- A pasted key is never checked: anything non-empty is taken, cleaned of spaces, line breaks and PEM header lines,
+  and shown by the name the person gives it ("Key 1" until named), its made-up fingerprint behind Details.
 
 ## Questions this mock raises
 
@@ -133,8 +144,17 @@ Things that had to be decided to make the screens coherent, or that would not co
 11. **The owner acting when not the manager**: the mock sends `accounts::actAsOwner(account, [ … ])` for everything
     an owner does, including a deploy. Is `actAsOwner` unlimited (any action as the account), and does the bar then
     say "carol-2026 as shop-2026 · Owner"?
-12. **Team manager with approvals > 1**: who may deploy alone? The mock refuses; the real answer is a proposal on the
-    shared account's page. Members of a team each see the role; is that right when 2 of 3 are needed for anything?
+12. **Weights are a service change.** Today's auth-multi has LEVELS (View / Propose / Approve) and an approvals
+    COUNT, no weights and no bare keys as members. The team editor here (the owner's words: "people or keys with
+    advanced mode offering to set weights and a threshold") needs `members[{ account | key, weight }]` and a
+    `threshold`. **How do levels and weights combine?** Is a View member weight 0? May a Propose-only member's
+    proposal count as an approval (here proposing counts as the proposer's own approval, at their weight)?
+13a. **A key as a member**: how does its holder see what waits and approve it, with no account to sign in to Home
+    with (a link? the terminal?). Who pays for the approval's transaction? The mock draws the key but cannot play it.
+13b. **Where a waiting proposal is seen**: the proposer sees it in Files ("Waiting for 1 more approval"); the others
+    on Home's own page as a card. Today that belongs to the shared account's page (MultiAuth's "Waiting" tab). Both?
+13c. **The simple view when weights are in use** says so and hides the N-of-M stepper. Should it instead offer
+    "Reset to equal weights"?
 13. **The role row vs. the account's page.** The real menu's row enters the role; the mock adds a second section,
     "Accounts you own", whose rows open the account's page, and in a role the row "How shop-2026 is controlled".
     Should it be one row with two targets?
