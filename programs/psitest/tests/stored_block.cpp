@@ -51,20 +51,23 @@ namespace
    // (module
    //   (memory 1)
    //   (func (export "start") (param i64))
-   //   (func (export "called") (param i64 i64)))
-   const unsigned char transactWasm[] = {
-       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-       // types: (i64) -> (), (i64, i64) -> ()
-       0x01, 0x0a, 0x02, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00,
-       // functions: of type 0 and of type 1
-       0x03, 0x03, 0x02, 0x00, 0x01,
-       // memory: one page
-       0x05, 0x03, 0x01, 0x00, 0x01,
-       // exports: "start" is function 0, "called" is function 1
-       0x07, 0x12, 0x02, 0x05, 's', 't', 'a', 'r', 't', 0x00, 0x00, 0x06, 'c', 'a', 'l', 'l', 'e',
-       'd', 0x00, 0x01,
-       // code: two empty bodies
-       0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b};
+   //   (func (export "called") (param i64 i64 i64 i32 i32)))
+   // (the entry points a service has since the host API of
+   // doc/consensus/host-api.json: PsizamPolicy.cpp refuses a module whose
+   // `called` is of another type when its code is stored)
+   const unsigned char transactWasm[] = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+                                         // types: (i64) -> (), (i64, i64, i64, i32, i32) -> ()
+                                         0x01, 0x0d, 0x02, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x05, 0x7e,
+                                         0x7e, 0x7e, 0x7f, 0x7f, 0x00,
+                                         // functions: of type 0 and of type 1
+                                         0x03, 0x03, 0x02, 0x00, 0x01,
+                                         // memory: one page
+                                         0x05, 0x03, 0x01, 0x00, 0x01,
+                                         // exports: "start" is function 0, "called" is function 1
+                                         0x07, 0x12, 0x02, 0x05, 's', 't', 'a', 'r', 't', 0x00,
+                                         0x00, 0x06, 'c', 'a', 'l', 'l', 'e', 'd', 0x00, 0x01,
+                                         // code: two empty bodies
+                                         0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b};
 
    const storage::database_config sizes{1ull << 27, 1ull << 27, 1ull << 27, 1ull << 27};
 
@@ -190,7 +193,7 @@ namespace
   (import "psibase" "createChain" (func $create (param i64 i64 i64 i64) (result i32)))
   (import "psibase" "openChain" (func $open (param i32 i32 i32 i64 i32) (result i32)))
   (import "psibase" "pushStoredBlock" (func $push (param i32 i32 i32) (result i32)))
-  (import "psibase" "startBlock" (func $start (param i32 i64 i64 i32 i32)))
+  (import "psibase" "startBlock" (func $start (param i32 i32 i64 i32 i32)))
   (import "psibase" "finishBlock" (func $finish (param i32)))
   (import "psibase" "kvGet" (func $get (param i32 i32 i32 i32) (result i32)))
   (import "psibase" "getResult" (func $result (param i32 i32 i32) (result i32)))
@@ -266,7 +269,7 @@ namespace
       // a block of this test has (no producer, term 0, nothing committed)
       for (unsigned i = 0; i < program.blocks; ++i)
       {
-         wat += "    (call $start (local.get $c) (i64.const " + std::to_string(1000000 * (i + 60)) +
+         wat += "    (call $start (local.get $c) (i32.const " + std::to_string(i + 60) +
                 ") (i64.const 0) (i32.const 0) (i32.const 0))\n"
                 "    (call $finish (local.get $c))\n";
       }
