@@ -6,6 +6,25 @@
 //! when a send unwinds through a shared account (`wrap`): the send
 //! becomes a proposal that the next account toward the person makes.
 //!
+//! WHO MAY CALL (held at the top of each method, by the SENDER the broker
+//! stamps; `callers` below, and `tests/callers.rs`):
+//!
+//! | methods                                                  | caller              |
+//! |----------------------------------------------------------|---------------------|
+//! | `login`                                                  | the host            |
+//! | `may_act` `record` `awaiting` `proposals_of`             | the app's own view  |
+//! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
+//! | `ready_of` `ready_count` `send_outcome`                  |                     |
+//! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
+//! | `pending_wrap` `answer_wrap` `shared`                    | the app's own view  |
+//! | `wrap` `render` `working_on` `page` `level`              | the host            |
+//!
+//! The app's own view: the chain of requests started in this app
+//! (`origin`) AND its sender is a view. The host: the sender is the
+//! broker itself. No method is for another app's plugin: `auth-multi+1`
+//! answers each query only to the person it is about or to a member of
+//! the account, and the plugin answers the same people's own page.
+//!
 //! THE ONE PLACE OF QUERY TEXT AND ANSWER PARSING is the block below
 //! (`*_FIELDS`, `read_*`). The text is GraphQL; the service answers pql,
 //! and the plugin's host compiles the text (no compiler is linked here).
@@ -520,6 +539,42 @@ fn own_view_only() -> Result<()> {
     Err(Error::new("this is for the shared account's own page"))
 }
 
+/// The host (the broker itself), and nobody else.
+fn host_only() -> Result<()> {
+    if host::sender() == envelope::HOST {
+        return Ok(());
+    }
+    Err(Error::new("this is for the host"))
+}
+
+// ----------------------------------------------------------------- reads
+//
+// The two queries that more than one method makes: each method holds its
+// own caller rule, then asks here.
+
+async fn may_act_of(role: &str, person: &str) -> Result<String> {
+    let d = ask(format!(
+        "query {{ mayAct(role: {}, person: {}) }}",
+        quoted(role)?,
+        quoted(person)?
+    ))
+    .await?;
+    Ok(text(&d, "mayAct"))
+}
+
+async fn record_of(account: &str) -> Result<Option<Record>> {
+    match ask(format!(
+        "query {{ record(account: {}) {{ {RECORD_FIELDS} }} }}",
+        quoted(account)?
+    ))
+    .await
+    {
+        Ok(d) => Ok(Some(read_record(&d["record"])?)),
+        Err(e) if is_not_shown(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
@@ -623,6 +678,7 @@ impl ApiHandler for AuthMulti {
     /// (a page, the terminal, or the dock with nothing asked): the
     /// service's events are followed from then on.
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        host_only()?;
         WAITING.with(|w| w.borrow_mut().clear());
         if !FOLLOWING.with(|f| f.replace(true)) {
             psibase_client_plugin::spawn(follow());
@@ -633,29 +689,17 @@ impl ApiHandler for AuthMulti {
     // ---- reads ----
 
     async fn may_act(&self, role: String, person: String) -> Result<String> {
-        let d = ask(format!(
-            "query {{ mayAct(role: {}, person: {}) }}",
-            quoted(&role)?,
-            quoted(&person)?
-        ))
-        .await?;
-        Ok(text(&d, "mayAct"))
+        own_view_only()?;
+        may_act_of(&role, &person).await
     }
 
     async fn record(&self, account: String) -> Result<Option<Record>> {
-        match ask(format!(
-            "query {{ record(account: {}) {{ {RECORD_FIELDS} }} }}",
-            quoted(&account)?
-        ))
-        .await
-        {
-            Ok(d) => Ok(Some(read_record(&d["record"])?)),
-            Err(e) if is_not_shown(&e) => Ok(None),
-            Err(e) => Err(e),
-        }
+        own_view_only()?;
+        record_of(&account).await
     }
 
     async fn awaiting(&self, person: String) -> Result<Vec<Proposal>> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ awaiting(person: {}) {{ {PROPOSAL_FIELDS} }} }}",
             quoted(&person)?
@@ -665,6 +709,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn proposals_of(&self, account: String) -> Result<Vec<Proposal>> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ proposalsOf(account: {}) {{ {PROPOSAL_FIELDS} }} }}",
             quoted(&account)?
@@ -674,6 +719,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn proposed_by(&self, person: String) -> Result<Vec<Proposal>> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ proposedBy(person: {}) {{ {PROPOSAL_FIELDS} }} }}",
             quoted(&person)?
@@ -683,6 +729,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn proposal(&self, id: u64) -> Result<Option<Proposal>> {
+        own_view_only()?;
         match ask(format!(
             "query {{ proposal(id: {id}) {{ {PROPOSAL_FIELDS} }} }}"
         ))
@@ -695,6 +742,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn history(&self, account: String) -> Result<Vec<Closed>> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ history(account: {}) {{ {CLOSED_FIELDS} }} }}",
             quoted(&account)?
@@ -704,6 +752,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn waiting_count(&self, person: String, role: String) -> Result<u32> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ waitingCount(person: {}, role: {}) }}",
             quoted(&person)?,
@@ -714,6 +763,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn ready_of(&self, account: String) -> Result<Vec<Proposal>> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ readyOf(account: {}) {{ {PROPOSAL_FIELDS} }} }}",
             quoted(&account)?
@@ -723,6 +773,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn ready_count(&self, person: String, role: String) -> Result<u32> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ readyCount(person: {}, role: {}) }}",
             quoted(&person)?,
@@ -733,6 +784,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn send_outcome(&self, account: String, person: String) -> Result<Outcome> {
+        own_view_only()?;
         let d = ask(format!(
             "query {{ sendOutcome(account: {}, person: {}) {{ outcome approvalsNeededAfter canApprove }} }}",
             quoted(&account)?,
@@ -811,6 +863,7 @@ impl ApiHandler for AuthMulti {
     // ---- the auth plugin contract ----
 
     async fn wrap(&self, account: String, parent: String, actions: Vec<Act>) -> Result<Wrapped> {
+        host_only()?;
         let person = signed_in()?;
         let proposer = if parent.is_empty() { person } else { parent };
         if actions.is_empty() {
@@ -837,14 +890,14 @@ impl ApiHandler for AuthMulti {
             };
         }
         // The proposer's level, and the record's numbers, as the service says them to this person.
-        let level = match self.may_act(account.clone(), proposer.clone()).await {
+        let level = match may_act_of(&account, &proposer).await {
             Ok(level) => level,
             Err(e) => return Ok(refused(format!("{account}: {}", e.text()))),
         };
         if let Some(reason) = level_refusal(&level, &account) {
             return Ok(refused(reason));
         }
-        let record = self.record(account.clone()).await.ok().flatten();
+        let record = record_of(&account).await.ok().flatten();
         let ask = WrapAsk {
             id: id.clone(),
             account: account.clone(),
@@ -881,6 +934,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn render(&self, action: Act) -> Result<Rendered> {
+        host_only()?;
         if action.service != api::SERVICE {
             return Err(Error::new("not an action of the shared-account service"));
         }
@@ -902,6 +956,7 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn working_on(&self, account: String, action: Act) -> Result<Working> {
+        host_only()?;
         let d = ask(format!(
             "query {{ working(account: {}, hash: \"{}\") {{ state line proposals {{ proposal state }} }} }}",
             quoted(&account)?,
@@ -924,12 +979,14 @@ impl ApiHandler for AuthMulti {
     }
 
     async fn page(&self, account: String) -> Result<String> {
+        host_only()?;
         self::account(&account)?;
         Ok(page_of(&account, "people"))
     }
 
     async fn level(&self, account: String, person: String) -> Result<String> {
-        self.may_act(account, person).await
+        host_only()?;
+        may_act_of(&account, &person).await
     }
 
     // ---- the approval page's ----
