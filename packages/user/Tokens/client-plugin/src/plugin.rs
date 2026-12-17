@@ -496,10 +496,18 @@ pub fn sub_tag(name: &str) -> Result<(String, u64)> {
 }
 
 /// A tag as a person typed it in a form, or as a row put it there
-/// (`api::tag_of_text`): nothing, a number's decimal digits, or a name
-/// (lower-cased as a sub-account's is).
-fn typed_tag(text: &str) -> Result<u64> {
-    api::typed_tag(text).map_err(Error::new)
+/// (`api::typed_tag`), at an address of type `kind` that is the user's
+/// own (`own_pocket`) or not: nothing, or a number's decimal digits; a
+/// word only at one of the user's own sub-accounts, where it is the
+/// sub-account's name. Anywhere else a word is refused.
+fn typed_tag(text: &str, kind: u8, own_pocket: bool) -> Result<u64> {
+    api::typed_tag(text, kind, own_pocket).map_err(Error::new)
+}
+
+/// The tag of a transfer that waits, as its row put it in the draft: its
+/// number, never a word.
+fn waiting_tag(text: &str) -> Result<u64> {
+    typed_tag(text, tokens_core::kind::WAITING, false)
 }
 
 /// How a pocket of the user's own, of type `kind`, is called
@@ -2585,11 +2593,16 @@ impl ApiHandler for Tokens {
             kind::BURN => self.burn(d.token, d.amount, d.memo).await,
             kind::DEPOSIT => self.deposit(d.token, account, keeper_type()?, d.amount, d.memo).await,
             kind::DEPOSIT_FOR => self.deposit_for(d.token, account, d.beneficiary.trim().to_string(), keeper_type()?, d.amount, d.memo).await,
-            kind::WITHDRAW => self.withdraw(d.token, account, keeper_type()?, typed_tag(&d.tag)?, d.amount).await,
-            kind::ACCEPT => self.accept(d.token, account, typed_tag(&d.tag)?, d.memo).await,
+            kind::WITHDRAW => {
+                // A word is the tag only of the user's own sub-account
+                // (the keeper is the user, the type a sub-account's).
+                let (kind, own) = (keeper_type()?, account == signed_in()?.to_string());
+                self.withdraw(d.token, account, kind, typed_tag(&d.tag, kind, own)?, d.amount).await
+            }
+            kind::ACCEPT => self.accept(d.token, account, waiting_tag(&d.tag)?, d.memo).await,
             kind::ACCEPT_ALL => self.accept_all(d.token).await,
-            kind::DECLINE => self.decline(d.token, account, typed_tag(&d.tag)?, d.memo).await,
-            kind::CANCEL => self.cancel(d.token, account, typed_tag(&d.tag)?, d.memo).await,
+            kind::DECLINE => self.decline(d.token, account, waiting_tag(&d.tag)?, d.memo).await,
+            kind::CANCEL => self.cancel(d.token, account, waiting_tag(&d.tag)?, d.memo).await,
             kind::TOKEN_STATE => self.set_token_state(d.token, d.option).await,
             kind::WATCH => {
                 let on = d.option == "on";

@@ -767,7 +767,9 @@ icon as a content reference) are his and are not repeated.
 113. **The client API's `Address` stays a view's record**, not the 25-byte twin: account
     names as text, `kind: u8`, `tag: u64`, and `name` (the tag as the name it is, written
     by the plugin). `accept`, `decline`, `cancel`, `withdraw` and `set_up_escrow` take
-    `tag: u64`; `Draft.tag` stays typed text, read by `typed_tag`. Reverse: small.
+    `tag: u64`; `Draft.tag` stays typed text, read by `typed_tag`, which takes a number
+    anywhere and a word only at the user's own sub-account (a word typed anywhere else is
+    refused, not turned into its number). Reverse: small.
 
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 

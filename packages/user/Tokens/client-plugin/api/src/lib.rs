@@ -428,8 +428,15 @@ fn name_of_code(tag: u64) -> Option<String> {
 /// it happens to be the code of; and a sub-account whose tag is no name's
 /// code has no name either.
 pub fn tag_name(tag: u64, kind: u8, own_pocket: bool) -> Option<String> {
-    let sub_account = own_pocket && matches!(kind, sub_account::KEPT | sub_account::PASSING);
-    sub_account.then(|| name_of_code(tag)).flatten()
+    is_sub_account(kind, own_pocket)
+        .then(|| name_of_code(tag))
+        .flatten()
+}
+
+/// Whether an address is one of the user's own sub-accounts: the one
+/// place a tag is a name, shown ([`tag_name`]) or typed ([`typed_tag`]).
+pub fn is_sub_account(kind: u8, own_pocket: bool) -> bool {
+    own_pocket && matches!(kind, sub_account::KEPT | sub_account::PASSING)
 }
 
 /// A TAG AS IT IS SHOWN TO A PERSON: nothing for no tag (0); the name of
@@ -477,11 +484,29 @@ pub fn typed_name(typed: &str) -> std::result::Result<(String, u64), String> {
     Ok((name, tag))
 }
 
+/// What a form says of a WORD typed as the tag of an address that is not
+/// one of the user's own sub-accounts: it is refused, never turned into
+/// the number it is the code of. The one sentence, for the plugin's forms
+/// and for the page's (ui/src/lib/addresses.ts has the same words).
+pub const TAG_IS_NOT_A_WORD: &str =
+    "A tag here is a number. A word is only the name of one of your own sub-accounts.";
+
 /// A TAG AS A PERSON TYPED IT in a form, or as a row put it there
-/// ([`tag_text`]): trimmed and lower-cased as a name is, then read by
-/// [`tag_of_text`] (nothing, a number, or a name).
-pub fn typed_tag(typed: &str) -> std::result::Result<u64, String> {
-    tag_of_text(&typed.trim().to_lowercase())
+/// ([`tag_text`]), at an address of type `kind` that is the user's own
+/// (`own_pocket`) or not: the same two facts [`tag_name`] shows it by.
+/// Trimmed and lower-cased as a name is. Nothing is no tag; digits are
+/// the tag's number, anywhere. A WORD IS A TAG ONLY AT ONE OF THE USER'S
+/// OWN SUB-ACCOUNTS, where it is that sub-account's name (and the tag is
+/// its code); anywhere else a word is refused with
+/// [`TAG_IS_NOT_A_WORD`]: a tag there is shown as its number, so the
+/// word would never be seen again. `Err`: why, in words.
+pub fn typed_tag(typed: &str, kind: u8, own_pocket: bool) -> std::result::Result<u64, String> {
+    let text = typed.trim().to_lowercase();
+    let digits = text.bytes().all(|b| b.is_ascii_digit());
+    if !digits && !is_sub_account(kind, own_pocket) {
+        return Err(TAG_IS_NOT_A_WORD.to_string());
+    }
+    tag_of_text(&text)
 }
 
 /// A tokens address, as text: the trustee holds for the beneficiary; an
@@ -3324,19 +3349,74 @@ mod tag_tests {
             typed_name("Q9q9q9q9q9q9q9q9q9"),
             Err(NAME_TOO_LONG.to_string())
         );
-        // A tag typed in a form: nothing, a number, or a name.
-        assert_eq!(typed_tag(""), Ok(0));
-        assert_eq!(typed_tag("  "), Ok(0));
-        assert_eq!(
-            typed_tag(" 17293822569102704647 "),
-            Ok(0xf000_0000_0000_0007)
-        );
-        assert_eq!(typed_tag("Savings"), Ok(savings));
-        for tag in [0, 7, savings, u64::MAX] {
-            assert_eq!(typed_tag(&tag_text(tag, sub_account::KEPT, true)), Ok(tag));
-            assert_eq!(typed_tag(&tag_text(tag, 16, false)), Ok(tag));
+    }
+
+    /// A tag typed in a form is a NUMBER. A word is a tag only at one of
+    /// the user's own sub-accounts, where it is that sub-account's name;
+    /// anywhere else it is refused, never turned into its number.
+    #[test]
+    fn a_word_typed_as_a_tag_is_refused_but_at_a_sub_account_of_the_users_own() {
+        let savings = tag_of_name("savings").unwrap();
+        let refused = Err(TAG_IS_NOT_A_WORD.to_string());
+        // Every place a tag is typed: the user's two types of
+        // sub-account, the same types held by somebody else, an app's
+        // type at the user's own address and at another's, a waiting
+        // transfer.
+        let own = [(sub_account::KEPT, true), (sub_account::PASSING, true)];
+        let other = [
+            (sub_account::KEPT, false),
+            (sub_account::PASSING, false),
+            (20, true),
+            (20, false),
+            (0, true),
+            (1, false),
+        ];
+        for (kind, own_pocket) in own.into_iter().chain(other) {
+            // Nothing and a number are read the same everywhere.
+            assert_eq!(typed_tag("", kind, own_pocket), Ok(0));
+            assert_eq!(typed_tag("  ", kind, own_pocket), Ok(0));
+            assert_eq!(
+                typed_tag(" 17293822569102704647 ", kind, own_pocket),
+                Ok(0xf000_0000_0000_0007)
+            );
+            // What a row puts in a form is read back to the row's tag.
+            for tag in [0, 7, savings, u64::MAX] {
+                assert_eq!(
+                    typed_tag(&tag_text(tag, kind, own_pocket), kind, own_pocket),
+                    Ok(tag),
+                    "{tag} at type {kind}, own: {own_pocket}"
+                );
+            }
+            // Digits that are no tag's number have their own sentence.
+            assert!(typed_tag("007", kind, own_pocket)
+                .unwrap_err()
+                .starts_with("007 is not a tag's number"));
         }
-        assert!(typed_tag("0xff").is_err() && typed_tag("ff ff").is_err());
+        // A sub-account of the user's own is typed by its name, in
+        // capitals too; what is no name is refused as one.
+        for (kind, own_pocket) in own {
+            for typed in ["savings", "Savings", " SAVINGS "] {
+                assert_eq!(typed_tag(typed, kind, own_pocket), Ok(savings), "{typed}");
+            }
+            for typed in ["0xff", "ff ff"] {
+                assert_eq!(
+                    typed_tag(typed, kind, own_pocket),
+                    Err(format!("a tag is a number or a name: {NOT_A_NAME}")),
+                    "{typed}"
+                );
+            }
+        }
+        // Anywhere else a word is refused, whatever its shape: it is
+        // never the number it would be the code of.
+        for (kind, own_pocket) in other {
+            for typed in ["savings", "Savings", "demo", "ck", "0xff", "ff ff", "-1"] {
+                assert_eq!(
+                    typed_tag(typed, kind, own_pocket),
+                    refused,
+                    "{typed} at type {kind}, own: {own_pocket}"
+                );
+            }
+        }
     }
 
     #[test]

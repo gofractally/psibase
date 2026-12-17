@@ -3166,6 +3166,45 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
             (ERROR, why)
         );
     }
+    // A WORD TYPED AS A TAG IS REFUSED where the address is not a
+    // sub-account of the user's own: it is not turned into the number it
+    // is the code of, and nothing is sent. (A withdrawal from a keeper:
+    // the form's tag field says so. A waiting transfer's row: its tag is
+    // a number.)
+    for (wrong, why) in [
+        (
+            api::Draft {
+                account: "exchange".into(),
+                type_text: "20".into(),
+                tag: "Demo".into(),
+                amount: "1".into(),
+                token: 1,
+                ..api::Draft::of(api::draft::WITHDRAW)
+            },
+            format!("Tag: {}", api::TAG_IS_NOT_A_WORD),
+        ),
+        (
+            api::Draft {
+                account: "bob".into(),
+                tag: "demo".into(),
+                token: 1,
+                ..api::Draft::of(api::draft::ACCEPT)
+            },
+            api::TAG_IS_NOT_A_WORD.to_string(),
+        ),
+    ] {
+        broker::request(plugin, VIEW, 34, "place", psio::to_pssz(&(wrong,)));
+        let out = sent();
+        assert!(out.iter().all(|e| e.method != "submit"), "{why}: {out:?}");
+        let reply = out.iter().find(|e| e.in_reply_to == Some(34)).unwrap();
+        assert_eq!(
+            (
+                reply.method.as_str(),
+                psio::from_pssz::<String>(&reply.body).unwrap()
+            ),
+            (ERROR, why)
+        );
+    }
     // The old commands refuse an amount in the same words.
     let send = psio::to_pssz(&(
         1u32,

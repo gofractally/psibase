@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useCommand } from "@/hooks/use-command";
-import { FIRST_TRUSTEE_KIND, tagNote, typedTag } from "@/lib/addresses";
+import { FIRST_TRUSTEE_KIND, TAG_NOTE, typedTag } from "@/lib/addresses";
 import { type TermsArg, commands } from "@/lib/commands";
 import { ACCOUNT_PATTERN } from "@/lib/wallet";
 
@@ -53,12 +53,11 @@ export const SetUpEscrow = ({
 
     const who = beneficiary.trim();
     const kindNumber = /^\d{1,3}$/.test(kind.trim()) ? Number(kind) : NaN;
-    // A tag as a person types one: nothing, a number, or a word (which is
-    // put in lower case as it is typed) that is turned into its number:
-    // the escrow is listed by the NUMBER, and the note under the field
-    // says which. The sentence for anything else is the plugin's.
+    // A tag as a person types one: nothing, or a number. A WORD IS
+    // REFUSED, in the plugin's sentence: an escrow held for somebody else
+    // is listed by its tag's number, never by a word (a word is a tag
+    // only at a person's own sub-accounts).
     const { tag, problem: tagProblem } = typedTag(name);
-    const note = tagNote(name);
     const problem = !ACCOUNT_PATTERN.test(who)
         ? who === ""
             ? null
@@ -66,7 +65,7 @@ export const SetUpEscrow = ({
         : !(kindNumber >= FIRST_TRUSTEE_KIND && kindNumber <= 255)
           ? `A kind of your own is a number from ${FIRST_TRUSTEE_KIND} to 255.`
           : tagProblem !== undefined
-            ? `${tagProblem[0].toUpperCase()}${tagProblem.slice(1)}.`
+            ? tagProblem
             : !terms.trusteeWithdraws && !terms.beneficiaryWithdraws
               ? "Somebody has to be able to take the funds out: you, the beneficiary, or both."
               : !order && !terms.keptAtZero
@@ -148,7 +147,8 @@ export const SetUpEscrow = ({
                     <Input
                         id="set-up-tag"
                         value={name}
-                        onChange={(e) => setName(e.target.value.toLowerCase())}
+                        onChange={(e) => setName(e.target.value)}
+                        inputMode="numeric"
                         autoComplete="off"
                         autoCapitalize="none"
                         spellCheck={false}
@@ -161,7 +161,7 @@ export const SetUpEscrow = ({
                 className="text-muted-foreground text-xs"
                 data-testid="set-up-tag-note"
             >
-                {note}
+                {TAG_NOTE}
             </p>
             <div className="space-y-2">
                 {term("trusteeWithdraws", "I may withdraw")}

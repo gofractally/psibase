@@ -14027,7 +14027,7 @@
       ]
     },
     {
-      "name": "a withdrawal with a word typed as the tag: the form says its number",
+      "name": "a withdrawal with a word typed as the tag: refused, a tag here is a number",
       "asked": {
         "kind": "withdraw",
         "token": 0,
@@ -14117,20 +14117,20 @@
             "unit": "",
             "value": "demo",
             "placeholder": "a number",
-            "problem": "",
+            "problem": "A tag here is a number. A word is only the name of one of your own sub-accounts.",
             "optional": true,
             "choices": [],
             "fixed": null
           }
         ],
-        "note": "From: the account that keeps it for you. It comes back into your balance. demo is tag 8422771.",
+        "note": "From: the account that keeps it for you. It comes back into your balance.",
         "caution": "",
         "problem": "",
         "action": "Withdraw",
         "doing": "Withdrawing",
         "done": "It is in your balance",
         "failed": "Could not withdraw",
-        "ready": true,
+        "ready": false,
         "draft": {
           "kind": "withdraw",
           "token": 1,
@@ -14185,7 +14185,8 @@
         "16",
         "Tag",
         "demo",
-        "From: the account that keeps it for you. It comes back into your balance. demo is tag 8422771.",
+        "A tag here is a number. A word is only the name of one of your own sub-accounts.",
+        "From: the account that keeps it for you. It comes back into your balance.",
         "Withdraw"
       ]
     },

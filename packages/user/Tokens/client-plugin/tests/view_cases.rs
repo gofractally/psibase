@@ -1349,11 +1349,10 @@ fn forms() -> Vec<Value> {
             ..a.clone()
         },
     );
-    // A tag is a number: a word typed is turned into its number, and the
-    // form says which (it is shown as a name only at the user's own
-    // sub-accounts).
+    // A tag is a number: a word typed is refused (a word is a tag only at
+    // the user's own sub-accounts, where it is the sub-account's name).
     add(
-        "a withdrawal with a word typed as the tag: the form says its number",
+        "a withdrawal with a word typed as the tag: refused, a tag here is a number",
         Draft {
             tag: "demo".into(),
             ..keeper(kind::WITHDRAW, "1")
@@ -2491,13 +2490,14 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
     }
 }
 
-/// A TAG IS A NUMBER, AND A FORM SAYS SO: a word typed where a tag is
-/// asked for is turned into its number, and is shown as a name only at
-/// one of the user's own sub-accounts (`api::tag_name`). So the form says
-/// which number the word is, before anything is sent: nobody types a word
-/// and then looks for it in vain.
+/// A TAG IS A NUMBER, AND A WORD TYPED AS ONE IS REFUSED: a tag is shown
+/// as a name only at one of the user's own sub-accounts
+/// (`api::tag_name`), so a word typed anywhere else is not turned into
+/// the number it is the code of: the form refuses it in one plain
+/// sentence, and nothing is sent. The user's own sub-account is still
+/// typed by its name.
 #[test]
-fn a_form_says_which_number_a_word_typed_as_a_tag_is() {
+fn a_form_refuses_a_word_typed_as_a_tag_but_at_the_users_own_sub_account() {
     let a = alice();
     let withdraw = |from: &str, kind_: &str, tag: &str| {
         ticket::form(
@@ -2516,14 +2516,9 @@ fn a_form_says_which_number_a_word_typed_as_a_tag_is() {
         )
     };
     const NOTE: &str = "From: the account that keeps it for you. It comes back into your balance.";
-    let demo = api::tag_of_text("demo").unwrap();
-    assert_eq!(demo, 8422771);
-    // At a keeper that is not the user: the number.
-    let form = withdraw("exchange", "20", "demo");
-    assert_eq!(form.note, format!("{NOTE} demo is tag 8422771."));
-    // As typed, in capitals too: the word is read in lower case.
-    assert_eq!(withdraw("exchange", "20", " Demo ").note, form.note);
-    // The empty field says what a tag is.
+    const REFUSED: &str =
+        "A tag here is a number. A word is only the name of one of your own sub-accounts.";
+    assert_eq!(api::TAG_IS_NOT_A_WORD, REFUSED);
     let field = |form: &api::Form| {
         form.fields
             .iter()
@@ -2531,19 +2526,55 @@ fn a_form_says_which_number_a_word_typed_as_a_tag_is() {
             .cloned()
             .unwrap()
     };
-    assert_eq!(field(&form).placeholder, "a number");
-    assert_eq!(field(&form).problem, "");
-    // A number, or nothing: there is nothing to add.
-    assert_eq!(withdraw("exchange", "20", "8").note, NOTE);
-    assert_eq!(withdraw("exchange", "20", "").note, NOTE);
-    // What is neither has its problem, and no number is claimed for it.
-    let bad = withdraw("exchange", "20", "two words");
+    // At a keeper that is not the user: refused, in capitals too, and
+    // whatever the word's shape. The form cannot be sent (`place` sends
+    // nothing of a form that `refusal` refuses), and no number is said
+    // for the word anywhere on it.
+    for word in ["demo", " Demo ", "DEMO", "two words", "0xff"] {
+        let form = withdraw("exchange", "20", word);
+        assert_eq!(field(&form).problem, REFUSED, "{word}");
+        assert_eq!(
+            ticket::refusal(&form),
+            Some(format!("Tag: {REFUSED}")),
+            "{word}"
+        );
+        assert_eq!(form.note, NOTE, "{word}");
+        let all = format!("{form:?}");
+        assert!(!all.contains("8422771"), "{word}: {all}");
+    }
+    // So is a word at the user's own address of a type that is no
+    // sub-account's, and at somebody else's address of a sub-account's type.
+    let kept = api::sub_account::KEPT.to_string();
+    assert_eq!(field(&withdraw(&a.user, "20", "demo")).problem, REFUSED);
+    assert_eq!(field(&withdraw("exchange", &kept, "demo")).problem, REFUSED);
+    // A number, or nothing, passes; the empty field says what a tag is.
+    for number in ["8", "8422771", "18446744073709551615", ""] {
+        let form = withdraw("exchange", "20", number);
+        assert_eq!(field(&form).problem, "", "{number}");
+        assert_eq!(field(&form).placeholder, "a number");
+        assert_eq!(ticket::refusal(&form), None, "{number}");
+        assert_eq!(form.note, NOTE);
+    }
+    // Digits that are no tag's number: their own sentence.
     assert_eq!(
-        (bad.note.as_str(), field(&bad).problem.is_empty()),
-        (NOTE, false)
+        field(&withdraw("exchange", "20", "007")).problem,
+        ticket::NOT_A_TAGS_NUMBER
     );
-    // At the user's OWN sub-account the tag IS shown as the name: the
-    // form does not say otherwise.
-    let own = withdraw(&a.user, &api::sub_account::KEPT.to_string(), "demo");
-    assert_eq!(own.note, NOTE);
+    // THE USER'S OWN SUB-ACCOUNT IS TYPED BY ITS NAME (the keeper is the
+    // user, the type a sub-account's), in capitals too: the tag's field
+    // takes the word, and it is the tag the sub-account's row shows as
+    // that name. (This form still refuses the user's own account as a
+    // keeper, in the account's field: a sub-account is moved by its own
+    // forms, which take its name.)
+    for kind_ in [api::sub_account::KEPT, api::sub_account::PASSING] {
+        for word in ["demo", " Demo "] {
+            let own = withdraw(&a.user, &kind_.to_string(), word);
+            assert_eq!(field(&own).problem, "", "{word}");
+            let tag = api::typed_tag(&own.draft.tag, kind_, true).unwrap();
+            assert_eq!(api::tag_text(tag, kind_, true), "demo");
+        }
+        // What is no name there is refused as neither.
+        let bad = withdraw(&a.user, &kind_.to_string(), "two words");
+        assert_eq!(field(&bad).problem, ticket::NOT_A_TAG);
+    }
 }

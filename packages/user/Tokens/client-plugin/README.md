@@ -460,7 +460,10 @@ the user, type 16 or 17, the tag a name's code); every other tag (an exchange's
 market, an escrow's ticket, a waiting transfer) as its number in decimal digits. A
 sub-account whose tag is no name's code is listed by those digits (`named` false),
 with the same row buttons. `tag_of_text` reads the same back (nothing, digits, or
-a name). The persistent table `SubName`
+a name). A tag TYPED in a form is read by `typed_tag(typed, kind, own_pocket)`: a
+number anywhere, a word only at the user's own sub-account; anywhere else a word
+is refused ("A tag here is a number. A word is only the name of one of your own
+sub-accounts."), never turned into its number. The persistent table `SubName`
 keeps, by tag, the type of a sub-account this device made, so that an emptied one
 that is gone from the chain can be filled again. (It replaced a tag made of the
 name's bytes, up to 16 of any text, and before that a hash of the name; neither is

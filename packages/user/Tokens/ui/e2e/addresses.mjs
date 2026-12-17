@@ -573,33 +573,45 @@ if (PSI) {
 // ---- 5: an escrow set up by its trustee, with a standing order ----------
 
 const KIND = 20;
-// The number the word "demo" is turned into where a tag is typed (the
-// code of the name: `psio::compress_name::name_to_number`).
-const DEMO_TAG = "8422771";
+// The escrow's tag: a number. (A word typed there is refused.)
+const DEMO_TAG = "42";
+// The number the word "demo" is the code of
+// (`psio::compress_name::name_to_number`): what a word typed as a tag
+// used to be turned into, and must never be shown now.
+const DEMO_CODE = "8422771";
 await step("5.1", "A sets an escrow up for B before funding it: it is listed, empty, with its terms in plain words and A's standing order", a, async (page) => {
     await openAddresses(page);
     await main(page).getByRole("button", { name: "Set up an escrow" }).click();
     const form = main(page).locator('[data-testid="set-up-escrow"]');
     await form.locator("#set-up-beneficiary").fill(B);
     await form.locator("#set-up-kind").fill(String(KIND));
-    // THE TAG IS A NUMBER, and the form says so: a word typed is turned
-    // into its number, which the note names before anything is sent (a
-    // tag is shown as a name only at a person's own sub-accounts).
+    // THE TAG IS A NUMBER, and the form says so. A WORD TYPED IS REFUSED
+    // in one plain sentence and the form cannot be sent: it is not
+    // turned into the number it is the code of (a word is a tag only at
+    // a person's own sub-accounts).
     const label = (await form.locator('label[for="set-up-tag"]').innerText()).trim();
     if (label !== "Tag (optional: a number)") throw new Error(`the tag's field is labelled "${label}"`);
     const note = form.locator('[data-testid="set-up-tag-note"]');
-    if (!(await note.innerText()).startsWith("A tag is a number. A word typed here is turned into its number")) throw new Error(`before anything is typed the note says "${await note.innerText()}"`);
+    if ((await note.innerText()).trim() !== "A tag is a number.") throw new Error(`the note under the tag's field says "${await note.innerText()}"`);
+    const send = form.getByRole("button", { name: "Set it up" });
+    const problem = form.locator('[data-testid="set-up-problem"]');
     await form.locator("#set-up-tag").fill("demo");
-    await note.getByText(`demo is tag ${DEMO_TAG}: the escrow will be listed by that number, not by the word.`, { exact: true }).waitFor({ timeout: T });
+    await problem.getByText("A tag here is a number. A word is only the name of one of your own sub-accounts.", { exact: true }).waitFor({ timeout: T });
+    if (!(await send.isDisabled())) throw new Error("the form can be sent with a word as its tag");
+    if ((await form.innerText()).includes(DEMO_CODE)) throw new Error("the form names a number for the word that was typed");
+    await snap(a, "set-up-word-refused");
+    // A number is taken.
+    await form.locator("#set-up-tag").fill(DEMO_TAG);
+    await problem.waitFor({ state: "detached", timeout: T });
+    if (await send.isDisabled()) throw new Error("the form cannot be sent with a number as its tag");
     // "I may withdraw" and the standing order are on to begin with.
     await form.locator("#set-up-beneficiaryWithdraws").click();
     await snap(a, "set-up-form");
-    await form.getByRole("button", { name: "Set it up" }).click();
+    await send.click();
     await toast(page, "The escrow is set up");
     const row = rowOf(page, "beneficiary", B, KIND);
-    // The row is listed by the number the note named, not by the word.
+    // The row is listed by the number that was typed.
     await row.locator('[data-testid="row-name"]').getByText(`Holding ${DEMO_TAG} · type ${KIND}`, { exact: true }).waitFor({ timeout: T });
-    if (await row.locator('[data-testid="row-name"]').getByText("demo").count()) throw new Error("the row shows the word that was typed");
     await rowFigureIs(row, "0.0000");
     await hasMark(row, `You and @${B} may withdraw`);
     await hasMark(row, "Your standing order");

@@ -8737,7 +8737,7 @@ a name's: the wallet lower-cases what a person types before it asks.
 | `tag_text(tag, kind, own_pocket)` | A tag as it is shown to a person: nothing for 0; the name where `tag_name` gives one ("savings"); else the number in decimal digits ("3"). Never hex |
 | `tag_of_text(text)` | The same read back: nothing is 0; digits are the number (no sign, no leading zero, at most what 64 bits hold; else "<text> is not a tag's number: a tag is a whole number up to 18446744073709551615, written without leading zeros"); anything else is a name ("a tag is a number or a name: <why>") |
 | `typed_name(typed)` | A sub-account's name as a person typed it: trimmed and lower-cased, then the name and its tag, or the refusal |
-| `typed_tag(typed)` | A tag as typed in a form or put there by a row: trimmed and lower-cased, then `tag_of_text` |
+| `typed_tag(typed, kind, own_pocket)` | A tag as typed in a form or put there by a row, at an address of that type that is the user's own or not: trimmed and lower-cased; nothing is 0 and digits are the number, anywhere; a word only at the user's own sub-account (the condition of `tag_name`), where it is the sub-account's name. Anywhere else a word is refused, never turned into its number: `TAG_IS_NOT_A_WORD`, "A tag here is a number. A word is only the name of one of your own sub-accounts." |
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:368`, `:385`, `:401`, `:430`,
 `:440`, `:454`, `:474`, `:483`
@@ -9507,7 +9507,7 @@ Used by: argument of `form`, `place`, `link_to`; member of `Form`, `RowAction`, 
 | `name` | text | A sub-account's name. For `create`: the issuer's name of the new token |
 | `other` | text | `move`: the name of the sub-account moved to |
 | `type_text` | text | A keeper's kind of account, as typed: "16" to "255" |
-| `tag` | text | The tag of an escrow or of a waiting transfer, AS TEXT: what a person typed or a row gave (`tag_text` of the row's address: nothing, the name of the user's own sub-account, or the number's decimal digits). Read with `tag_of_text` |
+| `tag` | text | The tag of an escrow or of a waiting transfer, AS TEXT: what a person typed or a row gave (`tag_text` of the row's address: nothing, the name of the user's own sub-account, or the number's decimal digits). Read with `typed_tag`: a word is refused where the address is not the user's own sub-account |
 | `each` | text | A standing permission's most per payment, as typed |
 | `total` | text | A standing permission's most in any `days` days, as typed |
 | `days` | text | The number of days, as typed: "1" to "366" |

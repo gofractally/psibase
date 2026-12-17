@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    NAME_TOO_LONG,
-    NOT_A_NAME,
     NO_TAG,
+    TAG_IS_NOT_A_WORD,
+    TAG_NOTE,
     tagArg,
-    tagNote,
     tagOf,
     typedTag,
 } from "./addresses";
@@ -20,8 +19,8 @@ import { zTag } from "./schemas";
 // The codes of two names (`psio::compress_name::name_to_number`;
 // Tokens/client-plugin/api: `tag_of_name`). A short name's is small; a
 // longer one's is past 2^53.
-const SAVINGS = typedTag("savings").tag!;
-const HOLIDAY = typedTag("holiday-fund").tag!;
+const SAVINGS = "2218435412";
+const HOLIDAY = "27225663367996035";
 
 describe("a tag is a number of 64 bits, kept exactly", () => {
     it("is its decimal digits on the page, whichever way the plugin wrote it", () => {
@@ -71,8 +70,6 @@ describe("a tag is a number of 64 bits, kept exactly", () => {
     });
 
     it("is its decimal digits here, whatever it is the code of: a name is typed, never read back by the page", () => {
-        expect(SAVINGS).toBe("2218435412");
-        expect(HOLIDAY).toBe("27225663367996035");
         expect(BigInt(HOLIDAY) > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
         expect(tagArg(HOLIDAY)).toBe(HOLIDAY);
         // A tag as digits is typed back to itself, the code of a name too.
@@ -81,64 +78,49 @@ describe("a tag is a number of 64 bits, kept exactly", () => {
     });
 });
 
-describe("what the form says under a tag's field", () => {
-    it("says a tag is a number, and which number a typed word becomes", () => {
-        // Before anything is typed: the rule.
-        expect(tagNote("")).toMatch(/^A tag is a number\. A word typed here is turned into its number/);
-        // A word: its number, the one the escrow's row will show (the
-        // code of the name: `psio::compress_name::name_to_number`).
-        expect(tagNote("demo")).toBe(
-            "demo is tag 8422771: the escrow will be listed by that number, not by the word.",
-        );
-        expect(tagNote(" Demo ")).toBe(tagNote("demo"));
-        expect(tagNote("savings")).toContain(`savings is tag ${SAVINGS}:`);
-        // A number is shown as typed, and what is neither has its own
-        // sentence: nothing to add.
-        expect(tagNote("42")).toBe("");
-        expect(tagNote("two words")).toBe("");
-        expect(typedTag("two words").problem).toBeDefined();
-    });
-});
-
 describe("a tag as a person types it", () => {
-    it("is nothing, a number, or a name in lower case", () => {
+    it("is nothing or a number", () => {
         expect(typedTag("")).toEqual({ tag: NO_TAG });
         expect(typedTag("   ")).toEqual({ tag: NO_TAG });
         expect(typedTag("0")).toEqual({ tag: NO_TAG });
+        expect(typedTag("8422771")).toEqual({ tag: "8422771" });
         expect(typedTag(" 17293822569102704647 ")).toEqual({
             tag: "17293822569102704647",
         });
-        // Capitals typed are the same name: a name has none.
-        for (const typed of ["savings", "Savings", "SAVINGS", "  savings "])
-            expect(typedTag(typed), typed).toEqual({ tag: SAVINGS });
-        expect(typedTag("rent-2027").tag).toBe(typedTag("RENT-2027").tag);
-        expect(typedTag("savings").tag).not.toBe(typedTag("saving").tag);
     });
 
-    it("refuses what is neither, in the plugin's sentences", () => {
-        // A space inside, another script, a digit or a hyphen first, two
-        // hyphens together, 19 characters, hex.
+    it("refuses a word in the plugin's sentence: it is never turned into the number it is the code of", () => {
+        expect(TAG_IS_NOT_A_WORD).toBe(
+            "A tag here is a number. A word is only the name of one of your own sub-accounts.",
+        );
+        // A name (in capitals too), a name with digits and a hyphen, what
+        // is no name at all: a space inside, another script, a hyphen
+        // first, 19 characters, hex, a digit first, a sign.
         for (const typed of [
+            "demo",
+            " Demo ",
+            "DEMO",
+            "savings",
+            "rent-2027",
             "my savings",
             "épargne",
             "貯金",
             "-a",
-            "a--b",
             "abcdefghijklmnopqrs",
             "0xff",
             "1st",
+            "-1",
         ])
-            expect(typedTag(typed), typed).toEqual({
-                problem: `a tag is a number or a name: ${NOT_A_NAME}`,
-            });
-        // The right shape, and a code that needs more than 64 bits.
-        expect(typedTag("Q9q9q9q9q9q9q9q9q9")).toEqual({
-            problem: `a tag is a number or a name: ${NAME_TOO_LONG}`,
-        });
-        // Digits that are no tag's number.
+            expect(typedTag(typed), typed).toEqual({ problem: TAG_IS_NOT_A_WORD });
+        // The fixed note under the field says the same thing shortly,
+        // and names no number for any word.
+        expect(TAG_NOTE).toBe("A tag is a number.");
+    });
+
+    it("refuses digits that are no tag's number", () => {
         for (const typed of ["18446744073709551616", "007"])
             expect(typedTag(typed).problem, typed).toBe(
-                `${typed} is not a tag's number: a tag is a whole number up to 18446744073709551615, written without leading zeros`,
+                `${typed} is not a tag's number: a tag is a whole number up to 18446744073709551615, written without leading zeros.`,
             );
     });
 });
