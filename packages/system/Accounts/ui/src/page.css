@@ -90,26 +90,47 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .card input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
 .card-name { font-weight: 650; }
 .card small { display: block; color: var(--muted); font-size: 0.9rem; }
-.side { display: flex; align-items: center; gap: 0.5rem; flex: none; }
-.side .field { margin: 0; flex: none; }
-.side input[type="text"] { width: 4.5rem; text-align: center; }
-.add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem; border-top: 1px solid var(--line); padding-top: 0.3rem; }
-.add button { margin-bottom: 0.6rem; }
-.needed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; min-height: 44px; margin-top: 0.3rem; }
-.needed .number { min-width: 2ch; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
-.needed .field { flex: 0 1 12rem; }
+.card .card-name .badge { margin-left: 0.2rem; }
 .row .what, .row p { margin: 0; }
 .row p.small { color: var(--muted); font-size: 0.9rem; }
 .back { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; margin-bottom: 0.6rem; }
 .back p { margin: 0; }
-section.save { position: sticky; bottom: 0.5rem; }
-section.save .actions { margin-top: 0.4rem; }
+.note.only { margin-top: 0.4rem; }
+.holder { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0.7rem 0 0.6rem; }
+.holder > p { margin: 0; }
+.holder-who { display: flex; align-items: center; gap: 0.8rem; flex: 1 1 10rem; min-width: 0; }
+.holder-text { flex: 1; min-width: 0; }
+.holder-who > .spec-mark { flex: none; max-width: 45%; }
+section.request > .holder-who { margin: 0.2rem 0 0.8rem; flex: none; }
+.holder-text small { display: block; color: var(--muted); font-size: 0.9rem; }
+.avatar.small { width: 44px; height: 44px; font-size: 1.2rem; }
+.icon { flex: none; width: 44px; height: 44px; border-radius: 11px; background: var(--bg); border: 1px solid var(--line); color: var(--ink); display: flex; align-items: center; justify-content: center; font-size: 1.2rem; font-weight: 650; object-fit: cover; }
+.icon.large { width: 64px; height: 64px; border-radius: 15px; font-size: 1.7rem; }
+.badge.strong { color: var(--ink); font-size: 0.85rem; padding: 0.15rem 0.7rem; }
+.badge.warn { color: var(--warn-ink); background: var(--warn-bg); border-color: transparent; }
+p.summary { margin: 0.2rem 0 0.4rem; }
+p.warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 0.6rem 0.9rem; }
+p.warn .account-name { color: inherit; }
+.cards .cards { gap: 0.6rem; }
+.cards .field { margin: 0 0 0.2rem; }
+.cards button.inline { justify-content: flex-start; text-align: left; }
+.panel-frame { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-top: 0.8rem; background: var(--bg); }
+.panel-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.5rem 0.5rem 0.5rem 0.9rem; border-bottom: 1px dashed var(--line); }
+.panel-by { font-weight: 650; font-size: 0.95rem; }
+.panel-bar small { display: block; color: var(--muted); font-size: 0.8rem; }
+.panel-bar button { flex: none; }
+.panel-frame iframe { display: block; width: 100%; border: 0; }
+.listing { border: 1px solid var(--line); border-radius: 12px; padding: 0.9rem; margin: 0.6rem 0; }
+.listing p { margin: 0.6rem 0 0; }
+.listing .card-name.big { font-size: 1.2rem; }
+.contains h3 { font-size: 0.9rem; font-weight: 600; color: var(--muted); margin: 0.9rem 0 0.3rem; }
 .mock-bar { max-width: 40rem; margin: 0 auto; padding: 0.5rem 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; color: var(--muted); font-size: 0.85rem; border-bottom: 1px dashed var(--line); }
 .mock-bar a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 0.6rem; color: var(--accent); }
 .mock-bar a[aria-current="true"] { color: var(--ink); font-weight: 650; text-decoration: none; }
 /* The mock's build status and build list: the builder's, never the product's. */
 .spec-mark { display: inline-block; margin: 0.15rem 0.4rem; padding: 0.05rem 0.5rem; border-radius: 6px; border: 1px dashed currentColor; font: 600 0.72rem/1.5 ui-monospace, monospace; white-space: normal; vertical-align: middle; cursor: help; }
 section > .spec-mark:first-child { display: table; margin: 0 0 0.5rem; }
+.spec-needs { display: flex; flex-direction: column; align-items: flex-start; gap: 0.2rem; margin: 0.4rem 0; }
 .spec-a { color: var(--good); }
 .spec-b, .spec-h { color: var(--warn-ink); background: var(--warn-bg); }
 .spec-c, .spec-none { color: var(--bad); }
@@ -123,8 +144,6 @@ main.build h3 { font-size: 1rem; margin: 0 0 0.3rem; }
 [hidden] { display: none !important; }
 @media (max-width: 700px) {
     .actions { flex-direction: column; align-items: stretch; }
-    .add { flex-direction: column; align-items: stretch; }
-    .add .field { flex: none; }
     dl { grid-template-columns: 1fr; gap: 0.1rem; }
     dd { margin-bottom: 0.5rem; }
 }

@@ -4,18 +4,15 @@
 // packages/user/Profiles/ui does. The page makes no request of its own.
 //
 // The method and event names and the records are the plugin's
-// (accounts_client_api). A program's bytes never come here: `choose_program`
-// has the HOST show its chooser and the plugin read the file.
+// (accounts_client_api).
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import type { AccountsHooks, Asking, Chosen, Session, TrustedApp } from "./hooks";
+import type { AccountsHooks, Asking, Session, TrustedApp } from "./hooks";
 
 type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
 type Connection<T> = { edges: { node: T }[]; pageInfo: { hasNextPage: boolean } };
 
 type Methods = {
-    choose_program: { args: Record<string, never>; result: Chosen | null };
-    replace_program: { args: { account: string; handle: number | string; code_hash: string }; result: string };
     requests: { args: { page: Page }; result: Connection<Asking> };
     pending_request: { args: { id: string }; result: Asking | null };
     answer_request: { args: { id: string; allow: boolean; always: boolean }; result: null };
@@ -54,37 +51,22 @@ export const hooks: AccountsHooks = {
     now: () => Math.floor(Date.now() / 1000),
 
     // WHAT THE ACCOUNTS PLUGIN CAN SAY OF AN ACCOUNT TODAY IS ITS NAME, and that the person is signed in as it.
-    // Its name and words (profiles), its keys and recovery (auth-sig), its teams and what waits (auth-multi,
-    // roles) are other apps' to say; a page talks only to its own app's plugin, and the accounts plugin has no
-    // call that asks them. Until it has, nothing of them is here, and the page shows nothing of them: no
-    // Security tab, no Authority tab. (Each is listed, with what it needs, in the page's commit.)
+    // Its name and words (profiles), who or what holds it (its own service's `getAccount`, the auth service's
+    // listing in the App Store) and the service it runs (setcode, the App Store, packages) are reads the
+    // accounts plugin has no call for; a page talks only to its own app's plugin. Until it has, nothing of
+    // them is here, and the page shows nothing of them: no Security tab, no listing. (Each is listed,
+    // with what it needs, in ui/SPEC.md.)
     profile: async (name) => ({ account: name, ...(name === plugin.state().user ? { access: "self" as const } : {}) }),
-    security: async () => null,
-    authority: async () => null,
+    slots: async () => null,
     saveAbout: unsupported,
-    addPasskey: unsupported,
-    applyKeyType: unsupported,
-    setRecovery: unsupported,
-    cancelRecovery: unsupported,
-    saveAuthority: unsupported,
-    handOver: unsupported,
-    approve: unsupported,
-    accountExists: unsupported,
-    newKey: unsupported,
+    authServices: unsupported,
+    person: unsupported,
+    changeSlot: unsupported,
 
-    // NOT KNOWN TODAY: whether an account has a program is the `setcode` service's to say, and accounts' plugin
-    // has no read of it (a plugin asks its own service only). The page says nothing of it until there is one.
-    program: async () => ({ known: false }),
-    // NOT OFFERED TO A PAGE TODAY. The file is chosen in the HOST's chooser, and the host shows one only for
-    // the network's terminal page (packages/user/Supervisor/ui/src/host/host.ts, "FILES"); these hooks are a
-    // page's, never that one's. The host has no call that says what it offers, so this is said here, as it is,
-    // and becomes the host's own answer when it has one (ui/SPEC.md, `program.replace`). The terminal view
-    // (../../cli-view) is given the chooser and offers the replacing.
-    chooserOffered: async () => false,
-    chooseProgram: () => plugin.call("choose_program", {}),
-    // As the account the page shows, or not at all.
-    replaceProgram: async (name, chosen) =>
-        void (await plugin.callAs(name, "replace_program", { account: name, handle: chosen.handle, code_hash: chosen.code_hash })),
+    // NOT KNOWN TODAY: whether an account runs a service is the `setcode` service's to say, and accounts' plugin
+    // has no read of it (a plugin asks its own service only). The page then says where its program is replaced:
+    // in the terminal, whose view (../../cli-view) is given the host's file chooser (ui/SPEC.md, `services.replace`).
+    services: async () => ({ known: false }),
 
     requests: async () => (await plugin.call("requests", { page: PAGE })).edges.map((edge) => edge.node),
     pendingRequest: (id) => plugin.call("pending_request", { id }),
@@ -97,11 +79,12 @@ export const hooks: AccountsHooks = {
             plugin.on("requests_changed", () => handler("requests")),
             plugin.on("trust_changed", () => handler("trusted")),
             // Another account, or the plugin started again: everything read is void.
-            plugin.onSession(() => (["requests", "trusted", "program"] as const).forEach(handler)),
+            plugin.onSession(() => (["requests", "trusted", "services"] as const).forEach(handler)),
         ];
         return () => stops.forEach((stop) => stop());
     },
     onPresent: (handler) => plugin.onPresent((asked) => asked.route === "request" && handler(asked.request)),
 
-    links: { signIn: () => account.links.signIn() },
+    // (Nothing is known of an account's service here, so the App Store is not offered for it.)
+    links: { signIn: () => account.links.signIn(), listInStore: () => "" },
 };

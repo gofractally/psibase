@@ -7,9 +7,14 @@
 // Which one a build has is the build's choice (`#hooks`); the page never
 // asks. The terminal view keeps the same contract in Rust (cli-view/src/model.rs).
 //
-// The records are the plugin's own (accounts_client_api), field for field.
-// A program's bytes are never here: the person chooses a file in the host's
-// chooser and the plugin reads it; the page gets what to show of it.
+// The records of another app's request are the plugin's own
+// (accounts_client_api), field for field.
+//
+// WHAT ACCOUNTS DOES ITSELF IS SMALL: it says who the OWNER and the MANAGER
+// of an account are and changes either, and it sends the person to the page
+// that owns the rest. Keys, passkeys, recovery, members and approvals are
+// the auth service's (its own control panel, shown in place); a package's
+// versions and upgrades are the App Store's.
 
 /** Who the page is for. */
 export type Session = {
@@ -21,26 +26,35 @@ export type Session = {
     notice: string;
 };
 
-/**
- * Whether an account runs a program. `known: false`: this cannot be said
- * (the page then says nothing of it). `since`: seconds, where known.
- */
-export type ProgramState = { known: false } | { known: true; runs: boolean; since?: number };
+/** An account or service that a package contains. */
+export type Contained = { account: string; /** What it is in the package, in a few words: "The shop itself". */ words: string };
 
-/** The file the person chose, read and checked on the device (the plugin's `Chosen`). */
-export type Chosen = {
-    /** The host's number for the file; given back as it came. */
-    handle: number | string;
+/** A package's listing in the App Store, whole. */
+export type Listing = {
+    /** The package's name, as the App Store lists it. */
     name: string;
-    /** Bytes. */
-    size: number;
-    /** The SHA-256 of the file, in hex; "": it was not read. */
-    code_hash: string;
-    /** Why it is not a program to send, in the plugin's words; "": it is. */
-    problem: string;
+    /** An address of its icon; "": none (the initial is shown). */
+    icon: string;
+    /** The account that publishes it. */
+    publisher: string;
+    /** The version that is installed: "1.4.2". */
+    version: string;
+    /** One or two sentences. */
+    words: string;
+    /** The accounts and services of the package, this account among them. */
+    contains: Contained[];
+    /** The address of its page in the App Store: versions, upgrades and publishing are there. */
+    manage: string;
 };
 
-/** Another app asks to replace an account's program (the plugin's `Asking`). */
+/**
+ * Whether an account runs a service. `known: false`: this cannot be said
+ * (the page then says nothing of it). `since`: seconds, where known.
+ * `listing`: its package in the App Store; absent: the service is in no listing.
+ */
+export type ServiceState = { known: false } | { known: true; runs: false } | { known: true; runs: true; since?: number; listing?: Listing };
+
+/** Another app asks to update an account's service (the plugin's `Asking`). */
 export type Asking = {
     id: string;
     app: string;
@@ -69,8 +83,8 @@ export type TrustedApp = { account: string; app: string; since: number };
 /**
  * Why the signed-in person may act as an account.
  * `self`: it is the account they are signed in as. `passkey`: another account their passkey signs in to.
- * `owner-manager` / `owner` / `manager`: they alone are that authority.
- * `owner-team` / `manager-team`: they are one member of it. `none`: they may not.
+ * `owner-manager` / `owner` / `manager`: they alone hold that slot.
+ * `owner-team` / `manager-team`: they are one of several who hold it together. `none`: they may not.
  */
 export type Access = "self" | "passkey" | "owner-manager" | "owner" | "manager" | "owner-team" | "manager-team" | "none";
 
@@ -87,49 +101,63 @@ export type Profile = {
     /** The account that created this one, where it was not the account's own doing. */
     createdBy?: string;
     invitedBy?: string;
-    /** A person's account, or one that runs a program (an app). */
-    kind?: "person" | "program";
+    /** A person's account, or one that runs a service (an app). */
+    kind?: "person" | "service";
     access?: Access;
     /** The accounts this one owns or manages. */
     accounts?: Related[];
 };
 
-/** A passkey that signs in to the account, as a device. */
-export type Passkey = { id: string; name: string; /** Seconds. */ added: number; thisDevice: boolean };
-/** A kind of key the same passkey can make. Only the kinds the network provides are here. */
-export type KeyType = { id: string; name: string; words: string; current: boolean };
-export type Recovery = {
-    /** "": no recovery partner is set. */
-    partner: string;
-    waitDays: number;
-    /** The partner started a recovery: at `ends` (seconds) the account is theirs unless it is cancelled. */
-    inProgress?: { by: string; started: number; ends: number };
-};
-export type Activity = { /** Seconds. */ at: number; what: string };
+/** A person (an account), as a card: picture, name, account name. */
+export type Person = { account: string; displayName: string; /** An address of the picture; "": none. */ picture: string; /** It is the signed-in account. */ you: boolean };
 
-/** How the signed-in person signs in to an account. */
-export type Security = {
-    /** False: nobody signs in to this account directly (a team's or an app's); the rest is then absent. */
-    direct: boolean;
-    passkeys?: Passkey[];
-    canAddPasskey?: boolean;
-    keyTypes?: KeyType[];
-    recovery?: Recovery;
-    activity?: Activity[];
+/**
+ * The control panel of an auth service for one account: that service's own page, shown in place.
+ * The address is never read from the chain or from this page's address: it is the service's own site at
+ * the one well-known path, with the account as its parameter (ui/SPEC.md, `owner.panel.address`).
+ */
+export type Panel = { address: string; /** The origin of the service's site: the only one a height is taken from. */ origin: string };
+
+/** An auth service, described for a person. */
+export type AuthService = {
+    /** Its account. Said only inside Details. */
+    service: string;
+    name: string;
+    /** An address of its icon; "": none (the initial is shown). */
+    icon: string;
+    /** One sentence. */
+    words: string;
+    /** Who publishes it, from its App Store listing; "": it has no listing. */
+    publisher: string;
+    /** The network's producers stand behind it (they control its account). */
+    backed: boolean;
+    /** The address of its own page for the account asked about; "": it has none. */
+    page: string;
+    /** Its control panel for that account; absent: it has none, or the producers do not stand behind it. */
+    panel?: Panel;
 };
 
-/** One who may approve: a person (an account) or a key. `weight` is 1 unless the team is in Advanced mode. */
-export type Member = { kind: "person" | "key"; name: string; weight: number };
-/** "A team": its members, and how much weight must approve (with weights of 1: how many members). */
-export type Team = { members: Member[]; threshold: number };
-/** A change that waits for other approvers. */
-export type Pending = { id: string; words: string; by: string; approved: string[]; needed: number; /** Seconds. */ asked_at: number; canApprove: boolean };
-/** Who may act as an account: the manager (day to day) and the owner (control). */
-export type Authority = { manager: Team; owner: Team; canEdit: boolean; pending: Pending[] };
-/** What became of a change: done, or (false) it waits for other approvers. */
+/** Who or what holds a slot: an individual account, or an auth service (with the one line it reports of this account). */
+export type Holder = { kind: "account"; person: Person } | { kind: "service"; service: AuthService; /** "Passkey", "3 people, any 2"; "": it reports none. */ summary: string };
+
+export type Slot = "owner" | "manager";
+/** What a slot is to be given to. */
+export type Choice = { kind: "account"; account: string } | { kind: "service"; service: string };
+
+/** The owner and the manager of an account. */
+export type Slots = {
+    owner: Holder;
+    /** Absent: the same as the owner. */
+    manager?: Holder;
+    /** Whether the signed-in person may change each. Only the owner changes the owner. */
+    canChange: Record<Slot, boolean>;
+    /** A change of a slot that waits for the others who own the account; absent: none. */
+    waiting?: { slot: Slot; words: string }[];
+};
+/** What became of a change: done, or (false) it waits for the others who own the account. */
 export type Outcome = { applied: boolean };
 
-export type Changed = "requests" | "trusted" | "program" | "profile" | "security" | "authority";
+export type Changed = "requests" | "trusted" | "services" | "profile" | "slots";
 
 export interface AccountsHooks {
     session(): Session;
@@ -145,37 +173,17 @@ export interface AccountsHooks {
     profile(account: string): Promise<Profile>;
     saveAbout(account: string, about: { displayName: string; bio: string }): Promise<void>;
 
-    /** How the person signs in to it; null: nothing of it can be said (the page then has no Security tab). */
-    security(account: string): Promise<Security | null>;
-    /** The device makes a passkey for the account. */
-    addPasskey(account: string): Promise<void>;
-    applyKeyType(account: string, keyType: string): Promise<void>;
-    /** `partner` "": no recovery partner any more. */
-    setRecovery(account: string, partner: string, waitDays: number): Promise<void>;
-    cancelRecovery(account: string): Promise<void>;
+    /** Its owner and its manager; null: nothing of them can be said (the page then has no such tab). */
+    slots(account: string): Promise<Slots | null>;
+    /** The auth services the network offers, described for `account` (each one's page and panel are for it). */
+    authServices(account: string): Promise<AuthService[]>;
+    /** The account of that name as a person's card; null: there is none. */
+    person(name: string): Promise<Person | null>;
+    /** `to` becomes the owner or the manager of `account`. */
+    changeSlot(account: string, slot: Slot, to: Choice): Promise<Outcome>;
 
-    /** Who may act as it; null: nothing of it can be said (the page then has no Authority tab). */
-    authority(account: string): Promise<Authority | null>;
-    /** The two teams as the person staged them, in one sending. */
-    saveAuthority(account: string, teams: { manager: Team; owner: Team }): Promise<Outcome>;
-    /** `to` alone becomes the manager (`manager`) or the owner (`owner`) of `account`. */
-    handOver(account: string, which: "manager" | "owner", to: string): Promise<Outcome>;
-    approve(account: string, pending: string): Promise<void>;
-    /** Whether there is an account of this name. */
-    accountExists(name: string): Promise<boolean>;
-    /** A key of this device's passkey, to be a member of a team. */
-    newKey(account: string): Promise<Member>;
-
-    program(account: string): Promise<ProgramState>;
-    /**
-     * Whether the person can be asked for a file here. False: the page offers no replacing, and says in a
-     * sentence where it is done. Asked once.
-     */
-    chooserOffered(): Promise<boolean>;
-    /** The person chooses a file; it is read and checked, and nothing is sent. Null: nothing was chosen. */
-    chooseProgram(): Promise<Chosen | null>;
-    /** The person confirmed: `chosen` becomes the program of `account`. Rejects with the reason in words. */
-    replaceProgram(account: string, chosen: Chosen): Promise<void>;
+    /** The service it runs, and its package in the App Store. */
+    services(account: string): Promise<ServiceState>;
 
     /** The requests of other apps that wait for the person's decision. */
     requests(): Promise<Asking[]>;
@@ -191,6 +199,8 @@ export interface AccountsHooks {
 
     links: {
         signIn(): string;
+        /** Where an account's service is listed in the App Store; "": that cannot be offered here. */
+        listInStore(account: string): string;
     };
 }
 

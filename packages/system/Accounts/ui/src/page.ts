@@ -4,67 +4,69 @@
 // they answer and tells them what the person did. The same code is the live
 // page, the mock and what the unit tests press.
 //
-// THE TABS, each showing the account's real state, with what can be done
-// about it done right there:
-//   Profile    who the account is, and the accounts it owns or manages
-//   Security   how YOU sign in to it: passkeys, key type, recovery, activity
-//   Authority  who may act as it: the manager ("Day to day") and the owner
-//              ("Control"), each a team; edits are staged and sent together
-//   Program    the program it runs
+// WHAT ACCOUNTS DOES ITSELF IS SMALL, and the page shows that: it says who
+// an account is, who its OWNER and its MANAGER are, changes either, and
+// sends the person to the page that owns the rest.
+//
+// THE TABS:
+//   Profile          who the account is, and the accounts it owns or manages
+//   Security         the Owner card and the Manager card. Each says who or what holds that slot:
+//                    - an individual account: the person's card, and Change;
+//                    - an auth service: a card that DESCRIBES it (name, icon,
+//                      one sentence, who publishes it, the one line it
+//                      reports of this account), Change, and below it that
+//                      service's OWN control panel for this account, shown in
+//                      place in a frame ("Managed by <service>"). Keys,
+//                      passkeys, recovery, members and approvals are in the
+//                      panel, never drawn by this page. A service the
+//                      producers do not stand behind, or one with no panel,
+//                      is not embedded: its description and a way to its page.
+//   Services         the service the account runs, as its App Store listing
+//                    showing the whole package; versions, upgrades and
+//                    publishing are in the App Store. And the apps the person
+//                    always trusts to update a service of theirs.
 // WHAT THE HOOKS CANNOT SAY IS NOT ON THE PAGE: a part they leave out is
 // left out, and a tab they answer `null` for is not among the tabs. Nothing
-// is disabled for want of support, promised, or handed to another app.
+// is disabled for want of support or promised.
 //
-// ONE PRIMARY ACTION at a time: each tab has at most one, and a flow with a
-// confirming step (handing over, replacing the program) takes the tab's
-// place while it is open.
+// ONE PRIMARY ACTION at a time: each tab has at most one, and changing the
+// owner or the manager (choose, then confirm) takes the tab's place while
+// it is open.
 //
-// PROGRAM, one step at a time, one primary action in each:
-//   idle      whether the account runs a program (said only where known);  [Replace program]
-//             (where the person cannot be asked for a file: a sentence saying where it is done, and no button)
-//   choosing  the host's chooser is open
-//   refused   the chosen file is no program: the check's own words;        [Choose another file]
-//   confirm   the file is ready: its name; size and fingerprint in Details; [Replace program]  Cancel
-//   sending   …
-//   failed    why, in plain words (the network's own in Details);          [Try again]  Cancel
-// and back to idle with "The program was replaced."
+// THE PANEL'S FRAME (ui/SPEC.md, `slot.panel` and the rows under it): its
+// address comes from the hooks, never from this page's address; it is
+// sandboxed (scripts and its own origin: no top navigation, no pop-ups) and
+// is given no credential permission; the ONE thing this page takes from it
+// is a height, a number, clamped. It asks Home's frame for the person and
+// for signing, as any app page does: this page neither relays nor sees that.
 //
 // ANOTHER APP'S REQUEST takes the place of the tabs while one waits: the
 // plugin's question as it is, "Always trust <app> for this", Allow / Don't
-// allow. Then the next one, then the tabs again. The apps always trusted
-// are listed under Program, each with Remove.
+// allow. Then the next one, then the tabs again.
 //
-// Words: a person reads "program", "file", "fingerprint", "passkey", "team".
-// What a thing is made of is said only inside Details; a refusal that says
-// it is given in plain words, with the check's own inside Details.
+// Words: a person reads "owner", "manager", "service", "app", "passkey".
+// What a thing is made of is said only inside Details.
 import {
     type Access,
     type AccountsHooks,
     type Asking,
-    type Authority,
-    type Chosen,
-    type Member,
+    type AuthService,
+    type Choice,
+    type Holder,
+    type Person,
     type Profile,
-    type ProgramState,
     type Related,
-    type Security,
+    type ServiceState,
     type Session,
-    type Team,
+    type Slot,
+    type Slots,
     type TrustedApp,
     why,
 } from "./hooks";
 
-export const TABS = ["profile", "security", "authority", "program"] as const;
+export const TABS = ["profile", "security", "services"] as const;
 export type Tab = (typeof TABS)[number];
-const TAB_NAME: Record<Tab, string> = { profile: "Profile", security: "Security", authority: "Authority", program: "Program" };
-
-type Step =
-    | { at: "idle"; notice: string }
-    | { at: "choosing" }
-    | { at: "refused"; chosen: Chosen }
-    | { at: "confirm"; chosen: Chosen }
-    | { at: "sending"; chosen: Chosen }
-    | { at: "failed"; chosen: Chosen; reason: string };
+const TAB_NAME: Record<Tab, string> = { profile: "Profile", security: "Security", services: "Services" };
 
 /** A size for a person: "512 bytes", "47.1 KB", "2.4 MB". */
 export const sizeWords = (bytes: number): string =>
@@ -80,43 +82,24 @@ export const cleanName = (typed: string): string =>
         // A name begins with a letter.
         .replace(/^[^a-z]+/, "")
         .slice(0, 18);
-/** A whole number, whatever was typed. NaN: nothing. */
-const cleanNumber = (typed: string): string => typed.replace(/\D/g, "").slice(0, 3);
-/** How long until something, for a person: "2 days 4 hours", "5 hours", "12 minutes". */
-export const timeLeft = (seconds: number): string => {
-    const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-    if (seconds < 60) return "less than a minute";
-    const days = Math.floor(seconds / 86_400);
-    const hours = Math.floor((seconds % 86_400) / 3600);
-    if (days) return hours ? `${count(days, "day")} ${count(hours, "hour")}` : count(days, "day");
-    return hours ? count(hours, "hour") : count(Math.floor(seconds / 60), "minute");
-};
 
-/** What a refusal says of what a program is made of stays inside Details. */
-const INSIDE = /webassembly|wasm|module|component|magic|header|hash|sha-?256/i;
-export const NOT_A_PROGRAM = "This file is not a program an account can run.";
-export const refusalWords = (problem: string): { words: string; inside: string } => (INSIDE.test(problem) ? { words: NOT_A_PROGRAM, inside: problem } : { words: problem, inside: "" });
-/** The same for what came back when the file was sent: said after "Not replaced: ". */
-export const NOT_RUNNABLE = "this file is not a program this network can run.";
-export const failureWords = (reason: string): { words: string; inside: string } => (INSIDE.test(reason) ? { words: NOT_RUNNABLE, inside: reason } : { words: reason, inside: "" });
-/** Where the person cannot be asked for a file: the one sentence in the button's place. */
-export const ELSEWHERE = { replace: "Replacing the program is done from the terminal for now.", add: "Adding a program is done from the terminal for now." } as const;
+/** Where the person cannot be given the App Store's page for it: the one sentence in its place. */
+export const ELSEWHERE = "Replacing the program is done from the terminal for now.";
 
-const totalOf = (team: Team) => team.members.reduce((sum, member) => sum + (member.weight || 0), 0);
-const uniform = (team: Team) => team.members.every((member) => member.weight === 1);
-const teamKey = (team: Team) => `${team.members.map((member) => `${member.kind} ${member.name} ${member.weight}`).join(",")}/${team.threshold}`;
-const copyTeam = (team: Team): Team => ({ threshold: team.threshold, members: team.members.map((member) => ({ ...member })) });
-export const TEAM_NAME = { manager: "Day to day", owner: "Control" } as const;
-export type Which = keyof typeof TEAM_NAME;
-/** Why a team as staged cannot be sent; "": it can. */
-export const teamProblem = (title: string, team: Team): string => {
-    if (!team.members.length) return `${title} needs at least one member.`;
-    if (team.members.some((member) => !Number.isInteger(member.weight) || member.weight < 1)) return `${title}: each weight is a whole number, 1 or more.`;
-    if (!Number.isInteger(team.threshold) || team.threshold < 1) return `${title}: at least 1 approval is needed.`;
-    const total = totalOf(team);
-    if (team.threshold > total) return `${title}: ${team.threshold} is needed, but all members together give only ${total}.`;
-    return "";
+export const SLOT_NAME: Record<Slot, string> = { owner: "Owner", manager: "Manager" };
+/** What each slot is, in a sentence. */
+export const SLOT_WORDS: Record<Slot, string> = {
+    owner: "Has the last word on this account, and is the only one who can change its owner or its manager.",
+    manager: "Acts for this account in everything else.",
 };
+/** The height of a panel's frame: what it asks for, never less or more than these. */
+export const PANEL_HEIGHT = { least: 120, most: 1200, first: 320 } as const;
+export const panelHeight = (asked: unknown): number | null =>
+    typeof asked === "number" && Number.isFinite(asked) ? Math.round(Math.min(PANEL_HEIGHT.most, Math.max(PANEL_HEIGHT.least, asked))) : null;
+/** What a panel's frame may do: run, as its own site. Not: move the page above it, open windows, submit forms elsewhere. */
+export const PANEL_SANDBOX = "allow-scripts allow-same-origin";
+/** What it is given of the device: nothing, and never the passkey. */
+export const PANEL_ALLOW = "publickey-credentials-get 'none'; publickey-credentials-create 'none'; camera 'none'; microphone 'none'; geolocation 'none'";
 
 const ACCESS_WORDS: Record<Access, string> = {
     self: "You can act as this account because you are signed in as it.",
@@ -124,19 +107,17 @@ const ACCESS_WORDS: Record<Access, string> = {
     "owner-manager": "You can act as this account because you own and manage it.",
     owner: "You can act as this account because you own it.",
     manager: "You can act as this account because you manage it.",
-    "owner-team": "You can act as this account because you are a member of the team that controls it.",
-    "manager-team": "You can act as this account because you are a member of the team that manages it day to day.",
+    "owner-team": "You can act as this account because you are one of its owners.",
+    "manager-team": "You can act as this account because you are one of its managers.",
     none: "You cannot act as this account.",
 };
 const RELATION_WORDS: Record<Related["relation"], string> = {
     "owner-manager": "Owns and manages it",
     owner: "Owns it",
     manager: "Manages it",
-    "owner-team": "On the team that controls it",
-    "manager-team": "On the team that manages it day to day",
+    "owner-team": "One of its owners",
+    "manager-team": "One of its managers",
 };
-/** The waiting times a recovery can be given, in days. */
-export const WAITS = [1, 3, 7, 14, 30];
 
 const dateWords = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
@@ -148,8 +129,25 @@ export type Mounted = {
     stop(): void;
 };
 
+/** Changing a slot: choose who or what, then confirm. */
+type Flow = {
+    slot: Slot;
+    stage: "choose" | "confirm" | "sending";
+    /** The services offered; undefined: not read yet. */
+    offered?: AuthService[];
+    /** Those the producers do not stand behind are shown too. */
+    all: boolean;
+    /** What is picked: a service's account, "@" for another account, "": nothing yet. */
+    pick: string;
+    name: string;
+    /** The account named, once it was found. */
+    person?: Person;
+    note: string;
+};
+
 export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "profile", firstAccount = ""): Mounted => {
     const doc = root.ownerDocument;
+    const view = doc.defaultView;
     // ---------------------------------------------------------- the state
     let session: Session = hooks.session();
     let network = "";
@@ -160,12 +158,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
     // What was read. `undefined`: not read yet; `null`: the hooks cannot say (no such tab).
     let profile: Profile | undefined;
-    let security: Security | null | undefined;
-    let authority: Authority | null | undefined;
-    let program: ProgramState = { known: false };
-    /** Whether the person can be asked for a file here; `undefined`: not answered yet (neither the button nor the sentence). */
-    let chooser: boolean | undefined;
-    let step: Step = { at: "idle", notice: "" };
+    let slots: Slots | null | undefined;
+    let services: ServiceState = { known: false };
     let requests: Asking[] = [];
     let trusted: TrustedApp[] = [];
     /** The request the client asked to be shown first; "": the oldest. */
@@ -185,31 +179,26 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     let about: { displayName: string; bio: string } | null = null;
     let profileNote = none;
     // Security.
-    let picked = "";
-    let recoveryForm: { partner: string; waitDays: number } | null = null;
-    let securityNote = none;
-    // Authority.
-    let draft: { manager: Team; owner: Team } | null = null;
-    const advanced = { manager: false, owner: false };
-    const adding = { manager: "", owner: "" };
-    const teamNote = { manager: "", owner: "" };
-    let authorityNote = none;
-    let flow: { which: Which; name: string; stage: "name" | "confirm" | "sending"; note: string } | null = null;
+    let slotsNote = none;
+    let flow: Flow | null = null;
+    /** Whether a slot's panel is open; undefined: as the width has it (open, but closed on a narrow screen). */
+    const opened: Partial<Record<Slot, boolean>> = {};
+    /** The height each panel asked for, by its address: kept over a drawing. */
+    const heights = new Map<string, number>();
+    /** The panels that are on the page now. */
+    let frames: { frame: HTMLIFrameElement; address: string; origin: string }[] = [];
+    const narrow = () => !!view?.matchMedia?.("(max-width: 700px)").matches;
 
     /** Nothing staged, typed or half done is another account's. */
     const forget = () => {
-        profile = security = authority = undefined;
-        program = { known: false };
-        step = { at: "idle", notice: "" };
+        profile = slots = undefined;
+        services = { known: false };
         busy = "";
         about = null;
-        picked = "";
-        recoveryForm = null;
-        draft = null;
         flow = null;
-        advanced.manager = advanced.owner = false;
-        adding.manager = adding.owner = teamNote.manager = teamNote.owner = "";
-        profileNote = securityNote = authorityNote = none;
+        delete opened.owner;
+        delete opened.manager;
+        profileNote = slotsNote = none;
     };
 
     // Work in flight, so that a test (and `stop`) knows when the page rests.
@@ -236,23 +225,14 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         (answer) => void (profile = answer),
         undefined,
     );
-    const readSecurity = read<Security | null>(
-        (account) => hooks.security(account),
-        (answer) => void (security = answer),
+    const readSlots = read<Slots | null>(
+        (account) => hooks.slots(account),
+        (answer) => void (slots = answer),
         null,
     );
-    const readAuthority = read<Authority | null>(
-        (account) => hooks.authority(account),
-        (answer) => {
-            // Nothing staged: the teams shown are the ones just read.
-            if (authority && !dirty(authority)) draft = null;
-            authority = answer;
-        },
-        null,
-    );
-    const readProgram = read<ProgramState>(
-        (account) => hooks.program(account),
-        (answer) => void (program = answer),
+    const readServices = read<ServiceState>(
+        (account) => hooks.services(account),
+        (answer) => void (services = answer),
         { known: false },
     );
     const readRequests = async () => {
@@ -263,11 +243,11 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         trusted = session.user ? await hooks.trusted() : [];
         draw();
     };
-    const readAll = () => [readProfile, readSecurity, readAuthority, readProgram, readRequests, readTrusted].forEach((one) => run(one()));
+    const readAll = () => [readProfile, readSlots, readServices, readRequests, readTrusted].forEach((one) => run(one()));
 
     /** The tabs there are: one whose hooks cannot say anything is not among them. */
-    const tabs = (): Tab[] => TABS.filter((name) => (name === "security" ? !!security : name === "authority" ? !!authority : true));
-    const address = () => doc.defaultView?.history.replaceState(null, "", `#${viewing && viewing !== session.user ? `${viewing}/` : ""}${tab}`);
+    const tabs = (): Tab[] => TABS.filter((name) => (name === "security" ? !!slots : true));
+    const address = () => view?.history.replaceState(null, "", `#${viewing && viewing !== session.user ? `${viewing}/` : ""}${tab}`);
     const openTab = (name: Tab) => {
         tab = name;
         // The address names the tab, so that it can be linked and comes back on a reload.
@@ -306,44 +286,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     };
 
     // ----------------------------------------------------- what is pressed
-    const choose = () => {
-        if (!chooser || step.at === "choosing" || step.at === "sending") return;
-        step = { at: "choosing" };
-        draw();
-        run(
-            hooks.chooseProgram().then(
-                (chosen) => {
-                    // Nothing chosen: where the person was.
-                    step = !chosen ? { at: "idle", notice: "" } : chosen.problem ? { at: "refused", chosen } : { at: "confirm", chosen };
-                    draw();
-                },
-                (e) => {
-                    step = { at: "idle", notice: `No file was chosen: ${why(e)}` };
-                    draw();
-                },
-            ),
-        );
-    };
-    const replace = (chosen: Chosen) => {
-        // Only a file that passed the check is ever sent.
-        if (step.at === "sending" || chosen.problem || !shown()) return;
-        const first = program.known && !program.runs;
-        step = { at: "sending", chosen };
-        draw();
-        run(
-            hooks
-                .replaceProgram(shown(), chosen)
-                .then(
-                    () => void (step = { at: "idle", notice: first ? "The program was added." : "The program was replaced." }),
-                    (e) => void (step = { at: "failed", chosen, reason: why(e) }),
-                )
-                .then(readProgram),
-        );
-    };
-    const cancel = () => {
-        step = { at: "idle", notice: "" };
-        draw();
-    };
     const answer = (request: Asking, allow: boolean) => {
         if (answering) return;
         answering = true;
@@ -437,18 +379,16 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
      * A field the person types in. What is typed is put right as it is typed (`clean`) and kept (`keep`)
      * without drawing the page again, so the typing is never interrupted; Enter is `enter`.
      */
-    const field = (label: string, testid: string, value: string, keep: (value: string) => void, options: { clean?: (typed: string) => string; enter?: () => void; numeric?: boolean; long?: boolean; hideLabel?: boolean } = {}) => {
+    const field = (label: string, testid: string, value: string, keep: (value: string) => void, options: { clean?: (typed: string) => string; enter?: () => void; long?: boolean } = {}) => {
         const wrap = el("label", undefined, "field");
         const input = el(options.long ? "textarea" : "input", undefined, undefined, testid) as HTMLInputElement | HTMLTextAreaElement;
         input.value = value;
-        if (options.hideLabel) input.setAttribute("aria-label", label);
-        else wrap.append(el("span", label));
+        wrap.append(el("span", label));
         if (input instanceof doc.defaultView!.HTMLInputElement) {
             input.type = "text";
             input.autocomplete = "off";
             input.spellcheck = false;
             if (options.clean) input.setAttribute("autocapitalize", "none");
-            if (options.numeric) input.inputMode = "numeric";
         }
         input.addEventListener("input", () => {
             const clean = options.clean ? options.clean(input.value) : input.value;
@@ -464,11 +404,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         wrap.append(input);
         return wrap;
     };
-    /** What a typed value changes elsewhere on the page, without drawing it again. */
-    let typed: (() => void)[] = [];
-
     const drawRequest = (request: Asking, waiting: number) => {
-        const sheet = spec(el("section", undefined, "request", "request"), "program.requests");
+        const sheet = spec(el("section", undefined, "request", "request"), "services.requests");
         sheet.setAttribute("aria-labelledby", "request-question");
         const asked = el("h2", request.question, undefined, "request-question");
         asked.id = "request-question";
@@ -576,9 +513,9 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             if (known.created !== undefined) list.append(spec(sentence(`Created ${dateWords(known.created)}${known.createdBy ? ` by @${known.createdBy}` : ""}.`, undefined, "profile-created"), "profile.created"));
             if (known.invitedBy) list.append(spec(sentence(`Invited by @${known.invitedBy}.`, undefined, "profile-invited"), "profile.invited"));
             if (known.kind === "person") list.append(spec(el("p", "A person's account.", undefined, "profile-kind"), "profile.kind"));
-            if (known.kind === "program") {
-                const kind = el("p", "This account runs a program: it is an app. ", undefined, "profile-kind");
-                const to = button("See its program", "profile-to-program", () => openTab("program"));
+            if (known.kind === "service") {
+                const kind = el("p", "This account runs a service: it is an app. ", undefined, "profile-kind");
+                const to = button("See its services", "profile-to-services", () => openTab("services"));
                 to.className = "inline";
                 kind.append(to);
                 list.append(spec(kind, "profile.kind"));
@@ -611,422 +548,264 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         return out;
     };
 
-    // ----------------------------------------------------------- Security
-    const securityAfter = () => Promise.all([readSecurity()]).then(() => undefined);
-    const saySecurity = (note: Note) => void (securityNote = note);
-    const drawSecurity = (state: Security) => {
+    // ----------------------------------------------- Security: Owner, Manager
+    const picture = (address: string, name: string, className: string, testid?: string) => {
+        if (address) {
+            const made = el("img", undefined, className, testid);
+            made.src = address;
+            made.alt = "";
+            return made;
+        }
+        return el("div", name.slice(0, 1).toUpperCase(), className, testid);
+    };
+    /** A person's card: picture, name, account name. */
+    const personCard = (person: Person) => {
+        const made = el("div", undefined, "holder-who", "holder-person");
+        made.dataset.account = person.account;
+        const text = el("div", undefined, "holder-text");
+        const name = el("div", person.displayName || undefined, "card-name");
+        if (!person.displayName) name.append(accountName(person.account));
+        if (person.you) name.append(" ", el("span", "You", "badge", "holder-you"));
+        text.append(name);
+        if (person.displayName) {
+            const account = el("small");
+            account.append(accountName(person.account));
+            text.append(account);
+        }
+        made.append(picture(person.picture, person.displayName || person.account, "avatar small"), text);
+        return made;
+    };
+    /** An auth service's card: icon, name, who publishes it. */
+    const serviceCard = (service: AuthService) => {
+        const made = el("div", undefined, "holder-who", "holder-service");
+        made.dataset.service = service.service;
+        const text = el("div", undefined, "holder-text");
+        const by = el("small", undefined, undefined, "service-publisher");
+        if (service.publisher) by.append("By ", accountName(service.publisher));
+        else by.append("Not listed in the App Store");
+        text.append(el("div", service.name, "card-name"), by);
+        made.append(picture(service.icon, service.name, "icon"), text);
+        return made;
+    };
+    const holderWords = (holder: Holder) => (holder.kind === "account" ? `@${holder.person.account}` : holder.service.name);
+    const sameHolder = (holder: Holder, choice: Choice) => (holder.kind === "account" ? choice.kind === "account" && choice.account === holder.person.account : choice.kind === "service" && choice.service === holder.service.service);
+    /** A way to another app's page: said to be one, and never the primary action unless it is the screen's one thing to do. */
+    const away = (text: string, href: string, testid: string, primary = false) => link(text, href, testid, primary ? "button primary" : "button");
+
+    /** The service's own control panel for the account, in a frame; everything in it is the service's. */
+    const drawPanel = (slot: Slot, service: AuthService, account: string) => {
+        const panel = service.panel!;
+        const wrap = spec(el("div", undefined, "panel-frame", `panel-${slot}`), "slot.panel");
+        const bar = el("div", undefined, "panel-bar");
+        const words = el("div");
+        words.append(el("div", `Managed by ${service.name}`, "panel-by", "panel-by"), el("small", `What is inside this frame comes from ${service.name}, not from Accounts.`));
+        const close = button("Close", `panel-close-${slot}`, () => {
+            opened[slot] = false;
+            draw();
+        });
+        close.setAttribute("aria-label", `Close the panel of ${service.name}`);
+        bar.append(words, close);
+        const frame = el("iframe", undefined, undefined, "panel-frame");
+        frame.title = `${service.name}: its panel for ${account}`;
+        // Before the address: what the frame may do is settled before it loads anything.
+        frame.setAttribute("sandbox", PANEL_SANDBOX);
+        frame.setAttribute("allow", PANEL_ALLOW);
+        frame.referrerPolicy = "no-referrer";
+        frame.style.height = `${heights.get(panel.address) ?? PANEL_HEIGHT.first}px`;
+        frame.src = panel.address;
+        frames.push({ frame, address: panel.address, origin: panel.origin });
+        wrap.append(bar, frame);
+        return wrap;
+    };
+    /** A frame says how tall it is. Taken from a panel this page put there, of the origin it was put there for; a number, and nothing else. */
+    const heard = (event: MessageEvent) => {
+        const from = frames.find((one) => one.frame.contentWindow && one.frame.contentWindow === event.source);
+        if (!from || event.origin !== from.origin) return;
+        const height = panelHeight(event.data);
+        if (height === null) return;
+        heights.set(from.address, height);
+        from.frame.style.height = `${height}px`;
+    };
+
+    const drawSlot = (state: Slots, slot: Slot) => {
         const account = shown();
-        const out: HTMLElement[] = [];
-        if (!state.direct) {
-            const card = spec(el("section", undefined, undefined, "security"), "security.indirect");
-            card.append(el("h2", "Security"), sentence(`Nobody signs in to @${account} directly. People act as it through its teams, each signing in to their own account.`, undefined, "security-indirect"));
-            if (authority) card.append(actions(button("See who may act as it", "security-to-authority", () => openTab("authority"))));
-            return [card];
-        }
-        const { recovery } = state;
-        const current = state.keyTypes?.find((type) => type.current)?.id ?? "";
-        const choice = picked || current;
-        const running = recovery?.inProgress;
-        // The one primary action: stopping a recovery, else a key type that was picked, else another passkey.
-        const primary = running ? "cancel-recovery" : state.keyTypes && choice !== current ? "key-type" : "passkey";
-        if (securityNote.text) out.push(noteOf(securityNote, "security-note"));
-
-        if (recovery && running) {
-            const card = spec(el("section", undefined, "request", "recovery-running"), "security.recovery.running");
-            card.append(
-                el("h2", "A recovery of this account is under way"),
-                sentence(
-                    `@${running.by} started it on ${dateWords(running.started)}. Unless you cancel it, @${running.by} takes control of @${account} in ${timeLeft(running.ends - hooks.now())}.`,
-                    undefined,
-                    "recovery-running-words",
-                ),
-                el("p", "If this is you getting back in after losing your passkeys, let it finish. If it is not, cancel it.", "note"),
-                actions(spec(button(busy === "cancel-recovery" ? "Cancelling…" : "Cancel recovery", "recovery-cancel", () => send("cancel-recovery", () => hooks.cancelRecovery(account).then(() => ({ text: "The recovery was cancelled.", bad: false })), saySecurity, securityAfter), true, !!busy), "security.recovery.cancel")),
-            );
-            out.push(card);
-        }
-
-        if (state.passkeys) {
-            const card = spec(el("section", undefined, undefined, "passkeys"), "security.passkeys");
-            card.append(el("h2", "Passkeys"), sentence(`The devices that sign in to @${account}.`, "note"));
-            for (const passkey of state.passkeys) {
-                const line = el("div", undefined, "row", "passkey-row");
-                const text = el("div");
-                const name = el("div", passkey.name);
-                if (passkey.thisDevice) name.append(" ", el("span", "This device", "badge", "passkey-this"));
-                text.append(name, el("small", `Added ${dateWords(passkey.added)}`));
-                line.append(text);
-                card.append(line);
-            }
-            if (state.canAddPasskey)
-                card.append(
-                    actions(
-                        spec(button(busy === "passkey" ? "Adding…" : "Add a passkey", "passkey-add", () => send("passkey", () => hooks.addPasskey(account).then(() => ({ text: "The passkey was added.", bad: false })), saySecurity, securityAfter), primary === "passkey", !!busy), "security.passkey.add"),
+        const holder = slot === "owner" ? state.owner : state.manager;
+        const card = spec(el("section", undefined, "slot", `slot-${slot}`), `${slot}.card`);
+        card.append(el("h2", SLOT_NAME[slot]), el("p", SLOT_WORDS[slot], "note"));
+        if (!state.canChange[slot]) card.append(spec(sentence(`Only the owner of @${account} can change this.`, "note", "slot-fixed"), "slot.fixed"));
+        const head = el("div", undefined, "holder");
+        const change = () => {
+            if (!state.canChange[slot]) return;
+            const made = button("Change", `slot-change-${slot}`, () => {
+                flow = { slot, stage: "choose", all: false, pick: "", name: "", note: "" };
+                slotsNote = none;
+                draw();
+                const at = flow;
+                run(
+                    hooks.authServices(account).then(
+                        (offered) => {
+                            if (flow !== at) return;
+                            at.offered = offered;
+                            draw();
+                        },
+                        (e) => {
+                            if (flow !== at) return;
+                            at.offered = [];
+                            at.note = why(e);
+                            draw();
+                        },
                     ),
                 );
-            out.push(card);
+            });
+            made.setAttribute("aria-label", `Change the ${slot} of ${account}`);
+            head.append(spec(made, "slot.change"));
+        };
+
+        if (!holder) {
+            // The manager is whoever the owner is.
+            head.append(spec(el("p", `The same as the owner: ${holderWords(state.owner)}.`, "holder-text", "slot-same"), "manager.same"));
+            change();
+            card.append(head);
+            return card;
         }
-
-        if (state.keyTypes) {
-            const card = spec(el("section", undefined, undefined, "key-types"), "security.keytype");
-            card.append(el("h2", "Key type"), el("p", "The same passkey, a different kind of key. More key types can be added from the App Store.", "note"));
-            const group = el("div", undefined, "cards");
-            group.setAttribute("role", "radiogroup");
-            group.setAttribute("aria-label", "Key type");
-            for (const type of state.keyTypes) {
-                const one = spec(el("label", undefined, "card", "key-type"), `security.keytype.${type.id}`);
-                one.dataset.id = type.id;
-                const radio = el("input", undefined, undefined, "key-type-pick");
-                radio.type = "radio";
-                radio.name = "key-type";
-                radio.checked = type.id === choice;
-                radio.disabled = !!busy;
-                radio.addEventListener("change", () => {
-                    picked = type.id === current ? "" : type.id;
-                    securityNote = none;
-                    draw();
-                });
-                const text = el("div");
-                const name = el("div", type.name, "card-name");
-                if (type.current) name.append(" ", el("span", "Current", "badge", "key-type-current"));
-                text.append(name, el("small", type.words));
-                one.append(radio, text);
-                group.append(one);
-            }
-            card.append(group);
-            if (choice !== current) {
-                card.append(
-                    el("p", "Your passkey is asked for when you apply it.", "note", "key-type-ask"),
-                    actions(
-                        spec(button(
-                            busy === "key-type" ? "Applying…" : "Apply",
-                            "key-type-apply",
-                            () =>
-                                send(
-                                    "key-type",
-                                    () =>
-                                        hooks.applyKeyType(account, choice).then(() => {
-                                            picked = "";
-                                            return { text: "The key type was changed.", bad: false };
-                                        }),
-                                    (note) => saySecurity(note.bad ? { text: `Not changed: ${note.text}`, bad: true } : note),
-                                    securityAfter,
-                                ),
-                            primary === "key-type",
-                            !!busy,
-                        ), "security.keytype.apply"),
-                    ),
-                );
-            }
-            out.push(card);
-        }
-
-        if (recovery) {
-            const card = spec(el("section", undefined, undefined, "recovery"), "security.recovery");
-            card.append(el("h2", "Recovery"));
-            const form = recoveryForm;
-            if (form) {
-                const wait = el("label", undefined, "field");
-                const select = el("select", undefined, undefined, "recovery-wait");
-                for (const days of WAITS) {
-                    const option = el("option", `${days} ${days === 1 ? "day" : "days"}`);
-                    option.value = String(days);
-                    select.append(option);
-                }
-                select.value = String(form.waitDays);
-                select.addEventListener("change", () => void (form.waitDays = Number(select.value)));
-                wait.append(el("span", "Waiting time"), select);
-                const save = () => {
-                    if (!form.partner) return;
-                    send(
-                        "recovery",
-                        () =>
-                            hooks.setRecovery(account, form.partner, form.waitDays).then(() => {
-                                recoveryForm = null;
-                                return { text: "The recovery partner was set.", bad: false };
-                            }),
-                        (note) => saySecurity(note.bad ? { text: `Not set: ${note.text}`, bad: true } : note),
-                        securityAfter,
-                    );
-                };
-                card.append(
-                    el("p", "A recovery partner can get this account back for you if you lose every passkey. They must wait the waiting time first, and you can cancel during it.", "note"),
-                    field("Recovery partner", "recovery-partner-input", form.partner, (value) => void (form.partner = value), { clean: cleanName, enter: save }),
-                    wait,
-                    actions(
-                        spec(button(busy === "recovery" ? "Saving…" : "Save recovery", "recovery-save", save, false, !!busy), "security.recovery.set"),
-                        button(
-                            "Cancel",
-                            "recovery-form-cancel",
-                            () => {
-                                recoveryForm = null;
-                                draw();
-                            },
-                            false,
-                            !!busy,
-                        ),
-                    ),
-                );
-            } else if (!recovery.partner) {
-                card.append(
-                    el("p", "No recovery partner. If you lose every passkey, nobody can get this account back.", undefined, "recovery-none"),
-                    actions(
-                        spec(
-                            button("Set a recovery partner", "recovery-set", () => {
-                                recoveryForm = { partner: "", waitDays: recovery.waitDays };
-                                draw();
-                            }),
-                            "security.recovery.set",
-                        ),
-                    ),
-                );
-            } else {
-                card.append(
-                    sentence(`@${recovery.partner} can get this account back for you after a waiting time of ${recovery.waitDays} ${recovery.waitDays === 1 ? "day" : "days"}. You can cancel a recovery during that time.`, undefined, "recovery-set-words"),
-                );
-                if (!running)
-                    card.append(
-                        spec(actions(
-                            button(
-                                "Change",
-                                "recovery-change",
-                                () => {
-                                    recoveryForm = { partner: recovery.partner, waitDays: recovery.waitDays };
-                                    draw();
-                                },
-                                false,
-                                !!busy,
-                            ),
-                            button(busy === "recovery-remove" ? "Removing…" : "Remove", "recovery-remove", () => send("recovery-remove", () => hooks.setRecovery(account, "", recovery.waitDays).then(() => ({ text: "The recovery partner was removed.", bad: false })), saySecurity, securityAfter), false, !!busy),
-                        ), "security.recovery.set"),
-                    );
-            }
-            out.push(card);
-        }
-
-        if (state.activity) {
-            const card = spec(el("section", undefined, undefined, "activity"), "security.activity");
-            card.append(el("h2", "Recent activity"));
-            if (!state.activity.length) card.append(el("p", "Nothing yet.", "empty", "activity-empty"));
-            for (const entry of state.activity.slice(0, 5)) {
-                const line = el("div", undefined, "row", "activity-row");
-                const text = el("div");
-                text.append(el("div", entry.what), el("small", dateWords(entry.at)));
-                line.append(text);
-                card.append(line);
-            }
-            out.push(card);
-        }
-        return out;
-    };
-
-    // ---------------------------------------------------------- Authority
-    /** The teams as staged: the person's edits, or (none yet) what was read. */
-    const staged = (state: Authority) => (draft ??= { manager: copyTeam(state.manager), owner: copyTeam(state.owner) });
-    const dirty = (state: Authority) => !!draft && (teamKey(draft.manager) !== teamKey(state.manager) || teamKey(draft.owner) !== teamKey(state.owner));
-    const problems = () => (draft ? (["manager", "owner"] as const).map((which) => teamProblem(TEAM_NAME[which], draft![which])).filter(Boolean) : []);
-    const edit = (change: () => void) => {
-        change();
-        authorityNote = none;
-        draw();
-    };
-    const addPerson = (which: Which, team: Team) => {
-        const name = adding[which];
-        if (!name) return;
-        if (team.members.some((member) => member.kind === "person" && member.name === name)) {
-            teamNote[which] = `@${name} is already a member.`;
-            return draw();
-        }
-        teamNote[which] = "";
-        run(
-            hooks.accountExists(name).then(
-                (exists) => {
-                    if (exists) {
-                        team.members.push({ kind: "person", name, weight: 1 });
-                        adding[which] = "";
-                        authorityNote = none;
-                    } else teamNote[which] = `No account is named @${name}.`;
-                    draw();
-                },
-                (e) => {
-                    teamNote[which] = why(e);
-                    draw();
-                },
-            ),
-        );
-    };
-    const save = (state: Authority) => {
-        const teams = draft;
-        if (!teams || !dirty(state) || problems().length) return;
-        send(
-            "authority",
-            () =>
-                hooks.saveAuthority(shown(), { manager: copyTeam(teams.manager), owner: copyTeam(teams.owner) }).then((outcome) => {
-                    draft = null;
-                    return { text: outcome.applied ? "The changes were saved." : `Sent. The changes wait for the others who control @${shown()} to approve.`, bad: false };
-                }),
-            (note) => void (authorityNote = note.bad ? { text: `Not saved: ${note.text}`, bad: true } : note),
-            readAuthority,
-        );
-    };
-    const memberName = (member: Member) => {
-        const name = el("div");
-        if (member.kind === "person") name.append(accountName(member.name));
-        else name.append(member.name, " ", el("span", "Key", "badge"));
-        return name;
-    };
-
-    const drawTeam = (state: Authority, which: Which, words: string) => {
-        const team = state.canEdit ? staged(state)[which] : state[which];
-        const title = TEAM_NAME[which];
-        const card = spec(el("section", undefined, undefined, `team-${which}`), `authority.${which}`);
-        card.append(el("h2", title), el("p", words, "note"));
-        const weights = state.canEdit ? advanced[which] || !uniform(team) : !uniform(team);
-
-        for (const member of team.members) {
-            const line = spec(el("div", undefined, "row", "member-row"), "authority.members");
-            line.dataset.member = member.name;
-            const text = el("div");
-            text.append(memberName(member));
-            if (weights && !state.canEdit) text.append(el("small", `Weight ${member.weight}`));
-            line.append(text);
-            if (state.canEdit) {
-                const side = el("div", undefined, "side");
-                if (weights)
-                    side.append(
-                        field(
-                            `Weight of ${member.name}`,
-                            "member-weight",
-                            Number.isNaN(member.weight) ? "" : String(member.weight),
-                            (value) => {
-                                member.weight = value ? Number(value) : NaN;
-                                typed.forEach((refresh) => refresh());
-                            },
-                            { clean: cleanNumber, numeric: true, hideLabel: true },
-                        ),
-                    );
-                const removal = button(
-                    "Remove",
-                    "member-remove",
-                    () =>
-                        edit(() => {
-                            team.members = team.members.filter((other) => other !== member);
-                            // Never more approvals than the members left can give.
-                            team.threshold = Math.max(1, Math.min(team.threshold, totalOf(team)));
-                        }),
-                    false,
-                    team.members.length < 2 || !!busy,
-                );
-                removal.setAttribute("aria-label", `Remove ${member.name} from ${title}`);
-                side.append(removal);
-                line.append(side);
-            }
-            card.append(line);
-        }
-
-        const count = team.members.length;
-        if (!state.canEdit) {
-            card.append(el("p", weights ? `Weight needed to approve: ${team.threshold} of ${totalOf(team)}.` : `Approvals needed: ${team.threshold} of ${count}.`, undefined, "team-needed"));
+        if (holder.kind === "account") {
+            head.append(spec(personCard(holder.person), "slot.person"));
+            change();
+            card.append(head);
             return card;
         }
 
-        const add = spec(el("div", undefined, "add"), "authority.members.edit");
-        add.append(
-            field("Add person or key", "member-name", adding[which], (value) => void (adding[which] = value), { clean: cleanName, enter: () => addPerson(which, team) }),
-            button("Add person", "member-add", () => addPerson(which, team), false, !!busy),
-            spec(button(
-                "Add a key of this device",
-                "member-add-key",
-                () =>
-                    run(
-                        hooks.newKey(shown()).then(
-                            (member) => edit(() => team.members.push(member)),
-                            (e) => {
-                                teamNote[which] = why(e);
-                                draw();
-                            },
-                        ),
-                    ),
-                false,
-                !!busy,
-            ), "authority.members.key"),
-        );
-        card.append(add);
-        if (teamNote[which]) card.append(sentence(teamNote[which], "note bad", "team-note"));
-
-        if (weights) {
-            const total = el("span", undefined, "note", "team-total");
-            const refresh = () => void (total.textContent = `of ${totalOf(team)} in all`);
-            refresh();
-            typed.push(refresh);
-            const row = el("div", undefined, "needed");
-            row.append(
-                field(
-                    "Weight needed to approve",
-                    "team-threshold",
-                    Number.isNaN(team.threshold) ? "" : String(team.threshold),
-                    (value) => {
-                        team.threshold = value ? Number(value) : NaN;
-                        typed.forEach((one) => one());
-                    },
-                    { clean: cleanNumber, numeric: true },
-                ),
-                total,
-            );
-            card.append(row);
-        } else {
-            const row = spec(el("div", undefined, "needed", "team-stepper"), "authority.members.edit");
-            const fewer = button("−", "needed-less", () => edit(() => void (team.threshold -= 1)), false, team.threshold <= 1 || !!busy);
-            fewer.setAttribute("aria-label", `Fewer approvals for ${title}`);
-            const more = button("+", "needed-more", () => edit(() => void (team.threshold += 1)), false, team.threshold >= count || !!busy);
-            more.setAttribute("aria-label", `More approvals for ${title}`);
-            const number = el("span", String(team.threshold), "number", "needed-number");
-            number.setAttribute("aria-live", "polite");
-            row.append(el("span", "Approvals needed"), fewer, number, more, el("span", `of ${count}`, "note", "needed-of"));
-            card.append(row);
+        const { service, summary } = holder;
+        head.append(spec(serviceCard(service), "slot.service"));
+        change();
+        card.append(head, el("p", service.words, undefined, "service-words"));
+        if (summary) {
+            const line = spec(el("p", undefined, "summary", "service-summary"), "slot.summary");
+            line.append(el("span", summary, "badge strong"));
+            card.append(line);
         }
-
-        const toggle = button(weights ? "Count every member once" : "Advanced: give members different weights", "team-advanced", () =>
-            edit(() => {
-                if (weights) {
-                    // Back to the simple team: every member counts once.
-                    team.members.forEach((member) => void (member.weight = 1));
-                    team.threshold = Math.max(1, Math.min(team.threshold || 1, team.members.length));
-                }
-                advanced[which] = !weights;
-            }),
-        );
-        toggle.className = "inline";
-        toggle.setAttribute("aria-expanded", String(weights));
-        card.append(spec(toggle, "authority.weights"));
-        if (weights) card.append(el("p", "Each member's approval counts for its weight. The change goes through when the weights of those who approved reach the weight needed.", "note", "team-weights-words"));
-
-        const hand = button(which === "manager" ? "Change who manages" : "Hand over control", `hand-${which}`, () => {
-            flow = { which, name: "", stage: "name", note: "" };
-            draw();
-        }, false, dirty(state) || !!busy);
-        card.append(actions(spec(hand, `authority.handover.${which}`)));
+        const open = opened[slot] ?? !narrow();
+        if (!service.backed) {
+            const told = spec(el("div", undefined, "told", "service-unbacked"), "slot.unbacked");
+            told.append(el("p", `The network's producers do not stand behind ${service.name}, so it is not shown inside Accounts. It is set up on its own page.`, "note"));
+            if (service.page) told.append(actions(away("Open its page", service.page, "service-page")));
+            card.append(told);
+        } else if (!service.panel) {
+            const told = spec(el("div", undefined, "told", "service-no-panel"), "slot.nopanel");
+            told.append(el("p", service.page ? `${service.name} has nothing to show here. It is set up on its own page.` : `${service.name} has nothing to set up.`, "note"));
+            if (service.page) told.append(actions(away("Open its page", service.page, "service-page")));
+            card.append(told);
+        } else if (open) {
+            card.append(drawPanel(slot, service, account));
+            if (service.page) card.append(actions(spec(away("Open full page", service.page, "service-page"), "slot.page")));
+        } else {
+            const manage = button("Manage", `panel-open-${slot}`, () => {
+                opened[slot] = true;
+                draw();
+            });
+            manage.setAttribute("aria-label", `Manage ${service.name} for ${account}`);
+            card.append(actions(spec(manage, "slot.panel")));
+        }
+        card.append(facts([["Service account", service.service], ...(service.panel ? ([["The panel is the page at", service.panel.origin]] as [string, string][]) : [])]));
         return card;
     };
 
-    const drawFlow = (state: Authority, at: NonNullable<typeof flow>) => {
+    const drawFlow = (state: Slots, at: Flow) => {
         const account = shown();
-        const manager = at.which === "manager";
-        const card = spec(el("section", undefined, "request", "flow"), `authority.handover.${at.which}`);
-        const names = (team: Team) => team.members.map((member) => (member.kind === "person" ? `@${member.name}` : member.name)).join(", ");
+        const owner = at.slot === "owner";
+        const now = owner ? state.owner : (state.manager ?? state.owner);
+        const card = spec(el("section", undefined, "request", "flow"), "slot.change");
         const leave = () => {
             flow = null;
             draw();
         };
-        if (at.stage === "name") {
+        const chosen = (): Choice | null => (at.pick === "@" ? (at.person ? { kind: "account", account: at.person.account } : null) : at.pick ? { kind: "service", service: at.pick } : null);
+        const service = () => at.offered?.find((one) => one.service === at.pick);
+
+        if (at.stage === "choose") {
+            card.append(sentence(`Change the ${at.slot} of @${account}`, undefined, "flow-title", "h2"));
+            card.append(
+                owner
+                    ? sentence(`Take care. Whoever becomes the owner can do anything with @${account}, and can keep you out of it. You cannot undo this yourself.`, "warn", "flow-warning")
+                    : sentence(`The manager acts for @${account}. The owner does not change, and can change the manager again.`, "note", "flow-words"),
+            );
+            if (!at.offered) {
+                card.append(el("p", "Looking up what the network offers", "empty", "flow-loading"), actions(button("Cancel", "flow-cancel", leave)));
+                return card;
+            }
+            const group = el("div", undefined, "cards");
+            group.setAttribute("role", "radiogroup");
+            group.setAttribute("aria-label", `The new ${at.slot}`);
+            const option = (value: string, testid: string, inside: HTMLElement[]) => {
+                const one = el("label", undefined, "card", testid);
+                one.dataset.pick = value;
+                const radio = el("input", undefined, undefined, "flow-pick");
+                radio.type = "radio";
+                radio.name = "flow-pick";
+                radio.checked = at.pick === value;
+                radio.addEventListener("change", () => {
+                    at.pick = value;
+                    at.note = "";
+                    draw();
+                    if (value === "@") root.querySelector<HTMLElement>('[data-testid="flow-name"]')?.focus();
+                });
+                one.append(radio, ...inside);
+                return one;
+            };
+            const backed = at.offered.filter((one) => one.backed);
+            const others = at.offered.filter((one) => !one.backed);
+            const offer = (one: AuthService) => {
+                const made = option(one.service, "flow-service", [serviceCard(one)]);
+                const text = made.querySelector(".holder-text")!;
+                const name = text.querySelector(".card-name")!;
+                if (now.kind === "service" && now.service.service === one.service) name.append(" ", el("span", "Now", "badge", "flow-current"));
+                if (!one.backed) name.append(" ", el("span", "Not backed by the producers", "badge warn", "flow-unbacked"));
+                text.append(el("small", one.words));
+                return made;
+            };
+            const list = spec(el("div", undefined, "cards"), "slot.change.offered");
+            list.append(...backed.map(offer));
+            const person = spec(option("@", "flow-account", []), "slot.change.account");
+            const text = el("div", undefined, "holder-text");
+            text.append(el("div", "Another account", "card-name"), el("small", "A person, or an account that several people share."));
+            person.append(picture("", "@", "icon"), text);
+            group.append(list, person);
+            if (at.pick === "@")
+                group.append(field("Account name", "flow-name", at.name, (value) => void ((at.name = value), (at.person = undefined)), { clean: cleanName, enter: () => next() }));
+            if (others.length) {
+                const more = spec(el("div", undefined, "cards", "flow-others"), "slot.change.unbacked");
+                if (at.all) more.append(el("p", "The network's producers have not checked these. Choose one only if you trust who publishes it.", "warn", "flow-others-words"), ...others.map(offer));
+                else {
+                    const reveal = button("Show services the producers do not stand behind", "flow-show-all", () => {
+                        at.all = true;
+                        draw();
+                    });
+                    reveal.className = "inline";
+                    more.append(reveal);
+                }
+                group.append(more);
+            }
+            card.append(group);
+            if (at.note) card.append(sentence(at.note, "note bad", "flow-note"));
             const next = () => {
-                if (!at.name) return;
+                const go = (choice: Choice | null) => {
+                    if (!choice) at.note = at.pick === "@" ? "Type the account's name." : `Choose who or what becomes the ${at.slot}.`;
+                    else if (choice.kind === "account" && choice.account === account) at.note = `@${account} cannot be its own ${at.slot}.`;
+                    else if (sameHolder(now, choice)) at.note = `That is the ${at.slot} now.`;
+                    else Object.assign(at, { stage: "confirm", note: "" });
+                    draw();
+                };
+                if (at.pick !== "@" || !at.name || at.person) return go(chosen());
                 run(
-                    hooks.accountExists(at.name).then(
-                        (exists) => {
-                            if (exists) Object.assign(at, { stage: "confirm", note: "" });
-                            else at.note = `No account is named @${at.name}.`;
-                            draw();
+                    hooks.person(at.name).then(
+                        (found) => {
+                            if (flow !== at) return;
+                            if (!found) {
+                                at.note = `No account is named @${at.name}.`;
+                                return draw();
+                            }
+                            at.person = found;
+                            go(chosen());
                         },
                         (e) => {
                             at.note = why(e);
@@ -1035,184 +814,152 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     ),
                 );
             };
-            card.append(
-                sentence(manager ? `Change who manages @${account}` : `Hand over control of @${account}`, undefined, "flow-title", "h2"),
-                el("p", manager ? "The manager allows the routine things this account does. One account takes the place of the Day to day team." : "The one in control decides who manages this account, who controls it and how it is recovered. One account takes the place of the Control team.", "note"),
-                field(manager ? "New manager" : "New owner", "flow-name", at.name, (value) => void (at.name = value), { clean: cleanName, enter: next }),
-            );
-            if (at.note) card.append(sentence(at.note, "note bad", "flow-note"));
             card.append(actions(button("Continue", "flow-continue", next, true), button("Cancel", "flow-cancel", leave)));
             return card;
         }
+
         const sending = at.stage === "sending";
+        const picked = service();
+        const to = at.pick === "@" ? `@${at.person!.account}` : picked!.name;
+        const was = holderWords(now);
+        card.append(sentence(`Make ${to} the ${at.slot} of @${account}?`, undefined, "flow-title", "h2"));
+        card.append(spec(at.pick === "@" ? personCard(at.person!) : serviceCard(picked!), "slot.change.confirm"));
         card.append(
-            sentence(manager ? `Make @${at.name} the manager of @${account}?` : `Hand over @${account} to @${at.name}?`, undefined, "flow-title", "h2"),
             sentence(
-                manager
-                    ? `@${at.name} will be able to do the day-to-day things as @${account}. ${names(state.manager)} will no longer be able to. Who controls @${account} does not change.`
-                    : `@${at.name} will control @${account}: who manages it, who controls it and how it is recovered. ${names(state.owner)} will no longer control it and cannot take it back.`,
-                undefined,
+                owner
+                    ? `${to} will own @${account} and can do anything with it. ${was} will no longer own it and cannot take it back.`
+                    : `${to} will act for @${account}. ${was} will no longer manage it. The owner does not change.`,
+                owner ? "warn" : undefined,
                 "flow-consequence",
             ),
-            el("p", "Your passkey is asked for when you confirm.", "note"),
+        );
+        if (picked) card.append(spec(sentence(`${picked.name} is set up for @${account} first: nothing changes until it is ready.`, "note", "flow-ready"), "slot.change.ready"));
+        card.append(
+            sentence(
+                `This needs the owner of @${account}. Your passkey is asked for when you confirm, to sign the change as the owner. If others own @${account} with you, it waits until enough of them approve.`,
+                "note",
+                "flow-passkey",
+            ),
         );
         if (at.note) card.append(noteOf({ text: at.note, bad: true }, "flow-note"));
         const confirm = () => {
-            if (at.stage === "sending") return;
+            const choice = chosen();
+            if (at.stage === "sending" || !choice) return;
             at.stage = "sending";
             at.note = "";
             draw();
             run(
                 hooks
-                    .handOver(account, at.which, at.name)
+                    .changeSlot(account, at.slot, choice)
                     .then(
                         (outcome) => {
                             flow = null;
-                            draft = null;
-                            const done = manager ? `@${at.name} now manages @${account}.` : `@${at.name} now controls @${account}.`;
-                            authorityNote = { text: outcome.applied ? done : `Sent. It waits for the others who control @${account} to approve.`, bad: false };
+                            delete opened[at.slot];
+                            slotsNote = { text: outcome.applied ? `${to} is now the ${at.slot} of @${account}.` : `Sent. It waits for the other owners of @${account} to approve.`, bad: false };
                         },
                         (e) => void Object.assign(at, { stage: "confirm", note: `Not changed: ${why(e)}` }),
                     )
-                    .then(() => Promise.all([readAuthority(), readProfile()])),
+                    .then(() => Promise.all([readSlots(), readProfile()])),
             );
         };
         card.append(
             actions(
-                button(sending ? "Sending…" : at.note ? "Try again" : manager ? "Change manager" : "Hand over control", "flow-confirm", confirm, true, sending),
+                button(sending ? "Sending…" : at.note ? "Try again" : `Change ${at.slot}`, "flow-confirm", confirm, true, sending),
+                button(
+                    "Back",
+                    "flow-back",
+                    () => {
+                        Object.assign(at, { stage: "choose", note: "" });
+                        draw();
+                    },
+                    false,
+                    sending,
+                ),
                 button("Cancel", "flow-cancel", leave, false, sending),
             ),
         );
         return card;
     };
 
-    const drawAuthority = (state: Authority) => {
-        if (flow && state.canEdit) return [drawFlow(state, flow)];
-        const account = shown();
+    const drawSlots = (state: Slots) => {
+        if (flow && state.canChange[flow.slot]) return [drawFlow(state, flow)];
         const out: HTMLElement[] = [];
-        if (authorityNote.text) out.push(sentenceNote(authorityNote, "authority-note"));
-
-        if (state.pending.length) {
-            const card = spec(el("section", undefined, undefined, "pending"), "authority.pending");
-            card.append(el("h2", "Waiting for approval"));
-            for (const change of state.pending) {
-                const line = el("div", undefined, "row", "pending-row");
-                line.dataset.id = change.id;
-                const text = el("div");
-                const who = change.approved.length ? `Approved by ${change.approved.map((name) => `@${name}`).join(", ")}: ${change.approved.length} of ${change.needed} needed.` : `Nobody has approved yet: ${change.needed} needed.`;
-                const small = sentence(`Asked by @${change.by} on ${dateWords(change.asked_at)}. ${who}`, "small");
-                text.append(sentence(change.words, "what"), small);
-                line.append(text);
-                if (change.canApprove) {
-                    const approve = button(busy === `approve ${change.id}` ? "Approving…" : "Approve", "pending-approve", () => send(`approve ${change.id}`, () => hooks.approve(account, change.id).then(() => ({ text: "You approved it.", bad: false })), (note) => void (authorityNote = note), () => Promise.all([readAuthority(), readProfile()]).then(() => undefined)), false, !!busy);
-                    approve.setAttribute("aria-label", `Approve: ${change.words}`);
-                    line.append(spec(approve, "authority.pending.approve"));
-                }
+        if (slotsNote.text) {
+            const note = sentence(slotsNote.text, slotsNote.bad ? "note bad" : "notice", "slots-note");
+            note.setAttribute("role", "status");
+            out.push(note);
+        }
+        if (state.waiting?.length) {
+            const card = spec(el("section", undefined, undefined, "waiting"), "slot.waiting");
+            card.append(el("h2", "Waiting for the other owners"));
+            for (const change of state.waiting) {
+                const line = el("div", undefined, "row", "waiting-row");
+                line.append(sentence(change.words, "what"));
                 card.append(line);
             }
+            card.append(el("p", "It is approved where the owners are managed, below.", "note"));
             out.push(card);
         }
-
-        out.push(
-            drawTeam(state, "manager", "The manager. Allows the routine things this account does."),
-            drawTeam(state, "owner", "The owner. Asked when the manager says no, and the only one who can change either team or the recovery."),
-        );
-
-        if (state.canEdit) {
-            const bar = spec(el("section", undefined, "save", "authority-save"), "authority.save");
-            const words = el("p", undefined, undefined, "authority-problem");
-            const saving = busy === "authority";
-            const go = button(saving ? "Saving…" : "Save changes", "authority-save-button", () => save(state), true);
-            const discard = button(
-                "Discard",
-                "authority-discard",
-                () => {
-                    draft = null;
-                    advanced.manager = advanced.owner = false;
-                    teamNote.manager = teamNote.owner = "";
-                    authorityNote = none;
-                    draw();
-                },
-                false,
-            );
-            const refresh = () => {
-                const wrong = problems();
-                const changed = dirty(state);
-                words.textContent = wrong[0] ?? (changed ? "You have changes that are not saved. Your passkey is asked for when you save." : "Nothing to save.");
-                words.className = wrong.length ? "bad" : "note";
-                go.disabled = saving || !changed || wrong.length > 0;
-                discard.hidden = !changed || saving;
-            };
-            refresh();
-            typed.push(refresh);
-            bar.append(words, actions(go, discard));
-            out.push(bar);
-        }
+        out.push(drawSlot(state, "owner"), drawSlot(state, "manager"));
         return out;
     };
-    const sentenceNote = (note: Note, testid: string) => {
-        const made = sentence(note.text, note.bad ? "note bad" : "notice", testid);
-        made.setAttribute("role", "status");
-        return made;
-    };
 
-    // ------------------------------------------------------------ Program
-    const drawProgram = () => {
+    // ----------------------------------------------------------- Services
+    const drawServices = () => {
         const out: HTMLElement[] = [];
-        const card = el("section", undefined, undefined, "program");
-        card.append(el("h2", "Program"));
         const user = shown();
-        // An account that is known to run none is given its first; any other has its program replaced.
-        const first = program.known && !program.runs;
-
-        if (step.at === "idle" || step.at === "choosing") {
-            if (program.known) {
-                const status = spec(el("p", undefined, undefined, "program-status"), "program.status");
-                status.append(
-                    accountName(user),
-                    program.runs ? " runs a program" : " runs no program.",
-                    ...(program.runs ? [program.since ? `, since ${dateWords(program.since)}.` : "."] : []),
-                );
-                card.append(status);
-            }
-            card.append(el("p", `A program makes an account an app: it answers when the account is called. ${first ? "Adding one" : "Replacing it"} takes effect at once.`, "note"));
-            if (step.at === "idle" && step.notice) {
-                const notice = el("p", step.notice, "notice", "program-notice");
-                notice.setAttribute("role", "status");
-                card.append(notice);
-            }
-            if (chooser) card.append(actions(spec(button(step.at === "choosing" ? "Choosing…" : first ? "Add a program" : "Replace program", "program-replace", choose, true, step.at === "choosing"), "program.replace")));
-            else if (chooser === false) card.append(el("p", first ? ELSEWHERE.add : ELSEWHERE.replace, "note", "program-elsewhere"));
-        } else if (step.at === "refused") {
-            const { chosen } = step;
-            const refusal = refusalWords(chosen.problem);
-            card.append(el("p", chosen.name, "file", "program-file"), el("p", refusal.words, "bad", "program-problem"));
-            card.append(actions(button("Choose another file", "program-choose-again", choose, true), button("Cancel", "program-cancel", cancel)), facts([...factsOf(chosen), ...(refusal.inside ? ([["What the check said", refusal.inside]] as [string, string][]) : [])]));
+        const card = el("section", undefined, undefined, "services");
+        card.append(el("h2", "Services"));
+        if (!services.known) {
+            // Whether it runs one cannot be said here: where its program is replaced, and nothing to press.
+            card.append(el("p", "A service makes an account an app: it answers when the account is called.", "note"), el("p", ELSEWHERE, "note", "services-elsewhere"));
+        } else if (!services.runs) {
+            const status = spec(el("p", undefined, undefined, "services-status"), "services.status");
+            status.append(accountName(user), " runs no service.");
+            card.append(status, el("p", "An account that runs a service is an app. Apps are published and kept up to date in the App Store.", "note"));
+            const to = hooks.links.listInStore(user);
+            if (to) card.append(actions(spec(away("List your app in the App Store", to, "services-list", true), "services.none")));
+        } else if (!services.listing) {
+            const status = spec(el("p", undefined, undefined, "services-status"), "services.status");
+            status.append(accountName(user), " runs a service", services.since ? `, since ${dateWords(services.since)}.` : ".");
+            const told = spec(el("div", undefined, "listing unlisted", "services-unlisted"), "services.unlisted");
+            told.append(el("div", "Not listed in the App Store", "card-name"), el("p", "People cannot see what it is, who publishes it or which version runs until it is listed.", "note"));
+            card.append(status, told);
+            const to = hooks.links.listInStore(user);
+            if (to) card.append(actions(spec(away("List it in the App Store", to, "services-list", true), "services.unlisted")));
         } else {
-            const { chosen } = step;
-            const sending = step.at === "sending";
-            const ask = el("p", undefined, undefined, "program-confirm");
-            ask.append(...(first ? [`Add ${chosen.name} as the program of `, accountName(user), "?"] : ["Replace the program of ", accountName(user), ` with ${chosen.name}?`]));
-            card.append(ask);
-            // What the network said of what a program is made of is not a person's to read: it is in Details.
-            const failure = step.at === "failed" ? failureWords(step.reason) : null;
-            card.append(
-                failure
-                    ? el("p", `${first ? "Not added" : "Not replaced"}: ${failure.words}`, "bad", "program-failed")
-                    : el("p", `The file was checked on this device and is a program.${first ? "" : " The one that runs now stops being used."}`, "note", "program-checked"),
-            );
-            card.append(
-                actions(
-                    button(sending ? (first ? "Adding…" : "Replacing…") : step.at === "failed" ? "Try again" : first ? "Add program" : "Replace program", "program-confirm-replace", () => replace(chosen), true, sending),
-                    button("Cancel", "program-cancel", cancel, false, sending),
-                ),
-                facts([...factsOf(chosen), ...(failure?.inside ? ([["What the network said", failure.inside]] as [string, string][]) : [])]),
-            );
+            const { listing } = services;
+            const status = spec(el("p", undefined, undefined, "services-status"), "services.status");
+            status.append(accountName(user), " runs a service", services.since ? `, since ${dateWords(services.since)}.` : ".", " It is part of this app:");
+            card.append(status);
+            const box = spec(el("div", undefined, "listing", "listing"), "services.listing");
+            const head = el("div", undefined, "holder-who");
+            const text = el("div", undefined, "holder-text");
+            const by = el("small", undefined, undefined, "listing-publisher");
+            by.append("By ", accountName(listing.publisher));
+            text.append(el("div", listing.name, "card-name big", "listing-name"), by, el("small", `Version ${listing.version} installed`, undefined, "listing-version"));
+            head.append(picture(listing.icon, listing.name, "icon large"), text);
+            box.append(head, el("p", listing.words, undefined, "listing-words"));
+            const inside = spec(el("div", undefined, "contains", "listing-contains"), "services.contains");
+            inside.append(el("h3", "In this package"));
+            for (const one of listing.contains) {
+                const line = el("div", undefined, "row", "listing-row");
+                line.dataset.account = one.account;
+                const words = el("div");
+                const name = el("div");
+                name.append(accountName(one.account));
+                if (one.account === user) name.append(" ", el("span", "This account", "badge", "listing-this"));
+                words.append(name, el("small", one.words));
+                line.append(words);
+                inside.append(line);
+            }
+            box.append(inside);
+            card.append(box, el("p", "Versions, upgrades and publishing are in the App Store.", "note"), actions(spec(away("Manage in the App Store", listing.manage, "services-manage", true), "services.manage")));
         }
         out.push(card);
 
-        const list = spec(el("section", undefined, undefined, "trusted"), "program.trusted");
-        list.append(el("h2", "Trusted apps"), el("p", "These apps replace the program without asking you each time.", "note"));
+        const list = spec(el("section", undefined, undefined, "trusted"), "services.trusted");
+        list.append(el("h2", "Apps you always trust"), el("p", "These apps update a service of yours without asking you each time.", "note"));
         if (!trusted.length) list.append(el("p", "No app is trusted.", "empty", "trusted-empty"));
         for (const row of trusted) {
             const line = el("div", undefined, "row", "trusted-row");
@@ -1224,7 +971,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             since.append(...(row.account !== user ? ["for ", accountName(row.account), ", "] : []), `since ${dateWords(row.since)}`);
             text.append(name, since);
             const removal = button("Remove", "trusted-remove", () => remove(row), false, removing.has(`${row.account}/${row.app}`));
-            removal.setAttribute("aria-label", `Remove ${row.app} from the trusted apps`);
+            removal.setAttribute("aria-label", `Remove ${row.app} from the apps you always trust`);
             line.append(text, removal);
             list.append(line);
         }
@@ -1232,16 +979,10 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         out.push(list);
         return out;
     };
-    const factsOf = (chosen: Chosen): [string, string][] => [
-        ["File", chosen.name],
-        ["Size", `${sizeWords(chosen.size)} (${chosen.size} bytes)`],
-        ...(chosen.code_hash ? ([["Fingerprint (SHA-256)", fingerprintWords(chosen.code_hash)]] as [string, string][]) : []),
-    ];
 
     const drawTab = (): HTMLElement[] => {
-        if (tab === "program") return drawProgram();
-        if (tab === "security") return security ? drawSecurity(security) : [];
-        if (tab === "authority") return authority ? drawAuthority(authority) : [];
+        if (tab === "services") return drawServices();
+        if (tab === "security") return slots ? drawSlots(slots) : [];
         return drawProfile();
     };
 
@@ -1249,7 +990,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         // What the person is typing in stays theirs: the same field has the focus after the drawing.
         const active = doc.activeElement as HTMLElement | null;
         const focused = active && root.contains(active) && active.dataset.testid ? { testid: active.dataset.testid, at: [...root.querySelectorAll(`[data-testid="${active.dataset.testid}"]`)].indexOf(active) } : null;
-        typed = [];
+        frames = [];
 
         const path = spec(el("nav", undefined, "path", "path"), "page.session");
         path.setAttribute("aria-label", "Where you are");
@@ -1275,7 +1016,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             parts.push(drawRequest(requests.find((r) => r.id === front) ?? requests[0], requests.length));
         } else {
             // A tab the hooks have nothing for is not there: the address may have named it.
-            if ((tab === "security" && security === null) || (tab === "authority" && authority === null)) tab = "profile";
+            if (tab === "security" && slots === null) tab = "profile";
             if (shown() !== session.user) {
                 const back = spec(el("div", undefined, "back", "viewing"), "page.viewing");
                 back.append(sentence(`You are signed in as @${session.user}.`, "note"), button(`Back to ${session.user}`, "back", () => show("", "profile")));
@@ -1301,8 +1042,10 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
     // ------------------------------------------------------------ wiring
     // Subscribe first, then read.
-    const reads: Record<string, () => Promise<void>> = { requests: readRequests, trusted: readTrusted, program: readProgram, profile: readProfile, security: readSecurity, authority: readAuthority };
+    const reads: Record<string, () => Promise<void>> = { requests: readRequests, trusted: readTrusted, services: readServices, profile: readProfile, slots: readSlots };
+    view?.addEventListener("message", heard);
     const stops = [
+        () => view?.removeEventListener("message", heard),
         hooks.onChange((what) => run(reads[what]())),
         hooks.onPresent((request) => {
             front = request;
@@ -1328,16 +1071,6 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     run(
         hooks.network().then((name) => {
             network = name;
-            draw();
-        }),
-    );
-    // Asked once: whether the person can be asked for a file here. No answer is no.
-    run(
-        hooks.chooserOffered().then(
-            (offered) => offered,
-            () => false,
-        ).then((offered) => {
-            chooser = offered;
             draw();
         }),
     );

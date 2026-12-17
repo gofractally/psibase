@@ -11,11 +11,10 @@
 //      a tab the page can say nothing of is not offered, ../SPEC.md);
 //   6. nothing is wider than the window, on any tab;
 //   7. narrow: every control is at least 44 by 44;
-//   8. Program, "Trusted apps": says that no app is trusted;
-//   9. Program: where the person cannot be asked for a file (a page in a browser, today), the page says in one plain
-//      sentence where the program is replaced, in the button's place, and draws no button for it. WITH A FILE (the
-//      file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and the walk says so in a
-//      line of its own: it is done in the terminal (../SPEC.md, `program.replace`);
+//   8. Services, "Apps you always trust": says that no app is trusted;
+//   9. Services: the page says in one plain sentence where a service's program is replaced, and draws no button for
+//      it. WITH A FILE (the file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and
+//      the walk says so in a line of its own: it is done in the terminal (../SPEC.md, `services.replace`);
 //  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of the page.
 //
 // NOT WALKED, and said so in a line of its own: another app asking to replace the program (no app of the network
@@ -316,7 +315,7 @@ await step(`4. Profile says why ${NAME} may act as the account`, async () => {
 let offered = [];
 await step("5. each tab the page offers shows content of its own, in a person's words", async () => {
     offered = (await drawn()).tabs;
-    check(offered.some((t) => t.id === "profile") && offered.some((t) => t.id === "program"), `the tabs are ${offered.map((t) => t.name).join(", ") || "none"}`);
+    check(offered.some((t) => t.id === "profile") && offered.some((t) => t.id === "services"), `the tabs are ${offered.map((t) => t.name).join(", ") || "none"}`);
     const out = [];
     const seen = new Set();
     for (const t of offered) {
@@ -330,7 +329,7 @@ await step("5. each tab the page offers shows content of its own, in a person's 
         check(!built, `the tab ${t.name} says "${built?.[0]}": "${d.panel.slice(Math.max(0, (built?.index ?? 0) - 60), (built?.index ?? 0) + 60)}"`);
         out.push(`${t.name}: ${d.panel.length} characters`);
     }
-    const absent = ["security", "authority"].filter((id) => !offered.some((t) => t.id === id));
+    const absent = ["security"].filter((id) => !offered.some((t) => t.id === id));
     return `${out.join("; ")}${absent.length ? `. NOT OFFERED by the page today: ${absent.join(", ")}` : ""}`;
 });
 
@@ -371,8 +370,8 @@ if (NARROW)
     });
 
 // ------------------------------------------------------------------ 8: trusted apps
-await step('8. Program, "Trusted apps": says that no app is trusted', async () => {
-    await openTab("program");
+await step('8. Services, "Apps you always trust": says that no app is trusted', async () => {
+    await openTab("services");
     const list = await until("the list of trusted apps", async () => {
         const said = await tab.evaluate(() => {
             const box = document.querySelector('[data-testid="trusted"]');
@@ -380,16 +379,16 @@ await step('8. Program, "Trusted apps": says that no app is trusted', async () =
         });
         return said;
     }, 15000);
-    check(list.head === "Trusted apps", `the list is headed "${list.head}"`);
+    check(list.head === "Apps you always trust", `the list is headed "${list.head}"`);
     check(list.rows === 0, `a new account has ${list.rows} trusted app(s)`);
     check(list.empty === "No app is trusted.", `the list says "${list.empty}"`);
     return `"${list.empty}"`;
 });
-notRun('Program, "Remove" of a trusted app, and another app asking to replace the program (Allow / Don\'t allow / Always trust): no app of this network asks for it today, so a new account has nothing to answer and nothing to remove');
+notRun('Services, "Remove" of a trusted app, and another app asking to replace the program (Allow / Don\'t allow / Always trust): no app of this network asks for it today, so a new account has nothing to answer and nothing to remove');
 
 // ------------------------------------------------------------------ 9: the program, and where it is replaced
-await step(`9. Program: where ${NAME} cannot be asked for a file, the page says in one plain sentence where the program is replaced, and draws no button for it`, async () => {
-    await openTab("program");
+await step(`9. Services: the page says ${NAME} in one plain sentence where the program is replaced, and draws no button for it`, async () => {
+    await openTab("services");
     let chooser = false;
     const heard = () => void (chooser = true);
     tab.on("filechooser", heard);
@@ -397,8 +396,8 @@ await step(`9. Program: where ${NAME} cannot be asked for a file, the page says 
         tab.evaluate(() => {
             const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
             const seen = (node) => !!node && node.getClientRects().length > 0;
-            const card = document.querySelector('[data-testid="program"]');
-            const said = card?.querySelector('[data-testid="program-elsewhere"]');
+            const card = document.querySelector('[data-testid="services"]');
+            const said = card?.querySelector('[data-testid="services-elsewhere"]');
             return {
                 card: text(card),
                 said: seen(said) ? text(said) : "",
@@ -406,19 +405,19 @@ await step(`9. Program: where ${NAME} cannot be asked for a file, the page says 
             };
         });
     // (The sentence, or a button: whichever the page draws in that place.)
-    const came = await until("the sentence, or a button, under Program", async () => {
+    const came = await until("the sentence, or a button, under Services", async () => {
         const d = await look();
         return d.said || d.buttons.length ? d : undefined;
     }, 20000);
     tab.off("filechooser", heard);
-    await shot(tab, "program-elsewhere");
-    notRun("step 9 with a file: the person asked for a file, the file shown checked, the confirming press, the program replaced, the passkey's prompts for it: a page in a browser is given no file to choose today (../SPEC.md, program.replace); it is done in the terminal");
-    check(!came.buttons.length, `a button is drawn under Program where no file can be asked for: ${came.buttons.map((b) => `"${b}"`).join(", ")}`);
-    check(/^(Replacing the program|Adding a program) is done from the terminal for now\.$/.test(came.said), `in the button's place the page says "${came.said}"`);
+    await shot(tab, "services-elsewhere");
+    notRun("step 9 with a file: the person asked for a file, the file shown checked, the confirming press, the program replaced, the passkey's prompts for it: a page in a browser is given no file to choose today (../SPEC.md, services.replace); it is done in the terminal");
+    check(!came.buttons.length, `a button is drawn under Services where no file can be asked for: ${came.buttons.map((b) => `"${b}"`).join(", ")}`);
+    check(came.said === "Replacing the program is done from the terminal for now.", `the page says "${came.said}"`);
     const built = BUILT.exec(came.card);
-    check(!built, `THE PAGE SAYS HOW IT IS BUILT under Program: "${came.card}" ("${built?.[0]}")`);
+    check(!built, `THE PAGE SAYS HOW IT IS BUILT under Services: "${came.card}" ("${built?.[0]}")`);
     // (A person can read it where it is: scrolled to, it is in the window.)
-    const line = tab.locator(by("program-elsewhere"));
+    const line = tab.locator(by("services-elsewhere"));
     await line.scrollIntoViewIfNeeded();
     check(inWindow(await line.boundingBox(), tab.viewportSize()), "the sentence is not in the window when scrolled to");
     check(!chooser, "a file chooser opened with nothing pressed");

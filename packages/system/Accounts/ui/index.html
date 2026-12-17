@@ -2,11 +2,11 @@
 <!--
     The Accounts app's own page, served at accounts.<root>: an account, in
     tabs. Profile (who it is, and the accounts it owns or manages), Security
-    (how you sign in to it: passkeys, key type, recovery), Authority (who may
-    act as it: the manager's team and the owner's) and Program (the program
-    it runs, the requests of other apps to replace it, the apps always
-    trusted to). A tab shows only what its hooks can say; one they can say
-    nothing of is not there.
+    (its Owner and its Manager: who or what holds each, a way to change it,
+    and the auth service's own control panel shown in place) and Services
+    (the service it runs as its App Store listing, the requests of other
+    apps to update it, the apps always trusted to). A tab shows only what
+    its hooks can say; one they can say nothing of is not there.
 
     It is a VIEW of the accounts service's client plugin
     (/client/client-plugin.wasm, under the supervisor) through ONE contract,
