@@ -1,0 +1,46 @@
+<!doctype html>
+<!--
+    MOCK — "Choose your key type" (gofractally/psibase#2554). Nothing here is on a chain; there is no back end.
+    Built by ../build.mjs into one folder that opens from disk. Inside #device: Home's dock and its Settings frame
+    (the real dock.css). Outside it (ids mk-…): the mock's own switches and Details.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Mock — choose your key type</title>
+        <link rel="stylesheet" href="assets/product.css" />
+        <link rel="stylesheet" href="assets/mock.css" />
+    </head>
+    <body data-width="wide" data-signed="in" data-view="desk">
+        <div id="mk">
+            <header id="mk-top">
+                <div id="mk-label">Mock — proposed, nothing here is on a chain<small>Home → Settings → Account &amp; keys. Dummy data, no back end.</small></div>
+                <div class="mk-group" id="mk-who" role="group" aria-label="You are"></div>
+                <div class="mk-group" id="mk-built" role="group" aria-label="Pretend all are built"></div>
+                <div class="mk-group" id="mk-fuel" role="group" aria-label="Fuel"></div>
+                <div class="mk-group" id="mk-names" role="group" aria-label="Names"></div>
+                <div class="mk-group" id="mk-scheme" role="group" aria-label="Appearance"></div>
+            </header>
+            <section id="mk-mid">
+                <div id="device">
+                    <header id="top">
+                        <div class="l"><button id="net" class="btn" type="button"></button></div>
+                        <span class="slash" aria-hidden="true">/</span>
+                        <div id="here"></div>
+                        <span class="grow"></span>
+                        <div class="r"><button id="me" class="btn" type="button"></button></div>
+                    </header>
+                    <main id="stage"></main>
+                </div>
+                <div id="mk-details">
+                    <button id="mk-details-sum" type="button" aria-expanded="false" aria-controls="mk-details-body"></button>
+                    <div id="mk-details-body"></div>
+                </div>
+            </section>
+        </div>
+        <script src="assets/hooks.js"></script>
+        <script src="assets/ui.js"></script>
+    </body>
+</html>

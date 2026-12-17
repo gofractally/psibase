@@ -1,0 +1,89 @@
+/* THE MOCK'S OWN SHEET, read after the product's real ones (dock.css, roles.css: copied in at build time, unchanged).
+   `mk-…` is the mock's strip (not the product); `kt-…` is what the proposed key-type cards add to the real Settings. */
+#mk { position: fixed; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+#mk-top { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--line);
+    background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--warn) 16%, var(--bar)) 0 12px, color-mix(in srgb, var(--warn) 8%, var(--bar)) 12px 24px); }
+#mk-label { font-weight: 700; flex: 1 1 220px; min-width: 0; }
+#mk-label small { display: block; font-weight: 400; color: var(--dim); font-size: 12px; }
+.mk-group { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--bar); }
+.mk-lab { padding: 0 9px; color: var(--dim); font-size: 12px; white-space: nowrap; }
+.mk-seg { min-height: 32px; min-width: 40px; padding: 0 10px; border: 0; border-left: 1px solid var(--line); background: none; font: inherit; white-space: nowrap; }
+.mk-seg[aria-pressed="true"] { background: var(--acc); color: var(--on-acc); font-weight: 650; }
+#mk-mid { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+#device { position: relative; transform: translateZ(0); overflow: hidden; min-height: 0; background: var(--bg); }
+#mk-details { border-top: 2px solid var(--line); background: var(--bar); min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+#mk-details.open { height: min(44vh, 340px); }
+#mk-details-sum { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 12px; border: 0; background: none; text-align: left; font: inherit; overflow: hidden; white-space: nowrap; }
+#mk-details-sum .mk-dim { overflow: hidden; text-overflow: ellipsis; }
+#mk-details-body { overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 20px; padding: 0 12px; }
+#mk-details.open #mk-details-body { padding-bottom: 16px; border-top: 1px solid var(--line); }
+.mk-col h3 { margin: 12px 0 6px; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
+.mk-dim { color: var(--dim); }
+#mk pre { margin: 4px 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mk-will pre { border-style: dashed; }
+#mk table { border-collapse: collapse; font-size: 12px; }
+#mk th, #mk td { padding: 3px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; font-weight: 400; }
+#mk thead th, #mk tbody th { color: var(--dim); font-weight: 600; background: var(--bg); }
+#mk td { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+#mk td.mk-ch { background: color-mix(in srgb, var(--warn) 28%, transparent); font-weight: 700; }
+.mk-table { margin: 0 0 10px; overflow-x: auto; }
+.mk-tname { margin-bottom: 3px; color: var(--dim); font-size: 12px; }
+.mk-kv td { font-family: inherit !important; }
+.mk-notes { margin: 8px 0 0; padding-left: 18px; color: var(--dim); }
+@media (max-width: 700px) {
+    #mk-top { padding: 4px 8px; gap: 4px 6px; }
+    #mk-label { flex-basis: 100%; font-size: 12px; }
+    #mk-label small { display: none; }
+    .mk-lab { padding: 0 6px; font-size: 11px; }
+    .mk-seg { min-height: 44px; padding: 0 8px; }
+    #mk-details.open { height: 60vh; }
+    #mk-details-body { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- the cards: one per kind of key; the one chosen is marked as a radio is ---- */
+.kt-cards { display: grid; gap: 8px; }
+.kt-card { position: relative; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+.kt-card.on { border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc); }
+.kt-face { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; padding: 12px 14px 4px; cursor: pointer; }
+.kt-face input { position: absolute; opacity: 0; pointer-events: none; }
+.kt-radio { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; border: 2px solid var(--dim); }
+.kt-card.on .kt-radio { border: 6px solid var(--acc); }
+.kt-face:has(input:focus-visible) .kt-radio { outline: 2px solid var(--acc); outline-offset: 2px; }
+.kt-words { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.kt-words b { font-weight: 650; font-size: 15px; }
+.kt-about { color: var(--dim); }
+.kt-cost { color: var(--warn); }
+.kt-chip { flex: none; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--dim); white-space: nowrap; }
+.kt-chip.use { border-color: var(--ok); color: var(--ok); }
+.kt-card.off { background: none; border-style: dashed; }
+.kt-card.off .kt-face { cursor: default; }
+.kt-card.off .kt-words, .kt-card.off .kt-radio { opacity: .55; }
+.kt-more { padding: 0 14px 0 46px; }
+.kt-more summary { display: inline-flex; align-items: center; min-height: 34px; color: var(--acc); cursor: pointer; list-style: none; }
+.kt-more summary::-webkit-details-marker { display: none; }
+.kt-more dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0 0 8px; }
+.kt-more dt { color: var(--dim); }
+.kt-more dd { margin: 0; overflow-wrap: anywhere; }
+.kt-more p { margin: 0 0 14px; color: var(--dim); }
+#settings .st-pane > .said { margin: 6px 14px 0; }
+#settings .na-refusal, #settings .na-hint { margin: 6px 0 0; }
+#settings .na-hint { padding: 0 14px; }
+/* (The one press stays in reach under six cards: it keeps to the foot of the stage.) */
+.kt-row { position: sticky; bottom: 0; margin: 4px -8px 0; padding: 12px 8px; justify-content: flex-end; background: var(--bg); }
+#settings .st-main { padding-bottom: 12px; }
+.kt-row .press { min-height: 44px; min-width: 120px; font: inherit; font-weight: 600; }
+.kt-row .press:disabled { opacity: .45; cursor: default; }
+[data-inert] { cursor: default; }
+#ax-passkey { position: absolute; z-index: 12; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(10, 14, 20, .5); }
+#ax-passkey .card { width: min(340px, 100%); padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+#ax-passkey p { margin: 0; }
+#ax-passkey .row { margin-top: 12px; justify-content: center; }
+#ax-passkey .press { min-height: 44px; min-width: 88px; font: inherit; font-weight: 600; }
+.ax-pk-ico { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; font-size: 24px; background: var(--hi); }
+body[data-width="narrow"] .kt-face { flex-wrap: wrap; }
+body[data-width="narrow"] .kt-chip { margin-left: 32px; order: 3; font-size: 13px; }
+body[data-width="narrow"] .kt-words b { font-size: 17px; }
+body[data-width="narrow"] .kt-about, body[data-width="narrow"] .kt-cost, body[data-width="narrow"] .kt-more { font-size: 15px; }
+body[data-width="narrow"] .kt-row .press { width: 100%; }
+body[data-width="narrow"] .kt-more summary { min-height: 44px; }
+body[data-width="narrow"] #settings .st-main { padding-bottom: 0; }
