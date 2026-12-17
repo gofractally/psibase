@@ -360,13 +360,15 @@ kind `out-of-fuel`.
   that plugin's id for its record, and holds the caller. The dock puts that app's own approval
   page in a slot of its own; the address is the dock's (the app from the supervisor's word, a
   fixed path, the id, the dock's account) and the dock draws only the bar over it. When the
-  owning plugin says the decision is made the page comes down and the call is answered; if the
-  person closes it, the supervisor is told and the call is answered with the owning app's
-  refusal. One at a time. Nobody navigates.
+  owning plugin says the decision is made the page comes down and the call is answered. If the
+  person closes it, the supervisor only relays the close to the owning plugin and keeps no
+  decision of its own: the call that waited is answered with that PLUGIN's own refusal. One at
+  a time. Nobody navigates. (`Supervisor/ui/src/host/host.ts:1344-1361` at `b2fabdf1a5`, with
+  `dock-present` sent at `:1359`; the release at `:1421-1430`; the close at `:607-617`.)
 - **For a page on a host of its own in a browser, a request made for another app's page
   comes back to that page, with its id.** (This was "in a browser ... always"; it is narrowed
-  by the dock, above.) The user is looking at the asking app's tab, and a page cannot bring
-  another app's page to the front. So there `present`, asked while serving a chain of requests that
+  by the dock, above; `host.ts:1362-1384` at `b2fabdf1a5`.) The user is looking at the asking
+  app's tab, and a page cannot bring another app's page to the front. So there `present`, asked while serving a chain of requests that
   ANOTHER app's page started (the broker's stamp of the origin is not the plugin's own app),
   is never a presentation, whether or not a page of the asked app happens to be open: the
   broker records nothing and holds nothing for it, by any answer of the host or none
@@ -1543,8 +1545,10 @@ On `bytemaster/head` as of 2 December 2026:
   bytes differ from the last), `live::open` and `live::watch` for another module
   (`src/live.rs`); the broker's side for a page (`rust/psibase_broker/src/live.rs`: the app's
   own view only, a query of at most 64 KiB); the browser host (`Supervisor/ui/src/host/host.ts`,
-  at most 64 a page); the page's `clientPlugin().live(...)` (`common-lib/src/client-plugin.ts`,
-  an answer of at most 8 MiB); Home carrying it to the supervisor's frame and back in bytes
+  at most 64 a page); the page's `clientPlugin().live(...)` (`common-lib/src/client-plugin.ts`);
+  an answer of at most 8 MiB (`rust/psibase_client_plugin/src/live.rs:45`, `MAX_ITEM_BYTES`;
+  `common-lib/src/messaging/client-plugin.ts:58` and `Home/ui/src/carry.ts:96`,
+  `LIVE_ITEM_MAX_BYTES`); Home carrying it to the supervisor's frame and back in bytes
   (`Home/ui/src/carry.ts`). The dock's approval slot with the call held (`host.ts`,
   `dock-present` / `dock-dismiss`; `Home/ui/src/main.ts`, "ASKING").
   *On the Profiles branch (`claude/profiles-live`, `b2fabdf1a5`), not on head:* `Live.followed`;
@@ -1552,7 +1556,8 @@ On `bytemaster/head` as of 2 December 2026:
   (`packages/user/Profiles/client-plugin/api/schema.graphql`), `live` and pending state in the
   plugin, the service's public `Changed` event with bounded text and its fold, a page
   (`ui/src/plugin-live.ts`) and a terminal view (`cli-view`) on the same queries, a list form
-  (`profiles(accounts)`), the field `permission(what)` and the method
+  (`profiles(accounts)`; at that commit a miss is not null, which is being corrected before it
+  lands), the field `permission(what)` and the method
   `request_permission(what, why)`. Its page prepares its queries with a Vite plugin of its own
   (`ui/pql-prepared.vite.ts`), which is interim.
   *Not built:* `Mutation` and `Subscription` roots (intents are methods a page calls, in
