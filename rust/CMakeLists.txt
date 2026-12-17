@@ -153,6 +153,13 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-delegate --test logic
 )
 
+# auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
+# `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
+add_test(
+    NAME auth-delg-client-plugin-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-delg-client-plugin
+)
+
 # The exchange's tests that need no chain, run natively: the service's
 # arithmetic, planner and fuzz tests, its query service's, and the crate the
 # service and the client plugin share (Exchange-host-tests); the client
