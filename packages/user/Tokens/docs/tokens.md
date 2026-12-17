@@ -2654,7 +2654,7 @@ Source: `service/src/lib.rs:899`, `core/src/actions.rs:1877`; tests
 
 #### setIcon
 
-`setIcon(token_id: u32, handle: PackageHandle)`
+`setIcon(token_id: u32, handle: 36 bytes)`
 
 **Brief.** Sets the token's icon, or puts another in its place. The icon is the handle of an
 image file in the content store (the Files app, `ipfs`).
@@ -4335,7 +4335,7 @@ name from `holders`. The tag is in decimal digits, 0 for none.
 One address, as the argument `keys` of `addresses` takes it: the token service's own
 `Address`, a scalar of the schema.
 
-| Member | Type | Meaning |
+| Part | Type | Meaning |
 |---|---|---|
 | `trustee` | `AccountNumber` | The account that holds the funds |
 | `beneficiary` | `AccountNumber` | The account they are held for |
@@ -4354,7 +4354,7 @@ Source: `rust/psibase/src/services/tokens.rs:55`; test
 One issuer's name of a token, as the argument `names` of `tokensByName` takes it: the
 token service's own `IssuerName`, a scalar of the schema.
 
-| Member | Type | Meaning |
+| Part | Type | Meaning |
 |---|---|---|
 | `issuer` | `AccountNumber` | The account that issues the token |
 | `name` | `TokenName` | The name it gave the token |
@@ -4376,7 +4376,7 @@ A token's public details.
 | `flags` | `TokenSettings!` | The token's settings (a number): bits, table below |
 | `proxies` | `Proxies!` | The groups of actions the token routes to its issuer's service now (a number): bits, below |
 | `mayProxy` | `Proxies!` | The groups it may still come to route. Same bits. It only loses bits |
-| `cancelled` | a time, nullable | Null while the token is live; or the issuance is cancelled, and this is a time (see below) |
+| `cancelled` | `DateTime` | Null while the token is live; or the issuance is cancelled, and this is a time (see below) |
 | `issuer` | `AccountNumber!` | The account that created the token, for good |
 | `issued` | `Amount!` | What has been issued so far, what was later retired included |
 | `retired` | `Amount!` | What was destroyed: the amount at the retired address |
@@ -4455,11 +4455,11 @@ A token's public totals. Amounts and volumes are in the token's smallest unit.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `transfers` | a 64-bit count | How many movements made the funds another account's (the beneficiary changed) |
+| `transfers` | `UInt64!` | How many movements made the funds another account's (the beneficiary changed) |
 | `volume` | `Volume!` | The sum of the amounts of those movements. It can pass 64 bits |
-| `custodyMoves` | a 64-bit count | How many movements kept the beneficiary and changed the trustee |
+| `custodyMoves` | `UInt64!` | How many movements kept the beneficiary and changed the trustee |
 | `custodyVolume` | `Volume!` | The sum of the amounts of those movements |
-| `holders` | a 32-bit count | The accounts whose own balance of the token is not zero |
+| `holders` | `Int!` | The accounts whose own balance of the token is not zero |
 | `issued` | `Amount!` | Everything ever minted of the token up to the moment the totals are of |
 | `retired` | `Amount!` | Everything ever burned of the token up to that moment |
 | `day` | `Day!` | A day, counted in days since 1 January 1970. See below |
@@ -4500,7 +4500,7 @@ to-address, `d` its beneficiary.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `block` | `EventBlockInfo` | The block the event was in. See [EventBlockInfo](#eventblockinfo-query-type) |
+| `block` | `EventBlockInfo!` | The block the event was in. See [EventBlockInfo](#eventblockinfo-query-type) |
 | `tokenId` | `TokenId!` | The number of the token that moved |
 | `a` | `AccountNumber!` | The trustee of the address the funds left |
 | `b` | `AccountNumber!` | The beneficiary of the address the funds left |
@@ -5784,7 +5784,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2365`;
 
 ##### `decline` (plugin method)
 
-`decline(token: u32, creditor: String, tag: String, memo: String) -> Receipt`
+`decline(token: u32, creditor: String, tag: u64, memo: String) -> Receipt`
 
 The receiver sends a waiting transfer back to its sender.
 
@@ -5806,7 +5806,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2371`;
 
 ##### `cancel` (plugin method)
 
-`cancel(token: u32, debitor: String, tag: String, memo: String) -> Receipt`
+`cancel(token: u32, debitor: String, tag: u64, memo: String) -> Receipt`
 
 The sender takes back a transfer that still waits for its receiver.
 
@@ -6565,7 +6565,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2672`;
 
 ##### `set_up_escrow` (plugin method)
 
-`set_up_escrow(token: u32, beneficiary: String, kind: u8, tag: String, terms: EscrowTerms, order:
+`set_up_escrow(token: u32, beneficiary: String, kind: u8, tag: u64, terms: EscrowTerms, order:
 bool) -> Receipt`
 
 A trustee sets an escrow up before it is funded.
@@ -6676,7 +6676,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2435`;
 
 ##### `withdraw` (plugin method)
 
-`withdraw(token: u32, custodian: String, kind: u8, tag: String, amount: String) -> Receipt`
+`withdraw(token: u32, custodian: String, kind: u8, tag: u64, amount: String) -> Receipt`
 
 Takes an amount out of what a custodian holds for the user, into the user's balance.
 
@@ -7791,7 +7791,7 @@ beneficiary and kind.
 
 Used by: `Address.tag`; the merkle event `proven`; the query scalar `Tag`.
 
-| Member | Type | Meaning |
+| Part | Type | Meaning |
 |---|---|---|
 | (the value) | u64 | The trustee's own number; 0 (`Tag::NONE`) is "no tag", and there is no other "none" |
 
@@ -7863,7 +7863,7 @@ characters `a`-`z`, `0`-`9` and `-`, a letter first, with no two hyphens togethe
 Used by: `setName`, `createNamed`, `getNamed`; a member of `IssuerName` and of the event
 `NameSet`; the query scalar `TokenName`.
 
-| Member | Type | Meaning |
+| Part | Type | Meaning |
 |---|---|---|
 | `value` | u64 | The code of the name's text. 0 is no name, and the service refuses it ("not a token name") |
 
@@ -8147,7 +8147,9 @@ The rules' own constants, as plain bytes, are in `core/src/lib.rs` (`kind`, `ter
 `orders`, `flag`, `token_flag`, `proxy`). The client plugin's API crate keeps plain `u8`
 for these bytes (see Open questions).
 
-Limits:
+#### Limits
+
+The limits of the service and of the wallet's plugin, as constants of the source.
 
 | Constant | Value | Meaning |
 |---|---|---|

@@ -386,7 +386,7 @@ pub mod service {
     /// empty (creating a token is accepting it).
     ///
     /// Emits: `TokenCreated` (public; stored as `tokenLog` kind 0), then
-    /// `Accepted` for the sender (stored as `accepted`).
+    /// `Accepted` for the sender.
     ///
     /// Refused: "precision too large"; "amount must be more than zero"
     /// (`max_issued` 0); "no token numbers left".
@@ -1057,7 +1057,7 @@ pub mod service {
     /// exists (amount 0, deposits by others wait: "ask") and is never
     /// removed again. Accepting twice does nothing and emits nothing.
     ///
-    /// Emits: `Accepted` (stored as `accepted`), to the sender, and to
+    /// Emits: `Accepted`, to the sender, and to
     /// the issuer where the token lets its issuer see all.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "the issuer
