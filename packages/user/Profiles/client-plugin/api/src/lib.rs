@@ -31,18 +31,30 @@
 //!   the request waits in Profiles, the caller is told `needs-user` at
 //!   once, and the question comes up by itself again no sooner than a day
 //!   later. Where the view cannot be presented now, likewise.
-//! - the user's own view: `my_profile`, `save`; what was granted
-//!   (`permissions`, a connection), `grant` and `revoke`; what was refused
-//!   (`declined`, `ask_again`); what waits for a
-//!   decision (`requests`, `pending_request`, `answer_request`).
+//! - the user's own view: `save`, `set_picture`, `remove_picture`;
+//!   `grant` and `revoke`; `ask_again`; `answer_request`.
+//!
+//! WHAT IS READ IS READ LIVE (`live`, the module [`live`]): one prepared
+//! query, answered now and again whenever what it selects changes. The
+//! user's own profile, the apps that were let read, the requests that wait:
+//! all of what Profiles' own views show. Another app's plugin reads the
+//! same way, for its own page: whether it may (`permission`), and the
+//! profiles of the accounts its page shows, in one stream (`profiles`). A
+//! LIVE QUERY NEVER ASKS THE USER ANYTHING: an app that may not read is
+//! told so in the answer, and asks with `request_permission(what, why)`.
 
-use psibase_client_plugin::{interface, Connection, Page};
+use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub mod live;
 
 pub const SERVICE: &str = "profiles";
 
 /// The most accounts one `profiles` call names.
 pub const MAX_PROFILES: usize = 50;
+
+/// The most characters of the `why` of `request_permission`.
+pub const MAX_WHY: usize = 200;
 
 /// What a permission lets an app read.
 pub mod what {
@@ -70,34 +82,6 @@ pub struct Words {
     pub bio: String,
 }
 
-/// A request that waits for the user's decision: an app asked to read
-/// profiles and has no permission. Everything in it is what the plugin
-/// recorded from the broker's word when the app asked.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Asking {
-    pub id: String,
-    /// The app whose plugin asked.
-    pub app: String,
-    /// The app whose view the user was in when it asked.
-    pub origin: String,
-    /// `what::*`
-    pub what: String,
-    /// Whose profile it wanted first.
-    pub account: String,
-    /// When: seconds since 1970.
-    pub asked_at: u64,
-}
-
-/// An app the user let read profiles.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Granted {
-    pub app: String,
-    /// `what::*`
-    pub what: String,
-    /// When: seconds since 1970.
-    pub since: u64,
-}
-
 interface! {
     pub trait Api = "profiles" {
         fn login(user: String, service: String, chain: String);
@@ -121,8 +105,27 @@ interface! {
         /// request, one question, and a refusal is the whole call's.
         fn profiles(accounts: Vec<String>) -> Vec<Profile>;
 
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// request against this plugin's published schema
+        /// ([`live::SCHEMA`]); each item's `answer` is the pql answer to it
+        /// (read with the query's own generated reader). The first comes at
+        /// once; the next whenever what the query selects changed. It asks
+        /// the user nothing, ever. For this app's own view (every field),
+        /// and for another app's plugin on its own page (the fields
+        /// [`live`] says).
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+        /// ANOTHER APP'S PLUGIN ASKS TO READ, in so many words: `what` is a
+        /// [`what`], `why` a sentence for the user (at most
+        /// [`MAX_WHY`] characters), shown with the question in Profiles'
+        /// own view. Answered when the user has decided: done (a dated
+        /// permission is kept), or a failure of the kind `declined` (kept
+        /// too). Until then the caller is told `needs-user`, and the call
+        /// is delivered once more after the decision; the question is
+        /// raised once, as the head of this file says. An open live query
+        /// of the app is answered anew when the decision is made.
+        fn request_permission(what: String, why: String);
+
         // ---- for this app's own view ----
-        fn my_profile() -> Profile;
         /// WHAT THE USER'S OWN PAGE SAVES, IN ONE TRANSACTION. Its id.
         /// One press of Save is one call of this, and one call is one
         /// transaction whatever it changes (an account that acts through
@@ -136,11 +139,13 @@ interface! {
         /// Neither: a failure, and nothing is sent.
         fn save(profile: Option<Words>, provider: Option<String>) -> String;
         /// The user's own picture: one transaction (the service's
-        /// `uploadAvatar`). Its id. `image` is the picture's bytes written
-        /// as base64 (a view has them from a file the user chose; JSON
-        /// carries text), at most 100 KiB of bytes; `content_type` one of
-        /// `image/png`, `image/jpeg`, `image/webp`, `image/gif`.
-        fn set_picture(image: String, content_type: String) -> String;
+        /// `uploadAvatar`). Its id. `image` is the picture's BYTES, at
+        /// most 100 KiB of them; `content_type` one of `image/png`,
+        /// `image/jpeg`, `image/webp`, `image/gif`.
+        fn set_picture(image: Vec<u8>, content_type: String) -> String;
+        /// The user has no picture any more: one transaction (the
+        /// service's `removeAvatar`). Its id.
+        fn remove_picture() -> String;
         /// AN ACCOUNT'S PREFERRED PROVIDER: the origin of the node at which
         /// it can be reached (`https://node.example`), as the account said
         /// it on chain. EMPTY: it has named none (whoever asks then tries
@@ -149,24 +154,14 @@ interface! {
         /// `Profile` was in use by other apps' plugins, so it is a call of
         /// its own and `Profile` is as it was.)
         fn provider(account: String) -> String;
-        /// The apps that were let read profiles.
-        fn permissions(page: Page) -> Connection<Granted>;
         /// Takes an app's permission back: it is asked about again the
         /// next time it wants a profile. No transaction.
         fn revoke(app: String);
         /// Lets an app read profiles without its asking first.
         fn grant(app: String);
-        /// The requests that wait for the user's decision.
-        fn requests(page: Page) -> Connection<Asking>;
-        /// One of them, by its id: what the view shows when the client
-        /// presents it (`present(route, request)`).
-        fn pending_request(id: String) -> Option<Asking>;
         /// The user's decision. The request is done either way; the client
         /// goes back to where the user was.
         fn answer_request(id: String, allow: bool);
-        /// The apps the user said no to: not asked about again until
-        /// `grant` or `ask_again`.
-        fn declined(page: Page) -> Connection<Granted>;
         /// Forgets a no: the app is asked about the next time it wants a
         /// profile.
         fn ask_again(app: String);

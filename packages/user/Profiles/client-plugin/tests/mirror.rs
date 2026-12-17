@@ -5,146 +5,31 @@
 //! missing profile for a minute as before. No node and no broker: a host is
 //! played here, and it counts what it is asked to read.
 
-use profiles_client_plugin::__dispatcher as plugin;
+mod common;
+
+use common::Host;
 use profiles_client_plugin::api::Profile;
-use psibase_client_plugin::envelope::{Envelope, HOST, OK};
-use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::stamp::{Stamp, Stamped};
-use psibase_client_plugin::store::Store;
+use psibase_client_plugin::rt::testing as broker;
 
-const VIEW: &str = "profiles/view";
-
-/// The host: the tables, and a node that answers every read of an
-/// account's profile from `profiles`, as of `block`.
-struct Host {
-    store: Store,
-    /// account -> (display name, bio), as the node has them now.
-    profiles: Vec<(String, String, String)>,
-    /// The accounts that have a picture, as the node has them now.
-    pictures: Vec<String>,
-    block: u32,
-    /// The queries the plugin had the host read.
-    reads: Vec<String>,
-    next: u64,
+trait Reads {
+    fn of(&mut self, account: &str) -> Option<Profile>;
+    fn mine(&mut self) -> Profile;
 }
 
-impl Host {
-    fn start() -> Host {
-        broker::reset();
-        let mut host = Host {
-            store: Store::default(),
-            profiles: Vec::new(),
-            pictures: Vec::new(),
-            block: 40,
-            reads: Vec::new(),
-            next: 10,
-        };
-        broker::login(plugin, "alice", "profiles", "c0ffee");
-        host.serve(None);
-        host
-    }
-
-    fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
-        let mut reply = None;
-        for _ in 0..200 {
-            let out = broker::sent();
-            if out.is_empty() {
-                return reply;
-            }
-            for envelope in out {
-                if request.is_some() && envelope.in_reply_to == request {
-                    reply = Some(envelope);
-                    continue;
-                }
-                if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
-                    continue;
-                }
-                let body = match envelope.method.as_str() {
-                    "table_get" => {
-                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
-                    }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
-                    }
-                    "table_apply" => {
-                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
-                    }
-                    "read" => {
-                        let a: args::read = psio::from_pssz(&envelope.body).unwrap();
-                        let query = String::from_utf8(a.request.body.clone()).unwrap();
-                        let found = self
-                            .profiles
-                            .iter()
-                            .find(|(account, _, _)| query.contains(&format!("\"{account}\"")));
-                        // (As the service answers `avatar(account)`: the picture's path, or empty for none.)
-                        let avatar = self
-                            .pictures
-                            .iter()
-                            .find(|account| {
-                                query.contains(&format!("avatar(account: \"{account}\")"))
-                            })
-                            .map(|account| format!("/avatar/{account}"))
-                            .unwrap_or_default();
-                        let answer = match found {
-                            Some((_, name, bio)) => format!(
-                                r#"{{"data":{{"profile":{{"displayName":"{name}","bio":"{bio}"}},"avatar":"{avatar}"}}}}"#
-                            ),
-                            None => format!(r#"{{"data":{{"profile":null,"avatar":"{avatar}"}}}}"#),
-                        };
-                        self.reads.push(query);
-                        psio::to_pssz(&Stamped {
-                            body: answer.into_bytes(),
-                            block: Some(Stamp {
-                                number: self.block,
-                                id: "ab".repeat(32),
-                            }),
-                        })
-                    }
-                    other => panic!("the plugin asked the host for {other}"),
-                };
-                broker::reply(plugin, envelope.request, OK, body);
-            }
-        }
-        panic!("the plugin never came to rest");
-    }
-
-    /// A request of Profiles' own view; its answer's bytes.
-    fn view(&mut self, method: &str, body: Vec<u8>) -> Vec<u8> {
-        self.next += 1;
-        let request = self.next;
-        let envelope = Envelope {
-            instance: rt::instance(),
-            request,
-            from: VIEW.to_string(),
-            origin: Some("profiles".to_string()),
-            method: method.to_string(),
-            body,
-            ..Envelope::default()
-        };
-        rt::deliver(envelope, plugin);
-        let reply = self.serve(Some(request)).expect("an answer");
-        assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
-        reply.body
-    }
-
-    fn mine(&mut self) -> Profile {
-        psio::from_pssz(&self.view("my_profile", psio::to_pssz(&()))).unwrap()
-    }
-
+impl Reads for Host {
+    /// An account's profile, asked by Profiles' own view.
     fn of(&mut self, account: &str) -> Option<Profile> {
-        psio::from_pssz(&self.view("profile", psio::to_pssz(&(account.to_string(),)))).unwrap()
+        psio::from_pssz(
+            &self
+                .view("profile", psio::to_pssz(&(account.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
     }
 
-    /// The node has this profile from now on (saved elsewhere: the plugin is not told).
-    fn node_has(&mut self, account: &str, name: &str, bio: &str) {
-        self.profiles.retain(|(a, _, _)| a != account);
-        self.profiles
-            .push((account.to_string(), name.to_string(), bio.to_string()));
-        self.block += 1;
+    /// The signed-in user's.
+    fn mine(&mut self) -> Profile {
+        self.of("alice").unwrap_or_default()
     }
 }
 
@@ -228,7 +113,7 @@ fn a_profile_names_a_picture_only_when_the_service_says_the_account_has_one() {
     let mut host = Host::start();
     host.node_has("alice", "Alice", "");
     host.node_has("bob", "Bob", "");
-    host.pictures.push("bob".to_string());
+    host.node.pictures.insert("bob".to_string());
     assert_eq!(host.mine().avatar, "", "no picture: nothing to ask for");
     assert_eq!(
         host.of("bob").map(|p| p.avatar),
@@ -236,10 +121,41 @@ fn a_profile_names_a_picture_only_when_the_service_says_the_account_has_one() {
     );
     // The one query asks for both, of the same account.
     assert!(
-        host.reads[0].contains(r#"profile(account: "alice")"#)
-            && host.reads[0].contains(r#"avatar(account: "alice")"#),
+        host.reads[0].contains(r#"p0: profile(account: "alice")"#)
+            && host.reads[0].contains(r#"a0: avatar(account: "alice")"#),
         "{}",
         host.reads[0]
     );
     assert_eq!(host.reads.len(), 2);
+}
+
+/// A node that is behind answers as of an earlier block than the one the
+/// user's own change was applied in: what it says is dropped, and what is
+/// held (the change) stays.
+#[test]
+fn an_answer_of_an_earlier_block_than_the_users_own_change_does_not_put_the_old_back() {
+    let mut host = Host::start();
+    host.node_has("alice", "Alice", "before");
+    assert_eq!(host.mine().display_name, "Alice");
+    host.view(
+        "save",
+        psio::to_pssz(&(
+            Some(profiles_client_plugin::api::Words {
+                display_name: "Alice B.".to_string(),
+                bio: "after".to_string(),
+            }),
+            None::<String>,
+        )),
+    )
+    .unwrap();
+    // (Applied in block 42. This node still has block 41, and the old words.)
+    host.node.block = 41;
+    broker::advance(61_000);
+    let reads = host.reads.len();
+    assert_eq!(host.mine().display_name, "Alice B.");
+    assert_eq!(host.reads.len(), reads + 1, "it was asked");
+    // The node caught up: its answer stands.
+    host.node_has("alice", "Alice C.", "");
+    broker::advance(61_000);
+    assert_eq!(host.mine().display_name, "Alice C.");
 }
