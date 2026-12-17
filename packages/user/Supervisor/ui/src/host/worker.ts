@@ -4,7 +4,7 @@
 // that user: one set of plugins, one event socket. See remote.ts.
 import { loadBroker, makeDeps } from "./deps";
 import { ClientHost } from "./host";
-import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost } from "./remote";
+import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost, transferOf } from "./remote";
 
 declare const self: SharedWorkerGlobalScope;
 
@@ -58,7 +58,7 @@ const connect = serveHost(
 self.onconnect = (event) => {
     const port = event.ports[0];
     connect({
-        post: (message: FromHost) => port.postMessage(message),
+        post: (message: FromHost) => port.postMessage(message, transferOf(message)),
         onMessage: (handler) => {
             port.onmessage = (e: MessageEvent<ToHost>) => handler(e.data);
         },
