@@ -581,7 +581,8 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     put("appstore/listing.md", "The asking app of Home's own walk. It asks other apps for things so that the walk can see what Home shows.\n");
     put("appstore/img/icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#17594f"/><path d="M20 26h24l-3 20H23z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>\n');
     put("site/index.html", "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");
-    put("site/client/client-plugin.wasm", fs.readFileSync(shopPlugin));
+    // (The plugin stands at the folder's own top, `client/`: a file under `site/client/` never answers, APP.md.)
+    put("client/client-plugin.wasm", fs.readFileSync(shopPlugin));
     P(["files", "upload", "-S", SHOP, folder]);
     P(["files", "deploy", "-S", SHOP, folder]);
     P(["files", "list", "-S", SHOP, folder]);

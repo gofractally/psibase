@@ -105,6 +105,32 @@ add_test(
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
 
+# A package's bytes must not depend on when it was packed: a package is named
+# by the IPFS handle of its file, and the index states it
+# (gofractally/psibase#2563). The packer of the packages CMake makes
+# (libraries/psibase/sdk/pack_psi.py), run twice on the same files staged at
+# different times, in different orders and with different modes, must give
+# the same bytes, with every entry by the one rule stated there.
+# -unit packs a made-up package and needs no build. -package packs a package
+# of the build again from its staging directory, and requires the build's own
+# file to be those bytes too.
+set(pack_psi_test ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/sdk/test/test_pack_psi.py)
+set(pack_psi ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/sdk/pack_psi.py)
+add_test(
+    NAME pack-psi-unit
+    COMMAND ${pack_psi_test} -- ${pack_psi}
+)
+add_test(
+    NAME pack-psi-package
+    COMMAND ${pack_psi_test}
+        --staging $<TARGET_PROPERTY:AuthAny,PSIBASE_PACKAGE_STAGING>
+        --built $<TARGET_PROPERTY:AuthAny,PSIBASE_PACKAGE_FILE>
+        --contents $<TARGET_PROPERTY:AuthAny,PSIBASE_PACKAGE_CONTENTS>
+        -- ${pack_psi}
+    COMMAND_EXPAND_LISTS
+)
+set_tests_properties(pack-psi-unit pack-psi-package PROPERTIES TIMEOUT 300)
+
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.
 set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2
@@ -180,6 +206,20 @@ set_tests_properties(rs-test-broker PROPERTIES TIMEOUT 1200)
 add_test(
     NAME plugin-web-crypto-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p web-crypto
+)
+
+# What auth-delg's plugin decides and packs for an owned account (the roles
+# hook: level, wrap, render), run natively.
+add_test(
+    NAME plugin-auth-delegate-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-delegate --test logic
+)
+
+# auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
+# `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
+add_test(
+    NAME auth-delg-client-plugin-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-delg-client-plugin
 )
 
 # The exchange's tests that need no chain, run natively: the service's

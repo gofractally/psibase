@@ -117,6 +117,9 @@ members = [
     "../system/Accounts/client-plugin",
     "../system/Accounts/client-plugin/api",
     "../system/Accounts/cli-view",
+    # auth-delg's client plugin (packages/system/AuthDelegate): an account owned by the person in use.
+    "../system/AuthDelegate/client-plugin",
+    "../system/AuthDelegate/client-plugin/api",
     "../local/XFiles/wire",
     "../local/XFiles/service",
     "../local/XFiles/client",

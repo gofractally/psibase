@@ -202,6 +202,7 @@ const host = createClientPluginHost(
         rolesWrap: async (origin, account, parent, actions, said) => (await legacySupervisor()).rolesWrap(origin, account, parent, actions, said),
         rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),
         rolesRender: async (origin, action) => (await legacySupervisor()).rolesRender(origin, action),
+        rolesWorking: async (origin, account, action) => (await legacySupervisor()).rolesWorking(origin, account, action),
         rolesAuthOf: async (origin, account) => (await legacySupervisor()).rolesAuthOf(origin, account),
         rolesLevel: async (origin, account, person, atLeast) => (await legacySupervisor()).rolesLevel(origin, account, person, atLeast),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in

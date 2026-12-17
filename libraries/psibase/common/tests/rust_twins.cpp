@@ -622,6 +622,10 @@ namespace
                                         NewAccountMode::requireNew);
       CALL(AuthDelegate, "auth-delg", getOwner, alice);
       CALL(AuthDelegate, "auth-delg", checkOwner, alice);
+      CALL(AuthDelegate, "auth-delg", actAs, alice,
+           std::vector{Action{alice, AccountNumber{"tokens"}, MethodNumber{"credit"}, bytes}});
+      CALL(AuthDelegate, "auth-delg", mayAct, alice, bob);
+      CALL(AuthDelegate, "auth-delg", ownedBy, bob, alice, 64);
 
       // What a boot packs, for services implemented in C++ ...
       using LocalService::XPeers;

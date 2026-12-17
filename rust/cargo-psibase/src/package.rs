@@ -245,8 +245,12 @@ fn add_files<'a>(
     if src.is_file() {
         out.push((service, dest.to_string(), src.to_path_buf()));
     } else if src.is_dir() {
-        for entry in src.read_dir()? {
-            let entry = entry?;
+        // In the order of the names, not the order the file system gives
+        // them in: the archive's bytes, and so the package's handle, must
+        // not depend on where it was built.
+        let mut entries = src.read_dir()?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
             add_files(
                 service,
                 &entry.path(),
@@ -931,6 +935,26 @@ async fn build_packages_together(
 
 #[cfg(test)]
 mod tests {
+
+    // A folder's files are listed in the order of their names at every
+    // depth, whatever order they were made in.
+    #[test]
+    fn data_files_are_listed_in_the_order_of_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("site");
+        for name in ["z.txt", "b/2", "a.txt", "b/10", "Q", "b/1", "c/x/y", "aa"] {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, name).unwrap();
+        }
+        let mut out = Vec::new();
+        super::add_files(psibase::AccountNumber::new(0), &root, "", &mut out).unwrap();
+        let names: Vec<&str> = out.iter().map(|(_, dest, _)| dest.as_str()).collect();
+        assert_eq!(
+            names,
+            ["/Q", "/a.txt", "/aa", "/b/1", "/b/10", "/b/2", "/c/x/y", "/z.txt"]
+        );
+    }
 
     // A `_csp-paths` key that names no file of the site stops the package
     // being built; one that names a file, a folder or a compressed file does not.
