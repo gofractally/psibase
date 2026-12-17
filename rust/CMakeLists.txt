@@ -198,9 +198,17 @@ set_tests_properties(rs-test-signer-loader PROPERTIES TIMEOUT 1200)
 # crate's.
 add_test(
     NAME rs-test-broker
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_broker --lib
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_broker --lib --tests
 )
 set_tests_properties(rs-test-broker PROPERTIES TIMEOUT 1200)
+
+# The client plugin runtime: its unit tests and the tests beside it (messages,
+# the runtime, live queries), run natively.
+add_test(
+    NAME rs-test-client-plugin-runtime
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_client_plugin --lib --tests
+)
+set_tests_properties(rs-test-client-plugin-runtime PROPERTIES TIMEOUT 1200)
 
 # Unit tests of the browser signing plugin, run natively.
 add_test(
