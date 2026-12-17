@@ -152,6 +152,14 @@ pub struct Stream<R> {
 }
 
 impl<R> Stream<R> {
+    /// The items of the request `request`, already sent.
+    pub(crate) fn of(request: u64, decode: fn(&[u8]) -> PsszResult<R>) -> Stream<R> {
+        Stream {
+            request,
+            decode,
+            ended: false,
+        }
+    }
     /// The next item; `None` when the stream has ended. An `Err` is its end
     /// too, with the reason.
     pub fn next(&mut self) -> Next<'_, R> {

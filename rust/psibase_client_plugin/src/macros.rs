@@ -106,6 +106,20 @@ macro_rules! __result {
 /// each incoming request or notification ([`Incoming`](crate::Incoming):
 /// who sent it, the method, the packed arguments) and returns the packed
 /// result.
+///
+/// A module that answers a request more than once ([`live`](crate::live)),
+/// or asks another module such a request, says so first:
+///
+/// ```ignore
+/// export! {
+///     contract: 2,
+///     interfaces: [api::Tag],
+///     tables: [],
+///     dispatch: |message| async move { api_dispatch(&Plugin, &message.method, &message.body).await },
+/// }
+/// ```
+///
+/// Without `contract` a module is of contract 1, as it always was.
 #[macro_export]
 macro_rules! export {
     (
@@ -117,6 +131,46 @@ macro_rules! export {
         pub fn __dispatcher(message: $crate::Incoming) -> $crate::LocalFuture<$crate::Result<::std::vec::Vec<u8>>> {
             ::std::boxed::Box::pin(($dispatch)(message))
         }
+
+        $crate::__export_rest! {
+            contract: $crate::CONTRACT,
+            interfaces: [$($interface),*],
+            tables: [$($table),*],
+        }
+    };
+    (
+        contract: 2,
+        interfaces: [$($interface:ty),* $(,)?],
+        tables: [$($table:ty),* $(,)?],
+        dispatch: $dispatch:expr $(,)?
+    ) => {
+        /// The module's dispatcher, as the runtime takes it: a request the
+        /// client says was withdrawn is the runtime's to drop.
+        pub fn __dispatcher(message: $crate::Incoming) -> $crate::LocalFuture<$crate::Result<::std::vec::Vec<u8>>> {
+            if $crate::live::withdrawn(&message) {
+                return ::std::boxed::Box::pin(async { ::core::result::Result::Ok(::std::vec::Vec::new()) });
+            }
+            ::std::boxed::Box::pin(($dispatch)(message))
+        }
+
+        $crate::__export_rest! {
+            contract: $crate::CONTRACT_STREAMS,
+            interfaces: [$($interface),*],
+            tables: [$($table),*],
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_rest {
+    (
+        contract: $contract:expr,
+        interfaces: [$($interface:ty),*],
+        tables: [$($table:ty),*],
+    ) => {
+        /// The contract this module is of: what its export `contract` says.
+        pub const __CONTRACT: u32 = $contract;
 
         /// The packed schema: the interfaces with their argument lists, and
         /// the tables' row types as `table.<Name>`.
@@ -160,8 +214,8 @@ macro_rules! export {
             // (A build may say another number, for the test of a client
             // refusing a module it does not know: PSIBASE_CLIENT_CONTRACT.)
             match ::core::option_env!("PSIBASE_CLIENT_CONTRACT") {
-                ::core::option::Option::Some(text) => text.parse().unwrap_or($crate::CONTRACT),
-                ::core::option::Option::None => $crate::CONTRACT,
+                ::core::option::Option::Some(text) => text.parse().unwrap_or(__CONTRACT),
+                ::core::option::Option::None => __CONTRACT,
             }
         }
 
