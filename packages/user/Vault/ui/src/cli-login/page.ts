@@ -55,7 +55,7 @@
 //   text), so it is offered only after the delivery was tried, and behind
 //   a warning that says what the text gives away.
 import { accountNumber, bytesToHex, ownerSecret, publicKeyHex, vaultSecretOf } from "../passkey/account-keys";
-import { looksLikeWif, wifDecode, wifEncode } from "../passkey/common-lib";
+import { wifEncode } from "../passkey/common-lib";
 import { accountOfUserId } from "../passkey/labels";
 import { activeKeyOf, adopt } from "../passkey/ops";
 import { Cancelled, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
@@ -142,7 +142,7 @@ let asking = "";
 let passwordWasUsed = false;
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf } = await import("../passkey/fallback");
+    const { secretWithoutPrf, looksLikePassword } = await import("../passkey/fallback");
     return secretWithoutPrf(evidence, {
         keep: () => Promise.reject(new Error("This page does not make passkeys.")),
         ask: () =>
@@ -153,19 +153,13 @@ onPasskeyWithoutSecret(async (evidence) => {
                 const lede = $("pw-lede");
                 $<HTMLInputElement>("pw-name").value = asking;
                 input.value = "";
-                lede.textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}. It is 52 characters and starts with K or L.`;
+                lede.textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}.`;
                 lede.classList.remove("notice");
                 form.onsubmit = (e) => {
                     e.preventDefault();
                     const text = input.value;
-                    let wellFormed = looksLikeWif(text.trim());
-                    try {
-                        if (wellFormed) wifDecode(text.trim());
-                    } catch {
-                        wellFormed = false;
-                    }
-                    if (!wellFormed) {
-                        lede.textContent = `That is not the password this site made for ${asking}. It is 52 characters and starts with K or L. Check the entry for ${asking} in your password manager.`;
+                    if (!looksLikePassword(text)) {
+                        lede.textContent = `That is not the password this site made for ${asking}. Check the entry for ${asking} in your password manager.`;
                         lede.classList.add("notice");
                         input.focus();
                         input.select();
