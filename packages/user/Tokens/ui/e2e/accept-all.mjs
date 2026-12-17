@@ -306,7 +306,7 @@ const until = async (what, fn, ms = T) => {
 
 // ------------------------------------------------------------------ the senders (the command line)
 
-const own = (who) => ({ trustee: who, beneficiary: who, kind: 0, tag: 0 });
+const own = (who) => ({ trustee: who, beneficiary: who, kind: 0, tag: "0" });
 /** `from` sends `to` this many smallest units of `token`, and it WAITS whatever the receiver does with what it is sent (the flag `WAIT`). */
 const sendWaiting = (from, to, token, units, memo) =>
     cli.push([{ sender: from, service: "tokens", method: "transfer", data: { token_id: token, from: own(from), to: own(to), amount: { value: units }, memo, data: "", flags: 2, terms: 0 } }]);

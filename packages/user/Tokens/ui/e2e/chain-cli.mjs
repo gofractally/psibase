@@ -251,7 +251,8 @@ export function findCli(port) {
         }
         return networkToken;
     };
-    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: 0 });
+    // (A tag is a number of 64 bits, which an action's JSON carries as its decimal digits in a text; "0": none.)
+    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
     /**
      * Fuel for an account a script drives, from the treasury: far more than
      * the buffer a sign-up starts with, so that a script that sends hundreds
@@ -268,7 +269,7 @@ export function findCli(port) {
                 sender: "prod",
                 service: "tokens",
                 method: "transfer",
-                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: 0 }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
+                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "0" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
             },
         ]);
     };

@@ -91,7 +91,8 @@ const askService = async (query, cookies = []) => {
         data: query,
         maxRedirects: 0,
     });
-    return { status: r.status(), body: (await r.text()).replace(/\s+/g, " ").slice(0, 200) };
+    const whole = await r.text();
+    return { status: r.status(), body: whole.replace(/\s+/g, " ").slice(0, 200), whole };
 };
 
 // ---------------------------------------------------------------------
@@ -635,8 +636,8 @@ await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.
 });
 
 await step("4d", "a token without an icon: the page asks for no image, of the Files host or of its own, and the lettered disc is drawn", a, async (page) => {
-    // (The disc carries the first letter of what the token is called: of its issuer's name of it, "T…".)
-    const fallback = main(page).locator("span[aria-hidden]", { hasText: /^T$/ }).first();
+    // (The disc carries the first letter of the name its issuer gave it, as it is stored: "t…". Nothing is upper-cased.)
+    const fallback = main(page).locator("span[aria-hidden]", { hasText: /^t$/ }).first();
     await fallback.waitFor({ timeout: T });
     const imgs = await main(page).locator('img[data-testid="token-icon-image"], img[src*="/icon/"], img[src*="/ipfs/"]').count();
     if (imgs) throw new Error("an <img> for a token that has no icon");
@@ -647,7 +648,7 @@ await step("4d", "a token without an icon: the page asks for no image, of the Fi
 // A's own files (the Files app), which asks A once to let the wallet keep
 // files there: at the top of the wallet's own host that is one button on the
 // issuer's page, Files' own page, and back.
-await step("4d.1", "A gives the token an icon on Issue: the plugin stores the image in A's files (Files asks A once to allow it) and the page then shows an image whose address is on the Files host, by its content id; nothing is asked of /icon/", a, async (page) => {
+await step("4d.1", "A gives the token an icon on Issue: the plugin stores the image in A's files (Files asks A once to allow it) and the page then shows the image, which is the Files app's file by its content id, asked through the wallet's own host; nothing is asked of /icon/", a, async (page) => {
     // A 1x1 PNG.
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
     const asked = [];
@@ -656,6 +657,22 @@ await step("4d.1", "A gives the token an icon on Issue: the plugin stores the im
         if (to.pathname.startsWith("/icon/")) asked.push(request.url());
     };
     page.on("request", watch);
+    // What was answered for an image of the Files app, wherever it was asked
+    // (through the wallet's own host, or at the Files host, which the node
+    // refuses a page of another app): for the step's words if no image is drawn.
+    const answered = [];
+    const anImage = (address) => {
+        const to = new URL(address);
+        return (to.host === `ipfs.${root}` && to.pathname.startsWith("/ipfs/")) || (to.host === `tokens.${root}` && to.pathname.startsWith("/proxy/ipfs/ipfs/"));
+    };
+    const heard = (response) => {
+        if (anImage(response.url())) answered.push(`${response.status()} ${response.headers()["content-type"] ?? "no type"} ${response.url()}`);
+    };
+    const lost = (request) => {
+        if (anImage(request.url())) answered.push(`failed (${request.failure()?.errorText}) ${request.url()}`);
+    };
+    page.on("response", heard);
+    page.on("requestfailed", lost);
     const card = () => main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`);
     const upload = async () => {
         await nav(page, "Issue");
@@ -669,30 +686,87 @@ await step("4d.1", "A gives the token an icon on Issue: the plugin stores the im
     let allowed = "Files had already let the wallet keep files";
     if (await need.count()) {
         // Files' question, on Files' own page; then back to the wallet.
+        // (Files has not been opened as A in this browser: the sign-in
+        // page asks first which account Files is to see, one press.)
         const sentence = (await need.locator("p").first().innerText()).trim();
         await card().locator('[data-testid="icon-decide"]').click();
-        await page.waitForURL((to) => to.host === `ipfs.${root}`, { timeout: 60000 });
-        await page.getByTestId("approve-yes").click();
+        const yes = page.getByTestId("approve-yes");
+        const asA = page.getByText(`Continue as ${A}`, { exact: true });
+        await Promise.race([yes.waitFor({ timeout: 60000 }), asA.waitFor({ timeout: 60000 })]);
+        const onTheWay = [];
+        if (!(await yes.isVisible()) && new URL(page.url()).host === `supervisor.${root}`) {
+            const says = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+            // (The page names the host without its port.)
+            if (!says.includes(`ipfs.${root.split(":")[0]} will see the account you choose here`)) throw new Error("the sign-in page on the way to Files says: " + says.slice(0, 300));
+            await asA.click();
+            onTheWay.push(`"Continue as ${A}" for ipfs.${root}`);
+        }
+        await page.waitForURL((to) => to.host === `ipfs.${root}` && to.pathname === "/approve.html", { timeout: 60000 });
+        await yes.click();
+        // Files says what was allowed and offers the way back: a link to
+        // the wallet (its front page: the person goes to Issue again).
+        await page.getByText("may keep up to").first().waitFor({ timeout: 60000 });
+        await page.getByRole("link", { name: "Back to @tokens", exact: true }).click();
         await page.waitForURL((to) => to.host === `tokens.${root}`, { timeout: 60000 });
         await upload();
         await done.waitFor({ timeout: 60000 });
-        allowed = `Files asked: "${sentence}"`;
+        allowed = `Files asked: "${sentence}"${onTheWay.length ? ` (on the way to Files: ${onTheWay.join(", ")})` : ""}`;
         a.loads = 0;
     }
-    // The image, on the Files host, by its content id (`b`, then base32).
+    // The image: the Files app's file by its content id (`b`, then base32),
+    // asked through the wallet's own host (`/proxy/ipfs/`: a page of one app
+    // is refused at another app's host, a picture included).
     const image = card().locator('img[data-testid="token-icon-image"]').first();
-    await image.waitFor({ timeout: 60000 });
+    await image.waitFor({ timeout: 60000 }).catch(() => {
+        throw new Error(`no image is drawn for the token on Issue; the Files host answered: ${answered.join("; ") || "nothing was asked of it"}`);
+    });
     const src = await image.getAttribute("src");
-    if (!new RegExp(`^https://ipfs\\.${root.replace(/[.]/g, "\\.")}/ipfs/b[a-z2-7]{58}$`).test(src ?? "")) throw new Error(`the icon's address is ${src}`);
-    await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await image.elementHandle(), { timeout: 60000 });
+    if (!new RegExp(`^https://tokens\\.${root.replace(/[.]/g, "\\.")}/proxy/ipfs/ipfs/b[a-z2-7]{58}$`).test(src ?? "")) throw new Error(`the icon's address is ${src}`);
+    await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await image.elementHandle(), { timeout: 60000 }).catch(() => {
+        throw new Error(`the image at ${src} did not load; answered: ${answered.join("; ") || "nothing"}`);
+    });
+    // (Answered 200 at that address. A file asked by its bare content id has no name to take a type from: the
+    // answer is `application/octet-stream`, which a browser draws in an <img> all the same.)
+    if (!answered.some((line) => line.startsWith("200 ") && line.endsWith(src))) throw new Error(`the image was not answered at its address: ${answered.join("; ")}`);
     // The same image on the token's row of the list.
     await nav(page, "Wallet");
     const onRow = await tokenRow(page, token).locator('img[data-testid="token-icon-image"]').getAttribute("src");
     if (onRow !== src) throw new Error(`the list shows ${onRow}, the issuer's page ${src}`);
     page.off("request", watch);
+    page.off("response", heard);
+    page.off("requestfailed", lost);
     if (asked.length) throw new Error("the page asked the wallet's own site for an icon: " + asked.join(", "));
     return `${allowed}; ${src}; ${await snap(a, "token-icon")}`;
 });
+
+/** Sends from the Send form; afterwards the page is on that token's screen. */
+const send = async (p, to, amount, memo, { link } = {}) => {
+    const page = p.page;
+    if (!link) {
+        await nav(page, "Send");
+        await see(page, "They may need to accept it");
+        // With one token held it is already chosen.
+        if (!(await page.locator("#send-token").innerText()).includes(`${tn(token)}`))
+            await chooseToken(page, page.locator("#send-token"), token);
+        await page.fill("#send-to", to);
+        await page.fill("#send-amount", amount);
+        await page.fill("#send-memo", memo);
+    }
+    const pressed = Date.now();
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+    await main(page).locator('[data-testid="token-balance"]').waitFor({ timeout: T });
+    // From the press to the token's screen with its balance: the push waits for its block (gofractally/psibase#2419).
+    return Date.now() - pressed;
+};
+
+// What the two hold of the first token, in its smallest unit, kept as
+// the steps go; and the same as the wallet writes it.
+const bal = { a: 10000000, b: 0 };
+const amount = (units) => {
+    const text = String(units).padStart(5, "0");
+    return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
+};
 
 await step("3b.0", 'Send\'s "To" is nobody\'s sign-in to a browser (no name, an example as its placeholder, what is said above it), and leaving Send leaves the field: nothing is focused and the field is out of the page', a, async (page) => {
     await nav(page, "Send");
@@ -1222,9 +1296,10 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
 
 // An account's own balance, and what one account holds for another, as
 // the service's actions name them.
-// (A tag is a number of 64 bits; 0: none.)
-const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: 0 });
-const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: 0 });
+// (A tag is a number of 64 bits, which an action's JSON carries as its
+// decimal digits in a text; "0": none.)
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
+const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: "0" });
 const SAVINGS = 16;
 const LOCKED = 17;
 // An escrow's terms (tokens_core::terms): who may take funds out, whether
@@ -1301,7 +1376,7 @@ const cliAccount = (name) => cli.account(name);
     await liveStep("3f.4b", "the custodian holds 3 for B without a tag and 1 with one; B withdraws the tagged one, and exactly that one goes", b, async (page, { reloaded } = {}) => {
         if (!reloaded) {
             move(own(custodian), escrow(custodian, B, SAVINGS), 30000);
-            move(own(custodian), { ...escrow(custodian, B, SAVINGS), tag: TAG }, 10000);
+            move(own(custodian), { ...escrow(custodian, B, SAVINGS), tag: String(TAG) }, 10000);
         }
         await rowFigureIs(held(page, { tag: "0" }), "3.0000");
         const tagged = held(page, { tag: String(TAG) });
@@ -1335,7 +1410,13 @@ const cliAccount = (name) => cli.account(name);
         // carries them in its history event, which the service gives B, the
         // bytes as they were sent, by the escrow's address.
         const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "0") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
-        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.body.slice(0, 300));
+        // (A transfer's data in an answer written as text: the list of its bytes' numbers.)
+        const carried = JSON.stringify(ORDER_PJSON.match(/../g).map((pair) => parseInt(pair, 16)));
+        let stored = [];
+        try {
+            stored = JSON.parse(kept.whole).data.history.edges.map((edge) => JSON.stringify(edge.node.data));
+        } catch {}
+        if (!stored.includes(carried)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.whole.replace(/\s+/g, " ").slice(0, 400));
         await balanceIs(page, amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         return await snap(b, "held-locked");
@@ -1437,10 +1518,15 @@ const cliAccount = (name) => cli.account(name);
         if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
         return file;
     });
-    await step("3s.5", "an address with a token's name in it goes on to the token's number: /token/<issuer>.<name>; and a payment link written by hand names the token by its number", b, async (page) => {
+    // (Two steps where there was one, each asserting what its half did: the address by name is refused by the
+    // wallet's site before the page is ever loaded, and the payment link is not about that.)
+    await step("3s.5", "an address with a token's name in it goes on to the token's number: /token/<issuer>.<name>", b, async (page) => {
         await page.goto(`${APP}/token/${encodeURIComponent(tn(token))}`);
         await page.waitForURL(`${APP}/token/${token}`, { timeout: 60000 });
         await main(page).locator('[data-testid="token-title"]', { hasText: tn(token) }).waitFor({ timeout: T });
+        b.loads = 0;
+    });
+    await step("3s.5b", "a payment link written by hand names the token by its number", b, async (page) => {
         await page.goto(`${APP}/send?to=${issuer}&token=${sym}&amount=1.5&memo=back`);
         await see(page, "This is a payment request", 60000);
         await page.waitForFunction((name) => document.querySelector("#send-token")?.textContent?.includes(name), NAME, { timeout: T });
