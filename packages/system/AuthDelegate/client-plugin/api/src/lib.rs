@@ -3,8 +3,9 @@
 //!
 //! - `new_account(name)`: one transaction of the person's,
 //!   `auth-delg::newAccount(name, owner = the person, requireNew)`. The
-//!   owner is never an argument: a page cannot name another. It is for
-//!   Home's own page ("New account") and nobody else.
+//!   owner is never an argument: a page cannot name another. It is
+//!   answered to this app's own view only, which is how the dock asks for
+//!   Home's "New account"; another app is refused.
 //! - `name_rule()`: the facts of the rule a new name follows, as the
 //!   services enforce it on this path. `new_account` refuses by these same
 //!   facts, before anything is sent.
@@ -51,7 +52,7 @@ interface! {
         fn name_rule() -> NameRule;
         /// Makes the account `name`, owned by the person in use: one
         /// transaction of theirs. Refused, with nothing sent, for a caller
-        /// that is not Home's page, with nobody signed in, for a name the
+        /// that is not this app's own view, with nobody signed in, for a name the
         /// rule does not allow, and while the same name is on its way.
         fn new_account(name: String) -> Created;
     }

@@ -1580,7 +1580,7 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthDelegate.psi
     NAME AuthDelegate
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Auth service that delegates authorization to another account"
+    DESCRIPTION "Auth service that delegates authorization to another account. The owned-account role pieces are an example of how an auth service joins the role system; they are not meant for everyday use."
     SERVICE auth-delg
         SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
         SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm

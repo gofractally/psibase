@@ -4,6 +4,9 @@
 //! `new_account` refuses before it sends is decided from those facts
 //! (`refusal`) and from nothing else, so the page that reads the facts and
 //! the plugin that checks a name cannot disagree.
+//!
+//! The owned-account role pieces are an example of how an auth service
+//! joins the role system; they are not meant for everyday use.
 
 pub use auth_delg_client_api as api;
 
@@ -13,9 +16,6 @@ use psibase_names::account_number_from_str;
 use std::cell::RefCell;
 
 struct AuthDelegate;
-
-/// The app whose page makes an owned account for the person ("New account").
-pub const CREATOR: &str = "home";
 
 /// `accounts::NewAccountMode::requireNew` (Accounts.hpp): a name that
 /// exists is refused by the chain, never matched or kept.
@@ -87,11 +87,22 @@ pub fn refusal(rule: &NameRule, name: &str) -> Option<String> {
     None
 }
 
-/// WHO MAY CALL `new_account`: the page of `CREATOR`. Never a plugin
-/// (Home's own included), never another app's page, and never a page
-/// under another app's chain of requests.
-pub fn may_create(origin: &str, sender: &str) -> bool {
-    origin == CREATOR && envelope::is_view(sender) && envelope::app_of(sender) == CREATOR
+/// WHO MAY CALL `new_account`: THIS APP'S OWN VIEW (`auth-delg/view`),
+/// under this app's own origin. That admits two askers and no more:
+/// auth-delg's own page (it has none today), and the dock asking on the
+/// person's press ("New account" in Home).
+///
+/// A PLUGIN CANNOT TELL THE DOCK FROM ITS OWN PAGE. The dock's one way of
+/// asking a plugin is the broker's `request` (rust/psibase_broker/src/wasm.rs),
+/// which sends the ask as the app's own view (`request_as(&view_address(&app),
+/// &app, ..)`): nothing on it says Home. The dock is trusted to ask only
+/// on the person's press; every ask of a plugin by the dock relies on
+/// that, and so does this.
+///
+/// Another app's page or plugin (Home's plugin included) arrives under
+/// its own name or its own origin, and is refused with nothing sent.
+pub fn may_create(origin: &str, sender: &str, service: &str) -> bool {
+    origin == service && envelope::is_view(sender) && envelope::app_of(sender) == service
 }
 
 /// The packed arguments of `auth-delg::newAccount(name, owner, mode)`:
@@ -121,8 +132,8 @@ impl ApiHandler for AuthDelegate {
     }
 
     async fn new_account(&self, name: String) -> Result<Created> {
-        if !may_create(&host::origin(), &host::sender()) {
-            return Err(Error::new("Only Home may create an account for you here."));
+        if !may_create(&host::origin(), &host::sender(), &host::service()) {
+            return Err(Error::new("Another app may not create an account for you."));
         }
         // THE OWNER IS THE PERSON IN USE, as the host says who that is.
         let owner = host::user();
