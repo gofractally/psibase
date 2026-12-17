@@ -415,6 +415,11 @@ fn an_approval_is_used_once_for_exactly_the_program_that_was_asked_about() {
     assert_eq!(host.dismissed, vec![id.clone()]);
     assert_eq!(host.told, vec![], "this once is no standing trust");
     assert!(host.allowed.is_empty(), "the answer adds nothing by itself");
+    // Decided is decided: it is not listed as waiting, and no second answer makes a once into an always.
+    assert!(host.requests().is_empty());
+    assert!(host.answer(&id, true, true).is_err());
+    assert_eq!(host.told, vec![]);
+    assert_eq!(host.trusted(), vec![]);
 
     // The call, delivered once more: added to the app's transaction, with the word `once`.
     let answer = host.app_sets("appstore", "alice", MODULE).unwrap();
@@ -610,6 +615,7 @@ fn nobody_but_accounts_own_view_decides_and_nobody_but_an_apps_own_plugin_on_its
         ("accounts", "appstore", Some(7)),
         // accounts' own plugin or view on a request another app's view started
         ("appstore", "accounts", Some(7)),
+        ("accounts", "accounts", Some(7)),
         ("appstore", VIEW, None),
         // the host
         ("appstore", HOST, Some(7)),

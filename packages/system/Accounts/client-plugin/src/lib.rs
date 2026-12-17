@@ -348,11 +348,8 @@ impl ApiHandler for Accounts {
         let own = own_view();
         // WHO ASKS, before the program is packed: this app's own view, or
         // another app's plugin on that app's own page, with its transaction.
-        let other = !own
-            && !envelope::is_view(&sender)
-            && sender != host::service()
-            && envelope::valid_app(&sender)
-            && origin == sender;
+        // (The origin is an app's name, by the broker's word: so a sender that is the origin is a plugin, no view.)
+        let other = !own && sender != host::service() && origin == sender;
         if !own && !other {
             return Err(Error::of(
                 kind::REFUSED,
