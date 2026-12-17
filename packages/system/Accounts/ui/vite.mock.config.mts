@@ -30,6 +30,14 @@ const oneFile = (): Plugin => ({
             html = html.replace("</body>", () => `<script>(function () {\n${code}\n})();</script>\n    </body>`);
             delete bundle[name];
         }
+        // The page's one stylesheet goes into the page as well.
+        for (const [name, asset] of Object.entries(bundle)) {
+            if (asset.type !== "asset" || !name.endsWith(".css")) continue;
+            const tag = new RegExp(`[ \\t]*<link[^>]*href="[^"]*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>\\r?\\n?`);
+            if (!tag.test(html)) throw new Error(`the mock's page does not name ${name}`);
+            html = html.replace(tag, () => `        <style>\n${String(asset.source)}</style>\n`);
+            delete bundle[name];
+        }
         page.source = html;
     },
 });
