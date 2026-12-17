@@ -514,15 +514,24 @@ await step("11. Home's Appearance is the page's: Dark, then Light, each after a 
 //   a. the account of this walk signs a terminal in through the browser (the Vault's cli-login page), with a scratch
 //      clpsi home of the probe's own (never ~/.clpsi);
 //   b. `clpsi open profiles --headless --size 120x30 --keys "until:Your_profile dump"`: the screen has "Your
-//      profile", "Display name  <the name saved in step 5>", "Picture        (none)", and no word of BUILT;
+//      profile", "Display name  <the name saved in step 5>", "Picture        (none)   (c: choose one — PNG, JPEG, WebP
+//      or GIF, at most 100 KiB)", and no word of BUILT;
 //   c. LIVE, the browser to the terminal: with the view open (`--keys "until:Your_profile dump wait:20000 dump"`),
 //      the name is changed and saved on the page meanwhile; the second dump has the new name, and no key was sent
 //      to the terminal between the dumps;
 //   d. LIVE, the terminal to the browser: `--keys "until:Your_profile e …the edit's keys… Enter until:Saved dump"`;
 //      the first dump after Enter has "(saving…)" on the heading; the page open in the browser shows the new name
 //      with its mark (step 6's) still there;
-//   e. a picture set on the page shows as "Picture        yes" in the open view, and `p` there removes it: the page's
-//      letter is back without a reload;
+//   e. a picture set on the page shows as "Picture        yes   (c: choose another, p: remove it)" in the open view,
+//      and `p` there removes it: the page's letter is back without a reload;
+//   g. a picture CHOSEN IN THE TERMINAL: `c` opens clpsi's own chooser of files (rust/clpsi/src/files.rs; headless:
+//      the file the probe names for the next chooser), the plugin reads the file from the host, and the view says
+//      "Your picture was set"; the page open in the browser shows the picture without a reload. A file that is no
+//      picture: "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image."; one over 100 KiB: "That
+//      file is <n> KiB: a picture is at most 100 KiB."; nothing chosen: "No file was chosen";
+//   h. an app said no to (step for the approval page, "Don't allow") is listed under "Apps you said no to" with its
+//      date; ↓ to it shows "(a: allow, g: ask me again)" on its line; `g` says "<app> is asked about again the next
+//      time it wants to read profiles" and the line goes, on the page's "Apps you said no to" as well;
 //   f. the passkey's prompts in the browser during c to e are counted and printed: none is expected, the terminal's
 //      vault signs.
 for (const part of [
@@ -530,6 +539,8 @@ for (const part of [
     "the terminal view follows a change made in the browser with no key pressed: outline c",
     "a change made in the terminal view shows in the browser's open page: outline d",
     "the picture, set in the browser and removed in the terminal: outline e",
+    "a picture chosen in the terminal with the host's chooser shows in the browser: outline g",
+    "an app said no to is listed in the terminal and asked about again from there: outline h",
 ])
     notRun(part);
 

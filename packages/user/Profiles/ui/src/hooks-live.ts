@@ -30,7 +30,7 @@ export const hooks: ProfilesHooks = {
 
     save: ({ words, provider }) => done(plugin.call("save", { profile: words && { display_name: words.displayName, bio: words.bio }, provider })),
     choosePicture,
-    // (A call's arguments carry a list of bytes as numbers: the picture's bytes, each as it is.)
+    // (The picture's bytes go as bytes: a `Uint8Array` among a call's arguments travels beside them, and is never text or numbers.)
     setPicture: ({ image, contentType }) => done(plugin.call("set_picture", { image, content_type: contentType })),
     removePicture: () => done(plugin.call("remove_picture", {})),
 
