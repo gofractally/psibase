@@ -5,7 +5,7 @@
 //
 // The method and event names and the records are the plugin's
 // (accounts_client_api).
-import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
+import { type ClientPluginState, account, clientPlugin, dock, onlyInHome } from "@psibase/common-lib";
 
 import type { AccountsHooks, Asking, Session, TrustedApp } from "./hooks";
 
@@ -24,7 +24,10 @@ type Events = {
     trust_changed: { app: string };
 };
 
-const plugin = clientPlugin<Methods, Events>();
+// (Made when first asked for: at its own address the page leaves for Home and asks nothing, `home.leaving`.)
+const plugin = () => clientPlugin<Methods, Events>();
+/** Whether the tab is on its way to Home: asked once, as the page starts. */
+let leaving: boolean | undefined;
 const PAGE: Page = { first: 100, after: null, last: null, before: null };
 
 const sessionOf = (state: ClientPluginState): Session => ({
@@ -44,9 +47,9 @@ const unsupported = async (): Promise<never> => {
 };
 
 export const hooks: AccountsHooks = {
-    session: () => sessionOf(plugin.state()),
-    onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
-    network: async () => (await plugin.networkName()).name,
+    session: () => sessionOf(plugin().state()),
+    onSession: (handler) => plugin().onState((state) => handler(sessionOf(state))),
+    network: async () => (await plugin().networkName()).name,
 
     now: () => Math.floor(Date.now() / 1000),
 
@@ -56,7 +59,7 @@ export const hooks: AccountsHooks = {
     // accounts plugin has no call for; a page talks only to its own app's plugin. Until it has, nothing of
     // them is here, and the page shows nothing of them: no Security tab, no listing. (Each is listed,
     // with what it needs, in ui/SPEC.md.)
-    profile: async (name) => ({ account: name, ...(name === plugin.state().user ? { access: "self" as const } : {}) }),
+    profile: async (name) => ({ account: name, ...(name === plugin().state().user ? { access: "self" as const } : {}) }),
     slots: async () => null,
     saveAbout: unsupported,
     authServices: unsupported,
@@ -68,22 +71,35 @@ export const hooks: AccountsHooks = {
     // in the terminal, whose view (../../cli-view) is given the host's file chooser (ui/SPEC.md, `services.replace`).
     services: async () => ({ known: false }),
 
-    requests: async () => (await plugin.call("requests", { page: PAGE })).edges.map((edge) => edge.node),
-    pendingRequest: (id) => plugin.call("pending_request", { id }),
-    answerRequest: async (id, allow, always) => void (await plugin.call("answer_request", { id, allow, always })),
-    trusted: async () => (await plugin.call("trusted", { page: PAGE })).edges.map((edge) => edge.node),
-    distrust: async (name, app) => void (await plugin.call("distrust", { account: name, app })),
+    requests: async () => (await plugin().call("requests", { page: PAGE })).edges.map((edge) => edge.node),
+    pendingRequest: (id) => plugin().call("pending_request", { id }),
+    answerRequest: async (id, allow, always) => void (await plugin().call("answer_request", { id, allow, always })),
+    trusted: async () => (await plugin().call("trusted", { page: PAGE })).edges.map((edge) => edge.node),
+    distrust: async (name, app) => void (await plugin().call("distrust", { account: name, app })),
 
     onChange: (handler) => {
         const stops = [
-            plugin.on("requests_changed", () => handler("requests")),
-            plugin.on("trust_changed", () => handler("trusted")),
+            plugin().on("requests_changed", () => handler("requests")),
+            plugin().on("trust_changed", () => handler("trusted")),
             // Another account, or the plugin started again: everything read is void.
-            plugin.onSession(() => (["requests", "trusted", "services"] as const).forEach(handler)),
+            plugin().onSession(() => (["requests", "trusted", "services"] as const).forEach(handler)),
         ];
         return () => stops.forEach((stop) => stop());
     },
-    onPresent: (handler) => plugin.onPresent((asked) => asked.route === "request" && handler(asked.request)),
+    onPresent: (handler) => plugin().onPresent((asked) => asked.route === "request" && handler(asked.request)),
+
+    // IN HOME (common-lib `dock`, `onlyInHome`): at its own address the tab is handed to Home; in Home's frame who is
+    // signed in is Home's word (the plugin's state says it), a sign-in is asked of Home, and Home names the place.
+    home: {
+        addressing: "path",
+        leaving: () => (leaving ??= onlyInHome()),
+        inside: () => dock.framed,
+        askSignIn: () => dock.round("sign-in"),
+        onPlace: (handler) => {
+            dock.onRoute(handler);
+            return () => dock.onRoute(() => undefined);
+        },
+    },
 
     // (Nothing is known of an account's service here, so the App Store is not offered for it.)
     links: { signIn: () => account.links.signIn(), listInStore: () => "" },

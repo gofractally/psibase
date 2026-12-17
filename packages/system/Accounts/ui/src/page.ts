@@ -145,7 +145,12 @@ type Flow = {
     note: string;
 };
 
-export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "profile", firstAccount = ""): Mounted => {
+/** The address the page writes for a place of its own (place.ts `placeAddress`). `account`: the one shown; `own`: it is the signed-in one. */
+export type WriteAddress = (place: { account: string; own: boolean; tab: Tab }) => string;
+/** After `#`, the signed-in account left out: a page that has no paths of its own (the mock). */
+export const byFragment: WriteAddress = (place) => `#${place.account && !place.own ? `${place.account}/` : ""}${place.tab}`;
+
+export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "profile", firstAccount = "", write: WriteAddress = byFragment): Mounted => {
     const doc = root.ownerDocument;
     const view = doc.defaultView;
     // ---------------------------------------------------------- the state
@@ -247,7 +252,7 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
 
     /** The tabs there are: one whose hooks cannot say anything is not among them. */
     const tabs = (): Tab[] => TABS.filter((name) => (name === "security" ? !!slots : true));
-    const address = () => view?.history.replaceState(null, "", `#${viewing && viewing !== session.user ? `${viewing}/` : ""}${tab}`);
+    const address = () => view?.history.replaceState(null, "", write({ account: shown(), own: shown() === session.user, tab }));
     const openTab = (name: Tab) => {
         tab = name;
         // The address names the tab, so that it can be linked and comes back on a reload.
@@ -1009,7 +1014,8 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         else if (!session.user) {
             const card = el("section", undefined, undefined, "signed-out");
             card.append(el("h2", "Accounts"), el("p", "Sign in to see your account."));
-            card.append(actions(link("Sign in", hooks.links.signIn(), "sign-in")));
+            // INSIDE HOME THE PAGE HAS NO SIGN-IN OF ITS OWN: Home is asked, and signs the person in for every app.
+            card.append(actions(hooks.home.inside() ? button("Sign in", "sign-in", () => hooks.home.askSignIn(), true) : link("Sign in", hooks.links.signIn(), "sign-in")));
             parts.push(card);
         } else if (requests.length) {
             // A request waits: it is the one thing on the page until it is answered.

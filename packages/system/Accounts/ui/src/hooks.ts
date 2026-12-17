@@ -157,6 +157,9 @@ export type Slots = {
 /** What became of a change: done, or (false) it waits for the others who own the account. */
 export type Outcome = { applied: boolean };
 
+/** How an address names an account and a tab (`AccountsHooks.home.addressing`). */
+export type Addressing = "path" | "fragment";
+
 export type Changed = "requests" | "trusted" | "services" | "profile" | "slots";
 
 export interface AccountsHooks {
@@ -197,7 +200,28 @@ export interface AccountsHooks {
     /** Another app's request is to be shown now (its id). Returns the stop. */
     onPresent(handler: (request: string) => void): () => void;
 
+    /**
+     * THE PAGE AND HOME. An app is used in Home, never at its own address: Home shows this page in its frame, says
+     * who is signed in, and is the one that signs anybody in.
+     */
+    home: {
+        /**
+         * How the page's address names the account and the tab: by its path (`/<account>/<tab>`, which is
+         * `/@accounts/<account>/<tab>` of Home's address), or by what follows `#` (the mock: one file, opened from disk).
+         */
+        addressing: Addressing;
+        /** The page is at its own address on a network and the tab is on its way to Home: nothing is drawn or asked. */
+        leaving(): boolean;
+        /** The page is shown inside Home. It then has NO SIGN-IN OF ITS OWN: Home is asked (`askSignIn`). */
+        inside(): boolean;
+        /** Home is asked to sign somebody in. */
+        askSignIn(): void;
+        /** Home names another place of this page (Back, a link from another app): its path. Returns the stop. */
+        onPlace(handler: (path: string) => void): () => void;
+    };
+
     links: {
+        /** The sign-in page, for a page that is not inside Home (`home.inside`). */
         signIn(): string;
         /** Where an account's service is listed in the App Store; "": that cannot be offered here. */
         listInStore(account: string): string;

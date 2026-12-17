@@ -11,11 +11,21 @@ import type { Asking } from "./hooks";
 import { AUTH_SERVICES, type DummyOptions, always, makeDummy, question, sampleWorld } from "./hooks-dummy";
 import { SPEC, markWords, specMarkdown, specOf, under } from "./spec-status";
 import { buildView, mark, markAlways } from "./spec-view";
+import { placeAddress, placeEvent, placeNamed, placeOfPath } from "./place";
 import { ELSEWHERE, PANEL_ALLOW, PANEL_HEIGHT, PANEL_SANDBOX, type Tab, cleanName, fingerprintWords, mount, panelHeight, sizeWords } from "./page";
 
 // The live hooks, with the node's library answered here: who is signed in, and nothing else.
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => "https://x/sign-in" } },
+    // (The page in Home: the test says whether it is framed there, and hears what it asks of Home.)
+    onlyInHome: () => inHome.leaving,
+    dock: {
+        get framed() {
+            return inHome.framed;
+        },
+        round: (want: string) => void inHome.asked.push(`round ${want}`),
+        onRoute: (handler: (path: string) => void) => void (inHome.route = handler),
+    },
     clientPlugin: () => ({
         state: () => ({ status: "live", user: "alice1", reason: "" }),
         onState: () => () => {},
@@ -27,6 +37,9 @@ vi.mock("@psibase/common-lib", () => ({
         callAs: async () => "",
     }),
 }));
+
+/** What the node's library says of Home, and what the live hooks asked of it (hoisted: the mock above reads it). */
+const inHome = vi.hoisted(() => ({ leaving: false, framed: false, asked: [] as string[], route: undefined as ((path: string) => void) | undefined }));
 
 const at = (testid: string, within: ParentNode = document) => within.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
 const all = (testid: string, within: ParentNode = document) => [...within.querySelectorAll<HTMLElement>(`[data-testid="${testid}"]`)];
@@ -890,5 +903,101 @@ describe("the words", () => {
         expect(question("{app}", "{account}")).toBe("Allow {app} to replace the program of {account}?");
         expect(api).toContain('format!("Always trust {app} for this")');
         expect(always("{app}")).toBe("Always trust {app} for this");
+    });
+});
+
+describe("the page in Home: an app is used in Home, never at its own address", () => {
+    beforeEach(() => {
+        document.body.innerHTML = '<main id="page"></main>';
+        Object.assign(inHome, { leaving: false, framed: false, asked: [], route: undefined });
+    });
+
+    it("INSIDE HOME THE PAGE STARTS NO SIGN-IN OF ITS OWN: nobody signed in, its one action asks Home, and no link leads to a sign-in page", async () => {
+        const { dummy, press } = await open({ user: "", insideHome: true });
+        expect(primaries()).toEqual(["sign-in"]);
+        expect(at("sign-in")!.tagName).toBe("BUTTON");
+        expect(at("sign-in")!.textContent).toBe("Sign in");
+        expect(document.querySelector("#page a")).toBeNull();
+        expect(dummy.did).toEqual([]);
+        await press("sign-in");
+        expect(dummy.did).toEqual(["ask Home to sign in"]);
+    });
+    it("not inside Home (the mock, a page with no network above it): the sign-in page's own link, and Home is asked nothing", async () => {
+        const { dummy } = await open({ user: "" });
+        expect(at("sign-in")!.tagName).toBe("A");
+        expect(at("sign-in")!.getAttribute("href")).toBe("#sign-in");
+        expect(dummy.did).toEqual([]);
+    });
+
+    it("THE LIVE HOOKS: inside Home is the dock's word, the sign-in is a round asked of Home, and Home's place is heard", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        expect(live.home.addressing).toBe("path");
+        expect(live.home.inside()).toBe(false);
+        inHome.framed = true;
+        expect(live.home.inside()).toBe(true);
+        live.home.askSignIn();
+        expect(inHome.asked).toEqual(["round sign-in"]);
+        const heard: string[] = [];
+        live.home.onPlace((path) => heard.push(path));
+        inHome.route!("/acme24/security");
+        expect(heard).toEqual(["/acme24/security"]);
+    });
+
+    it("THE ADDRESS NAMES THE ACCOUNT AND THE TAB BY ITS PATH (`/@accounts/<account>/<tab>` of Home's address)", () => {
+        const path = (pathname: string) => placeNamed({ pathname, hash: "#services" }, "path");
+        expect(path("/alice1/security")).toEqual({ account: "alice1", tab: "security" });
+        expect(path("/alice1/services/")).toEqual({ account: "alice1", tab: "services" });
+        expect(path("/alice1")).toEqual({ account: "alice1", tab: "profile" });
+        expect(path("/alice1/nosuchtab")).toEqual({ account: "alice1", tab: "profile" });
+        // (The signed-in account's own: a tab alone, or nothing.)
+        expect(path("/security")).toEqual({ account: "", tab: "security" });
+        expect(path("/")).toEqual({ account: "", tab: "profile" });
+        // (A name is put right as a typed one is: nothing else of an address becomes an account.)
+        expect(path("/Alice1/profile").account).toBe(cleanName("Alice1"));
+        expect(placeOfPath("/acme24/security?x=1#y")).toEqual({ account: "acme24", tab: "security" });
+        expect(placeAddress("path", { account: "alice1", own: true, tab: "security" })).toBe("/alice1/security");
+        expect(placeAddress("path", { account: "acme24", own: false, tab: "profile" })).toBe("/acme24/profile");
+        expect(placeAddress("path", { account: "", own: true, tab: "profile" })).toBe("/profile");
+        expect(placeEvent("path")).toBe("popstate");
+    });
+    it("the mock, one file from disk, names them after `#`, the signed-in account left out", () => {
+        expect(placeNamed({ pathname: "/some/folder/index.html", hash: "#acme24/security" }, "fragment")).toEqual({ account: "acme24", tab: "security" });
+        expect(placeNamed({ pathname: "/x", hash: "#services" }, "fragment")).toEqual({ account: "", tab: "services" });
+        expect(placeNamed({ pathname: "/x", hash: "" }, "fragment")).toEqual({ account: "", tab: "profile" });
+        expect(placeAddress("fragment", { account: "alice1", own: true, tab: "security" })).toBe("#security");
+        expect(placeAddress("fragment", { account: "acme24", own: false, tab: "profile" })).toBe("#acme24/profile");
+        expect(placeEvent("fragment")).toBe("hashchange");
+    });
+    it("the page writes its own place by the address it was given to write: a tab pressed, another account shown", async () => {
+        window.history.replaceState(null, "", "/");
+        const dummy = makeDummy();
+        const page = mount(document.getElementById("page")!, dummy, "profile", "", (place) => placeAddress("path", place));
+        await page.idle();
+        at("tab-services")!.click();
+        await page.idle();
+        expect(`${window.location.pathname}${window.location.hash}`).toBe("/alice1/services");
+        page.show("teaparty3", "security");
+        await page.idle();
+        expect(`${window.location.pathname}${window.location.hash}`).toBe("/teaparty3/security");
+        expect(words("profile-name") ?? words("path")).toContain("teaparty3");
+        page.stop();
+        window.history.replaceState(null, "", "/");
+    });
+
+    // The page's entry (main.ts), read as text: what runs as the file is loaded.
+    const main = fs.readFileSync(path.resolve(__dirname, "main.ts"), "utf8");
+    const atLoad = main.split("\n").filter((line) => /^\S/.test(line) && !/^(import |\/\/|\}|\);)/.test(line));
+    it("AT ITS OWN ADDRESS NOTHING OF THE PAGE RUNS: the one statement at load asks whether the tab is leaving for Home", () => {
+        expect(atLoad).toEqual(["const start = () => {", "if (!hooks.home.leaving()) start();"]);
+        expect(main).not.toMatch(/common-lib|signIn|location\.(assign|replace|href\s*=)/);
+    });
+    it("the live hooks ask the node's library that once, before the plugin is made, and hand the tab over by it", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        const live_ = fs.readFileSync(path.resolve(__dirname, "hooks-live.ts"), "utf8");
+        // (Nothing is connected as the file is read: the plugin is made when first asked for.)
+        expect(live_).toContain("const plugin = () => clientPlugin<Methods, Events>();");
+        expect(live_).not.toMatch(/^const \w+ = clientPlugin</m);
+        inHome.leaving = true;
+        expect(live.home.leaving()).toBe(true);
     });
 });

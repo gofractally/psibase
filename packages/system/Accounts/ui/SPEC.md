@@ -190,7 +190,7 @@ something the item it names needs before it can be real (the embedded control pa
 
 | Screen | Item | Class | Needs | Hooks | Evidence |
 |---|---|---|---|---|---|
-| Page | Who is signed in, the network's name, Sign in, the time (`page.session`) | a: works today |  | `session`, `onSession`, `network`, `links`, `now` | packages/system/Accounts/ui/src/hooks-live.ts (common-lib's clientPlugin: state, onState, networkName) |
+| Page | Who is signed in, the network's name, Sign in, the time (`page.session`) | a: works today |  | `session`, `onSession`, `network`, `links`, `now`, `home` | packages/system/Accounts/ui/src/hooks-live.ts (common-lib's clientPlugin: state, onState, networkName; in Home: common-lib's dock and onlyInHome) |
 | Page | Showing another account you may act as, and Back to your own (`page.viewing`) | c: needs chain support: an owner slot and a manager slot on the account | Follows 'Accounts this account owns or manages' (profile.related): the page itself is done. |  | packages/system/Accounts/include/services/system/Accounts.hpp:29-50 (the account row: accountNum, authService, authSequence, txSequence; ONE auth service, no owner, no manager) |
 | Profile | The account's name and initial (`profile.name`) | a: works today |  | `profile` | packages/system/Accounts/ui/src/hooks-live.ts (profile: the name asked for) |
 | Profile | "You can act as this account because you are signed in as it" (`profile.access.self`) | a: works today |  | `profile` | packages/system/Accounts/ui/src/hooks-live.ts (profile: access is 'self' where the name is the session's) |

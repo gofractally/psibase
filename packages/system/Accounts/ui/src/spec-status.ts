@@ -76,8 +76,8 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["session", "onSession", "network", "links", "now"],
-        evidence: [`${LIVE} (common-lib's clientPlugin: state, onState, networkName)`],
+        hooks: ["session", "onSession", "network", "links", "now", "home"],
+        evidence: [`${LIVE} (common-lib's clientPlugin: state, onState, networkName; in Home: common-lib's dock and onlyInHome)`],
     },
     {
         id: "page.viewing",

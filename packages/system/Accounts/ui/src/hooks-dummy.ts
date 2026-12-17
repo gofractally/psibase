@@ -190,6 +190,8 @@ export type DummyOptions = {
     /** The control panel of a service for an account: where it is. (The mock gives sample panels.) */
     panel?: (service: string, account: string) => Panel;
     links?: Partial<AccountsHooks["links"]>;
+    /** The page is shown inside Home (it then asks Home for a sign-in). */
+    insideHome?: boolean;
 };
 
 /** The dummy, and what a test or the mock does to it from outside the page. */
@@ -230,6 +232,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const sessionHandlers = new Set<(session: Session) => void>();
     const changeHandlers = new Set<(what: Changed) => void>();
     const presentHandlers = new Set<(request: string) => void>();
+    const placeHandlers = new Set<(path: string) => void>();
     const listen = <T>(set: Set<T>, handler: T) => {
         set.add(handler);
         return () => void set.delete(handler);
@@ -375,6 +378,14 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
 
         onChange: (handler) => listen(changeHandlers, handler),
         onPresent: (handler) => listen(presentHandlers, handler),
+        // (The mock is one file opened from disk: its address names a place after `#`, and no Home shows it.)
+        home: {
+            addressing: "fragment",
+            leaving: () => false,
+            inside: () => options.insideHome === true,
+            askSignIn: () => void did.push("ask Home to sign in"),
+            onPlace: (handler) => listen(placeHandlers, handler),
+        },
         links: { signIn: () => "#sign-in", listInStore: (account) => `https://appstore.psinet.example/publish/${account}`, ...options.links },
 
         appAsks: (app, account, size = 48_211) => {
