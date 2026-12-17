@@ -4,7 +4,7 @@ import { AccountName } from "@/components/account-name";
 import { TicketCard } from "@/components/ticket-card";
 
 import { useTicket } from "@/hooks/use-escrow";
-import { type Ticket, amountText } from "@/lib/deal";
+import { type Ticket, amountText, ticketNumber } from "@/lib/deal";
 import { type Line } from "@/lib/queries";
 
 const STEPS: Record<string, string> = {
@@ -62,7 +62,7 @@ export const TicketPage = () => {
     const { id = "" } = useParams();
     const { data, isPending, error } = useTicket(id);
 
-    if (!/^[0-9a-f]{32}$/.test(id)) return <p data-testid="no-ticket">This is not a ticket&apos;s id.</p>;
+    if (ticketNumber(id) === null) return <p data-testid="no-ticket">This is not a ticket&apos;s number.</p>;
     if (isPending) return <p className="text-muted-foreground">Reading the ticket…</p>;
     if (error)
         return /being built/.test(error.message) ? (

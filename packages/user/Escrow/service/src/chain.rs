@@ -2,10 +2,10 @@
 //! token service asked as the escrow, and the events.
 
 use crate::tables::*;
-use crate::{id_text, ui};
+use crate::ui;
 use escrow_core::{Account, Addr, Amount, Chain, Event, Look, Result, Ticket, Tid};
 use event_wire::{Audience, Kind};
-use psibase::services::tokens::{Address, Wrapper as Tokens};
+use psibase::services::tokens::{self, Address, Tag, Terms, TransferFlags, Wrapper as Tokens};
 use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
@@ -19,21 +19,17 @@ fn address(a: &Addr) -> Address {
     Address {
         trustee: n(a.trustee),
         beneficiary: n(a.beneficiary),
-        kind: a.kind,
-        tag: if a.tag == 0 {
-            String::new()
-        } else {
-            id_text(a.tag)
-        },
+        kind: tokens::Kind(a.kind),
+        tag: Tag(a.tag),
     }
 }
 
 fn row(t: &Ticket) -> TicketRow {
     TicketRow {
-        id_hi: (t.id >> 64) as u64,
-        id_lo: t.id as u64,
+        id: t.id,
         token: t.token,
         buyer: n(t.buyer),
+        seed: t.seed,
         seller: n(t.seller),
         agent: n(t.agent),
         expires: t.expires,
@@ -48,9 +44,10 @@ fn row(t: &Ticket) -> TicketRow {
 
 pub fn ticket(r: &TicketRow) -> Ticket {
     Ticket {
-        id: (u128::from(r.id_hi) << 64) | u128::from(r.id_lo),
+        id: r.id,
         token: r.token,
         buyer: r.buyer.value,
+        seed: r.seed,
         seller: r.seller.value,
         agent: r.agent.value,
         expires: r.expires,
@@ -66,9 +63,16 @@ pub fn ticket(r: &TicketRow) -> Ticket {
 fn index(t: &Ticket) -> [ByPartyRow; 3] {
     t.parties().map(|account| ByPartyRow {
         account: n(account),
-        id_hi: (t.id >> 64) as u64,
-        id_lo: t.id as u64,
+        id: t.id,
     })
+}
+
+fn by_seed(t: &Ticket) -> BySeedRow {
+    BySeedRow {
+        creator: n(t.buyer),
+        seed: t.seed,
+        id: t.id,
+    }
 }
 
 fn stream(audience: &Audience, index: u8, data: &[u8]) {
@@ -90,10 +94,19 @@ impl Chain for OnChain {
         let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
         (micros / 1_000_000) as u32
     }
-    fn ticket(&self, id: u128) -> Option<Ticket> {
+    fn count(&self) -> u64 {
+        CountTable::new()
+            .get_index_pk()
+            .get(&())
+            .map_or(0, |row| row.count)
+    }
+    fn set_count(&mut self, count: u64) {
+        CountTable::new().put(&CountRow { count }).unwrap();
+    }
+    fn ticket(&self, id: u64) -> Option<Ticket> {
         TicketTable::new()
             .get_index_pk()
-            .get(&((id >> 64) as u64, id as u64))
+            .get(&id)
             .map(|r| ticket(&r))
     }
     fn put_ticket(&mut self, t: &Ticket, opened: bool) {
@@ -103,6 +116,9 @@ impl Chain for OnChain {
             for entry in index(t) {
                 table.put(&entry).unwrap();
             }
+            BySeedTable::with_mode(psibase::KvMode::Write)
+                .put(&by_seed(t))
+                .unwrap();
         }
     }
     fn remove_ticket(&mut self, t: &Ticket) {
@@ -111,6 +127,7 @@ impl Chain for OnChain {
         for entry in index(t) {
             table.remove(&entry);
         }
+        BySeedTable::with_mode(psibase::KvMode::Write).remove(&by_seed(t));
     }
     fn is_agent(&self, account: Account) -> bool {
         AgentTable::new().get_index_pk().get(&n(account)).is_some()
@@ -152,7 +169,7 @@ impl Chain for OnChain {
                 data,
             } => {
                 let e = ui::Stepped {
-                    ticket: id_text(t.id),
+                    ticket: t.id,
                     token: t.token,
                     buyer: n(t.buyer),
                     seller: n(t.seller),
@@ -170,7 +187,7 @@ impl Chain for OnChain {
                 };
                 stream(&Audience::of(&t.readers()), ui::STEPPED, &psio::to_pssz(&e));
                 crate::Wrapper::emit().history().stepped(
-                    e.ticket,
+                    e.ticket as i64,
                     e.token,
                     e.buyer,
                     e.seller,
@@ -191,7 +208,7 @@ impl Chain for OnChain {
                 stream(
                     &Audience::of(&readers),
                     ui::CHANGED,
-                    &psio::to_pssz(&id_text(ticket)),
+                    &psio::to_pssz(&ticket),
                 );
             }
             Event::AgentSet {
@@ -227,7 +244,7 @@ impl Chain for OnChain {
         let row = Tokens::call().getEscrow(token, address(addr));
         Ok(Look {
             amount: row.amount.value,
-            terms: row.terms,
+            terms: row.terms.0,
             exists: row.exists,
         })
     }
@@ -249,8 +266,8 @@ impl Chain for OnChain {
             amount.into(),
             memo,
             data.to_vec(),
-            0,
-            terms,
+            TransferFlags(0),
+            Terms(terms),
         );
         Ok(())
     }

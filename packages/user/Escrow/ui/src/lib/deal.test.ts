@@ -7,13 +7,16 @@ import {
     formatUnits,
     memoBytes,
     newSeed,
+    newestOpened,
     statesOf,
     stepsOf,
     termSeconds,
+    ticketName,
+    ticketNumber,
 } from "./deal";
 
 const ticket = (over: Partial<Ticket> = {}): Ticket => ({
-    id: "000102030405060708090a0b0c0d0e0f",
+    id: "12",
     open: true,
     tokenId: 7,
     buyer: "alice",
@@ -22,6 +25,7 @@ const ticket = (over: Partial<Ticket> = {}): Ticket => ({
     expires: 1000,
     roles: [],
     full: true,
+    seed: 7,
     window: 100,
     releasedAt: 0,
     disputed: false,
@@ -170,6 +174,43 @@ describe("small things", () => {
         expect(newSeed(() => draws.shift()!)).toBe(7);
         expect(newSeed(() => 0xffffffff)).toBe(0xffffffff);
         expect(newSeed(() => -1)).toBe(0xffffffff);
+    });
+    it("a ticket is named by its number: decimal digits, never 0, never hex text", () => {
+        expect(ticketNumber("12")).toBe(12n);
+        expect(ticketNumber("18446744073709551615")).toBe(18446744073709551615n);
+        // Wider than a JSON number holds exactly: the digits are kept.
+        expect(ticketNumber("9223372036854775815")).toBe(9223372036854775815n);
+        for (const bad of [
+            "",
+            "0",
+            "012",
+            "-1",
+            "+1",
+            " 1",
+            "1.0",
+            "1e3",
+            "0x1f",
+            "1f",
+            "000102030405060708090a0b0c0d0e0f",
+            "18446744073709551616",
+            "111111111111111111111",
+        ])
+            expect(ticketNumber(bad), bad).toBeNull();
+        expect(ticketName("12")).toBe("#12");
+    });
+    it("the ticket a buyer just opened is the newest of its own under the seed", () => {
+        const mine = ticket({ id: "12", buyer: "alice", seed: 7 });
+        const later = ticket({ id: "100", buyer: "alice", seed: 7 });
+        const theirs = ticket({ id: "13", buyer: "dave", seed: 7 });
+        const other = ticket({ id: "200", buyer: "alice", seed: 8 });
+        expect(newestOpened([mine, theirs, other], "alice", 7)).toBe(mine);
+        expect(newestOpened([theirs, mine], "dave", 7)).toBe(theirs);
+        // By the number, not by the text: "100" is after "12".
+        expect(newestOpened([later, mine, other], "alice", 7)).toBe(later);
+        expect(newestOpened([mine, later], "alice", 7)).toBe(later);
+        expect(newestOpened([theirs, other], "alice", 7)).toBeNull();
+        expect(newestOpened([ticket({ seed: null })], "alice", 7)).toBeNull();
+        expect(newestOpened([], "alice", 7)).toBeNull();
     });
     it("a memo is counted in bytes", () => {
         expect(memoBytes("abc")).toBe(3);

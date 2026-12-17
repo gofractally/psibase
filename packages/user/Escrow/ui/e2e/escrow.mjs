@@ -301,7 +301,7 @@ const fuelOf = (account) => {
         cli.fuel("vserver");
         readerFunded = true;
     }
-    const address = { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" };
+    const address = { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "0" };
     const trace = JSON.parse(cli.run(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "vserver", service: "tokens", method: "getEscrow", data: { token_id: PSI, address } }])));
     if (trace.error) throw new Error(trace.error);
     let found;
@@ -399,7 +399,7 @@ const openDeal = async (amount, memo, term = null) => {
             words = (await main(page).locator('[data-testid="deal-words"]').innerText()).replace(/\s+/g, " ");
             await page.click('[data-testid="open-deal"]');
         },
-        () => page.waitForURL(/\/ticket\/[0-9a-f]{32}$/, { timeout: 500 }),
+        () => page.waitForURL(/\/ticket\/[1-9][0-9]*$/, { timeout: 500 }),
     );
     const id = page.url().split("/").pop();
     await card(page, id).waitFor({ timeout: T });
@@ -632,7 +632,7 @@ await step("7a", "a stranger to a ticket (the agent, for the never-disputed firs
     await page.goto(`${APP}/ticket/${t1}`);
     await card(page, t1).locator('[data-testid="agent-brief"]').waitFor({ timeout: T });
     await main(page).locator('[data-testid="no-history"]').waitFor({ timeout: T });
-    await page.goto(`${APP}/ticket/${"0".repeat(31)}1`);
+    await page.goto(`${APP}/ticket/999999999`);
     await main(page).locator('[data-testid="no-ticket"]').waitFor({ timeout: T });
 });
 await step("7c", "the buyer looks for funds set aside for the escrow with no deal opened (its own rows, read by the token wallet's plugin): none, every opening was one transaction", m, async (page) => {
