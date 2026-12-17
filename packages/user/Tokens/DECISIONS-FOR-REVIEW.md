@@ -257,9 +257,11 @@ number. It replaced a tag of 16 bytes written as 32 hex digits.
    query sent as text, a cursor such as `7/alice/16/0`) it is its decimal digits; never
    hex, never a name. Not chosen: a text form of its own.
 2. **What a person sees for a tag is the wallet's rule, not the chain's**
-   (`tag_text`, `tag_of_text` in the client API): nothing for 0; the name where the number
-   is exactly a name's code; else the decimal number. So a number that happens to be a
-   name's code is shown as that name whoever made it.
+   (`tag_name`, `tag_text`, `tag_of_text` in the client API): nothing for 0; a name only
+   at the user's own sub-account (trustee and beneficiary the user, type 16 or 17, the tag
+   a name's code); everywhere else the decimal number. So an app's tag (a market, a ticket,
+   a waiting transfer) is never shown as a word, though many small numbers are some word's
+   code. Not chosen: showing every tag that is a name's code as that name.
 3. **A sub-account's name is a name as a token's is** (1 to 18 of `a`-`z`, `0`-`9`, `-`, a
    letter first, no two hyphens together; capitals typed are lower-cased), and its tag is
    the name's 64-bit code. It replaced a name of up to 16 bytes of any text kept as the

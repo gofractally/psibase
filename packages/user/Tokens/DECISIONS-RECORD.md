@@ -737,8 +737,10 @@ icon as a content reference) are his and are not repeated.
 108. **A sub-account's name is a name's 64-bit code.** The wallet's rule, no change on
     the chain: 1 to 18 of `a`-`z`, `0`-`9`, `-`, a letter first, no two hyphens
     together, lower-cased as typed; the tag is `name_to_number(name)`, the coder of a
-    token's name. A tag is shown as nothing (0), as the name it is the code of, or as
-    its decimal number (`tag_text`). It replaced the name's bytes as the tag (up to 16
+    token's name. A tag is shown as nothing (0), as a name only at the user's own
+    sub-account (types 16 and 17, the tag a name's code), and everywhere else as its
+    decimal number (`tag_name`, `tag_text`): an app's tag is that app's number, whatever
+    word it happens to be the code of. It replaced the name's bytes as the tag (up to 16
     bytes of any text). Reverse: small (the wallet's).
 109. **The stored `accepted` history event is removed**, with its two indexes and the
     query `accepted`. Why: who accepted is state (the balance row; the display index

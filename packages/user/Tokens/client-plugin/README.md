@@ -452,12 +452,14 @@ hyphens, starting with a letter, with no two hyphens together (no capitals, spac
 or other characters)`, and for a name of that shape whose code needs more than 64
 bits `that name is too long to store: a name is kept in 64 bits, and this one
 needs more; try a shorter one`. No hash and nothing kept: the name is read back
-from the tag on any device. A TAG IS SHOWN one way everywhere (`tag_text`):
-nothing for 0, the name it is the code of where it is one, else its number in
-decimal digits; a sub-account whose tag is no name's code is listed by those
-digits (`named` false). `tag_of_text` reads the same back (nothing, digits, or a
-name). `name_sub_account(token, name)` only says whether the user has a
-sub-account under that name (by its address); the persistent table `SubName`
+from the tag on any device. A TAG IS SHOWN by one rule everywhere
+(`tag_name(tag, kind, own_pocket)`, `tag_text(..)`, `Address::named_for(user)`):
+nothing for 0; a name ONLY at the user's own sub-account (trustee and beneficiary
+the user, type 16 or 17, the tag a name's code); every other tag (an exchange's
+market, an escrow's ticket, a waiting transfer) as its number in decimal digits. A
+sub-account whose tag is no name's code is listed by those digits (`named` false),
+with the same row buttons. `tag_of_text` reads the same back (nothing, digits, or
+a name). The persistent table `SubName`
 keeps, by tag, the type of a sub-account this device made, so that an emptied one
 that is gone from the chain can be filled again. (It replaced a tag made of the
 name's bytes, up to 16 of any text, and before that a hash of the name; neither is
