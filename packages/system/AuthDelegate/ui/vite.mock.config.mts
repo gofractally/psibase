@@ -2,10 +2,13 @@ import path from "path";
 import { type Plugin, defineConfig } from "vite";
 
 const appDirectory = path.resolve(__dirname);
+// Which page: "New account" (new.html) unless MOCK_PAGE names the other (index.html, the page of the account in
+// use). `yarn mock` builds both, one after the other.
+const PAGE = process.env.MOCK_PAGE ?? "new.html";
 
 // THE MOCK: the same page with the dummy hooks (src/hooks-dummy.ts: sample
 // data in memory, no node, no plugin), built to ONE FILE that opens from
-// disk: mock-dist/index.html.
+// disk: mock-dist/new.html and mock-dist/index.html.
 //
 //   yarn mock        (from this directory)
 //
@@ -17,8 +20,8 @@ const oneFile = (): Plugin => ({
     name: "new-account-mock-one-file",
     enforce: "post",
     generateBundle(_options, bundle) {
-        const page = bundle["index.html"];
-        if (!page || page.type !== "asset") throw new Error("the mock has no index.html");
+        const page = bundle[PAGE];
+        if (!page || page.type !== "asset") throw new Error(`the mock has no ${PAGE}`);
         let html = String(page.source).replace(/^.*data-live.*\r?\n/gm, "");
         for (const [name, chunk] of Object.entries(bundle)) {
             if (chunk.type !== "chunk") continue;
@@ -56,6 +59,6 @@ export default defineConfig({
         minify: false,
         sourcemap: false,
         modulePreload: false,
-        rollupOptions: { input: { main: path.resolve(appDirectory, "index.html") } },
+        rollupOptions: { input: { main: path.resolve(appDirectory, PAGE) } },
     },
 });

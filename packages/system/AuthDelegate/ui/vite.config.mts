@@ -1,5 +1,6 @@
 import path from "path";
 import { defineConfig } from "vite";
+import { pqlPrepared } from "./pql-prepared.vite";
 
 import {
     createPsibaseConfig,
@@ -19,6 +20,7 @@ verifyViteCache(appDirectory);
 // the page asks which.
 export default defineConfig((config) => ({
     plugins: [
+        pqlPrepared(),
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
     ],
@@ -30,7 +32,12 @@ export default defineConfig((config) => ({
         sourcemap: false,
         modulePreload: false,
         rollupOptions: {
-            input: { main: path.resolve(appDirectory, "index.html") },
+            input: {
+                // The page of the account in use (what Home opens for "Sign-in & security").
+                main: path.resolve(appDirectory, "index.html"),
+                // "New account".
+                new: path.resolve(appDirectory, "new.html"),
+            },
         },
     },
 }));

@@ -33,6 +33,9 @@ export type Live<T> = {
     error?: string;
 };
 
+/** The account in use and the account that owns it. */
+export type Ownership = { account: string; owner: string };
+
 /** An account the person owns. `pending`: it is being made, and the network has not confirmed it yet. */
 export type Owned = { account: string; pending: boolean };
 
@@ -72,6 +75,12 @@ export type NewAccountHooks = {
      * ABSENT where nothing answers it: the page then lists none.
      */
     watchOwned?: (onItem: (item: Live<Owned[]>) => void) => () => void;
+
+    /**
+     * THE ACCOUNT'S OWN PAGE (index.html): the signed-in account and who owns it (null: it has no owner), now, and
+     * whenever that changes. ABSENT where nothing answers it: that page then shows the account alone.
+     */
+    watchOwner?: (onItem: (item: Live<Ownership | null>) => void) => () => void;
 
     /**
      * One press of "Create account": the account `name`, owned by whoever is signed in, as one transaction of

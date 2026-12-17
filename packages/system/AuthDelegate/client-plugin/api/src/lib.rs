@@ -9,9 +9,13 @@
 //! - `name_rule()`: the facts of the rule a new name follows, as the
 //!   services enforce it on this path. `new_account` refuses by these same
 //!   facts, before anything is sent.
+//! - `live(query)`: what the account's own page watches (the module
+//!   [`live`]): who owns the signed-in account. For this app's own view.
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub mod live;
 
 pub const SERVICE: &str = "auth-delg";
 
@@ -55,5 +59,10 @@ interface! {
         /// that is not this app's own view, with nobody signed in, for a name the
         /// rule does not allow, and while the same name is on its way.
         fn new_account(name: String) -> Created;
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// request against the schema the plugin publishes
+        /// ([`live::SCHEMA`]); each item's `answer` is the pql answer to
+        /// it. For this app's own view.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
     }
 }

@@ -1634,7 +1634,8 @@ psibase_package(
     SERVICE auth-delg
         SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
         SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm
-        # "New account" (auth-delg.<network>/, packages/system/AuthDelegate/ui: a view of the client plugin),
+        # The account's own page (auth-delg.<network>/) and "New account" (auth-delg.<network>/new.html), both of
+        # packages/system/AuthDelegate/ui (views of the client plugin),
         # kept in Files with the rest of the site. The page's policy is a file of the folder.
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/ui/dist/* /
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/site-settings/_csp /_csp

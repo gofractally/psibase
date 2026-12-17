@@ -1,4 +1,4 @@
-// mock-shots.mjs: PICTURES OF THE MOCK (mock-dist/index.html, built by `yarn mock`), opened from disk in a headless
+// mock-shots.mjs: PICTURES OF THE MOCK (mock-dist/new.html and mock-dist/index.html, built by `yarn mock`), opened from disk in a headless
 // browser: no node, no network. Each screen at a phone's width and a desk's, light and dark:
 //   empty, filled, name taken, made, made as the network answers today, signed out
 // and for each it says the smallest control it found (a RED under 44 px, narrow or wide).
@@ -12,9 +12,11 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const mock = path.join(here, "../mock-dist/index.html");
+const mock = path.join(here, "../mock-dist/new.html");
+// (The page of the account in use: who owns it.)
+const ownerMock = path.join(here, "../mock-dist/index.html");
 const shots = process.env.SHOTS;
-if (!shots || !fs.existsSync(mock)) {
+if (!shots || !fs.existsSync(mock) || !fs.existsSync(ownerMock)) {
     console.error(`not started: ${shots ? "the mock is not built (yarn mock)" : "SHOTS is not set"} (see the top of this file)`);
     process.exit(2);
 }
@@ -70,6 +72,16 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         await page.goto(`${pathToFileURL(mock).href}?show=out`);
         await page.waitForSelector("#sign-in");
         await shot("signed-out");
+        // The page of the account in use: an account alice owns, one with no owner, nobody signed in.
+        await page.goto(pathToFileURL(ownerMock).href);
+        await page.waitForSelector('#account[data-owner="alice"]');
+        await shot("owner-owned");
+        await page.goto(`${pathToFileURL(ownerMock).href}?show=first`);
+        await page.waitForSelector('#account[data-owner=""]');
+        await shot("owner-none");
+        await page.goto(`${pathToFileURL(ownerMock).href}?show=out`);
+        await page.waitForSelector("#sign-in");
+        await shot("owner-signed-out");
         if (errors.length || asked.length) {
             failed++;
             console.log("FAIL", `${width}x${height} ${scheme}: page errors ${JSON.stringify(errors)}; asked of a network ${JSON.stringify(asked)}`);

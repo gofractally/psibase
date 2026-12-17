@@ -9,7 +9,7 @@
 // The rule is a sample of the plugin's facts (the same as auth-delg's
 // client plugin answers today); a test gives another to show the page
 // follows what it is given.
-import type { Live, NameRule, NewAccountHooks, Owned, Session } from "./hooks";
+import type { Live, NameRule, NewAccountHooks, Owned, Ownership, Session } from "./hooks";
 
 export const SAMPLE_RULE: NameRule = {
     min: 8,
@@ -35,6 +35,10 @@ export type DummyOptions = {
     canSwitch?: boolean;
     /** False: the hooks have no `watchOwned` (as a plugin with no such live query). */
     listsOwned?: boolean;
+    /** False: the hooks have no `watchOwner`. */
+    saysOwner?: boolean;
+    /** Whether the owner's watch says changes arrive by themselves (auth-delg's plugin says they do not). */
+    ownerFollowed?: boolean;
     /** True: what is sent stays pending until `confirm` or `refuse` (a test's way to see the page while it waits). */
     hold?: boolean;
 };
@@ -64,6 +68,11 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const heard = new Set<(session: Session) => void>();
     const ruleWatchers = new Set<(item: Live<NameRule>) => void>();
     const ownedWatchers = new Set<(item: Live<Owned[]>) => void>();
+    const ownerWatchers = new Set<(item: Live<Ownership | null>) => void>();
+    const ownership = (): Live<Ownership | null> => {
+        const owner = owners.get(session.user);
+        return { pending: false, followed: options.ownerFollowed ?? false, data: owner ? { account: session.user, owner } : null };
+    };
     const calls: string[] = [];
 
     const owned = (): Live<Owned[]> => ({
@@ -76,6 +85,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     });
     const tellOwned = () => {
         if (session.user) for (const watcher of [...ownedWatchers]) watcher(owned());
+        if (session.user) for (const watcher of [...ownerWatchers]) watcher(ownership());
     };
     const tellRule = () => {
         if (session.user) for (const watcher of [...ruleWatchers]) watcher({ pending: false, followed: true, data: rule });
@@ -102,7 +112,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             rule = next;
             tellRule();
         },
-        watching: () => ruleWatchers.size + ownedWatchers.size,
+        watching: () => ruleWatchers.size + ownedWatchers.size + ownerWatchers.size,
         session: () => session,
         onSession: (handler) => {
             heard.add(handler);
@@ -120,6 +130,15 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                       ownedWatchers.add(onItem);
                       if (session.user) onItem(owned());
                       return () => void ownedWatchers.delete(onItem);
+                  },
+              }),
+        ...(options.saysOwner === false
+            ? {}
+            : {
+                  watchOwner: (onItem: (item: Live<Ownership | null>) => void) => {
+                      ownerWatchers.add(onItem);
+                      if (session.user) onItem(ownership());
+                      return () => void ownerWatchers.delete(onItem);
                   },
               }),
         create: (name) =>

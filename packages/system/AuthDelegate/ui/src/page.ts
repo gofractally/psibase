@@ -69,7 +69,7 @@ export const marksOf = (rule: NameRule, name: string): Mark[] => {
 export const fits = (rule: NameRule, name: string): boolean => !!name && cleanName(rule, name) === name && marksOf(rule, name).every((mark) => mark.met);
 
 type Child = Node | string | null | undefined | false;
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | undefined> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
+export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | undefined> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
     const made = document.createElement(tag);
     for (const [name, value] of Object.entries(attrs)) {
         if (value === undefined || value === false) continue;
@@ -80,7 +80,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
 };
 const SVG = "http://www.w3.org/2000/svg";
 /** A drawing: one path, in the ink of where it stands. */
-const icon = (path: string, name: string): SVGElement => {
+export const icon = (path: string, name: string): SVGElement => {
     const made = document.createElementNS(SVG, "svg");
     made.setAttribute("viewBox", "0 0 24 24");
     made.setAttribute("aria-hidden", "true");
@@ -93,8 +93,8 @@ const icon = (path: string, name: string): SVGElement => {
 const PERSON_PLUS = "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.3 0-7 1.7-7 4v2h14v-2c0-2.3-3.7-4-7-4Zm9-7V4h-2v3h-3v2h3v3h2V9h3V7h-3Z";
 const CHECK = "M9.2 16.6 4.9 12.3l-1.5 1.5 5.8 5.8L21 7.8l-1.5-1.5L9.2 16.6Z";
 /** An account's picture where it has none: its first letter. */
-const avatar = (name: string, size = "") => el("span", { class: `avatar ${size}`.trim(), "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
-const handle = (name: string) => el("span", { class: "account-name" }, `@${name}`);
+export const avatar = (name: string, size = "") => el("span", { class: `avatar ${size}`.trim(), "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
+export const handle = (name: string) => el("span", { class: "account-name" }, `@${name}`);
 
 type Screen = { at: "form"; name: string; busy: boolean; problem: string } | { at: "done"; account: string; owner: string; busy: boolean; problem: string };
 

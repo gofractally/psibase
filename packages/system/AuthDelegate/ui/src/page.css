@@ -90,3 +90,5 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @media (min-width: 700px) {
     main { padding-top: 4rem; }
 }
+
+.hero.plain { background: none; }

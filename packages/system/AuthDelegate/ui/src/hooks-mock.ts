@@ -4,8 +4,12 @@
 import type { NewAccountHooks } from "./hooks";
 import { makeDummy } from "./hooks-dummy";
 
-const SHOW = { in: "Signed in", first: "Owns none yet", fails: "Sending fails", today: "As the network answers today", out: "Signed out" } as const;
-type Show = keyof typeof SHOW;
+// (The page of the account in use, index.html, has states of its own: the account is one alice owns, or alice herself.)
+const OWNER_PAGE = document.getElementById("page")?.dataset.page === "owner";
+const SHOW: Record<string, string> = OWNER_PAGE
+    ? { in: "An account alice owns", first: "An account with no owner", out: "Signed out" }
+    : { in: "Signed in", first: "Owns none yet", fails: "Sending fails", today: "As the network answers today", out: "Signed out" };
+type Show = string;
 /** The sample names that exist already. */
 const TAKEN = ["bobsmith1", "teamspace"];
 
@@ -16,6 +20,7 @@ const dummy = makeDummy({
     user: show === "out" ? "" : "alice",
     taken: TAKEN,
     owned: show === "in" || show === "fails" ? ["corner-shop"] : [],
+    // (auth-delg's plugin says who owns the account in use, as of when the page was opened.)
     // (Today's plugin has no list of what a person owns, and a page cannot ask the dock to switch.)
     listsOwned: show !== "today",
     canSwitch: show !== "today",
@@ -25,7 +30,8 @@ const dummy = makeDummy({
 const bar = document.createElement("nav");
 bar.className = "mock-bar";
 bar.setAttribute("aria-label", "Mock states");
-bar.append(`Mock with sample data. You are alice. Taken: ${TAKEN.join(", ")}.`);
+bar.append(OWNER_PAGE ? "Mock with sample data." : `Mock with sample data. You are alice. Taken: ${TAKEN.join(", ")}.`);
+if (OWNER_PAGE && show === "in") dummy.become("corner-shop");
 for (const [name, words] of Object.entries(SHOW)) {
     const to = document.createElement("a");
     to.textContent = words;

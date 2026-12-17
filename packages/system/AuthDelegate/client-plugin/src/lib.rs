@@ -10,10 +10,12 @@
 
 pub use auth_delg_client_api as api;
 
+pub mod query;
+
 use api::{ApiHandler, Created, NameRule};
-use psibase_client_plugin::{envelope, host, kind, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result, Signal};
 use psibase_names::account_number_from_str;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 struct AuthDelegate;
 
@@ -87,10 +89,11 @@ pub fn refusal(rule: &NameRule, name: &str) -> Option<String> {
     None
 }
 
-/// WHO MAY CALL `new_account`: THIS APP'S OWN VIEW (`auth-delg/view`),
-/// under this app's own origin. That admits two askers and no more:
-/// auth-delg's own page (it has none today), and the dock asking on the
-/// person's press ("New account" in Home).
+/// WHO MAY CALL `new_account` (and open `live`): THIS APP'S OWN VIEW
+/// (`auth-delg/view`), under this app's own origin. That admits two
+/// askers and no more: auth-delg's own pages ("New account" at
+/// `/new.html`; the account's own page at `/`), and the dock asking on
+/// the person's press ("New account" in Home).
 ///
 /// A PLUGIN CANNOT TELL THE DOCK FROM ITS OWN PAGE. The dock's one way of
 /// asking a plugin is the broker's `request` (rust/psibase_broker/src/wasm.rs),
@@ -122,6 +125,87 @@ thread_local! {
     static CREATING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The owner of an account, as last read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    account: String,
+    /// None: it has no owner under this service.
+    owner: Option<String>,
+    /// The block it is as of (0: the node did not say).
+    block: u32,
+}
+
+thread_local! {
+    /// WHAT THE PLUGIN HOLDS OF THE CHAIN: who owns the signed-in account.
+    /// Read when a live query is opened, and not again as time passes: the
+    /// service says no event when an owner changes, so every answer says
+    /// it is not followed (`query::Root::followed`).
+    static OWNER: RefCell<Option<Held>> = const { RefCell::new(None) };
+    /// What is held changed: each open query is evaluated again.
+    static CHANGED: Signal = Signal::new();
+}
+
+/// The query the plugin reads the owner of `account` with.
+pub fn owner_query(account: &str) -> String {
+    format!(r#"query {{ owner(account: "{account}") {{ owner }} }}"#)
+}
+
+/// The owner in the node's answer to [`owner_query`]; none: it has none.
+pub fn owner_in(answer: &[u8]) -> Result<Option<String>> {
+    let answer: serde_json::Value = serde_json::from_slice(answer)
+        .map_err(|e| Error::new(format!("the auth-delg service's answer: {e}")))?;
+    let Some(data) = answer.get("data").filter(|data| data.is_object()) else {
+        return Err(Error::new(format!(
+            "the auth-delg service refused the query: {}",
+            answer.get("errors").cloned().unwrap_or_default()
+        )));
+    };
+    Ok(data["owner"]["owner"].as_str().map(str::to_string))
+}
+
+/// Reads who owns `account` from the node, once, and holds it.
+async fn read_owner(account: &str) -> Result<()> {
+    let asked = owner_query(account);
+    // With the block the answer is of. (A client without that service:
+    // the plain query, whose answer says no block.)
+    let (body, block) = match host::read(asked.clone()).await {
+        Ok(read) => (read.body, read.block.map_or(0, |block| block.number)),
+        Err(_) => (host::query(asked).await?.into_bytes(), 0),
+    };
+    let held = Held {
+        account: account.to_string(),
+        owner: owner_in(&body)?,
+        block,
+    };
+    let changed = OWNER.with(|o| o.replace(Some(held.clone())) != Some(held));
+    if changed {
+        // (What was read is also another open query's to say.)
+        CHANGED.with(Signal::notify_all);
+    }
+    Ok(())
+}
+
+/// One answer of a live query: the query run over what is held, after it
+/// was read if the query was just opened or nothing is held of the account.
+async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
+    let user = host::user();
+    let held = |user: &str| OWNER.with(|o| o.borrow().clone().filter(|held| held.account == user));
+    if !user.is_empty() && (opened.replace(false) || held(&user).is_none()) {
+        read_owner(&user).await?;
+    }
+    let now = held(&user);
+    let root = query::Root {
+        owner: now.as_ref().and_then(|held| held.owner.clone()),
+        user,
+    };
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        block: now.map_or(0, |held| held.block),
+        pending: false,
+        answer,
+    })
+}
+
 impl ApiHandler for AuthDelegate {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
@@ -129,6 +213,15 @@ impl ApiHandler for AuthDelegate {
 
     async fn name_rule(&self) -> Result<NameRule> {
         Ok(name_rule())
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        if !may_create(&host::origin(), &host::sender(), &host::service()) {
+            return Err(Error::new("This is for the account's own page."));
+        }
+        let opened = Cell::new(true);
+        let changed = CHANGED.with(Signal::clone);
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query, &opened)).await
     }
 
     async fn new_account(&self, name: String) -> Result<Created> {
@@ -171,6 +264,7 @@ impl ApiHandler for AuthDelegate {
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthDelegate, &m.method, &m.body).await },
