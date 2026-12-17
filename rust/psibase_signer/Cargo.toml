@@ -1,0 +1,24 @@
+[package]
+name = "psibase_signer"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "Loads a key type's signer module (signer.wasm) outside a browser: the one loader of the command-line tools"
+license.workspace = true
+
+[dependencies]
+# A signer module is a plain wasm module: no component model, no WASI.
+# The version and the features clpsi runs client plugins with, exactly: the
+# two then share one build of the engine (it is kept out of the
+# workspace-hack crate, rust/.config/hakari.toml).
+wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }
+# The one import a module may have: random bytes on demand.
+getrandom = { version = "0.2", features = ["std"] }
+serde_json.workspace = true
+psibase-rust-workspace-hack.workspace = true
+
+[dev-dependencies]
+# The hostile modules of the tests are written as text.
+wat = "1"
