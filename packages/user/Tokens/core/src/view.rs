@@ -31,7 +31,7 @@ use crate::events::Event;
 use crate::ledger::{claimable, held_key, mine_key, Addr, LedgerRead, Row, RowKey, Slice};
 use crate::name::TokenName;
 use crate::wire::{Reader, Writer};
-use crate::{terms, Account, Amount, Hash, State, Tid};
+use crate::{terms, Account, Amount, Handle, State, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The public details of a token.
@@ -51,7 +51,9 @@ pub struct TokenInfo {
     pub issued: Amount,
     pub retired: Amount,
     pub max_issued: Amount,
-    pub icon: Option<Hash>,
+    /// The handle of the token's icon in the content store, if it has
+    /// one.
+    pub icon: Option<Handle>,
     /// The name the token's issuer gave it, if it has.
     pub name: Option<TokenName>,
 }
@@ -439,9 +441,9 @@ impl View {
                     t.retired = *retired;
                 }
             }
-            Event::IconSet { token, hash } => {
+            Event::IconSet { token, handle } => {
                 if let Some(t) = self.tokens.get_mut(token) {
-                    t.icon = Some(*hash);
+                    t.icon = Some(*handle);
                 }
             }
             Event::IconRemoved { token } => {
@@ -541,7 +543,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(12)
+        w.u8(13)
             .u64(self.me)
             .u32(self.block)
             .u32(self.since)
@@ -565,8 +567,13 @@ impl View {
             w.u64(t.issuer).u64(t.issued).u64(t.retired);
             w.u64(t.max_issued);
             match &t.icon {
-                Some(hash) => w.u8(1).hash(hash),
-                None => w.u8(0),
+                Some(handle) => {
+                    w.u8(1);
+                    crate::wire::put_handle(&mut w, handle);
+                }
+                None => {
+                    w.u8(0);
+                }
             };
             w.u64(t.name.map_or(0, |n| n.number()));
         }
@@ -588,7 +595,7 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 12 {
+        if r.u8()? != 13 {
             return None;
         }
         let mut v = View {
@@ -622,7 +629,7 @@ impl View {
                 max_issued: r.u64()?,
                 icon: match r.u8()? {
                     0 => None,
-                    1 => Some(r.hash()?),
+                    1 => Some(crate::wire::handle(&mut r)?),
                     _ => return None,
                 },
                 name: TokenName::from_number(r.u64()?),

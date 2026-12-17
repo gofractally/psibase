@@ -15,21 +15,20 @@
 use crate::tables::tables::*;
 use crate::{Address, OfferKey, Wrapper};
 use psibase::services::token_types::{Precision, Quantity};
-use psibase::services::tokens::{
-    FLAG_BY_ISSUER, FLAG_PROVE, HOLDER_APPROVED, HOLDER_REJECTED, PROXY_ACCEPT, PROXY_READ,
-    PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL, TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE,
-    TOKEN_UNRECALLABLE,
-};
+use psibase::services::tokens::{Kind, Orders, Proxies, Terms, TokenSettings, TransferFlags};
 use psibase::*;
 use tokens_core::{kind, terms};
 
-const ALL: u8 = PROXY_TRANSFER | PROXY_ACCEPT | PROXY_SET_UP | PROXY_READ;
+const ALL: Proxies = Proxies::TRANSFER
+    .with(Proxies::ACCEPT)
+    .with(Proxies::SET_UP)
+    .with(Proxies::READ);
 
 fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8) -> Address {
     Address {
         trustee,
         beneficiary,
-        kind,
+        kind: Kind(kind),
         tag: String::new(),
     }
 }
@@ -58,8 +57,8 @@ fn pay(
             amount.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .trace
         .error_text()
@@ -84,7 +83,7 @@ fn row(chain: &Chain, token: u32, address: &Address) -> Option<AddressRow> {
             r.token == token
                 && r.trustee == address.trustee
                 && r.beneficiary == address.beneficiary
-                && r.kind == address.kind
+                && r.kind == address.kind.0
         })
 }
 
@@ -250,7 +249,7 @@ fn an_issuers_service_approves_who_holds_its_token(
             record.may_proxy,
             record.flags
         ),
-        (issuer, PROXY_ACCEPT, PROXY_ACCEPT, TOKEN_ISSUER_SEES_ALL)
+        (issuer, Proxies::ACCEPT, Proxies::ACCEPT, TokenSettings::ISSUER_SEES_ALL)
     );
     // (Only its own account sets it up.)
     failed(
@@ -294,9 +293,9 @@ fn an_issuers_service_approves_who_holds_its_token(
     // contract's list does not have her; dave, rejected there, is refused
     // by the token service though the contract would take him.
     let as_issuer = Wrapper::push_from(&chain, issuer);
-    as_issuer.setHolder(listed, carol, HOLDER_APPROVED).get()?;
+    as_issuer.allowHolder(listed, carol).get()?;
     Wrapper::push_from(&chain, carol).accept(listed).get()?;
-    as_issuer.setHolder(anyone, dave, HOLDER_REJECTED).get()?;
+    as_issuer.denyHolder(anyone, dave).get()?;
     failed(
         Wrapper::push_from(&chain, dave)
             .accept(anyone)
@@ -415,12 +414,12 @@ fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(
         .open::<_, AddressTable>()
         .get_index_pk()
         .iter()
-        .find(|r| r.token == token && r.beneficiary == carol && r.kind == kind::PENDING)
+        .find(|r| r.token == token && r.beneficiary == carol && r.kind == kind::WAITING)
         .expect("the payment to carol waits");
     let escrow = Address {
         trustee: alice,
         beneficiary: carol,
-        kind: kind::PENDING,
+        kind: Kind(kind::WAITING),
         tag: crate::tag_text((u128::from(waiting.tag_hi) << 64) | u128::from(waiting.tag_lo)),
     };
     Wrapper::push_from(&chain, carol)
@@ -431,8 +430,8 @@ fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(
             1_0000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()?;
     assert_eq!(balance(&chain, token, carol), 1_0000);
@@ -448,8 +447,8 @@ fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(
             1.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .trace
         .error_text(),
@@ -465,8 +464,8 @@ fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(
                 1.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             )
             .trace
             .error_text(),
@@ -592,8 +591,8 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
             1.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .trace
         .error_text(),
@@ -613,8 +612,8 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
             1.into(),
             "".into(),
             vec![],
-            FLAG_BY_ISSUER,
-            0,
+            TransferFlags::BY_ISSUER,
+            Terms::NONE,
         )
         .trace
         .error_text(),
@@ -622,7 +621,7 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
     );
     // SET-UP, refused by the issuer: this token has no escrows.
     failed(
-        a.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT))
+        a.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(terms::DEFAULT)))
             .trace
             .error_text(),
         "bk-issuer: this token has no escrows",
@@ -689,7 +688,7 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
             )
         })
         .collect();
-    let by_issuer = FLAG_BY_ISSUER as u64;
+    let by_issuer = u64::from(TransferFlags::BY_ISSUER.0);
     let me = |s: &str| s.to_string();
     assert_eq!(
         entries,
@@ -759,8 +758,8 @@ fn another_issuers_token(
         .createWith(
             Precision::new(2).unwrap(),
             1_000.into(),
-            TOKEN_ISSUER_SEES_ALL,
-            PROXY_ACCEPT,
+            TokenSettings::ISSUER_SEES_ALL,
+            Proxies::ACCEPT,
         )
         .get()
         .unwrap();
@@ -770,8 +769,8 @@ fn another_issuers_token(
     assert_eq!(pay(chain, token, alice, bob, 50), None);
     a.setOffer(
         token,
-        kind::FIRST_FREE,
-        Some(terms::DEFAULT | terms::KEEP_ZERO),
+        Kind(kind::FIRST_FREE),
+        Some(Terms(terms::DEFAULT | terms::KEEP_ZERO)),
     )
     .get()
     .unwrap();
@@ -783,12 +782,12 @@ fn another_issuers_token(
             5.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()
         .unwrap();
-    a.setHolder(token, dave, HOLDER_REJECTED).get().unwrap();
+    a.denyHolder(token, dave).get().unwrap();
     token
 }
 
@@ -925,7 +924,7 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
             .get()?
             .unwrap()
             .proxies,
-        0
+        Proxies::NONE
     );
     // (Not proxied: nobody is asked, and the base transfer is refused
     // though the token MAY proxy transfers.)
@@ -940,14 +939,14 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
                 1.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             )
             .trace
             .error_text(),
         "this action of the token is not proxied",
     );
-    as_issuer.setProxies(token, PROXY_TRANSFER).get()?;
+    as_issuer.setProxies(token, Proxies::TRANSFER).get()?;
 
     // "HANDLED" having done nothing: the caller is told it succeeded and
     // nothing moved. ABORT: its message. THE ISSUER'S OWN TOP-LEVEL
@@ -973,8 +972,8 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
                 1.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             )
             .trace
             .error_text(),
@@ -982,7 +981,7 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
     );
     failed(
         as_issuer
-            .baseSetOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT))
+            .baseSetOffer(token, Kind(kind::FIRST_FREE), Some(Terms(terms::DEFAULT)))
             .trace
             .error_text(),
         "not proxied",
@@ -1010,14 +1009,14 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
             9.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()?;
     as_issuer.freeze(token, Address::own(bob), false).get()?;
     assert_eq!(holds(&chain), (50, 33, 917));
     as_issuer
-        .setProxies(token, PROXY_TRANSFER | PROXY_SET_UP | PROXY_READ)
+        .setProxies(token, Proxies::TRANSFER | Proxies::SET_UP | Proxies::READ)
         .get()?;
     assert_eq!(
         as_issuer
@@ -1028,9 +1027,9 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
         50
     );
     as_issuer
-        .baseSetOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT))
+        .baseSetOffer(token, Kind(kind::FIRST_FREE), Some(Terms(terms::DEFAULT)))
         .get()?;
-    as_issuer.setProxies(token, PROXY_TRANSFER).get()?;
+    as_issuer.setProxies(token, Proxies::TRANSFER).get()?;
 
     // (v) EVERY ATTEMPT ON ANOTHER ISSUER'S TOKEN FAILS, from inside the
     // handler (the transfer that asked fails with it) and as an action of
@@ -1078,7 +1077,7 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(
             vec![Address::own(bob), Address::own(carol), Address::own(issuer)],
             vec![OfferKey {
                 trustee: issuer,
-                kind: kind::FIRST_FREE,
+                kind: Kind(kind::FIRST_FREE),
             }],
             vec![],
             true,
@@ -1112,15 +1111,15 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
         .createWith(
             Precision::new(0).unwrap(),
             1_000_000.into(),
-            TOKEN_ISSUER_SEES_ALL,
-            ALL,
+            TokenSettings::ISSUER_SEES_ALL,
+            Proxies(ALL.0),
         )
         .get()?;
     a.mint(token, 1_000.into(), "".into()).get()?;
 
     // ACCEPT. Asked only while proxied; continue for an account with an
     // even number.
-    a.setProxies(token, PROXY_ACCEPT).get()?;
+    a.setProxies(token, Proxies::ACCEPT).get()?;
     // (An account's number is even for every name tried, so this
     // contract's refusal of an odd one is not reached here: an issuer's
     // refusal of an acceptance is in
@@ -1140,7 +1139,7 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
     let (bob, carol) = (even[0], even[1]);
 
     // TRANSFER. The issuer's own transfer is proxied too.
-    a.setProxies(token, PROXY_TRANSFER).get()?;
+    a.setProxies(token, Proxies::TRANSFER).get()?;
     assert_eq!(pay(&chain, token, alice, bob, 303), None); // 303 % 3 == 0: continue
     assert_eq!(balance(&chain, token, bob), 303);
     assert_eq!(pay(&chain, token, bob, carol, 7), None); // 7 % 3 == 1: handled, nothing moves
@@ -1178,7 +1177,7 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
 
     // SET-UP. Setting continues (the built-in runs); clearing is handled
     // (nothing happens: the order stays).
-    a.setProxies(token, PROXY_SET_UP).get()?;
+    a.setProxies(token, Proxies::SET_UP).get()?;
     let b = Wrapper::push_from(&chain, bob);
     b.setOrder(token, Address::own(bob), true, None).get()?;
     assert_eq!(
@@ -1191,9 +1190,9 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
         0,
         "a clearing the issuer handled changed the row"
     );
-    b.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT))
+    b.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(terms::DEFAULT)))
         .get()?;
-    b.setOffer(token, kind::FIRST_FREE, None).get()?;
+    b.setOffer(token, Kind(kind::FIRST_FREE), None).get()?;
     assert_eq!(
         chain
             .open::<_, OfferTable>()
@@ -1204,7 +1203,7 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
         1
     );
     // (Not proxied any more, the clearing is the built-in's.)
-    a.setProxies(token, 0).get()?;
+    a.setProxies(token, Proxies::NONE).get()?;
     b.setOrder(token, Address::own(bob), false, None).get()?;
     assert_eq!(row(&chain, token, &Address::own(bob)).unwrap().orders, 0);
     let pocket = held(bob, carol, kind::FIRST_FREE);
@@ -1215,14 +1214,14 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
         20.into(),
         "".into(),
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
 
     // READ. A balance: continue (the built-in answers, by its own rule
     // of who may know). An escrow: handled, the issuer's answer.
-    a.setProxies(token, PROXY_READ).get()?;
+    a.setProxies(token, Proxies::READ).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 278 - 20);
     failed(
         b.getBalance(token, carol).trace.error_text(),
@@ -1234,61 +1233,76 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
         a.baseGetEscrow(token, pocket.clone()).get()?.amount.value,
         20
     );
-    a.setProxies(token, 0).get()?;
+    a.setProxies(token, Proxies::NONE).get()?;
     assert_eq!(b.getEscrow(token, pocket).get()?.amount.value, 20);
 
     // THE RIGHT, GIVEN UP FOR GOOD, group by group; and what a proxied
     // token may not be.
     failed(
-        a.setTokenConf(token, 0, true).trace.error_text(),
+        a.setTokenConf(token, TokenSettings::UNRECALLABLE)
+            .trace
+            .error_text(),
         "give up every proxy right first",
     );
     failed(
-        a.setTokenConf(token, 1, true).trace.error_text(),
+        a.setTokenConf(token, TokenSettings::UNFREEZABLE)
+            .trace
+            .error_text(),
         "give up every proxy right first",
     );
     failed(
-        a.setTokenConf(token, 2, true).trace.error_text(),
+        a.setTokenConf(token, TokenSettings::UNCANCELLABLE)
+            .trace
+            .error_text(),
         "give up every proxy right first",
     );
-    a.giveUpProxy(token, PROXY_TRANSFER | PROXY_READ).get()?;
+    a.giveUpProxy(token, Proxies::TRANSFER | Proxies::READ).get()?;
     failed(
-        a.setProxies(token, PROXY_TRANSFER).trace.error_text(),
+        a.setProxies(token, Proxies::TRANSFER).trace.error_text(),
         "the token may not proxy this",
     );
     failed(
-        a.setTokenConf(token, 0, true).trace.error_text(),
+        a.setTokenConf(token, TokenSettings::UNRECALLABLE)
+            .trace
+            .error_text(),
         "give up every proxy right first",
     );
     a.giveUpProxy(token, ALL).get()?;
-    for index in 0..3 {
-        a.setTokenConf(token, index, true).get()?;
+    for setting in [
+        TokenSettings::UNRECALLABLE,
+        TokenSettings::UNFREEZABLE,
+        TokenSettings::UNCANCELLABLE,
+    ] {
+        a.setTokenConf(token, setting).get()?;
     }
     let record = Wrapper::push(&chain).getToken(token).get()?.unwrap();
     assert_eq!(
         (record.proxies, record.may_proxy, record.flags),
         (
-            0,
-            0,
-            TOKEN_ISSUER_SEES_ALL | TOKEN_UNRECALLABLE | TOKEN_UNFREEZABLE | TOKEN_UNCANCELLABLE
+            Proxies::NONE,
+            Proxies::NONE,
+            TokenSettings::ISSUER_SEES_ALL
+                | TokenSettings::UNRECALLABLE
+                | TokenSettings::UNFREEZABLE
+                | TokenSettings::UNCANCELLABLE
         )
     );
     for settings in [
-        TOKEN_UNRECALLABLE,
-        TOKEN_UNFREEZABLE,
-        TOKEN_UNCANCELLABLE,
-        0,
+        TokenSettings::UNRECALLABLE,
+        TokenSettings::UNFREEZABLE,
+        TokenSettings::UNCANCELLABLE,
+        TokenSettings::NONE,
     ] {
         let created = a.createWith(
             Precision::new(0).unwrap(),
             1.into(),
             settings
-                | if settings == 0 {
-                    0
+                | if settings == TokenSettings::NONE {
+                    TokenSettings::NONE
                 } else {
-                    TOKEN_ISSUER_SEES_ALL
+                    TokenSettings::ISSUER_SEES_ALL
                 },
-            PROXY_TRANSFER,
+            Proxies::TRANSFER,
         );
         failed(
             created.trace.error_text(),
@@ -1298,8 +1312,8 @@ fn every_group_of_actions_is_proxied_with_every_outcome(
     let created = a.createWith(
         Precision::new(0).unwrap(),
         1.into(),
-        TOKEN_ISSUER_SEES_ALL,
-        16,
+        TokenSettings::ISSUER_SEES_ALL,
+        Proxies(16),
     );
     failed(created.trace.error_text(), "the token may not proxy this");
     Ok(())
@@ -1342,15 +1356,15 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
         10.into(),
         "".into(),
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
     assert_eq!(balance(&chain, token, bob), 40);
     a.freeze(token, Address::own(bob), false).get()?;
     assert_eq!(pay(&chain, token, bob, carol, 1), None);
     // A token whose issuer gave freezing up: refused; unfreezing is not.
-    a.setTokenConf(token, 1, true).get()?;
+    a.setTokenConf(token, TokenSettings::UNFREEZABLE).get()?;
     failed(
         a.freeze(token, Address::own(bob), true).trace.error_text(),
         "token is unfreezable",
@@ -1367,8 +1381,8 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
         3.into(),
         "for the bridge".into(),
         data.clone(),
-        FLAG_PROVE,
-        0,
+        TransferFlags::PROVE,
+        Terms::NONE,
     );
     assert!(proven.trace.error_text().is_none());
     fn events(action: &ActionTrace, found: &mut Vec<Vec<u8>>) {
@@ -1415,7 +1429,7 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
     // stated wrong, it is refused; 0 states nothing.
     let s = Wrapper::push_from(&chain, shop);
     let offered = terms::DEFAULT | terms::KEEP_ZERO;
-    s.setOffer(token, kind::FIRST_FREE, Some(offered)).get()?;
+    s.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(offered))).get()?;
     let pocket = |of: AccountNumber| held(shop, of, kind::FIRST_FREE);
     let deposit = |who: AccountNumber, stated: u8| {
         Wrapper::push_from(&chain, who)
@@ -1426,8 +1440,8 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
                 1.into(),
                 "".into(),
                 vec![],
-                0,
-                stated,
+                TransferFlags::NONE,
+                Terms(stated),
             )
             .trace
             .error_text()
@@ -1443,10 +1457,10 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(
     // publishes the offer again. A deposit for carol that states what
     // the offer shows is refused; one that states nothing lands, on the
     // row's terms.
-    s.setOffer(token, kind::FIRST_FREE, None).get()?;
-    s.setOrder(token, pocket(carol), true, Some(terms::TRUSTEE_WITHDRAWS))
+    s.setOffer(token, Kind(kind::FIRST_FREE), None).get()?;
+    s.setOrder(token, pocket(carol), true, Some(Terms(terms::TRUSTEE_WITHDRAWS)))
         .get()?;
-    s.setOffer(token, kind::FIRST_FREE, Some(offered)).get()?;
+    s.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(offered))).get()?;
     failed(
         deposit(carol, offered),
         "not the terms the depositor expects",
@@ -1482,7 +1496,7 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
 
     // The right is the issuer's, unless it gave it up; 0 to 30 days.
     let kept = a
-        .createWith(zero, 1_000.into(), TOKEN_UNCANCELLABLE, 0)
+        .createWith(zero, 1_000.into(), TokenSettings::UNCANCELLABLE, Proxies::NONE)
         .get()?;
     failed(
         a.cancel(kept, 0).trace.error_text(),
@@ -1520,8 +1534,8 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
             1.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .trace
         .error_text(),
@@ -1535,8 +1549,8 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
             1.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .trace
         .error_text(),
@@ -1553,7 +1567,7 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
     failed(e.accept(token).trace.error_text(), cancelled);
     failed(b.setState(token, 0).trace.error_text(), cancelled);
     failed(
-        b.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT))
+        b.setOffer(token, Kind(kind::FIRST_FREE), Some(Terms(terms::DEFAULT)))
             .trace
             .error_text(),
         cancelled,
@@ -1568,17 +1582,22 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
         a.freeze(token, Address::own(bob), true).trace.error_text(),
         cancelled,
     );
-    failed(a.setTokenConf(token, 0, true).trace.error_text(), cancelled);
     failed(
-        a.setHolder(token, erin, HOLDER_APPROVED).trace.error_text(),
+        a.setTokenConf(token, TokenSettings::UNRECALLABLE)
+            .trace
+            .error_text(),
         cancelled,
     );
     failed(
-        a.setProxies(token, PROXY_ACCEPT).trace.error_text(),
+        a.allowHolder(token, erin).trace.error_text(),
         cancelled,
     );
     failed(
-        a.giveUpProxy(token, PROXY_ACCEPT).trace.error_text(),
+        a.setProxies(token, Proxies::ACCEPT).trace.error_text(),
+        cancelled,
+    );
+    failed(
+        a.giveUpProxy(token, Proxies::ACCEPT).trace.error_text(),
         cancelled,
     );
     failed(a.cancel(token, 0).trace.error_text(), cancelled);
@@ -1590,15 +1609,15 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
             1.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .trace
         .error_text(),
         cancelled,
     );
     failed(
-        a.baseSetOffer(token, kind::FIRST_FREE, None)
+        a.baseSetOffer(token, Kind(kind::FIRST_FREE), None)
             .trace
             .error_text(),
         cancelled,
@@ -1668,7 +1687,7 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
         vec![pocket.clone(), Address::own(alice)],
         vec![OfferKey {
             trustee: alice,
-            kind: kind::FIRST_FREE,
+            kind: Kind(kind::FIRST_FREE),
         }],
         vec![dave],
         false,
@@ -1795,14 +1814,14 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         let t = Wrapper::push_from(&chain, trustee);
         t.setOffer(
             token,
-            kind::FIRST_FREE,
-            Some(terms::DEFAULT | terms::ANYONE_DEPOSITS),
+            Kind(kind::FIRST_FREE),
+            Some(Terms(terms::DEFAULT | terms::ANYONE_DEPOSITS)),
         )
         .get()?;
         t.setOffer(
             token,
-            kind::FIRST_FREE + 1,
-            Some(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS),
+            Kind(kind::FIRST_FREE + 1),
+            Some(Terms(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS)),
         )
         .get()?;
     }
@@ -1812,7 +1831,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
     let for_carol = Address {
         trustee: hold,
         beneficiary: carol,
-        kind: kind::FIRST_FREE + 1,
+        kind: Kind(kind::FIRST_FREE + 1),
         tag: tag.clone(),
     };
     let elsewhere = held(escrow, bob, kind::FIRST_FREE);
@@ -1823,8 +1842,8 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         30.into(),
         "for bob".into(),
         data.clone(),
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
     a.transfer(
@@ -1834,8 +1853,8 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         12.into(),
         "ticket 7".into(),
         data.clone(),
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
     a.transfer(
@@ -1845,8 +1864,8 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         5.into(),
         "more".into(),
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
     // (What `ti-hold` is no trustee of.)
@@ -1857,8 +1876,8 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         8.into(),
         "escrow's".into(),
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
     a.transfer(
@@ -1868,8 +1887,8 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         9.into(),
         "nobody's".into(),
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     )
     .get()?;
     chain.finish_block();
@@ -2072,8 +2091,8 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(
             10.into(),
             "".into(),
             vec![],
-            0,
-            terms,
+            TransferFlags::NONE,
+            Terms(terms),
         )
         .trace
         .error_text()
@@ -2088,7 +2107,7 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(
             nothing.orders,
             nothing.exists
         ),
-        (0, 0, 0, false)
+        (0, Terms::NONE, Orders::NONE, false)
     );
     // One transfer opens it on the terms stated.
     failed(send(terms::ANYONE_DEPOSITS), "no such escrow terms");
@@ -2096,7 +2115,7 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(
     let there = e.getEscrow(token, row.clone()).get()?;
     assert_eq!(
         (there.amount.value, there.terms, there.orders, there.exists),
-        (10, only_trustee, 0, true)
+        (10, Terms(only_trustee), Orders::NONE, true)
     );
     // On the row that exists, stated terms are an expectation.
     failed(send(terms::DEFAULT), "not the terms");
@@ -2109,15 +2128,15 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(
         .get()?;
     assert_eq!(
         (seen.amount.value, seen.terms, seen.orders, seen.exists),
-        (30, only_trustee, 1, true)
+        (30, Terms(only_trustee), Orders::TRUSTEE_PROVES, true)
     );
     // Where the trustee offers the kind, its transfer does not open a
     // row on terms its public offer denies.
     let offered = kind::FIRST_FREE + 4;
     e.setOffer(
         token,
-        offered,
-        Some(terms::DEFAULT | terms::ANYONE_DEPOSITS),
+        Kind(offered),
+        Some(Terms(terms::DEFAULT | terms::ANYONE_DEPOSITS)),
     )
     .get()?;
     let public = held(escrow, bob, offered);
@@ -2129,8 +2148,8 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(
             1.into(),
             "".into(),
             vec![],
-            0,
-            terms,
+            TransferFlags::NONE,
+            Terms(terms),
         )
         .trace
         .error_text()
@@ -2150,7 +2169,10 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(
     let kept = Wrapper::push_from(&chain, bob)
         .getEscrow(books, Address::own(bob))
         .get()?;
-    assert_eq!((kept.amount.value, kept.orders, kept.exists), (7, 0, true));
+    assert_eq!(
+        (kept.amount.value, kept.orders, kept.exists),
+        (7, Orders::NONE, true)
+    );
     assert_eq!(
         Wrapper::push_from(&chain, bob)
             .getBalance(books, bob)
@@ -2286,7 +2308,8 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(
     assert!(text.contains(&format!("bk-issuer.#{own_books} (token #{own_books}) is issued by <b>bk-issuer</b>, not by <b>fee-issuer</b>.")), "{text}");
     assert!(text.contains(&format!("<a data-testid=\"terms-right-issuer\" href=\"//bk-issuer.psibase.io/token/{own_books}/terms\">")), "{text}");
     assert!(!text.contains("<button") && !text.contains("<script"));
-    // No such token; and a name that is no token's number.
+    // No such token: a number no token has; a name this issuer gave no
+    // token; and text that is neither a number nor a name.
     let (status, text, _) = page(fee_issuer, 9_999)?;
     assert!(
         status == 404 && text.contains("There is no token with that number."),
@@ -2294,7 +2317,18 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(
     );
     let reply = chain.get(fee_issuer, "/token/nosuch/terms")?;
     assert_eq!(reply.status, 404);
-    assert!(String::from_utf8(reply.body.to_vec())?.contains("That is not a token&#39;s number."));
+    let text = String::from_utf8(reply.body.to_vec())?;
+    assert!(
+        text.contains("This issuer has no token of that name."),
+        "{text}"
+    );
+    let reply = chain.get(fee_issuer, "/token/No-Such/terms")?;
+    assert_eq!(reply.status, 404);
+    let text = String::from_utf8(reply.body.to_vec())?;
+    assert!(
+        text.contains("That is neither a token&#39;s number nor a token&#39;s name."),
+        "{text}"
+    );
 
     // The page's files, from every issuer the same.
     let file = |host: AccountNumber, path: &str| -> Result<Vec<u8>, psibase::Error> {
@@ -2326,7 +2360,7 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(
         .create(Precision::new(2).unwrap(), 1_000_000.into())
         .get()?;
     Wrapper::push_from(&chain, carol)
-        .setTokenConf(plain, 0, true)
+        .setTokenConf(plain, TokenSettings::UNRECALLABLE)
         .get()?;
     // (Before: nothing answers there but the account's empty site.)
     assert_ne!(

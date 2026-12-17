@@ -17,6 +17,7 @@
 #![allow(non_snake_case)]
 
 use crate::{Address, Wrapper};
+use crate::{Kind, Terms, TransferFlags};
 use client_state_audit::{Budget, Faults, Host, Outcome, Report, Scenario, Step, Subsets};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::{account, AccountNumber, Chain, Memo, Push};
@@ -42,8 +43,8 @@ fn send(chain: &Chain, token: u32, from: AccountNumber, to: Address, amount: u64
             Quantity::new(amount),
             memo(note),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()
         .unwrap_or_else(|e| panic!("{note}: {e:#}"));
@@ -73,7 +74,7 @@ fn waiting(chain: &Chain, token: u32, sender: AccountNumber, receiver: AccountNu
     Address {
         trustee: sender,
         beneficiary: receiver,
-        kind: 1,
+        kind: Kind(1),
         tag: row["tag"].as_str().unwrap().to_string(),
     }
 }
@@ -104,7 +105,7 @@ fn all_waiting(
         .map(|node| Address {
             trustee: sender,
             beneficiary: receiver,
-            kind: 1,
+            kind: Kind(1),
             tag: node["tag"].as_str().unwrap().to_string(),
         })
         .collect()
@@ -154,8 +155,8 @@ fn accept_all(
                 Quantity::new(amount),
                 memo(""),
                 vec![],
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             )
         })
         .collect::<Vec<_>>();
@@ -275,8 +276,8 @@ fn scenario<'a>(token: u32) -> Scenario<'a> {
                             Quantity::new(100_000),
                             memo("claimed"),
                             vec![],
-                            0,
-                            0,
+                            TransferFlags::NONE,
+                            Terms::NONE,
                         )
                         .get()
                         .unwrap();
@@ -309,8 +310,8 @@ fn scenario<'a>(token: u32) -> Scenario<'a> {
                             Quantity::new(70_000),
                             memo("no, thanks"),
                             vec![],
-                            0,
-                            0,
+                            TransferFlags::NONE,
+                            Terms::NONE,
                         )
                         .get()
                         .unwrap();

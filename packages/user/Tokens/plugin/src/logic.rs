@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use tokens_core::events::{self, Event};
 use tokens_core::ledger::{claimable, held_key, mine_key, Addr, Row, RowKey};
 use tokens_core::view::{TokenInfo, View, PAGE};
-use tokens_core::{decimal, kind, orders, proxy, terms, token_flag, Hash, State};
+use tokens_core::{decimal, kind, orders, proxy, terms, token_flag, State};
 
 /// The token service's account name, and its site.
 pub const SERVICE: &str = "tokens";
@@ -96,62 +96,50 @@ pub fn check_precision(precision: u8) -> Result<()> {
     Ok(())
 }
 
-pub fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(DIGITS[(byte >> 4) as usize] as char);
-        text.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    text
-}
-
-fn hash_from_hex(text: &str) -> Option<Hash> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-    let mut hash = [0u8; 32];
-    for (i, pair) in bytes.chunks(2).enumerate() {
-        hash[i] = digit(pair[0])? << 4 | digit(pair[1])?;
-    }
-    Some(hash)
-}
-
 // ---------------------------------------------------------------------
 // Icons
 
-/// The service's number for an image type: 0 PNG, 1 JPEG, 2 WebP.
-pub fn icon_kind(mime: &str) -> Result<u8> {
+/// The largest image the wallet takes as an icon, in bytes. THE PLUGIN'S
+/// RULE, with the two below: the token service keeps an icon's handle and
+/// knows neither its size nor its type.
+pub const MAX_ICON_SIZE: usize = 32 * 1024;
+
+/// The kinds of image the wallet takes as an icon.
+pub fn check_icon_type(mime: &str) -> Result<()> {
     match mime.trim().to_ascii_lowercase().as_str() {
-        "image/png" => Ok(0),
-        "image/jpeg" => Ok(1),
-        "image/webp" => Ok(2),
+        "image/png" | "image/jpeg" | "image/webp" => Ok(()),
         _ => Err(ErrorType::IconType(mime.to_string())),
     }
 }
 
-pub fn check_icon(image: &[u8], mime: &str) -> Result<u8> {
+/// What a person may upload as an icon: png, jpeg or webp, not empty, at
+/// most [`MAX_ICON_SIZE`] bytes.
+pub fn check_icon(image: &[u8], mime: &str) -> Result<()> {
     if image.is_empty() {
         return Err(ErrorType::IconEmpty);
     }
-    if image.len() > tokens_core::MAX_ICON_SIZE as usize {
+    if image.len() > MAX_ICON_SIZE {
         return Err(ErrorType::IconTooLarge);
     }
-    icon_kind(mime)
+    check_icon_type(mime)
 }
 
-/// Where the image is put on the user's own site for the length of the
-/// transaction that makes it an icon.
-pub fn temp_icon_path(hash: &Hash) -> String {
-    format!("/tmp-icon/{}", to_hex(hash))
+/// The handle the content store gives a file of these bytes (the Files
+/// app's rule, `psibase::files_format`): what `setIcon` is sent after the
+/// image is stored.
+pub fn icon_handle(image: &[u8]) -> tokens_core::Handle {
+    psibase::package_handle(image).to_bytes()
+}
+
+/// A handle from the text a query answers it as (`Token.icon`).
+pub fn handle_from_text(text: &str) -> Option<tokens_core::Handle> {
+    psibase::package_handle_from_text(text)
 }
 
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash name";
+const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued icon name";
 
 const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
@@ -610,7 +598,8 @@ pub fn issued_tokens_page_query(user: &str, first: u32, after: &str) -> Result<S
 // Accepting a token, and the issuer's say over who holds it
 
 /// What a token's issuer has recorded for an account, in advance of its
-/// accepting the token (`setHolder`).
+/// accepting the token (`allowHolder`, `denyHolder`; `forgetHolder` takes
+/// the record away).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Standing {
     /// Nothing recorded.
@@ -621,8 +610,8 @@ pub enum Standing {
 }
 
 impl Standing {
-    /// As the service's `setHolder` takes it and its `holder` query gives
-    /// it: 0 nothing, 1 approved, 2 rejected.
+    /// As the service's `holder` query and its `HolderSet` event give it:
+    /// 0 nothing, 1 approved, 2 rejected.
     pub fn number(self) -> u8 {
         match self {
             Standing::None => 0,
@@ -870,15 +859,25 @@ pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> R
     ))
 }
 
-/// The number the service's `setTokenConf` takes for a setting, and
-/// whether the setting can be turned off again; by the setting's bit
-/// (`tokens_core::token_flag`). `Err`: the setting is fixed when the
-/// token is created, in the service's own words.
-pub fn setting_index(bit: u8) -> Result<u8> {
+/// What a plugin says of a setting that is asked to be turned off: the
+/// service has no way to do it (`setTokenConf` only turns settings on),
+/// so nothing is sent.
+pub const CANNOT_TURN_OFF: &str = "this setting cannot be turned off";
+
+/// What the service's `setTokenConf` is sent to turn a setting on: the
+/// setting's own bit (`tokens_core::token_flag`), the value `createWith`
+/// takes for it. `Err`: the setting is fixed when the token is created
+/// (in the service's own words), or it is asked to be turned off
+/// ([`CANNOT_TURN_OFF`]): the three settings an issuer turns on are
+/// rights it gives up for good.
+pub fn setting_to_turn_on(bit: u8, enabled: bool) -> Result<u8> {
     if bit & token_flag::AT_CREATION != 0 {
         return Err(query_error(tokens_core::Error::FixedAtCreation.message()));
     }
-    Ok(token_flag::index(bit))
+    if !enabled {
+        return Err(query_error(CANNOT_TURN_OFF));
+    }
+    Ok(bit)
 }
 
 /// What a person typed to name a token (`tokens_core::name::typed`): its
@@ -1277,7 +1276,7 @@ pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String
                  kind: {}, tag: \"{}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }}",
                 name(addr.trustee),
                 name(addr.beneficiary),
-                kind::PENDING,
+                kind::WAITING,
                 tag_text(addr.tag)
             )
         })
@@ -1311,7 +1310,7 @@ pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
             .map(|edge| &edge.node);
         // The first event of the address is the one that made it.
         if let Some(sent) = sent.filter(|sent| {
-            sent.to_kind == kind::PENDING && tag_value(&sent.to_tag) == Some(key.1.tag)
+            sent.to_kind == kind::WAITING && tag_value(&sent.to_tag) == Some(key.1.tag)
         }) {
             memos.insert(*key, sent.memo.clone());
         }
@@ -1402,7 +1401,7 @@ impl Live {
             memos.insert(
                 (
                     token,
-                    Addr::tagged(trustee, beneficiary, kind::PENDING, tag),
+                    Addr::tagged(trustee, beneficiary, kind::WAITING, tag),
                 ),
                 memo,
             );
@@ -1455,7 +1454,9 @@ pub struct TokenJson {
     issued: String,
     retired: String,
     max_issued: String,
-    icon_hash: Option<String>,
+    /// The icon's handle as the content id's text; null for none.
+    #[serde(default)]
+    icon: Option<String>,
     /// The name its issuer gave it; null for none.
     #[serde(default)]
     name: Option<String>,
@@ -1463,9 +1464,9 @@ pub struct TokenJson {
 
 impl TokenJson {
     fn info(&self) -> Result<(u32, TokenInfo)> {
-        let icon = match &self.icon_hash {
+        let icon = match &self.icon {
             None => None,
-            Some(hex) => Some(hash_from_hex(hex).ok_or_else(|| query_error("bad icon hash"))?),
+            Some(text) => Some(handle_from_text(text).ok_or_else(|| query_error("bad icon"))?),
         };
         Ok((
             self.id,
@@ -2021,7 +2022,9 @@ pub struct TokenDetails {
     pub issued: String,
     pub retired: String,
     pub max_issued: String,
-    pub icon_hash: String,
+    /// The handle of the token's icon in the content store: its 36
+    /// bytes; empty for none.
+    pub icon: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2099,7 +2102,8 @@ pub struct UserBalanceLine {
     /// What the token is called.
     pub label: String,
     pub precision: u8,
-    pub icon_hash: String,
+    /// The handle of the token's icon: 36 bytes; empty for none.
+    pub icon: Vec<u8>,
 }
 
 /// What the user can spend, a line per token they hold some of. A token
@@ -2117,7 +2121,7 @@ pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
                 balance: b.amount.clone(),
                 label: token.label.clone(),
                 precision: token.precision,
-                icon_hash: token.icon_hash.clone(),
+                icon: token.icon.clone(),
             })
         })
         .collect()
@@ -2156,7 +2160,7 @@ pub fn user_balance_from_json(json: &str) -> Result<Option<UserBalanceLine>> {
         balance: decimal::format(own, info.precision),
         label: details.label,
         precision: details.precision,
-        icon_hash: details.icon_hash,
+        icon: details.icon,
     }))
 }
 
@@ -2180,11 +2184,7 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         issued: amount(info.issued),
         retired: amount(info.retired),
         max_issued: amount(info.max_issued),
-        icon_hash: info
-            .icon
-            .as_ref()
-            .map(|hash| to_hex(hash))
-            .unwrap_or_default(),
+        icon: info.icon.map(|handle| handle.to_vec()).unwrap_or_default(),
     }
 }
 
@@ -2289,7 +2289,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
 /// A page words an entry from this and the two addresses.
 pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8), by: &str) -> &'static str {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
-    let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
+    let pending = |a: (&str, &str, u8)| a.2 == kind::WAITING;
     let fuel = |a: (&str, &str, u8)| is_fuel(a.0, a.2);
     if from.2 == kind::UNISSUED {
         "minted"
@@ -2484,9 +2484,9 @@ impl RawHistory {
                 describe(from, to, &node.by)
             };
             let effect = effect_on(me, from, to);
-            let waiting_tag = if node.to_kind == kind::PENDING {
+            let waiting_tag = if node.to_kind == kind::WAITING {
                 node.to_tag.clone()
-            } else if node.from_kind == kind::PENDING {
+            } else if node.from_kind == kind::WAITING {
                 node.from_tag.clone()
             } else {
                 String::new()
@@ -2533,7 +2533,7 @@ impl ActivityLine {
     /// The waiting transfer this entry ended, if it ended one: the token
     /// and the temporary escrow it left.
     pub fn ended(&self) -> Option<Waiting> {
-        if self.from_kind != kind::PENDING {
+        if self.from_kind != kind::WAITING {
             return None;
         }
         Some((
@@ -2541,7 +2541,7 @@ impl ActivityLine {
             Addr::tagged(
                 account_value(&self.from_holder).ok()?,
                 account_value(&self.from_owner).ok()?,
-                kind::PENDING,
+                kind::WAITING,
                 tag_value(&self.waiting_tag)?,
             ),
         ))
@@ -2549,7 +2549,7 @@ impl ActivityLine {
 
     /// The waiting transfer this entry sent, if it sent one.
     fn sent(&self) -> Option<Waiting> {
-        if self.to_kind != kind::PENDING {
+        if self.to_kind != kind::WAITING {
             return None;
         }
         Some((
@@ -2557,7 +2557,7 @@ impl ActivityLine {
             Addr::tagged(
                 account_value(&self.to_holder).ok()?,
                 account_value(&self.to_owner).ok()?,
-                kind::PENDING,
+                kind::WAITING,
                 tag_value(&self.waiting_tag)?,
             ),
         ))

@@ -14,7 +14,7 @@
 use crate::ledger::Addr;
 use crate::name::TokenName;
 use crate::wire::{Reader, Writer};
-use crate::{Account, Amount, Hash, State, Tid};
+use crate::{Account, Amount, Handle, State, Tid};
 
 pub use event_wire::{Audience, Kind};
 
@@ -54,7 +54,7 @@ pub enum Event {
     /// retired address.
     ///
     /// `to` is where the funds are now: for a transfer that waits, the
-    /// temporary escrow `{sender, receiver, PENDING, tag}`, not the
+    /// temporary escrow `{sender, receiver, WAITING, tag}`, not the
     /// receiver's balance. That address is what links the two events of
     /// one waiting transfer: it is `to` of the event that sent it and
     /// `from` of the event that ends it.
@@ -109,12 +109,15 @@ pub enum Event {
         /// Everything ever burned: the new total.
         retired: Amount,
     },
-    /// THE TOKEN'S ICON IS THIS FILE NOW (`setIcon`). A page loads it
-    /// from `/icon/<token>` on the token service's site.
+    /// THE TOKEN'S ICON IS THIS FILE NOW (`setIcon`): its first icon, or
+    /// another in place of the one it had. Emitted only where the handle
+    /// changed. A page loads the image from the content store by the
+    /// handle (`https://ipfs.<network>/ipfs/<the handle as text>`).
     IconSet {
         token: Tid,
-        /// The sha-256 of the image file.
-        hash: Hash,
+        /// The handle of the image file in the content store: 36 bytes
+        /// (`crate::Handle`).
+        handle: Handle,
     },
     /// THE TOKEN HAS NO ICON NOW (`removeIcon`). (Sweeping a cancelled
     /// token's record removes its icon too, and says `TokenRemoved`.)
@@ -358,8 +361,9 @@ impl Event {
             } => {
                 w.u32(*token).u64(*issued).u64(*retired);
             }
-            Event::IconSet { token, hash } => {
-                w.u32(*token).hash(hash);
+            Event::IconSet { token, handle } => {
+                w.u32(*token);
+                crate::wire::put_handle(&mut w, handle);
             }
             Event::IconRemoved { token } => {
                 w.u32(*token);
@@ -487,7 +491,7 @@ impl Event {
             },
             4 => Event::IconSet {
                 token: r.u32()?,
-                hash: r.hash()?,
+                handle: crate::wire::handle(&mut r)?,
             },
             5 => Event::IconRemoved { token: r.u32()? },
             6 => Event::OfferSet {

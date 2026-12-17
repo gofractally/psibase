@@ -183,7 +183,7 @@ pub fn grouped(amount: &str) -> String {
     text + rest
 }
 
-/// "1,204.5000 PSI".
+/// "1,204.5000 psi".
 pub fn amount_text(amount: &str, token: &str) -> String {
     format!("{} {token}", grouped(amount))
 }
@@ -988,7 +988,7 @@ pub struct AccountFacts<'a> {
 pub fn issuers_place(address: &api::Address) -> String {
     if address.is_own() {
         format!("@{}'s balance", address.trustee)
-    } else if address.kind == tokens_core::kind::PENDING {
+    } else if address.kind == tokens_core::kind::WAITING {
         format!(
             "what @{} sent @{} and waits",
             address.trustee, address.beneficiary
@@ -1380,13 +1380,24 @@ pub fn link_amount(text: &str) -> Option<String> {
     })
 }
 
-/// A token as a link names it: its number; else nothing.
+/// A token as a link names it: (its number, its text). A NUMBER is kept
+/// as the number (with its digits as the text). WHAT THE TOKEN IS CALLED
+/// ("psi", "mybank.usd-savings", "alice.#3", "#3": any text
+/// `logic::token_name` reads, in either case) is kept as its text in small
+/// letters, with the number 0: the form finds the token by it, as it does
+/// for what a person types. Anything else names no token: `(0, "")`.
 fn link_token(text: &str) -> (u32, String) {
-    if all_digits(text) && text.len() <= 10 && !text.starts_with('0') {
-        if let Ok(id) = text.parse::<u32>() {
-            return (id, id.to_string());
+    if all_digits(text) {
+        if text.len() <= 10 && !text.starts_with('0') {
+            if let Ok(id) = text.parse::<u32>() {
+                return (id, id.to_string());
+            }
         }
         return (0, String::new());
+    }
+    let called = text.trim().to_ascii_lowercase();
+    if crate::logic::token_name(&called).is_ok() {
+        return (0, called);
     }
     (0, String::new())
 }
@@ -1536,11 +1547,11 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     };
     let route = route.trim_end_matches('/');
     if let Some(id) = route.strip_prefix("/token/") {
-        // One token's own screen, by its number. (An account's own route,
-        // `/token/<id>/<trustee>/<type>[/<tag>]`, which the page has no
-        // screen for yet, is its token's.)
+        // One token's own screen, by its number or by what it is called.
+        // (An account's own route, `/token/<id>/<trustee>/<type>[/<tag>]`,
+        // which the page has no screen for yet, is its token's.)
         let (token, token_text) = link_token(id.split('/').next().unwrap_or_default());
-        if token == 0 {
+        if token == 0 && token_text.is_empty() {
             return problem(api::link::TOKEN, "It does not say which token.");
         }
         return api::Linked {
@@ -1888,7 +1899,7 @@ fn mark(text: impl Into<String>, tone: &str) -> api::Mark {
     }
 }
 
-/// "100.0000 waiting from @genesis: accept PSI's terms to claim it": what
+/// "100.0000 waiting from @genesis: accept psi's terms to claim it": what
 /// waits of a token the user has not accepted, and what claims it.
 /// `senders`: who sent what waits; `total`: as the token writes it.
 pub fn to_claim(
@@ -1976,7 +1987,7 @@ fn sums<'a>(
             s.yours = s.yours.saturating_add(amount);
         } else if address.beneficiary == me {
             s.for_you = s.for_you.saturating_add(amount);
-            if address.kind == tokens_core::kind::PENDING {
+            if address.kind == tokens_core::kind::WAITING {
                 s.waits = s.waits.saturating_add(amount);
                 s.senders.push(address.trustee.clone());
             }
@@ -2150,7 +2161,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         if line.frozen {
             marks.push(mark("Frozen", "frozen"));
         }
-        let waiting = at.kind == tokens_core::kind::PENDING;
+        let waiting = at.kind == tokens_core::kind::WAITING;
         if at.is_own() {
             marks.push(mark(
                 if t.strangers_deposit {
@@ -2235,7 +2246,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     let row_of = |line: &GroupLine| -> api::GroupRow {
         let names = Names::default();
         let at = &line.address;
-        let waiting = at.kind == tokens_core::kind::PENDING;
+        let waiting = at.kind == tokens_core::kind::WAITING;
         let mine = at.trustee == me && at.beneficiary == me;
         let for_me = at.beneficiary == me && !mine;
         let party = if mine {

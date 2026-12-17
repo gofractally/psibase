@@ -54,9 +54,11 @@ interface types {
         issued: string,
         retired: string,
         max-issued: string,
-        /// Hex sha-256 of the icon, served at /icon/<id> on the tokens
-        /// site; empty for none.
-        icon-hash: string,
+        /// The handle of the token's icon in the content store (the
+        /// Files app): the 36 bytes of its content id; empty for none.
+        /// The image is at `https://ipfs.<network>/ipfs/<the content id's
+        /// text>`.
+        icon: list<u8>,
     }
 
     /// The first hundred tokens a user issues (those it created), by
@@ -229,9 +231,11 @@ interface types {
         /// What the token is called (`token-info.label`).
         label: string,
         precision: u8,
-        /// Hex sha-256 of the icon, served at /icon/<id> on the tokens
-        /// site; empty for none.
-        icon-hash: string,
+        /// The handle of the token's icon in the content store (the
+        /// Files app): the 36 bytes of its content id; empty for none.
+        /// The image is at `https://ipfs.<network>/ipfs/<the content id's
+        /// text>`.
+        icon: list<u8>,
     }
 
     /// A payment an app took under a standing permission.
@@ -659,9 +663,9 @@ interface issuer {
     /// `issuer-sees-all` is fixed when the token is created and is
     /// refused here.
     set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;
-    /// Stores the image and makes it the token's icon. `mime` is
-    /// image/png, image/jpeg or image/webp; at most 32 KiB.
-    set-icon: func(token-id: u32, image: list<u8>, mime: string) -> result<_, error>;
+    /// Takes the token's icon away. (Setting one is the wallet's client
+    /// plugin's `set_icon`, which stores the image in the content store;
+    /// this plugin has no way to store a file there.)
     remove-icon: func(token-id: u32) -> result<_, error>;
 }
 

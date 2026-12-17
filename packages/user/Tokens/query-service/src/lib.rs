@@ -38,19 +38,11 @@ pub const VIA_HEADER: &str = "X-Psibase-Via";
 /// The folder of the app's files that holds its pages.
 pub const SITE_FOLDER: &str = "site";
 
-/// A token's icon (`/icon/<token>`) is a file an issuer put in `sites`
-/// under this account (the service's `setIcon`), not a file of the site.
-pub fn is_icon(request: &psibase::HttpRequest) -> bool {
-    request.path().starts_with("/icon/")
-}
-
 /// A file of the site, for a request this service does not answer itself.
-/// None: `sites` is asked next (the shared library under `/common/`, a
-/// token's icon).
+/// None: `sites` is asked next (the shared library under `/common/`).
+/// (A token's icon is no file of this host: it is read from the content
+/// store by its handle, `Token.icon`.)
 pub fn site_file(request: &psibase::HttpRequest) -> Option<psibase::HttpReply> {
-    if is_icon(request) {
-        return None;
-    }
     psibase::serve_site(request, SITE_FOLDER)
 }
 
@@ -159,22 +151,22 @@ pub struct HeldRow {
     /// The address's kind: 0 none, 1 a transfer the trustee sent that
     /// still waits for its receiver; from 16 up, what the trustee means
     /// by it.
-    pub kind: u8,
+    pub kind: psibase::services::tokens::Kind,
     /// Empty, or the 32 hex digits of the tag.
     pub tag: String,
     /// What is at the address, in the token's smallest unit (a whole
     /// number; the token's `precision` says where the decimal point is
     /// shown). 0 for a row kept while it is empty.
     pub amount: u64,
-    /// The row's terms (`tokens_core::terms` bits): 1 the trustee may
+    /// The row's terms (`Terms` bits): 1 the trustee may
     /// withdraw, 2 the beneficiary may withdraw, 4 somebody other than
     /// the two may deposit, 32 the row stays when it is empty, 64 funds
     /// leave only as the whole amount.
-    pub terms: u8,
-    /// The row's orders (`tokens_core::orders` bits): 1 the trustee's
+    pub terms: psibase::services::tokens::Terms,
+    /// The row's orders (`Orders` bits): 1 the trustee's
     /// standing order for a merkle event of every transfer out, 2 the
     /// beneficiary's, 4 frozen by the token's issuer.
-    pub orders: u8,
+    pub orders: psibase::services::tokens::Orders,
 }
 
 /// Where a page of `heldBy` starts: after this row of the trustee's list.
@@ -196,7 +188,7 @@ pub struct HeldKey {
     /// of the page before.
     pub token_id: u32,
     pub beneficiary: psibase::AccountNumber,
-    pub kind: u8,
+    pub kind: psibase::services::tokens::Kind,
     /// Empty, or the 32 hex digits of the tag; anything else is refused
     /// ("a tag is empty or 32 hex digits").
     pub tag: String,
@@ -285,6 +277,7 @@ mod service {
     use core::ops::Bound;
     use psibase::pql::EventConnection;
     use psibase::services::http_server;
+    use psibase::services::tokens::{Kind, Orders, Terms};
     use psibase::*;
     use psio::graphql::Connection;
     use tokens::chain::Chain;
@@ -321,7 +314,7 @@ mod service {
     }
 
     /// A token's public details by its number, as of this request: its
-    /// record, its totals row, its icon's hash and its issuer's name of
+    /// record, its totals row, its icon's handle and its issuer's name of
     /// it. `None`: there is no token of that number (never created, or
     /// cancelled and its record swept).
     fn read_token(chain: &Chain, id: u32) -> Option<Token> {
@@ -534,9 +527,10 @@ mod service {
             tokenId: u32,
             trustee: AccountNumber,
             beneficiary: AccountNumber,
-            kind: u8,
+            kind: Kind,
             tag: String,
         ) -> Answer<Option<AddressRow>> {
+            let kind = kind.0;
             let tag = tokens::tag_value(&tag).ok_or("a tag is empty or 32 hex digits")?;
             let addr = Addr::tagged(trustee.value, beneficiary.value, kind, tag);
             if tag != 0 && kind == tokens_core::kind::NONE {
@@ -560,8 +554,8 @@ mod service {
                     tokens::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
                 let row = tokens_core::ledger::Row {
                     amount: held.amount.value,
-                    terms: held.terms,
-                    orders: held.orders,
+                    terms: held.terms.0,
+                    orders: held.orders.0,
                 };
                 return Ok(held.exists.then(|| AddressRow::new(tokenId, &addr, &row)));
             }
@@ -576,7 +570,7 @@ mod service {
         }
 
         /// What `account` offers, as a trustee, for a kind of escrow in
-        /// a token: the terms (`tokens_core::terms` bits) an escrow of
+        /// a token: the terms (`Terms`) an escrow of
         /// that kind opens with when somebody deposits with it, or
         /// nothing if it takes none of that kind. Public, as the
         /// service's own `getOffer`: an offer is made to everybody. One
@@ -589,8 +583,8 @@ mod service {
         /// may deposit, 32 the row stays when it is empty, 64 funds
         /// leave only as the whole amount); null where the account
         /// offers nothing for that kind in that token. Never refused.
-        fn offer(&self, tokenId: u32, account: AccountNumber, kind: u8) -> Option<u8> {
-            ledger().offer(account.value, tokenId, kind)
+        fn offer(&self, tokenId: u32, account: AccountNumber, kind: Kind) -> Option<Terms> {
+            ledger().offer(account.value, tokenId, kind.0).map(Terms)
         }
 
         /// A token's public details, by its number: what kind of token it
@@ -745,8 +739,9 @@ mod service {
         /// rejected. For the account itself and the token's issuer (who
         /// recorded it); anybody else is refused.
         ///
-        /// This is the issuer's record made with `setHolder`. Of the
-        /// service's rules only `accept` is decided by it (`setHolder`
+        /// This is the issuer's record made with `allowHolder` (1) and
+        /// `denyHolder` (2) and removed with `forgetHolder`. Of the
+        /// service's rules only `accept` is decided by it (those three
         /// and `sweep` read it to know what to change).
         /// It does not say whether the account holds the token, nor
         /// whether it has accepted it: 0 is also the answer for a token
@@ -1019,10 +1014,10 @@ mod service {
             user: AccountNumber,
             tokenId: Option<u32>,
             withoutTrustee: Option<AccountNumber>,
-            withoutKind: Option<u8>,
+            withoutKind: Option<Kind>,
             trustee: Option<AccountNumber>,
             beneficiary: Option<AccountNumber>,
-            kind: Option<u8>,
+            kind: Option<Kind>,
             tag: Option<String>,
             first: Option<i32>,
             last: Option<i32>,
@@ -1040,7 +1035,7 @@ mod service {
             };
 
             if let Some((trustee, beneficiary, kind, tag)) =
-                crate::one_address(user, trustee, beneficiary, kind, tag.as_deref())?
+                crate::one_address(user, trustee, beneficiary, kind.map(|v| v.0), tag.as_deref())?
             {
                 let Some(token) = tokenId else {
                     return Err("an account's activity is of one token: give `tokenId`".into());
@@ -1073,7 +1068,7 @@ mod service {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
             if let (Some(trustee), Some(kind)) = (withoutTrustee, withoutKind) {
-                condition.push_str(&crate::not_held_use(kind));
+                condition.push_str(&crate::not_held_use(kind.0));
                 let (t, u) = (trustee.to_string(), user.to_string());
                 params.extend([t.clone(), u.clone(), u.clone(), u.clone(), t, u]);
             }
@@ -1139,7 +1134,7 @@ mod service {
                     abort_message("a tag is empty or 32 hex digits");
                 };
                 tokens_core::ledger::Slice::after(
-                    (key.token_id, key.beneficiary.value, key.kind, tag),
+                    (key.token_id, key.beneficiary.value, key.kind.0, tag),
                     limit,
                 )
             }
@@ -1153,11 +1148,11 @@ mod service {
                 .map(|((token_id, beneficiary, kind, tag), row)| crate::HeldRow {
                     token_id,
                     beneficiary: AccountNumber::new(beneficiary),
-                    kind,
+                    kind: Kind(kind),
                     tag: tokens::tag_text(tag),
                     amount: row.amount,
-                    terms: row.terms,
-                    orders: row.orders,
+                    terms: Terms(row.terms),
+                    orders: Orders(row.orders),
                 })
                 .collect(),
             more: page.more,
@@ -1202,11 +1197,12 @@ mod service {
     fn eventsOf(
         trustee: AccountNumber,
         token_id: Option<u32>,
-        kind: Option<u8>,
+        kind: Option<psibase::services::tokens::Kind>,
         tag: Option<String>,
         after: u64,
         limit: u32,
     ) -> String {
+        let kind = kind.map(|kind| kind.0);
         asks_as(trustee);
         if let Some(tag) = &tag {
             if tokens::tag_value(tag).is_none() {
@@ -1235,9 +1231,6 @@ mod service {
     ///   against, as bytes.
     /// - Any other path: a file of the folder `site` of this app's files
     ///   (the wallet's pages), or no answer.
-    /// - A path under `/icon/`: never answered here (no answer), so that
-    ///   the file an issuer linked as `/icon/<token>` with the token
-    ///   service's `setIcon` is served by `sites`.
     ///
     /// There is no `/graphql` here: no query text is parsed by this
     /// service.

@@ -562,13 +562,11 @@ fn the_acts_that_are_never_proxied_ask_nobody() {
         },
     )
     .unwrap();
-    l.files.insert([1; 32], 10);
     l.push(
         ISSUER,
         &Action::SetIcon {
             token: t,
-            hash: [1; 32],
-            kind: crate::ledger::IconType::Png,
+            handle: crate::model::icon_handle(1),
         },
     )
     .unwrap();
@@ -607,15 +605,8 @@ fn the_acts_that_are_never_proxied_ask_nobody() {
     )
     .unwrap();
     // The settings: refused or not, nobody is asked.
-    for index in 0..5 {
-        let _ = l.push(
-            ISSUER,
-            &Action::SetTokenConf {
-                token: t,
-                index,
-                enabled: true,
-            },
-        );
+    for setting in [1, 2, 4, 8, 16] {
+        let _ = l.push(ISSUER, &Action::SetTokenConf { token: t, setting });
     }
     l.push(
         ISSUER,
@@ -1041,8 +1032,7 @@ fn a_token_that_may_be_proxied_keeps_its_issuers_rights_and_the_two_exclude_each
     );
     let conf = |bit: u8| Action::SetTokenConf {
         token: t,
-        index: token_flag::index(bit),
-        enabled: true,
+        setting: bit,
     };
     let rights = [
         token_flag::UNRECALLABLE,
@@ -1505,8 +1495,7 @@ fn what_a_hostile_issuer_does_stays_inside_its_own_token() {
             },
             Action::SetTokenConf {
                 token: other,
-                index: 0,
-                enabled: true,
+                setting: token_flag::UNRECALLABLE,
             },
             Action::Mint {
                 token: other,

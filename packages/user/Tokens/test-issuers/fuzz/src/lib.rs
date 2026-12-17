@@ -24,7 +24,9 @@ pub fn check(ok: bool, message: &str) {
 pub mod service {
     use crate::{check, TOKENS};
     use psibase::services::token_types::Quantity;
-    use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+    use psibase::services::tokens::{
+        self, Address, Kind, Orders, Terms, TransferFlags, Wrapper as Tokens,
+    };
     use psibase::*;
 
     fn only_tokens() {
@@ -44,11 +46,11 @@ pub mod service {
         amount: Quantity,
         memo: String,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) -> bool {
         only_tokens();
-        let of_token = from.kind == tokens::KIND_UNISSUED || from.kind == tokens::KIND_RETIRED;
+        let of_token = from.kind == tokens::Kind::UNISSUED || from.kind == tokens::Kind::RETIRED;
         if amount.value % 5 == 0 && !of_token {
             Tokens::call().baseTransfer(
                 token_id,
@@ -57,8 +59,8 @@ pub mod service {
                 Quantity::new(1),
                 "fee".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             );
         }
         match amount.value % 3 {
@@ -86,7 +88,7 @@ pub mod service {
         sender: AccountNumber,
         address: Address,
         on: bool,
-        terms: Option<u8>,
+        terms: Option<Terms>,
     ) -> bool {
         only_tokens();
         !on
@@ -94,7 +96,12 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn onSetOffer(token_id: u32, sender: AccountNumber, kind: u8, terms: Option<u8>) -> bool {
+    fn onSetOffer(
+        token_id: u32,
+        sender: AccountNumber,
+        kind: Kind,
+        terms: Option<Terms>,
+    ) -> bool {
         only_tokens();
         terms.is_none()
     }
@@ -104,15 +111,15 @@ pub mod service {
     fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<tokens::Escrow> {
         only_tokens();
         let own = address.trustee == address.beneficiary
-            && address.kind == tokens::KIND_NONE
+            && address.kind == tokens::Kind::NONE
             && address.tag.is_empty();
         if own {
             None
         } else {
             Some(tokens::Escrow {
                 amount: Quantity::new(42),
-                terms: 0,
-                orders: 0,
+                terms: Terms::NONE,
+                orders: Orders::NONE,
                 exists: true,
             })
         }

@@ -7,7 +7,7 @@
 
 use crate::actions::{Action, SweepItem};
 use crate::events::{Audience, Event};
-use crate::ledger::{Addr, IconType, Ledger};
+use crate::ledger::{Addr, Ledger};
 use crate::model::{MemLedger, SERVICE, OTHER_SERVICE};
 use crate::view::snapshot;
 use crate::{
@@ -48,7 +48,6 @@ fn world(flags: u8, may_proxy: u8) -> (MemLedger, Tid) {
     let mut l = MemLedger::default();
     l.accounts
         .extend([ISSUER, ALICE, BOB, STRANGER, SERVICE, OTHER_SERVICE]);
-    l.files.insert([1; 32], 100);
     let t = l
         .push(
             ISSUER,
@@ -123,8 +122,7 @@ fn world(flags: u8, may_proxy: u8) -> (MemLedger, Tid) {
         ISSUER,
         &Action::SetIcon {
             token: t,
-            hash: [1; 32],
-            kind: IconType::Png,
+            handle: crate::model::icon_handle(1),
         },
     )
     .unwrap();
@@ -219,27 +217,14 @@ fn only_the_issuer_cancels_where_it_kept_the_right_for_at_most_thirty_days_and_f
         Err(Error::Uncancellable)
     );
     let (mut l, t) = plain();
-    let index = token_flag::index(token_flag::UNCANCELLABLE);
     l.push(
         ISSUER,
         &Action::SetTokenConf {
             token: t,
-            index,
-            enabled: true,
+            setting: token_flag::UNCANCELLABLE,
         },
     )
     .unwrap();
-    assert_eq!(
-        l.push(
-            ISSUER,
-            &Action::SetTokenConf {
-                token: t,
-                index,
-                enabled: false
-            }
-        ),
-        Err(Error::OneWayFlag)
-    );
     assert_eq!(
         l.push(ISSUER, &Action::Cancel { token: t, days: 0 }),
         Err(Error::Uncancellable)
@@ -346,18 +331,15 @@ fn every_action(l: &MemLedger, t: Tid, sender: Account) -> Vec<Action> {
         },
         Action::SetTokenConf {
             token: t,
-            index: 0,
-            enabled: true,
+            setting: token_flag::UNRECALLABLE,
         },
         Action::SetTokenConf {
             token: t,
-            index: 2,
-            enabled: true,
+            setting: token_flag::UNCANCELLABLE,
         },
         Action::SetIcon {
             token: t,
-            hash: [1; 32],
-            kind: IconType::Png,
+            handle: crate::model::icon_handle(1),
         },
         Action::RemoveIcon { token: t },
         Action::SetProxies {
@@ -703,9 +685,9 @@ fn each_row_swept_lowers_what_is_issued_and_the_record_goes_when_no_funds_are_le
 
     // The rows with funds and the record, in one call: the record last,
     // when what is issued is what was retired. With it go the totals,
-    // the icon and its file's name, and the issuer's list entry. BOB's
+    // the icon, and the issuer's list entry. BOB's
     // balance, which holds nothing, is left behind.
-    assert!(l.state.links.contains_key(&t));
+    assert_eq!(l.icon(t), Some(crate::model::icon_handle(1)));
     let funded = [
         SweepItem::Row(held),
         SweepItem::Row(own(ALICE)),
@@ -724,7 +706,6 @@ fn each_row_swept_lowers_what_is_issued_and_the_record_goes_when_no_funds_are_le
     assert_eq!(l.token(t), None);
     assert!(!l.state.totals.contains_key(&t));
     assert_eq!(l.icon(t), None);
-    assert!(!l.state.links.contains_key(&t));
     assert!(!l.state.issued.contains(&(ISSUER, t)));
     // (The list of who accepted loses each account as its balance goes.)
     assert_eq!(

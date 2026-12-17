@@ -18,6 +18,7 @@
 #![allow(non_snake_case)]
 
 use crate::{Address, Wrapper};
+use crate::{Proxies, Terms, TokenSettings, TransferFlags};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::*;
 use std::time::Instant;
@@ -109,8 +110,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         .createWith(
             Precision::new(4).unwrap(),
             Quantity::new(u64::MAX / 2),
-            token_flag::ISSUER_SEES_ALL,
-            0,
+            TokenSettings(token_flag::ISSUER_SEES_ALL),
+            Proxies::NONE,
         )
         .get()?;
     a.mint(token, Quantity::new(u64::MAX / 4), "".into())
@@ -153,8 +154,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
             amount.into(),
             Memo::new(memo.into()).unwrap(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
     };
     let transfer = |to: AccountNumber, memo: &str| transfer_of(to, 1, memo);

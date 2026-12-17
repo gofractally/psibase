@@ -1,20 +1,19 @@
 //! The ledger the rules run against, as this service's tables and its
-//! calls to `accounts`, `sites`, `transact` and (one) a token's issuer.
+//! calls to `accounts`, `transact` and (one) a token's issuer.
 
 use crate::tables::tables::*;
 use core::ops::Bound;
 use psibase::services::accounts::Wrapper as Accounts;
-use psibase::services::sites::Wrapper as Sites;
 use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens_core::events::{self, Audience, Event, Kind};
 use tokens_core::ledger::{
-    take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice,
+    take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice,
     Token, Totals,
 };
 use tokens_core::name::TokenName;
 use tokens_core::stats::Stats;
-use tokens_core::{Account, Amount, Hash, Holder, Tid};
+use tokens_core::{Account, Amount, Handle, Holder, Tid};
 
 /// The tables of `service`. A query service reads another account's
 /// tables and never writes.
@@ -25,12 +24,6 @@ pub struct Chain {
 
 fn acct(a: Account) -> AccountNumber {
     AccountNumber::new(a)
-}
-
-fn icon_path(token: Tid) -> String {
-    let mut path = String::from("/icon/");
-    path.push_str(&token.to_string());
-    path
 }
 
 fn halves(tag: u128) -> (u64, u64) {
@@ -130,9 +123,9 @@ impl Ledger for Chain {
                 cancelled: r.cancelled,
                 stats: Stats {
                     transfers: r.transfers,
-                    volume: whole(r.volume_hi, r.volume_lo),
+                    volume: r.volume,
                     moves: r.moves,
-                    moved: whole(r.moved_hi, r.moved_lo),
+                    moved: r.moved,
                     holders: r.holders,
                     day: r.day,
                 },
@@ -149,11 +142,9 @@ impl Ledger for Chain {
             max_issued: t.max_issued,
             cancelled: t.cancelled,
             transfers: t.stats.transfers,
-            volume_hi: halves(t.stats.volume).0,
-            volume_lo: halves(t.stats.volume).1,
+            volume: t.stats.volume,
             moves: t.stats.moves,
-            moved_hi: halves(t.stats.moved).0,
-            moved_lo: halves(t.stats.moved).1,
+            moved: t.stats.moved,
             holders: t.stats.holders,
             day: t.stats.day,
         };
@@ -184,16 +175,16 @@ impl Ledger for Chain {
             None => table.erase(&token),
         }
     }
-    fn icon(&self, token: Tid) -> Option<Hash> {
+    fn icon(&self, token: Tid) -> Option<Handle> {
         table!(self, IconTable)
             .get_index_pk()
             .get(&token)
-            .map(|r| r.hash)
+            .map(|r| r.handle)
     }
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>) {
         let table = table!(self, IconTable);
-        match hash {
-            Some(hash) => table.put(&IconRow { token, hash }).unwrap(),
+        match handle {
+            Some(handle) => table.put(&IconRow { token, handle }).unwrap(),
             None => table.erase(&token),
         }
     }
@@ -392,8 +383,8 @@ impl Ledger for Chain {
                 amount.into(),
                 memo,
                 data,
-                flags,
-                terms,
+                psibase::services::tokens::TransferFlags(flags),
+                psibase::services::tokens::Terms(terms),
             ),
             Ask::Accept { account } => to.onAccept(token, acct(account)),
             Ask::SetOrder {
@@ -401,20 +392,31 @@ impl Ledger for Chain {
                 addr,
                 on,
                 terms,
-            } => to.onSetOrder(token, acct(sender), Address::of(&addr).into(), on, terms),
+            } => to.onSetOrder(
+                token,
+                acct(sender),
+                Address::of(&addr).into(),
+                on,
+                terms.map(psibase::services::tokens::Terms),
+            ),
             Ask::SetOffer {
                 sender,
                 kind,
                 terms,
-            } => to.onSetOffer(token, acct(sender), kind, terms),
+            } => to.onSetOffer(
+                token,
+                acct(sender),
+                psibase::services::tokens::Kind(kind),
+                terms.map(psibase::services::tokens::Terms),
+            ),
             Ask::Read { asker, addr } => {
                 return Ok(
                     match to.onRead(token, acct(asker), Address::of(&addr).into()) {
                         // (The row as the issuer's books have it.)
                         Some(e) => Reply::Answered(e.exists.then_some(Row {
                             amount: e.amount.value,
-                            terms: e.terms,
-                            orders: e.orders,
+                            terms: e.terms.0,
+                            orders: e.orders.0,
                         })),
                         None => Reply::Continue,
                     },
@@ -426,20 +428,6 @@ impl Ledger for Chain {
         } else {
             Reply::Continue
         })
-    }
-    fn file_size(&self, hash: &Hash) -> Option<u32> {
-        Sites::call().getSize(*hash)
-    }
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash) {
-        Sites::call().hardlink(
-            icon_path(token).into(),
-            kind.mime().to_string(),
-            None,
-            *hash,
-        );
-    }
-    fn unlink_icon(&mut self, token: Tid) {
-        Sites::call().remove(icon_path(token).into());
     }
     fn data_ok(&self, data: &[u8]) -> bool {
         // Well formed, and no more: tags, sizes, counts, offsets, depth.

@@ -99,7 +99,7 @@ pub struct InvPayload {
 /// `invite.<inviter>.<KIND_DEPOSIT>` in the token resources are billed in.
 /// An inviter pays for invites by transferring into it; what an invite did
 /// not use comes back to it, and the inviter withdraws from it when they like.
-pub const KIND_DEPOSIT: u8 = crate::services::tokens::KIND_FIRST_FREE;
+pub const KIND_DEPOSIT: u8 = crate::services::tokens::Kind::FIRST_FREE.0;
 
 #[crate::service(
     name = "invite-hk",

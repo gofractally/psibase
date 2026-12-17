@@ -44,7 +44,7 @@ pub struct Context {
 /// (token, sender, tag, amount), in the order they are listed, at most
 /// [`api::ACCEPT_ALL_MOST`]; `eligible`: how many could be taken were
 /// there no bound; `sums`: the total of the taken rows of each token, as
-/// it is shown ("12.5000 PSI"), in the order the tokens first appear.
+/// it is shown ("12.5000 psi"), in the order the tokens first appear.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Claimable {
     pub rows: Vec<(u32, String, String, String)>,
@@ -114,7 +114,7 @@ pub fn claimable<'a>(
     out
 }
 
-/// "5 transfers: 12.5000 PSI, 3 FOO"; with more waiting than are taken,
+/// "5 transfers: 12.5000 psi, 3 foo"; with more waiting than are taken,
 /// "the first 16 of 20 transfers: ...". What the approval, the receipt
 /// and the request all say of an `accept-all`.
 pub fn claimable_words(c: &Claimable) -> String {
@@ -399,7 +399,7 @@ pub fn token_chosen(draft: &Draft, spendable: &[(api::TokenInfo, String)]) -> St
 }
 
 /// How a person writes a token in a field: its issuer's name of it
-/// ("alice.GOLD"; "alice.#7" for one not named).
+/// ("alice.gold"; "alice.#7" for one not named).
 fn written(token: &api::TokenInfo) -> String {
     if !token.label.is_empty() {
         token.label.clone()
@@ -1071,11 +1071,17 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 Err(why) if !typed.is_empty() => Some(why.to_string()),
                 _ => None,
             };
-            // (As it will be stored: small letters.)
-            if let Some(name) = named.ok().and_then(|name| name.text()) {
-                form.draft.name = name;
+            // (As it will be stored: small letters, in the draft and in
+            // the field that shows it.)
+            let stored = named.ok().and_then(|name| name.text());
+            if let Some(name) = &stored {
+                form.draft.name = name.clone();
             }
-            b.plain("name", "Name", problem).placeholder = "gold".to_string();
+            let field = b.plain("name", "Name", problem);
+            field.placeholder = "gold".to_string();
+            if let Some(name) = stored {
+                field.value = name;
+            }
             let decimals = draft.option.trim();
             let places = decimals
                 .parse::<u8>()
@@ -1098,7 +1104,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             };
             let example = places.map(show::example_amount).unwrap_or_default();
             b.plain("second", "At most", problem).placeholder = example;
-            form.note = "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.".to_string();
+            form.note = "Name: what you call your token: 1 to 18 letters, digits and hyphens, starting with a letter, with no two hyphens together. At most: how many can ever exist. Neither can be changed later.".to_string();
         }
         kind::FLAG => {
             b.token();

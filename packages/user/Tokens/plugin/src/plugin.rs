@@ -7,8 +7,6 @@ use psibase::Memo;
 use bindings::exports::host::home::view as home;
 use bindings::exports::tokens::plugin as exports;
 use bindings::host::accounts::api as accounts;
-use bindings::sites::plugin::api as sites;
-use bindings::sites::plugin::types::File;
 use exports::authorized::Guest as Authorized;
 use exports::helpers::Guest as Helpers;
 use exports::issuer::Guest as Issuer;
@@ -26,6 +24,7 @@ use psibase_plugin::host::{client, server};
 use psibase_plugin::{trust::*, *};
 use std::collections::BTreeMap;
 use tokens::{Address, Wrapper as Tokens};
+use tokens::{Kind, Proxies, Terms, TokenSettings, TransferFlags};
 use tokens_core::ledger::Addr;
 use tokens_core::view::{TokenInfo, View};
 use tokens_core::{flag, kind, proxy, token_flag, State};
@@ -40,7 +39,7 @@ impl TrustConfig for TokensPlugin {
             low: &[],
             medium: &[
                 "Creating a new token that you are the issuer of",
-                "Setting and removing the icons of tokens you issue",
+                "Removing the icons of tokens you issue",
             ],
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
@@ -153,7 +152,7 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
         issued: details.issued,
         retired: details.retired,
         max_issued: details.max_issued,
-        icon_hash: details.icon_hash,
+        icon: details.icon,
     }
 }
 
@@ -424,7 +423,7 @@ fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: &str) -> Result
     Ok(Address {
         trustee: creditor,
         beneficiary: debitor,
-        kind: kind::PENDING,
+        kind: Kind(kind::WAITING),
         tag: logic::pending_tag(tag)?,
     })
 }
@@ -485,7 +484,7 @@ fn deposit_into(
     let to = Address {
         trustee: account(custodian)?,
         beneficiary,
-        kind,
+        kind: Kind(kind),
         tag: String::new(),
     };
     let amount = amount_of(token_id, &amount)?;
@@ -510,8 +509,8 @@ fn deposit_into(
                 units(amount),
                 memo_text,
                 vec![],
-                0,
-                terms,
+                TransferFlags::NONE,
+                Terms(terms),
             );
             return Ok(());
         }
@@ -524,8 +523,8 @@ fn deposit_into(
         units(amount),
         memo_text,
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     );
     Ok(())
 }
@@ -550,8 +549,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            flags,
-            0,
+            TransferFlags(flags),
+            Terms::NONE,
         );
         Ok(())
     }
@@ -578,8 +577,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -614,8 +613,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -638,8 +637,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -662,8 +661,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -715,7 +714,7 @@ impl Transfer for TokensPlugin {
         let from = Address {
             trustee: account(&custodian)?,
             beneficiary: me,
-            kind,
+            kind: Kind(kind),
             tag,
         };
         let amount = amount_of(token_id, &amount)?;
@@ -726,8 +725,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             no_memo(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -766,7 +765,7 @@ impl Transfer for TokensPlugin {
         let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, &tag, &terms, order)?;
         let at = Address::of(&addr);
         // The trustee's own act opens the row, with its standing order.
-        Tokens::add_to_tx().setOrder(token_id, at.clone(), true, Some(bits));
+        Tokens::add_to_tx().setOrder(token_id, at.clone(), true, Some(Terms(bits)));
         if !order {
             Tokens::add_to_tx().setOrder(token_id, at, false, None);
         }
@@ -810,8 +809,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            bits,
+            TransferFlags::NONE,
+            Terms(bits),
         );
         Ok(())
     }
@@ -840,8 +839,8 @@ impl Transfer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -900,19 +899,19 @@ impl Issuer for TokensPlugin {
         let bits = settings
             .into_iter()
             .fold(0u8, |bits, flag| bits | setting_bit(flag));
-        Tokens::add_to_tx().createWith(places, units(max_issued), bits, may_proxy);
+        Tokens::add_to_tx().createWith(places, units(max_issued), TokenSettings(bits), Proxies(may_proxy));
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
     fn set_proxies(token_id: u32, proxies: u8) -> Result<(), Error> {
-        Tokens::add_to_tx().setProxies(token_id, proxies);
+        Tokens::add_to_tx().setProxies(token_id, Proxies(proxies));
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
     fn give_up_proxy(token_id: u32, groups: u8) -> Result<(), Error> {
-        Tokens::add_to_tx().giveUpProxy(token_id, groups);
+        Tokens::add_to_tx().giveUpProxy(token_id, Proxies(groups));
         Ok(())
     }
 
@@ -941,7 +940,7 @@ impl Issuer for TokensPlugin {
             .map(|(trustee, kind)| {
                 Ok(tokens::OfferKey {
                     trustee: account(trustee)?,
-                    kind: *kind,
+                    kind: Kind(*kind),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -964,7 +963,12 @@ impl Issuer for TokensPlugin {
             types::HolderStanding::Approved => logic::Standing::Approved,
             types::HolderStanding::Rejected => logic::Standing::Rejected,
         };
-        Tokens::add_to_tx().setHolder(token_id, account(&holder)?, recorded.number());
+        let (tokens, holder) = (Tokens::add_to_tx(), account(&holder)?);
+        match recorded {
+            logic::Standing::Approved => tokens.allowHolder(token_id, holder),
+            logic::Standing::Rejected => tokens.denyHolder(token_id, holder),
+            logic::Standing::None => tokens.forgetHolder(token_id, holder),
+        };
         Ok(())
     }
 
@@ -1002,8 +1006,8 @@ impl Issuer for TokensPlugin {
             units(amount),
             memo_text,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         Ok(())
     }
@@ -1027,45 +1031,24 @@ impl Issuer for TokensPlugin {
                 } else {
                     now & !proxy::ACCEPT
                 };
-                Tokens::add_to_tx().setProxies(token_id, proxies);
+                Tokens::add_to_tx().setProxies(token_id, Proxies(proxies));
                 return Ok(());
             }
             types::TokenFlag::OpenToAll => {
                 if !enabled {
-                    return Err(logic::query_error(tokens_core::Error::OneWayFlag.message()).into());
+                    return Err(logic::query_error(logic::CANNOT_TURN_OFF).into());
                 }
-                Tokens::add_to_tx().giveUpProxy(token_id, proxy::ACCEPT);
+                Tokens::add_to_tx().giveUpProxy(token_id, Proxies(proxy::ACCEPT));
                 return Ok(());
             }
             _ => {}
         }
-        // The service's number for the setting (`setTokenConf`); the one
-        // that is fixed when a token is created has none.
-        let index = logic::setting_index(setting_bit(flag))?;
-        Tokens::add_to_tx().setTokenConf(token_id, index, enabled);
+        // The setting's bit, which `setTokenConf` turns on (the one that
+        // is fixed when a token is created is refused, and so is turning
+        // one off: nothing does that).
+        let setting = logic::setting_to_turn_on(setting_bit(flag), enabled)?;
+        Tokens::add_to_tx().setTokenConf(token_id, TokenSettings(setting));
         Ok(())
-    }
-
-    #[psibase_plugin::authorized(Medium)]
-    fn set_icon(token_id: u32, image: Vec<u8>, mime: String) -> Result<(), Error> {
-        let kind = logic::check_icon(&image, &mime)?;
-        let hash = psibase::sha256(&image);
-        let path = logic::temp_icon_path(&hash);
-        // One transaction: the image is stored on the user's own site,
-        // the token service takes the stored file as the icon by its
-        // hash (and from then on keeps it stored itself), and the
-        // user's copy is removed.
-        let file = File {
-            path: path.clone(),
-            content_type: tokens_core::ledger::IconType::from_u8(kind)
-                .unwrap()
-                .mime()
-                .to_string(),
-            content: image,
-        };
-        sites::upload(&file, 0)?;
-        Tokens::add_to_tx().setIcon(token_id, hash, kind);
-        sites::remove(&path)
     }
 
     #[psibase_plugin::authorized(Medium)]
@@ -1310,7 +1293,7 @@ impl Helpers for TokensPlugin {
                 balance: line.balance,
                 label: line.label,
                 precision: line.precision,
-                icon_hash: line.icon_hash,
+                icon: line.icon,
             })
             .collect())
     }
@@ -1327,7 +1310,7 @@ impl Helpers for TokensPlugin {
                 balance: line.balance,
                 label: line.label,
                 precision: line.precision,
-                icon_hash: line.icon_hash,
+                icon: line.icon,
             }),
         )
     }
@@ -1483,7 +1466,7 @@ impl Standing for TokensPlugin {
         // Counted before it is sent, and for good.
         permission.record(amount, &said, now);
         save_permission(&user, &permission);
-        Tokens::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], 0, 0);
+        Tokens::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], TransferFlags::NONE, Terms::NONE);
         Ok(())
     }
 

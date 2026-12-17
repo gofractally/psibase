@@ -52,6 +52,9 @@
 //! - reading an answer back into rows: there is none, so what a forwarded
 //!   answer brought is not taken from its bytes (see `state::pql`).
 
+// (The types are spelled as the query service spells them: a field's
+// signature is made of the text of its type.)
+use tokens::{Kind, KindName, Orders, Proxies, Terms, TokenSettings};
 use psibase::AccountNumber;
 use psio::graphql::Connection;
 use std::cell::RefCell;
@@ -160,15 +163,15 @@ fn name(account: u64) -> String {
 pub struct Token {
     pub id: u32,
     pub precision: u8,
-    pub flags: u8,
-    pub proxies: u8,
-    pub may_proxy: u8,
+    pub flags: TokenSettings,
+    pub proxies: Proxies,
+    pub may_proxy: Proxies,
     pub cancelled: u32,
     pub issuer: String,
     pub issued: String,
     pub retired: String,
     pub max_issued: String,
-    pub icon_hash: Option<String>,
+    pub icon: Option<psibase::services::token_types::ContentId>,
     pub name: Option<psibase::services::token_types::TokenName>,
     pub label: String,
 }
@@ -178,15 +181,17 @@ impl Token {
         Token {
             id,
             precision: info.precision,
-            flags: info.flags,
-            proxies: info.proxies,
-            may_proxy: info.may_proxy,
+            flags: TokenSettings(info.flags),
+            proxies: Proxies(info.proxies),
+            may_proxy: Proxies(info.may_proxy),
             cancelled: info.cancelled,
             issuer: name(info.issuer),
             issued: info.issued.to_string(),
             retired: info.retired.to_string(),
             max_issued: info.max_issued.to_string(),
-            icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
+            icon: info
+                .icon
+                .map(psibase::services::token_types::ContentId::new),
             name: info
                 .name
                 .filter(|n| n.text().is_some())
@@ -232,11 +237,12 @@ pub struct AddressRow {
     pub token_id: u32,
     pub trustee: String,
     pub beneficiary: String,
-    pub kind: u8,
+    pub kind: Kind,
+    pub kind_name: Option<KindName>,
     pub tag: String,
     pub amount: String,
-    pub terms: u8,
-    pub orders: u8,
+    pub terms: Terms,
+    pub orders: Orders,
 }
 
 impl AddressRow {
@@ -245,11 +251,12 @@ impl AddressRow {
             token_id,
             trustee: name(addr.trustee),
             beneficiary: name(addr.beneficiary),
-            kind: addr.kind,
+            kind: Kind(addr.kind),
+            kind_name: Kind(addr.kind).name(),
             tag: tokens::tag_text(addr.tag),
             amount: row.amount.to_string(),
-            terms: row.terms,
-            orders: row.orders,
+            terms: Terms(row.terms),
+            orders: Orders(row.orders),
         }
     }
 }
@@ -417,7 +424,7 @@ impl Query {
     }
 
     /// (The service's `offer`: not held.)
-    fn offer(&self) -> Option<u8> {
+    fn offer(&self) -> Option<Terms> {
         miss();
         None
     }

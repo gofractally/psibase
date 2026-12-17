@@ -65,7 +65,7 @@ pub fn counted(from: &Addr, to: &Addr) -> Counted {
     if from.trustee == to.trustee {
         return Counted::No;
     }
-    let claim = from.kind == kind::PENDING || to.kind == kind::PENDING;
+    let claim = from.kind == kind::WAITING || to.kind == kind::WAITING;
     if claim && !A_CLAIM_IS_CUSTODY {
         return Counted::No;
     }
@@ -165,12 +165,12 @@ mod tests {
         );
         // A transfer that waits: the receiver's from when it is sent.
         assert_eq!(
-            counted(&Addr::own(A), &held(A, B, kind::PENDING, 7)),
+            counted(&Addr::own(A), &held(A, B, kind::WAITING, 7)),
             Counted::Transfer
         );
         // Sent back: the sender's again.
         assert_eq!(
-            counted(&held(A, B, kind::PENDING, 7), &Addr::own(A)),
+            counted(&held(A, B, kind::WAITING, 7), &Addr::own(A)),
             Counted::Transfer
         );
     }
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn taking_what_waited_is_counted_when_it_was_sent() {
         assert_eq!(
-            counted(&held(A, B, kind::PENDING, 7), &Addr::own(B)),
+            counted(&held(A, B, kind::WAITING, 7), &Addr::own(B)),
             Counted::No
         );
     }

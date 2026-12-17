@@ -107,8 +107,13 @@ pub struct TokenInfo {
     /// The most that may ever be issued, as decimal text: set when the
     /// token is created.
     pub max_issued: String,
-    /// Hex; empty for no icon.
-    pub icon_hash: String,
+    /// THE TOKEN'S ICON: the handle of its image in the content store
+    /// (the Files app), the 36 bytes of its content id; empty for no
+    /// icon. Bytes, not text: a view makes the image's address from
+    /// them, `https://ipfs.<network>/ipfs/<the content id's text>`
+    /// (`psibase::package_handle_text`: `b`, then the bytes in base32,
+    /// lower case, no padding).
+    pub icon: Vec<u8>,
     /// The issuer gave up freezing addresses (it may still unfreeze).
     pub unfreezable: bool,
     /// The token's issuer: the account that created it, for good.
@@ -221,7 +226,7 @@ pub struct BalanceLine {
 pub struct PendingTransfer {
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
     /// Who sent it.
@@ -266,7 +271,7 @@ pub const ACCEPT_ALL_MOST: u32 = 16;
 pub struct Held {
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
     /// The escrow's trustee: the account that holds the amount.
@@ -320,7 +325,7 @@ pub struct EscrowTerms {
 pub struct SubAccount {
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
     /// What it is called: the name its tag is; else the name this device
@@ -685,7 +690,7 @@ pub struct Activity {
     pub kind: String,
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
     /// The trustee of the address the funds left.
@@ -745,7 +750,7 @@ pub struct Request {
     /// The command's number in this instance of the plugin: 1 for the
     /// first, counting up. `Receipt::request` names it.
     pub id: u64,
-    /// In words: "send 5.0000 PSI to bob".
+    /// In words: "send 5.0000 psi to bob".
     pub what: String,
     /// Where the command is: one of `status::*` ("asked", "confirmed",
     /// "failed").
@@ -779,7 +784,7 @@ pub struct Receipt {
     /// the plugin's tables when that block's events have come.
     pub block: Option<u32>,
     /// (Added later: trailing optionals.) What a view says of it, the same
-    /// in every view: "Sent 5.0000 PSI to @bob: applied in block 12" (or
+    /// in every view: "Sent 5.0000 psi to @bob: applied in block 12" (or
     /// ": applied" where the host named no block). A receipt is of an
     /// APPLIED transaction, always: what is not known to be applied is a
     /// failure (`unknown-outcome`, see [`NOT_KNOWN`]), never a receipt. An
@@ -793,7 +798,7 @@ pub struct Receipt {
 
 /// In the sentence of a command whose outcome the host could not learn
 /// (a failure of the kind `unknown-outcome` from one of the wallet's
-/// commands): "Sent 5.0000 PSI to @bob; it is not known whether it was
+/// commands): "Sent 5.0000 psi to @bob; it is not known whether it was
 /// applied. Look at the token's activity before sending it again." A view
 /// shows a failure that has it as it is, with nothing of its own added.
 pub const NOT_KNOWN: &str = "it is not known whether it was applied";
@@ -820,7 +825,7 @@ pub struct StandingPermission {
     pub app: String,
     /// The token's number.
     pub token_id: u32,
-    /// The token's label ("PSI", "alice.GOLD", "alice.#7"; "Token #7"
+    /// The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
     /// for a token the plugin has no record of).
     pub token: String,
     /// The most one payment may be, as decimal text with the token's
@@ -1151,7 +1156,7 @@ pub const RUN_BY_ISSUER: &str =
 // every view (a page, a terminal) shows the same words for the same
 // state and computes none of them. Rules:
 // - An amount text is grouped in thousands and has exactly the token's
-//   places ("1,204.5000"); with its token: "1,204.5000 alice.GOLD", and a
+//   places ("1,204.5000"); with its token: "1,204.5000 alice.gold", and a
 //   token the plugin has no record of is "Token #3".
 // - An ACCOUNT NAME inside a sentence is written `@name`, and the record
 //   lists those names (`names`): a view marks `@<name>` for the names
@@ -1169,10 +1174,10 @@ pub struct Draft {
     /// "deposit", "accept", ...). It decides which other members are read.
     pub kind: String,
     /// The token by number, where a row gave it; 0: `token_text` is read
-    /// ("alice.GOLD", "3", "#3").
+    /// ("alice.gold", "3", "#3").
     pub token: u32,
     /// The token as typed: its number ("3", "#3") or its issuer's name
-    /// of it ("alice.GOLD"). Read only while `token` is 0.
+    /// of it ("alice.gold"). Read only while `token` is 0.
     pub token_text: String,
     /// The other account, as typed: who is sent to, the keeper (custodian),
     /// the app, who is recalled from, a waiting transfer's other party.
@@ -1409,7 +1414,7 @@ pub mod claim {
 pub struct Choice {
     /// What is written into the field.
     pub value: String,
-    /// What the choice says: "PSI · 1,204.5000".
+    /// What the choice says: "psi · 1,204.5000".
     pub label: String,
 }
 
@@ -1456,9 +1461,6 @@ pub struct Form {
     /// Why this cannot be done at all (nobody is signed in, there is no
     /// such token); empty: it can. Shown in place of the fields.
     pub problem: String,
-    /// What is said first and confirmed, where a command needs it;
-    /// empty: nothing to confirm.
-    pub confirm: Vec<String>,
     /// The button's word: "Send".
     pub action: String,
     /// What is said while the command runs: "Sending".
@@ -1477,12 +1479,12 @@ pub struct Form {
     /// `from_now_on`.
     pub offers: Vec<RowAction>,
     /// The accounts written `@name` in `title`, `note`, `caution`,
-    /// `problem`, `confirm` and `asks`.
+    /// `problem` and `asks`.
     pub names: Vec<String>,
     /// For a draft a link fixed ([`Draft::fixed`]): what is asked, in a
     /// sentence a view says first ("@storeapp asks you to pay. Nothing is
     /// sent until you press Pay."). `action` is then the word of the
-    /// button that does it ("Pay 12.5000 PSI"). `None`: an ordinary form.
+    /// button that does it ("Pay 12.5000 psi"). `None`: an ordinary form.
     pub asks: Option<String>,
     /// For a draft a link fixed: the word of the button that does NOT do
     /// it ("Decline", "Cancel"). `None`: an ordinary form.
@@ -1508,11 +1510,11 @@ pub struct RowAction {
 /// A row as a view shows it: every word is here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Shown {
-    /// "PSI", "savings", "@bob sent you".
+    /// "psi", "savings", "@bob sent you".
     pub what: String,
     /// A second line; may be empty.
     pub detail: String,
-    /// The row's figure with its token: "1,204.5000 PSI" (`figure` and the
+    /// The row's figure with its token: "1,204.5000 psi" (`figure` and the
     /// token's name as one text, for a list of several tokens).
     pub amount: String,
     /// The figure alone: "1,204.5000". On a screen of ONE token a view
@@ -1535,7 +1537,7 @@ pub struct Shown {
 pub struct AccountRow {
     /// The token's details.
     pub token: TokenInfo,
-    /// The token as it is called: "PSI", "Token #3".
+    /// The token as it is called: "psi", "Token #3".
     pub token_name: String,
     /// The address the amount is at.
     pub address: Address,
@@ -1694,8 +1696,8 @@ pub struct Group {
 pub struct Groups {
     /// The token's details.
     pub token: TokenInfo,
-    /// The token as it is called (`TokenInfo::label`): "PSI",
-    /// "alice.GOLD", "alice.#3".
+    /// The token as it is called (`TokenInfo::label`): "psi",
+    /// "alice.gold", "alice.#3".
     pub token_name: String,
     /// The screen's title: `token_name`.
     pub title: String,
@@ -1723,7 +1725,7 @@ pub struct Groups {
     /// escrows the user keeps).
     pub held_by_you: Group,
     /// Of a token not accepted with something waiting: "100.0000 waiting
-    /// from @genesis: accept PSI's terms to claim it". Empty otherwise.
+    /// from @genesis: accept psi's terms to claim it". Empty otherwise.
     pub to_claim: String,
     /// What is said of the token as a whole before its balances: that it
     /// is cancelled, that it is run by its issuer's contract. A sentence
@@ -1757,7 +1759,7 @@ pub struct Figure {
 pub struct TokenFigures {
     /// The token's details.
     pub token: TokenInfo,
-    /// The token as it is called: "PSI", "Token #3".
+    /// The token as it is called: "psi", "Token #3".
     pub token_name: String,
     /// `/token/<id>`.
     pub route: String,
@@ -1784,7 +1786,7 @@ pub struct Home {
     /// "Nothing is waiting for you", "2 transfers waiting for you".
     pub waiting: String,
     /// One transfer that waits for the user: "@bob sent you 5.0000
-    /// PSI". It is the LAST of those the plugin holds in the order of
+    /// psi". It is the LAST of those the plugin holds in the order of
     /// their keys (token, then address), which is not the order of time.
     /// Empty for none.
     pub banner: String,
@@ -1827,7 +1829,7 @@ pub struct ActivityRow {
     /// back, taken back): what its SENDER said when it was sent, as
     /// written; a view shows it beside `memo`. Empty otherwise.
     pub sent_memo: String,
-    /// "5.0000 PSI", grouped, the token's places (the figure and
+    /// "5.0000 psi", grouped, the token's places (the figure and
     /// `token_name` as one text, without the sign).
     pub amount: String,
     /// The figure with its sign and without the token: "−5.0000",
@@ -1843,7 +1845,7 @@ pub struct ActivityRow {
     pub kind: String,
     /// The token's number.
     pub token_id: u32,
-    /// The token as it is called: "PSI", "Token #3".
+    /// The token as it is called: "psi", "Token #3".
     pub token_name: String,
     /// The block's time as the node wrote it (ISO, UTC). A view with a
     /// time zone writes its own from this.
@@ -2345,7 +2347,7 @@ interface! {
         fn accept_all(token: u32) -> Receipt;
         /// THE APPROVAL of `accept_all(token)`: the form of the draft
         /// `accept-all`, whose title names how many transfers and the
-        /// total of each token ("Accept 5 transfers: 12.5000 PSI, 3 FOO").
+        /// total of each token ("Accept 5 transfers: 12.5000 psi, 3 foo").
         /// A view shows it before it gives `accept_all`. It sends
         /// nothing. `token`: as `accept_all`. Own view.
         fn accept_all_form(token: u32) -> Form;
@@ -2447,14 +2449,23 @@ interface! {
         /// token may route to its issuer is some of: transfers, who may
         /// hold it, set-up, balances`. Own view, signed in.
         fn create_proxied(precision: u8, max_issued: String, may_proxy: u8) -> Receipt;
-        /// The issuer records for `account`, in advance of its accepting
-        /// the token: `standing` is `standing::*` ("none" takes the
-        /// record away, "approved", "rejected"); another word is refused
-        /// with `what an issuer records for an account is: none,
-        /// approved, rejected`. One action: `setHolder(token, account, 0
-        /// | 1 | 2)`. Own view, signed in; the service lets only the
-        /// token's issuer.
-        fn set_holder(token: u32, account: String, standing: String) -> Receipt;
+        /// The issuer approves `account` in advance of its accepting the
+        /// token: it may then accept without the issuer's contract being
+        /// asked (`holder` then answers `standing::APPROVED`). One action:
+        /// `allowHolder(token, account)`. Own view, signed in; the service
+        /// lets only the token's issuer, and refuses once the token is
+        /// open to all.
+        fn allow_holder(token: u32, account: String) -> Receipt;
+        /// The issuer rejects `account` in advance: it may not accept the
+        /// token (`standing::REJECTED`). What it already holds is not
+        /// touched. One action: `denyHolder(token, account)`. Own view,
+        /// signed in; issuer only; refused once the token is open to all.
+        fn deny_holder(token: u32, account: String) -> Receipt;
+        /// The issuer takes away what it recorded for `account`
+        /// (`standing::NONE` from then on). One action:
+        /// `forgetHolder(token, account)`. Own view, signed in; issuer
+        /// only.
+        fn forget_holder(token: u32, account: String) -> Receipt;
         /// The issuer issues `amount` of its token into its own balance,
         /// with `memo`: out of what may still be issued. One action:
         /// `mint(token, amount, memo)`. Own view, signed in; the service
@@ -2502,27 +2513,40 @@ interface! {
         /// Sets or clears one of the token's settings. `flag`: `flag::*`;
         /// another word is refused with `a token's flag is: unrecallable,
         /// unfreezable, uncancellable, approves-holders, open-to-all`.
-        /// One action, by the flag: `unrecallable`: `setTokenConf(token,
-        /// 0, enabled)`; `unfreezable`: `setTokenConf(token, 1,
-        /// enabled)`; `uncancellable`: `setTokenConf(token, 2, enabled)`;
+        /// One action, by the flag. `unrecallable`, `unfreezable`,
+        /// `uncancellable`: rights the issuer gives up for good:
+        /// `setTokenConf(token, the setting's bit: 1, 2 or 4)`.
         /// `approves-holders`: `setProxies(token, the token's proxies
-        /// with the accept bit set or cleared)`; `open-to-all` with
-        /// `enabled`: `giveUpProxy(token, 2)`, and without it refused
-        /// with `open-to-all cannot be turned off again`. Own view,
-        /// signed in.
+        /// with the accept bit set or cleared)`. `open-to-all`:
+        /// `giveUpProxy(token, 2)`. ONLY `approves-holders` IS EVER
+        /// TURNED OFF (`enabled` false): for each of the other four it
+        /// is refused, and nothing is sent, with `<flag> cannot be turned
+        /// off again`. Own view, signed in.
         fn set_flag(token: u32, flag: String, enabled: bool) -> Receipt;
         /// The token's icon: the `image`'s bytes (in JSON, hex digits; a
         /// terminal view reads a file) and its type `mime`: "image/png",
         /// "image/jpeg" or "image/webp" (another is `An icon must be
         /// image/png, image/jpeg or image/webp, not <mime>`). At most 32
         /// KiB (`An icon may be at most 32 KiB`), and not empty (`The
-        /// icon is empty`). One transaction: stored on the user's site
-        /// (by the sites plugin), taken by the token service by its hash
-        /// (`setIcon(token, sha256 of the image, type number)`), and the
-        /// user's copy removed. Own view, signed in.
+        /// icon is empty`). These three are THIS PLUGIN'S RULE: the token
+        /// service keeps the image's handle and knows neither its size
+        /// nor its type.
+        ///
+        /// THE IMAGE IS STORED IN THE CONTENT STORE (the Files app), in
+        /// the wallet's folder of the user's own files, as
+        /// `apps/tokens/icons/<token>` (`ipfs.apps.app_write`), in place
+        /// of the image stored there before; then one action gives the
+        /// token its handle (`setIcon(token, the 36 bytes of the stored
+        /// file's content id)`). Two transactions: the Files app's, then
+        /// this one. The first time, the Files app asks the user once to
+        /// let the wallet keep files for them (1 MiB), and this call ends
+        /// `needs-user` until they answer. The image is the user's file:
+        /// if they delete it from their files, the token shows no icon.
+        /// Own view, signed in.
         fn set_icon(token: u32, image: Vec<u8>, mime: String) -> Receipt;
-        /// Removes the token's icon. One action: `removeIcon(token)`. Own
-        /// view, signed in.
+        /// Removes the token's icon. One action: `removeIcon(token)`. The
+        /// image stays in the user's files (`apps/tokens/icons/<token>`),
+        /// theirs to delete. Own view, signed in.
         fn remove_icon(token: u32) -> Receipt;
 
         // ---- sub-accounts: the user's own, under names ----
@@ -2984,7 +3008,7 @@ pub mod events {
             /// Something happened that the user would want to know of even
             /// when the wallet is not what they are looking at, in words
             /// (`text`): what somebody else did, followed by the memo
-            /// where there is one, as in "You received 2.5000 PSI from
+            /// where there is one, as in "You received 2.5000 psi from
             /// bob: hi". A client shows it on its frame when this app is
             /// in the background. It changes nothing a view shows.
             fn notice(text: String);

@@ -11,7 +11,14 @@
 //! that transfer from the issuer's unissued address and to its retired
 //! address. The service knows no caller: a service that holds funds for
 //! others does so in escrows of kinds of its own, from
-//! [`KIND_FIRST_FREE`] up, on terms it offers ([`setOffer`](Actions)).
+//! [`Kind::FIRST_FREE`] up, on terms it offers ([`setOffer`](Actions)).
+//!
+//! THE BYTES OF THE INTERFACE HAVE NAMES: an address's type is a [`Kind`]
+//! (the four the service owns are also [`KindName`]), a transfer's flags
+//! [`TransferFlags`], a row's terms and orders [`Terms`] and [`Orders`], a
+//! token's settings [`TokenSettings`] and what it routes to its issuer
+//! [`Proxies`]. Each is one byte on the chain and a number in JSON; its
+//! values and bits are documented on the type.
 //!
 //! Amounts are [`Quantity`](crate::services::token_types::Quantity), a token's
 //! decimal places a [`Precision`](crate::services::token_types::Precision) (at
@@ -39,9 +46,11 @@ use crate::AccountNumber;
 pub struct Address {
     pub trustee: AccountNumber,
     pub beneficiary: AccountNumber,
-    /// The escrow's type: one of the `KIND_` values, or from
-    /// [`KIND_FIRST_FREE`] up whatever the trustee means by it.
-    pub kind: u8,
+    /// The address's type: one of the four the token service owns
+    /// ([`Kind::NONE`], [`Kind::WAITING`], [`Kind::UNISSUED`],
+    /// [`Kind::RETIRED`]), or from [`Kind::FIRST_FREE`] up whatever the
+    /// trustee means by it.
+    pub kind: Kind,
     /// Empty, or the 32 hex digits of a 16-byte tag.
     pub tag: String,
 }
@@ -52,17 +61,22 @@ impl Address {
         Address {
             trustee: account,
             beneficiary: account,
-            kind: KIND_NONE,
+            kind: Kind::NONE,
             tag: String::new(),
         }
     }
 
     /// What `trustee` holds for `beneficiary` under `kind`, with no tag.
-    pub fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8) -> Address {
+    /// (`kind`: a [`Kind`], or the byte a service declared its own as.)
+    pub fn held(
+        trustee: AccountNumber,
+        beneficiary: AccountNumber,
+        kind: impl Into<Kind>,
+    ) -> Address {
         Address {
             trustee,
             beneficiary,
-            kind,
+            kind: kind.into(),
             tag: String::new(),
         }
     }
@@ -82,11 +96,12 @@ impl Address {
 pub struct TokenRow {
     pub id: u32,
     pub precision: u8,
-    pub flags: u8,
+    /// The token's settings.
+    pub flags: TokenSettings,
     /// The groups of actions the token routes to its issuer's service
-    /// now (`PROXY_` bits), and those it may still come to route.
-    pub proxies: u8,
-    pub may_proxy: u8,
+    /// now, and those it may still come to route.
+    pub proxies: Proxies,
+    pub may_proxy: Proxies,
     /// The token's issuer: the account that created it, for good.
     pub issuer: AccountNumber,
     /// Issued, retired (destroyed) and authorized. In circulation:
@@ -115,8 +130,8 @@ pub struct TokenRow {
 pub struct Escrow {
     pub amount: crate::services::token_types::Quantity,
     /// The row's terms and its orders.
-    pub terms: u8,
-    pub orders: u8,
+    pub terms: Terms,
+    pub orders: Orders,
     /// Whether a row is stored at the address at all.
     pub exists: bool,
 }
@@ -166,75 +181,364 @@ pub struct IssuerName {
 )]
 pub struct OfferKey {
     pub trustee: AccountNumber,
-    pub kind: u8,
+    /// The address type the offer is for: [`Kind::NONE`], or a trustee's
+    /// own ([`Kind::FIRST_FREE`] and up).
+    pub kind: Kind,
 }
 
-/// An address's kind (`Address::kind`). Below [`KIND_FIRST_FREE`] are only
-/// the kinds the token rule itself needs.
-pub const KIND_NONE: u8 = 0;
-/// The temporary escrow of a transfer that waits for its receiver.
-pub const KIND_PENDING: u8 = 1;
-/// `{issuer, issuer, KIND_UNISSUED}`: what may still be issued.
-pub const KIND_UNISSUED: u8 = 2;
-/// `{issuer, issuer, KIND_RETIRED}`: what was destroyed.
-pub const KIND_RETIRED: u8 = 3;
-/// The first kind a trustee may give a meaning of its own.
-pub const KIND_FIRST_FREE: u8 = 16;
+/// Declares one of the token service's NAMED ONE-BYTE TYPES: a byte that
+/// has a name in the service's schema and in the query schema. In every
+/// binary format, and in a key, it is its one byte (`transparent`); in
+/// JSON and in a GraphQL answer it is its number.
+macro_rules! named_byte {
+    ($(#[$doc:meta])* $name:ident, $text:literal) => {
+        $(#[$doc])*
+        #[derive(
+            Debug,
+            Default,
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Hash,
+            psio::PsszPack,
+            psio::PsszUnpack,
+            psio::PsszView,
+            psio::ToPsszSchema,
+            psio::Key,
+            psio::JsonText,
+            psio::Serde,
+        )]
+        #[psio(transparent)]
+        pub struct $name(pub u8);
 
-/// The terms of an escrow (`setOffer`, `setOrder`), as bits.
-/// The trustee may take funds out.
-pub const TRUSTEE_WITHDRAWS: u8 = 0x01;
-/// The beneficiary may take funds out.
-pub const BENEFICIARY_WITHDRAWS: u8 = 0x02;
-/// Somebody other than the trustee and the beneficiary may deposit.
-pub const ANYONE_DEPOSITS: u8 = 0x04;
-/// The escrow stays when it is empty.
-pub const KEEP_ZERO: u8 = 0x20;
-/// Funds leave it only as the whole amount.
-pub const ALL_OR_NOTHING: u8 = 0x40;
+        impl From<u8> for $name {
+            fn from(byte: u8) -> Self {
+                $name(byte)
+            }
+        }
+        impl From<$name> for u8 {
+            fn from(value: $name) -> u8 {
+                value.0
+            }
+        }
+        // One scalar for both doors of a query service: its number.
+        psio::async_graphql_scalar!($name, $text, pql);
+    };
+}
 
-/// The orders of a row.
-/// The trustee's standing order: every transfer out is proven.
-pub const TRUSTEE_PROVES: u8 = 0x01;
-/// The beneficiary's, likewise.
-pub const BENEFICIARY_PROVES: u8 = 0x02;
-/// Frozen by the token's issuer.
-pub const FROZEN: u8 = 0x04;
+/// A [`named_byte`] whose value is a set of bits.
+macro_rules! named_bits {
+    ($(#[$doc:meta])* $name:ident, $text:literal) => {
+        named_byte! { $(#[$doc])* $name, $text }
 
-/// A transfer's flags.
-/// A merkle event for this transfer.
-pub const FLAG_PROVE: u8 = 0x01;
-/// Wait for the receiver's acknowledgement.
-pub const FLAG_WAIT: u8 = 0x02;
+        impl $name {
+            /// No bit.
+            pub const NONE: $name = $name(0);
+            /// The byte.
+            pub const fn bits(self) -> u8 {
+                self.0
+            }
+            /// Whether every bit of `bits` is set here.
+            pub const fn has(self, bits: $name) -> bool {
+                self.0 & bits.0 == bits.0
+            }
+            /// Whether any bit of `bits` is set here.
+            pub const fn any(self, bits: $name) -> bool {
+                self.0 & bits.0 != 0
+            }
+            /// These bits and those (usable in a constant).
+            pub const fn with(self, bits: $name) -> $name {
+                $name(self.0 | bits.0)
+            }
+            /// These bits less those.
+            pub const fn without(self, bits: $name) -> $name {
+                $name(self.0 & !bits.0)
+            }
+            pub const fn is_empty(self) -> bool {
+                self.0 == 0
+            }
+        }
+        impl core::ops::BitOr for $name {
+            type Output = $name;
+            fn bitor(self, other: $name) -> $name {
+                $name(self.0 | other.0)
+            }
+        }
+        impl core::ops::BitOrAssign for $name {
+            fn bitor_assign(&mut self, other: $name) {
+                self.0 |= other.0;
+            }
+        }
+        impl core::ops::BitAnd for $name {
+            type Output = $name;
+            fn bitand(self, other: $name) -> $name {
+                $name(self.0 & other.0)
+            }
+        }
+    };
+}
 
-/// A token's settings (`TokenRow::flags`), as bits; `setTokenConf` takes
-/// the bit's number.
-/// The issuer gave up taking funds by its right.
-pub const TOKEN_UNRECALLABLE: u8 = 1 << 0;
-/// The issuer gave up freezing.
-pub const TOKEN_UNFREEZABLE: u8 = 1 << 1;
-/// The issuer gave up cancelling the issuance.
-pub const TOKEN_UNCANCELLABLE: u8 = 1 << 2;
-/// The issuer may read every balance and transfer of the token. Given
-/// when the token is created (`createWith`) or never; never taken off.
-pub const TOKEN_ISSUER_SEES_ALL: u8 = 1 << 4;
+named_byte! {
+    /// THE ADDRESS TYPE (`Address::kind`): one byte, which says what an
+    /// address is. One byte on the chain and in a key; a number in JSON.
+    ///
+    /// - 0 [`Kind::NONE`]: no type. With trustee and beneficiary the same
+    ///   account and no tag, an account's own balance; with two accounts,
+    ///   an escrow with no type.
+    /// - 1 [`Kind::WAITING`]: the temporary escrow of a transfer that
+    ///   waits for its receiver. Made only by such a transfer; never
+    ///   accepted as a destination.
+    /// - 2 [`Kind::UNISSUED`]: `{issuer, issuer, 2}`, what the issuer may
+    ///   still mint. Not a stored row.
+    /// - 3 [`Kind::RETIRED`]: `{issuer, issuer, 3}`, what was destroyed.
+    ///   Not a stored row.
+    /// - 4 to 15: reserved; refused as an address ("not an address").
+    /// - 16 ([`Kind::FIRST_FREE`]) to 255: the trustee's own numbers. The
+    ///   token service gives these no meaning: a service that holds funds
+    ///   for others declares its kinds from here up.
+    ///
+    /// The four values the token service owns have names
+    /// ([`KindName`], [`Kind::name`]); a trustee's have none here.
+    Kind, "Kind"
+}
 
-/// ISSUER OVERRIDES: the groups of actions a token routes to its issuer's
-/// service (`TokenRow::proxies`, `TokenRow::may_proxy`, `setProxies`).
-/// `transfer` and `burn`.
-pub const PROXY_TRANSFER: u8 = 0x01;
-/// `accept` (the issuer approves its holders). A token without this bit
-/// in `may_proxy` is open to all.
-pub const PROXY_ACCEPT: u8 = 0x02;
-/// `setOrder` and `setOffer`.
-pub const PROXY_SET_UP: u8 = 0x04;
-/// `getBalance` and `getEscrow`.
-pub const PROXY_READ: u8 = 0x08;
-/// On a transfer EVENT only: the issuer's own account of a movement
-/// (`issuerEvent`), not one the token service made.
-pub const FLAG_BY_ISSUER: u8 = 0x80;
+impl Kind {
+    /// No type: an own balance, or an escrow with no type.
+    pub const NONE: Kind = Kind(0);
+    /// The temporary escrow of a transfer that waits for its receiver.
+    pub const WAITING: Kind = Kind(1);
+    /// `{issuer, issuer, Kind::UNISSUED}`: what may still be issued.
+    pub const UNISSUED: Kind = Kind(2);
+    /// `{issuer, issuer, Kind::RETIRED}`: what was destroyed.
+    pub const RETIRED: Kind = Kind(3);
+    /// The first kind a trustee may give a meaning of its own (16). The
+    /// kinds below are only what the token rule itself needs.
+    pub const FIRST_FREE: Kind = Kind(16);
 
-/// What a token's issuer has recorded for an account (`setHolder`).
+    /// The `n`th kind of a trustee's own: `FIRST_FREE + n` (a service
+    /// declares its kinds with this; `n` at most 239).
+    pub const fn own(n: u8) -> Kind {
+        Kind(Self::FIRST_FREE.0 + n)
+    }
+    /// The byte.
+    pub const fn value(self) -> u8 {
+        self.0
+    }
+    /// 4 to 15: reserved, refused as an address.
+    pub const fn is_reserved(self) -> bool {
+        self.0 > Self::RETIRED.0 && self.0 < Self::FIRST_FREE.0
+    }
+    /// 16 to 255: a trustee's own number.
+    pub const fn is_trustees(self) -> bool {
+        self.0 >= Self::FIRST_FREE.0
+    }
+    /// The name of a kind the token service owns (0 to 3). `None`: a
+    /// reserved number, or a trustee's own.
+    pub const fn name(self) -> Option<KindName> {
+        match self.0 {
+            0 => Some(KindName::None),
+            1 => Some(KindName::Waiting),
+            2 => Some(KindName::Unissued),
+            3 => Some(KindName::Retired),
+            _ => None,
+        }
+    }
+}
+
+impl From<KindName> for Kind {
+    fn from(name: KindName) -> Kind {
+        Kind(name as u8)
+    }
+}
+
+/// THE FOUR ADDRESS TYPES THE TOKEN SERVICE OWNS, by name: the values 0
+/// to 3 of [`Kind`]. A kind is an open byte (16 to 255 are each
+/// trustee's own numbers), so it cannot be this enum; this is what a
+/// reader is told beside the byte where the byte is one of the four (the
+/// query service's `kindName`, null for a trustee's kind).
+///
+/// Its number in PSSZ and in a key; its name in JSON and in GraphQL
+/// (`"none"`, `"waiting"`, `"unissued"`, `"retired"`). Any other number
+/// is refused wherever one is read.
+#[repr(u8)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum KindName {
+    /// 0: no type. `{account, account, 0}` with no tag is the account's
+    /// own balance; with two accounts it is an escrow with no type.
+    None = 0,
+    /// 1: the temporary escrow `{sender, receiver, 1, tag}` of a transfer
+    /// that waits for its receiver, until the receiver takes it or
+    /// either side sends it back.
+    Waiting = 1,
+    /// 2: `{issuer, issuer, 2}`, what the issuer may still mint
+    /// (`max_issued` less `issued`). Not a stored row.
+    Unissued = 2,
+    /// 3: `{issuer, issuer, 3}`, what was destroyed (a burn arrives
+    /// here; nothing leaves). Not a stored row.
+    Retired = 3,
+}
+psio::async_graphql_scalar!(KindName, "KindName", pql);
+
+named_bits! {
+    /// A TRANSFER'S FLAGS (`transfer`, `baseTransfer`; the `flags` of the
+    /// transfer event), as bits:
+    ///
+    /// - 1 [`TransferFlags::PROVE`]: a merkle event for this transfer (it
+    ///   makes the transfer public and provable to another chain).
+    /// - 2 [`TransferFlags::WAIT`]: wait for the receiver's
+    ///   acknowledgement even where the transfer would have landed.
+    /// - 128 [`TransferFlags::BY_ISSUER`]: ON AN EVENT ONLY, never taken
+    ///   from a caller: the movement is the issuer's own account of it
+    ///   (`issuerEvent`), not one the token service made.
+    ///
+    /// Any other bit from a caller is refused ("no such transfer flags").
+    TransferFlags, "TransferFlags"
+}
+
+impl TransferFlags {
+    /// A merkle event for this transfer.
+    pub const PROVE: TransferFlags = TransferFlags(0x01);
+    /// Wait for the receiver's acknowledgement.
+    pub const WAIT: TransferFlags = TransferFlags(0x02);
+    /// On a transfer EVENT only: the issuer's own account of a movement
+    /// (`issuerEvent`).
+    pub const BY_ISSUER: TransferFlags = TransferFlags(0x80);
+}
+
+named_bits! {
+    /// THE TERMS OF A ROW (`Escrow::terms`; `setOffer`, `setOrder`, the
+    /// `terms` of `transfer`): what an address is, fixed when it opens,
+    /// as bits:
+    ///
+    /// - 1 [`Terms::TRUSTEE_WITHDRAWS`]: the trustee may take funds out.
+    /// - 2 [`Terms::BENEFICIARY_WITHDRAWS`]: the beneficiary may.
+    /// - 4 [`Terms::ANYONE_DEPOSITS`]: somebody other than the two may
+    ///   deposit. On an account's own balance: "accept".
+    /// - 16 [`Terms::REFUSES`]: an own balance only: deposits by others
+    ///   are refused ("reject"). Never offered.
+    /// - 32 [`Terms::KEEP_ZERO`]: the row stays when it is empty.
+    /// - 64 [`Terms::ALL_OR_NOTHING`]: funds leave only as the whole
+    ///   amount.
+    ///
+    /// An offer or a set-up takes at least one of 1 and 2, and no bit but
+    /// 1, 2, 4, 32, 64 ("no such escrow terms"). 0 as an argument states
+    /// nothing; 0 in an answer means there is no row. (Bit 8 is unused.)
+    Terms, "Terms"
+}
+
+impl Terms {
+    /// The trustee may take funds out.
+    pub const TRUSTEE_WITHDRAWS: Terms = Terms(0x01);
+    /// The beneficiary may take funds out.
+    pub const BENEFICIARY_WITHDRAWS: Terms = Terms(0x02);
+    /// Somebody other than the trustee and the beneficiary may deposit.
+    pub const ANYONE_DEPOSITS: Terms = Terms(0x04);
+    /// An account's own balance only: deposits by others are refused.
+    pub const REFUSES: Terms = Terms(0x10);
+    /// The escrow stays when it is empty.
+    pub const KEEP_ZERO: Terms = Terms(0x20);
+    /// Funds leave it only as the whole amount.
+    pub const ALL_OR_NOTHING: Terms = Terms(0x40);
+}
+
+named_bits! {
+    /// THE ORDERS OF A ROW (`Escrow::orders`): the bits that change
+    /// during its life, each by one party:
+    ///
+    /// - 1 [`Orders::TRUSTEE_PROVES`]: the trustee's standing order:
+    ///   every transfer out of the address emits a merkle event.
+    /// - 2 [`Orders::BENEFICIARY_PROVES`]: the beneficiary's, likewise
+    ///   (both by `setOrder`).
+    /// - 4 [`Orders::FROZEN`]: frozen by the token's issuer (`freeze`):
+    ///   nothing arrives and nothing leaves, for everybody but the issuer.
+    Orders, "Orders"
+}
+
+impl Orders {
+    /// The trustee's standing order: every transfer out is proven.
+    pub const TRUSTEE_PROVES: Orders = Orders(0x01);
+    /// The beneficiary's, likewise.
+    pub const BENEFICIARY_PROVES: Orders = Orders(0x02);
+    /// Frozen by the token's issuer.
+    pub const FROZEN: Orders = Orders(0x04);
+}
+
+named_bits! {
+    /// A TOKEN'S SETTINGS (`TokenRow::flags`; `createWith`,
+    /// `setTokenConf`), as bits. The first three are rights the issuer
+    /// gives up, each for good: they are turned on (`setTokenConf`) and
+    /// never off.
+    ///
+    /// - 1 [`TokenSettings::UNRECALLABLE`]: the issuer gave up taking
+    ///   funds from others' addresses by its right.
+    /// - 2 [`TokenSettings::UNFREEZABLE`]: it gave up freezing.
+    /// - 4 [`TokenSettings::UNCANCELLABLE`]: it gave up cancelling the
+    ///   issuance.
+    /// - 16 [`TokenSettings::ISSUER_SEES_ALL`]: the issuer may read every
+    ///   balance and transfer of the token. Given when the token is
+    ///   created (`createWith`) or never; never taken off.
+    ///
+    /// Any other bit is refused ("no such setting"). (Bit 8 is unused.)
+    TokenSettings, "TokenSettings"
+}
+
+impl TokenSettings {
+    /// The issuer gave up taking funds by its right.
+    pub const UNRECALLABLE: TokenSettings = TokenSettings(1 << 0);
+    /// The issuer gave up freezing.
+    pub const UNFREEZABLE: TokenSettings = TokenSettings(1 << 1);
+    /// The issuer gave up cancelling the issuance.
+    pub const UNCANCELLABLE: TokenSettings = TokenSettings(1 << 2);
+    /// The issuer may read every balance and transfer of the token.
+    pub const ISSUER_SEES_ALL: TokenSettings = TokenSettings(1 << 4);
+}
+
+named_bits! {
+    /// ISSUER OVERRIDES: the groups of a token's actions that are routed
+    /// to its issuer's service (`TokenRow::proxies`: now;
+    /// `TokenRow::may_proxy`: may still come to be; `setProxies`,
+    /// `giveUpProxy`, `createWith`), as bits:
+    ///
+    /// - 1 [`Proxies::TRANSFER`]: `transfer` and `burn`.
+    /// - 2 [`Proxies::ACCEPT`]: `accept` (the issuer approves its
+    ///   holders). A token without this bit in `may_proxy` is open to all.
+    /// - 4 [`Proxies::SET_UP`]: `setOrder` and `setOffer`.
+    /// - 8 [`Proxies::READ`]: `getBalance` and `getEscrow`.
+    ///
+    /// Any other bit is refused ("the token may not proxy this").
+    Proxies, "Proxies"
+}
+
+impl Proxies {
+    /// `transfer` and `burn`.
+    pub const TRANSFER: Proxies = Proxies(0x01);
+    /// `accept`. A token without this bit in `may_proxy` is open to all.
+    pub const ACCEPT: Proxies = Proxies(0x02);
+    /// `setOrder` and `setOffer`.
+    pub const SET_UP: Proxies = Proxies(0x04);
+    /// `getBalance` and `getEscrow`.
+    pub const READ: Proxies = Proxies(0x08);
+}
+
+/// What a token's issuer has recorded for an account, as the event
+/// `HolderSet`, the stored row and the query `holder` say it: nothing
+/// (`forgetHolder`, or never recorded), approved (`allowHolder`),
+/// rejected (`denyHolder`).
 pub const HOLDER_NONE: u8 = 0;
 pub const HOLDER_APPROVED: u8 = 1;
 pub const HOLDER_REJECTED: u8 = 2;
@@ -305,7 +609,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
         address.beneficiary,
         token_id,
         address.trustee,
-        address.kind,
+        address.kind.0,
         (tag >> 64) as u64,
         tag as u64,
     )));
@@ -315,9 +619,12 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, Escrow, IssuerName, OfferKey, TokenName, TokenRow};
+    use super::{
+        Address, Escrow, IssuerName, Kind, OfferKey, Proxies, Terms, TokenName, TokenRow,
+        TokenSettings, TransferFlags,
+    };
     use crate::services::token_types::{Precision, Quantity};
-    use crate::{AccountNumber, Checksum256, Memo};
+    use crate::{AccountNumber, Memo, PackageHandle};
 
     /// Declares the indexes of the stored history. Run once at install.
     #[action]
@@ -334,11 +641,17 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// `create`, with the settings the token starts with (`TOKEN_` bits).
-    /// [`TOKEN_ISSUER_SEES_ALL`](super::TOKEN_ISSUER_SEES_ALL) is given
-    /// here or never.
+    /// `create`, with the settings the token starts with and the groups
+    /// of actions it may come to route to its issuer's service.
+    /// [`TokenSettings::ISSUER_SEES_ALL`] and `may_proxy` are given here
+    /// or never.
     #[action]
-    fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
+    fn createWith(
+        precision: Precision,
+        max_issued: Quantity,
+        settings: TokenSettings,
+        may_proxy: Proxies,
+    ) -> u32 {
         unimplemented!()
     }
 
@@ -348,8 +661,8 @@ pub mod Service {
     fn createNamed(
         precision: Precision,
         max_issued: Quantity,
-        settings: u8,
-        may_proxy: u8,
+        settings: TokenSettings,
+        may_proxy: Proxies,
         name: TokenName,
     ) -> u32 {
         unimplemented!()
@@ -390,8 +703,9 @@ pub mod Service {
     /// sent them, if it takes deposits from anyone, or if the trustee's
     /// offer opens it; anything else fails.
     ///
-    /// `flags`: [`FLAG_PROVE`](super::FLAG_PROVE),
-    /// [`FLAG_WAIT`](super::FLAG_WAIT). `memo` is text for people, at
+    /// `flags`: [`TransferFlags::PROVE`], [`TransferFlags::WAIT`].
+    /// `terms`: the terms the sender expects of the escrow it pays into
+    /// (0 states nothing). `memo` is text for people, at
     /// most 80 bytes; `data` at most 256 bytes of pjson. Both are in the
     /// transfer's events and in no row.
     #[action]
@@ -402,8 +716,8 @@ pub mod Service {
         amount: Quantity,
         memo: Memo,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) {
         unimplemented!()
     }
@@ -416,19 +730,19 @@ pub mod Service {
         amount: Quantity,
         memo: Memo,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) {
         unimplemented!()
     }
 
     #[action]
-    fn baseSetOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+    fn baseSetOrder(token_id: u32, address: Address, on: bool, terms: Option<Terms>) {
         unimplemented!()
     }
 
     #[action]
-    fn baseSetOffer(token_id: u32, kind: u8, terms: Option<u8>) {
+    fn baseSetOffer(token_id: u32, kind: Kind, terms: Option<Terms>) {
         unimplemented!()
     }
 
@@ -450,12 +764,12 @@ pub mod Service {
     }
 
     #[action]
-    fn setProxies(token_id: u32, proxies: u8) {
+    fn setProxies(token_id: u32, proxies: Proxies) {
         unimplemented!()
     }
 
     #[action]
-    fn giveUpProxy(token_id: u32, bits: u8) {
+    fn giveUpProxy(token_id: u32, bits: Proxies) {
         unimplemented!()
     }
 
@@ -476,7 +790,7 @@ pub mod Service {
     }
 
     #[action]
-    fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+    fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<Terms>) {
         unimplemented!()
     }
 
@@ -497,11 +811,26 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// The token's issuer records, in advance of an account's accepting
-    /// the token, that it is approved or rejected, or takes the record
-    /// away (`HOLDER_` values).
+    /// The token's issuer approves `account` in advance of its accepting
+    /// the token: its `accept` then succeeds without the issuer's service
+    /// being asked. Refused once the token is open to all.
     #[action]
-    fn setHolder(token_id: u32, account: AccountNumber, holder: u8) {
+    fn allowHolder(token_id: u32, account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The token's issuer rejects `account` in advance of its accepting
+    /// the token: its `accept` then fails. It does nothing to what the
+    /// account already holds. Refused once the token is open to all.
+    #[action]
+    fn denyHolder(token_id: u32, account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The token's issuer takes away what it recorded for `account`
+    /// (`allowHolder`, `denyHolder`). Never refused for an open token.
+    #[action]
+    fn forgetHolder(token_id: u32, account: AccountNumber) {
         unimplemented!()
     }
 
@@ -518,26 +847,35 @@ pub mod Service {
     /// to anyone, for any beneficiary, on these terms. No terms
     /// withdraws the offer. Escrows already open keep theirs.
     #[action]
-    fn setOffer(token_id: u32, kind: u8, terms: Option<u8>) {
+    fn setOffer(token_id: u32, kind: Kind, terms: Option<Terms>) {
         unimplemented!()
     }
 
-    /// Turns one of a token's settings on or off, by number: 0
-    /// unrecallable and 1 unfreezable (neither can be turned off), 2 the
-    /// issuer approves its holders, 3 open to all (cannot be turned
-    /// off). Issuer only.
+    /// Turns settings of a token on, for good: `setting` is the bits to
+    /// turn on, any of [`TokenSettings::UNRECALLABLE`],
+    /// [`TokenSettings::UNFREEZABLE`], [`TokenSettings::UNCANCELLABLE`]
+    /// (the same values `createWith` takes). A setting that is on already
+    /// is nothing new; nothing turns one off.
+    /// [`TokenSettings::ISSUER_SEES_ALL`] is fixed when the token is
+    /// created and refused here. Issuer only.
     #[action]
-    fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
+    fn setTokenConf(token_id: u32, setting: TokenSettings) {
         unimplemented!()
     }
 
-    /// Sets the token's icon to a file already stored in `sites`, named by
-    /// its sha-256. `kind`: 0 png, 1 jpeg, 2 webp. At most 32 KiB.
+    /// Sets the token's icon, or puts another in its place: `handle` is
+    /// the 36 bytes of the content id of an image file in the content
+    /// store (the Files app, `ipfs`; [`PackageHandle`](crate::PackageHandle)).
+    /// Issuer only. The service checks only that the bytes are a content
+    /// id's ("not a content id"); the handle the token has already
+    /// changes nothing. A page loads the image from
+    /// `https://ipfs.<network>/ipfs/<the handle as text>`.
     #[action]
-    fn setIcon(token_id: u32, hash: Checksum256, kind: u8) {
+    fn setIcon(token_id: u32, handle: PackageHandle) {
         unimplemented!()
     }
 
+    /// Takes the token's icon away. Issuer only.
     #[action]
     fn removeIcon(token_id: u32) {
         unimplemented!()
@@ -583,15 +921,17 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// What `account` offers as a trustee for a type of escrow in a
-    /// token: its settings, or nothing. Public.
+    /// `getEscrow` asked for `asker`, by the token service's own query
+    /// service and by nobody else.
     #[action]
     fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> Escrow {
         unimplemented!()
     }
 
+    /// What `account` offers as a trustee for a type of escrow in a
+    /// token: the terms such an escrow opens with, or nothing. Public.
     #[action]
-    fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
+    fn getOffer(token_id: u32, account: AccountNumber, kind: Kind) -> Option<Terms> {
         unimplemented!()
     }
 
@@ -689,27 +1029,6 @@ fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
 }
 
-/// WHAT A TOKEN'S ISSUER IMPLEMENTS, if it is a service and its token has
-/// the setting that the issuer approves its holders
-/// ([`TOKEN_APPROVES_HOLDERS`]). It is the only call the token service
-/// makes to an issuer: a transfer calls nobody.
-///
-/// For an issuer's author:
-/// - `holderAsks(token_id, account)`: `account` asks to hold the token
-///   and the issuer has recorded nothing for it (`setHolder`). RETURN to
-///   approve; ABORT to reject, with a message for the account (the
-///   acceptance fails with it). The token's number is given: one account
-///   may issue several tokens.
-/// - CHECK THE CALLER: anybody can call this action. Only a call whose
-///   sender is the token service means that an account is asking.
-/// - The token service cannot be entered again while it asks (no
-///   `setHolder` from inside the answer); record what you decide in a
-///   later action if you want it kept.
-/// - An issuer account with no service, or one whose service aborts
-///   every call, approves nobody: with the setting on, only accounts it
-///   approved in advance can accept. It stops NEW acceptances and nothing
-///   else: transfers, the issuer's settings and what accounts hold do
-///   not depend on the issuer's service.
 /// WHAT A TOKEN'S ISSUER SERVICE IMPLEMENTS for the groups of actions its
 /// token proxies (`setProxies`). The token service calls these on the
 /// issuer's ACCOUNT, with the token's number (one account may issue
@@ -727,7 +1046,7 @@ pub mod issuer {
     #[crate::service(name = "issuer", dispatch = false, psibase_mod = "crate")]
     #[allow(unused_variables)]
     pub mod Service {
-        use super::super::{Address, Escrow};
+        use super::super::{Address, Escrow, Kind, Terms, TransferFlags};
         use crate::services::token_types::Quantity;
         use crate::AccountNumber;
 
@@ -742,8 +1061,8 @@ pub mod issuer {
             amount: Quantity,
             memo: String,
             data: Vec<u8>,
-            flags: u8,
-            terms: u8,
+            flags: TransferFlags,
+            terms: Terms,
         ) -> bool {
             unimplemented!()
         }
@@ -761,13 +1080,18 @@ pub mod issuer {
             sender: AccountNumber,
             address: Address,
             on: bool,
-            terms: Option<u8>,
+            terms: Option<Terms>,
         ) -> bool {
             unimplemented!()
         }
 
         #[action]
-        fn onSetOffer(token_id: u32, sender: AccountNumber, kind: u8, terms: Option<u8>) -> bool {
+        fn onSetOffer(
+            token_id: u32,
+            sender: AccountNumber,
+            kind: Kind,
+            terms: Option<Terms>,
+        ) -> bool {
             unimplemented!()
         }
 

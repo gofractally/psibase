@@ -4,11 +4,11 @@
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
 use crate::ledger::{
-    held_key, mine_key, take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row,
+    held_key, mine_key, take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row,
     RowKey, Rows, Slice, Token, Totals,
 };
 use crate::name::TokenName;
-use crate::{terms, Account, Amount, Hash, Holder, Result, Tid};
+use crate::{terms, Account, Amount, Handle, Holder, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -23,7 +23,8 @@ pub struct State {
     pub config: Config,
     pub tokens: BTreeMap<Tid, Token>,
     pub totals: BTreeMap<Tid, Totals>,
-    pub icons: BTreeMap<Tid, Hash>,
+    /// Each token's icon: the handle of its image.
+    pub icons: BTreeMap<Tid, Handle>,
     /// The name each token's issuer gave it, and the same by issuer.
     pub names: BTreeMap<Tid, TokenName>,
     pub named: BTreeMap<(Account, TokenName), Tid>,
@@ -35,7 +36,6 @@ pub struct State {
     /// chain it is outside objective state, written when a row is made
     /// or removed and never read by an action.
     pub by_trustee: BTreeSet<(Tid, Addr)>,
-    pub links: BTreeMap<Tid, (IconType, Hash)>,
     /// What each token's issuer has recorded for an account in advance.
     pub holders: BTreeMap<(Tid, Account), Holder>,
     /// Display indexes, outside objective state on chain: the tokens each
@@ -54,7 +54,6 @@ pub struct MemLedger {
     pub service: Account,
     pub state: State,
     pub accounts: BTreeSet<Account>,
-    pub files: BTreeMap<Hash, u32>,
     /// Events of the block being built, in the order emitted.
     pub events: Vec<(Audience, Event)>,
     /// The merkle events, in the order emitted.
@@ -94,6 +93,14 @@ pub struct MemLedger {
     pub entered_at: u64,
 }
 
+/// A well-formed handle for a test: the content id of a file of one
+/// chunk whose hash is 32 bytes of `n`. No file need be behind it.
+pub const fn icon_handle(n: u8) -> Handle {
+    let mut handle = [n; 36];
+    (handle[0], handle[1], handle[2], handle[3]) = (1, 0x55, 0x12, 0x20);
+    handle
+}
+
 /// The node's call depth, in the model.
 pub const MAX_DEPTH: u32 = 6;
 
@@ -123,7 +130,6 @@ impl Default for MemLedger {
             service: SERVICE,
             state: State::default(),
             accounts: BTreeSet::new(),
-            files: BTreeMap::new(),
             events: Vec::new(),
             proofs: Vec::new(),
             transaction: 0,
@@ -415,13 +421,13 @@ impl Ledger for MemLedger {
             None => self.state.totals.remove(&token),
         };
     }
-    fn icon(&self, token: Tid) -> Option<Hash> {
+    fn icon(&self, token: Tid) -> Option<Handle> {
         self.state.icons.get(&token).copied()
     }
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>) {
         self.writes += 1;
-        match hash {
-            Some(hash) => self.state.icons.insert(token, hash),
+        match handle {
+            Some(handle) => self.state.icons.insert(token, handle),
             None => self.state.icons.remove(&token),
         };
     }
@@ -545,15 +551,6 @@ impl Ledger for MemLedger {
         }
         reply
     }
-    fn file_size(&self, hash: &Hash) -> Option<u32> {
-        self.files.get(hash).copied()
-    }
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash) {
-        self.state.links.insert(token, (kind, *hash));
-    }
-    fn unlink_icon(&mut self, token: Tid) {
-        self.state.links.remove(&token);
-    }
     fn data_ok(&self, data: &[u8]) -> bool {
         (self.valid_data)(data)
     }
@@ -638,7 +635,7 @@ impl LedgerRead for MemLedger {
 pub mod fuzz {
     use super::{Handler, MemLedger};
     use crate::actions::{Action, SweepItem};
-    use crate::ledger::{Addr, Ask, IconType, Reply};
+    use crate::ledger::{Addr, Ask, Reply};
     use crate::{
         flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid,
     };
@@ -730,6 +727,19 @@ pub mod fuzz {
         }
     }
 
+    /// An icon's handle: one of a few, of both codecs; now and then 36
+    /// bytes that are no content id.
+    fn icon(r: &mut Rng) -> crate::Handle {
+        let mut handle = super::icon_handle(r.below(3) as u8);
+        match r.below(8) {
+            0 => handle[0] = 0,
+            1 => handle[1] = 0x71,
+            2 | 3 => handle[1] = 0x70,
+            _ => {}
+        }
+        handle
+    }
+
     fn memo(r: &mut Rng) -> String {
         match r.below(8) {
             0 => "x".repeat(81),
@@ -786,7 +796,7 @@ pub mod fuzz {
             7 => Addr::tagged(
                 a,
                 account(r, c),
-                r.pick(&[TRADING, SAVINGS, kind::PENDING]),
+                r.pick(&[TRADING, SAVINGS, kind::WAITING]),
                 7,
             ),
             8 => {
@@ -862,7 +872,7 @@ pub mod fuzz {
             },
             28 => Action::BaseSetOffer {
                 token,
-                kind: r.pick(&[TRADING, SAVINGS, kind::PENDING]),
+                kind: r.pick(&[TRADING, SAVINGS, kind::WAITING]),
                 terms: Some(EXCHANGE_TERMS),
             },
             29 => Action::IssuerEvent {
@@ -923,7 +933,7 @@ pub mod fuzz {
             },
             7 => Action::SetOffer {
                 token,
-                kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::PENDING, kind::NONE]),
+                kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::WAITING, kind::NONE]),
                 terms: match r.below(4) {
                     0 => None,
                     1 => Some(r.below(128) as u8),
@@ -933,8 +943,9 @@ pub mod fuzz {
             },
             8 => Action::SetTokenConf {
                 token,
-                index: r.below(6) as u8,
-                enabled: r.below(2) == 0,
+                // (A setting, several, the one fixed at creation, a bit
+                // that is none, and no bit.)
+                setting: r.pick(&[1, 2, 4, 1, 2, 4, 3, 6, 7, 16, 17, 8, 0]),
             },
             12 => Action::SetHolder {
                 token,
@@ -944,8 +955,7 @@ pub mod fuzz {
             13 => Action::Accept { token },
             9 => Action::SetIcon {
                 token,
-                hash: [r.below(4) as u8; 32],
-                kind: r.pick(&[IconType::Png, IconType::Jpeg, IconType::Webp]),
+                handle: icon(r),
             },
             11 if r.below(5) == 0 => Action::SetName {
                 token,

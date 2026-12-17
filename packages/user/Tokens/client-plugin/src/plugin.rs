@@ -19,8 +19,8 @@ use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::{envelope, Remote};
 use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Table};
 use std::collections::BTreeMap;
-use std::future::Future;
 use tokens::{Address, Wrapper as Service};
+use tokens::{Kind, Proxies, Terms, TokenSettings, TransferFlags};
 use tokens_core::kind;
 
 pub struct Tokens;
@@ -265,6 +265,53 @@ fn memo(text: &str) -> Result<Memo> {
     Memo::new(text.to_string()).map_err(|_| crate::errors::ErrorType::MemoTooLong.into())
 }
 
+/// The issuer's record for an account, by the service's verb for it:
+/// `allowHolder` (approved), `denyHolder` (rejected), `forgetHolder`
+/// (nothing recorded any more).
+async fn record_holder(token: u32, account: String, recorded: logic::Standing) -> Result<Receipt> {
+    own_view_only()?;
+    signed_in()?;
+    let holder = logic::account(&account)?;
+    let info = known_token(token).await?;
+    let name = show::name_of(&info);
+    let (action, said) = match recorded {
+        logic::Standing::Approved => (
+            Service::pack().allowHolder(token, holder),
+            format!("Approved: @{holder} may accept {name}"),
+        ),
+        logic::Standing::Rejected => (
+            Service::pack().denyHolder(token, holder),
+            format!("Rejected: @{holder} may not accept {name}"),
+        ),
+        logic::Standing::None => (
+            Service::pack().forgetHolder(token, holder),
+            format!("Nothing is recorded for @{holder} and {name} any more"),
+        ),
+    };
+    let did = done(said, &[&holder.to_string()]);
+    command(
+        did,
+        format!(
+            "record {} for {holder} on {}",
+            standing_name(recorded),
+            info.label.clone()
+        ),
+        action,
+    )
+    .await
+}
+
+/// The room the wallet asks for in a person's files, in bytes: for the
+/// icons of the tokens they issue (each at most
+/// `logic::MAX_ICON_SIZE`). The person may give another number.
+const ICON_ROOM: u64 = 1_048_576;
+
+/// Where a token's icon is kept in the wallet's folder of its issuer's
+/// files (`apps/tokens/` + this): one file per token.
+fn icon_path(token: u32) -> String {
+    format!("icons/{token}")
+}
+
 /// One command: recorded as a request, submitted as one transaction of one
 /// action, and answered when that was applied or has failed. `did`: what
 /// it will have done, in words (`done`), HANDED IN by the method that
@@ -379,29 +426,12 @@ fn typed_units(text: &str, precision: u8) -> Result<u64> {
         .ok_or_else(|| Error::new(show::not_an_amount(text, Some(precision))))
 }
 
-/// An amount with its token, as it is shown: "1,204.5000 PSI".
+/// An amount with its token, as it is shown: "1,204.5000 psi".
 fn amt(units: u64, token: &api::TokenInfo) -> String {
     show::amount_text(
         &show::from_units(units, token.precision),
         &show::name_of(token),
     )
-}
-
-/// One command that other apps' plugins add to: recorded as a request; one
-/// transaction that this plugin opens, `build` fills (handing it to the
-/// plugins of the other services for their steps) and this plugin submits.
-async fn command_across<F, Fut>(did: Said, what: String, build: F) -> Result<Receipt>
-where
-    F: FnOnce(host::SharedTransaction) -> Fut,
-    Fut: Future<Output = Result<host::SharedTransaction>>,
-{
-    let request = state::request_asked(what).await?;
-    let outcome = async {
-        let tx = host::open_transaction().await?;
-        build(tx).await?.submit().await
-    }
-    .await;
-    finished(request, outcome, Some(did)).await
 }
 
 /// As [`add`], with the wallet's word that the user allowed the action: see
@@ -554,7 +584,7 @@ async fn sub_address(me: AccountNumber, token: u32, name: &str) -> Result<(Strin
         Address {
             trustee: me,
             beneficiary: me,
-            kind,
+            kind: Kind(kind),
             tag,
         },
     ))
@@ -894,7 +924,7 @@ fn chain_address(place: &Place) -> Result<Address> {
     Ok(Address {
         trustee: logic::account(&place.trustee)?,
         beneficiary: logic::account(&place.beneficiary)?,
-        kind: place.kind,
+        kind: Kind(place.kind),
         tag: place.tag.clone(),
     })
 }
@@ -1294,7 +1324,7 @@ async fn waiting_transfer(
         Address {
             trustee: creditor,
             beneficiary: debitor,
-            kind: kind::PENDING,
+            kind: Kind(kind::WAITING),
             tag,
         },
         row,
@@ -1333,8 +1363,8 @@ async fn settle(
         Quantity::new(amount),
         memo(memo_text)?,
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     ));
     let did = match what {
         "accept" => done(
@@ -1913,8 +1943,8 @@ impl Tokens {
             Quantity::new(units),
             Memo::empty(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(
             format!(
@@ -2457,7 +2487,7 @@ impl ApiHandler for Tokens {
                 false => String::new(),
             };
             // THE PLUGIN'S PENDING STATE of a payment that waits for the user.
-            let settling = address.kind == kind::PENDING
+            let settling = address.kind == kind::WAITING
                 && state::is_settling(&Waiting {
                     token_id: token,
                     creditor: address.trustee.clone(),
@@ -2827,11 +2857,11 @@ impl ApiHandler for Tokens {
             memo,
             vec![],
             if require_ack {
-                tokens_core::flag::WAIT
+                TransferFlags(tokens_core::flag::WAIT)
             } else {
-                0
+                TransferFlags::NONE
             },
-            0,
+            Terms::NONE,
         );
         let did = done(
             format!("Sent {} to @{to}", amt(units, &info)),
@@ -2902,15 +2932,15 @@ impl ApiHandler for Tokens {
                 Address {
                     trustee: logic::account(creditor)?,
                     beneficiary: me,
-                    kind: kind::PENDING,
+                    kind: Kind(kind::WAITING),
                     tag: logic::pending_tag(tag)?,
                 },
                 Address::own(me),
                 Quantity::new(units_of(amount, info.precision)?),
                 memo("")?,
                 vec![],
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ));
             marks.push((*id, creditor.clone(), me.to_string(), tag.clone()));
             if !senders.contains(&creditor.as_str()) {
@@ -2993,7 +3023,7 @@ impl ApiHandler for Tokens {
         let from = Address {
             trustee: logic::account(&custodian)?,
             beneficiary: me,
-            kind,
+            kind: Kind(kind),
             tag,
         };
         let action = Service::pack().transfer(
@@ -3003,8 +3033,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             Memo::empty(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(
             format!(
@@ -3041,7 +3071,7 @@ impl ApiHandler for Tokens {
         let to = Address {
             trustee: logic::account(&custodian)?,
             beneficiary: me,
-            kind,
+            kind: Kind(kind),
             tag: String::new(),
         };
         // THE DEPOSIT STATES THE TERMS IT EXPECTS: the escrow's terms as
@@ -3067,8 +3097,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            0,
-            terms,
+            TransferFlags::NONE,
+            Terms(terms),
         );
         let did = done(
             format!("Deposited {} with @{custodian}", amt(units, &info)),
@@ -3243,11 +3273,11 @@ impl ApiHandler for Tokens {
         // (so that a part can be taken out, and whether it stays when
         // empty; set again each time: it is the same offer), then the
         // first deposit, which opens it with those terms.
-        let offer = Service::pack().setOffer(token, kind, Some(terms));
+        let offer = Service::pack().setOffer(token, Kind(kind), Some(Terms(terms)));
         let to = Address {
             trustee: me,
             beneficiary: me,
-            kind,
+            kind: Kind(kind),
             tag: tag.clone(),
         };
         let transfer = Service::pack().transfer(
@@ -3257,8 +3287,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             Memo::empty(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let request = state::request_asked(format!(
             "sub-account {name}: {} {}",
@@ -3299,8 +3329,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             Memo::empty(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(format!("Put {} into {name}", amt(units, &info)), &[]);
         command(
@@ -3324,8 +3354,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             Memo::empty(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(format!("Took {} out of {name}", amt(units, &info)), &[]);
         command(
@@ -3359,8 +3389,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             Memo::empty(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(
             format!("Moved {} from {from_name} to {to_name}", amt(units, &info)),
@@ -3411,7 +3441,7 @@ impl ApiHandler for Tokens {
             ));
         }
         let info = known_token(token).await?;
-        let action = Service::pack().setOffer(token, kind, terms);
+        let action = Service::pack().setOffer(token, Kind(kind), terms.map(Terms));
         let did = done(
             format!(
                 "What you offer for type {kind} of {} is set",
@@ -3451,8 +3481,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(
             format!(
@@ -3530,7 +3560,7 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         // One transaction: the trustee's own act opens the row, with its
         // standing order; where no order is wanted it is withdrawn again.
-        let open = Service::pack().setOrder(token, Address::of(&addr), true, Some(bits));
+        let open = Service::pack().setOrder(token, Address::of(&addr), true, Some(Terms(bits)));
         let request = state::request_asked(format!(
             "set up an escrow for {beneficiary}: kind {kind} of {}",
             info.label.clone()
@@ -3664,7 +3694,7 @@ impl ApiHandler for Tokens {
         let to = Address {
             trustee: logic::account(&custodian)?,
             beneficiary: logic::account(&beneficiary)?,
-            kind,
+            kind: Kind(kind),
             tag: String::new(),
         };
         let action = Service::pack().transfer(
@@ -3674,8 +3704,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let did = done(
             format!(
@@ -3720,8 +3750,8 @@ impl ApiHandler for Tokens {
             true => Service::pack().createWith(
                 places,
                 Quantity::new(units),
-                tokens_core::token_flag::ISSUER_SEES_ALL,
-                0,
+                TokenSettings(tokens_core::token_flag::ISSUER_SEES_ALL),
+                Proxies::NONE,
             ),
             false => Service::pack().create(places, Quantity::new(units)),
         };
@@ -3777,8 +3807,8 @@ impl ApiHandler for Tokens {
         let action = Service::pack().createNamed(
             places,
             Quantity::new(units),
-            settings,
-            may_proxy,
+            TokenSettings(settings),
+            Proxies(may_proxy),
             psibase::services::token_types::TokenName::new(name.number()),
         );
         let called = tokens_core::name::label(&me.to_string(), Some(&name), 0);
@@ -3844,8 +3874,8 @@ impl ApiHandler for Tokens {
         let action = Service::pack().createWith(
             places,
             Quantity::new(units),
-            tokens_core::token_flag::ISSUER_SEES_ALL,
-            may_proxy,
+            TokenSettings(tokens_core::token_flag::ISSUER_SEES_ALL),
+            Proxies(may_proxy),
         );
         let did = done(
             format!(
@@ -3914,7 +3944,7 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let action = Service::pack().setProxies(token, proxies);
+        let action = Service::pack().setProxies(token, Proxies(proxies));
         let did = done(
             format!(
                 "Saved, {} asks its issuer's contract about: {}",
@@ -3939,7 +3969,7 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let action = Service::pack().giveUpProxy(token, groups);
+        let action = Service::pack().giveUpProxy(token, Proxies(groups));
         let did = done(
             format!(
                 "Given up for good: {} can never ask its issuer's contract about {}",
@@ -3986,39 +4016,16 @@ impl ApiHandler for Tokens {
         .await
     }
 
-    async fn set_holder(&self, token: u32, account: String, standing: String) -> Result<Receipt> {
-        own_view_only()?;
-        signed_in()?;
-        let holder = logic::account(&account)?;
-        let recorded = match standing.as_str() {
-            api::standing::NONE => logic::Standing::None,
-            api::standing::APPROVED => logic::Standing::Approved,
-            api::standing::REJECTED => logic::Standing::Rejected,
-            _ => {
-                return Err(Error::new(
-                    "what an issuer records for an account is: none, approved, rejected",
-                ))
-            }
-        };
-        let info = known_token(token).await?;
-        let action = Service::pack().setHolder(token, holder, recorded.number());
-        let name = show::name_of(&info);
-        let did = done(
-            match recorded {
-                logic::Standing::Approved => format!("Approved: @{holder} may accept {name}"),
-                logic::Standing::Rejected => format!("Rejected: @{holder} may not accept {name}"),
-                logic::Standing::None => {
-                    format!("Nothing is recorded for @{holder} and {name} any more")
-                }
-            },
-            &[&holder.to_string()],
-        );
-        command(
-            did,
-            format!("record {standing} for {holder} on {}", info.label.clone()),
-            action,
-        )
-        .await
+    async fn allow_holder(&self, token: u32, account: String) -> Result<Receipt> {
+        record_holder(token, account, logic::Standing::Approved).await
+    }
+
+    async fn deny_holder(&self, token: u32, account: String) -> Result<Receipt> {
+        record_holder(token, account, logic::Standing::Rejected).await
+    }
+
+    async fn forget_holder(&self, token: u32, account: String) -> Result<Receipt> {
+        record_holder(token, account, logic::Standing::None).await
     }
 
     async fn mint(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {
@@ -4070,8 +4077,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let place = show::issuers_place(&from);
         let names: Vec<&str> = if from.trustee == from.beneficiary {
@@ -4145,47 +4152,56 @@ impl ApiHandler for Tokens {
     async fn set_flag(&self, token: u32, flag: String, enabled: bool) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        // The service's numbers for a token's settings (`setTokenConf`);
-        // who may hold the token is the `accept` group of what the token
-        // proxies (2 and 3 here, which are no setting's number).
-        let index = match flag.as_str() {
-            api::flag::UNRECALLABLE => 0,
-            api::flag::UNFREEZABLE => 1,
-            api::flag::APPROVES_HOLDERS => 2,
-            api::flag::OPEN_TO_ALL => 3,
-            api::flag::UNCANCELLABLE => 4,
+        // What the flag is on the chain: one of the token's settings (a
+        // right its issuer gives up: `setTokenConf` turns it on, by its
+        // bit, and nothing turns it off), or the `accept` group of what
+        // the token proxies (who may hold it).
+        enum Flag {
+            Setting(TokenSettings),
+            ApprovesHolders,
+            OpenToAll,
+        }
+        let which = match flag.as_str() {
+            api::flag::UNRECALLABLE => Flag::Setting(TokenSettings::UNRECALLABLE),
+            api::flag::UNFREEZABLE => Flag::Setting(TokenSettings::UNFREEZABLE),
+            api::flag::UNCANCELLABLE => Flag::Setting(TokenSettings::UNCANCELLABLE),
+            api::flag::APPROVES_HOLDERS => Flag::ApprovesHolders,
+            api::flag::OPEN_TO_ALL => Flag::OpenToAll,
             _ => {
                 return Err(Error::new(
                     "a token's flag is: unrecallable, unfreezable, uncancellable, approves-holders, open-to-all",
                 ))
             }
         };
+        // ONLY `approves-holders` CAN BE TURNED OFF. The others are given
+        // up for good: nothing is sent for them.
+        if !enabled && !matches!(which, Flag::ApprovesHolders) {
+            return Err(Error::new(format!("{flag} cannot be turned off again")));
+        }
         let info = known_token(token).await?;
-        let action = match index {
-            2 => {
-                let proxies = if enabled {
-                    info.proxies | api::proxy::ACCEPT
+        let (action, said) = match which {
+            Flag::Setting(setting) => (
+                Service::pack().setTokenConf(token, setting),
+                if setting == TokenSettings::UNRECALLABLE {
+                    "can never be taken from its holders by its issuer"
+                } else if setting == TokenSettings::UNFREEZABLE {
+                    "can never have an address frozen by its issuer"
                 } else {
-                    info.proxies & !api::proxy::ACCEPT
-                };
-                Service::pack().setProxies(token, proxies)
-            }
-            3 if enabled => Service::pack().giveUpProxy(token, api::proxy::ACCEPT),
-            3 => return Err(Error::new("open-to-all cannot be turned off again")),
-            4 => Service::pack().setTokenConf(token, 2, enabled),
-            index => Service::pack().setTokenConf(token, index, enabled),
-        };
-        let said = match (index, enabled) {
-            (0, true) => "can never be taken from its holders by its issuer",
-            (0, false) => "can be taken from its holders by its issuer",
-            (1, true) => "can never have an address frozen by its issuer",
-            (1, false) => "can have an address frozen by its issuer",
-            (2, true) => "can be accepted only by accounts its issuer approves, or its issuer's contract lets in",
-            (2, false) => "can be accepted by anyone its issuer has not rejected",
-            (4, true) => "can never be cancelled by its issuer",
-            (4, false) => "can be cancelled by its issuer",
-            (_, true) => "is open to all: anyone may accept it, and its issuer can never choose its holders",
-            (_, false) => "is no longer open to all",
+                    "can never be cancelled by its issuer"
+                },
+            ),
+            Flag::ApprovesHolders if enabled => (
+                Service::pack().setProxies(token, Proxies(info.proxies | api::proxy::ACCEPT)),
+                "can be accepted only by accounts its issuer approves, or its issuer's contract lets in",
+            ),
+            Flag::ApprovesHolders => (
+                Service::pack().setProxies(token, Proxies(info.proxies & !api::proxy::ACCEPT)),
+                "can be accepted by anyone its issuer has not rejected",
+            ),
+            Flag::OpenToAll => (
+                Service::pack().giveUpProxy(token, Proxies(api::proxy::ACCEPT)),
+                "is open to all: anyone may accept it, and its issuer can never choose its holders",
+            ),
         };
         let did = done(format!("Saved, {} {said}", show::name_of(&info)), &[]);
         let receipt = command(
@@ -4205,39 +4221,33 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let kind = logic::check_icon(&image, &mime)?;
-        let hash = psibase::sha256(&image);
-        let content_type = tokens_core::ledger::IconType::from_u8(kind)
-            .unwrap()
-            .mime()
-            .to_string();
-        // The wallet's own corner of the user's site (the sites plugin
-        // lets an app store there and nowhere else).
-        let path = format!("/.{}/icon-{}", host::service(), logic::to_hex(&hash));
-        // One transaction: the image is stored on the user's own site, the
-        // token service takes the stored file as the icon by its hash (and
-        // from then on keeps it stored itself), and the user's copy is
-        // removed. The first and the last are the sites service's.
-        let sites = || sites_client_api::api::Proxy(Remote::new(sites_client_api::SERVICE));
+        // The wallet's own rule for what a person uploads: the token
+        // service keeps a handle and knows neither size nor type.
+        logic::check_icon(&image, &mime)?;
+        // The handle the content store gives these bytes.
+        let handle = logic::icon_handle(&image);
+        let size = image.len();
+        // THE IMAGE GOES INTO THE CONTENT STORE: the wallet's folder of
+        // the user's own files (the Files app lets an app store there and
+        // nowhere else), one file per token, in place of the one before.
+        // Room for it is asked of the user once, in the Files app's own
+        // page; until they answer this call ends `needs-user`.
+        let files = || ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE));
+        let tier = ipfs_client_api::apps::tier::FILES;
+        if !files().app_usage(tier).await?.granted {
+            files().app_request(tier, ICON_ROOM).await?;
+        }
+        files().app_write(icon_path(token), image).await?;
+        // Then the token is given the handle: the one action of this
+        // service.
         let did = done(
-            format!(
-                "Icon set for {} ({} bytes)",
-                show::name_of(&info),
-                image.len()
-            ),
+            format!("Icon set for {} ({size} bytes)", show::name_of(&info)),
             &[],
         );
-        let receipt = command_across(
+        let receipt = command(
             did,
             format!("set the icon of {}", info.label.clone()),
-            |tx| async move {
-                sites()
-                    .store(tx.handle(), path.clone(), content_type, image)
-                    .await?;
-                add(&tx, Service::pack().setIcon(token, hash, kind)).await?;
-                sites().remove(tx.handle(), path).await?;
-                Ok(tx)
-            },
+            Service::pack().setIcon(token, handle),
         )
         .await;
         receipt
@@ -4509,8 +4519,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         let what = format!(
             "pay {} {} to {app} (standing permission)",
@@ -4859,8 +4869,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
 
         // 1. This very request, decided since it was asked: an approval
@@ -5100,7 +5110,7 @@ impl ApiHandler for Tokens {
         let to = Address {
             trustee: logic::account(&app)?,
             beneficiary: me,
-            kind: logic::FUEL_KIND,
+            kind: Kind(logic::FUEL_KIND),
             tag: String::new(),
         };
         let action = Service::pack().transfer(
@@ -5110,8 +5120,8 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo(&memo_text)?,
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
         add(&host::join_transaction(tx), action).await?;
         Ok(units.to_string())

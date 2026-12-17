@@ -71,7 +71,7 @@ mod service {
                 let after = number::<u32>(&q, "token").map(|token_id| r_tokens::HeldKey {
                     token_id,
                     beneficiary: account(&q, "beneficiary"),
-                    kind: number(&q, "kind").unwrap_or(0),
+                    kind: tokens::Kind(number(&q, "kind").unwrap_or(0)),
                     tag: q.get("tag").cloned().unwrap_or_default(),
                 });
                 let page = r_tokens::Wrapper::call().heldBy(trustee, after, limit);
@@ -90,7 +90,7 @@ mod service {
             "/events" => r_tokens::Wrapper::call().eventsOf(
                 trustee,
                 number(&q, "token"),
-                number(&q, "kind"),
+                number(&q, "kind").map(tokens::Kind),
                 q.get("tag").cloned(),
                 number(&q, "after").unwrap_or(0),
                 limit,
@@ -99,7 +99,7 @@ mod service {
                 let address = tokens::Address {
                     trustee,
                     beneficiary: account(&q, "beneficiary"),
-                    kind: number(&q, "kind").unwrap_or(0),
+                    kind: tokens::Kind(number(&q, "kind").unwrap_or(0)),
                     tag: q.get("tag").cloned().unwrap_or_default(),
                 };
                 let amount =

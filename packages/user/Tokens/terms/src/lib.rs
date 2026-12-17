@@ -36,10 +36,7 @@
 //! here, and is the policy every app's page has (Sites' default) with
 //! what the page does not use taken out.
 
-use psibase::services::tokens::{
-    TokenRow, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL,
-    TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE,
-};
+use psibase::services::tokens::{Proxies, TokenRow, TokenSettings};
 use psibase::{AccountNumber, HttpHeader, HttpReply, HttpRequest, ServiceWrapper};
 
 /// The page's script, its rules and its style sheet, served by every
@@ -142,15 +139,15 @@ pub struct Right {
 }
 
 /// A set of proxy groups in words: "transfers, balances"; "nothing".
-pub fn proxy_words(bits: u8) -> String {
+pub fn proxy_words(bits: Proxies) -> String {
     let names: Vec<&str> = [
-        (PROXY_TRANSFER, "transfers"),
-        (PROXY_ACCEPT, "who may hold it"),
-        (PROXY_SET_UP, "setting up escrows and offers"),
-        (PROXY_READ, "balances"),
+        (Proxies::TRANSFER, "transfers"),
+        (Proxies::ACCEPT, "who may hold it"),
+        (Proxies::SET_UP, "setting up escrows and offers"),
+        (Proxies::READ, "balances"),
     ]
     .iter()
-    .filter(|(bit, _)| bits & bit != 0)
+    .filter(|(bit, _)| bits.any(*bit))
     .map(|(_, name)| *name)
     .collect();
     if names.is_empty() {
@@ -163,13 +160,13 @@ pub fn proxy_words(bits: u8) -> String {
 /// Each right of the token's issuer: always these six, in this order,
 /// in the words the wallet uses (`ui/src/lib/issuer.ts`, `issuerRights`).
 pub fn rights(token: &TokenRow) -> Vec<Right> {
-    let has = |flag: u8| token.flags & flag != 0;
-    let unrecallable = has(TOKEN_UNRECALLABLE);
-    let unfreezable = has(TOKEN_UNFREEZABLE);
-    let uncancellable = has(TOKEN_UNCANCELLABLE);
-    let sees_all = has(TOKEN_ISSUER_SEES_ALL);
-    let open_to_all = token.may_proxy & PROXY_ACCEPT == 0;
-    let approves_holders = token.proxies & PROXY_ACCEPT != 0;
+    let has = |flag: TokenSettings| token.flags.any(flag);
+    let unrecallable = has(TokenSettings::UNRECALLABLE);
+    let unfreezable = has(TokenSettings::UNFREEZABLE);
+    let uncancellable = has(TokenSettings::UNCANCELLABLE);
+    let sees_all = has(TokenSettings::ISSUER_SEES_ALL);
+    let open_to_all = !token.may_proxy.any(Proxies::ACCEPT);
+    let approves_holders = token.proxies.any(Proxies::ACCEPT);
     let right = |key, held, text: &str| Right {
         key,
         held,
@@ -178,8 +175,8 @@ pub fn rights(token: &TokenRow) -> Vec<Right> {
     vec![
         Right {
             key: "proxies",
-            held: token.may_proxy != 0,
-            text: if token.may_proxy == 0 {
+            held: !token.may_proxy.is_empty(),
+            text: if token.may_proxy.is_empty() {
                 "The network's own rules run this token, for good: its issuer's contract is never asked.".to_string()
             } else {
                 format!(
@@ -438,7 +435,7 @@ pub fn terms_page(
         escape(&name),
         escape(&issuer),
         token.cancelled != 0,
-        token.proxies & PROXY_ACCEPT != 0,
+        token.proxies.any(Proxies::ACCEPT),
     );
     document(
         &format!("{name} terms · {issuer}"),

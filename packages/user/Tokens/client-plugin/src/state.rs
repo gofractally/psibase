@@ -525,7 +525,7 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         issued: details.issued.clone(),
         retired: details.retired.clone(),
         max_issued: details.max_issued.clone(),
-        icon_hash: details.icon_hash.clone(),
+        icon: details.icon.clone(),
         unfreezable: details.unfreezable,
         issuer: details.issuer.clone(),
         approves_holders: details.approves_holders,
@@ -907,7 +907,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
                         .filter(|event| {
                             !(crate::faults::is(crate::faults::Fault::FoldDropsWaitingTransfers)
                                 && matches!(event, tokens_core::events::Event::Transferred { to, .. }
-                                    if to.kind == tokens_core::kind::PENDING))
+                                    if to.kind == tokens_core::kind::WAITING))
                         })
                         .collect();
                     let complete = view.apply_block(update.block, &events);

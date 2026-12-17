@@ -15,12 +15,12 @@
 //! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
-use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
+use crate::ledger::{claimable, Addr, Ask, Ledger, Reply, Row, Token, Totals};
 use crate::name::TokenName;
 use crate::stats::{self, Stats};
 use crate::{
-    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result,
-    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
+    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Handle, Holder, Result,
+    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
 };
 
 /// One thing a `Sweep` removes of a cancelled token.
@@ -119,6 +119,8 @@ pub enum Action {
     /// records that `account` is approved or rejected, or (`None`) takes
     /// the record away. It binds an account that has not yet accepted
     /// the token and does nothing to what an account already holds.
+    /// The service has a verb for each: `allowHolder` (approved),
+    /// `denyHolder` (rejected), `forgetHolder` (`None`).
     SetHolder {
         token: Tid,
         account: Account,
@@ -160,17 +162,23 @@ pub enum Action {
         addr: Addr,
         frozen: bool,
     },
-    /// One of a token's `token_flag` settings, by bit number. Issuer only.
+    /// THE ISSUER GIVES RIGHTS UP, FOR GOOD: turns settings of the token
+    /// on. `setting`: the `token_flag` bits to turn on (their VALUES, as
+    /// `Create` takes them): any of `UNRECALLABLE`, `UNFREEZABLE`,
+    /// `UNCANCELLABLE`, one or several. A bit that is on already is
+    /// nothing new. Nothing turns a setting off: there is no such
+    /// argument. Issuer only.
     SetTokenConf {
         token: Tid,
-        index: u8,
-        enabled: bool,
+        setting: u8,
     },
-    /// The token's icon: a file already stored, by its hash. Issuer only.
+    /// THE TOKEN'S ICON: the handle of an image in the content store
+    /// (`crate::Handle`). Issuer only; it sets the first icon and
+    /// replaces one. Refused where the 36 bytes are no content id. The
+    /// handle the token has already changes nothing.
     SetIcon {
         token: Tid,
-        hash: Hash,
-        kind: IconType,
+        handle: Handle,
     },
     /// Takes the token's icon away. Issuer only; refused where it has
     /// none.
@@ -372,12 +380,8 @@ pub fn execute<L: Ledger>(
             addr,
             frozen,
         } => freeze(l, sender, *token, addr, *frozen),
-        Action::SetTokenConf {
-            token,
-            index,
-            enabled,
-        } => set_token_conf(l, sender, *token, *index, *enabled),
-        Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
+        Action::SetTokenConf { token, setting } => set_token_conf(l, sender, *token, *setting),
+        Action::SetIcon { token, handle } => set_icon(l, sender, *token, handle),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
         Action::SetName { token, name } => set_name(l, sender, *token, name),
         Action::CreateNamed {
@@ -873,7 +877,7 @@ fn arrive<L: Ledger>(
     about.extend_from_slice(memo.as_bytes());
     about.extend_from_slice(data);
     let tag = w.l.pending_tag(&about);
-    let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
+    let waiting = Addr::tagged(sender, account, kind::WAITING, tag);
     let j = w.slot(&waiting);
     // (One alike in everything in this transaction, frozen since.)
     if slot_at(&mut w.rows, j)
@@ -1578,37 +1582,35 @@ fn freeze<L: Ledger>(
 
 // ---- a token's settings ----
 
+/// THE SETTINGS AN ISSUER TURNS ON are the rights it gives up
+/// (`token_flag::ONE_WAY`), named by their bit values, one or several in
+/// one call. Each is for good: no action clears a bit. Refused: no bit, or
+/// a bit that is no setting; the setting that is fixed at creation; and
+/// any of them while the token may still proxy anything (a proxied token
+/// promises none of these: the issuer gives up every proxy right first).
+/// The record is written, and `TokenFlagsSet` emitted, only where the
+/// byte changed.
 fn set_token_conf<L: Ledger>(
     l: &mut L,
     sender: Account,
     token: Tid,
-    index: u8,
-    enabled: bool,
+    setting: u8,
 ) -> Result<Option<Tid>> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(
-        index < 8 && (1u8 << index) & token_flag::ALL != 0,
+        setting != 0 && setting & !token_flag::ALL == 0,
         Error::BadFlag,
     )?;
-    let bit = 1u8 << index;
     // Given when the token was created, or never; and never taken off.
-    require(bit & token_flag::AT_CREATION == 0, Error::FixedAtCreation)?;
-    let flags = if enabled {
-        t.flags | bit
-    } else {
-        t.flags & !bit
-    };
     require(
-        t.flags & !flags & token_flag::ONE_WAY == 0,
-        Error::OneWayFlag,
+        setting & token_flag::AT_CREATION == 0,
+        Error::FixedAtCreation,
     )?;
     // A token that may still be proxied keeps its issuer's rights: the
     // issuer first gives up every proxy right, then these.
-    require(
-        t.may_proxy == 0 || flags & token_flag::DENIED_TO_PROXIED == 0,
-        Error::GiveUpProxyFirst,
-    )?;
+    require(t.may_proxy == 0, Error::GiveUpProxyFirst)?;
+    let flags = t.flags | setting;
     if flags != t.flags {
         t.flags = flags;
         l.set_token(&t);
@@ -1617,20 +1619,31 @@ fn set_token_conf<L: Ledger>(
     Ok(None)
 }
 
+/// THE ICON is the issuer's: only the token's issuer sets, replaces and
+/// removes it, at any time while the token is live. What is kept is the
+/// handle alone, in a row of its own that no transfer reads. Nothing is
+/// asked of the content store: this service does not know whether the
+/// file is there, how large it is or what kind of image it is (whoever
+/// stores it checks that; a reader that finds no image shows none).
 fn set_icon<L: Ledger>(
     l: &mut L,
     sender: Account,
     token: Tid,
-    hash: &Hash,
-    kind: IconType,
+    handle: &Handle,
 ) -> Result<Option<Tid>> {
+    require(crate::is_content_id(handle), Error::NotContentId)?;
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
-    let size = l.file_size(hash).ok_or(Error::IconMissing)?;
-    require(size <= MAX_ICON_SIZE, Error::IconTooLarge)?;
-    l.link_icon(token, kind, hash);
-    l.set_icon(token, Some(*hash));
-    l.emit(Audience::Public, Event::IconSet { token, hash: *hash });
+    if l.icon(token) != Some(*handle) {
+        l.set_icon(token, Some(*handle));
+        l.emit(
+            Audience::Public,
+            Event::IconSet {
+                token,
+                handle: *handle,
+            },
+        );
+    }
     Ok(None)
 }
 
@@ -1638,7 +1651,6 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Opti
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(l.icon(token).is_some(), Error::NoIcon)?;
-    l.unlink_icon(token);
     l.set_icon(token, None);
     l.emit(Audience::Public, Event::IconRemoved { token });
     Ok(None)
@@ -1925,7 +1937,6 @@ fn sweep<L: Ledger>(
                 let left = totals.take().unwrap_or_default();
                 require(left.issued == left.retired, Error::FundsLeft)?;
                 if l.icon(token).is_some() {
-                    l.unlink_icon(token);
                     l.set_icon(token, None);
                 }
                 // (Its name is the issuer's to give again.)

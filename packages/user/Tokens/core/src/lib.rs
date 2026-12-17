@@ -40,8 +40,22 @@ pub const fn parent(account: Account) -> Account {
 pub type Tid = u32;
 /// An amount, in the token's smallest unit.
 pub type Amount = u64;
-/// The sha-256 of a stored file.
-pub type Hash = [u8; 32];
+/// THE HANDLE OF A STORED FILE: the 36 bytes of its content id in the
+/// content store (the Files app, `ipfs`), as a row, an action and an event
+/// hold it: the version (1), the codec (0x55 a file of one chunk, 0x70 a
+/// file of several), the hash's code (0x12, sha2-256), its length (0x20),
+/// and the 32 bytes of the hash. It is the SDK's `psibase::PackageHandle`
+/// (`psibase::files_format::Cid::to_bytes`); as text for a person it is 59
+/// characters (`Cid`'s `Display`). A token's icon is one of these.
+pub type Handle = [u8; 36];
+
+/// Whether 36 bytes are a content id's ([`Handle`]): the rule of
+/// `psibase::files_format::Cid::from_bytes`, which the service's tests hold
+/// this to. What the bytes name is not looked up: an icon whose file is
+/// not in the store is shown as no icon.
+pub const fn is_content_id(handle: &Handle) -> bool {
+    handle[0] == 1 && (handle[1] == 0x55 || handle[1] == 0x70) && handle[2] == 0x12 && handle[3] == 0x20
+}
 
 /// The longest memo, in bytes of UTF-8 (which may be fewer characters).
 pub const MAX_MEMO: usize = 80;
@@ -50,8 +64,6 @@ pub const MAX_DATA: usize = 256;
 /// The most decimal places a token may have. An amount is a u64, which
 /// holds a little over 19 digits.
 pub const MAX_PRECISION: u8 = 8;
-/// The largest icon, in bytes.
-pub const MAX_ICON_SIZE: u32 = 32 * 1024;
 /// The kind of an address: one byte of it.
 pub mod kind {
     /// No type: `trustee.beneficiary`. With trustee and beneficiary the
@@ -61,7 +73,7 @@ pub mod kind {
     /// The temporary escrow of a transfer that waits to be accepted.
     /// Reserved: made only by a transfer that waits, never named as a
     /// destination. Its terms are `terms::WAITING` and it has a tag.
-    pub const PENDING: u8 = 1;
+    pub const WAITING: u8 = 1;
     /// `{issuer, issuer, UNISSUED}`: what may still be issued, which is
     /// authorized less issued. Not a row: the token row's own numbers.
     /// Only the issuer takes from it (a mint); nothing is put into it.
@@ -216,7 +228,8 @@ pub mod token_flag {
     /// Every setting there is; any other bit is refused ("no such
     /// setting"). (Bit 3, value 8, is unused.)
     pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | ISSUER_SEES_ALL;
-    /// Settings that cannot be turned off again.
+    /// The settings `SetTokenConf` turns on: each a right the issuer
+    /// gives up. No action turns one off.
     pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
     /// Settings no action changes after the token is created.
     pub const AT_CREATION: u8 = ISSUER_SEES_ALL;
@@ -225,10 +238,6 @@ pub mod token_flag {
     /// service runs its actions, so such a token promises none: while
     /// any bit of `may_proxy` is set, none of these may be.
     pub const DENIED_TO_PROXIED: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
-    /// The number of a setting's bit, as `SetTokenConf` takes it.
-    pub const fn index(bit: u8) -> u8 {
-        bit.trailing_zeros() as u8
-    }
 }
 
 /// ISSUER OVERRIDES. The groups of actions a token's issuer may have
@@ -244,7 +253,8 @@ pub mod proxy {
     pub const TRANSFER: u8 = 0x01;
     /// `Accept`, by an account the issuer has recorded nothing for.
     /// Handler: `onAccept`. In `may_proxy` it is also the issuer's right
-    /// to record approvals and rejections in advance (`SetHolder`).
+    /// to record approvals and rejections in advance (`SetHolder`: the
+    /// service's `allowHolder`, `denyHolder`).
     pub const ACCEPT: u8 = 0x02;
     /// `SetOrder`, `SetOffer`. Handlers: `onSetOrder`, `onSetOffer`; base
     /// actions `BaseSetOrder`, `BaseSetOffer`.
@@ -277,7 +287,10 @@ pub enum Holder {
 }
 
 impl Holder {
-    /// As `setHolder` takes it: 0 nothing recorded, 1 approved, 2 rejected.
+    /// From the number `HolderSet` and the stored row carry: 0 nothing
+    /// recorded, 1 approved, 2 rejected. `None`: no such number. (No
+    /// action takes the number: the service has a verb for each,
+    /// `allowHolder`, `denyHolder`, `forgetHolder`.)
     pub fn from_u8(v: u8) -> Option<Option<Holder>> {
         match v {
             0 => Some(None),
@@ -286,9 +299,8 @@ impl Holder {
             _ => None,
         }
     }
-    /// As `setHolder` takes it and `HolderSet` and the stored row carry
-    /// it: 0 nothing recorded, 1 approved, 2 rejected. (Not the enum's
-    /// own numbers.)
+    /// As `HolderSet` and the stored row carry it: 0 nothing recorded, 1
+    /// approved, 2 rejected. (Not the enum's own numbers.)
     pub const fn to_u8(holder: Option<Holder>) -> u8 {
         match holder {
             None => 0,
@@ -357,13 +369,11 @@ errors! {
     FixedAtCreation => "this setting is fixed when the token is created",
     BadPrecision => "precision too large",
     BadFlag => "no such setting",
-    OneWayFlag => "this setting cannot be turned off",
     MemoTooLong => "memo longer than 80 bytes",
     BadMemo => "memo is not text",
     DataTooLong => "data longer than 256 bytes",
     BadData => "data is not valid pjson",
-    IconMissing => "icon file not found",
-    IconTooLarge => "icon too large",
+    NotContentId => "not a content id",
     NoIcon => "token has no icon",
     Unauthorized => "not authorized",
     TooManyTokens => "no token numbers left",

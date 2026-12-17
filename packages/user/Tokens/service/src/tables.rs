@@ -6,7 +6,8 @@
 #[psibase::service_tables]
 pub mod tables {
     use psibase::services::token_types::TokenName;
-    use psibase::{AccountNumber, Checksum256};
+    use psibase::services::tokens::{Proxies, TokenSettings};
+    use psibase::{AccountNumber, PackageHandle};
 
     /// Service-wide settings: one row.
     #[table(name = "SettingsTable", index = 0)]
@@ -82,24 +83,21 @@ pub mod tables {
         /// gofractally/psibase#2470), written with each movement that
         /// counts. Transfers (the funds became another account's) and
         /// their volume; custody moves (the same account's, into or out
-        /// of another's keeping) and theirs; each volume as the two
-        /// halves of a 128-bit number. Lifetime totals; amounts in the
-        /// token's smallest unit.
+        /// of another's keeping) and theirs; each volume one 128-bit
+        /// number (16 bytes in the row; a sum of 64-bit amounts outgrows
+        /// 64 bits). Lifetime totals; amounts in the token's smallest
+        /// unit.
         ///
         /// How many movements changed the beneficiary of the funds.
         pub transfers: u64,
-        /// The sum of those movements' amounts: the high 64 bits.
-        pub volume_hi: u64,
-        /// The low 64 bits of the same sum.
-        pub volume_lo: u64,
+        /// The sum of those movements' amounts.
+        pub volume: u128,
         /// How many movements kept the beneficiary and changed the
         /// trustee (custody moves). The claim of a waiting transfer is
         /// not counted.
         pub moves: u64,
-        /// The sum of the custody moves' amounts: the high 64 bits.
-        pub moved_hi: u64,
-        /// The low 64 bits of the same sum.
-        pub moved_lo: u64,
+        /// The sum of the custody moves' amounts.
+        pub moved: u128,
         /// The accounts whose own balance of the token is not zero.
         pub holders: u32,
         /// The day (days since 1970) of the last movement that counted.
@@ -123,19 +121,20 @@ pub mod tables {
         /// Decimal places an amount is shown with, 0 to 8; every amount
         /// of the token is a whole number of 10^-precision.
         pub precision: u8,
-        /// The token's settings, as bits: 1 unrecallable (the issuer may
-        /// not take from others' addresses), 2 unfreezable, 4
-        /// uncancellable, 16 the issuer sees all.
-        pub flags: u8,
+        /// The token's settings (`TokenSettings`), as bits: 1
+        /// unrecallable (the issuer may not take from others'
+        /// addresses), 2 unfreezable, 4 uncancellable, 16 the issuer
+        /// sees all.
+        pub flags: TokenSettings,
         /// The groups of actions that ask the issuer's service first,
-        /// now, as bits: 1 transfer and burn, 2 accept, 4 `setOrder` and
+        /// now (`Proxies`), as bits: 1 transfer and burn, 2 accept, 4 `setOrder` and
         /// `setOffer`, 8 `getBalance` and `getEscrow`. 0: the built-in
         /// rules alone run.
-        pub proxies: u8,
+        pub proxies: Proxies,
         /// The groups the issuer may still come to proxy (the same
         /// bits). 0: the token is never proxied. Without bit 2 it is
         /// open to all.
-        pub may_proxy: u8,
+        pub may_proxy: Proxies,
         /// The issuer: the account that created the token, for good.
         pub issuer: AccountNumber,
         /// The token's totals: issued, retired (what is at the retired
@@ -157,7 +156,11 @@ pub mod tables {
         pub cancelled: u32,
     }
 
-    /// A token's icon: the hash of a file stored by `sites`. Public.
+    /// A TOKEN'S ICON: the handle of an image in the content store (the
+    /// Files app, `ipfs`). Public. A row of its own, so that the record
+    /// every transfer reads is no larger for it: `setIcon` and
+    /// `removeIcon` read and write it, sweeping the token's record
+    /// removes it, queries read it, and no other action touches it.
     #[table(name = "IconTable", index = 2)]
     #[derive(
         Debug,
@@ -173,9 +176,12 @@ pub mod tables {
         /// The token the icon is of. No row: the token has no icon.
         #[primary_key]
         pub token: u32,
-        /// The sha-256 of the image file, which `sites` stores and serves
-        /// at `/icon/<token>` on this service's site.
-        pub hash: Checksum256,
+        /// The image file's handle: the 36 bytes of its content id
+        /// (`psibase::PackageHandle`; always a content id's, `setIcon`
+        /// refuses others). A page loads the image from
+        /// `https://ipfs.<network>/ipfs/<the handle as text>`.
+        /// This service does not know whether the store has the file.
+        pub handle: PackageHandle,
     }
 
     /// THE ROW OF AN ADDRESS: every amount of a token is in exactly one
@@ -323,9 +329,9 @@ pub mod tables {
     /// THE ISSUER'S SAY, IN ADVANCE: what a token's issuer has recorded
     /// for an account that may come to accept the token: 1 approved, 2
     /// rejected (no row: nothing). Read when that account accepts the
-    /// token (and by `setHolder` and `sweep`, to know what to change).
-    /// Written by `setHolder`; removed by `setHolder` with 0 and by
-    /// `sweep`.
+    /// token (and by `allowHolder`, `denyHolder`, `forgetHolder` and
+    /// `sweep`, to know what to change). Written by `allowHolder` (1)
+    /// and `denyHolder` (2); removed by `forgetHolder` and by `sweep`.
     #[table(name = "HolderTable", index = 6)]
     #[derive(
         Debug,

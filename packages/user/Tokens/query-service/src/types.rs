@@ -3,12 +3,25 @@
 //! Each type is a GraphQL object on psio's engine (`psio::GraphqlObject`),
 //! answered as pql (`psibase::serve_pql`), its fields named in camelCase.
 
+use psibase::services::tokens::{
+    Kind, KindName, Orders, Proxies, Terms, TokenSettings, TransferFlags,
+};
 use psibase::AccountNumber;
 use serde::Deserialize;
 use serde_aux::field_attributes::{deserialize_number_from_string, deserialize_string_from_number};
 use tokens::chain::Chain;
 use tokens_core::ledger::{Addr, Row};
 use tokens_core::view::{self, TokenInfo};
+
+/// A named byte (`Kind`, `TransferFlags`) from a stored event's column,
+/// which the events reader gives as a number or as its digits.
+fn named_byte<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: From<u8>,
+{
+    deserialize_number_from_string::<u8, D>(deserializer).map(T::from)
+}
 
 fn name(account: u64) -> String {
     AccountNumber::new(account).to_string()
@@ -24,26 +37,25 @@ pub struct Token {
     /// to 8: the amount "12345" of a token with precision 2 is shown as
     /// 123.45. It changes no stored number.
     pub precision: u8,
-    /// `tokens_core::token_flag` bits.
-    ///
-    /// The token's settings: 1 unrecallable (the issuer moves funds only
+    /// The token's settings (`TokenSettings`, one byte; a number in an
+    /// answer written as text): 1 unrecallable (the issuer moves funds only
     /// as any other party does), 2 unfreezable (the issuer no longer
     /// freezes an address), 4 uncancellable (the issuer may not cancel
     /// the issuance), 16 the issuer may read every balance and every
     /// transfer of the token. The first three can be turned on and never
     /// off; the last is given when the token is created or never.
-    pub flags: u8,
-    /// ISSUER OVERRIDES (`tokens_core::proxy` bits: 1 transfer, 2
+    pub flags: TokenSettings,
+    /// ISSUER OVERRIDES (`Proxies`, one byte; bits: 1 transfer, 2
     /// accept, 4 set-up, 8 read): the groups of actions this token
     /// routes to its issuer's service now, and those it may still come
     /// to route. A token with any of these is run by its issuer's
     /// contract: the network guarantees only its interface.
-    pub proxies: u8,
+    pub proxies: Proxies,
     /// The groups the token may still come to route to its issuer's
     /// service (the same bits as `proxies`). Given when the token is
     /// created; it only ever loses bits. 0: the token can never be
     /// routed to its issuer, and anyone may accept it.
-    pub may_proxy: u8,
+    pub may_proxy: Proxies,
     /// 0, or the issuance is cancelled and this is the time (seconds
     /// since 1970) from which anyone may sweep what is left of it.
     pub cancelled: u32,
@@ -62,10 +74,14 @@ pub struct Token {
     /// (The most that may ever be issued, fixed when the token is
     /// created; the same unit and form as `issued`.)
     pub max_issued: String,
-    /// Hex sha-256 of the icon, or null.
-    /// (Null: the token has no icon. The image itself is the file at
-    /// `/icon/<token's number>` of this service's host.)
-    pub icon_hash: Option<String>,
+    /// THE TOKEN'S ICON: the handle of its image in the content store
+    /// (the Files app, `ipfs`), or null where the token has none. The
+    /// scalar `ContentId`: the content id's text (59 characters) in a
+    /// query sent as text, its 36 bytes in a query sent as pql. A page
+    /// loads the image from `https://ipfs.<network>/ipfs/<the text>`.
+    /// The issuer may set another or take it away (`setIcon`,
+    /// `removeIcon`).
+    pub icon: Option<psibase::services::token_types::ContentId>,
     /// The name the token's issuer gave it ("usd-savings"). Null: its
     /// issuer has not named it (or named it with a number that is the
     /// code of no text).
@@ -84,15 +100,17 @@ impl Token {
         Token {
             id,
             precision: info.precision,
-            flags: info.flags,
-            proxies: info.proxies,
-            may_proxy: info.may_proxy,
+            flags: TokenSettings(info.flags),
+            proxies: Proxies(info.proxies),
+            may_proxy: Proxies(info.may_proxy),
             cancelled: info.cancelled,
             issuer: name(info.issuer),
             issued: info.issued.to_string(),
             retired: info.retired.to_string(),
             max_issued: info.max_issued.to_string(),
-            icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
+            icon: info
+                .icon
+                .map(psibase::services::token_types::ContentId::new),
             name: info
                 .name
                 .filter(|n| n.text().is_some())
@@ -121,12 +139,19 @@ pub struct AddressRow {
     /// The account the funds are held for, by name. The same account as
     /// `trustee` for an account's own balance and its own pockets.
     pub beneficiary: String,
-    /// 0 none, 1 a transfer that waits; from 16 up, the trustee's.
+    /// THE ADDRESS TYPE (`Kind`, one byte; a number in an answer written
+    /// as text): 0 none, 1 a transfer that waits; from 16 up, the
+    /// trustee's own number.
     ///
     /// The query `address` also answers kind 2 (unissued: what may still
     /// be issued) and kind 3 (retired: what was destroyed), which are
     /// the token's own numbers and not stored rows; no list has them.
-    pub kind: u8,
+    pub kind: Kind,
+    /// THE NAME OF THE ADDRESS TYPE, where it is one of the four the
+    /// token service owns (`KindName`: "none", "waiting", "unissued",
+    /// "retired"); null for a trustee's own kind (16 to 255), whose
+    /// meaning is the trustee's to say.
+    pub kind_name: Option<KindName>,
     /// Empty, or 32 hex digits.
     ///
     /// A tag tells apart addresses of the same two accounts and kind.
@@ -139,9 +164,8 @@ pub struct AddressRow {
     /// where the decimal point is shown). "0" for a row kept while it
     /// is empty.
     pub amount: String,
-    /// `tokens_core::terms` bits.
-    ///
-    /// What the address is: 1 the trustee may withdraw, 2 the
+    /// THE ROW'S TERMS (`Terms`, one byte; a number in an answer written
+    /// as text): what the address is: 1 the trustee may withdraw, 2 the
     /// beneficiary may withdraw, 4 somebody other than the two may
     /// deposit (on an own balance: deposits land, "accept"), 16 own
     /// balance only: a deposit by anybody else is refused ("reject"),
@@ -149,14 +173,13 @@ pub struct AddressRow {
     /// whole amount. An own balance with neither 4 nor 16 asks: what is
     /// sent to it waits. Fixed when the row opens, but for the bits 4
     /// and 16 of an own balance, which its account sets.
-    pub terms: u8,
-    /// `tokens_core::orders` bits.
-    ///
-    /// What changes during the row's life: 1 the trustee's standing
+    pub terms: Terms,
+    /// THE ROW'S ORDERS (`Orders`, one byte; a number in an answer
+    /// written as text): what changes during the row's life: 1 the trustee's standing
     /// order (every transfer out of the address emits a merkle event),
     /// 2 the beneficiary's, 4 frozen by the token's issuer (nothing
     /// arrives and nothing leaves, for everybody but the issuer).
-    pub orders: u8,
+    pub orders: Orders,
 }
 
 impl AddressRow {
@@ -165,11 +188,12 @@ impl AddressRow {
             token_id,
             trustee: name(addr.trustee),
             beneficiary: name(addr.beneficiary),
-            kind: addr.kind,
+            kind: Kind(addr.kind),
+            kind_name: Kind(addr.kind).name(),
             tag: tokens::tag_text(addr.tag),
             amount: row.amount.to_string(),
-            terms: row.terms,
-            orders: row.orders,
+            terms: Terms(row.terms),
+            orders: Orders(row.orders),
         }
     }
 }
@@ -212,13 +236,13 @@ pub struct Activity {
     /// The kind of the address the funds left (`{a, b, from_kind,
     /// from_tag}`): 0 none, 1 a transfer that waited, 2 unissued (the
     /// movement is a mint); from 16 up, the trustee's own.
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub from_kind: u8,
+    #[serde(deserialize_with = "named_byte")]
+    pub from_kind: Kind,
     /// The kind of the address the funds are at (`{c, d, to_kind,
     /// to_tag}`): 0 none, 1 a transfer that waits, 3 retired (the
     /// movement is a burn); from 16 up, the trustee's own.
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub to_kind: u8,
+    #[serde(deserialize_with = "named_byte")]
+    pub to_kind: Kind,
     /// The tag of the address the funds left: empty for none, else 32
     /// hex digits.
     pub from_tag: String,
@@ -233,15 +257,15 @@ pub struct Activity {
     /// balance.
     #[serde(deserialize_with = "deserialize_string_from_number")]
     pub amount: String,
-    /// The transfer's flags (`tokens_core::flag`).
+    /// The transfer's flags (`TransferFlags`, one byte).
     ///
     /// 1: the sender asked for a merkle event for this transfer. 2: the
     /// sender asked that it wait for the receiver's acknowledgement.
     /// 128: the movement is the token's issuer's own account of it
     /// (`issuerEvent`, for a token whose transfers are routed to its
     /// issuer's service), not one the token service made.
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    pub flags: u8,
+    #[serde(deserialize_with = "named_byte")]
+    pub flags: TransferFlags,
     /// The memo of this transfer: text for people, at most 80 bytes;
     /// empty for none. It is kept here and in no row.
     pub memo: String,

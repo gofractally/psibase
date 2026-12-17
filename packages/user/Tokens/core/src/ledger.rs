@@ -1,6 +1,6 @@
 //! What the rules need: the service's own tables, a few questions to other
 //! services, and somewhere to put events. On chain this is the database
-//! and calls to `accounts`, `sites` and (one, when an account accepts a
+//! and calls to `accounts` and (one, when an account accepts a
 //! token whose issuer chooses its holders) the issuer; in tests a few maps.
 //!
 //! Storage (gofractally/psibase#2404, `ONE-TRANSFER-DESIGN.md` section
@@ -17,7 +17,7 @@
 use crate::events::{Audience, Event};
 use crate::name::TokenName;
 use crate::stats::Stats;
-use crate::{kind, orders, terms, Account, Amount, Hash, Holder, Tid};
+use crate::{kind, orders, terms, Account, Amount, Handle, Holder, Tid};
 use core::ops::Bound;
 
 /// The one row of service-wide settings.
@@ -182,7 +182,7 @@ impl Addr {
         self.trustee == self.beneficiary && self.kind == kind::NONE && self.tag == 0
     }
     pub const fn is_pending(&self) -> bool {
-        self.kind == kind::PENDING
+        self.kind == kind::WAITING
     }
     /// Unissued or retired: an address of the token itself, which is no
     /// row but the token row's numbers.
@@ -288,35 +288,6 @@ pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
     l.row(token, addr)
 }
 
-/// The kinds of image an icon may be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IconType {
-    /// Served as `image/png`.
-    Png = 0,
-    /// Served as `image/jpeg`.
-    Jpeg = 1,
-    /// Served as `image/webp`.
-    Webp = 2,
-}
-
-impl IconType {
-    pub fn from_u8(v: u8) -> Option<IconType> {
-        match v {
-            0 => Some(IconType::Png),
-            1 => Some(IconType::Jpeg),
-            2 => Some(IconType::Webp),
-            _ => None,
-        }
-    }
-    pub const fn mime(self) -> &'static str {
-        match self {
-            IconType::Png => "image/png",
-            IconType::Jpeg => "image/jpeg",
-            IconType::Webp => "image/webp",
-        }
-    }
-}
-
 pub trait Ledger {
     // The service's tables.
     fn config(&self) -> Config;
@@ -330,8 +301,12 @@ pub trait Ledger {
     fn totals(&self, token: Tid) -> Totals;
     /// `None` removes the row.
     fn set_totals(&mut self, token: Tid, totals: Option<&Totals>);
-    fn icon(&self, token: Tid) -> Option<Hash>;
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>);
+    /// The token's icon: the handle of its image in the content store. A
+    /// row of its own: read by `SetIcon`, `RemoveIcon`, by sweeping the
+    /// token's record and by queries; by no transfer.
+    fn icon(&self, token: Tid) -> Option<Handle>;
+    /// `None` removes the row.
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>);
     /// The name the token's issuer gave it. Read by `SetName`, by
     /// sweeping the token's record and by queries; by no transfer.
     fn name(&self, token: Tid) -> Option<TokenName>;
@@ -355,7 +330,8 @@ pub trait Ledger {
     fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>);
 
     /// What the token's issuer has recorded for `account` in advance of
-    /// its accepting the token. Read by `Accept`, and by `SetHolder` and
+    /// its accepting the token. Read by `Accept`, and by `SetHolder` (the
+    /// service's `allowHolder`, `denyHolder`, `forgetHolder`) and
     /// `Sweep` to know what to change.
     fn holder(&self, token: Tid, account: Account) -> Option<Holder>;
     /// `None` removes the record.
@@ -388,12 +364,6 @@ pub trait Ledger {
     /// SERVICE AGAIN and change anything it has the right to: the caller
     /// has written nothing yet, and uses nothing it read before.
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> crate::Result<Reply>;
-    /// The size of the stored file with this hash, if there is one.
-    fn file_size(&self, hash: &Hash) -> Option<u32>;
-    /// Names the file `/icon/<token>` on this service's own site, which
-    /// keeps it stored whatever its uploader does.
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash);
-    fn unlink_icon(&mut self, token: Tid);
     /// Whether `data` is valid pjson.
     fn data_ok(&self, data: &[u8]) -> bool;
     /// The tag of a transfer that waits: 16 bytes of a hash of the id of
