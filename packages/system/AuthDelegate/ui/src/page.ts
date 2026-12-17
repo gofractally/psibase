@@ -1,0 +1,272 @@
+// THE "NEW ACCOUNT" PAGE: a name, who owns it, one button.
+//
+// A view of its hooks (hooks.ts) and of nothing else: `mount` draws what
+// they answer and tells them what the person did. The same code is the
+// live page, the mock and what the unit tests press.
+//
+// THE SCREENS, one primary action in each:
+//   waiting   who is signed in, or the rule of a name, is not known yet
+//   out       nobody is signed in                                 [Sign in]
+//   form      the name; "Owned by @<you>" (a fact, not a field)   [Create account]
+//   done      the account that was made                           [Switch to it]
+//             (where the hooks cannot ask the dock for that: the account, and no button)
+//
+// THE NAME IS NEVER THE PERSON'S TO FIX: what is typed is made into what a
+// name may be as it is typed (`cleanName`), by the facts of the rule the
+// hooks answer (`NameRule`) and by no number or letter of this file's own.
+// What is still missing is shown as marks beside the field (`marksOf`).
+//
+// ONE PRESS, ONE TRANSACTION: `create` is asked once per press, and not
+// again while it is on its way.
+//
+// Words: a person reads "account", "name", "owned by". What a thing is made
+// of is said only inside Details.
+import { type NameRule, type NewAccountHooks, type Session, why } from "./hooks";
+
+/** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
+export const cleanName = (rule: NameRule, typed: string): string => {
+    const may = (c: string) => rule.allowed.includes(c);
+    let name = [...typed.toLowerCase()]
+        // (A space or an underscore is how a person writes a hyphen.)
+        .map((c) => (!may(c) && (c === " " || c === "_") && may("-") ? "-" : c))
+        .filter(may)
+        .join("");
+    if (!rule.doubleHyphen) name = name.replace(/-{2,}/g, "-");
+    for (let again = true; again; ) {
+        again = false;
+        if (rule.firstLetter && name && !/^[a-z]/.test(name)) {
+            name = name.replace(/^[^a-z]+/, "");
+            again = true;
+        }
+        // (What a name may not start with: the character that would complete it is the one dropped.)
+        const start = rule.reserved.find((prefix) => prefix && name.startsWith(prefix));
+        if (start) {
+            name = start.slice(0, -1) + name.slice(start.length);
+            again = true;
+        }
+    }
+    return [...name].slice(0, rule.max).join("");
+};
+
+export type Mark = { id: "length" | "digit" | "end"; label: string; met: boolean };
+/** What a name must have that typing alone cannot give it, each with whether `name` has it. */
+export const marksOf = (rule: NameRule, name: string): Mark[] => {
+    const length = [...name].length;
+    const marks: Mark[] = [{ id: "length", label: rule.min === rule.max ? `${rule.min} characters` : `${rule.min}–${rule.max} characters`, met: length >= rule.min && length <= rule.max }];
+    if (rule.digit) marks.push({ id: "digit", label: "a digit", met: /[0-9]/.test(name) });
+    // (Shown only when it is so: a name being typed passes through it.)
+    if (!rule.lastHyphen && name.endsWith("-")) marks.push({ id: "end", label: "ends with a letter or digit", met: false });
+    return marks;
+};
+/** Whether `name` can be sent: it is what `cleanName` leaves, and every mark is met. */
+export const fits = (rule: NameRule, name: string): boolean => !!name && cleanName(rule, name) === name && marksOf(rule, name).every((mark) => mark.met);
+
+type Child = Node | string | null | undefined | false;
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | undefined> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
+    const made = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) {
+        if (value === undefined || value === false) continue;
+        made.setAttribute(name, value === true ? "" : value);
+    }
+    made.append(...children.filter((child): child is Node | string => child !== null && child !== undefined && child !== false));
+    return made;
+};
+const SVG = "http://www.w3.org/2000/svg";
+/** A drawing: one path, in the ink of where it stands. */
+const icon = (path: string, name: string): SVGElement => {
+    const made = document.createElementNS(SVG, "svg");
+    made.setAttribute("viewBox", "0 0 24 24");
+    made.setAttribute("aria-hidden", "true");
+    made.setAttribute("class", `icon ${name}`);
+    const drawn = document.createElementNS(SVG, "path");
+    drawn.setAttribute("d", path);
+    made.append(drawn);
+    return made;
+};
+const PERSON_PLUS = "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.3 0-7 1.7-7 4v2h14v-2c0-2.3-3.7-4-7-4Zm9-7V4h-2v3h-3v2h3v3h2V9h3V7h-3Z";
+const CHECK = "M9.2 16.6 4.9 12.3l-1.5 1.5 5.8 5.8L21 7.8l-1.5-1.5L9.2 16.6Z";
+/** An account's picture where it has none: its first letter. */
+const avatar = (name: string, size = "") => el("span", { class: `avatar ${size}`.trim(), "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
+const handle = (name: string) => el("span", { class: "account-name" }, `@${name}`);
+
+type Screen = { at: "form"; name: string; busy: boolean; problem: string } | { at: "done"; account: string; owner: string; busy: boolean; problem: string };
+
+export type Mounted = { stop(): void };
+
+export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
+    let session: Session = hooks.session();
+    let rule: NameRule | null = null;
+    let ruleProblem = "";
+    let screen: Screen = { at: "form", name: "", busy: false, problem: "" };
+
+    const readRule = () => {
+        ruleProblem = "";
+        void hooks.nameRule().then(
+            (answered) => {
+                rule = answered;
+                draw();
+            },
+            (e) => {
+                ruleProblem = why(e);
+                draw();
+            },
+        );
+    };
+
+    const create = () => {
+        if (screen.at !== "form" || screen.busy || !rule || !fits(rule, screen.name)) return;
+        const name = screen.name;
+        const owner = session.user;
+        screen = { ...screen, busy: true, problem: "" };
+        draw();
+        hooks.create(name).then(
+            (made) => {
+                screen = { at: "done", account: made.account, owner, busy: false, problem: "" };
+                draw();
+            },
+            (e) => {
+                screen = { at: "form", name, busy: false, problem: why(e) };
+                draw();
+                root.querySelector<HTMLInputElement>("#name")?.focus();
+            },
+        );
+    };
+
+    const switchTo = () => {
+        if (screen.at !== "done" || screen.busy || !hooks.switchTo) return;
+        const done = screen;
+        screen = { ...done, busy: true, problem: "" };
+        draw();
+        hooks.switchTo(done.account).then(
+            // (The dock goes on as the account: the page is the account's from here, and starts again.)
+            () => {
+                screen = { at: "form", name: "", busy: false, problem: "" };
+                draw();
+            },
+            (e) => {
+                screen = { ...done, busy: false, problem: why(e) };
+                draw();
+            },
+        );
+    };
+
+    const marks = (now: NameRule, name: string) =>
+        el(
+            "ul",
+            { class: "marks", id: "name-marks" },
+            ...marksOf(now, name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label)),
+        );
+
+    const form = (now: NameRule, at: Extract<Screen, { at: "form" }>) => {
+        const input = el("input", {
+            id: "name",
+            type: "text",
+            name: "account-name",
+            autocomplete: "off",
+            autocapitalize: "none",
+            spellcheck: "false",
+            inputmode: "text",
+            enterkeyhint: "go",
+            placeholder: "name",
+            "aria-label": "Account name",
+            "aria-describedby": "name-marks",
+            "aria-invalid": at.problem ? "true" : undefined,
+            disabled: at.busy,
+        });
+        input.value = at.name;
+        const send = el("button", { class: "primary wide", id: "create", type: "submit", disabled: at.busy || !fits(now, at.name) }, at.busy ? "Creating…" : "Create account");
+        const made = el(
+            "form",
+            { class: "card", id: "new-account", novalidate: true },
+            el("div", { class: "hero" }, icon(PERSON_PLUS, "big")),
+            el("h1", {}, "New account"),
+            el("label", { class: `name-field${at.problem ? " invalid" : ""}`, for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            marks(now, at.name),
+            at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
+            el("div", { class: "owner", id: "owner" }, el("span", { class: "label" }, "Owned by"), el("span", { class: "chip" }, avatar(session.user), handle(session.user))),
+            send,
+            el(
+                "details",
+                { id: "details" },
+                el("summary", {}, "Details"),
+                el(
+                    "dl",
+                    {},
+                    el("dt", {}, "Owner"),
+                    el("dd", {}, session.user),
+                    el("dt", {}, "Auth service"),
+                    el("dd", {}, "auth-delg"),
+                    el("dt", {}, "Sends"),
+                    el("dd", {}, "one transaction of yours: auth-delg newAccount"),
+                ),
+            ),
+        );
+        input.addEventListener("input", () => {
+            if (screen.at !== "form") return;
+            const name = cleanName(now, input.value);
+            // (Only what changed is drawn: the field keeps the person's place in it.)
+            if (input.value !== name) input.value = name;
+            screen = { ...screen, name, problem: "" };
+            made.querySelector("#name-marks")?.replaceWith(marks(now, name));
+            made.querySelector("#problem")?.remove();
+            made.querySelector(".name-field")?.classList.remove("invalid");
+            input.removeAttribute("aria-invalid");
+            send.disabled = !fits(now, name);
+        });
+        made.addEventListener("submit", (event) => {
+            event.preventDefault();
+            create();
+        });
+        return made;
+    };
+
+    const done = (at: Extract<Screen, { at: "done" }>) =>
+        el(
+            "section",
+            { class: "card", id: "created" },
+            el("div", { class: "hero good" }, icon(CHECK, "big")),
+            el("h1", {}, "Account created"),
+            el("div", { class: "row", id: "created-row", "data-account": at.account }, avatar(at.account, "large"), el("div", { class: "grow" }, handle(at.account), el("small", {}, "Owned by ", handle(at.owner)))),
+            at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
+            hooks.switchTo ? button(at.busy ? "Switching…" : "Switch to it", "switch", switchTo, "primary wide", at.busy) : null,
+            button(
+                "＋ New account",
+                "another",
+                () => {
+                    screen = { at: "form", name: "", busy: false, problem: "" };
+                    draw();
+                },
+                "quiet wide",
+                at.busy,
+            ),
+        );
+
+    const button = (words: string, id: string, press: () => void, kind: string, disabled = false) => {
+        const made = el("button", { class: kind, id, type: "button", disabled }, words);
+        made.addEventListener("click", press);
+        return made;
+    };
+
+    const draw = () => {
+        let shown: HTMLElement;
+        if (!session.ready) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")));
+        else if (!session.user) shown = el("section", { class: "card", id: "signed-out" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")), el("h1", {}, "New account"), button("Sign in", "sign-in", () => hooks.signIn(), "primary wide"));
+        else if (screen.at === "done") shown = done(screen);
+        else if (ruleProblem) shown = el("section", { class: "card", id: "unread" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")), el("h1", {}, "New account"), el("p", { class: "bad", role: "alert" }, ruleProblem), button("Try again", "again", readRule, "primary wide"));
+        else if (!rule) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")));
+        else shown = form(rule, screen);
+        root.replaceChildren(shown);
+    };
+
+    const stop = hooks.onSession((next) => {
+        const before = session.user;
+        session = next;
+        // (Another account, or nobody: what was typed and made as the one before is not this one's.)
+        if (next.user !== before) screen = { at: "form", name: "", busy: false, problem: "" };
+        if (next.ready && next.user && !rule) readRule();
+        draw();
+    });
+    if (session.ready && session.user) readRule();
+    draw();
+    return { stop };
+};
