@@ -6268,9 +6268,11 @@ dependencies = [
 name = "tokens-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "anyhow",
  "client-picture",
  "profiles-client-api",
  "psibase",
+ "psibase_broker",
  "psibase_client_plugin",
  "psio",
  "serde",
