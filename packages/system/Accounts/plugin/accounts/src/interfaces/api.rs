@@ -16,8 +16,8 @@ impl API for AccountsPlugin {
         let account_num: AccountNumber = AccountNumber::from_exact(&service_name)
             .map_err(|_| InvalidAccountName(service_name))?;
         Transact::add_action_to_transaction(
-            "setAuthServ",
-            &psio::to_pssz(&AccountsService::action_structs::setAuthServ {
+            "setManager",
+            &psio::to_pssz(&AccountsService::action_structs::setManager {
                 authService: account_num,
             }),
         )?;

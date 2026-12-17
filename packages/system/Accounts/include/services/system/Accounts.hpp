@@ -25,7 +25,9 @@ namespace SystemService
    /// Structure of an account
    ///
    /// `accountNum` is the name of the account
-   /// `authService` is the service used to verify the transaction claims when `accountNum` is the sender
+   /// `authService` is the account's MANAGER: the auth service asked first
+   /// when `accountNum` is the sender of a routine action. It is also the
+   /// account's owner unless the account has a row in the [OwnerTable].
    struct Account
    {
       psibase::AccountNumber accountNum;
@@ -51,6 +53,24 @@ namespace SystemService
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
    PSIO_REFLECT_TYPENAME(AccountTable)
 
+   /// The OWNER of an account, where one is set
+   /// (gofractally/psibase#2593): the auth service that is the only one
+   /// asked for the account's owner-level actions, and that is asked for
+   /// any other action its manager refuses. An account with no row here
+   /// has one authority: its manager ([Account::authService]) is its owner.
+   ///
+   /// A slot names an auth service and nothing else; each auth service
+   /// keeps its own state. The row is apart from the account's row, which
+   /// every sequenced transaction rewrites.
+   struct AccountOwner
+   {
+      psibase::AccountNumber account;
+      psibase::AccountNumber authService;
+   };
+   PSIO_REFLECT(AccountOwner, account, authService)
+   using OwnerTable = psibase::Table<AccountOwner, &AccountOwner::account>;
+   PSIO_REFLECT_TYPENAME(OwnerTable)
+
    /// What a sequenced transaction is refused with when its sequence is not
    /// above its account's last (gofractally/psibase#2512)
    inline std::string txSequenceUsed(psibase::AccountNumber account,
@@ -63,13 +83,17 @@ namespace SystemService
    }
 
    /// An account that is currently frozen.
-   /// `authService` is the auth service to restore on unfreeze.
+   /// `authService` is the manager to restore on unfreeze.
+   /// `ownerService` is the owner to restore on unfreeze; the null account
+   /// if the account had no owner row. A frozen account has no owner row:
+   /// its one authority is `auth-none`.
    struct FrozenAccount
    {
       psibase::AccountNumber account;
       psibase::AccountNumber authService;
+      psibase::AccountNumber ownerService;
    };
-   PSIO_REFLECT(FrozenAccount, account, authService)
+   PSIO_REFLECT(FrozenAccount, account, authService, ownerService)
    using FrozenTable = psibase::Table<FrozenAccount, &FrozenAccount::account>;
    PSIO_REFLECT_TYPENAME(FrozenTable)
 
@@ -121,7 +145,8 @@ namespace SystemService
       /// AccountNumber 0 is reserved for the null account
       static constexpr psibase::AccountNumber nullAccount = psibase::AccountNumber(0);
 
-      using Tables = psibase::ServiceTables<AccountsStatusTable, AccountTable, FrozenTable>;
+      using Tables =
+          psibase::ServiceTables<AccountsStatusTable, AccountTable, FrozenTable, OwnerTable>;
 
       /// Only called once during chain initialization
       ///
@@ -147,16 +172,48 @@ namespace SystemService
                       psibase::AccountNumber authService,
                       NewAccountMode         mode);
 
-      /// Used to update the auth service used by an account
-      void setAuthServ(psibase::AccountNumber authService);
+      /// Sets the sender's MANAGER: the auth service asked first for the
+      /// sender's routine actions ([Account::authService]).
+      ///
+      /// An owner-level action: as a top-level action, or through
+      /// [Transact::runAs], [Transact] asks the account's owner only (the
+      /// manager, for an account with no owner set).
+      ///
+      /// `authService` must accept the account (`canAuthUserSys`); the
+      /// action aborts if it does not. Adds one to the account's
+      /// `authSequence`, so approvals remembered under the previous
+      /// authority end.
+      void setManager(psibase::AccountNumber authService);
+
+      /// Sets the sender's OWNER: the auth service that alone is asked for
+      /// the sender's owner-level actions, and that is asked for any other
+      /// action the manager refuses ([OwnerTable]). This is how an account
+      /// is handed over.
+      ///
+      /// An owner-level action, as [setManager] is: the owner in place
+      /// decides who the next owner is.
+      ///
+      /// `authService` must accept the account (`canAuthUserSys`); the
+      /// action aborts if it does not. Writes the account's owner row
+      /// (also when `authService` is the manager: the service is then
+      /// asked in both roles) and adds one to the account's
+      /// `authSequence`.
+      void setOwner(psibase::AccountNumber authService);
 
       /// Returns data about an account from the accounts table
       std::optional<Account> getAccount(psibase::AccountNumber name);
 
-      /// Returns the auth service of the specified account
+      /// Returns the manager of the specified account (its
+      /// [Account::authService])
       ///
       /// Aborts if the account does not exist
       psibase::AccountNumber getAuthOf(psibase::AccountNumber account);
+
+      /// Returns the owner of the specified account: the auth service of
+      /// its owner row, or its manager if it has none
+      ///
+      /// Aborts if the account does not exist
+      psibase::AccountNumber getOwnerOf(psibase::AccountNumber account);
 
       /// Records `sequence` as the last sequence of `account` and returns
       /// the account's auth service: what [Transact] calls, in place of
@@ -176,15 +233,16 @@ namespace SystemService
       bool exists(psibase::AccountNumber name);
 
       /// An auth service should call this whenever an account's
-      /// auth rules change. Has no effect if the sender is not
-      /// the account's auth service.
+      /// auth rules change. Has no effect if the sender is neither
+      /// the account's manager nor its owner.
       void incAuthSeq(psibase::AccountNumber name);
 
-      /// Freeze each account. Records its auth service and switches it to `auth-none`.
+      /// Freeze each account. Records its manager and its owner, switches the
+      /// manager to `auth-none` and removes the owner row.
       /// Sender must be the accounts service.
       void freeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);
 
-      /// Unfreeze each account. Restores the auth service recorded by `freeze`.
+      /// Unfreeze each account. Restores the manager and the owner recorded by `freeze`.
       /// Sender must be the accounts service.
       void unfreeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);
 
@@ -205,9 +263,11 @@ namespace SystemService
                 method(init),
                 method(preapproveAcc, name),
                 method(newAccount, name, authService, mode),
-                method(setAuthServ, authService),
+                method(setManager, authService),
+                method(setOwner, authService),
                 method(getAccount, name),
                 method(getAuthOf, account),
+                method(getOwnerOf, account),
                 method(useTxSeq, account, sequence),
                 method(exists, name),
                 method(incAuthSeq, name),

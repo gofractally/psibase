@@ -521,7 +521,7 @@ class TestConsensusRecord(unittest.TestCase):
         prods = cluster.complete(*testutil.generate_names(4), log_filter=DEBUG)
         a = prods[0]
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
         # (snapshots are signed: the producers need keys)
         auth = []
         for p in prods:

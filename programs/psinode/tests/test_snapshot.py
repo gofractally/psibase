@@ -13,7 +13,7 @@ class TestSnapshot(unittest.TestCase):
         (a, b, c, d) = prods
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         # Multisig transactions (and signed transactions in general) are not implemented in python
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
         auth = []
         for p in prods:
             with p.post('/native/admin/keys', service='x-admin', json={"service": verifier_for_key_type("secp256k1")}) as reply:

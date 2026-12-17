@@ -50,7 +50,7 @@ SCENARIO("AuthDelegate")
       auto dana    = t.from(t.addAccount("dana"_a));
 
       REQUIRE(alice.to<AuthDelegate>().setOwner("bob"_a).succeeded());
-      REQUIRE(alice.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(alice.to<Accounts>().setManager(AuthDelegate::service).succeeded());
 
       t.setAuth<AuthSig::AuthSig>(dana.id, pub);
       auto keys = KeyList{{pub, priv}};
@@ -119,7 +119,7 @@ SCENARIO("AuthDelegate")
       AND_WHEN("Bob delegates account to dana")
       {
          REQUIRE(bob.to<AuthDelegate>().setOwner("dana"_a).succeeded());
-         REQUIRE(bob.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+         REQUIRE(bob.to<Accounts>().setManager(AuthDelegate::service).succeeded());
 
          THEN("Charlie can stage a tx for alice, which does not auto-execute")
          {
@@ -195,13 +195,13 @@ namespace
                     .rawData = psio::to_pssz(std::tuple())};
    }
 
-   // accounts::setAuthServ(auth-any) sent as `sender`: for an owner under
+   // accounts::setManager(auth-any) sent as `sender`: for an owner under
    // auth-sig, an action that only its OWNER key authorizes.
    Action leaveAs(AccountNumber sender)
    {
       return Action{.sender  = sender,
                     .service = Accounts::service,
-                    .method  = "setAuthServ"_m,
+                    .method  = "setManager"_m,
                     .rawData = psio::to_pssz(std::tuple(AuthAny::service))};
    }
 
@@ -233,7 +233,7 @@ SCENARIO("An owner acts as an account it owns")
                .to<AuthSig::AuthSig>()
                .setKeys(KeySpec::of(pub), KeySpec::of(otherPub))
                .succeeded());
-   REQUIRE(t.from(alice).to<Accounts>().setAuthServ(AuthSig::AuthSig::service).succeeded());
+   REQUIRE(t.from(alice).to<Accounts>().setManager(AuthSig::AuthSig::service).succeeded());
    // mallory is a person with a key of her own.
    auto malloryKey = KeyList{{thirdPub, thirdPriv}};
    t.setAuth<AuthSig::AuthSig>(mallory, thirdPub);
@@ -293,14 +293,14 @@ SCENARIO("An owner acts as an account it owns")
    THEN("The sign-in key reaches through actAs what it reaches without it, and no more")
    {
       // Without actAs: refused with the sign-in key.
-      REQUIRE(t.from(shop).with(signInKey).to<Accounts>().setAuthServ(AuthAny::service).failed(""));
+      REQUIRE(t.from(shop).with(signInKey).to<Accounts>().setManager(AuthAny::service).failed(""));
       // Through actAs: refused the same, in words.
       REQUIRE(asAlice.to<AuthDelegate>()
                   .actAs(shop, std::vector<Action>{leaveAs(shop)})
-                  .failed("the owner's authorization does not cover accounts::setauthserv"));
+                  .failed("the owner's authorization does not cover accounts::setmanager"));
       REQUIRE(asAlice.to<AuthDelegate>()
                   .actAs(shop, std::vector<Action>{mintAs(shop), leaveAs(shop)})
-                  .failed("the owner's authorization does not cover accounts::setauthserv"));
+                  .failed("the owner's authorization does not cover accounts::setmanager"));
       CHECK(nftsOf(shop) == 0);
       CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthDelegate::service);
       // With the owner key it is done, and then the account is no longer
@@ -325,7 +325,7 @@ SCENARIO("An owner acts as an account it owns")
       CHECK(nftsOf(shop) == 0);
       REQUIRE(asAlice.to<AuthDelegate>()
                   .actAs(shop, std::vector<Action>{actAsAction(shop, kiosk, std::vector<Action>{leaveAs(kiosk)})})
-                  .failed("the owner's authorization does not cover accounts::setauthserv"));
+                  .failed("the owner's authorization does not cover accounts::setmanager"));
       CHECK(asAlice.to<Accounts>().getAuthOf(kiosk).returnVal() == AuthDelegate::service);
       // alice does not own kiosk herself: only through shop.
       REQUIRE(asAlice.to<AuthDelegate>()

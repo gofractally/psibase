@@ -269,7 +269,7 @@ TEST_CASE("auth-sig: a new account has both keys and the recovery partner it was
    // has no recovery partner.
    Key one;
    REQUIRE(f.t.from(f.other).to<AuthService>().setKeys(one.spec(), one.spec()).succeeded());
-   REQUIRE(f.t.from(f.other).to<Accounts>().setAuthServ(AuthService::service).succeeded());
+   REQUIRE(f.t.from(f.other).to<Accounts>().setManager(AuthService::service).succeeded());
    auto o = f.status(f.other);
    CHECK(!o.partner);
    CHECK(o.owner.key == one.pub);
@@ -333,7 +333,7 @@ TEST_CASE("auth-sig: the active key cannot perform a control action")
    control.emplace_back("freeze", f.as.freeze());
    control.emplace_back("proposeRecovery", f.as.proposeRecovery(k1.spec(), k2.spec()));
    control.emplace_back("setKeys", f.as.setKeys(k1.spec(), k2.spec()));
-   control.emplace_back("accounts::setAuthServ", accounts.setAuthServ(AuthAny::service));
+   control.emplace_back("accounts::setManager", accounts.setManager(AuthAny::service));
    control.emplace_back("transact::runAs", runAs(transact, f.as.setActive(k1.spec()), {}));
 
    auto before = psio::to_ijson(f.status());
@@ -355,7 +355,7 @@ TEST_CASE("auth-sig: the active key cannot perform a control action")
    // The replaced active key is of no use at once; the new one is.
    CHECK(!f.works(f.active));
    CHECK(f.works(k1));
-   CHECK(f.push(accounts.setAuthServ(AuthAny::service), f.owner).succeeded());
+   CHECK(f.push(accounts.setManager(AuthAny::service), f.owner).succeeded());
    CHECK(f.t.from(f.other).to<Accounts>().getAuthOf(f.alice).returnVal() == AuthAny::service);
 }
 
@@ -890,7 +890,7 @@ TEST_CASE("auth-sig: an account with no recovery partner stays frozen")
    Fixture f;
    Key     one;
    REQUIRE(f.t.from(f.other).to<AuthService>().setKeys(one.spec(), one.spec()).succeeded());
-   REQUIRE(f.t.from(f.other).to<Accounts>().setAuthServ(AuthService::service).succeeded());
+   REQUIRE(f.t.from(f.other).to<Accounts>().setManager(AuthService::service).succeeded());
    transactor<AuthService> as{f.other, AuthService::service};
 
    // A pause still ends by itself.
@@ -1246,7 +1246,7 @@ TEST_CASE("auth-sig: the active key cannot reach a control action through anothe
       // transact asks nobody when an account runs an action as itself.
       for (auto action :
            {f.as.setActive(k.spec()), f.as.requestOwnerChange(k.spec(), k.spec()), f.as.freeze(),
-            accounts.setAuthServ(AuthAny::service)})
+            accounts.setManager(AuthAny::service)})
       {
          CHECK(f.push(runAs(transact, action, {}), f.active).failed(denied));
          CHECK(unchanged());
@@ -1269,7 +1269,7 @@ TEST_CASE("auth-sig: the active key cannot reach a control action through anothe
       for (auto action :
            {f.as.setActive(k.spec()), f.as.requestOwnerChange(k.spec(), k.spec()), f.as.pause(),
             f.as.freeze(), f.as.requestPartnerChange(f.other),
-            accounts.setAuthServ(AuthAny::service), runAs(transact, f.as.setActive(k.spec()), {})})
+            accounts.setManager(AuthAny::service), runAs(transact, f.as.setActive(k.spec()), {})})
       {
          for (const Key* key : {&f.active, &f.owner})
          {

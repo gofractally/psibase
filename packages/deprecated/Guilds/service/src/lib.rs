@@ -502,7 +502,7 @@ pub mod service {
             let banned_service_methods: Vec<ServiceMethod> = vec![
                 ServiceMethod::new(
                     Accounts::SERVICE,
-                    <Accounts::action_structs::setAuthServ as psio::interface::Method>::NAME.into(),
+                    <Accounts::action_structs::setManager as psio::interface::Method>::NAME.into(),
                 ),
                 ServiceMethod::new(
                     SetCode::SERVICE,

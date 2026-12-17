@@ -1,5 +1,6 @@
 //! The `accounts` service: the accounts of the chain, their auth services
-//! and their transaction sequences. The Rust form of
+//! (a manager, and an owner where one is set) and their transaction
+//! sequences. The Rust form of
 //! `../../src/Accounts.cpp`: the same tables, rows, order of checks and
 //! texts.
 
@@ -64,8 +65,32 @@ pub mod tables {
     pub struct FrozenAccount {
         pub account: AccountNumber,
         pub authService: AccountNumber,
+        pub ownerService: AccountNumber,
     }
     impl FrozenAccount {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
+
+    /// The owner of an account, where one is set (gofractally/psibase#2593)
+    #[table(name = "OwnerTable", index = 3)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct AccountOwner {
+        pub account: AccountNumber,
+        pub authService: AccountNumber,
+    }
+    impl AccountOwner {
         #[primary_key]
         fn pk(&self) -> AccountNumber {
             self.account
@@ -265,8 +290,28 @@ pub mod service {
     }
 
     #[action]
-    fn setAuthServ(authService: AccountNumber) {
+    fn setManager(authService: AccountNumber) {
         assign_auth(get_sender(), authService);
+    }
+
+    #[action]
+    fn setOwner(authService: AccountNumber) {
+        let name = get_sender();
+        let account_table = AccountTable::read_write();
+        let Some(mut account) = account_table.get_index_pk().get(&name) else {
+            does_not_exist(name)
+        };
+
+        AuthWrapper::call_to(authService).canAuthUserSys(name);
+
+        OwnerTable::read_write()
+            .put(&AccountOwner {
+                account: name,
+                authService,
+            })
+            .unwrap();
+        account.authSequence += 1;
+        account_table.put(&account).unwrap();
     }
 
     #[action]
@@ -279,6 +324,18 @@ pub mod service {
         match AccountTable::read().get_index_pk().get(&account) {
             Some(row) => row.authService,
             None => does_not_exist(account),
+        }
+    }
+
+    #[action]
+    fn getOwnerOf(account: AccountNumber) -> AccountNumber {
+        let manager = match AccountTable::read().get_index_pk().get(&account) {
+            Some(row) => row.authService,
+            None => does_not_exist(account),
+        };
+        match OwnerTable::read().get_index_pk().get(&account) {
+            Some(owner) => owner.authService,
+            None => manager,
         }
     }
 
@@ -306,11 +363,17 @@ pub mod service {
     #[action]
     fn incAuthSeq(name: AccountNumber) {
         let account_table = AccountTable::read_write();
-        if let Some(mut row) = account_table.get_index_pk().get(&name) {
-            if row.authService == get_sender() {
-                row.authSequence += 1;
-                account_table.put(&row).unwrap();
-            }
+        let Some(mut row) = account_table.get_index_pk().get(&name) else {
+            return;
+        };
+        let is_slot = row.authService == get_sender()
+            || OwnerTable::read_write()
+                .get_index_pk()
+                .get(&name)
+                .is_some_and(|owner| owner.authService == get_sender());
+        if is_slot {
+            row.authSequence += 1;
+            account_table.put(&row).unwrap();
         }
     }
 
@@ -324,18 +387,26 @@ pub mod service {
         check(get_sender() == SERVICE, "unauthorized");
         let frozen = FrozenTable::read_write();
         let rows = AccountTable::read_write();
+        let owners = OwnerTable::read_write();
         for account in accounts {
             let previous = match rows.get_index_pk().get(&account) {
                 Some(row) => row.authService,
                 None => does_not_exist(account),
             };
             if frozen.get_index_pk().get(&account).is_none() {
+                let owner = owners.get_index_pk().get(&account);
                 frozen
                     .put(&FrozenAccount {
                         account,
                         authService: previous,
+                        ownerService: owner
+                            .as_ref()
+                            .map_or(AccountNumber::new(0), |owner| owner.authService),
                     })
                     .unwrap();
+                if let Some(owner) = owner {
+                    owners.remove(&owner);
+                }
                 assign_auth(account, AUTH_NONE);
                 Wrapper::emit().history().froze(account, memo.clone());
             }
@@ -346,9 +417,18 @@ pub mod service {
     fn unfreeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         check(get_sender() == SERVICE, "unauthorized");
         let frozen = FrozenTable::read_write();
+        let owners = OwnerTable::read_write();
         for account in accounts {
             if let Some(saved) = frozen.get_index_pk().get(&account) {
                 assign_auth(account, saved.authService);
+                if saved.ownerService.value != 0 {
+                    owners
+                        .put(&AccountOwner {
+                            account,
+                            authService: saved.ownerService,
+                        })
+                        .unwrap();
+                }
                 frozen.remove(&saved);
                 Wrapper::emit().history().unfroze(account, memo.clone());
             }

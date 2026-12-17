@@ -54,8 +54,8 @@ namespace psibase
          auto t1 = this->from(name).to<AuthService>().setKeys(KeySpec::of(pubkey),
                                                              KeySpec::of(pubkey));
          check(psibase::show(false, t1.trace()) == "", "Failed to setkey for " + n);
-         auto t2 = this->from(name).to<SystemService::Accounts>().setAuthServ(AuthService::service);
-         check(psibase::show(false, t2.trace()) == "", "Failed to setAuthServ for " + n);
+         auto t2 = this->from(name).to<SystemService::Accounts>().setManager(AuthService::service);
+         check(psibase::show(false, t2.trace()) == "", "Failed to setManager for " + n);
       }
 
       AccountNumber addAccount(const char*                                         name,

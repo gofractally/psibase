@@ -123,7 +123,7 @@ cat <<JSON | push
 [{"sender":"acme","service":"auth-multi","method":"setRecord","data":{"account":"acme",
   "members":[$(m alice 3 ""),$(m bob 3 ""),$(m carol 3 ""),$(m dave 1 "auditor")],
   "needed":2,"control":2,"public":false,"lifetime":604800}},
- {"sender":"acme","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}},
+ {"sender":"acme","service":"accounts","method":"setManager","data":{"authService":"auth-multi"}},
  {"sender":"alice","service":"auth-multi","method":"refresh","data":{"account":"acme"}}]
 JSON
 

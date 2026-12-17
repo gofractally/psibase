@@ -3259,12 +3259,12 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
                                      KeySpec{SubjectPublicKeyInfo{active.spki}, 0, {}}}));
       CHECK(trx.actions[1].sender == prod);
       CHECK(trx.actions[1].service == SystemService::Accounts::service);
-      CHECK(trx.actions[1].method == MethodNumber{"setAuthServ"});
+      CHECK(trx.actions[1].method == MethodNumber{"setManager"});
       CHECK(trx.actions[1].rawData ==
             psio::to_pssz(std::tuple{SystemService::AuthSig::AuthSig::service}));
       CHECK(trx.actions[2].sender == AccountNumber{"fndrkey"});
       CHECK(trx.actions[2].service == SystemService::Accounts::service);
-      CHECK(trx.actions[2].method == MethodNumber{"setAuthServ"});
+      CHECK(trx.actions[2].method == MethodNumber{"setManager"});
       CHECK(trx.actions[2].rawData == psio::to_pssz(std::tuple{AccountNumber{"auth-none"}}));
       REQUIRE(trx.claims.size() == 1);
       REQUIRE(first.proofs.size() == 1);

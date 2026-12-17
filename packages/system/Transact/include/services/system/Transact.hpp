@@ -56,6 +56,31 @@ namespace SystemService
       /// sender of the first action of a transaction.
       static constexpr uint32_t firstAuthFlag = 0x4000'0000;
 
+      /// See header
+      ///
+      /// The service is asked as the account's OWNER
+      /// (gofractally/psibase#2593).
+      ///
+      /// An account has a manager and an owner, each an auth service
+      /// (`Accounts::setManager`, `Accounts::setOwner`); an account with
+      /// no owner set has one authority, its manager, which is then also
+      /// its owner. [Transact] asks in this order:
+      ///
+      /// * An owner-level action: the owner only, with this flag.
+      /// * Any other action: the manager, without this flag; if it
+      ///   answers `false`, the owner, with this flag. An account with no
+      ///   owner set is asked once, without this flag.
+      ///
+      /// The owner-level actions of an account are `Accounts::setManager`,
+      /// `Accounts::setOwner`, `Transact::runAs`, and any action the
+      /// account sends to a service that is its manager or its owner.
+      ///
+      /// The flag lets one service that is both the manager and the owner
+      /// of an account tell which it is asked as. A service with no
+      /// notion of an owner ignores it. A service must answer `false`,
+      /// not abort, to let the owner be asked after it.
+      static constexpr uint32_t ownerFlag = 0x2000'0000;
+
       /// Authenticate a top-level action or a `runAs` action
       ///
       /// * `flags`:          0 or more of the flag constants or'ed together

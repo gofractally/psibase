@@ -590,13 +590,39 @@ pub mod service {
 
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
-            let auth_service = accounts().getAuthOf(action.sender);
-            if requester != auth_service
-                && requester != action.sender
-                && requester != action.sender.base()
-            {
-                let matched =
-                    run_as_matches(action.sender, requester, action.service, action.method);
+            // WHO NEEDS NO FURTHER AUTHORITY to act as the sender: the
+            // sender itself, the account it is a sub-account of, and the
+            // sender's owner (its manager, where no owner is set).
+            //
+            // The sender's MANAGER, where an owner is set that is another
+            // service, needs none for what is not owner-level
+            // (gofractally/psibase#2593); an owner-level action, or one it
+            // asks to be allowed, is the owner's to authorize, as it is
+            // for any other requester.
+            let manager = accounts().getAuthOf(action.sender);
+            let mut free = requester == action.sender || requester == action.sender.base();
+            // What is checked, if not everything: `action` itself unless
+            // `action_free`, and these of `allowedActions`.
+            let mut action_free = false;
+            let mut allowed_checked: Option<Vec<ServiceMethod>> = None;
+            if !free {
+                let slots = slots_of(action.sender, manager);
+                if requester == slots.owner_service() {
+                    free = true;
+                } else if requester == slots.manager {
+                    action_free = !is_owner_level(&slots, action.service, action.method);
+                    let checked: Vec<ServiceMethod> = allowedActions
+                        .iter()
+                        .filter(|a| is_owner_level(&slots, a.service, a.method))
+                        .cloned()
+                        .collect();
+                    free = action_free && checked.is_empty();
+                    allowed_checked = Some(checked);
+                }
+            }
+            if !free {
+                let matched = action_free
+                    || run_as_matches(action.sender, requester, action.service, action.method);
                 check_run_as_auth(
                     requester,
                     action.sender,
@@ -604,7 +630,7 @@ pub mod service {
                         service: action.service,
                         method: action.method,
                     },
-                    &allowedActions,
+                    allowed_checked.as_deref().unwrap_or(&allowedActions),
                     matched,
                 );
             }

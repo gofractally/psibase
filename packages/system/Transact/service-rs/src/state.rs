@@ -3,7 +3,9 @@
 //! what it stored, its settlement.
 
 use crate::tables::*;
-use psibase::services::transact::auth_interface::{AuthWrapper, FIRST_AUTH_FLAG, READ_ONLY_FLAG};
+use psibase::services::transact::auth_interface::{
+    AuthWrapper, FIRST_AUTH_FLAG, OWNER_FLAG, READ_ONLY_FLAG,
+};
 use psibase::services::{accounts, cpu_limit, events, virtual_server};
 use psibase::*;
 use std::collections::BTreeMap;
@@ -374,6 +376,76 @@ pub fn in_transaction() -> bool {
     transaction_bytes().is_some()
 }
 
+// ---------------------------------------------------------------------
+// THE TWO AUTHORITIES OF AN ACCOUNT (gofractally/psibase#2593), and which
+// of them an action is for. Held here, in one place.
+
+pub struct AuthSlots {
+    pub manager: AccountNumber,
+    /// The auth service of the account's owner row, if it has one
+    pub owner: Option<AccountNumber>,
+}
+
+impl AuthSlots {
+    /// No owner row: the manager is the owner
+    pub fn owner_service(&self) -> AccountNumber {
+        self.owner.unwrap_or(self.manager)
+    }
+    pub fn holds(&self, service: AccountNumber) -> bool {
+        service == self.manager || self.owner == Some(service)
+    }
+}
+
+// A row of the accounts service's owner table (its table 3), as
+// `AccountOwner` of Accounts.hpp
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct AccountOwner {
+    #[allow(dead_code)]
+    account: AccountNumber,
+    authService: AccountNumber,
+}
+const ACCOUNTS_OWNER_TABLE: u16 = 3;
+
+/// One read of the accounts service's owner table: a row only where an
+/// owner is set. Opened by this service itself: it is privileged, and the
+/// row is another service's.
+pub fn owner_row_of(account: AccountNumber) -> Option<AccountNumber> {
+    let table = KvHandle::open_direct(
+        DbId::Service,
+        &psio::to_key(&(accounts::SERVICE, ACCOUNTS_OWNER_TABLE)),
+        KvMode::Read,
+    );
+    kv_get::<AccountOwner, _>(&table, &(0u8, account))
+        .unwrap()
+        .map(|row| row.authService)
+}
+
+pub fn slots_of(account: AccountNumber, manager: AccountNumber) -> AuthSlots {
+    AuthSlots {
+        manager,
+        owner: owner_row_of(account),
+    }
+}
+
+/// THE OWNER-LEVEL ACTIONS of the account whose slots these are, when it
+/// is the sender:
+///   1. accounts::setManager
+///   2. accounts::setOwner
+///   3. transact::runAs
+///   4. any action sent to a service in one of the account's own slots
+pub fn is_owner_level(slots: &AuthSlots, service: AccountNumber, method: MethodNumber) -> bool {
+    if service == accounts::SERVICE {
+        if method == method!("setManager") || method == method!("setOwner") {
+            return true;
+        }
+    } else if service == TRANSACT {
+        if method == method!("runAs") {
+            return true;
+        }
+    }
+    slots.holds(service)
+}
+
 // The consents of runAs in force: (the account acted as, the service that
 // may act as it, the service and the method it may call) and how many
 // times. An entry stays when its count returns to 0.
@@ -648,7 +720,14 @@ pub fn check_auth(
     read_only: bool,
     known_auth_service: Option<AccountNumber>,
 ) {
-    let auth_service = known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender));
+    // The sender's two authorities: the account's row (read by the call
+    // that gave `known_auth_service` or by this one) and its owner row, one
+    // read more, of a row only an account with an owner has.
+    let slots = slots_of(
+        act.sender,
+        known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender)),
+    );
+    let owner_level = is_owner_level(&slots, act.service, act.method);
     let mut flags = 0;
     if first && !read_only {
         flags |= FIRST_AUTH_FLAG;
@@ -664,15 +743,30 @@ pub fn check_auth(
         flags |= READ_ONLY_FLAG;
     }
     // This can execute user defined code, so we must set the timer first
-    if !AuthWrapper::call_to(auth_service).checkAuthSys(
-        flags,
-        act.sender,
-        ServiceMethod {
-            service: act.service,
-            method: act.method,
-        },
-        claims.to_vec(),
-    ) {
+    let ask = |auth_service: AccountNumber, flags: u32| {
+        AuthWrapper::call_to(auth_service).checkAuthSys(
+            flags,
+            act.sender,
+            ServiceMethod {
+                service: act.service,
+                method: act.method,
+            },
+            claims.to_vec(),
+        )
+    };
+    // THE ORDER OF ASKING (gofractally/psibase#2593). An owner-level
+    // action: the owner only. Any other: the manager, and if it says no,
+    // the owner. An account with no owner row has one authority and is
+    // asked once.
+    let authorized = if owner_level {
+        ask(slots.owner_service(), flags | OWNER_FLAG)
+    } else {
+        ask(slots.manager, flags)
+            || slots
+                .owner
+                .is_some_and(|owner| ask(owner, flags | OWNER_FLAG))
+    };
+    if !authorized {
         abort_message(&format!(
             "Authorization for {} -> {}::{} failed",
             act.sender, act.service, act.method

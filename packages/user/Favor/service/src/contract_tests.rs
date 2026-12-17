@@ -1247,7 +1247,7 @@ fn signed_transactions_require_the_senders_key_and_valid_signature() {
                 services::auth_sig::KeySpec::of(public(key).into()),
                 services::auth_sig::KeySpec::of(public(key).into()),
             ),
-            services::accounts::Wrapper::pack_from(user).setAuthServ(services::auth_sig::SERVICE),
+            services::accounts::Wrapper::pack_from(user).setManager(services::auth_sig::SERVICE),
         ]);
     }
     let sign = |actions: Vec<Action>, claim: &SigningKey, signer: &SigningKey| {

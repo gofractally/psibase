@@ -155,9 +155,23 @@ namespace SystemService
       accountTable.put(*account);
    }
 
-   void Accounts::setAuthServ(psibase::AccountNumber authService)
+   void Accounts::setManager(psibase::AccountNumber authService)
    {
       assignAuth(getSender(), authService);
+   }
+
+   void Accounts::setOwner(psibase::AccountNumber authService)
+   {
+      auto name         = getSender();
+      auto accountTable = open<AccountTable>();
+      auto account      = accountTable.getIndex<0>().get(name);
+      check(account.has_value(), "account " + name.str() + " does not exist");
+
+      to<AuthInterface>(authService).canAuthUserSys(name);
+
+      open<OwnerTable>().put(AccountOwner{.account = name, .authService = authService});
+      ++account->authSequence;
+      accountTable.put(*account);
    }
 
    std::optional<Account> Accounts::getAccount(AccountNumber name)
@@ -173,6 +187,13 @@ namespace SystemService
       auto accountRow = getAccount(account);
       check(accountRow.has_value(), "account " + account.str() + " does not exist");
       return accountRow->authService;
+   }
+
+   psibase::AccountNumber Accounts::getOwnerOf(psibase::AccountNumber account)
+   {
+      auto manager = getAuthOf(account);
+      auto owner   = Tables{getReceiver(), KvMode::read}.open<OwnerTable>().get(account);
+      return owner ? owner->authService : manager;
    }
 
    psibase::AccountNumber Accounts::useTxSeq(psibase::AccountNumber account,
@@ -193,7 +214,15 @@ namespace SystemService
    {
       auto accountTable = open<AccountTable>();
       auto accountRow   = accountTable.getIndex<0>().get(name);
-      if (accountRow && accountRow->authService == getSender())
+      if (!accountRow)
+         return;
+      bool isSlot = accountRow->authService == getSender();
+      if (!isSlot)
+      {
+         auto owner = open<OwnerTable>().get(name);
+         isSlot     = owner && owner->authService == getSender();
+      }
+      if (isSlot)
       {
          ++accountRow->authSequence;
          accountTable.put(*accountRow);
@@ -210,6 +239,7 @@ namespace SystemService
       check(getSender() == service, "unauthorized");
       auto frozen = open<FrozenTable>();
       auto rows   = open<AccountTable>();
+      auto owners = open<OwnerTable>();
       for (auto account : accounts)
       {
          AccountNumber previous;
@@ -220,7 +250,12 @@ namespace SystemService
          }
          if (!frozen.get(account))
          {
-            frozen.put(FrozenAccount{.account = account, .authService = previous});
+            auto owner = owners.get(account);
+            frozen.put(FrozenAccount{.account      = account,
+                                     .authService  = previous,
+                                     .ownerService = owner ? owner->authService : nullAccount});
+            if (owner)
+               owners.remove(*owner);
             assignAuth(account, authNoneService);
             emit().history().froze(account, memo);
          }
@@ -231,11 +266,14 @@ namespace SystemService
    {
       check(getSender() == service, "unauthorized");
       auto frozen = open<FrozenTable>();
+      auto owners = open<OwnerTable>();
       for (auto account : accounts)
       {
          if (auto saved = frozen.get(account))
          {
             assignAuth(account, saved->authService);
+            if (saved->ownerService != nullAccount)
+               owners.put(AccountOwner{.account = account, .authService = saved->ownerService});
             frozen.remove(*saved);
             emit().history().unfroze(account, memo);
          }

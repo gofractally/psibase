@@ -14,7 +14,7 @@
 //! and this table.
 //!
 //! When an account selects another auth service nothing is removed by
-//! that change (it would be unbounded work in `accounts::setAuthServ`):
+//! that change (it would be unbounded work in `accounts::setManager`):
 //! the old rows stop being answered at once, because every read checks
 //! the account's auth service as it is now (`roles+1`), and anybody
 //! removes them a bounded number at a time (`clear`).

@@ -357,7 +357,7 @@ fn p384_account_signs(packages: &[&str]) {
         .get()
         .unwrap();
     accounts::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .setAuthServ(account!("auth-sig"))
+        .setManager(account!("auth-sig"))
         .get()
         .unwrap();
     assert_eq!(

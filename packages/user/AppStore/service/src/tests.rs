@@ -463,22 +463,22 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
         .setKeys(key(KEY_A), key(KEY_A))
         .get()?;
     accounts::Wrapper::push_from(&chain, todo)
-        .setAuthServ(auth_sig::SERVICE)
+        .setManager(auth_sig::SERVICE)
         .get()?;
     auth_sig::Wrapper::push_from(&chain, locked)
         .setKeys(key(KEY_A), key(KEY_B))
         .get()?;
     accounts::Wrapper::push_from(&chain, locked)
-        .setAuthServ(auth_sig::SERVICE)
+        .setManager(auth_sig::SERVICE)
         .get()?;
     accounts::Wrapper::push_from(&chain, robot)
-        .setAuthServ(account!("auth-none"))
+        .setManager(account!("auth-none"))
         .get()?;
     services::auth_delegate::Wrapper::push_from(&chain, owned)
         .setOwner(alice)
         .get()?;
     accounts::Wrapper::push_from(&chain, owned)
-        .setAuthServ(services::auth_delegate::SERVICE)
+        .setManager(services::auth_delegate::SERVICE)
         .get()?;
     Wrapper::push_from(&chain, alice).add(todo).get()?;
     chain.finish_block();

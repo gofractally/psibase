@@ -146,7 +146,7 @@ pub fn keyed_account(chain: &Chain, name: AccountNumber, key: &SigningKey) {
         chain,
         vec![
             auth_sig::Wrapper::pack_from(name).setKeys(spec(), spec()),
-            accounts::Wrapper::pack_from(name).setAuthServ(auth_sig::SERVICE),
+            accounts::Wrapper::pack_from(name).setManager(auth_sig::SERVICE),
         ],
         &[],
     ));
@@ -206,7 +206,7 @@ pub fn role_with(
         chain,
         vec![
             set_record(name, members, needed, control, public),
-            accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
+            accounts::Wrapper::pack_from(name).setManager(Wrapper::SERVICE),
             // (anybody may: the asker, which is on auth-any)
             Wrapper::pack_from(ASKER).refresh(name),
         ],
@@ -1042,7 +1042,7 @@ fn a_change_of_control_needs_the_control_rule(chain: psibase::Chain) -> Result<(
     refused(
         push(
             &chain,
-            vec![accounts::Wrapper::pack_from(BOARD).setAuthServ(account!("auth-any"))],
+            vec![accounts::Wrapper::pack_from(BOARD).setManager(account!("auth-any"))],
             &[&a],
         ),
         &no,
@@ -1197,7 +1197,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     refused(
         push(
             &chain,
-            vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
+            vec![accounts::Wrapper::pack_from(fresh).setManager(Wrapper::SERVICE)],
             &[],
         ),
         "setRecord first",
@@ -1211,7 +1211,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     ));
     ok(push(
         &chain,
-        vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
+        vec![accounts::Wrapper::pack_from(fresh).setManager(Wrapper::SERVICE)],
         &[],
     ));
     refused(
@@ -1236,7 +1236,7 @@ pub fn owned_account(chain: &Chain, name: AccountNumber, owner: AccountNumber) {
         chain,
         vec![
             auth_delegate::Wrapper::pack_from(name).setOwner(owner),
-            accounts::Wrapper::pack_from(name).setAuthServ(auth_delegate::SERVICE),
+            accounts::Wrapper::pack_from(name).setManager(auth_delegate::SERVICE),
         ],
         &[],
     ));
@@ -1305,7 +1305,7 @@ fn a_nested_member_is_honoured_to_a_bounded_depth_and_a_cycle_is_refused(
         &chain,
         vec![
             set_record(y, approvers(&[x]), 1, 1, false),
-            accounts::Wrapper::pack_from(y).setAuthServ(Wrapper::SERVICE),
+            accounts::Wrapper::pack_from(y).setManager(Wrapper::SERVICE),
         ],
         &[],
     ));
@@ -1329,7 +1329,7 @@ fn a_nested_member_is_honoured_to_a_bounded_depth_and_a_cycle_is_refused(
         &chain,
         vec![
             set_record(w, approvers(&[z]), 1, 1, false),
-            accounts::Wrapper::pack_from(w).setAuthServ(Wrapper::SERVICE),
+            accounts::Wrapper::pack_from(w).setManager(Wrapper::SERVICE),
         ],
         &[],
     ));

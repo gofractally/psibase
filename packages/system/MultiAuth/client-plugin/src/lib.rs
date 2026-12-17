@@ -367,7 +367,7 @@ pub fn action_hash(act: &Act) -> Result<String> {
 /// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
 /// both is the same, which is what is compared here. A name that is none of these is given back as it came.
 pub fn method_name(method: &str) -> String {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 11] = [
         "propose",
         "approve",
         "reject",
@@ -376,7 +376,8 @@ pub fn method_name(method: &str) -> String {
         "setRecord",
         "setDefiner",
         "refresh",
-        "setAuthServ",
+        "setManager",
+        "setOwner",
         "runAs",
     ];
     let number = MethodNumber::from(method);

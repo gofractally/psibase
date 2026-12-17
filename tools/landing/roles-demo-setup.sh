@@ -103,7 +103,7 @@ if [ "$(exists larimerllc)" != auth-multi ]; then
 [$(opens larimerllc),
  {"sender":"larimerllc","service":"auth-multi","method":"setRecord","data":{"account":"larimerllc",
   "members":[$(m alice),$(m bob),$(m carol)],"needed":2,"control":2,"public":false,"lifetime":604800}},
- {"sender":"larimerllc","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}}]
+ {"sender":"larimerllc","service":"accounts","method":"setManager","data":{"authService":"auth-multi"}}]
 JSON
 fi
 echo "larimerllc: under $(exists larimerllc)"
@@ -120,7 +120,7 @@ if [ "$(exists lholdings)" != auth-multi ]; then
 [$(opens lholdings),
  {"sender":"lholdings","service":"auth-multi","method":"setRecord","data":{"account":"lholdings",
   "members":[$(m larimerllc),$(m carol)],"needed":2,"control":2,"public":false,"lifetime":604800}},
- {"sender":"lholdings","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}}]
+ {"sender":"lholdings","service":"accounts","method":"setManager","data":{"authService":"auth-multi"}}]
 JSON
 fi
 echo "lholdings: under $(exists lholdings)"
@@ -136,7 +136,7 @@ if [ -n "$(exists union-vote)" ]; then
 [$(opens tradeunion),
  {"sender":"tradeunion","service":"union-vote","method":"setUnion","data":{"account":"tradeunion",
   "members":[$(v larimerllc 12),$(v dave 20),$(v erin 16),$(v franksons 6),$(v harborcoop 6)],"period":${DEMO_PERIOD:-259200}}},
- {"sender":"tradeunion","service":"accounts","method":"setAuthServ","data":{"authService":"union-vote"}}]
+ {"sender":"tradeunion","service":"accounts","method":"setManager","data":{"authService":"union-vote"}}]
 JSON
         printf '[{"sender":"dave","service":"union-vote","method":"refresh","data":{"account":"tradeunion"}}]' | P push -s "$KEYS/dave.pem" - > /dev/null
         give tradeunion 0 "${DEMO_UNION_FUNDS:-500000000}" "funds for the roles demo"

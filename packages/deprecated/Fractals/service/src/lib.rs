@@ -38,7 +38,7 @@ pub mod service {
     ];
 
     const BANNED: &[(&AccountNumber, &str)] = &[
-        ban!(Accounts, setAuthServ),
+        ban!(Accounts, setManager),
         ban!(SetCode, setCode),
         ban!(SetCode, setCodeStaged),
         ban!(StagedTx, propose),

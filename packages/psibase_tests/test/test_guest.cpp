@@ -80,7 +80,7 @@ TEST_CASE("guest: its auth service cannot be changed")
    Fixture f;
    // By the account: nothing authorizes it
    for (auto auth : {AuthAny::service, AuthSig::AuthSig::service})
-      CHECK(f.push({transactor<Accounts>{guest, Accounts::service}.setAuthServ(auth)})
+      CHECK(f.push({transactor<Accounts>{guest, Accounts::service}.setManager(auth)})
                 .failed(denied));
    CHECK(f.authOf(guest) == AuthNone::service);
 }

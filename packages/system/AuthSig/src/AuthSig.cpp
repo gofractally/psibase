@@ -39,14 +39,14 @@ using namespace psibase;
 //   isAuthSys is false for a service that is not the account.
 // - staged-tx executes an accepted transaction's actions as their senders
 //   when isAuthSys says the accepters suffice. isAuthSys is false for every
-//   control action (and for transact::runAs and accounts::setAuthServ), so a
+//   control action (and for transact::runAs and accounts::setManager), so a
 //   transaction staged and accepted with the active key cannot perform one.
-// - accounts::setAuthServ is not an action of this service, so rule 2 cannot
+// - accounts::setManager is not an action of this service, so rule 2 cannot
 //   apply to it; rule 1 and isAuthSys cover the three routes above.
 //
 // Open
 // ----
-// - accounts::setAuthServ needs the owner key but is immediate: one
+// - accounts::setManager needs the owner key but is immediate: one
 //   owner-level action can move the account to another auth service and so
 //   out of reach of pause and freeze. Making it a pending change means
 //   accounts asking the current auth service before it changes; that is a
@@ -120,7 +120,8 @@ namespace SystemService
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
             if (action.service == Accounts::service)
-               return action.method == MethodNumber{"setAuthServ"};
+               return action.method == MethodNumber{"setManager"} ||
+                      action.method == MethodNumber{"setOwner"};
             if (action.service == Transact::service)
                return action.method == MethodNumber{"runAs"};
             return false;

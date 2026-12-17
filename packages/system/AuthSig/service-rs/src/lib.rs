@@ -308,7 +308,7 @@ pub mod service {
             .any(|name| action.method == method(name));
         }
         if action.service == ACCOUNTS {
-            return action.method == method("setAuthServ");
+            return action.method == method("setManager") || action.method == method("setOwner");
         }
         if action.service == TRANSACT {
             return action.method == method("runAs");

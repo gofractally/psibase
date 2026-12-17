@@ -611,7 +611,7 @@ fn the_registry_answers_roles_of_roles_with_the_lowest_level(
         &chain,
         ALICE,
         BOARD,
-        vec![accounts::Wrapper::pack_from(BOARD).setAuthServ(account!("auth-any"))],
+        vec![accounts::Wrapper::pack_from(BOARD).setManager(account!("auth-any"))],
     );
     assert!(stored(&chain, leave).unwrap().control);
     assert!(Wrapper::push_from(&chain, ERIN).approve(leave).get()?);
@@ -792,7 +792,7 @@ fn the_registry_asks_whatever_auth_service_holds_the_role(
     owned_account(&chain, owned, ERIN);
     ok(push(
         &chain,
-        vec![accounts::Wrapper::pack_from(union).setAuthServ(DEFINER)],
+        vec![accounts::Wrapper::pack_from(union).setManager(DEFINER)],
         &[],
     ));
     t_definer::Wrapper::push_from(&chain, ASKER)

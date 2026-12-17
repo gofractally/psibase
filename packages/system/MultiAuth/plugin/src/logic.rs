@@ -237,7 +237,7 @@ pub fn set_record_proposal(
 /// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
 /// both is the same, which is what is compared here. A name that is none of these is given back as it came.
 pub fn method_name(method: &str) -> String {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 11] = [
         "propose",
         "approve",
         "reject",
@@ -246,7 +246,8 @@ pub fn method_name(method: &str) -> String {
         "setRecord",
         "setDefiner",
         "refresh",
-        "setAuthServ",
+        "setManager",
+        "setOwner",
         "runAs",
     ];
     let number = MethodNumber::from(method);
@@ -262,7 +263,8 @@ pub fn is_control(actions: &[Act]) -> bool {
     actions.iter().any(|a| {
         (a.service == SERVICE_NAME
             && ["setRecord", "setDefiner"].contains(&method_name(&a.method).as_str()))
-            || (a.service == "accounts" && method_name(&a.method) == "setAuthServ")
+            || (a.service == "accounts"
+                && ["setManager", "setOwner"].contains(&method_name(&a.method).as_str()))
             || (a.service == "transact" && method_name(&a.method) == "runAs")
     })
 }

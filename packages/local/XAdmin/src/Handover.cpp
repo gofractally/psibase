@@ -476,9 +476,9 @@ namespace LocalService::Handover
          std::vector<Action> actions;
          actions.push_back(actionAs(producer, AuthSig::AuthSig::service, "setKeys",
                                     psio::to_pssz(std::tuple{spec(*owner), spec(*active)})));
-         actions.push_back(actionAs(producer, Accounts::service, "setAuthServ",
+         actions.push_back(actionAs(producer, Accounts::service, "setManager",
                                     psio::to_pssz(std::tuple{AuthSig::AuthSig::service})));
-         actions.push_back(actionAs(founderKeyAccount, Accounts::service, "setAuthServ",
+         actions.push_back(actionAs(founderKeyAccount, Accounts::service, "setManager",
                                     psio::to_pssz(std::tuple{AuthNone::service})));
          auto head                            = to<Transact>().headBlock();
          auto [refBlockIndex, refBlockSuffix] = to<Transact>().headTapos();

@@ -3,7 +3,7 @@
 //! about is authorized (`isAuthSys`) or nothing is left to ask. The calls
 //! are made in the order the C++ makes them.
 
-use crate::state::{accounts, check};
+use crate::state::{accounts, check, is_owner_level, slots_of};
 use crate::AuthTarget;
 use psibase::services::transact::auth_interface::AuthWrapper;
 use psibase::*;
@@ -12,9 +12,16 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 struct Vertex {
     account: AccountNumber,
-    auth_service: AccountNumber,
+    // The auth services asked about this vertex, in order: for an
+    // owner-level action the account's owner only; otherwise its manager,
+    // then its owner if it has an owner row that names another service
+    // (`isAuthSys` carries no flags: one service is asked once).
+    auth_service: [AccountNumber; 2],
     parents: Vec<usize>,
+    // The delegates of both; `child_service[i]`: which of the two named
+    // `children[i]`.
     children: Vec<usize>,
+    child_service: Vec<u8>,
     authorized: bool,
     queued: bool,
     refs: u16,
@@ -131,8 +138,29 @@ impl AuthState {
         self.update_child_refs(at, Vertex::decref);
     }
 
-    fn get_delegates(&mut self, at: usize) {
-        let delegates = AuthWrapper::call_to(self.vertices[at].auth_service)
+    // Which auth services are asked about the vertex: one read of the
+    // account's row (a call of accounts) and one of its owner row.
+    fn get_auth_services(&mut self, at: usize) {
+        let account = self.vertices[at].account;
+        let slots = slots_of(account, accounts().getAuthOf(account));
+        let owner_level = self.vertices[at]
+            .action
+            .as_ref()
+            .is_some_and(|action| is_owner_level(&slots, action.service, action.method));
+        if owner_level {
+            self.vertices[at].auth_service[0] = slots.owner_service();
+        } else {
+            self.vertices[at].auth_service[0] = slots.manager;
+            if let Some(owner) = slots.owner {
+                if owner != slots.manager {
+                    self.vertices[at].auth_service[1] = owner;
+                }
+            }
+        }
+    }
+
+    fn get_delegates(&mut self, at: usize, which: u8) {
+        let delegates = AuthWrapper::call_to(self.vertices[at].auth_service[which as usize])
             .getDlgsSys(self.vertices[at].account, self.vertices[at].action.clone());
         for delegate in delegates {
             let child = self.vertex_of(delegate);
@@ -145,22 +173,34 @@ impl AuthState {
             }
             self.vertices[child].parents.push(at);
             self.vertices[at].children.push(child);
+            self.vertices[at].child_service.push(which);
         }
     }
 
     fn check_auth(&mut self, at: usize) {
-        let authorizers: Vec<AccountNumber> = self.vertices[at]
-            .children
-            .iter()
-            .filter(|child| self.vertices[**child].authorized)
-            .map(|child| self.vertices[*child].account)
-            .collect();
-        if AuthWrapper::call_to(self.vertices[at].auth_service).isAuthSys(
-            self.vertices[at].account,
-            authorizers,
-            self.vertices[at].action.clone(),
-        ) {
-            self.set_authorized(at);
+        for which in 0..2u8 {
+            let auth_service = self.vertices[at].auth_service[which as usize];
+            if auth_service.value == 0 {
+                break;
+            }
+            // The authorized delegates that this auth service named
+            let authorizers: Vec<AccountNumber> = self.vertices[at]
+                .children
+                .iter()
+                .zip(&self.vertices[at].child_service)
+                .filter(|(child, named_by)| {
+                    **named_by == which && self.vertices[**child].authorized
+                })
+                .map(|(child, _)| self.vertices[*child].account)
+                .collect();
+            if AuthWrapper::call_to(auth_service).isAuthSys(
+                self.vertices[at].account,
+                authorizers,
+                self.vertices[at].action.clone(),
+            ) {
+                self.set_authorized(at);
+                break;
+            }
         }
     }
 
@@ -168,10 +208,12 @@ impl AuthState {
         while let Some(at) = self.stack.pop() {
             self.vertices[at].queued = false;
             if self.vertices[at].refs > 0 {
-                if self.vertices[at].auth_service.value == 0 {
-                    self.vertices[at].auth_service =
-                        accounts().getAuthOf(self.vertices[at].account);
-                    self.get_delegates(at);
+                if self.vertices[at].auth_service[0].value == 0 {
+                    self.get_auth_services(at);
+                    self.get_delegates(at, 0);
+                    if self.vertices[at].auth_service[1].value != 0 {
+                        self.get_delegates(at, 1);
+                    }
                 }
                 self.check_auth(at);
             }

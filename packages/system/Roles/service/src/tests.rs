@@ -213,7 +213,7 @@ fn what_a_former_auth_service_said_is_not_answered(
         .setOwner(DAVE)
         .get()?;
     accounts::Wrapper::push_from(&chain, ALICE)
-        .setAuthServ(DELG)
+        .setManager(DELG)
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "approve")]);
     assert_eq!(roles(&chain, CAROL), vec![]);
@@ -277,7 +277,7 @@ fn what_a_former_auth_service_said_is_not_answered(
     // If alice selects auth-any again, nothing it said before is answered:
     // it was cleared.
     accounts::Wrapper::push_from(&chain, ALICE)
-        .setAuthServ(ANY)
+        .setManager(ANY)
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "approve")]);
     assert_eq!(roles(&chain, DAVE), vec![]);
@@ -381,7 +381,7 @@ fn a_person_is_offered_the_accounts_they_own_and_no_others(
     // The shop selects another auth service: its row in auth-delg stays,
     // and it is offered no more.
     accounts::Wrapper::push_from(&chain, shop)
-        .setAuthServ(ANY)
+        .setManager(ANY)
         .get()?;
     assert_eq!(
         auth_delegate::Wrapper::push_from(&chain, ALICE)
@@ -418,7 +418,7 @@ fn an_account_that_names_a_person_its_owner_unasked_is_offered(
         .setOwner(ALICE)
         .get()?;
     accounts::Wrapper::push_from(&chain, DAVE)
-        .setAuthServ(DELG)
+        .setManager(DELG)
         .get()?;
     let (mut offered, more) = answered(&chain, ALICE);
     offered.sort();

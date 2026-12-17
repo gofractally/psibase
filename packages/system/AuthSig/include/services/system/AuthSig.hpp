@@ -34,7 +34,7 @@
 //   windows of replaced owner keys are extended by the time spent paused.
 // - Changes of the pause length and of the freeze window are pending
 //   changes like the others, with the same delay.
-// - Changing the account's auth service (accounts::setAuthServ) needs the
+// - Changing the account's auth service (accounts::setManager) needs the
 //   owner key but is immediate. See "Open" in AuthSig.cpp.
 
 namespace SystemService
@@ -313,7 +313,7 @@ namespace SystemService
          /// The control actions are those of this service that change who controls the
          /// account (`setActive`, `requestOwnerChange`, `requestPartnerChange`,
          /// `requestDelays`, `setKeys`, `pause`, `freeze`, `proposeRecovery`), and
-         /// `accounts::setAuthServ` and `transact::runAs`.
+         /// `accounts::setManager`, `accounts::setOwner` and `transact::runAs`.
          bool checkAuthSys(uint32_t                    flags,
                            psibase::AccountNumber      sender,
                            ServiceMethod               action,
@@ -346,7 +346,7 @@ namespace SystemService
          /// Store the sender's keys, for an account that does not use this auth service.
          ///
          /// This is how an existing account comes to use this service: `setKeys`, then
-         /// `accounts::setAuthServ`. The account gets no recovery partner. An account that
+         /// `accounts::setManager`. The account gets no recovery partner. An account that
          /// already uses this service changes its keys with `setActive` and
          /// `requestOwnerChange`.
          void setKeys(KeySpec owner, KeySpec active);

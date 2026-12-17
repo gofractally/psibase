@@ -180,7 +180,7 @@ mod tests {
             .setOwner(carol)
             .get()?;
         Accounts::push_from(&chain, alice)
-            .setAuthServ(AuthDelegate::SERVICE)
+            .setManager(AuthDelegate::SERVICE)
             .get()?;
 
         assert!(!tx.approve(bob)?);
@@ -226,7 +226,7 @@ mod tests {
             .setOwner(carol)
             .get()?;
         Accounts::push_from(&chain, alice)
-            .setAuthServ(AuthDelegate::SERVICE)
+            .setManager(AuthDelegate::SERVICE)
             .get()?;
 
         let tx = TestTransaction::new(&chain, &[alice, bob])?;
@@ -258,7 +258,7 @@ mod tests {
             .setOwner(carol)
             .get()?;
         Accounts::push_from(&chain, alice)
-            .setAuthServ(AuthDelegate::SERVICE)
+            .setManager(AuthDelegate::SERVICE)
             .get()?;
 
         let tx = TestTransaction::new(&chain, &[alice, bob])?;
@@ -269,7 +269,7 @@ mod tests {
             .setOwner(dave)
             .get()?;
         Accounts::push_from(&chain, carol)
-            .setAuthServ(AuthDelegate::SERVICE)
+            .setManager(AuthDelegate::SERVICE)
             .get()?;
 
         assert!(!tx.approve(bob)?);
@@ -295,13 +295,13 @@ mod tests {
             .setOwner(carol)
             .get()?;
         Accounts::push_from(&chain, alice)
-            .setAuthServ(AuthDelegate::SERVICE)
+            .setManager(AuthDelegate::SERVICE)
             .get()?;
         AuthDelegate::push_from(&chain, carol)
             .setOwner(dave)
             .get()?;
         Accounts::push_from(&chain, carol)
-            .setAuthServ(AuthDelegate::SERVICE)
+            .setManager(AuthDelegate::SERVICE)
             .get()?;
 
         let tx = TestTransaction::new(&chain, &[alice, bob])?;

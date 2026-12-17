@@ -143,7 +143,7 @@ namespace
 
       auto producer = "firstprod"_a;
       actions.push_back(
-          transactor<Accounts>{producer, Accounts::service}.setAuthServ(AuthAny::service));
+          transactor<Accounts>{producer, Accounts::service}.setManager(AuthAny::service));
 
       auto root = AccountNumber{"root"};
       actions.push_back(asys.newAccount(root, AuthAny::service, NewAccountMode::requireNew));
@@ -152,7 +152,7 @@ namespace
       std::vector<AccountNumber> accountsWithAuth;
       for (const auto& act : actions)
       {
-         if (act.service == Accounts::service && act.method == MethodNumber{"setAuthServ"})
+         if (act.service == Accounts::service && act.method == MethodNumber{"setManager"})
          {
             accountsWithAuth.push_back(act.sender);
          }
@@ -335,7 +335,7 @@ AccountNumber DefaultTestChain::addAccount(AccountNumber                        
        accounts.newAccount(name, AuthAny::service, NewAccountMode::requireNew),
        authsig.from(name).setKeys(AuthSig::KeySpec::of(public_key),
                                   AuthSig::KeySpec::of(public_key)),
-       accounts.from(name).setAuthServ(AuthSig::AuthSig::service),
+       accounts.from(name).setManager(AuthSig::AuthSig::service),
    }));
 
    check(psibase::show(show, trace) == "", "Failed to add authenticated account");

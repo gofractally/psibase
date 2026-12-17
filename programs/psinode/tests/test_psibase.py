@@ -858,7 +858,7 @@ class TestPsibase(unittest.TestCase):
         check()
 
         # Nothing authorizes the account, on a chain where root needs no signature either.
-        for action in ({"sender": "guest", "service": "accounts", "method": "setAuthServ", "data": {"authService": "auth-any"}},
+        for action in ({"sender": "guest", "service": "accounts", "method": "setManager", "data": {"authService": "auth-any"}},
                        {"sender": "guest", "service": "nop", "method": "nop", "data": {}}):
             res = a.run_psibase(['push'] + a.node_args(), input=json.dumps([action]), text=True, check=False, stderr=subprocess.PIPE)
             self.assertNotEqual(res.returncode, 0)

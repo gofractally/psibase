@@ -41,7 +41,7 @@
 //! transactions that carried the same one key count once.
 //!
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
-//! account's auth service (`accounts::setAuthServ`) or anything sent
+//! account's authorities (`accounts::setManager`, `accounts::setOwner`) or anything sent
 //! through `transact::runAs` needs the record's control rule: `control`
 //! approvals, at least as many as a send needs.
 //!
@@ -172,7 +172,7 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
     let is = |name: &str| method == MethodNumber::from(name);
     (service == SERVICE && (is("setRecord") || is("setDefiner")))
-        || (service == accounts::SERVICE && is("setAuthServ"))
+        || (service == accounts::SERVICE && (is("setManager") || is("setOwner")))
         || (service == transact::SERVICE && is("runAs"))
 }
 
@@ -1166,7 +1166,7 @@ pub mod service {
     /// a proposal that met the control rule, or in a transaction whose
     /// claims meet it. An account not yet under this service sets its
     /// record first and then selects the service
-    /// (`accounts::setAuthServ`), then `refresh`.
+    /// (`accounts::setManager`), then `refresh`.
     ///
     /// Refused while the account names a definer.
     #[action]

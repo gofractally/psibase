@@ -111,11 +111,11 @@ SCENARIO("Producers")
 
       // Alice requires prods-str
       REQUIRE(alice.to<AuthDelegate>().setOwner(strong).succeeded());
-      REQUIRE(alice.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(alice.to<Accounts>().setManager(AuthDelegate::service).succeeded());
 
       // Bob requires prods-weak
       REQUIRE(bob.to<AuthDelegate>().setOwner(weak).succeeded());
-      REQUIRE(bob.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(bob.to<Accounts>().setManager(AuthDelegate::service).succeeded());
 
       // Producer accounts use keys
       t.setAuth<AuthSig::AuthSig>(dana.id, dana_keys.first);
@@ -1081,7 +1081,7 @@ namespace
    {
       auto account = t.from(t.addAccount(name));
       REQUIRE(account.to<AuthDelegate>().setOwner(owner).succeeded());
-      REQUIRE(account.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(account.to<Accounts>().setManager(AuthDelegate::service).succeeded());
       return account;
    }
 
@@ -1284,7 +1284,7 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
    // dana's account is holder's, and holder's key is gary's
    t.setAuth<AuthSig::AuthSig>(holder.id, gary_keys.first);
    REQUIRE(dana.to<AuthDelegate>().setOwner(holder.id).succeeded());
-   REQUIRE(dana.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   REQUIRE(dana.to<Accounts>().setManager(AuthDelegate::service).succeeded());
    t.setAuth<AuthSig::AuthSig>(elena.id, elena_keys.first);
 
    auto three = std::vector<Producer>{keyless(dana.id), keyless(elena.id), keyless(frank.id)};
@@ -1307,7 +1307,7 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
       // frank's account is owned by the producers: asking it would ask the
       // producers again.
       REQUIRE(frank.to<AuthDelegate>().setOwner(Producers::producerAccountStrong).succeeded());
-      REQUIRE(frank.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(frank.to<Accounts>().setManager(AuthDelegate::service).succeeded());
       REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
       settle(t);
       // frank is not counted ...
@@ -1330,7 +1330,7 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
       auto owner = ruledBy(t, "rootlike", Producers::producerAccountStrong);
       REQUIRE(elena.with({elena_keys}).to<AuthDelegate>().setOwner(owner.id).succeeded());
       REQUIRE(
-          elena.with({elena_keys}).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+          elena.with({elena_keys}).to<Accounts>().setManager(AuthDelegate::service).succeeded());
       REQUIRE(producers.to<Producers>()
                   .setProducers(std::vector<Producer>{keyless(elena.id)})
                   .succeeded());
@@ -1379,9 +1379,9 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
       REQUIRE(y.to<AuthDelegate>().setOwner(z.id).succeeded());
       REQUIRE(z.to<AuthDelegate>().setOwner(x.id).succeeded());
       for (auto* account : {&x, &y, &z})
-         REQUIRE(account->to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+         REQUIRE(account->to<Accounts>().setManager(AuthDelegate::service).succeeded());
       REQUIRE(frank.to<AuthDelegate>().setOwner(x.id).succeeded());
-      REQUIRE(frank.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(frank.to<Accounts>().setManager(AuthDelegate::service).succeeded());
       REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
       settle(t);
       // Two that agree are enough before frank is asked
@@ -1447,7 +1447,7 @@ TEST_CASE("Producers: a producer's account owned by a keyed account, then on a k
                .succeeded());
    t.setAuth<AuthSig::AuthSig>(founder.id, dana_keys.first);
    REQUIRE(dana.to<AuthDelegate>().setOwner(founder.id).succeeded());
-   REQUIRE(dana.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   REQUIRE(dana.to<Accounts>().setManager(AuthDelegate::service).succeeded());
    REQUIRE(producers.to<Producers>()
                .setProducers(std::vector<Producer>{Producer{.name = dana.id, .auth = block}})
                .succeeded());
@@ -1467,7 +1467,7 @@ TEST_CASE("Producers: a producer's account owned by a keyed account, then on a k
        t.makeTransaction(
            {transactor<AuthSig::AuthSig>{dana.id, AuthSig::AuthSig::service}.setKeys(
                 KeySpec::of(elena_keys.first), KeySpec::of(elena_keys.first)),
-            transactor<Accounts>{dana.id, Accounts::service}.setAuthServ(
+            transactor<Accounts>{dana.id, Accounts::service}.setManager(
                 AuthSig::AuthSig::service)}),
        {dana_keys});
    REQUIRE(psibase::show(false, move) == "");

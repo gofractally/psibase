@@ -180,7 +180,7 @@ fn the_producers_set_the_call_limits_with_billing_on(
         .setOwner(alice)
         .get()?;
     accounts::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .setAuthServ(auth_delegate::SERVICE)
+        .setManager(auth_delegate::SERVICE)
         .get()?;
     chain.finish_block();
     let delegated = set_depth(alice, ConfigRow::CALL_DEPTH_CEILING);

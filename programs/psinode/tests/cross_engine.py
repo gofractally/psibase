@@ -47,7 +47,7 @@ def scenario(producer, validator, extra_blocks, root):
         # checkpoints: every few seconds the producer signs a checksum of the
         # whole chain state. A node only has a verified checkpoint if its own
         # state matches what was signed.
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
         with a.post('/native/admin/keys', service='x-admin', json={"service": psinode.verifier_for_key_type("secp256k1")}) as reply:
             reply.raise_for_status()
             auth = {"name": a.producer, "auth": reply.json()[0]}

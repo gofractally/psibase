@@ -214,7 +214,8 @@ fn a_change_of_control_needs_the_control_number() {
     for (service, method) in [
         ("auth-multi", "setRecord"),
         ("auth-multi", "setDefiner"),
-        ("accounts", "setAuthServ"),
+        ("accounts", "setManager"),
+        ("accounts", "setOwner"),
         ("transact", "runAs"),
     ] {
         let change = act("larimerllc", service, method, &[]);
@@ -459,7 +460,7 @@ fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
     assert!(is_control(&[act(
         "larimerllc",
         "accounts",
-        "setauthserv",
+        "setmanager",
         &[]
     )]));
 }

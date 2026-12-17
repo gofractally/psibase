@@ -3485,7 +3485,7 @@ fn a_chain_is_registered_and_named_in_one_transaction(
 /// owns) is taken with that key's signature alone, and not with the block
 /// key's or with none. Then the hand-over: the producer's account takes a
 /// key of its own in ONE transaction sent as the account and signed with
-/// the held key (auth-sig `setKeys`, accounts `setAuthServ`), after which
+/// the held key (auth-sig `setKeys`, accounts `setManager`), after which
 /// the held key authorizes nothing as the producers and the new key does.
 /// (The fault this catches in `producers`: an auth service of the
 /// producer's account that is remembered or resolved wrongly, and a block
@@ -3606,7 +3606,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
 
     // AFTER THE HAND-OVER the same authority is the producer's OWN key's,
     // and the bootstrap key's no longer: the producer's account takes a
-    // key of its own (auth-sig `setKeys`, accounts `setAuthServ`) in one
+    // key of its own (auth-sig `setKeys`, accounts `setManager`) in one
     // transaction signed with the bootstrap key; `root`'s accounts then
     // answer to the new key alone.
     use psibase::services::auth_sig;

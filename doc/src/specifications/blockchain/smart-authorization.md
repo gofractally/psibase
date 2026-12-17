@@ -35,6 +35,17 @@ This is fully dynamic. Third-party developers can write their own authorization 
 4. The auth service will verify the existence of the needed claims in the transaction and that the correct verify service was specified.
 5. The claim(s) and proof(s) are sent to the associated verify service(s), which can authorize (or fail) the transaction.
 
+#### Manager and owner
+
+An account names two auth services, a manager and an owner (see [accounts](../../default-apps/accounts.md#manager-and-owner)); an account that set no owner has one authority, its manager. For each top-level action the transaction service asks, through `checkAuthSys`:
+
+1. An owner-level action (`accounts::setManager`, `accounts::setOwner`, `transact::runAs`, or an action sent to a service that is the sender's manager or owner): the owner only, with the flag `ownerFlag` set.
+2. Any other action: the manager, without the flag; if it answers no, the owner, with the flag.
+
+The flag tells a service that is both the manager and the owner of an account which it is asked as; a service with no notion of an owner ignores it. An auth service answers no by returning `false`: one that aborts ends the transaction, and the owner is not asked.
+
+The same order holds where authority is asked through `isAuthSys` (`transact::runAs` requested by another service, staged transactions): the owner's service alone for an owner-level action, otherwise the manager's and then the owner's.
+
 ## Architecture
 
 A `SignedTransaction` is constructed on the client-side. A `SignedTransaction` is defined as follows:

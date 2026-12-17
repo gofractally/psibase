@@ -353,7 +353,7 @@ fn a_transaction_the_account_did_not_sign_sets_nothing(chain: psibase::Chain) ->
         .setKeys(key(), key())
         .get()?;
     accounts::Wrapper::push_from(&chain, dave)
-        .setAuthServ(auth_sig::SERVICE)
+        .setManager(auth_sig::SERVICE)
         .get()?;
     let refused = why(set(&chain, dave, 0, 1));
     assert!(

@@ -755,7 +755,7 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
             REQUIRE(authSig.setKeys(spec, spec).succeeded());
             REQUIRE(t.from(f.alice)
                         .to<SystemService::Accounts>()
-                        .setAuthServ(AuthSig::service)
+                        .setManager(AuthSig::service)
                         .succeeded());
             // The account is usable with that key
             auto trx = f.transaction(encoded, target.service);
@@ -767,7 +767,7 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
             // Back to no signature for the next round.
             auto restore = t.makeTransaction(
                 {transactor<SystemService::Accounts>{f.alice, SystemService::Accounts::service}
-                     .setAuthServ(AccountNumber{"auth-any"})});
+                     .setManager(AccountNumber{"auth-any"})});
             restore.claims.push_back(
                 {.service = target.service, .rawData = {encoded.begin(), encoded.end()}});
             REQUIRE(f.push(restore, f.sign(restore, priv)).succeeded());

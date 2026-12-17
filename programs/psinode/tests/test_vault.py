@@ -20,7 +20,7 @@ class TestVault(unittest.TestCase):
         name = testutil.generate_names(1)[0]
         a = cluster.make_node(name)
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
 
         def claims():
             with a.get('/native/admin/keys', service='x-admin') as reply:

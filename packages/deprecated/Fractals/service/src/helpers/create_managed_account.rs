@@ -25,5 +25,5 @@ where
     f();
 
     auth_dyn::Wrapper::call_as(new_account).set_mgmt(new_account, self_service);
-    accounts::Wrapper::call_as(new_account).setAuthServ(auth_dyn::Wrapper::SERVICE)
+    accounts::Wrapper::call_as(new_account).setManager(auth_dyn::Wrapper::SERVICE)
 }

@@ -111,7 +111,7 @@ fn union_of(chain: &Chain, name: AccountNumber, list: &[(AccountNumber, u32)]) {
         chain,
         vec![
             Wrapper::pack_from(name).setUnion(name, members(list), PERIOD),
-            accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
+            accounts::Wrapper::pack_from(name).setManager(Wrapper::SERVICE),
             // (anybody may)
             Wrapper::pack_from(MALLORY).refresh(name),
         ],
@@ -308,7 +308,7 @@ fn a_members_signature_does_not_act_for_the_union(
             &chain,
             vec![
                 auth_sig::Wrapper::pack_from(name).setKeys(spec(), spec()),
-                accounts::Wrapper::pack_from(name).setAuthServ(auth_sig::SERVICE),
+                accounts::Wrapper::pack_from(name).setManager(auth_sig::SERVICE),
             ],
             &[],
         ));

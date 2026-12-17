@@ -57,7 +57,7 @@ class Accounts(Service):
     def new_account(self, name, auth_service='auth-any', mode=REQUIRE_NEW, *, sender='root'):
         self.push_action(sender, 'newAccount', {"name": name, "authService": auth_service,"mode": mode})
     def set_auth_service(self, account, auth_service):
-        self.push_action(account, 'setAuthServ', {'authService': auth_service})
+        self.push_action(account, 'setManager', {'authService': auth_service})
 
 class AuthSig(Service):
     service = 'auth-sig'
@@ -71,7 +71,7 @@ class AuthSig(Service):
 
         actions = [Action(account, self.service, 'setKeys', keys)]
         if set_auth:
-            actions += [Action(account, Accounts.service, 'setAuthServ', {'authService': self.service})]
+            actions += [Action(account, Accounts.service, 'setManager', {'authService': self.service})]
         self.api.push_transaction(Transaction(self.api.get_tapos(), actions=actions, claims=[]))
 
 class StagedTx(Service):

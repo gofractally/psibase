@@ -531,7 +531,7 @@ pub mod service {
     ///
     /// Sent by the account itself. An account not yet under this service
     /// sets its union first, then selects the service
-    /// (`accounts::setAuthServ`), then `refresh`. Once it is under this
+    /// (`accounts::setManager`), then `refresh`. Once it is under this
     /// service the account sends nothing but what a motion holds: so this
     /// is then an action of a motion that passed.
     #[action]

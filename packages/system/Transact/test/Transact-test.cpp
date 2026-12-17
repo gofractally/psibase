@@ -300,7 +300,7 @@ TEST_CASE("push_transaction: a sender whose authority is delegated to the produc
    DefaultTestChain t;
    auto             accounts = transactor<Accounts>{"root"_a, Accounts::service};
    auto             trx =
-       t.signTransaction(t.makeTransaction({accounts.setAuthServ(AuthAny::service)}));
+       t.signTransaction(t.makeTransaction({accounts.setManager(AuthAny::service)}));
    auto trace = awaitTrace(t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{std::move(trx)}));
    INFO(trace.error.value_or(""));
    CHECK(!trace.error);
@@ -329,7 +329,7 @@ TEST_CASE("Test push_transaction")
    {
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
-      auto act      = accounts.setAuthServ(AuthAny::service);
+      auto act      = accounts.setManager(AuthAny::service);
       auto trx      = t.signTransaction(t.makeTransaction({std::move(act)}), {aliceKeys});
       SECTION("Valid")
       {
@@ -393,7 +393,7 @@ TEST_CASE("Test push_transaction")
    {
       auto           alice    = t.addAccount("alice", aliceKeys.first);
       auto           accounts = transactor<Accounts>{alice, Accounts::service};
-      auto           act      = accounts.setAuthServ(AuthAny::service);
+      auto           act      = accounts.setManager(AuthAny::service);
       auto           trx = t.signTransaction(t.makeTransaction({std::move(act)}, 5), {aliceKeys});
 
       t.setAutoRun(false);
@@ -447,7 +447,7 @@ TEST_CASE("Test push_transaction")
 
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
-      auto act      = accounts.setAuthServ(AuthAny::service);
+      auto act      = accounts.setManager(AuthAny::service);
       auto trx      = signTransaction(t.makeTransaction({std::move(act)}, 5),
                                       {{verifysig, aliceKeys}, {verify2, bobKeys}});
 
@@ -500,7 +500,7 @@ TEST_CASE("Test push_transaction")
    {
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
-      auto act      = accounts.setAuthServ(AuthAny::service);
+      auto act      = accounts.setManager(AuthAny::service);
       auto trx      = signTransaction(t.makeTransaction({std::move(act)}, 5),
                                       {{verifysig, aliceKeys}, {verifysig, bobKeys}});
 
@@ -633,7 +633,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       t.setAutoRun(false);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto reply    = push(t.signTransaction(
-          t.makeTransaction({accounts.setAuthServ(AuthAny::service)}), {aliceKeys}));
+          t.makeTransaction({accounts.setManager(AuthAny::service)}), {aliceKeys}));
       // Two items are queued, the run and one signature check. After
       // either alone the transaction is not offered.
       CHECK_FALSE(t.pushNextTransaction().has_value());
@@ -674,7 +674,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       auto refused =
           t.post(Transact::service, "/push_transaction?wait_for=block",
                  PsszBody{t.signTransaction(
-                     t.makeTransaction({accounts.setAuthServ(AuthAny::service)}))});
+                     t.makeTransaction({accounts.setManager(AuthAny::service)}))});
       CHECK(refused.status == HttpStatus::internalServerError);
       // (Transact's refusal, its abort inside the request: the answer is
       // the node's for a failed run of serve, the same object as a push
@@ -711,7 +711,7 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
       t.startBlock();
       auto again = push(t.signTransaction(t.makeTransaction({system.getAuthOf(bob)}, 6)));
       auto byBob = push(t.signTransaction(
-          t.makeTransaction({accounts.setAuthServ(AuthAny::service)}, 6)));
+          t.makeTransaction({accounts.setManager(AuthAny::service)}, 6)));
       while (t.runQueueItem())
       {
       }
@@ -815,7 +815,7 @@ TEST_CASE("Test runAs")
                   .to<Accounts>()
                   .newAccount(alice1, AuthNone::service, NewAccountMode::requireNew)
                   .succeeded());
-      auto act = transactor<Accounts>().from(alice1).setAuthServ(AuthAny::service);
+      auto act = transactor<Accounts>().from(alice1).setManager(AuthAny::service);
       REQUIRE(t.from(alice)
                   .to<Transact>()
                   .runAs(std::move(act), std::vector<ServiceMethod>{})
@@ -877,7 +877,7 @@ TEST_CASE("Test runAs")
          REQUIRE(t.to<AuthTest>().newAccount(dave, std::vector{grace, carol, bob}, 3).succeeded());
       }
 
-      auto act = transactor<Accounts>().from(dave).setAuthServ(AuthAny::service);
+      auto act = transactor<Accounts>().from(dave).setManager(AuthAny::service);
       REQUIRE(t.from(alice)
                   .to<Transact>()
                   .runAs(std::move(act), std::vector<ServiceMethod>{})
@@ -892,7 +892,7 @@ TEST_CASE("Test runAs")
          REQUIRE(t.to<AuthTest>().newAccount(dave, std::vector{dave}, 1).succeeded());
       }
 
-      auto act = transactor<Accounts>().from(dave).setAuthServ(AuthAny::service);
+      auto act = transactor<Accounts>().from(dave).setManager(AuthAny::service);
       REQUIRE(t.from(alice)
                   .to<Transact>()
                   .runAs(std::move(act), std::vector<ServiceMethod>{})
@@ -1564,7 +1564,7 @@ TEST_CASE("push_transaction at `speculative`: the trial's result and the head it
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto trx      = t.signTransaction(
-          t.makeTransaction({accounts.setAuthServ(AuthAny::service)}, 10), {aliceKeys});
+          t.makeTransaction({accounts.setManager(AuthAny::service)}, 10), {aliceKeys});
       t.setAutoRun(false);
       auto reply = pushAt(t, "speculative", PsszBody{trx});
       auto trialHead = headOf(t);
@@ -2681,7 +2681,7 @@ TEST_CASE("Accounts: a sequence is a field of the account's row, stored for tran
    auto&       t   = c.t;
    const auto  now = secondsOf(t);
    // An account that changed its authority: authSequence is not 0.
-   REQUIRE(t.from(c.alice).to<Accounts>().setAuthServ(AuthAny::service).succeeded());
+   REQUIRE(t.from(c.alice).to<Accounts>().setManager(AuthAny::service).succeeded());
    const auto rawBefore = accountRaw(t, c.alice);
    const auto before    = accountRow(t, c.alice);
    CHECK(before.authSequence == 1);
@@ -2701,7 +2701,7 @@ TEST_CASE("Accounts: a sequence is a field of the account's row, stored for tran
    CHECK(after.accountNum == before.accountNum);
    // A change of authority does not touch the sequence.
    t.startBlock();
-   REQUIRE(t.from(c.alice).to<Accounts>().setAuthServ(AuthAny::service).succeeded());
+   REQUIRE(t.from(c.alice).to<Accounts>().setManager(AuthAny::service).succeeded());
    CHECK(accountRow(t, c.alice).authSequence == before.authSequence + 1);
    CHECK(accountRow(t, c.alice).txSequence == now + 7);
 
