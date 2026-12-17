@@ -222,14 +222,21 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-delg-client-plugin
 )
 
+# auth-multi's client plugin with a played host (packages/system/MultiAuth/client-plugin): what it packs and
+# sends for a shared account, and who may call each method (tests/callers.rs).
+add_test(
+    NAME auth-multi-client-plugin-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-multi-client-plugin
+)
+
 # accounts' client plugin with a played host (packages/system/Accounts/client-plugin: what it packs and sends,
 # and who may call each method) and its terminal view with a played plugin (packages/system/Accounts/cli-view).
 add_test(
     NAME Accounts-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p accounts-client-plugin -p accounts-cli-view
 )
-# The two build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests Accounts-client-tests PROPERTIES
+# The three build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
