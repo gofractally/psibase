@@ -167,10 +167,15 @@ table.facecount td:nth-child(2) { text-align: right; font-variant-numeric: tabul
   body.menu #side { display: block; }
   body.menu::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
   #main { padding: 10px 12px 60px; }
-  .row, .cols .row { grid-template-columns: minmax(0, 1fr); padding-left: 20px; }
+  .row, .cols .row, .cols.c2 .row { grid-template-columns: minmax(0, 1fr); padding-left: 20px; }
   .row .x, .colhead { display: none !important; }
   .m:not(.open) > .row .sig:not(.words) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .detail { padding: 6px 8px 12px 12px; }
   #top h1 { font-size: 18px; }
   #top p { font-size: 12.5px; }
 }
+
+tr.und td { background: var(--bg2); }
+.nodesc { color: var(--dim); font-style: italic; font-size: 13px; }
+.badge.warn { color: var(--err); border-color: var(--err); margin-left: 6px; }
+td.ty code { background: none; padding: 0; }

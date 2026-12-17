@@ -49,19 +49,36 @@
     h += `<span class="brief">${m.briefHtml || ''}</span>`;
     return h;
   }
+  // A table of arguments or fields. A row of the document that describes two fields
+  // (`volume_hi`, `volume_lo`) is drawn as two rows, each with its type, and one meaning.
   function tableOf(rows, first) {
-    const hasType = rows.some((r) => r.typeHtml || r.type);
+    const hasType = rows.some((r) => r.types && r.types.some(Boolean));
     const hasValue = rows.some((r) => r.value);
-    const hasMeaning = rows.some((r) => r.meaning);
-    let h = `<div class="tw"><table><thead><tr><th>${first}</th>${hasType ? '<th>Type</th>' : ''}${hasValue ? '<th>Value</th>' : ''}${hasMeaning ? '<th>Meaning</th>' : ''}</tr></thead><tbody>`;
+    let h = `<div class="tw"><table class="ft"><thead><tr><th>${first}</th>${hasType ? '<th>Type</th>' : ''}${hasValue ? '<th>Value</th>' : ''}<th>Meaning</th></tr></thead><tbody>`;
     for (const r of rows) {
-      h += `<tr><td>${r.names.map((n) => `<code>${esc(n)}</code>`).join(', ')}</td>`;
-      if (hasType) h += `<td class="ty">${!r.typeHtml ? '' : r.typeHtml.includes('<code') ? r.typeHtml : `<code>${r.typeHtml}</code>`}</td>`;
-      if (hasValue) h += `<td>${r.value ? `<code>${esc(r.value)}</code>` : ''}</td>`;
-      if (hasMeaning) h += `<td>${r.meaning || ''}</td>`;
-      h += '</tr>';
+      const n = r.names.length;
+      r.names.forEach((name, i) => {
+        h += `<tr${r.undescribed ? ' class="und"' : ''}><td><code>${esc(name)}</code></td>`;
+        if (hasType) {
+          const t = r.typesHtml && r.typesHtml[i];
+          const was = r.differs && r.differs[name];
+          h += `<td class="ty">${t ? `<code>${t}</code>` : ''}${was ? ` <span class="badge warn" title="The document states ${esc(was)}; the declared schema has ${esc(r.types[i])}">document: ${esc(was)}</span>` : ''}${r.undeclared && r.undeclared.includes(name) ? '<span class="badge warn" title="The declared schema has no field of this name">not declared</span>' : ''}</td>`;
+        }
+        if (hasValue) h += i === 0 ? `<td${n > 1 ? ` rowspan="${n}"` : ''}>${r.value ? `<code>${esc(r.value)}</code>` : ''}</td>` : '';
+        if (i === 0) {
+          const none = r.undescribed ? `<span class="nodesc">${r.inText ? 'Named in the text of this entry; no description of its own.' : 'Declared; the document does not describe it.'}</span>` : '';
+          h += `<td${n > 1 ? ` rowspan="${n}"` : ''}>${r.meaning || none}</td>`;
+        }
+        h += '</tr>';
+      });
     }
     return h + '</tbody></table></div>';
+  }
+  function declaredHtml(m) {
+    const d = m.declared;
+    if (!d) return '';
+    const keys = d.keys.map((k, i) => `${i === 0 ? 'primary' : 'secondary ' + i}: ${k.length ? '(' + k.map((x) => `<code>${esc(x)}</code>`).join(', ') + ')' : 'none (a single row)'}`).join('; ');
+    return `<p class="cap">Declared in the built package: table ${d.number} of the <code>${esc(d.database)}</code> database, rows of <code>${esc(d.row)}</code>. Keys, ${keys}.</p>`;
   }
   function detailHtml(m) {
     let h = `<div class="meta"><span>${KIND[m.kind]}</span><a href="#${m.id}" title="Link to this entry">#${esc(m.id)}</a></div>`;
@@ -69,11 +86,13 @@
     h += m.body || '';
     const secs = m.sections || [];
     const has = (k) => secs.some((s) => s.key === k);
-    const argsTable = m.args ? tableOf(m.args.map(fixType), 'Argument') : '';
+    const argsTable = m.args ? tableOf(m.args, 'Argument') + (m.returnsHtml ? `<p class="cap">Returns <code>${m.returnsHtml}</code></p>` : '') : '';
     const fsec = secs.find((s) => s.key === 'fields');
-    const fieldsTable = m.fields ? tableOf(m.fields.map(fixType), fsec ? fsec.label.replace(/s$/, '') : m.kind === 'plugin-event' ? 'Field' : 'Member') : '';
+    const fieldsTable = m.fields ? declaredHtml(m) + tableOf(m.fields, fsec ? fsec.label.replace(/s$/, '') : /^(plugin-event|table|ui-event|history-event|merkle-event)$/.test(m.kind) ? 'Field' : 'Member') : '';
     if (m.args && !has('args')) h += `<h4>Arguments</h4>${argsTable}`;
-    if (m.fields && !has('fields') && !(m.kind === 'plugin-event')) h += `<h4>Members</h4>${fieldsTable}`;
+    if (!m.args && m.returnsHtml) h += `<p class="cap">Returns <code>${m.returnsHtml}</code></p>`;
+    if (!m.fields && m.declared) h += declaredHtml(m);
+    if (m.fields && !has('fields') && !(m.kind === 'plugin-event')) h += `<h4>${m.kind === 'type' ? 'Members' : 'Fields'}</h4>${fieldsTable}`;
     if (m.kind === 'plugin-event' && m.fields) h += `<h4>Fields</h4>${fieldsTable}`;
     for (const s of secs) {
       h += `<h4>${esc(s.label)}</h4>`;
@@ -96,9 +115,6 @@
     }
     if (m.source) h += `<h4>Source</h4><p class="src">${m.source}</p>`;
     return h;
-  }
-  function fixType(r) {
-    return r.typeHtml || !r.type ? r : Object.assign({}, r, { typeHtml: esc(r.type) });
   }
   function emittedBy(m, withSection) {
     let h = '';
@@ -198,7 +214,7 @@
     for (const g of groups) {
       for (const i of g.members) {
         const m = byId.get(i);
-        const html = (m.signatureHtml || '') + (m.args || []).map((a) => a.typeHtml || '').join('');
+        const html = (m.signatureHtml || '') + (m.args || []).map((a) => (a.typesHtml || []).join(' ')).join(' ');
         for (const x of html.matchAll(/href="#([^"]+)"/g)) if (!ids.includes(x[1])) ids.push(x[1]);
       }
     }

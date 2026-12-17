@@ -40,6 +40,13 @@ function check(name, ok, detail) {
     const oneWay = [];
     for (const m of model.members) for (const e of m.emits || []) if (!(byId.get(e)?.emittedBy || []).includes(m.id)) oneWay.push(`${m.id}->${e}`);
     check("model: every Emits has its Emitted by", oneWay.length === 0, oneWay.join(" "));
+    const untypedModel = [];
+    for (const m of model.members) {
+        if (!/^(action|query-field|query-action|plugin-method|plugin-event|ui-event|history-event|merkle-event|table|type)$/.test(m.kind)) continue;
+        for (const r of (m.args || []).concat(m.fields || [])) if (!r.const && !(r.types && r.types.length === r.names.length && r.types.every(Boolean))) untypedModel.push(m.id + "." + r.names.join("/"));
+    }
+    check("model: every argument and field has a type for each of its names", untypedModel.length === 0, untypedModel.slice(0, 40).join(" "));
+    check("model: the declared schema was joined", Array.isArray(model.declaredFrom) && model.declaredFrom.length >= 3 && Array.isArray(model.mismatches));
     const noBrief = model.members.filter((m) => /^(action|query-field|plugin-method|plugin-event|ui-event)$/.test(m.kind) && !m.brief);
     check("model: every action, event, query field and plugin method has a brief", noBrief.length === 0, noBrief.map((m) => m.id).join(" "));
 }
@@ -102,6 +109,35 @@ try {
         return bad;
     });
     check("page: every member expands to a detail with words in it", empty.length === 0, empty.join(" "));
+
+    // every field and argument has its type: declared in the built package, joined by name
+    const TYPED = /^(action|query-field|query-action|plugin-method|plugin-event|ui-event|history-event|merkle-event|table|type)$/;
+    const untyped = await page.evaluate((typed) => {
+        const bad = [];
+        let rows = 0, tables = 0;
+        for (const n of document.querySelectorAll(".group > .m")) {
+            if (!new RegExp(typed).test(n.dataset.kind)) continue;
+            for (const t of n.querySelectorAll(":scope > .detail table.ft")) {
+                const heads = [...t.querySelectorAll("thead th")].map((th) => th.textContent);
+                if (heads[0] === "Constant") continue;       // constants have a value, not a type
+                tables++;
+                const col = heads.indexOf("Type");
+                for (const tr of t.querySelectorAll("tbody tr")) {
+                    rows++;
+                    const cell = tr.querySelector("td.ty");
+                    if (col < 0 || !cell || !(cell.querySelector("code")?.textContent.trim())) bad.push(n.id + "." + tr.querySelector("td").textContent);
+                }
+            }
+        }
+        return { bad, rows, tables };
+    }, TYPED.source);
+    check(`page: each of ${untyped.rows} field and argument rows (${untyped.tables} tables) has a type`, untyped.rows > 900 && untyped.bad.length === 0,
+        `${untyped.bad.length} without: ` + untyped.bad.slice(0, 40).join(" "));
+    const two = await page.evaluate(() => [...document.querySelectorAll("#table-TokenTable .detail table.ft tbody tr")]
+        .filter((tr) => /^volume_(hi|lo)$/.test(tr.querySelector("td").textContent)).map((tr) => tr.querySelector("td.ty")?.textContent.trim()));
+    check("page: TokenTable shows volume_hi and volume_lo each with its type (u64)", two.length === 2 && two.every((t) => t === "u64"), JSON.stringify(two));
+    const typeLink = await page.evaluate(() => !!document.querySelector('#table-TokenTable .detail table.ft td.ty a.ref.t[href="#type-AccountNumber"]'));
+    check("page: a named type in a Type cell is a link to its definition", typeLink);
 
     // with everything drawn: every link in the page resolves to an element
     const links = await page.evaluate(() => {

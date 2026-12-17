@@ -312,6 +312,8 @@ class Doc:
         mid = '%s-%s' % (prefix, slugify(idname or name))
         m = dict(id=mid, kind=kind, cls=cls, face=group['tab'], group=group['id'], domain=domain,
                  name=name, names=names, title=title, lines=lines, line=line)
+        if cls == 'plugin-table' and getattr(heading_names, 'row', None):
+            m['row'] = heading_names.row
         if number:
             m['number'] = number
         if mid in self.by_id:
@@ -344,6 +346,9 @@ def heading_names(title):
     row_alias = re.search(r' \(row `([^`]+)`\)$', rest)
     if row_alias:
         rest = rest[:row_alias.start()]
+        heading_names.row = row_alias[1]
+    else:
+        heading_names.row = None
     if re.fullmatch(r'`[^`]+`(, `[^`]+`)*', rest):
         names = re.findall(r'`([^`]+)`', rest)
         return names, ', '.join(names), cls, re.sub(r'<.*>$', '', names[0])
@@ -1149,6 +1154,112 @@ def expand_names(doc, text, ctx, kinds):
 
 EVENT_KINDS = ('ui-event', 'history-event', 'merkle-event', 'plugin-event')
 
+# which part of the declared schema an entry is joined to
+DECLARED_SECTION = {
+    'action': 'action', 'ui-event': 'ui-event', 'history-event': 'history-event', 'merkle-event': 'merkle-event',
+    'table': 'table', 'type': 'type', 'query-field': 'query-field', 'query-action': 'query-action',
+    'query-type': 'query-type', 'plugin-method': 'plugin-method', 'plugin-event': 'plugin-event',
+    'plugin-type': 'plugin-type', 'plugin-table': 'plugin-type',
+}
+KIND_WORD = {'action': 'action', 'ui-event': 'UI event', 'history-event': 'history event', 'merkle-event': 'merkle event',
+             'table': 'table', 'query-field': 'query field', 'query-action': 'action of the query service',
+             'plugin-method': 'plugin method', 'plugin-event': 'plugin event'}
+mismatches = []   # the document against the declared schema
+text_only = []    # declared fields the entry names in its text and gives no row: listed, not fatal
+
+
+def mismatch(m, what, text):
+    mismatches.append((what, m['id'], text))
+
+
+def norm_name(n):
+    return re.sub(r'[\W_]', '', n).lower()
+
+
+def norm_type(t, graphql=False):
+    t = re.sub(r'(?:[A-Za-z_]\w*::)+', '', t.replace('`', ''))
+    t = re.sub(r'\s+', ' ', t).strip()
+    if graphql:
+        return t.replace(' ', '')
+    t = t.replace('bytes (list of u8)', 'bytes')
+    for _ in range(4):
+        t = re.sub(r'\bOption<(.+)>', r'optional \1', t)
+        t = re.sub(r'\bVec<u8>', 'bytes', t)
+        t = re.sub(r'\bVec<(.+)>', r'list of \1', t)
+    t = re.sub(r'\b(String|&str|str)\b', 'text', t)
+    t = re.sub(r'\blist of u8\b', 'bytes', t)
+    return t
+
+
+# words the document adds to a declared type to say more about it: "decimal text" is text
+REFINEMENTS = ('decimal', 'grouped')
+
+
+def same_type(stated, declared, graphql=False):
+    a, b = norm_type(stated, graphql), norm_type(declared, graphql)
+    if a == b:
+        return True
+    if not graphql:
+        a2 = re.sub(r'\s+', ' ', re.sub(r'\b(%s)\b' % '|'.join(REFINEMENTS), '', a)).strip()
+        if a2 == b or a.startswith(b + ', '):     # "text, digits" is text
+            return True
+    return False
+
+
+def declared_entry(doc, m):
+    if doc.declared is None or m['cls'] not in DECLARED_SECTION:
+        return None
+    sec = doc.declared[DECLARED_SECTION[m['cls']]]
+    names = [m['row']] if m.get('row') else [re.sub(r'<.*>$', '', n) for n in m['names']]
+    found = [sec[n] for n in names if n in sec]
+    if not found:
+        return None
+    for n in names:
+        doc.declared_used.add((DECLARED_SECTION[m['cls']], n))
+    if len(found) == 1:
+        return found[0]
+    # one entry for several types ("AddressRowConnection, AddressRowEdge"): their members together
+    merged = dict(found[0])
+    merged['fields'] = list(OrderedDict((n, (n, t)) for e in found for n, t in e['fields']).values())
+    return merged
+
+
+def join_rows(doc, m, rows, entry, raw_all, graphql=False, signature=False):
+    """Give every row its declared type(s); list what does not agree."""
+    declared = OrderedDict((norm_name(n), (n, t)) for n, t in entry['fields'])
+    used = set()
+    for row in rows:
+        types = []
+        for n in row['names']:
+            st = row['stated'].get(n, '')
+            hit = declared.get(norm_name(n))
+            if hit is None:
+                mismatch(m, 'not declared', 'the document describes `%s`; the declared schema has no such %s'
+                         % (n, 'argument' if m['kind'] in ('action', 'query-field', 'query-action', 'plugin-method') else 'field'))
+                row.setdefault('undeclared', []).append(n)
+                types.append(st)
+                continue
+            used.add(norm_name(n))
+            dn, dt = hit
+            if st and not same_type(st, dt, graphql):
+                mismatch(m, 'type', '`%s` is stated as `%s`, declared `%s`' % (n, st, dt))
+                row.setdefault('differs', {})[n] = st
+                types.append(dt)
+            elif st and norm_type(st, graphql) != norm_type(dt, graphql):
+                types.append(st)      # the document's wording says more, and agrees
+            else:
+                types.append(dt)
+        row['types'] = types
+    for key, (dn, dt) in declared.items():
+        if key in used:
+            continue
+        mentioned = any(norm_name(re.sub(r'[(:].*$', '', c)) == key for c in code_spans(raw_all))
+        if not mentioned:
+            mismatch(m, 'not described', 'declared `%s: %s`; the document does not describe it' % (dn, dt))
+        else:
+            text_only.append((m['id'], 'declared `%s: %s` is named in the entry\'s text and has no row of its own' % (dn, dt)))
+        rows.append(dict(names=[dn], meaning='', stated={}, types=[dt], undescribed=True, **({'inText': True} if mentioned else {})))
+
 
 def finish_member(doc, m):
     """Second pass: every name is known; render and extract."""
@@ -1190,52 +1301,82 @@ def finish_member(doc, m):
         m['signatureHtml'] = link_type_tokens(doc, sig, ctx, skip=(m['names'][0],) if m['names'] else ())
         if ret:
             m['returns'] = ret
+            m['returnsHtml'] = link_type_tokens(doc, ret, ctx)
     elif kind in ('ui-event', 'history-event', 'merkle-event') and fields:
         m['signature'] = '%s(%s)' % (m['name'], ', '.join(n for f in fields for n in f['names']))
         m['signatureHtml'] = esc(m['signature'])
         m['signatureSynth'] = True
 
-    # arguments / fields
-    types = dict(sig_args)
+    # arguments / fields: the document's rows, joined by name to the declared schema
+    stated = dict(sig_args)
     args, flds = [], []
     seen_args = set()
     for f in fields:
-        row = dict(names=f['names'], meaning=inline(doc, f['meaning'], ctx))
+        row = dict(names=f['names'], meaning=inline(doc, f['meaning'], ctx), stated={})
         if f.get('type'):
-            row['type'] = f['type'].replace('`', '')
-            row['typeHtml'] = inline(doc, f['type'], ctx) if '`' in f['type'] else link_type_tokens(doc, f['type'], ctx)
+            for n in f['names']:
+                row['stated'][n] = f['type'].replace('`', '')
         if f.get('value'):
             row['value'] = strip_md(f['value'])
-        if f['role'] == 'arg' and kind not in ('plugin-event', 'type', 'table'):
-            ts = [types[n] for n in f['names'] if types.get(n)]
-            if ts:
-                uniq = list(OrderedDict.fromkeys(ts))
-                row['type'] = ', '.join(uniq)
-                row['typeHtml'] = ', '.join(link_type_tokens(doc, t, ctx) for t in uniq)
+        if f['role'] == 'const':
+            row['const'] = True
+        if f['role'] == 'arg' and kind in ('action', 'query-field', 'query-action', 'plugin-method'):
+            for n in f['names']:
+                if stated.get(n):
+                    row['stated'][n] = stated[n]
             seen_args.update(f['names'])
             args.append(row)
         else:
+            if kind == 'plugin-event':
+                for n in f['names']:
+                    if stated.get(n):
+                        row['stated'][n] = stated[n]
             flds.append(row)
     if sig_args and kind != 'plugin-event':
         for a, t in sig_args:
-            if a not in seen_args and not args:
-                pass
-        if not args:
-            args = [dict(names=[a], type=t, typeHtml=link_type_tokens(doc, t, ctx), meaning='') for a, t in sig_args]
+            if a not in seen_args:
+                args.append(dict(names=[a], meaning='', stated={a: t} if t else {}, fromSignature=True))
+    entry = declared_entry(doc, m)
+    raw_all = (sig or '') + '\n' + '\n'.join(seg_text(bl) for _, _, bl in segs)
+    callable_ = kind in ('action', 'query-field', 'query-action', 'plugin-method')
+    rows = args if callable_ else flds
+    if entry is not None:
+        join_rows(doc, m, rows, entry, raw_all, graphql=(m['cls'] in ('query-field', 'query-type')),
+                  signature=bool(sig) and not m.get('signatureSynth'))
+        if callable_:
+            if entry.get('result'):
+                if ret and not same_type(ret, entry['result'], m['cls'] == 'query-field'):
+                    mismatch(m, 'type', 'the result is stated as `%s`, declared `%s`' % (ret, entry['result']))
+                elif not ret and sig:
+                    mismatch(m, 'type', 'the signature states no result, declared `%s`' % entry['result'])
+                m['returns'] = entry['result']
+                m['returnsHtml'] = link_type_tokens(doc, entry['result'], ctx)
+            elif ret:
+                mismatch(m, 'type', 'the result is stated as `%s`; none is declared' % ret)
+        if entry.get('keys') is not None:
+            m['declared'] = dict(keys=entry['keys'], database=entry['database'], number=entry['number'], row=entry['row'])
+    elif doc.declared is not None and m['cls'] in DECLARED_SECTION and (rows or m['cls'] not in ('type', 'plugin-type', 'query-type')):
+        if m['cls'] in ('type', 'plugin-type', 'query-type', 'plugin-table'):
+            if any(r for r in rows):
+                notes.append('%s has a table of members and no type of that name is declared' % m['id'])
         else:
-            for a, t in sig_args:
-                if a not in seen_args:
-                    args.append(dict(names=[a], type=t, typeHtml=link_type_tokens(doc, t, ctx), meaning=''))
-    if kind == 'plugin-event' and sig_args:
-        for row in flds:
-            ts = [types[n] for n in row['names'] if types.get(n)]
-            if ts:
-                row['type'] = ', '.join(ts)
-                row['typeHtml'] = ', '.join(link_type_tokens(doc, t, ctx) for t in ts)
+            mismatch(m, 'undeclared', 'the document has this entry; the declared schema has no %s of that name' % KIND_WORD.get(m['cls'], m['cls']))
+    for row in args + flds:
+        st = row.pop('stated')
+        if 'types' not in row:
+            row['types'] = [st.get(n, '') for n in row['names']]
+        row['typesHtml'] = [link_type_tokens(doc, t, ctx) if t else '' for t in row['types']]
+        row['type'] = ', '.join(OrderedDict.fromkeys(t for t in row['types'] if t))
+        if not row['type']:
+            for k in ('types', 'typesHtml', 'type'):
+                row.pop(k)
     if args:
         m['args'] = args
     if flds:
         m['fields'] = flds
+    if kind in ('ui-event', 'history-event', 'merkle-event') and flds and m.get('signatureSynth'):
+        m['signature'] = '%s(%s)' % (m['name'], ', '.join(n for f in flds for n in f['names']))
+        m['signatureHtml'] = esc(m['signature'])
 
     # sections, in the document's order
     sections = []
@@ -1354,14 +1495,20 @@ def finish_member(doc, m):
 # Build
 # --------------------------------------------------------------------------
 
-def build(path):
+def build(path, package=None, listing=None):
     doc = read_document(path)
     doc.error_words = {}
+    doc.declared, doc.declared_used, doc.declared_read = None, set(), []
     svc = doc.service
     if problems:
         return doc, None
     title = svc['title']
     doc.service_name = title.lower()
+    if package:
+        import declared
+        core = os.path.normpath(os.path.join(os.path.dirname(path), '../core/src'))
+        doc.declared, doc.declared_read = declared.load(package, listing, doc.service_name,
+                                                        core if os.path.isdir(core) else None)
 
     # errors: one member per row of the table
     err_lines, err_line = svc['errors']
@@ -1408,6 +1555,25 @@ def build(path):
             m.pop('lines', None)
         else:
             finish_member(doc, m)
+
+    # what is declared and has no entry in the document
+    if doc.declared is not None:
+        whole = open(path, encoding='utf-8').read()
+        every = set(code_spans(whole))
+        rows_of_tables = set(t['row'] for t in doc.declared['table'].values())
+        for sec, entries in doc.declared.items():
+            for name in entries:
+                if (sec, name) in doc.declared_used:
+                    continue
+                if sec in ('type', 'plugin-type', 'query-type'):
+                    if name in rows_of_tables or name.startswith('table.') or any((s2, name) in doc.declared_used for s2 in ('type', 'plugin-type', 'query-type')):
+                        continue
+                    notes.append('declared type `%s` has no entry of its own in the document%s'
+                                 % (name, ' (it is named in the text)' if name in every else ''))
+                elif name in every or any(c.startswith(name + '(') for c in every):
+                    notes.append('declared %s `%s` has no entry of its own (it is named in the text)' % (KIND_WORD.get(sec, sec), name))
+                else:
+                    mismatches.append(('no entry', sec + ' ' + name, 'declared %s `%s` is not in the document' % (KIND_WORD.get(sec, sec), name)))
 
     # emits: inherit ("the events of `createWith`"), then the reverse
     for _ in range(3):
@@ -1464,6 +1630,23 @@ def build(path):
     harvest(G['tables']['intro_lines'], ('table',), 'service')
     harvest(G['plugin-events']['intro_lines'], ('plugin-event',), 'plugin')
     harvest(getattr(doc, 'methods_table', []), ('plugin-method',), 'plugin')
+    # a table's number, database and primary key, as the document's own table of tables gives them
+    for m in doc.members:
+        dcl = m.get('declared')
+        if not dcl:
+            continue
+        ex = {k: re.sub(r'<[^>]+>', '', v) for k, v in m.get('extra', {}).items()}
+        if ex.get('No.') and ex['No.'].strip() != str(dcl['number']):
+            mismatch(m, 'table', 'the document gives table number %s, declared %s' % (ex['No.'].strip(), dcl['number']))
+        if ex.get('Database') and norm_name(ex['Database']) != norm_name(dcl['database']):
+            mismatch(m, 'table', 'the document gives database `%s`, declared `%s`' % (ex['Database'], dcl['database']))
+        key = ex.get('Key', '')
+        if key and 'see entry' not in key:
+            said = [] if 'none' in key else re.findall(r'[A-Za-z_]\w*', key)
+            if [norm_name(x) for x in said] != [norm_name(x) for x in (dcl['keys'][0] if dcl['keys'] else [])]:
+                mismatch(m, 'table', 'the document gives the key (%s), declared primary key (%s)'
+                         % (', '.join(said), ', '.join(dcl['keys'][0] if dcl['keys'] else [])))
+
     # a history event is emitted by whatever emits the UI event it is kept from
     for m in doc.members:
         if m['kind'] == 'history-event':
@@ -1527,12 +1710,16 @@ def build(path):
 
     members = []
     for m in doc.members:
-        for k in ('lines', 'line', 'cls', 'domain_ctx'):
+        for k in ('lines', 'line', 'cls', 'domain_ctx', 'row'):
             m.pop(k, None)
         members.append(m)
     counts = Counter(m['kind'] for m in members)
     model = dict(service=service, tabs=tabs, groups=groups_out, members=members,
                  anchors=doc.anchors, counts=dict(sorted(counts.items())))
+    if doc.declared is not None:
+        model['declaredFrom'] = [re.sub(r'^.*/(?=[^/]*: )', '', r) for r in doc.declared_read]
+        model['mismatches'] = [dict(kind=k, where=w, text=t) for k, w, t in mismatches]
+        model['declaredTextOnly'] = len(text_only)
 
     # every link in the model must have a target
     ids = set(doc.by_id) | set(g['id'] for g in groups_out) | set('tab-' + t for t, _ in TABS)
@@ -1551,14 +1738,51 @@ def build(path):
     return doc, model
 
 
+DEFAULT_PACKAGE = os.environ.get('TOKENS_PSI', os.path.expanduser(
+    '~/agents/app/boot-store-listings/build/share/psibase/packages/Tokens.psi'))
+DEFAULT_LISTING = os.environ.get('TOKENS_LISTING', os.path.expanduser(
+    '~/agents/app/notes/tokens-live/schema-docs/tokens.md'))
+
+
 def main(argv):
-    args = [a for a in argv[1:] if not a.startswith('--')]
-    out = HERE
-    if '--out' in argv:
-        out = argv[argv.index('--out') + 1]
-        args = [a for a in args if a != out]
+    """md_to_model.py [document.md] [--out DIR] [--package Tokens.psi] [--listing schema-docs.md]
+    [--allow-mismatch]   write the model although the document and the declared schema disagree
+    [--no-schema]        do not join the declared types (no Type column from the build)"""
+    opts = {}
+    args = []
+    it = iter(argv[1:])
+    for a in it:
+        if a in ('--out', '--package', '--listing'):
+            opts[a] = next(it)
+        elif a.startswith('--'):
+            opts[a] = True
+        else:
+            args.append(a)
+    out = opts.get('--out', HERE)
     path = os.path.abspath(args[0]) if args else DEFAULT_MD
-    doc, model = build(path)
+    package = None if opts.get('--no-schema') else opts.get('--package', DEFAULT_PACKAGE)
+    listing = opts.get('--listing', DEFAULT_LISTING)
+    if package and not os.path.exists(package):
+        sys.stderr.write('md_to_model: the built package %s is not there (give --package, or --no-schema)\n' % package)
+        return 1
+    if package and not os.path.exists(listing):
+        sys.stderr.write('md_to_model: the schema listing %s is not there (give --listing)\n' % listing)
+        return 1
+    doc, model = build(path, package, listing)
+    if mismatches:
+        by = Counter(k for k, _, _ in mismatches)
+        stream = sys.stdout if opts.get('--allow-mismatch') else sys.stderr
+        stream.write('the document against the declared schema: %d disagreement(s) (%s)\n'
+                     % (len(mismatches), ', '.join('%s: %d' % kv for kv in sorted(by.items()))))
+        for k, w, t in mismatches:
+            stream.write('  - [%s] %s: %s\n' % (k, w, t))
+        if not opts.get('--allow-mismatch'):
+            problems.append('%d disagreement(s) between the document and the declared schema (listed above); '
+                            '--allow-mismatch writes the model all the same' % len(mismatches))
+    if text_only:
+        print('declared fields named only in an entry\'s text, with no row of their own (%d), not fatal:' % len(text_only))
+        for w, t in text_only:
+            print('  - %s: %s' % (w, t))
     if problems:
         sys.stderr.write('md_to_model: %d problem(s) in %s; nothing written\n' % (len(problems), path))
         for p in problems:
