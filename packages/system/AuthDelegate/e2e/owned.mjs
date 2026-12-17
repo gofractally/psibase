@@ -45,7 +45,9 @@ const reads = (service, method, data) => {
 
 const name = "op" + rand();
 const shop = "sh" + rand();
-const p = await person();
+// (ONE SIZE A RUN: VIEW=<width>x<height>, e.g. 1280x800 or 390x844; none: the library's own.)
+const view = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
+const p = await (view ? person({ width: Number(view[1]), height: Number(view[2]) }) : person());
 await signUpAtWww(p, name);
 push([{ sender: "prod", service: "auth-delg", method: "newAccount", data: { name: shop, owner: name, mode: "requireNew" } }]);
 console.log("signed up", name, "| owned account", shop, "| auth-delg says its owner is", JSON.stringify(reads("auth-delg", "getOwner", { owner: shop })), "and that the person may act as it at level", JSON.stringify(reads("auth-delg", "mayAct", { role: shop, person: name })));
@@ -153,6 +155,11 @@ try {
         const approve = page.locator("#ask-role-approve");
         if (approved || !(await approve.isVisible().catch(() => false))) continue;
         await shot("d-sheet");
+        // (A PHONE'S FINGER: at a narrow width each of the sheet's two buttons is 44 high at the least. Home roles.css.)
+        if (page.viewportSize().width < 500) {
+            const sizes = await Promise.all(["#ask-role-approve", "#ask-role-close"].map(async (id) => ({ id, box: await page.locator(id).boundingBox() })));
+            say(sizes.every((b) => !!b.box && b.box.height >= 43.5 && b.box.width >= 43.5), `d0. AT A PHONE'S WIDTH THE DOCK'S SHEET'S BUTTONS ARE 44 HIGH AT THE LEAST: ${sizes.map((b) => `${b.id} ${Math.round(b.box?.width ?? 0)}x${Math.round(b.box?.height ?? 0)}`).join(", ")}`);
+        }
         await approve.click({ timeout: 5000 });
         approved++;
     }
