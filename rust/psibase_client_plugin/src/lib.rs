@@ -285,9 +285,9 @@ impl From<psio::pssz::PsszError> for Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-// (What follows was added after the rest of this file and is kept BELOW it
-// on purpose: nothing above moved, so a module that does not use it is
-// built to the same bytes as before.)
+// (What follows was added after the rest of this file and is kept below
+// it. A module that does not use it behaves as it did; the bytes it is
+// built to may differ from an earlier build's.)
 
 /// The first word of the text of the refusal a module gets when the user
 /// would have to be asked and NOBODY IS THERE TO ASK (a host with no
@@ -317,9 +317,9 @@ impl Error {
     /// nothing declined and uses nothing up; what it was about to ask stays
     /// to be asked.
     ///
-    /// (`inline`, and [`no_terminal`] generic, so that this crate itself is
-    /// compiled to exactly what it was before they were added: a module
-    /// that uses neither is built to the same bytes.)
+    /// (`inline`, and [`no_terminal`] generic: each is built only into a
+    /// module that uses it. A module that uses neither behaves as it did;
+    /// the bytes it is built to may differ from an earlier build's.)
     #[inline]
     pub fn is_no_terminal(&self) -> bool {
         self.kind() == kind::NEEDS_USER
