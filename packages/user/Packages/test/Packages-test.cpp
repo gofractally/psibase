@@ -596,10 +596,12 @@ TEST_CASE("the packages of a chain's start are recorded with the handle of their
 // record of the package), and nothing notices, because nothing else in the
 // tree installs a package on a chain that is already running.
 //
-// DiffAdjust is not one of a chain's first packages and has a service and a
-// query service on a subaccount of it. After install: the package is recorded
-// with the handle of the file it came from, and the query service answers a
-// query that reads the service's table.
+// Mailbox is not one of a chain's first packages, nor a package any of them
+// needs (DiffAdjust is: Symbol and VirtualServer need it, so a new chain has
+// it already), and it has a service and a query service on a subaccount of
+// it. After install: the package is recorded with the handle of the file it
+// came from, and the query service answers at the service's own host (a
+// subaccount has no host: its base account names it as its server).
 TEST_CASE("a package installed on a booted chain is recorded and its services answer")
 {
    DefaultTestChain t;
@@ -613,19 +615,20 @@ TEST_CASE("a package installed on a booted chain is recorded and its services an
    };
    auto asked = [&]
    {
-      auto reply = t.post(AccountNumber{"diff-adj+1"}, "/graphql",
-                          GraphQLBody{R"( query { rateLimit(nftId: 1) { nftId } } )"});
+      // With nobody signed in the answer is no links, whatever is asked for.
+      auto reply = t.post(AccountNumber{"mailbox"}, "/graphql",
+                          GraphQLBody{R"( query { links(accounts: ["alice"]) { account } } )"});
       return std::pair{static_cast<int>(reply.status),
                        std::string(reply.body.begin(), reply.body.end())};
    };
 
    auto dir     = TestChain::defaultPackageDir();
-   auto package = DirectoryRegistry(dir).get("DiffAdjust");
-   auto handle  = site_files::fileHandle(readWholeFile(dir + "/DiffAdjust.psi"));
-   auto record  = R"({"node":{"name":"DiffAdjust","handle":)" + psio::to_ijson(handle) + "}}";
+   auto package = DirectoryRegistry(dir).get("Mailbox");
+   auto handle  = site_files::fileHandle(readWholeFile(dir + "/Mailbox.psi"));
+   auto record  = R"({"node":{"name":"Mailbox","handle":)" + psio::to_ijson(handle) + "}}";
 
    // Not there on a new chain: what follows is install's doing.
-   REQUIRE_THAT(installed(), !Catch::Matchers::ContainsSubstring(R"("name":"DiffAdjust")"));
+   REQUIRE_THAT(installed(), !Catch::Matchers::ContainsSubstring(R"("name":"Mailbox")"));
    REQUIRE(asked().first != 200);
 
    t.install(package);
@@ -634,5 +637,5 @@ TEST_CASE("a package installed on a booted chain is recorded and its services an
    CHECK_THAT(installed(), Catch::Matchers::ContainsSubstring(record));
    auto [status, body] = asked();
    CHECK(status == 200);
-   CHECK(body == R"({"data":{"rateLimit":null}})");
+   CHECK(body == R"({"data":{"links":[]}})");
 }
