@@ -58,7 +58,8 @@ failure `not-the-caller`, and nothing is read, written or asked.
 | class | the stamps | methods |
 |---|---|---|
 | `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided |
-| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel`, `first_fuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of, read with the sender as the key; no grant, no question |
 | `Anyone` | any | `token`, `token_stats`, `find_token`, `symbol_price`, `to_units`, `to_decimal` |
 | `Host` | sender `host` | `login` |
 
@@ -66,8 +67,31 @@ A plugin the wallet calls while it serves its own view (symbol's, sites',
 profiles') runs on a chain that began in tokens: what it sends the wallet
 is sent by it, so it is not the wallet's own view, and since the chain did
 not begin in its own app it is not `OtherApp` either. It is answered what
-is public. A method added to the interface without a line in `CALLERS` is
-not answered, and `tests/callers.rs` fails.
+is public, and what is its own (below). A method added to the interface
+without a line in `CALLERS` is not answered, and `tests/callers.rs` fails.
+
+### What an app reads without asking, and what needs the person's grant
+
+- **Its own addresses: without asking.** An address has a trustee and a
+  beneficiary. Where the asking app's own account is one of the two (what
+  an exchange, a bridge or the resource app holds for the person), the
+  app's service holds that row already, so the wallet tells it to the
+  app's plugin with no grant and no question, whichever page began the
+  chain of calls (the app's own, the landing page asking for a card,
+  another app's). Which app asks is the broker's stamp, `host::sender()`,
+  never an argument: `held_by_app(token, page)` takes no account, and the
+  node is asked for the sender's rows alone. `first_fuel` is the same
+  rule for one address (the fuel the resource app holds).
+- **Anybody else's addresses: the person's grant.** The person's own
+  balances, which tokens they accepted, what they created, what ANOTHER
+  app holds for them: `request_read` and the reads under it
+  (`../APP-READ-GRANT.md`), for the asking app's own page only.
+- **Anything that moves funds or asks the person** (`refuel`,
+  `request_payment`, `pay`, `accept_into`, `request_permission`): the
+  asking app's own page only, as before.
+
+A method of the class `OwnData` must read by the sender
+(`callers::own_data_app()`), and must not take the account in an argument.
 
 ## Build
 

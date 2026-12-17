@@ -2241,7 +2241,35 @@ interface! {
         /// holds for it, which is what the account was created with (an
         /// invite's fuel, a sign-up's standard buffer). Read from the
         /// stored history of that one address. Empty: none is kept.
+        ///
+        /// The address is the resource app's own (it is its trustee), so
+        /// its plugin is answered whichever page began the chain of calls
+        /// (the landing page's card, its own page), with no grant: the
+        /// read is made with the calling app as the trustee.
         fn first_fuel(token: u32) -> String;
+        /// WHAT THE ASKING APP ITSELF HOLDS for the signed-in account in
+        /// one token: the addresses whose trustee is the app whose plugin
+        /// asks and whose beneficiary is the signed-in account (a deposit
+        /// with an exchange, a bridge's holding, an escrow the app keeps),
+        /// each with its kind, its tag and its amount, in the order kind,
+        /// tag. A transfer that still waits is not among them.
+        ///
+        /// For another app's plugin, WITH NO GRANT AND NO QUESTION, and
+        /// whichever page began the chain of calls: the rows are the
+        /// asking app's own, which its own service holds already. WHOSE
+        /// rows is not an argument: it is the sender the broker stamps on
+        /// the call, and the node is asked for that trustee's rows alone.
+        /// So there is no way to ask this about another app's holdings,
+        /// or about the person's own balance: those are read under the
+        /// person's grant (`request_read`, `balances_of_user`,
+        /// `sources_of_user`).
+        ///
+        /// Read at the node a page at a time, forward only: `page.first`
+        /// rows after `page.after` (the `end_cursor` of the page before;
+        /// none: from the start). One token a call: there is no token 0,
+        /// and nothing is answered for it. Fails `not-signed-in` with
+        /// nobody signed in.
+        fn held_by_app(token: u32, page: Page) -> Connection<Held>;
     }
 }
 

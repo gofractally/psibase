@@ -434,6 +434,15 @@ fn calling_app() -> Result<String> {
     Ok(host::sender())
 }
 
+/// The app whose plugin asks about ITS OWN DATA (`Caller::OwnData`), on
+/// whatever page's chain of calls: its name, the broker's stamp. The
+/// method that calls this reads only addresses with THAT account as
+/// their trustee or their beneficiary, keyed on it.
+fn own_data_app() -> Result<String> {
+    callers::held_to(Caller::OwnData, "read")?;
+    Ok(host::sender())
+}
+
 thread_local! {
     /// (app, token): the user declined that app a standing permission for
     /// that token; until this instance ends it is not asked about again.
@@ -5249,7 +5258,12 @@ impl ApiHandler for Tokens {
     }
 
     async fn first_fuel(&self, token: u32) -> Result<String> {
-        let app = calling_app()?;
+        // The asking app's own data: the address read is the one THE
+        // SENDER holds for the signed-in account (the query names the
+        // sender as its trustee, and a row of any other address is not
+        // told), so whichever page began the chain of calls does not
+        // matter. Fuel is one app's: the resource app's.
+        let app = own_data_app()?;
         if app != logic::RESOURCE_APP {
             return Err(Error::new(
                 "an account's first fuel is told to the network's resource app only",
@@ -5257,9 +5271,54 @@ impl ApiHandler for Tokens {
         }
         signed_in()?;
         let user = host::user();
-        let answer = host::query(logic::first_fuel_query(&user, token)?).await?;
-        Ok(logic::first_fuel_from_json(&answer, &user, token)?
+        let answer = host::query(logic::first_fuel_query(&app, &user, token)?).await?;
+        Ok(logic::first_fuel_from_json(&answer, &app, &user, token)?
             .map_or(String::new(), |units| units.to_string()))
+    }
+
+    async fn held_by_app(&self, token: u32, page: Page) -> Result<Connection<api::Held>> {
+        // WHOSE rows: the sender's, by the broker's stamp. There is no
+        // argument for it.
+        let app = own_data_app()?;
+        signed_in()?;
+        let (user, me) = (host::user(), state::me()?);
+        let (size, forward) = page.size()?;
+        if !forward || page.before.is_some() {
+            return Err(Error::new(
+                "what an app holds is read forward: `first` and `after`",
+            ));
+        }
+        // The service's list of what is held for the user, within one
+        // token and ONE TRUSTEE, the asking app: read by that key, it has
+        // no row of anybody else's.
+        let after = page.after.clone().unwrap_or_default();
+        let query = logic::mine_within_query(&user, token, &app, size.max(1) as u32, &after)?;
+        let (answer, stamp) = match host::read(query.clone()).await {
+            Ok(read) => (
+                String::from_utf8(read.body)
+                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
+                read.block,
+            ),
+            Err(_) => (host::query(query).await?, None),
+        };
+        let (view, written) = logic::list_page_from_json(&answer, me)?;
+        let block = stamp.map_or(written, |stamp| stamp.number);
+        let end = logic::held_through(&view, List::Mine);
+        let wallet = logic::wallet(&view, &logic::Memos::new());
+        let tokens = infos(&wallet);
+        Ok(node_page(
+            wallet
+                .held_for_me
+                .iter()
+                .map(state::held_of)
+                // Held to the rule whatever the answer holds: the asking
+                // app is the trustee, of the token it named.
+                .filter(|h| h.custodian == app && h.token_id == token)
+                .map(|h| held(h, &tokens)),
+            end.is_some(),
+            end.unwrap_or_default(),
+            block,
+        ))
     }
 
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
