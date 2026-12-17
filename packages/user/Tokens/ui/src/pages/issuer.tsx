@@ -30,6 +30,7 @@ import {
     normalizeAmount,
     toUnits,
 } from "@/lib/decimal";
+import { appCalled } from "@/lib/host";
 import {
     CANCELLED,
     PROXY,
@@ -1309,7 +1310,7 @@ const IconUpload = ({
                         data-testid="icon-decide"
                         onClick={() => walletPlugin().proceed(need)}
                     >
-                        Answer in @{need.app}
+                        Answer in {appCalled(need.app)}
                     </Button>
                 </div>
             )}

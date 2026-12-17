@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { appLink, bridgeSendLink, elsewhere, isHere, rootHost, thisApp } from "./host";
+import { appCalled, appLink, bridgeSendLink, elsewhere, isHere, rootHost, thisApp } from "./host";
 
 const HERE = "https://tokens.open.localhost:8851/send";
 
@@ -12,6 +12,10 @@ describe("where the wallet's page runs", () => {
     it("reaches another app of this network by a plain link", () => {
         expect(appLink("bridge", "/", HERE)).toBe("https://bridge.open.localhost:8851/");
         expect(appLink("exchange", "/buy?x=1", HERE)).toBe("https://exchange.open.localhost:8851/buy?x=1");
+    });
+    it("names the Files app by its name, not by its account", () => {
+        expect(appCalled("ipfs")).toBe("Files");
+        expect(appCalled("exchange")).toBe("@exchange");
     });
 });
 
