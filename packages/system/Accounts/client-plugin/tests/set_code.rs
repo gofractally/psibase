@@ -7,9 +7,9 @@ use accounts_client_plugin::__dispatcher as plugin;
 use accounts_client_plugin::{api, check_code};
 use psibase::services::setcode::action_structs::setCode;
 use psibase::{AccountNumber, ServiceWrapper};
-use psibase_client_plugin::envelope::{Envelope, HOST, OK};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Action, Applied};
+use psibase_client_plugin::host::{Action, Applied, PickOptions, Picked, MAX_READ};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{Connection, Page};
@@ -36,6 +36,14 @@ struct Host {
     dismissed: Vec<String>,
     /// Every other request to the host that is not a table's, by method.
     other: Vec<String>,
+    /// The files of the device by the host's handle: the name and the bytes.
+    files: std::collections::BTreeMap<u64, (String, Vec<u8>)>,
+    /// What the person chooses when next asked (none: nothing).
+    pick: Option<u64>,
+    /// What the plugin asked could be chosen, each time.
+    choosers: Vec<PickOptions>,
+    /// Every read of a file: the handle and the offset.
+    reads: Vec<(u64, u64)>,
 }
 
 impl Host {
@@ -98,6 +106,36 @@ impl Host {
                                 block: None,
                             }),
                         )
+                    }
+                    "pick_files" => {
+                        let a: args::pick_files = psio::from_pssz(&envelope.body).unwrap();
+                        self.choosers.push(a.options);
+                        let picked: Vec<Picked> = self
+                            .pick
+                            .take()
+                            .into_iter()
+                            .map(|handle| Picked {
+                                handle,
+                                name: self.files[&handle].0.clone(),
+                                path: self.files[&handle].0.clone(),
+                                size: self.files[&handle].1.len() as u64,
+                            })
+                            .collect();
+                        (OK, psio::to_pssz(&picked))
+                    }
+                    "read_file" => {
+                        let a: args::read_file = psio::from_pssz(&envelope.body).unwrap();
+                        self.reads.push((a.handle, a.offset));
+                        assert!(a.length <= MAX_READ);
+                        // A handle the person did not choose: refused, as every host refuses it.
+                        match self.files.get(&a.handle) {
+                            None => (ERROR, psio::to_pssz(&"refused: no such file".to_string())),
+                            Some((_, bytes)) => {
+                                let from = (a.offset as usize).min(bytes.len());
+                                let to = (from + a.length as usize).min(bytes.len());
+                                (OK, psio::to_pssz(&bytes[from..to].to_vec()))
+                            }
+                        }
                     }
                     "present" => {
                         let a: args::present = psio::from_pssz(&envelope.body).unwrap();
@@ -194,6 +232,29 @@ impl Host {
             && self.submitted.is_empty()
             && self.presented.is_empty()
             && self.other.is_empty()
+    }
+
+    /// The device has `bytes` as the file `name`, and the person chooses it
+    /// when next asked; the handle.
+    fn has_file(&mut self, handle: u64, name: &str, bytes: &[u8]) -> u64 {
+        self.files
+            .insert(handle, (name.to_string(), bytes.to_vec()));
+        self.pick = Some(handle);
+        handle
+    }
+
+    /// Accounts' own view has the person choose.
+    fn choose(&mut self) -> Option<api::Chosen> {
+        let body = self.view("choose_program", psio::to_pssz(&())).unwrap();
+        psio::from_pssz(&body).unwrap()
+    }
+
+    fn replace(&mut self, account: &str, handle: u64, code_hash: &str) -> Result<String, String> {
+        self.view(
+            "replace_program",
+            psio::to_pssz(&(account.to_string(), handle, code_hash.to_string())),
+        )
+        .map(|body| psio::from_pssz(&body).unwrap())
     }
 }
 
@@ -609,4 +670,153 @@ fn nobody_but_accounts_own_view_decides_and_nobody_but_an_apps_own_plugin_on_its
         "{refused}"
     );
     assert!(host.quiet());
+}
+
+#[test]
+fn a_chosen_file_is_read_and_checked_on_the_device_and_nothing_is_sent() {
+    let mut host = Host::start();
+    // Nothing chosen: nothing to show.
+    assert_eq!(host.choose(), None);
+    assert_eq!(
+        host.choosers,
+        vec![PickOptions {
+            title: api::CHOOSE_TITLE.to_string(),
+            multiple: false,
+            files: true,
+            folders: false,
+        }]
+    );
+
+    host.has_file(5, "service.wasm", MODULE);
+    let chosen = host.choose().unwrap();
+    assert_eq!(
+        chosen,
+        api::Chosen {
+            handle: 5,
+            name: "service.wasm".to_string(),
+            size: MODULE.len() as u64,
+            code_hash: psibase::sha256(MODULE)
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            problem: String::new(),
+        }
+    );
+
+    // A file that is no program: the same words `set_code` refuses with.
+    host.has_file(6, "notes.txt", b"#!/bin/sh\necho hello\n");
+    let text = host.choose().unwrap();
+    assert_eq!(
+        text.problem,
+        check_code(b"#!/bin/sh\necho hello\n").unwrap_err()
+    );
+    assert_eq!((text.handle, text.name.as_str()), (6, "notes.txt"));
+    host.has_file(7, "empty.wasm", b"");
+    assert_eq!(host.choose().unwrap().problem, check_code(b"").unwrap_err());
+
+    // A file larger than any program is not read at all.
+    let reads = host.reads.len();
+    host.has_file(8, "huge.wasm", &vec![0u8; api::MAX_CODE + 1]);
+    let huge = host.choose().unwrap();
+    assert!(
+        huge.problem.contains("too large") && huge.problem.contains("8388609"),
+        "{}",
+        huge.problem
+    );
+    assert_eq!(huge.code_hash, "");
+    assert_eq!(host.reads.len(), reads);
+
+    // Choosing sends nothing, asks nobody and writes nothing down.
+    assert!(host.submitted.is_empty() && host.allowed.is_empty() && host.presented.is_empty());
+    assert!(host.requests().is_empty());
+
+    // Only accounts' own view has the person choose.
+    host.pick = Some(5);
+    let refused = host
+        .call_on("shop", "shop", "choose_program", psio::to_pssz(&()))
+        .unwrap_err();
+    assert!(refused.contains("own view"), "{refused}");
+    assert_eq!(host.choosers.len(), 5);
+}
+
+#[test]
+fn a_file_longer_than_one_read_is_read_whole_in_the_hosts_pieces() {
+    let mut host = Host::start();
+    // A module with one custom section that fills it, longer than one read.
+    let total = MAX_READ as usize + 1000;
+    let mut module = EMPTY_MODULE.to_vec();
+    let size = total - module.len() - 6;
+    module.push(0);
+    for at in 0..5 {
+        let more = if at < 4 { 0x80 } else { 0 };
+        module.push(((size >> (7 * at)) & 0x7f) as u8 | more);
+    }
+    module.push(0);
+    module.resize(total, 0);
+    // (A byte past the first read that tells the pieces apart.)
+    module[total - 1] = 9;
+
+    host.has_file(5, "large.wasm", &module);
+    let chosen = host.choose().unwrap();
+    assert_eq!(chosen.problem, "");
+    assert_eq!(chosen.size, total as u64);
+    let hash: String = psibase::sha256(&module)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(chosen.code_hash, hash);
+    assert_eq!(host.reads[..2], [(5, 0), (5, MAX_READ as u64)]);
+
+    assert_eq!(host.replace("alice", 5, &hash), Ok("abcd".to_string()));
+    assert_eq!(host.submitted, vec![the_action("alice", &module)]);
+}
+
+#[test]
+fn the_confirmed_file_is_sent_as_it_was_shown_or_not_at_all() {
+    let mut host = Host::start();
+    host.has_file(5, "service.wasm", MODULE);
+    let chosen = host.choose().unwrap();
+
+    // Confirmed: one transaction of accounts' own, with setcode's action of exactly the file's bytes.
+    assert_eq!(
+        host.replace("alice", chosen.handle, &chosen.code_hash),
+        Ok("abcd".to_string())
+    );
+    assert_eq!(host.submitted, vec![the_action("alice", MODULE)]);
+    assert!(host.allowed.is_empty() && host.presented.is_empty());
+    host.submitted.clear();
+
+    // The file changed after it was shown: nothing is sent.
+    host.files
+        .insert(5, ("service.wasm".to_string(), OTHER_MODULE.to_vec()));
+    let changed = host
+        .replace("alice", chosen.handle, &chosen.code_hash)
+        .unwrap_err();
+    assert!(changed.contains("changed after you chose it"), "{changed}");
+
+    // A file that is no program is not sent, though the view confirms it.
+    host.has_file(6, "notes.txt", b"hello");
+    let text = host.choose().unwrap();
+    let refused = host.replace("alice", 6, &text.code_hash).unwrap_err();
+    assert!(
+        refused.contains("This file is not a WebAssembly program"),
+        "{refused}"
+    );
+
+    // Another account than the signed-in one; a file nobody chose; another app's plugin.
+    let other = host.replace("bob", 5, &chosen.code_hash).unwrap_err();
+    assert!(other.contains("You are signed in as alice"), "{other}");
+    assert!(host.replace("alice", 99, &chosen.code_hash).is_err());
+    let foreign = host
+        .call_on(
+            "shop",
+            "shop",
+            "replace_program",
+            psio::to_pssz(&("alice".to_string(), 5u64, chosen.code_hash.clone())),
+        )
+        .unwrap_err();
+    assert!(foreign.contains("own view"), "{foreign}");
+    assert!(host.submitted.is_empty());
 }

@@ -33,6 +33,9 @@
 //!     - refused: the call fails with the kind `declined`, once.
 //!   A request nobody decided, and an approval nobody used, are dropped
 //!   after [`REQUEST_KEPT_S`].
+//!   The view has the person choose the program from a file
+//!   (`choose_program`, then `replace_program`): the plugin reads the file
+//!   through the host, so the bytes are never a view's.
 //! - anybody else (another app's view; a plugin on a page that is not its
 //!   own app's): refused.
 //!
@@ -95,6 +98,26 @@ pub struct TrustedApp {
     pub since: u64,
 }
 
+/// The file the person chose as an account's next program, read and checked
+/// on the device: what accounts' view shows before the person confirms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Chosen {
+    /// The host's number for the file: what `replace_program` is told.
+    pub handle: u64,
+    /// The file's own name.
+    pub name: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// The SHA-256 of what was read, in hex; empty where nothing was read
+    /// (the file is larger than a program may be).
+    pub code_hash: String,
+    /// Why it is not a program to send, in words for a person; empty: it is.
+    pub problem: String,
+}
+
+/// What the host's chooser says it is for.
+pub const CHOOSE_TITLE: &str = "Choose the program";
+
 interface! {
     pub trait Api = "accounts" {
         fn login(user: String, service: String, chain: String);
@@ -109,6 +132,18 @@ interface! {
         /// failure is `needs-user` (the request waits in accounts) or
         /// `declined`. See the top of this file.
         fn set_code(account: String, code: Vec<u8>, tx: Option<u64>) -> Option<String>;
+        /// THE PROGRAM FROM A FILE OF THE DEVICE, in two steps of accounts'
+        /// own view (the bytes go from the host's file to the plugin and
+        /// never through a view). The first: the person chooses one file
+        /// in the host's chooser; it is read and checked as `set_code`
+        /// checks a program, and nothing is sent. None: nothing was chosen.
+        fn choose_program() -> Option<Chosen>;
+        /// The second, after the person confirmed: the file of `handle`
+        /// is read again and replaces the program of `account` in one
+        /// transaction of this plugin's; its id. Refused if what is read
+        /// now is not what was shown (`code_hash`), and for everything
+        /// `set_code` refuses.
+        fn replace_program(account: String, handle: u64, code_hash: String) -> String;
         /// The requests that wait for the person's decision. Accounts' own
         /// view only, as everything below.
         fn requests(page: Page) -> Connection<Asking>;

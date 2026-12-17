@@ -8,7 +8,7 @@
 
 pub use accounts_client_api as api;
 
-use api::{events, ApiHandler, Asking, TrustedApp};
+use api::{events, ApiHandler, Asking, Chosen, TrustedApp};
 use psibase::services::setcode::action_structs::setCode;
 use psibase::AccountNumber;
 use psibase_client_plugin::{
@@ -304,6 +304,61 @@ async fn add_for_app(
     ))
 }
 
+/// The signed-in account, if it is `account`: the chain takes `setCode`
+/// from the account itself.
+fn may_replace(account: &str) -> Result<AccountNumber> {
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    let service = AccountNumber::from_exact(account).map_err(|_| {
+        Error::of(
+            kind::REFUSED,
+            format!("{account} is not an account's name."),
+        )
+    })?;
+    if account != user {
+        return Err(Error::of(
+            kind::REFUSED,
+            format!("You are signed in as {user}. Only {account} can replace its own program: sign in as {account} first."),
+        ));
+    }
+    Ok(service)
+}
+
+/// `setcode::setCode`: its method's name and its packed arguments.
+fn set_code_action(service: AccountNumber, code: &[u8]) -> (&'static str, Vec<u8>) {
+    let data = psio::to_pssz(&setCode {
+        service,
+        vmType: 0,
+        vmVersion: 0,
+        code: code.to_vec().into(),
+    });
+    (<setCode as psio::interface::Method>::NAME, data)
+}
+
+/// Accounts' own transaction with the one action; its id.
+async fn send_own(service: AccountNumber, code: Vec<u8>) -> Result<String> {
+    let (name, data) = set_code_action(service, &code);
+    let mut transaction = host::transaction();
+    transaction.add_for(api::SETCODE, name, data);
+    Ok(transaction.submit().await?.id)
+}
+
+/// The file of `handle`, whole, read in the host's pieces; never more
+/// than a program may be (one byte more is read, and tells).
+async fn read_chosen(handle: u64) -> Result<Vec<u8>> {
+    let mut code = Vec::new();
+    while code.len() <= api::MAX_CODE {
+        let piece = host::read_file(handle, code.len() as u64, host::MAX_READ).await?;
+        if piece.is_empty() {
+            break;
+        }
+        code.extend_from_slice(&piece);
+    }
+    Ok(code)
+}
+
 struct Accounts;
 
 impl ApiHandler for Accounts {
@@ -317,23 +372,7 @@ impl ApiHandler for Accounts {
         code: Vec<u8>,
         tx: Option<u64>,
     ) -> Result<Option<String>> {
-        let user = host::user();
-        if user.is_empty() {
-            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
-        }
-        let service = AccountNumber::from_exact(&account).map_err(|_| {
-            Error::of(
-                kind::REFUSED,
-                format!("{account} is not an account's name."),
-            )
-        })?;
-        // The chain takes `setCode` from the account itself.
-        if account != user {
-            return Err(Error::of(
-                kind::REFUSED,
-                format!("You are signed in as {user}. Only {account} can replace its own program: sign in as {account} first."),
-            ));
-        }
+        let service = may_replace(&account)?;
         check_code(&code).map_err(|why| Error::of(kind::REFUSED, why))?;
 
         let (sender, origin) = (host::sender(), host::origin());
@@ -348,19 +387,8 @@ impl ApiHandler for Accounts {
                 "An account's program is replaced from the Accounts app, or by an app's own plugin while you are on that app's page.",
             ));
         }
-        let data = psio::to_pssz(&setCode {
-            service,
-            vmType: 0,
-            vmVersion: 0,
-            code: code.clone().into(),
-        });
-        let name = <setCode as psio::interface::Method>::NAME;
         match (own, tx) {
-            (true, None) => {
-                let mut transaction = host::transaction();
-                transaction.add_for(api::SETCODE, name, data);
-                Ok(Some(transaction.submit().await?.id))
-            }
+            (true, None) => Ok(Some(send_own(service, code).await?)),
             (true, Some(_)) => Err(Error::of(
                 kind::REFUSED,
                 "The Accounts app sends its own transaction: it joins none.",
@@ -370,11 +398,70 @@ impl ApiHandler for Accounts {
                 "Another app has an account's program replaced in a transaction its own plugin opened.",
             )),
             (false, Some(tx)) => {
+                let (name, data) = set_code_action(service, &code);
                 let method = host::fronted_method(api::SETCODE, name);
                 add_for_app(&sender, &account, &code, method, data, tx).await?;
                 Ok(None)
             }
         }
+    }
+
+    async fn choose_program(&self) -> Result<Option<Chosen>> {
+        own_view_only()?;
+        let picked = host::pick_files(host::PickOptions {
+            title: api::CHOOSE_TITLE.to_string(),
+            multiple: false,
+            files: true,
+            folders: false,
+        })
+        .await?;
+        let Some(file) = picked.into_iter().next() else {
+            return Ok(None);
+        };
+        // A file larger than any program is not read at all.
+        let (code_hash, problem) = if file.size > api::MAX_CODE as u64 {
+            (
+                String::new(),
+                format!(
+                    "The program is too large: it is {} bytes, and a program is at most {} bytes.",
+                    file.size,
+                    api::MAX_CODE
+                ),
+            )
+        } else {
+            let code = read_chosen(file.handle).await?;
+            (
+                hex(psibase::sha256(&code).as_ref()),
+                check_code(&code).err().unwrap_or_default(),
+            )
+        };
+        Ok(Some(Chosen {
+            handle: file.handle,
+            name: file.name,
+            size: file.size,
+            code_hash,
+            problem,
+        }))
+    }
+
+    async fn replace_program(
+        &self,
+        account: String,
+        handle: u64,
+        code_hash: String,
+    ) -> Result<String> {
+        own_view_only()?;
+        let service = may_replace(&account)?;
+        let code = read_chosen(handle).await?;
+        // What is sent is what the person was shown, or nothing is.
+        if hex(psibase::sha256(&code).as_ref()) != code_hash {
+            return Err(Error::of(
+                kind::REFUSED,
+                "The file changed after you chose it. Choose it again.",
+            ));
+        }
+        check_code(&code).map_err(|why| Error::of(kind::REFUSED, why))?;
+        send_own(service, code).await
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<Asking>> {
