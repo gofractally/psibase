@@ -10,6 +10,10 @@ Line numbers refer to `client-plugins.md` as it stands beside this file.
 - **7** items need a decision from Michael: terminology, design direction or policy (Section 2).
 - Section 3 lists claims that were checked and found accurate, so a later pass doesn't repeat that work.
 
+**Terminology**
+
+- **legacy** — the pre-bytemaster-head architecture: the supervisor runtime, signing path, and `localStorage` key/session store that existed before `bytemaster/head`.
+
 ---
 
 ## Section 1: Contradictions and factual discrepancies resolved by code
@@ -422,7 +426,7 @@ These aren't factual errors. Each needs a decision before the spec can say one t
 
 ### Q5. When does the host-only frame's policy narrow, now that keys are in the vault?
 
-Even though signing keys have moved to the vault, the host-only frame still keeps a wide content security policy because it loads the pre-bytemaster-head supervisor runtime on the first transaction. Note: bytemaster head carries two supervisor runtimes side by side — the pre-bytemaster-head supervisor, which loads transact plugins through blob URLs, and the new client-plugin host. Every transaction currently packs and submits through the pre-bytemaster-head path. A vault-side replacement that packs and hashes directly is mentioned only as future work.
+Even though signing keys have moved to the vault, the host-only frame still keeps a wide content security policy because it loads the legacy supervisor runtime on the first transaction. Note: `bytemaster/head` carries two supervisor runtimes side by side — the legacy supervisor runtime, which loads transact plugins through blob URLs, and the new client-plugin host. Every transaction currently packs and submits through the legacy path. A vault-side replacement that packs and hashes directly is mentioned only as future work.
 
 ### Q6. Terminology: "vault" and "legacy key store" (retiring standalone "key store")
 
