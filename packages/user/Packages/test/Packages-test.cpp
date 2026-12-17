@@ -589,3 +589,50 @@ TEST_CASE("the packages of a chain's start are recorded with the handle of their
    CHECK(recorded > 1);
    CHECK(checked == recorded);
 }
+
+// THE FAULT THIS HOLDS OFF: TestChain::install leaves a step of an
+// installation out, or does them in an order the chain refuses (a subaccount
+// made before its base account, code set for an account that is not there, no
+// record of the package), and nothing notices, because nothing else in the
+// tree installs a package on a chain that is already running.
+//
+// DiffAdjust is not one of a chain's first packages and has a service and a
+// query service on a subaccount of it. After install: the package is recorded
+// with the handle of the file it came from, and the query service answers a
+// query that reads the service's table.
+TEST_CASE("a package installed on a booted chain is recorded and its services answer")
+{
+   DefaultTestChain t;
+
+   auto installed = [&]
+   {
+      auto reply = t.post(
+          Packages::service, "/graphql",
+          GraphQLBody{R"( query { installed(first: 500) { edges { node { name handle } } } } )"});
+      return std::string(reply.body.begin(), reply.body.end());
+   };
+   auto asked = [&]
+   {
+      auto reply = t.post(AccountNumber{"diff-adj+1"}, "/graphql",
+                          GraphQLBody{R"( query { rateLimit(nftId: 1) { nftId } } )"});
+      return std::pair{static_cast<int>(reply.status),
+                       std::string(reply.body.begin(), reply.body.end())};
+   };
+
+   auto dir     = TestChain::defaultPackageDir();
+   auto package = DirectoryRegistry(dir).get("DiffAdjust");
+   auto handle  = site_files::fileHandle(readWholeFile(dir + "/DiffAdjust.psi"));
+   auto record  = R"({"node":{"name":"DiffAdjust","handle":)" + psio::to_ijson(handle) + "}}";
+
+   // Not there on a new chain: what follows is install's doing.
+   REQUIRE_THAT(installed(), !Catch::Matchers::ContainsSubstring(R"("name":"DiffAdjust")"));
+   REQUIRE(asked().first != 200);
+
+   t.install(package);
+   t.finishBlock();
+
+   CHECK_THAT(installed(), Catch::Matchers::ContainsSubstring(record));
+   auto [status, body] = asked();
+   CHECK(status == 200);
+   CHECK(body == R"({"data":{"rateLimit":null}})");
+}
