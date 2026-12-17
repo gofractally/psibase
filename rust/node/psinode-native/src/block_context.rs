@@ -278,6 +278,17 @@ pub struct BlockContext {
     /// The sum of the gas stated in the index requests of the transaction
     /// being executed (`indexGasStated`): what it is billed for them.
     pub index_gas_stated: Cell<u64>,
+    /// `getSequence`: how many numbers this block has given out under
+    /// this context's database root. Only in memory: a node that applies
+    /// the block makes the same calls in the same order. Put back when a
+    /// transaction (on an index thread: an event) is not kept.
+    pub sequence_count: Cell<u32>,
+    /// On an index thread: the block whose events are indexed, and the
+    /// thread's root number (the number of its `events`
+    /// database, from 1). `None` on the
+    /// main state, where the block is the one being executed and the
+    /// root is 0.
+    pub sequence_root: Cell<Option<(u32, u8)>>,
     cannot_fail_count: Cell<u32>,
     cannot_fail_tx_start: Cell<u32>,
     /// Which services were index services that cannot fail when the
@@ -439,6 +450,8 @@ impl BlockContext {
             index_event_count: Cell::new(0),
             index_tx_start: Cell::new(0),
             index_gas_stated: Cell::new(0),
+            sequence_count: Cell::new(0),
+            sequence_root: Cell::new(None),
             cannot_fail_count: Cell::new(0),
             cannot_fail_tx_start: Cell::new(0),
             cannot_fail_services: RefCell::default(),
@@ -675,6 +688,7 @@ impl BlockContext {
             self.transactions_applied.set(0);
             self.index_event_count.set(0);
             self.index_tx_start.set(0);
+            self.sequence_count.set(0);
             self.cannot_fail_count.set(0);
             self.cannot_fail_tx_start.set(0);
             self.cannot_fail_services.borrow_mut().clear();
@@ -1869,6 +1883,7 @@ impl BlockContext {
         let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
         self.index_tx_start.set(index_before);
         self.index_gas_stated.set(0);
+        let sequence_before = self.sequence_count.get();
         let cannot_fail_before = self.cannot_fail_count.get();
         self.cannot_fail_tx_start.set(cannot_fail_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
@@ -1955,6 +1970,9 @@ impl BlockContext {
             // Not in the block: its index requests are forgotten and
             // their numbers are the next transaction's.
             self.index_event_count.set(index_before);
+            // (and the numbers `getSequence` gave it: a node that applies
+            // the block never runs it)
+            self.sequence_count.set(sequence_before);
             self.cannot_fail_count.set(cannot_fail_before);
             if let (Some(index), Some(mark)) = (self.index.borrow_mut().as_mut(), &index_mark) {
                 index.rollback(mark);

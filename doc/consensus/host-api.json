@@ -488,6 +488,16 @@
   },
   {
    "module": "env",
+   "name": "getSequence",
+   "params": [],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
    "name": "fileAppend",
    "params": [
     "i32",

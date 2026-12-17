@@ -989,6 +989,9 @@ impl NativeFunctions {
     }
 }
 
+/// `getSequence`: the largest count of a block under one root (24 bits).
+pub const MAX_SEQUENCE_COUNT: u32 = (1 << 24) - 1;
+
 fn tc_of(cx: &HostContext<'_, NativeFunctions>) -> Rc<TransactionContext> {
     cx.host().tc()
 }
@@ -2436,6 +2439,33 @@ impl Host for NativeFunctions {
             "indexGasStated requires privileges",
         )?;
         Ok(tc.block_context.index_gas_stated.get())
+    }
+
+    fn get_sequence(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
+        // The same on every node that applies the block: the block's
+        // number and a count of the calls before this one, which every
+        // node makes in the same order. Nothing is read or stored.
+        let tc = tc_of(cx);
+        tc.fail_if_told()?;
+        let db_mode = db_mode_of(&tc);
+        check_as(
+            !db_mode.is_subjective && db_mode.is_sync,
+            Cause::Refused,
+            "getSequence can only be called by a transaction",
+        )?;
+        let bc = &tc.block_context;
+        let (block, root) = match bc.sequence_root.get() {
+            Some(index) => index,
+            None => (bc.current.borrow().header.blockNum, 0),
+        };
+        let count = bc.sequence_count.get();
+        check_as(
+            count <= MAX_SEQUENCE_COUNT,
+            Cause::Refused,
+            "getSequence: the block has no more sequence numbers",
+        )?;
+        bc.sequence_count.set(count + 1);
+        Ok((u64::from(block) << 32) | (u64::from(root) << 24) | u64::from(count))
     }
 
     /// In every kind of run (a transaction, a trial, a query, a callback,

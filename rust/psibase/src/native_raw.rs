@@ -288,6 +288,14 @@ extern "C" {
     /// transaction's index requests have stated so far.
     pub fn indexGasStated() -> u64;
 
+    /// A number no other call returns, for the life of the chain: the
+    /// number of the block (bits 63..32), the database root the caller
+    /// writes to (bits 31..24: 0 in a transaction) and a count per root
+    /// that starts at 0 in each block (bits 23..0). In a transaction and
+    /// in an index request; refused in a query and every other run. A
+    /// module that does not call it does not import it.
+    pub fn getSequence() -> u64;
+
     /// Writes the SHA-256 of the `len` bytes at `data` to the 32 bytes at
     /// `out`. In every kind of run. A module that imports it is admitted
     /// only by a node that has it (the Rust node, from 2026-12-09).
