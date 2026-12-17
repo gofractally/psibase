@@ -660,19 +660,14 @@ set(VERIFY_P384_SIGNER_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Verify
 set(VERIFY_P384_SIGNER_WASM ${VERIFY_P384_SIGNER_SOURCE}/dist/signer.wasm)
 set(VERIFY_P384_SIGNER_VECTORS ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing/signer-vectors.json)
 set(VERIFY_P384_SIGNER_SHARE ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/signers/verify-384)
-# The module is published: it must not carry this machine's paths (a panic's
-# location names the source file of a dependency, under cargo's home) and
-# must be the same file wherever it is built with the same compiler.
-if(DEFINED ENV{CARGO_HOME})
-    set(VERIFY_P384_SIGNER_CARGO_HOME $ENV{CARGO_HOME})
-else()
-    set(VERIFY_P384_SIGNER_CARGO_HOME $ENV{HOME}/.cargo)
-endif()
-set(VERIFY_P384_SIGNER_RUSTFLAGS "build.rustflags=[\"--remap-path-prefix=${VERIFY_P384_SIGNER_CARGO_HOME}=/cargo\", \"--remap-path-prefix=${VERIFY_P384_SIGNER_SOURCE}=/signer\"]")
 ExternalProject_Add(VerifyP384Signer
     SOURCE_DIR          ${VERIFY_P384_SIGNER_SOURCE}
+    DEPENDS             cargo-psibase
     CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --locked --target wasm32-unknown-unknown --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer --config ${VERIFY_P384_SIGNER_RUSTFLAGS}
+    # Built by `cargo psibase module`, as a service is built: the module is
+    # published, and it is then the same file whatever directory or machine
+    # builds it (with the same compiler), with no path of this machine in it.
+    BUILD_COMMAND       ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer module --target wasm32-unknown-unknown -- --locked
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${VERIFY_P384_SIGNER_SOURCE}/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer/wasm32-unknown-unknown/release/verify_p384_signer.wasm ${VERIFY_P384_SIGNER_WASM}
     # And with the tools: the `psibase` program uses a P-384 key FILE through
