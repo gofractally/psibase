@@ -123,7 +123,7 @@ four tests of the view (`a_view_*`).
   stored history events. Every issuer in it is a plain account.
 - Reading (who is answered): `reads_for_other_services` (`getBalance`, `getEscrow`,
   `getToken`, `getOffer`; a first payment waits; the claim; `setState` then lands; pjson;
-  a malformed tag).
+  a tag with kind 0 refused).
 - The issuer is an account; accepting; the issuer's say; issuer-sees-all:
   `the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation` (`createWith`,
   `issuedTokens`, the setting refused by `setTokenConf`, a claim and `setState` refused
@@ -185,12 +185,12 @@ Read in full and asserting tokens rules:
   sets its state to reject is not paid (any error is accepted).
 
 Read in outline only (they bill in a tokens token and move it; what each asserts of
-the token rules beyond balances was not checked line by line): `relay_balance_basics`,
-`server_storage`, `system_writes_accumulate_shortfall`, `settlement_empties_a_named_reserve`,
+the token rules beyond balances was not checked line by line):
+`server_storage`,
 `settlement_exhausts_resource_buffer`, `resources_bought_in_a_transaction_pay_for_the_rest_of_it`,
 `named_reserves`, `disk_accounting_invariant`, `invites`,
 `the_service_does_what_it_did_before_its_reads_were_removed`,
-`every_capacity_priced_resource_is_settled`, `a_billed_transfer_is_settled_in_one_movement`,
+`every_capacity_priced_resource_is_settled`, `a_billed_transfer_moves_no_tokens_at_settlement`,
 `register_and_query_resource_provider`.
 
 ### 4. Genesis on a chain
@@ -331,10 +331,10 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 | Events: history `transferred`, two per waiting transfer, linked by the escrow | `a_transfer_that_waits_is_two_transfers_...`, `memo_and_data_are_in_no_row` | `memo_and_data_..._are_linked`, `history_keeps_a_waiting_transfers_own_tag_...`, `a_new_accounts_history_...`, `one_accounts_activity_...` | |
 | Events: UI `Transferred`, `Supply`, `StateSet`, `OfferSet`, `OrdersSet`, `HolderSet`, `Accepted` | `query_plus_events_is_the_next_query`, `packed_events_...` (`core/src/tests.rs`), and the tests above per event | `the_chain_agrees_with_the_model` (every UI event equals the model's); audiences of `Transferred` and `Accepted` directed in `the_issuer_is_an_account_...` | |
 | Events: merkle `transferred` | `a_merkle_event_is_emitted_...` (count and content) | counted: `a_transfer_is_proven_by_a_merkle_event_...` | its content on chain; verifying a proof |
-| The stored history event `accepted`, read back | none | none | emitted by the service (`service/src/lib.rs`), read by no query and no test |
+| An acceptance is a balance row and a UI event, and no stored history (the stored `accepted` event, its indexes and the query `accepted` are gone) | | `an_acceptance_is_a_balance_row_and_a_ui_event_and_no_stored_history`; `issuer_tests::an_issuers_service_approves_who_holds_its_token` asks `accepted(..)` and is refused | |
 | Totals: sum = issued − retired; unissued = authorized − issued; retired only grows | `the_totals_add_up_over_every_way_funds_move`, `retired_never_pays_out`, `MemLedger::check` in most tests | through the model: `the_chain_agrees_with_the_model` compares each token's totals and every row with the model, and checks the model | a sum taken over the chain's own rows |
 | Model == chain | n/a | `the_chain_agrees_with_the_model` | merkle and history events are not compared; `Deposit` is never generated |
-| Reads and writes per action | `each_case_reads_and_writes_what_the_design_says`, `no_key_is_read_twice_...` | disk bytes: `the_disk_a_transfer_uses_is_what_it_was`; VS `a_billed_transfer_is_settled_in_one_movement` | gets and puts counted on chain |
+| Reads and writes per action | `each_case_reads_and_writes_what_the_design_says`, `no_key_is_read_twice_...` | disk bytes: `the_disk_a_transfer_uses_is_what_it_was`; VS `a_billed_transfer_moves_no_tokens_at_settlement` | gets and puts counted on chain |
 | Billing: fuel deposit | none | VS `metering` and most of `chain.rs`; Gen | |
 | Billing: settlement | none | VS `chain.rs`, `trace_size.rs`, `differential.rs` | |
 | Billing: `init_billing` refusals | none | VS `billing_takes_only_...`: neither right given up, only `unrecallable`, only `unfreezable` | a fee receiver that does not exist; a token that does not exist; a sender that is not the service; `may_proxy` and `uncancellable` (not built) |
@@ -343,6 +343,10 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 | The icon: a content id the issuer sets, replaces and removes | `an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes` (`core/src/tests.rs`) | `a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes` | that the content store has the file (the service does not ask) |
 | Settings by bit value (`setTokenConf`) | `a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off` (`core/src/tests.rs`) | `a_setting_is_turned_on_by_its_bit_value_as_create_with_takes_it` | |
 | The interface's named bytes (`Kind`, `TransferFlags`, `Terms`, `Orders`, `TokenSettings`, `Proxies`); the record's 128-bit volumes | none | `the_bytes_of_the_interface_have_names_and_are_one_byte`, `a_volume_above_64_bits_is_one_number_in_the_tokens_record` | |
+| The address: 25 fixed bytes, a 64-bit tag (0 for none), never text; its digits as text | `an_address_is_25_bytes_fixed_and_reads_back`, `a_tag_is_its_number_in_binary_and_its_digits_in_text`, `a_tag_of_a_name_is_the_names_code_and_shows_as_the_name`, `the_key_of_an_address_row_ends_with_the_tag` (`rust/psibase/src/services/tokens.rs`); cursors: `a_cursor_is_the_rows_key_and_reads_back` (`query-service/src/pages.rs`) | `the_declared_layout_of_an_address_row_is_this_services`; an address row is 40 + 40 bytes, billed 117: `the_disk_a_transfer_uses_is_what_it_was` | the size of the by-trustee display index entry (70 bytes by that test's comment) is asserted by no test |
+| The stored `transferred` tag columns are signed numbers with the tag's bits | `a_tag_is_sought_in_the_stored_history_as_the_signed_number_of_its_bits` (`query-service/src/lib.rs`) | `history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on` | |
+| The query schema: named scalars and their text forms; the list forms `addresses`, `tokensStats`, `tokensByName`, `holderStates` | none | `the_schemas_values_have_named_types_and_their_text_forms`, `the_list_forms_answer_in_the_order_asked_and_refuse_what_the_single_form_refuses` | |
+| A tag as a person sees and types it; a sub-account's name is a name's 64-bit code | `a_name_that_is_a_tag_is_the_names_64_bit_code_and_reads_back`, `a_tag_is_shown_as_its_name_or_its_decimal_number_and_typed_back`, `an_address_says_its_tag_as_the_name_it_is_or_as_its_number` (`client-plugin/api/src/lib.rs`); `a_sub_account_is_made_under_its_names_code_as_the_tag_and_what_is_no_name_is_refused_in_words` (`client-plugin/tests/payment.rs`) | none | |
 | Issuer overrides (DESIGNED, NOT BUILT) | none | none | all of it |
 | Cancelling an issuance (DESIGNED, NOT BUILT) | none | none | all of it |
 
@@ -354,9 +358,9 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
    declaration and the C++ header name it). Natively the issuer "service" is a function
    in the model. On chain every issuer is a plain account, so the only path run is the
    call that cannot be made, and the test accepts any error for it.
-2. **The stored `accepted` history event read back on chain.** The service emits it;
-   no query of the query service reads it and no test does. What is tested is the UI
-   event `Accepted` (its audience) and the display index behind `holders`.
+2. (Closed: the stored `accepted` history event is removed. Who accepted is state: the
+   balance row, and for a token whose issuer sees all the display index behind
+   `holders`. Test: `an_acceptance_is_a_balance_row_and_a_ui_event_and_no_stored_history`.)
 3. **Issuer overrides / proxies.** Nothing exists in code: no `proxies` or `may_proxy`
    on the token row, no `TRANSFER` / `ACCEPT` / `SET_UP` / `READ` handlers, no
    `baseTransfer` / `baseDeposit` / `baseSetOrder` / `baseSetOffer` / `baseGetEscrow`,
@@ -386,9 +390,8 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 10. The network token's `approves-holders` and `issuer-sees-all` being off are not
     asserted. (`genesis` has no `welcome` action any more.)
 11. (Answered: Genesis's chain tests, three now, run as ctest `rs-test-Genesis`.)
-12. **`README.md`'s "Testing" table is out of date** against the sources: it names
-    tests that no longer exist (`to_a_balance_that_asks_it_waits_and_the_default_is_to_ask`)
-    and mentions recall.
+12. (Answered: `README.md`'s "Testing" table names tests that exist; its browser rows
+    were not re-read against the walk scripts.)
 
 Not determined while writing this: which rule lines the fixed seed of the random
 sequence actually reaches (it would have to be run with counters); what the thirteen
@@ -405,7 +408,7 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 | Cancel and sweep in the core | `core/src/cancel.rs` (5 tests, native) | done |
 | `transfer`'s `terms` byte: stated and differing refused, 0 lands; no stored row has terms 0 | `core/src/rules.rs` (native); chain: `issuer_tests::a_freeze_a_proof_and_stated_terms_on_a_chain` | done |
 | Example issuer services (Rust, test-only): the package `TestIssuers`, `test-issuers/`: `ti-approve` (`ACCEPT`: its list, or everybody, by token), `fee-issuer` (`TRANSFER`: 1% by the base transfer, then continue), `ti-allow` (`TRANSFER`: non-transferable or allow-listed, by token), `bk-issuer` (all four groups handled: its own books, `issuerEvent`), `ti-hostile` (modes), `ti-fuzz` (the model's handler, for the model == chain test). The own-books issuer is `bk-issuer`: `books-issuer` is too long for an account name | `test-issuers/*/src/lib.rs` | done |
-| An issuer that is a real service answering `onAccept` on a chain (abort, continue, advance records not asked, the token's number honoured, a stranger calling the handler refused); the stored `accepted` history event read back (new query `accepted(user, tokenId, ..)`) | `issuer_tests::an_issuers_service_approves_who_holds_its_token` | done |
+| An issuer that is a real service answering `onAccept` on a chain (abort, continue, advance records not asked, the token's number honoured, a stranger calling the handler refused); who accepted read from state (the balance rows), and the query `accepted` refused as no field of the schema | `issuer_tests::an_issuers_service_approves_who_holds_its_token` | done |
 | A fee token through the ordinary transfer (fee by `baseTransfer`, then continue; no fee on burns, to the issuer, the issuer's own, or out of an escrow; too little fails whole) | `issuer_tests::a_fee_token_charges_its_fee_through_the_ordinary_transfer` | done |
 | A non-transferable and an allow-listed token of one issuer (abort / continue by token) | `issuer_tests::a_token_moves_only_where_its_issuers_contract_allows` | done |
 | A token that keeps its own books: accept, transfer, burn, `getBalance`, the query `address` (through `readAs`), set-up refused, history with flag 128, nothing in the token service's own tables | `issuer_tests::a_token_whose_books_are_its_issuers_answers_the_same_calls` | done |
@@ -413,7 +416,7 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 | Every group with continue / handled / abort on a chain (a service on the issuer's account that answers by the question), `mint` never asked, base read, giving the rights up, the mutual exclusion in `createWith` and `setTokenConf` | `issuer_tests::every_group_of_actions_is_proxied_with_every_outcome` | done, except an `ACCEPT` abort by that service (every account number tried is even; the abort is in the `ti-approve` test) |
 | A freeze, directed; the content of a merkle event; stated terms and the withdraw / re-open / re-publish sequence | `issuer_tests::a_freeze_a_proof_and_stated_terms_on_a_chain` | done |
 | Cancel and sweep end to end: who may cancel; every action refused afterwards (holder, stranger, issuer, base actions); reads still answer; the issuer sweeps before the deadline, a stranger is refused; after it a stranger sweeps rows, the offer, the holder record and the record; leftovers under the number swept by anybody; a number that never was refused; the next token gets a new number | `issuer_tests::a_cancelled_token_moves_no_more_and_is_swept` | done |
-| What a stranger who sweeps is paid, with billing on | `VirtualServer`: `whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees` | done: 768 bytes freed (eight rows of 96) credit the sweeper 266,068 (what billing quotes: the refund less the half billing keeps); its transaction costs 64,062; net +202,009 units of fuel |
+| What a stranger who sweeps is paid, with billing on | `VirtualServer`: `whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for` | done: eight address rows freed each time, each 80 bytes with its key (40 + 40) and billed 117; the sweeper is credited nothing (its fuel falls by its transaction's cost, as when it frees nothing), and the freed bytes go to the pool |
 | The model == chain property test with proxied tokens, cancel and sweep (the model's handler on every issuing account, `ti-fuzz`) | `tests::the_chain_agrees_with_the_model` | done: 621 actions succeeded on both, 121 questions put to issuers |
 | A ctest target for Genesis's chain tests | `packages/CMakeLists.txt`: `rs-test-Genesis` | done |
 | A trustee's own query service reads its rows and their stored transfers (#2410) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain `issuer_tests::a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with the test trustee `ti-hold` and `r-ti-hold` (in TestIssuers) | done |

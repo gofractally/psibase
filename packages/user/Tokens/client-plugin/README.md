@@ -442,16 +442,26 @@ an amount the user sets apart under a name is an escrow `user.user.<type>.<tag>`
 The wallet uses two types of its own: 16, kept at 0 when emptied (offer:
 partial + keep at zero), and 17, gone with its last unit (offer: partial);
 neither is offered with auto-deposit, so nobody else can open one in the
-user's name. THE NAME IS THE TAG (`api::tag_of_name` / `name_of_tag`): the name's UTF-8
-bytes, 1 to 16 of them, padded with zero bytes at the END; no zero byte inside,
-printable characters only, no space at either end, compared exactly. No hash:
-the name is read back from the ledger on any device, and a name that does not
-fit is refused in words (it says how many bytes it is). A tag that is not such
-a name is listed by its first hex digits (`named` false): that is what an older
-wallet made (the first 16 bytes of SHA-256("psibase sub-account" || name));
-such a one is still found by its name (`sub_address` tries both) and can be
-told its name once (`name_sub_account`, kept in the persistent table
-`SubName`, which also remembers the type of an emptied sub-account). A kept sub-account that is empty stays: no action of the
+user's name. THE NAME IS THE TAG (`api::tag_of_name` / `name_of_tag`): a name is
+what a token's name is, 1 to 18 of `a`-`z`, `0`-`9` and `-`, a letter first, no two
+hyphens together, and the tag is the name's 64-bit code
+(`psio::compress_name::name_to_number`). What a person types is trimmed and
+lower-cased first (`typed_name`: "Savings" is the account "savings"). Anything
+else is refused in words: `a name here is 1 to 18 lower-case letters, digits and
+hyphens, starting with a letter, with no two hyphens together (no capitals, spaces
+or other characters)`, and for a name of that shape whose code needs more than 64
+bits `that name is too long to store: a name is kept in 64 bits, and this one
+needs more; try a shorter one`. No hash and nothing kept: the name is read back
+from the tag on any device. A TAG IS SHOWN one way everywhere (`tag_text`):
+nothing for 0, the name it is the code of where it is one, else its number in
+decimal digits; a sub-account whose tag is no name's code is listed by those
+digits (`named` false). `tag_of_text` reads the same back (nothing, digits, or a
+name). `name_sub_account(token, name)` only says whether the user has a
+sub-account under that name (by its address); the persistent table `SubName`
+keeps, by tag, the type of a sub-account this device made, so that an emptied one
+that is gone from the chain can be filled again. (It replaced a tag made of the
+name's bytes, up to 16 of any text, and before that a hash of the name; neither is
+looked for any more.) A kept sub-account that is empty stays: no action of the
 service removes it. The service has no list of a user's own escrows alone:
 `sub_accounts(page)` is what is held for the user, a page at a time, with the
 others left out (pages can be sparse), and one sub-account is found by its

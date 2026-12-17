@@ -33,8 +33,10 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
    [66, 71]
 8. **Cancel binds the issuer too:** after cancelling nothing moves, the issuer can only
    sweep. Alternative: the issuer may still move funds until the deadline. [81]
-9. **A stranger who sweeps a cancelled token gets half the storage refund** (billing's
-   existing fee share on freed space). Alternative: the full refund for sweeping. [88]
+9. **A stranger who sweeps a cancelled token is credited nothing for the rows it frees**
+   (billing's rule as it is now: the freed bytes go to the pool of the accounts that paid
+   for disk; the sweeper pays its transaction). It replaced "half the storage refund".
+   Alternative: a reward for sweeping. [88]
 10. **A cancelled token's record goes when no funds are left** (issued == retired). A
     number at or below `last_token` with no record is a finished cancelled token, and
     anything still stored under it (rows that hold nothing, offers, holder records) is
@@ -231,8 +233,9 @@ is decided is `core/src/stats.rs` (`counted`). What was chosen where that left r
    transfer the issuer's contract handled itself) are not in the totals: this service
    moved nothing. Not chosen: counting what an issuer says moved.
 8. **A cancelled token's holders are not counted down as it is swept.**
-9. **A volume is a 128-bit number**, kept as two 64-bit halves in the record (as an
-   address's tag is), and written as digits in the stored event and by the query. The
+9. **A volume is a 128-bit number**, one member of the record (it was two 64-bit
+   halves), written as digits in the stored event, and answered by the query as the
+   scalar `Volume` (digits as text, 16 bytes in pql). The
    service has NO action that answers the totals (another service reads the record's
    table); one was written and taken out to keep the service's data within its limit.
    What was issued and retired is where it was (the totals row); the token's page already
@@ -243,3 +246,53 @@ is decided is `core/src/stats.rs` (`counted`). What was chosen where that left r
 11. **History is the least there is**: `tokenDays` gives the last days' events (at most
     100). A series by week or month, kept for good, is the later step with its own
     indexer.
+
+## The address, the tag and the query's types (built 17 December; say if any is wrong)
+
+An address is `{trustee, beneficiary, kind, tag}` in 25 fixed bytes, declared final
+(`definition_will_not_change`): two accounts, the `Kind` byte and the `Tag`, one 64-bit
+number. It replaced a tag of 16 bytes written as 32 hex digits.
+
+1. **A tag is a number and never text.** 0 is "no tag" and the only "none". As text (a
+   query sent as text, a cursor such as `7/alice/16/0`) it is its decimal digits; never
+   hex, never a name. Not chosen: a text form of its own.
+2. **What a person sees for a tag is the wallet's rule, not the chain's**
+   (`tag_text`, `tag_of_text` in the client API): nothing for 0; the name where the number
+   is exactly a name's code; else the decimal number. So a number that happens to be a
+   name's code is shown as that name whoever made it.
+3. **A sub-account's name is a name as a token's is** (1 to 18 of `a`-`z`, `0`-`9`, `-`, a
+   letter first, no two hyphens together; capitals typed are lower-cased), and its tag is
+   the name's 64-bit code. It replaced a name of up to 16 bytes of any text kept as the
+   tag's bytes. A name whose code needs more than 64 bits is refused in words.
+4. **The tag of a transfer that waits is the first 8 bytes of a hash** of the
+   transaction's id and the transfer's particulars (0 made 1). Two waiting transfers of
+   one sender to one receiver in one token collide with odds of 1 in 2^64, and two alike
+   in everything within one transaction share a row. It is to be replaced by the
+   transfer's sequence number (gofractally/psibase#2580), which is not built.
+5. **The stored `transferred` event keeps the two tags as SIGNED 64-bit numbers** with the
+   tag's bits. Why: the history store is read through SQLite, which has no unsigned
+   64-bit number; from 2^63 up an unsigned column reads back rounded and cannot be sought.
+   The query service gives the tag back unsigned; whoever reads the stored rows directly
+   (`eventsOf`) takes it back with `as u64`. Goes away with the stored history's move to
+   tables of the service's own.
+6. **The client API's `Address` is not the 25-byte address.** In `tokens-client-api` it is
+   `{trustee: text, beneficiary: text, kind: u8, tag: u64, name: text}`: account names as
+   text, and the tag's name beside the tag, for views. The plugin converts. An app that
+   wants the chain's bytes uses the SDK's type.
+7. **`Quantity` is not declared final.** `Address`, `IssuerName`, `OfferKey`, `TokenName`
+   and `ContentId` carry `definition_will_not_change`; `Quantity` (one 64-bit member)
+   does not. Whether it should is not decided.
+8. **The query's values have named scalars**, and each has a text form and a binary
+   form. Through the node's text door (`/graphql`) the text forms of `Amount`, `Volume`
+   and `Tag` are right only where the converters between text and pql know those scalars;
+   the chain test reads them through psio's own client.
+9. **By-key fields have list forms** (`addresses`, `tokensStats`, `tokensByName`,
+   `holderStates`): at most 100 keys, answered in the order asked, each entry answered or
+   refused by the single form's rule.
+10. **Who accepted a token is state, not history.** The stored `accepted` event, its
+    indexes and the query `accepted` are removed; the UI event `Accepted` stays.
+11. **Other services' tags are their own numbers, and one of them is temporary too.** The
+    escrow app's tag for a deal is its own count, one more at each opening, from 1, never
+    given twice (`packages/user/Escrow/core/src/lib.rs`, `take_number`). Its source says a
+    later step replaces the count by the chain's transfer sequence number
+    (gofractally/psibase#2580), as for the tag of a transfer that waits here.

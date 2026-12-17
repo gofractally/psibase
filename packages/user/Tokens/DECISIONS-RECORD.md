@@ -362,9 +362,9 @@ cancel an issuance. What follows are the choices made in building and designing 
     be the BENEFICIARY of what another account holds (fuel). Reverse: small each.
 59. **`Accepted` is told to the account, and to the issuer only where the token lets its
     issuer see all** (the design first said "public"). Why: the chain's content is private
-    by default. It is stored as history (`accepted`), indexed by token and by account.
-    NOT VERIFIED on a chain: that the stored `accepted` event is read back (the chain test
-    checks the live event's audience only). Reverse: small.
+    by default. (It was also stored as the history event `accepted`, indexed by token and
+    by account; that event, its indexes and the query `accepted` are removed: entry 109.)
+    Reverse: small.
 60. **`setState` no longer reads the token row** (1 get, 1 put): it is set on the balance
     row, which exists only if the account accepted an existing token. So `setState` of a
     token that does not exist says "the account has not accepted this token". Reverse:
@@ -588,10 +588,12 @@ damage confined to the one token) are his and are in the design, not here.
 87. **No tombstone.** Numbers come from a counter that only grows; after the record
     is gone `getToken` says there is no such token. Alternative: a one-byte record
     kept for ever. Reverse: small.
-88. **The sweeper's refund** is billing's existing rule: the freed bytes are credited
-    to the account the transaction is billed to, less billing's fee share (half). A
-    chain test pins what a stranger receives. The owner has been asked whether that
-    is the incentive he intends (review item 9). Reverse: n/a here (billing's).
+88. **What a sweeper is paid** is billing's rule, and today it is nothing: the freed
+    bytes go to the pool of the accounts that paid for disk, and the sweeper pays its
+    transaction (`VirtualServer`:
+    `whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for`). It
+    replaced a credit of the freed bytes less billing's half. Whether sweeping should
+    be rewarded is review item 9. Reverse: n/a here (billing's).
 89. **An issuer account with no service** cannot be called: a proxied action of its
     token is refused with the node's message (in the model: "the issuer has not
     approved this account" for `accept`, "the issuer's service refused" otherwise).
@@ -714,6 +716,56 @@ icon as a content reference) are his and are not repeated.
 103. **A volume is one 128-bit member** of the token's record (`volume`, `moved`), in
     place of two 64-bit halves each. Reverse: small (layout).
 104. **`Form.confirm` is removed** from the client API.
+
+## The final address, the tag, the query's types (17 December)
+
+105. **An address is 25 fixed bytes, declared final:** `{trustee, beneficiary, kind:
+    Kind, tag: Tag}`, two accounts, one byte and one 64-bit number, nothing before or
+    between them (`definition_will_not_change`; a test holds the bytes). It replaced a
+    tag of 16 bytes carried as 32 hex digits of text. An address row is a stored key
+    of 40 bytes and a value of 40, billed 117 (`the_disk_a_transfer_uses_is_what_it_was`);
+    it was 48 + 48, billed 144. Reverse: hard once other services store addresses.
+106. **A tag is never text.** `Tag(u64)`, 0 for none and no other "none"; 8 bytes
+    little-endian in PSSZ, big-endian in a key; as text its decimal digits (bare up to
+    2^53 - 1, in quotes above), in JSON, in a query sent as text and in a cursor
+    (`7/alice/16/0`). Never hex and never a name on the chain's side. Reverse: medium.
+107. **The tag of a transfer that waits is the first 8 bytes of the hash** of the
+    transaction's id and the transfer's particulars, 0 made 1 (it was the first 16).
+    Temporary: the transfer's sequence number (gofractally/psibase#2580) replaces it.
+    Cost meanwhile: odds of 1 in 2^64 that two waiting transfers of one sender to one
+    receiver in one token share a row. Reverse: easy.
+108. **A sub-account's name is a name's 64-bit code.** The wallet's rule, no change on
+    the chain: 1 to 18 of `a`-`z`, `0`-`9`, `-`, a letter first, no two hyphens
+    together, lower-cased as typed; the tag is `name_to_number(name)`, the coder of a
+    token's name. A tag is shown as nothing (0), as the name it is the code of, or as
+    its decimal number (`tag_text`). It replaced the name's bytes as the tag (up to 16
+    bytes of any text). Reverse: small (the wallet's).
+109. **The stored `accepted` history event is removed**, with its two indexes and the
+    query `accepted`. Why: who accepted is state (the balance row; the display index
+    behind `holders` for an issuer that sees all), and nothing read the event. The UI
+    event `Accepted` (11) stays. `HISTORY` is 0, 1, 2, 12, 13, 17. Reverse: small.
+110. **The stored `transferred` event's tag columns are signed** (`from_tag`, `to_tag`:
+    `i64` with the tag's bits). Why: the stored history is read through SQLite, which
+    has no unsigned 64-bit number; an unsigned column from 2^63 up reads back as a
+    rounded floating-point number and cannot be sought by its value, and half of all
+    tags are that large. The query service answers `Tag` unsigned; `eventsOf` gives the
+    stored rows as they are. Alternative: text columns. Goes with the stored history's
+    move to tables of the service's own. Reverse: small.
+111. **The query schema's values have named scalars:** `TokenId`, `Amount`, `Volume`,
+    `Day`, `Tag`, `Kind`, `Terms`, `Orders`, `TransferFlags`, `TokenSettings`, `Proxies`,
+    `HolderState`, `TransferData`, `TokenName`, `ContentId`; a token's `cancelled` is a
+    nullable time (null: live). Why: a bare number or text says nothing in a schema.
+    Reverse: small.
+112. **By-key query fields have list forms:** `addresses(tokenId, keys)`,
+    `tokensStats(ids)`, `tokensByName(names)`, `holderStates(tokenId, accounts)`: at
+    most 100 keys, answered in the order asked, each entry by the single form's own
+    permission rule
+    (`the_list_forms_answer_in_the_order_asked_and_refuse_what_the_single_form_refuses`).
+    Reverse: small.
+113. **The client API's `Address` stays a view's record**, not the 25-byte twin: account
+    names as text, `kind: u8`, `tag: u64`, and `name` (the tag as the name it is, written
+    by the plugin). `accept`, `decline`, `cancel`, `withdraw` and `set_up_escrow` take
+    `tag: u64`; `Draft.tag` stays typed text, read by `typed_tag`. Reverse: small.
 
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 

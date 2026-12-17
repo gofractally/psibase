@@ -13,7 +13,9 @@ footprint test must pass unchanged.
 ## (a) The address
 
 `{trustee, beneficiary, kind, tag}` in one token: the trustee holds the funds for the
-beneficiary. `kind` is one byte, `tag` 16 bytes (0 for none; a tag needs a kind). Every
+beneficiary. `kind` is one byte, `tag` one 64-bit number (0 for none; a tag needs a kind;
+never text: as built the address is 25 fixed bytes, and it replaced a tag of 16 bytes
+written as 32 hex digits). Every
 amount of a token is at exactly one address. **owner:** every movement is a transfer from
 an address to an address, without exception.
 
@@ -365,8 +367,11 @@ Other bits are refused.
 - **What links the two events of one waiting transfer: the temporary escrow's address**
   (chosen, to confirm): token, sender, receiver, tag. It is `to` of the sending event and
   `from` of the event that ends it (accepted, refused, cancelled, or passed on), and no
-  other transfer has it. The tag is the first 16 bytes of sha256(transaction id ‖ from ‖ to
-  ‖ token ‖ amount ‖ memo ‖ data), as today. The history index gets an index over the
+  other transfer has it. The tag is the first 8 bytes of sha256(transaction id ‖ from ‖ to
+  ‖ token ‖ amount ‖ memo ‖ data), read as a number, 0 made 1 (it was the first 16 bytes;
+  it is to become the transfer's sequence number once the chain gives one). The stored
+  `transferred` event keeps both tags as signed 64-bit numbers with the tag's bits, which
+  the history store reads back and seeks exactly. The history index gets an index over the
   destination tag, so a page finds the sending event of a waiting row, and with it the
   sender's memo, by one indexed read. (Two transfers alike in every one of those within one
   transaction share the escrow, as today: two sending events, one row of the sum.)
@@ -597,8 +602,9 @@ what lets the account HOLD K as a trustee at all: its own balance `{a, a}` and a
   `{a, a}` at zero, and an own-balance row is never removed again (it was removed when
   empty and "ask"). So no transfer pays for the fact: a transfer that lands reads the two
   rows it read before, and "the receiver has a row" is "the receiver has accepted".
-- It emits its own event, `Accepted(token, account)`: stored as history
-  (`accepted`), and streamed to the account, and to the issuer only where the token was
+- It emits its own event, `Accepted(token, account)`: streamed to the account (it was
+  also stored as the history event `accepted`, removed since: who accepted is the balance
+  row, and the display index `Accepted` for an issuer that sees all), and to the issuer only where the token was
   created letting its issuer see all. (This said "public": changed, since the chain's
   content is private by default; chosen, to confirm.)
 - **A claim no longer accepts by itself.** A transfer that would land funds in `{a, a}`
@@ -1206,7 +1212,11 @@ removed for .wasm size": code may grow, memory may not); the test, now
 module bytes.
 
 What a transfer writes to disk, from the chain test `the_disk_a_transfer_uses_is_what_it_was`
-(bytes, key and value): a row is 96, the display index's entry 86. A transfer that waits:
+(bytes, key and value), as first built: a row was 96 (48 + 48), the display index's entry
+86. With the 64-bit tag a row is 80 (a stored key of 40 and a value of 40), billed 117 by
+the node's curve, which the test asserts; the display index's entry is 70 by the test's
+comment (not asserted). The figures of the rest of this paragraph are of the first
+building: a transfer that waits:
 182 where it was 263 (and the receiver's row is not written). Its acceptance frees 96 and
 writes 96. A deposit that opens an escrow: 182 where it was 110 (the entry in the trustee's
 list is new: before, only waiting transfers were listed by trustee). The node does not show
