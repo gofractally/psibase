@@ -118,6 +118,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -128,6 +129,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -138,6 +140,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -148,6 +151,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -166,6 +170,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -176,6 +181,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 

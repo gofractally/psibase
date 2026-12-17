@@ -39,6 +39,35 @@ fn verifies(spki: &[u8], id: &[u8; 32], proof: &[u8]) -> bool {
     proof.len() == 96 && !bool::from(signature.s().is_high()) && key.verify(id, &signature).is_ok()
 }
 
+/// The key files of these tests are used through verify-384's signer
+/// module as the build made it (PSIBASE_P384_SIGNER, or the module's dist
+/// folder in the source tree), as the `psibase` program uses the one that
+/// ships with it. No module is a failure, not a skip.
+fn with_signer_module() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/system/VerifyP384"
+        );
+        let path = std::env::var("PSIBASE_P384_SIGNER")
+            .unwrap_or_else(|_| format!("{source}/signer/dist/signer.wasm"));
+        let wasm = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let vectors =
+            std::fs::read_to_string(format!("{source}/listing/signer-vectors.json")).unwrap();
+        let signer = std::sync::Arc::new(psibase_signer::Signer::load(&wasm, &vectors).unwrap());
+        let for_key = signer.clone();
+        let module = std::sync::Arc::new(SignerModule {
+            public_key_of_secret: Box::new(move |secret| Ok(for_key.public_key_of_secret(secret)?)),
+            sign_with_secret: Box::new(move |secret, id| Ok(signer.sign_with_secret(secret, id)?)),
+        });
+        assert!(set_signer_modules(Box::new(move |verifier| {
+            assert_eq!(verifier, VERIFY_384);
+            Ok(module.clone())
+        })));
+    });
+}
+
 fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     let signed = sign_transaction(Transaction::default(), std::slice::from_ref(key)).unwrap();
     let transaction = psio::to_pssz(&Transaction {
@@ -54,6 +83,7 @@ fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
 /// its compressed public key, with a proof the service's rule accepts.
 #[test]
 fn a_generated_key_signs_what_verify_384_takes() {
+    with_signer_module();
     let dir = tempfile::tempdir().unwrap();
     let pem = generate_p384_private_key_pem().unwrap();
     assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----\n"));
@@ -100,6 +130,7 @@ fn a_generated_key_signs_what_verify_384_takes() {
 /// not the private key's is refused.
 #[test]
 fn a_fixed_key_in_both_forms_of_its_point() {
+    with_signer_module();
     let secret = [0x5au8; 48];
     let dir = tempfile::tempdir().unwrap();
     let mut proofs = vec![];
