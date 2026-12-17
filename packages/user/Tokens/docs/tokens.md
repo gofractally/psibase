@@ -10839,15 +10839,36 @@ file was being edited at the time, so the line numbers are those last seen.
 ### 7.5 Planned changes
 
 Changes that are decided or proposed and not built. Nothing in this section exists in the
-code today, and nothing in the chapters above describes it. It is here so that a reader knows which
-parts of the reference are expected to
-change.
+code today, and nothing in the chapters above describes it. It is here so that a reader
+knows which parts of the reference are expected to change. Where a row below contradicts
+the reference, the reference says what the code does today and this row says what it will
+do.
+
+**The transfer's number** (the native call `getSequence`, gofractally/psibase#2580,
+approved for both nodes):
 
 | Change | Status |
 |---|---|
-| Every transfer takes a 64-bit number from a new native call (gofractally/psibase#2580); the number is the transfer's id and the order of history | Decided by the owner |
-| A waiting transfer's tag becomes that number, in place of the hash of the transaction's id | Decided by the owner |
-| A transfer's memo is read by that number, in place of the search by the escrow's address | Decided by the owner |
-| `Kind` declared as an enum in the schema, in place of a bare byte | Proposed |
-| A row's value no longer repeats the members of its key | Proposed |
-| Named pockets: the tag as an account-name-encoded value | Proposed |
+| Every transfer takes one 64-bit number: the block, the database root (0), and a count within the block. It is the transfer's id, an indexed column of the stored transfer event, and the order of history: a later transfer has a larger number, and a page of history is a range of numbers | Decided |
+| A waiting transfer's tag is that number (8 bytes), in place of 16 bytes of a hash of the transaction's id. Two identical transfers in one transaction then wait as two rows, where today they share one | Decided |
+| A transfer's memo is read by that number, by the transfer's parties only, in place of a search of history by the escrow's address | Decided |
+
+**A token's name, symbol and icon:**
+
+| Change | Status |
+|---|---|
+| A token is `issuer.name`. The name is ONE 64-bit value in the account-name encoding: `a`-`z`, `0`-`9` and hyphen, at most 18 characters, for example `bridge-a.btc-main`, `mybank.usd-savings`. A hyphen does the grouping. The `group` argument and field, names as text, and the capital-letter rule go (`setName`, `createNamed`, `getName`, `getNamed`, `NameTable`) | Decided |
+| A name is set once by the issuer and never changed | Decided (as today) |
+| A token whose name equals its issuer's account name is shown and typed as the bare name: `psi.psi` is `psi`. So a short name is reserved by owning the account of that name | Decided |
+| The `symbol` service is not needed and is removed, with `setSymbol`, the `SymbolSet` event, and the `symbol` member of the token record. A person gives their own alias to a token they bookmark, as with a contact | Decided |
+| No unit is stored. What a token tracks or is worth is the issuer's statement in its own terms and documentation | Decided |
+| A token's icon is an IPFS reference in binary, kept in a row of its own. The issuer may change or remove it; an event says so. `setIcon`'s 32-byte hash and the calls to the `sites` service go | Decided |
+
+**Types and storage:**
+
+| Change | Status |
+|---|---|
+| `Kind` declared as an enum in the schema (none, waiting, unissued, retired; 16 to 255 the trustee's), still one byte on the chain | Agreed in principle |
+| A row's value no longer repeats the members of its key (an address row is 37 bytes of key and 47 of value today, of which 10 are not already in the key) | Agreed in principle; needs the SDK's table form |
+| A 128-bit number as one member, in place of two 64-bit halves (`tag_hi`/`tag_lo`, `volume_hi`/`volume_lo`, `moved_hi`/`moved_lo`) | Proposed |
+| Named pockets: for an account's own addresses, the tag as an account-name-encoded value ("savings"), a convention of the wallet with no change on the chain | Proposed |
