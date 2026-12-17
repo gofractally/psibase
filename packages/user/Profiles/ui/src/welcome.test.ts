@@ -32,6 +32,9 @@ it("of its plugin it calls the two methods that save a profile and no other, and
 
 it("the picture leaves as its bytes: no text form of it is made", () => {
     expect(code).not.toMatch(/base64|toDataURL|btoa\(|data:image/);
+    // (Nor a list of numbers: the call is handed the bytes.)
+    expect(code).not.toMatch(/Array\.from\(|\[\.\.\.chosen/);
+    expect(code).toMatch(/plugin\.call\("set_picture", \{ image: chosen\.image, /);
 });
 
 it('the markup has no place for who the account is "From", for an amount, or for a favor', () => {

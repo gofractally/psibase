@@ -17,8 +17,8 @@ import requestQuery from "./queries/request.graphql";
 
 export type Methods = {
     save: { args: { profile: { display_name: string; bio: string } | null; provider: string | null }; result: string };
-    /** `image`: the picture's bytes, one number a byte (what a call's arguments carry). */
-    set_picture: { args: { image: number[]; content_type: string }; result: string };
+    /** `image`: the picture's bytes, as bytes (a call carries a `Uint8Array` beside its other arguments; it is never text or numbers on the way). */
+    set_picture: { args: { image: Uint8Array; content_type: string }; result: string };
     remove_picture: { args: Record<string, never>; result: string };
     revoke: { args: { app: string }; result: null };
     grant: { args: { app: string }; result: null };
@@ -110,7 +110,8 @@ export const watchMine = (onItem: (item: Live<Mine>) => void) =>
             data.me
                 ? {
                       ...data.me,
-                      // (The picture's bytes are bytes again here: the reader hands a list of numbers.)
+                      // (A LIVE ANSWER's picture: the answer itself came as bytes, and psio's typed reader of it
+                      // hands a byte list as a list of numbers. Made bytes again here, until that reader gives them.)
                       unsavedPicture: data.me.unsavedPicture && { contentType: data.me.unsavedPicture.contentType, image: Uint8Array.from(data.me.unsavedPicture.image) },
                   }
                 : undefined,

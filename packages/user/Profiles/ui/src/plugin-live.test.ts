@@ -152,12 +152,14 @@ describe("what the person does is a call of the plugin", () => {
         await hooks.removePicture();
         await hooks.answerRequest("r1", false);
         expect(lib.calls).toEqual([
-            ["set_picture", { image: [0, 255, 128, 7], content_type: "image/jpeg" }],
+            ["set_picture", { image: new Uint8Array([0, 255, 128, 7]), content_type: "image/jpeg" }],
             ["save", { profile: { display_name: "A", bio: "b" }, provider: null }],
             ["save", { profile: null, provider: "https://x.example" }],
             ["remove_picture", {}],
             ["answer_request", { id: "r1", allow: false }],
         ]);
+        // (Bytes, as the call takes them: not a list of numbers and not text.)
+        expect((lib.calls[0][1] as { image: unknown }).image).toBeInstanceOf(Uint8Array);
     });
 
     it("a picture's address is another when the picture is", () => {

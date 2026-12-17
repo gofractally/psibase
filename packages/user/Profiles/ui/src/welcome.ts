@@ -107,7 +107,7 @@ $("form").addEventListener("submit", (event) => {
     void (async () => {
         try {
             if (chosen) {
-                await plugin.call("set_picture", { image: Array.from(chosen.image), content_type: chosen.contentType });
+                await plugin.call("set_picture", { image: chosen.image, content_type: chosen.contentType });
                 chosen = undefined;
             }
             // (The service shows a picture only with a profile: the profile is set with it, whatever it says.)
