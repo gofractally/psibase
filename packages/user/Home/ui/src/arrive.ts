@@ -43,7 +43,8 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * is one of the dock's own two, or IT IS THE AUTH SERVICE OF THE ACCOUNT IN USE (`sessionAuth`: the person's, or the
  * role's while in a role, as the accounts service says it). That last is where the account's own "Sign-in &
  * security" page lives; it is in no list and named nowhere in the dock. ONLY THAT ONE: not another account's auth
- * service, and not known until the accounts service has answered for THIS account.
+ * service, and not known until the accounts service has answered for THIS account. OR IT IS ONE OF THE NETWORK'S OWN
+ * PAGES (`networksOwn`: `isNetworksOwn`, below).
  *
  * AND THE AUTH SERVICE OF EVERY ACCOUNT ON THE STACK IN USE, the person's own included (`stackAuth`: as the
  * supervisor's frame read them FROM THE CHAIN when it confirmed the stack). Each is asked in turn when something is
@@ -51,8 +52,23 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * service, and the chain is the authority: whether the store lists it, or the person has it in their list, is not
  * asked. Still not: the auth service of an account that is not on the stack.
  */
-export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[] }): boolean =>
-    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app);
+export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[]; networksOwn?: boolean }): boolean =>
+    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app) || app.networksOwn === true;
+
+/**
+ * THE NETWORK'S OWN PAGES (`networksOwn`, above; the owner, 2026-12-13: "If the producer account has authority to RW
+ * the app... you trust the app to the same extent you trust the producers"). An account THE STORE DOES NOT LIST is
+ * framed where the chain says that the producers speak for it: its account is owned, one owner above another, by an
+ * account of the producers' own (roles-hooks.ts `standingOf`). The accounts service's page is one such ("Account
+ * settings"): it is in nobody's list and needs no adding. No name decides it, and an account somebody else made, of
+ * whatever name, has another owner and gets the dock's plain line.
+ *
+ * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
+ * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
+ * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
+ */
+export const isNetworksOwn = (app: { listed: boolean; standing: { there: boolean; producers: boolean } | undefined }): boolean =>
+    !app.listed && app.standing?.there === true && app.standing.producers === true;
 
 /**
  * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its
@@ -445,16 +461,20 @@ export const mayBeAccount = (name: string, number: (name: string) => bigint): bo
 
 /**
  * THE DOCK'S LINE AND ITS ONE PRESS FOR AN ADDRESS IT FRAMES NOTHING FOR, by what it names (`StrayKind`).
- * A PAGE: the person is told where the link they were sent leads, and one press opens it in a tab of its own
- * (`opens`: the only way from Home to such a page). NO ACCOUNT: a plain line saying it is not an app on this
- * network, NO PRESS AND NO LINK: there is nothing there to open, and asking again would answer the same. COULD NOT
+ * A PAGE OF A HOST THAT KEEPS ITS OWN ADDRESS (`ownAddress`: desk.ts `keepsOwnAddress`; the network's front page,
+ * say): the person is told where the link they were sent leads, and one press opens it in a tab of its own
+ * (`opens`). A PAGE OF ANY OTHER ACCOUNT: a plain line, NO PRESS AND NO LINK (every app is used in Home, and the
+ * dock hands no tab to an account's own address). NO ACCOUNT: a plain line saying it is not an app on this
+ * network, no press and no link: there is nothing there to open, and asking again would answer the same. COULD NOT
  * BE ASKED (the store, or the network about the account): the dock says only that, concludes nothing, links nowhere,
  * and its one press asks again (`again`: the question is on its way, and the press takes no second one).
  * `host` is the account's own host, as the address bar would show it.
  */
-export const strayWords = (app: string, host: string, kind: StrayKind, again = false): { line: string; press?: string; opens?: true; busy?: true } =>
+export const strayWords = (app: string, host: string, kind: StrayKind, again = false, ownAddress = false): { line: string; press?: string; opens?: true; busy?: true } =>
     kind === "page"
-        ? { line: `You were sent a link to ${host}. `, press: "Open it", opens: true }
+        ? ownAddress
+            ? { line: `You were sent a link to ${host}. `, press: "Open it", opens: true }
+            : { line: `You were sent a link to ${host}, which is not an app that opens in Home.` }
         : kind === "none"
           ? { line: `You were sent a link to "${app}", which is not an app on this network.` }
           : again
