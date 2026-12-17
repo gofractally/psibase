@@ -33,3 +33,6 @@ psibase_app_keys = { path = "../psibase_app_keys" }
 [dev-dependencies]
 # An account's name as its number, as every other program computes it: the tests hold the module's own to it.
 psibase_names.workspace = true
+# The compressed P-384 public key of a derived private key (tests/derivation_v3.rs): the version the
+# `psibase` crate signs with.
+p384 = { version = "=0.13.1", default-features = false, features = ["arithmetic"] }

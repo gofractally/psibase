@@ -7,7 +7,7 @@
 // says, under a key the browser will not export.
 import {
     guestSecret,
-    prfInput,
+    prfInputs,
     publicKeyHex,
     rootFrom,
     rootFromSecretKey,
@@ -48,8 +48,46 @@ export const onPasskeyWithoutSecret = (handler: typeof noPrf) => {
 export class Cancelled extends Error {}
 
 type ExtensionResults = {
-    prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } };
+    prf?: { enabled?: boolean; results?: PrfOutputs };
     largeBlob?: { supported?: boolean; blob?: ArrayBuffer; written?: boolean };
+};
+
+/** What a passkey answered to the two inputs it was asked (`prfExtension`). */
+type PrfOutputs = { first?: BufferSource; second?: BufferSource };
+
+/** Thrown by `bothOutputs`: the passkey answered one of the two inputs it was asked and not the other. */
+export class OnlyOneOutput extends Unsupported {
+    constructor() {
+        super("This passkey gave only part of the secret your keys are made from, so it can't be used here. Use a passkey kept by another device or password manager.");
+    }
+}
+
+const bytesOf = (out: BufferSource): Uint8Array => (out instanceof ArrayBuffer ? new Uint8Array(out.slice(0)) : new Uint8Array(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)));
+
+/**
+ * THE PASSKEY'S SECRET, of the two answers of one use of it: the first then the second, 64 bytes (account-keys.ts
+ * `rootFrom`). Nothing, where the passkey answered neither (it gives no secret at all, or gives one only when it
+ * is used and not when it is made: the callers' cases, as before).
+ *
+ * THIS IS THE ONE PLACE THAT SAYS WHAT A PASSKEY THAT ANSWERS ONLY THE FIRST INPUT MEANS, and today it means the
+ * passkey is REFUSED (`OnlyOneOutput`), in a person's words. Nothing narrower is made of the one answer. (Were
+ * such a passkey to be asked a second time for the other answer instead, that would be written here.)
+ */
+export const bothOutputs = (results: PrfOutputs | undefined): Uint8Array | undefined => {
+    if (!results?.first) return undefined;
+    if (!results.second) throw new OnlyOneOutput();
+    const first = bytesOf(results.first);
+    const second = bytesOf(results.second);
+    try {
+        if (first.length !== 32 || second.length !== 32) throw new OnlyOneOutput();
+        const secret = new Uint8Array(64);
+        secret.set(first, 0);
+        secret.set(second, 32);
+        return secret;
+    } finally {
+        first.fill(0);
+        second.fill(0);
+    }
 };
 
 const randomBytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -125,6 +163,7 @@ const decodeNotes = (blob: ArrayBuffer | undefined): PasskeyNotes | undefined =>
 
 export interface PrfResult {
     credentialId: Uint8Array;
+    /** The passkey's secret, 64 bytes: its two answers (`bothOutputs`), or what stands for them. */
     secret: Uint8Array;
     /** The passkey's fixed user id, which the password manager knows it by. */
     userId?: Uint8Array;
@@ -134,7 +173,8 @@ export interface PrfResult {
     notesWritten?: boolean;
 }
 
-const prfExtension = () => ({ prf: { eval: { first: prfInput() } } });
+/** Both inputs in ONE use of the passkey. */
+const prfExtension = () => ({ prf: { eval: prfInputs() } });
 
 /**
  * Uses a passkey this visitor already has. With `write` (and a known
@@ -170,11 +210,11 @@ export const readPasskey = async (
         ).catch(asCancelled)) as PublicKeyCredential | null;
     if (!credential) throw new Cancelled();
     const ext = credential.getClientExtensionResults() as ExtensionResults;
-    const first = ext.prf?.results?.first;
+    const both = bothOutputs(ext.prf?.results);
     const response = credential.response as AuthenticatorAssertionResponse;
     let secret: Uint8Array;
-    if (first) {
-        secret = new Uint8Array(first);
+    if (both) {
+        secret = both;
     } else if (noPrf) {
         const id = new Uint8Array(credential.rawId);
         secret = await noPrf({
@@ -260,8 +300,15 @@ export const createPasskey = async (
 
     const ext = credential.getClientExtensionResults() as ExtensionResults;
     const credentialId = new Uint8Array(credential.rawId);
-    const first = ext.prf?.results?.first;
-    if (first) return { credentialId, secret: new Uint8Array(first), userId };
+    let both: Uint8Array | undefined;
+    try {
+        both = bothOutputs(ext.prf?.results);
+    } catch (e) {
+        // The passkey just made can never be used here: as below, it is not left in the password manager.
+        await discardPasskey(toB64Url(credentialId));
+        throw e;
+    }
+    if (both) return { credentialId, secret: both, userId };
     if (ext.prf?.enabled === false || !ext.prf) {
         if (!noPrf) {
             throw new Unsupported(

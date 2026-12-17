@@ -6,7 +6,7 @@ import { userIdFor } from "./labels";
 import { mayMakeVault, whoseIs } from "./whose";
 
 const CHAIN = new Uint8Array(32).fill(7);
-const rootOf = (n: number) => new Uint8Array(32).fill(n);
+const rootOf = (n: number) => new Uint8Array(64).fill(n);
 
 /** The record a chain has of `account` once its keys are the ones the passkey with `root` makes at these numbers. */
 const chainWith = (root: Uint8Array, account: string, ownerSeq: bigint, activeSeq: bigint) => {
@@ -14,7 +14,7 @@ const chainWith = (root: Uint8Array, account: string, ownerSeq: bigint, activeSe
     const owner = ownerSecret(CHAIN, root, n, ownerSeq);
     return {
         owner: { key: publicKeyHex(owner), seq: ownerSeq },
-        active: { key: publicKeyHex(activeSecret(CHAIN, owner, n, activeSeq)), seq: activeSeq },
+        active: { key: publicKeyHex(activeSecret(CHAIN, root, n, ownerSeq, activeSeq)), seq: activeSeq },
     };
 };
 

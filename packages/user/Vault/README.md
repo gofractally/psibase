@@ -90,9 +90,11 @@ secret, and the settings key) differed from device to device. The owner
 overruled that on 2026-12-10: "the passkey is what is supposed to be
 portable across devices, everything must derive from it."
 
-**What is so now.** `P = H(8, root, account)` (`passkey/account-keys.ts`
-`vaultSecretOf`; the root is `H(1, passkey secret)` as before, and a passkey
-without PRF reaches the same root through `passkey/fallback.ts` as before).
+**What is so now.** `P = H(8, root, account)`, its leading 32 bytes
+(`passkey/account-keys.ts` `vaultSecretOf`; suite 3, gofractally/psibase#2554:
+`H` is SHA-512, the root is `H(1, passkey secret)`, 64 bytes, where the
+passkey's secret is its two PRF answers of one use, and a passkey without
+PRF reaches a root of the same form through `passkey/fallback.ts`).
 P is made where the wrap key is made, while the passkey's prompt is up, and
 wiped with it: there is no prompt more than there was.
 

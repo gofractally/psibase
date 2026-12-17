@@ -52,7 +52,7 @@ const browser = () => {
 };
 
 const passkey = (secret: number, account: string) => {
-    const root = rootFrom(CHAIN, new Uint8Array(32).fill(secret));
+    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
     return { root, key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
 };

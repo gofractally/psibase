@@ -393,7 +393,7 @@ const offerOther = (onPress: () => void) => {
     $("other").hidden = false;
 };
 
-/** The screen that asks for the key. The 32 bytes, or nothing where the visitor goes back to the passkey. */
+/** The screen that asks for the key. The 64 bytes, or nothing where the visitor goes back to the passkey. */
 const askSecretKey = () =>
     new Promise<Uint8Array | undefined>((resolve, reject) => {
         screen(KEY_WORDS.title, KEY_WORDS.lede(location.hostname));
