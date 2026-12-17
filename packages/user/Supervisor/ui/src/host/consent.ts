@@ -71,7 +71,10 @@
 // implicitly trusted by this host; it is a router that testifies who sent
 // what, and the page it names is the page that runs (the owner's ruling).
 // Only THE TERMINAL PAGE (at its own address, and run by the dock:
-// `terminal`) still sends none of a DENYLIST service's actions.
+// `terminal`) still sends none of a DENYLIST service's actions. THE ONE
+// EXCEPTION IN THE DOCK: a page of `key-roots` is refused there as it
+// was. Its actions are the host's own (the publication suffix, and the
+// person's remove in the dock, ./publish-roots.ts), never a page's.
 //
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
@@ -648,7 +651,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (!dock && under !== undefined) return no("a standing permission is not used from the terminal page");
             if (!dock && joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
             if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
-            if (!dock && denied(page)) return no(`an action of ${page} is sent from its own page only, not from the terminal page`);
+            // (`key-roots` in the dock too: its actions are this origin's own code's only, ./publish-roots.ts.)
+            if ((!dock || page === KEY_ROOTS_APP) && denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
         }
         // A SERVICE THAT NAMES A FRONT HAS NO PAGE: nothing is signed for one, at any address.
         if (fronted(page)) return no(`${page} has no page of its own: the plugin of ${ownerOf(page)} builds its actions, and they are sent from a page of ${ownerOf(page)}`);

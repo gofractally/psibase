@@ -67,7 +67,8 @@ export const SHELL_APP = "cli";
 //     implicitly trusted by this host, a router that testifies who sent
 //     what, so the page it names sends its own actions as from its own
 //     address. (The terminal page, also when the dock runs it, sends none
-//     of an account-control service's.)
+//     of an account-control service's; and a page of `key-roots` is
+//     refused in the dock too: consent.ts.)
 //   - the session is the dock's own: who `home` is entered as is the ONE
 //     account for every app there, and every "entered as" the check asks
 //     is asked of it;

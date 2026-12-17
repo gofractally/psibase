@@ -818,8 +818,9 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
         expect(publicationSuffix(actionsOf(packed(alone)), "key-roots")).toBe(0);
         expect(await check([act("key-roots", "removeAppKey", Uint8Array.of(1)), pubAccount(), pubKey("key-roots")], at)).toBe("own");
-        // In the dock its page sends them as from its own address; from the terminal page it is refused, as it was.
-        expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toBe("own");
+        // From the dock or the terminal page a page of key-roots is refused, as it was: the one account-control
+        // service whose own page the dock does not send for (./publish-roots.ts: its actions are the host's own).
+        expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the dock/);
         expect(await check(alone, { ...at, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the terminal page/);
         expect(await check(alone, { ...at, shell: "home", terminal: true }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the terminal page/);
     });
