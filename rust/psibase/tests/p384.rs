@@ -80,12 +80,19 @@ fn a_generated_key_signs_what_verify_384_takes() {
     // the same key signs the same bytes again (RFC 6979)
     assert_eq!(signed(&key).2, proof);
 
-    // Until the key type is in the verifier table no account key record
-    // takes such a key: as a public key (-k) it is refused.
+    // As a public key (-k) the file's key is the same claim: the default
+    // verifier of its type, and no other verifier is allowed for it.
     let public = dir.path().join("key.pub");
     std::fs::write(&public, public_key_pem(&claim.rawData)).unwrap();
-    assert!(AnyPublicKey::from_str(public.to_str().unwrap()).is_err());
-    assert_eq!(verifier_for(&claim.rawData), None);
+    let public = public.to_str().unwrap();
+    let key = AnyPublicKey::from_str(public).unwrap();
+    assert_eq!(key.key.service, VERIFY_384);
+    assert_eq!(key.key.rawData, claim.rawData);
+    assert!(key.has_default_verifier());
+    assert_eq!(verifier_for(&claim.rawData), Some(VERIFY_384));
+    assert_eq!(key_type(&claim.rawData), Some(KeyType::Secp384r1));
+    assert!(AnyPublicKey::from_str(&format!("verify-r1={public}")).is_err());
+    assert!(AnyPublicKey::from_str(&format!("verify-384={public}")).is_ok());
 }
 
 /// One fixed key, both forms of its point: the file's form is the claim's

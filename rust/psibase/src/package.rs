@@ -2927,7 +2927,7 @@ impl EssentialServices {
         // after genesis it changes one block at a time, and a change cannot
         // begin while another is pending, so verifiers installed by
         // separate transactions of a boot would be refused.
-        let if_present = [crate::KeyType::Secp256k1, crate::KeyType::Secp256r1]
+        let if_present = crate::KEY_TYPES
             .into_iter()
             .flat_map(|t| t.allowed_verifiers().iter().copied())
             .collect();
