@@ -222,6 +222,25 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-delg-client-plugin
 )
 
+# accounts' client plugin with a played host (packages/system/Accounts/client-plugin: what it packs and sends,
+# and who may call each method) and its terminal view with a played plugin (packages/system/Accounts/cli-view).
+add_test(
+    NAME Accounts-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p accounts-client-plugin -p accounts-cli-view
+)
+# The two build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests Accounts-client-tests PROPERTIES
+    RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
+
+# The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
+# (nothing is fetched).
+add_test(
+    NAME Accounts-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Accounts/ui
+)
+set_tests_properties(Accounts-ui-tests PROPERTIES TIMEOUT 600)
+
 # The exchange's tests that need no chain, run natively: the service's
 # arithmetic, planner and fuzz tests, its query service's, and the crate the
 # service and the client plugin share (Exchange-host-tests); the client
