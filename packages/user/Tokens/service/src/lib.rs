@@ -1640,6 +1640,9 @@ pub(crate) mod stored {
 
 #[cfg(test)]
 mod issuer_tests;
+/// Measurements (query times, stored bytes); they run only when asked for.
+#[cfg(test)]
+mod measure;
 /// The wallet's client plugin against this service on a chain.
 #[cfg(test)]
 mod picture_tests;
