@@ -808,7 +808,12 @@ pub mod read {
 // checkAuthSys is entered while it runs; and a sent action may be one of
 // this service's own, sent by the account. No action keeps a row in memory
 // across a call it makes: a proposal is erased before its actions run.)
-#[psibase::service(name = "auth-multi", recursive = true, tables = "tables")]
+#[psibase::service(
+    name = "auth-multi",
+    recursive = true,
+    tables = "tables",
+    ui_events = "auth_multi_core::ui::AuthMultiUi"
+)]
 #[allow(non_snake_case)]
 pub mod service {
     use crate::events::{self, Event};
@@ -1110,6 +1115,40 @@ pub mod service {
             .filter(|(a, level)| level_in(&old, *a).is_some_and(|was| was != *level))
             .map(|(a, _)| a.value)
             .collect();
+        // WHO MAY ACT AS THE ACCOUNT NOW, WHOLE (`auth_multi_core`), to the
+        // members before and after and to the account: said every time
+        // the members are told, whether or not anything differs (the
+        // approvals needed may have changed alone). A reader replaces
+        // what it holds with it and asks nothing.
+        {
+            use auth_multi_core::ui::{AuthMultiUi, MemberLevel};
+            use psibase::UiEvents;
+            let mut readers: Vec<AccountNumber> = old.iter().map(|(a, _)| *a).collect();
+            for (a, _) in &new {
+                if !readers.contains(a) {
+                    readers.push(*a);
+                }
+            }
+            if !readers.contains(&account) {
+                readers.push(account);
+            }
+            let mut listed = set.accounts();
+            listed.truncate(auth_multi_core::MAX_MEMBERS);
+            AuthMultiUi::RecordChanged {
+                account,
+                members: psio::pssz::BoundedList(
+                    listed
+                        .into_iter()
+                        .map(|(account, level)| MemberLevel { account, level })
+                        .collect(),
+                ),
+                keys: set.members.iter().filter(|m| m.key.is_some()).count().min(255) as u8,
+                needed: set.needed,
+                control: set.control,
+                public: read::record(account).is_some_and(|record| record.public),
+            }
+            .emit(&readers);
+        }
         let members = MemberOfTable::read_write();
         for member in &removed {
             members.erase(&(AccountNumber::new(*member), account));
@@ -1501,6 +1540,39 @@ pub mod service {
             &set,
             &proposal,
         );
+        // THE PROPOSAL, WHOLE as its members are shown it
+        // (`auth_multi_core`), to the same readers: a reader holds it
+        // from this and asks nothing.
+        {
+            use auth_multi_core::ui::{AuthMultiUi, Method};
+            use psibase::UiEvents;
+            let mut readers: Vec<AccountNumber> = set.accounts().iter().map(|(a, _)| *a).collect();
+            for other in [proposal.proposer, proposal.account] {
+                if !readers.contains(&other) {
+                    readers.push(other);
+                }
+            }
+            AuthMultiUi::ProposalMade {
+                id,
+                account,
+                proposer: sender,
+                reason: psio::pssz::BoundedString(proposal.reason.clone()),
+                expires: proposal.expires,
+                control: proposal.control,
+                approved: !proposal.approvals.is_empty(),
+                methods: psio::pssz::BoundedList(
+                    proposal
+                        .actions
+                        .iter()
+                        .map(|action| Method {
+                            service: action.service,
+                            method: action.method,
+                        })
+                        .collect(),
+                ),
+            }
+            .emit(&readers);
+        }
         id
     }
 

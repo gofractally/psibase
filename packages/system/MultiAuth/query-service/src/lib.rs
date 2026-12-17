@@ -15,7 +15,7 @@
 //! - `proposalsOf`, `readyOf`, `proposal`, `history`: a member of the account (any
 //!   level: a viewer sees what the account sees) and the account.
 //! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
-//!   `sendOutcome`: the person about itself.
+//!   `sendOutcome`, `sharedOf`: the person about itself.
 //!
 //! - `working(account, hash)`: anybody who is signed
 //!   in. The asker already knows the exact action; it is told a state
@@ -101,6 +101,46 @@ mod service {
         changed: TimePointSec,
         /// The asker's own level.
         yourLevel: String,
+    }
+
+    /// A member that is an account: 1 view, 2 propose, 3 approve.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedMember {
+        account: AccountNumber,
+        level: u32,
+    }
+
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedMethod {
+        service: AccountNumber,
+        method: String,
+    }
+
+    /// An open proposal as it is recorded (`sharedOf`).
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedProposal {
+        id: u64,
+        proposer: AccountNumber,
+        reason: String,
+        /// Block time, seconds: from then it can no longer be approved.
+        expires: u32,
+        control: bool,
+        /// Who approved, as recorded, in order.
+        approved: Vec<AccountNumber>,
+        rejected: Vec<AccountNumber>,
+        methods: Vec<SharedMethod>,
+    }
+
+    /// An account the person is a member of (`sharedOf`).
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedView {
+        account: AccountNumber,
+        members: Vec<SharedMember>,
+        keys: u32,
+        needed: u32,
+        control: u32,
+        public: bool,
+        proposals: Vec<SharedProposal>,
     }
 
     #[derive(Debug, Clone, psio::GraphqlObject)]
@@ -585,6 +625,66 @@ mod service {
                     .map(|proposal| proposal_view(&proposal, now))
                     .collect(),
             )
+        }
+
+        /// EVERYTHING THE CLIENT PLUGIN HOLDS FOR `person`, in one answer:
+        /// the accounts under this service that the person is a member
+        /// of, each with its members that are accounts (once each, with
+        /// the level), how many members are keys, the approvals a send
+        /// and a change of control need, and its open proposals as they
+        /// are recorded (who approved, who rejected, what they send).
+        /// It is what the service's UI events keep current afterwards
+        /// (`auth_multi_core`): nothing here is worked out from the time
+        /// of asking.
+        fn sharedOf(&self, person: AccountNumber) -> Answer<Vec<SharedView>> {
+            self.only(person)?;
+            Ok(read::accounts_of(person)
+                .into_iter()
+                .filter_map(|account| {
+                    let record = read::controlling(account)?;
+                    let set = read::set_of(&record);
+                    if set.level_of(person) == NONE {
+                        return None;
+                    }
+                    let mut listed = set.accounts();
+                    listed.truncate(auth_multi_core::MAX_MEMBERS);
+                    Some(SharedView {
+                        account,
+                        members: listed
+                            .into_iter()
+                            .map(|(account, level)| SharedMember {
+                                account,
+                                level: level as u32,
+                            })
+                            .collect(),
+                        keys: set.members.iter().filter(|m| m.key.is_some()).count().min(255)
+                            as u32,
+                        needed: set.needed as u32,
+                        control: set.control as u32,
+                        public: record.public,
+                        proposals: read::proposals_of(account)
+                            .iter()
+                            .map(|proposal| SharedProposal {
+                                id: proposal.id,
+                                proposer: proposal.proposer,
+                                reason: proposal.reason.clone(),
+                                expires: proposal.expires,
+                                control: proposal.control,
+                                approved: proposal.approvals.iter().map(|a| a.member).collect(),
+                                rejected: proposal.rejections.iter().map(|r| r.member).collect(),
+                                methods: proposal
+                                    .actions
+                                    .iter()
+                                    .map(|action| SharedMethod {
+                                        service: action.service,
+                                        method: action.method.to_string(),
+                                    })
+                                    .collect(),
+                            })
+                            .collect(),
+                    })
+                })
+                .collect())
         }
 
         /// How the proposals of `account` ended, newest first: the last
