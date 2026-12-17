@@ -614,11 +614,11 @@ files can be unusable.
 
 ## In the C++ (reproduced or avoided, not fixed)
 
-1. **`/native/admin/keys/devices`, `keys/unlock`, `keys/lock` with the
-   wrong method** answer 405 and then go on to the handler
-   (`handle_request.cpp:833-862`: `send(...)` without `return`), which
-   sends a second response on the connection. From reading; a client that
-   reads one reply sees the 405 (equal). Here the handler is not run.
+1. (Was: `/native/admin/keys/devices`, `keys/unlock`, `keys/lock` with the
+   wrong method answered 405 and then went on to the handler, which sent a
+   second response on the connection. Fixed in the C++ by
+   gofractally/psibase#2558: the three `send(...)` in `handle_request.cpp`
+   now `return`. Neither node runs the handler.)
 2. **A body of exactly the limit cannot be served**: with 20 MiB `x-http`
    traps (`wasm trap: wasm unreachable instruction executed`, 500) on both
    nodes; the limit the node enforces is above what the service can take.
