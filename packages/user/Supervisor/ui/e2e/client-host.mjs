@@ -265,22 +265,23 @@ const pushedClaims = (body) => {
     const proofs = items(body.subarray(4 + u32(body, 8)));
     return { claims, proofs };
 };
-/** tokens's transfer(token_id, from, to, amount, memo, data, flags, terms), from its packed arguments. */
+/**
+ * tokens's transfer(token_id, from, to, amount, memo, data, flags, terms), from its packed arguments: the fixed part
+ * (68 bytes after its size) is the token, the two addresses in line (25 bytes each: trustee, beneficiary, kind, and
+ * the tag, a 64-bit number, 0 for none), where the amount, the memo and the data are, the flags and the terms.
+ */
 const transferArgs = (d) => {
-    const at = (i) => 4 + u32(d, 8 + 4 * i); // from, to, amount, memo, data
-    const address = (from, to) => {
-        const a = d.subarray(from, to);
-        return { trustee: u64(a, 4), beneficiary: u64(a, 12), kind: a[20], tag: a.subarray(4 + u32(a, 21)).toString("utf8") };
-    };
+    const at = (i) => 4 + u32(d, 58 + 4 * i); // amount, memo, data
+    const address = (from) => ({ trustee: u64(d, from), beneficiary: u64(d, from + 8), kind: d[from + 16], tag: u64(d, from + 17) });
     return {
         token: u32(d, 4),
-        from: address(at(0), at(1)),
-        to: address(at(1), at(2)),
-        amount: u64(d, at(2) + 1),
-        memo: d.subarray(at(3), at(4)).toString("utf8"),
-        data: d.subarray(at(4)),
-        flags: d[28],
-        terms: d[29],
+        from: address(8),
+        to: address(33),
+        amount: u64(d, at(0) + 1),
+        memo: d.subarray(at(1), at(2)).toString("utf8"),
+        data: d.subarray(at(2)),
+        flags: d[70],
+        terms: d[71],
     };
 };
 // An account's name as the chain's number (rust/psibase_names; the same arithmetic as the chain's).
@@ -1038,8 +1039,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // 1. tokens.transfer from the user's own balance into the user's own fuel, as the check pins it.
                 const refill = transferArgs(actions[0].data);
                 expect(actions[0].service === TOKENS && actions[0].method === METHOD.transfer, `the first action is ${told(actions[0], A)}`);
-                expect(refill.from.trustee === ME && refill.from.beneficiary === ME && refill.from.kind === 0 && refill.from.tag === "", `it is not from the user's own balance: ${JSON.stringify(refill.from, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
-                expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 31 && refill.to.tag === "", "it is not to the user's own fuel");
+                expect(refill.from.trustee === ME && refill.from.beneficiary === ME && refill.from.kind === 0 && refill.from.tag === 0n, `it is not from the user's own balance: ${JSON.stringify(refill.from, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
+                expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 31 && refill.to.tag === 0n, "it is not to the user's own fuel");
                 expect(refill.token === low.token && refill.memo === "Refilling resource buffer" && refill.data.length === 0 && refill.flags === 0, `the refill is ${told(actions[0], A)}, token ${refill.token}`);
                 // Exactly what is missing to the level chosen on this device: neither the chain's row nor the initial amount.
                 expect(refill.amount === BigInt(lowAt) - BigInt(low.balance), `the refill of ${refill.amount} is not what is missing to the level ${lowAt} from ${low.balance}`);
@@ -1253,8 +1254,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             }
             // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens-demo/fuel.sh).
             const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-            const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-            const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "" };
+            const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "0" };
+            const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "0" };
             P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
             P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client/client-plugin.wasm"]);
             const served = await context.request.get(`https://${app}.${root}/client/client-plugin.wasm`);
@@ -1662,8 +1663,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     // The verify flag, as a package's install sets it: setcode's own action (a development chain: its account
                     // signs with no key). On a chain that bills, its sender pays: fuel for it from the treasury first, as the shop got.
                     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-                    const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 31, tag: "" };
+                    const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "0" };
+                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 31, tag: "0" };
                     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
                     P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
                 }

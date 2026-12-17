@@ -210,8 +210,9 @@ pub struct PaidFrom {
     /// Who holds it for the user; the user themself for a sub-account.
     pub trustee: String,
     pub kind: u8,
-    /// Empty, or 32 hex digits.
-    pub tag: String,
+    /// The address's tag, a number; 0 for none (the wallet's
+    /// `Address::tag`, as it gave it).
+    pub tag: u64,
 }
 
 /// One place a token can be paid from, as the wallet told the bridge

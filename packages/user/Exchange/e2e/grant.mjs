@@ -254,8 +254,8 @@ const toast = () => text("#toast");
 // ---------------------------------------------------------------------
 // G0: what the chain needs (the command line; no page)
 
-const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
-const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "" });
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
+const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "0" });
 const q = (value) => ({ value });
 const tokens = (sender, method, data) => ({ sender, service: "tokens", method, data });
 const transfer = (sender, token, from, to, units, memo = "test") => tokens(sender, "transfer", { token_id: token, from, to, amount: q(units), memo, data: "", flags: 0, terms: 0 });
@@ -279,7 +279,8 @@ const set = await step("G0", "the chain has what the walk needs: a maker, three 
     must(t1 > 0 && t2 > 0 && t3 > 0, `the tokens were not made: ${t1}, ${t2}, ${t3}`);
     cli.push([t1, t2, t3].map((token) => tokens(MAKER, "mint", { token_id: token, amount: q(10 ** 12), memo: "test" })));
     // Firm tokens (the issuer gives up taking, freezing and cancelling), as the exchange's own test makes them.
-    cli.push([t1, t2, t3].flatMap((token) => [0, 1, 2].map((index) => tokens(MAKER, "setTokenConf", { token_id: token, index, enabled: true }))));
+    // (The three settings by their bit values, 1 | 2 | 4, in one action a token.)
+    cli.push([t1, t2, t3].map((token) => tokens(MAKER, "setTokenConf", { token_id: token, setting: 7 })));
     cli.push([t1, t2, t3, PSI].map((token) => exchange(MAKER, "offer", { token })));
     cli.push([
         transfer(MAKER, t1, own(MAKER), trading(MAKER), 5 * 10 ** 9, "deposit"),

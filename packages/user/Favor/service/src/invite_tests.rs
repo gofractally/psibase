@@ -20,7 +20,7 @@ use psibase::services::credentials::CREDENTIAL_SENDER;
 use psibase::services::invite::{self, InvPayload, Wrapper as Invite};
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{
-    self, Address, AddressRow, Wrapper as Tokens, KIND_PENDING, STATE_ACCEPT,
+    self, Address, AddressRow, Kind, Wrapper as Tokens, STATE_ACCEPT,
 };
 use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
 use psibase::tester::PRODUCER_ACCOUNT;
@@ -163,8 +163,8 @@ impl World {
                     Quantity::new(amount),
                     "".into(),
                     vec![],
-                    0,
-                    0,
+                    tokens::TransferFlags::NONE,
+                    tokens::Terms::NONE,
                 )
                 .get()
                 .unwrap()
@@ -234,7 +234,7 @@ impl World {
         self.chain.select_chain();
         let mut range = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
         range.extend_from_slice(&psio::to_key(&0u8));
-        range.extend_from_slice(&psio::to_key(&(account, self.token, INVITE, KIND_PENDING)));
+        range.extend_from_slice(&psio::to_key(&(account, self.token, INVITE, Kind::WAITING)));
         // The handle is the range: a key is what follows it, and the
         // handle's end is the range's end.
         let handle = KvHandle::new(DbId::Service, &range, KvMode::Read);
@@ -274,8 +274,8 @@ impl World {
                 Quantity::new(amount),
                 "".into(),
                 vec![],
-                0,
-                0,
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
             )
             .get()
             .unwrap();
@@ -563,7 +563,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
             waits[0].kind,
             waits[0].amount
         ),
-        (INVITE, newcomer, KIND_PENDING, GIFT)
+        (INVITE, newcomer, Kind::WAITING.value(), GIFT)
     );
 
     // THE FAVOR: an ordinary line in PSI, the inviter's limit 200, the
@@ -606,8 +606,8 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     let claim = Address {
         trustee: waits[0].trustee,
         beneficiary: waits[0].beneficiary,
-        kind: waits[0].kind,
-        tag: psibase::services::tokens::Tag(waits[0].tag),
+        kind: tokens::Kind(waits[0].kind),
+        tag: tokens::Tag(waits[0].tag),
     };
     let first = w.push(
         vec![
@@ -619,8 +619,8 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
                 Quantity::new(GIFT),
                 "".into(),
                 vec![],
-                0,
-                0,
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
             ),
             Wrapper::pack_from(newcomer).set_line(
                 INVITER,
@@ -662,8 +662,8 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
             Quantity::new(PSI),
             "".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )],
         &[&active],
     );
@@ -801,8 +801,8 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
             Quantity::new(2 * (FUEL + GIFT)),
             "".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .get()?;
     assert_eq!(start - w.balance(INVITER), 2 * w.cost);
@@ -2068,8 +2068,8 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
     let claim = Address {
         trustee: waits[0].trustee,
         beneficiary: waits[0].beneficiary,
-        kind: waits[0].kind,
-        tag: psibase::services::tokens::Tag(waits[0].tag),
+        kind: tokens::Kind(waits[0].kind),
+        tag: tokens::Tag(waits[0].tag),
     };
     let first = w.push(
         vec![
@@ -2081,8 +2081,8 @@ fn a_booted_default_set_signs_up_by_invite(set: &str) {
                 Quantity::new(GIFT),
                 "".into(),
                 vec![],
-                0,
-                0,
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
             ),
         ],
         &[&active],

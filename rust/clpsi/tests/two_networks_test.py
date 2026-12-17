@@ -204,7 +204,7 @@ def run(home):
     # Something to send: the network's own token, psi, as a new account is welcomed with.
     token = int(open(DIR['open'] + '/psi-token').read().strip())
     psibase('open', 'push', '-', stdin=json.dumps([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer', 'data': {
-        'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''}, 'to': {'trustee': alice, 'beneficiary': alice, 'kind': 0, 'tag': ''},
+        'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'}, 'to': {'trustee': alice, 'beneficiary': alice, 'kind': 0, 'tag': '0'},
         'amount': {'value': 1000000}, 'memo': 'for the test', 'data': '', 'flags': 0, 'terms': 0}}]))
 
     print('N1  one home, two networks')

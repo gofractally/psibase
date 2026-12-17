@@ -55,12 +55,12 @@ walk(json.load(sys.stdin))')
 [ -n "$TOKEN" ] || { echo "the chain has no network token: no fuel and no funds given" >&2; exit 1; }
 give() { # account, kind (31 fuel at vserver, 0 the account's own balance), amount, memo
     local trustee=$1; [ "$2" = 31 ] && trustee=vserver
-    printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},"to":{"trustee":"%s","beneficiary":"%s","kind":%s,"tag":""},"amount":{"value":%s},"memo":"%s","data":"","flags":0,"terms":0}}]' \
+    printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"%s","beneficiary":"%s","kind":%s,"tag":"0"},"amount":{"value":%s},"memo":"%s","data":"","flags":0,"terms":0}}]' \
         "$TOKEN" "$trustee" "$1" "$2" "$3" "$4" | push
 }
 
 lands() { # account: 1 when a transfer of the token to its balance would land (2: it would wait)
-    printf '[{"sender":"prod","service":"tokens","method":"canReceive","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},"to":{"trustee":"%s","beneficiary":"%s","kind":0,"tag":""}}}]' "$TOKEN" "$1" "$1" \
+    printf '[{"sender":"prod","service":"tokens","method":"canReceive","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"%s","beneficiary":"%s","kind":0,"tag":"0"}}}]' "$TOKEN" "$1" "$1" \
         | P push --trace json - 2>/dev/null | python3 -c '
 import json, sys
 def walk(x):

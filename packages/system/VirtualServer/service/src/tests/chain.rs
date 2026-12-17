@@ -310,8 +310,8 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
             1u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         ),
         "",
     );
@@ -595,8 +595,8 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
             amount.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
     };
     assert_error(withdraw(alice, 1), "");
@@ -648,8 +648,8 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
                 amount.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
     };
@@ -831,8 +831,8 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
                 purchase,
                 memo.clone(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             ));
             actions.push(Wrapper::pack_from(alice).refresh_res());
         }
@@ -844,8 +844,8 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
                 Quantity::from(1u64),
                 memo.clone(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             ));
         }
         let mut trx = Transaction {
@@ -917,8 +917,8 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
             500_0000u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     let before = fuel_of(&chain, alice).value;
@@ -1232,8 +1232,8 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             min_cost,
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     let inv_pubkey_der = pem::parse(public_key.trim())
@@ -1334,7 +1334,7 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
     let (alice, bob) = (account!("alice"), account!("bob"));
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     chain.finish_block();
-    let proven = |flags: u8| {
+    let proven = |flags: psibase::services::tokens::TransferFlags| {
         Tokens::push_from(&chain, alice).transfer(
             token,
             Address::own(alice),
@@ -1343,17 +1343,17 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
             "".into(),
             vec![],
             flags,
-            0,
+            psibase::services::tokens::Terms::NONE,
         )
     };
     // Without a merkle event, and with one (flag 1), twice in one block
     // and again in the next.
-    let plain = proven(0);
+    let plain = proven(psibase::services::tokens::TransferFlags::NONE);
     plain.get()?;
     // (Alice's first transaction took her escrow, and her credit row was
     // written on the system's account: not that one.)
     let before = super::helpers::records(&chain);
-    let plain = proven(0);
+    let plain = proven(psibase::services::tokens::TransferFlags::NONE);
     plain.get()?;
     // A TRANSACTION WITH NO MERKLE EVENT WRITES NOTHING ON THE SYSTEM'S
     // ACCOUNT for the tree: the tree's row keeps its size, so the budget
@@ -1363,7 +1363,7 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
         Vec::<i64>::new()
     );
     assert_eq!(super::helpers::stored_after(&plain.trace), 0);
-    let first = proven(1);
+    let first = proven(psibase::services::tokens::TransferFlags::PROVE);
     first.get()?;
     // With one, what the system writes for it is the tree's growth, and
     // well inside the budget (`Transact`, `merkleTreeBudget`).
@@ -1372,10 +1372,10 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
         (0..=4096).contains(&grown),
         "the tree grew by {grown} billed bytes"
     );
-    proven(1).get()?;
+    proven(psibase::services::tokens::TransferFlags::PROVE).get()?;
     chain.finish_block();
-    proven(1).get()?;
-    proven(0).get()?;
+    proven(psibase::services::tokens::TransferFlags::PROVE).get()?;
+    proven(psibase::services::tokens::TransferFlags::NONE).get()?;
     Ok(())
 }
 
@@ -1390,7 +1390,10 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
 fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    use psibase::services::tokens::{PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
+    use psibase::services::tokens::{Proxies, TokenSettings};
+    const UNRECALLABLE: TokenSettings = TokenSettings::UNRECALLABLE;
+    const UNFREEZABLE: TokenSettings = TokenSettings::UNFREEZABLE;
+    const UNCANCELLABLE: TokenSettings = TokenSettings::UNCANCELLABLE;
     let token = initial_setup(&chain)?;
     Wrapper::push(&chain).init().get()?;
     chain.finish_block();
@@ -1405,11 +1408,20 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
             .unwrap_or_default()
     };
     // EACH OF THE FOUR CHECKS, by a token that fails that one alone
-    // (settings: 0 unrecallable, 1 unfreezable, 2 uncancellable).
+    // (the settings unrecallable, unfreezable, uncancellable).
     for (given_up, says) in [
-        (&[1u8, 2][..], "the billing token must be unrecallable"),
-        (&[0, 2], "the billing token must be unfreezable"),
-        (&[0, 1], "the billing token must be uncancellable"),
+        (
+            &[UNFREEZABLE, UNCANCELLABLE][..],
+            "the billing token must be unrecallable",
+        ),
+        (
+            &[UNRECALLABLE, UNCANCELLABLE],
+            "the billing token must be unfreezable",
+        ),
+        (
+            &[UNRECALLABLE, UNFREEZABLE],
+            "the billing token must be uncancellable",
+        ),
         (&[], "the billing token must be unrecallable"),
     ] {
         let other = Tokens::push_from(&chain, issuer)
@@ -1417,7 +1429,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
             .get()?;
         for setting in given_up {
             Tokens::push_from(&chain, issuer)
-                .setTokenConf(other, *setting, true)
+                .setTokenConf(other, *setting)
                 .get()?;
         }
         let said = refused(other);
@@ -1432,8 +1444,8 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
         .createWith(
             precision(),
             1_000_000u64.into(),
-            TOKEN_ISSUER_SEES_ALL,
-            PROXY_TRANSFER,
+            TokenSettings::ISSUER_SEES_ALL,
+            Proxies::TRANSFER,
         )
         .get()?;
     let said = refused(proxied);
@@ -1444,7 +1456,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
     // Having given the proxy right up, and then the three rights, it is
     // a token like the first: nothing is left of what it could do.
     Tokens::push_from(&chain, issuer)
-        .giveUpProxy(proxied, PROXY_TRANSFER)
+        .giveUpProxy(proxied, Proxies::TRANSFER)
         .get()?;
     assert!(refused(proxied).contains("the billing token must be unrecallable"));
     // A token that does not exist; an account that does not; a sender
@@ -1493,8 +1505,8 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
                 1.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             ),
             "not authorized",
         );
@@ -1567,8 +1579,8 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(
             500_0000u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Tokens::push_from(&chain, alice)
@@ -1628,12 +1640,7 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
         )
         .get()?;
     a.mint(doomed, 1_000u64.into(), "".into()).get()?;
-    let row = |kind: u8| Address {
-        trustee: alice,
-        beneficiary: bob,
-        kind,
-        tag: psibase::services::tokens::Tag::NONE,
-    };
+    let row = |kind: u8| Address::held(alice, bob, kind);
     for kind in 16..32u8 {
         a.transfer(
             doomed,
@@ -1642,8 +1649,8 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
             10u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     }
@@ -1726,7 +1733,9 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
         (0, 8, 8)
     );
     let each = sizes(&gone_first)[0];
-    assert_eq!((each, psibase::storage_cost(each as u64, 0)), (96, 144));
+    // (An address row of the token service: a key of 40 bytes and a
+    // value of 40, billed 80 + 12 + 25.)
+    assert_eq!((each, psibase::storage_cost(each as u64, 0)), (80, 117));
     assert!(
         sizes(&gone_first)
             .iter()

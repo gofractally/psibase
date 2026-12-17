@@ -342,8 +342,8 @@ fn setup(chain: &Chain) -> Result<Mine<'_>, psibase::Error> {
         100_000.into(),
         memo(),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     )
     .get()?;
     let m = Wrapper::push_from(chain, MINING);
@@ -1099,8 +1099,8 @@ fn a_claim_pays_the_whole_amount_in_one_transfer_and_deletes_the_row(
             7.into(),
             memo(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     let one_transfer = m.events().1;
@@ -1215,8 +1215,8 @@ fn what_is_earned_never_exceeds_what_the_service_holds(
                 amount.into(),
                 memo(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
     };

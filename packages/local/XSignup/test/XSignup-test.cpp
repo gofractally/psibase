@@ -386,7 +386,7 @@ namespace
                           .to<Tokens>()
                           .transfer(token, TokensAddress::own(producer), std::move(to),
                                     Quantity{amount}, psibase::Memo{""},
-                                    std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0});
+                                    std::vector<std::uint8_t>{}, Tokens::TransferFlags{}, Tokens::Terms{});
          INFO(trace.trace().error.value_or(""));
          REQUIRE(trace.succeeded());
       }

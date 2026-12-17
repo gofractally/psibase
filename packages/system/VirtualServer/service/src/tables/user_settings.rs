@@ -18,13 +18,23 @@ struct ResourceRequirement {
 // (it runs well under the unit, a millisecond, and a transaction is billed
 // a whole unit at least); and, in BILLED bytes (gofractally/psibase#2437),
 // the one new row it makes: the receiver's row in the token service, a
-// key of 48 bytes and a value of 48, which the node counts as
-// 96 + 12 + 36 = 144 (gofractally/psibase#2509; it was 256, the least a
-// row was billed. Before that they were 113, 15 and 144: the network
-// figure was of an unsigned transfer, the CPU figure of a smaller unit,
-// the disk figure the row's key and value.)
+// key of 40 bytes and a value of 40, which the node counts as
+// `storage_cost(40, 40)` = 80 + 12 + 25 = 117 (gofractally/psibase#2509).
+// (The row was 48 + 48 and so 144 while an address's tag was two words;
+// before the curve it was 256, the least a row was billed. Before that
+// the three were 113, 15 and 144: the network figure was of an unsigned
+// transfer, the CPU figure of a smaller unit, the disk figure the row's
+// key and value.)
+
+/// The length of the key of an address row of the token service, as the
+/// node stores it: the service's account and the table's number, the
+/// index, then beneficiary, token, trustee, kind and the 64-bit tag.
+const TOKEN_ADDRESS_ROW_KEY: u64 = 40;
+/// The length of that row's value.
+const TOKEN_ADDRESS_ROW_VALUE: u64 = 40;
+
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
-    disk: 144,
+    disk: psibase::storage_cost(TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE),
     net: 228,
     cpu: 1,
 };

@@ -333,7 +333,7 @@ class Bench:
                 raise Exception('create %s: %s' % (name, (r.stdout + r.stderr)[-500:]))
 
         def address(trustee, beneficiary, kind):
-            return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
+            return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
         # Fuel: a tokens transfer of the billing token (psi, token 1 of
         # tokens on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
         fuel = int(a.fuel * 10000)

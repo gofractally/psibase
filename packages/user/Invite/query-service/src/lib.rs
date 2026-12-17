@@ -273,6 +273,7 @@ pub mod tokens_query {
     #[psibase::service(name = "tokens+1", dispatch = false)]
     #[allow(non_snake_case, unused_variables)]
     pub mod held {
+        use psibase::services::tokens::{Kind, Orders, Tag, Terms};
         use psibase::AccountNumber;
 
         #[derive(
@@ -290,12 +291,12 @@ pub mod tokens_query {
         pub struct HeldRow {
             pub token_id: u32,
             pub beneficiary: AccountNumber,
-            pub kind: u8,
+            pub kind: Kind,
             /// The address's tag; 0 for none.
-            pub tag: tokens::Tag,
+            pub tag: Tag,
             pub amount: u64,
-            pub terms: u8,
-            pub orders: u8,
+            pub terms: Terms,
+            pub orders: Orders,
         }
 
         #[derive(
@@ -313,8 +314,8 @@ pub mod tokens_query {
         pub struct HeldKey {
             pub token_id: u32,
             pub beneficiary: AccountNumber,
-            pub kind: u8,
-            pub tag: tokens::Tag,
+            pub kind: Kind,
+            pub tag: Tag,
         }
 
         #[derive(
@@ -801,20 +802,20 @@ mod service {
             let after = held::HeldKey {
                 token_id: gift.token,
                 beneficiary: gift.account,
-                kind: 0,
+                kind: tokens::Kind::NONE,
                 tag: tokens::Tag(u64::MAX),
             };
             let page = held::Wrapper::call().heldBy(invite::SERVICE, Some(after), 8);
             let waits = page.rows.into_iter().find(|row| {
                 row.token_id == gift.token
                     && row.beneficiary == gift.account
-                    && row.kind == tokens::KIND_PENDING
+                    && row.kind == tokens::Kind::WAITING
                     && row.amount == gift.gift.value
             })?;
             let from = tokens::Address {
                 trustee: invite::SERVICE,
                 beneficiary: gift.account,
-                kind: tokens::KIND_PENDING,
+                kind: tokens::Kind::WAITING,
                 tag: waits.tag,
             };
             let accept = tokens::Wrapper::pack_from(gift.account).accept(gift.token);
@@ -825,8 +826,8 @@ mod service {
                 Quantity::new(waits.amount),
                 "".to_string().try_into().ok()?,
                 vec![],
-                0,
-                0,
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
             );
             let precision = tokens::Wrapper::call()
                 .getToken(gift.token)

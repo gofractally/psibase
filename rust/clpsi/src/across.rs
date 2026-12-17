@@ -692,7 +692,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
         here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
     }
     let to = format!("{name}@{network}");
-    let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": "" } });
+    let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": 0 } });
     let mut receipt = None;
     for _ in 0..4 {
         match here.call("send_to", request.clone()).await {

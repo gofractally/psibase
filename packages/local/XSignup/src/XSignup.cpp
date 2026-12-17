@@ -1651,7 +1651,7 @@ namespace
       return actionAs(inviter, Tokens::service, "transfer",
                 psio::to_pssz(std::tuple{token, std::move(from), std::move(to_), Quantity{amount},
                                          psibase::Memo{}, std::vector<std::uint8_t>{},
-                                         std::uint8_t{0}, std::uint8_t{0}}));
+                                         Tokens::TransferFlags{}, Tokens::Terms{}}));
    }
 
    // THE TRANSACTION THAT MAKES AN INVITE, as the inviting account:

@@ -731,7 +731,7 @@ mod service {
         /// false, `open(token)` goes first in the same transaction.
         async fn opened(&self, token: u32) -> bool {
             tokens::Wrapper::call()
-                .getOffer(token, bridge::SERVICE, bridge_core::KIND_DEPOSIT)
+                .getOffer(token, bridge::SERVICE, tokens::Kind(bridge_core::KIND_DEPOSIT))
                 .is_some()
         }
 

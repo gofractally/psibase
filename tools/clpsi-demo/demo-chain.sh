@@ -55,7 +55,7 @@ push() { "$PSIBASE" push - "${API[@]}" > /dev/null; }
 # needs fuel to store its files (what the billing service, `vserver`,
 # holds for it under its own kind 31).
 for app in tokens profiles nft sites; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
     for file in client/client-plugin.wasm cli/cli.wasm; do
         [ -e "$MODULES/$app/$file" ] || continue
         "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null
@@ -74,7 +74,7 @@ for who in alice bob; do
     # (Fuel from the treasury, and 100 psi a producer releases from what
     # genesis holds: they wait for the account, as a payment to an account
     # that has not accepted psi does.)
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$who\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$who\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
     "$CLPSI" "${API[@]}" login "$who" > /dev/null
     echo "  $who: fuel, and 100 psi waiting from genesis; key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
 done

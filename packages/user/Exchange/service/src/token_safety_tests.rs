@@ -9,9 +9,7 @@ use crate::custody::{
     STATE_PROXIED,
 };
 use crate::ledger::PAUSED;
-use psibase::services::tokens::{
-    FROZEN, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL,
-};
+use psibase::services::tokens::{Orders, Proxies, Terms, TokenSettings, TransferFlags};
 
 trait Outcome {
     fn trace(&self) -> &psibase::TransactionTrace;
@@ -57,13 +55,13 @@ fn people(chain: &Chain) -> Result<(), Error> {
 /// A token the issuer may come to route to its own service (`may_proxy`),
 /// all of it minted. (Such a token keeps take, freeze and cancel, and its
 /// issuer sees all: the ledger's rule.)
-fn proxied_token(chain: &Chain, may_proxy: u8) -> Result<u32, Error> {
+fn proxied_token(chain: &Chain, may_proxy: Proxies) -> Result<u32, Error> {
     let t = Tokens::push_from(chain, account!("issuer"));
     let id = t
         .createWith(
             4.try_into().unwrap(),
             1_000_000_000_u64.into(),
-            TOKEN_ISSUER_SEES_ALL,
+            TokenSettings::ISSUER_SEES_ALL,
             may_proxy,
         )
         .get()?;
@@ -96,8 +94,17 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     let own_balance =
         |who: AccountNumber, token: u32| t(who).getBalance(token, who).get().unwrap().value;
     let transfer =
-        |who: AccountNumber, token: u32, from: Address, to: Address, n: u64, terms: u8| {
-            t(who).transfer(token, from, to, n.into(), "".into(), vec![], 0, terms)
+        |who: AccountNumber, token: u32, from: Address, to: Address, n: u64, terms: Terms| {
+            t(who).transfer(
+                token,
+                from,
+                to,
+                n.into(),
+                "".into(),
+                vec![],
+                TransferFlags::NONE,
+                terms,
+            )
         };
     let row = |who: AccountNumber, token: u32, address: Address| {
         t(who).getEscrow(token, address).get().unwrap()
@@ -112,7 +119,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
 
     // BEFORE THE EXCHANGE HOLDS THE TOKEN nobody deposits it.
     assert!(said(
-        &transfer(alice, base, Address::own(alice), funds_of(alice), 1_000, 0),
+        &transfer(alice, base, Address::own(alice), funds_of(alice), 1_000, Terms::NONE),
         "no such escrow, and the trustee does not offer one"
     ));
     Wrapper::push_from(&chain, bob).offer(base).get()?;
@@ -131,7 +138,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         Address::own(alice),
         funds_of(alice),
         600_000,
-        0,
+        Terms::NONE,
     )
     .get()?;
     let opened = row(alice, base, funds_of(alice));
@@ -142,7 +149,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
             opened.orders,
             opened.exists
         ),
-        (600_000, FUNDS_TERMS, 0, true)
+        (600_000, FUNDS_TERMS, Orders::NONE, true)
     );
     transfer(
         alice,
@@ -163,7 +170,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
             Address::own(alice),
             funds_of(alice),
             1,
-            FUNDS_TERMS | psibase::services::tokens::ANYONE_DEPOSITS
+            FUNDS_TERMS | Terms::ANYONE_DEPOSITS
         ),
         "the address's terms are not the terms the depositor expects"
     ));
@@ -180,23 +187,23 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     // NOBODY ELSE PAYS INTO IT (no third-party bit), opened or not.
     pay(&chain, bob, base, 1_000)?;
     assert!(said(
-        &transfer(bob, base, Address::own(bob), funds_of(alice), 1_000, 0),
+        &transfer(bob, base, Address::own(bob), funds_of(alice), 1_000, Terms::NONE),
         "the trustee has not opened this escrow to deposits"
     ));
     assert!(said(
-        &transfer(bob, base, Address::own(bob), funds_of(carol), 1_000, 0),
+        &transfer(bob, base, Address::own(bob), funds_of(carol), 1_000, Terms::NONE),
         "the trustee has not opened this escrow to deposits"
     ));
     // NOBODY ELSE TAKES FROM IT.
     assert!(
-        transfer(bob, base, funds_of(alice), Address::own(bob), 1, 0)
+        transfer(bob, base, funds_of(alice), Address::own(bob), 1, Terms::NONE)
             .trace
             .error
             .is_some()
     );
     // An account that has not accepted a token has none to deposit.
     assert!(
-        transfer(carol, base, Address::own(carol), funds_of(carol), 1, 0)
+        transfer(carol, base, Address::own(carol), funds_of(carol), 1, Terms::NONE)
             .trace
             .error
             .is_some()
@@ -229,7 +236,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         Address::own(alice),
         funds_of(alice),
         10_000_000,
-        0,
+        Terms::NONE,
     )
     .get()?;
     let market = Wrapper::push_from(&chain, alice)
@@ -245,13 +252,13 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     // user whose funds are in it, not a stranger.
     for who in [alice, bob] {
         assert!(
-            transfer(who, base, Address::own(who), book_of(market), 1, 0)
+            transfer(who, base, Address::own(who), book_of(market), 1, Terms::NONE)
                 .trace
                 .error
                 .is_some()
         );
         assert!(
-            transfer(who, base, book_of(market), Address::own(who), 1, 0)
+            transfer(who, base, book_of(market), Address::own(who), 1, Terms::NONE)
                 .trace
                 .error
                 .is_some()
@@ -272,7 +279,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         Address::own(carol),
         funds_of(carol),
         1_000_000,
-        0,
+        Terms::NONE,
     )
     .get()?;
     let (spent, got, _) = Wrapper::push_from(&chain, carol)
@@ -289,7 +296,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     // The ledger asks for her acceptance when she takes it to her own
     // balance, in its words. Nothing is lost meanwhile.
     assert!(said(
-        &transfer(carol, base, funds_of(carol), Address::own(carol), got, 0),
+        &transfer(carol, base, funds_of(carol), Address::own(carol), got, Terms::NONE),
         "the account has not accepted this token"
     ));
     assert_eq!(held(&chain, carol, base), got);
@@ -303,14 +310,14 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         funds_of(carol),
         Address::own(carol),
         got - 1,
-        0,
+        Terms::NONE,
     )
     .get()?;
     assert_eq!(
         (held(&chain, carol, base), own_balance(carol, base)),
         (1, got - 1)
     );
-    transfer(carol, base, funds_of(carol), Address::own(carol), 1, 0).get()?;
+    transfer(carol, base, funds_of(carol), Address::own(carol), 1, Terms::NONE).get()?;
     // The row stays at zero (a trading balance is kept when empty).
     let emptied = row(carol, base, funds_of(carol));
     assert_eq!((emptied.amount.value, emptied.exists), (0, true));
@@ -321,7 +328,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         funds_of(alice),
         Address::own(alice),
         500_001,
-        0
+        Terms::NONE
     )
     .trace
     .error
@@ -332,7 +339,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
         funds_of(alice),
         Address::own(alice),
         500_000,
-        0,
+        Terms::NONE,
     )
     .get()?;
     assert_eq!(own_balance(alice, base), 9_500_000);
@@ -379,11 +386,11 @@ fn any_token_that_is_not_cancelled_is_held_and_its_markets_have_margin(
     // Tokens that MAY come to be answered for by their issuer's service
     // (none is yet: this issuer has no service).
     for group in [
-        PROXY_TRANSFER,
-        PROXY_SET_UP,
-        PROXY_READ,
-        PROXY_ACCEPT,
-        PROXY_TRANSFER | PROXY_ACCEPT | PROXY_SET_UP | PROXY_READ,
+        Proxies::TRANSFER,
+        Proxies::SET_UP,
+        Proxies::READ,
+        Proxies::ACCEPT,
+        Proxies::TRANSFER | Proxies::ACCEPT | Proxies::SET_UP | Proxies::READ,
     ] {
         let token = proxied_token(&chain, group)?;
         fund(&chain, alice, token, 1_000_000)?;
@@ -399,12 +406,12 @@ fn any_token_that_is_not_cancelled_is_held_and_its_markets_have_margin(
         assert_eq!(market_row(&chain, market).margin_enabled, Some(true));
         assert_eq!(
             state_in(market, token),
-            if group & PROXY_TRANSFER != 0 {
+            if group.has(Proxies::TRANSFER) {
                 STATE_PROXIED
             } else {
                 0
             },
-            "group {group}"
+            "group {group:?}"
         );
         assert_eq!(state_in(market, firm), STATE_FIRM);
         Wrapper::push_from(&chain, alice)
@@ -429,9 +436,13 @@ fn any_token_that_is_not_cancelled_is_held_and_its_markets_have_margin(
         .lend(market, true, 100_000)
         .get()?;
     // The issuer gives its rights up: `assess`, by anybody, notes it.
-    for right in 0..3 {
+    for right in [
+        TokenSettings::UNRECALLABLE,
+        TokenSettings::UNFREEZABLE,
+        TokenSettings::UNCANCELLABLE,
+    ] {
         Tokens::push_from(&chain, account!("issuer"))
-            .setTokenConf(plain, right, true)
+            .setTokenConf(plain, right)
             .get()?;
     }
     assert_eq!(state_in(market, plain), 0);
@@ -464,10 +475,10 @@ fn a_token_whose_issuer_chooses_its_holders_is_held_once_the_exchange_is_approve
 ) -> Result<(), Error> {
     people(&chain)?;
     let (alice, issuer) = (account!("alice"), account!("issuer"));
-    let listed = proxied_token(&chain, PROXY_ACCEPT)?;
+    let listed = proxied_token(&chain, Proxies::ACCEPT)?;
     let t = Tokens::push_from(&chain, issuer);
     // The issuer chooses its holders (an allow-list: it has no service).
-    t.setProxies(listed, PROXY_ACCEPT).get()?;
+    t.setProxies(listed, Proxies::ACCEPT).get()?;
     let refused = Wrapper::push_from(&chain, alice).offer(listed);
     assert!(
         refused.trace.error.is_some(),
@@ -479,8 +490,8 @@ fn a_token_whose_issuer_chooses_its_holders_is_held_once_the_exchange_is_approve
             .get()?,
         None
     );
-    t.setHolder(listed, crate::SERVICE, 1).get()?;
-    t.setHolder(listed, alice, 1).get()?;
+    t.allowHolder(listed, crate::SERVICE).get()?;
+    t.allowHolder(listed, alice).get()?;
     Wrapper::push_from(&chain, alice).offer(listed).get()?;
     let quote = issue_token(&chain, 1_000_000_000, true, true)?;
     fund(&chain, alice, listed, 10_000_000)?;
@@ -512,7 +523,7 @@ fn a_firm_tokens_issuer_can_do_nothing_to_a_book(chain: Chain) -> Result<(), Err
         .error
         .is_some());
     assert!(t.cancel(f.base, 0).trace.error.is_some());
-    assert!(t.setProxies(f.base, PROXY_TRANSFER).trace.error.is_some());
+    assert!(t.setProxies(f.base, Proxies::TRANSFER).trace.error.is_some());
     assert_eq!(state(&chain), before);
     audit(&chain);
     Ok(())
@@ -559,8 +570,8 @@ fn pay_back(chain: &Chain, token: u32, market: u64, n: u64) -> Result<(), Error>
             n.into(),
             "paid back".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()
 }
@@ -787,14 +798,11 @@ fn a_frozen_book_row_suspends_the_market_and_keeps_its_payouts_until_it_is_unfro
         .get()?;
     let (earned_base, offered_quote) = partly_filled_bid(&chain, &f)?;
     freeze(&chain, f.base, book_of(f.market), true)?;
-    assert_ne!(
-        Tokens::push_from(&chain, crate::SERVICE)
-            .getEscrow(f.base, book_of(f.market))
-            .get()?
-            .orders
-            & FROZEN,
-        0
-    );
+    assert!(Tokens::push_from(&chain, crate::SERVICE)
+        .getEscrow(f.base, book_of(f.market))
+        .get()?
+        .orders
+        .has(Orders::FROZEN));
     commitments_are_refused(&chain, &f);
     assert_eq!(
         Wrapper::push_from(&chain, bob)
@@ -856,8 +864,8 @@ fn a_frozen_trading_balance_stops_its_owner_alone_and_not_its_other_token(
             1_u64.into(),
             "".into(),
             vec![],
-            0,
-            0
+            TransferFlags::NONE,
+            Terms::NONE
         ),
         "this address is frozen"
     ));
@@ -995,8 +1003,8 @@ fn a_proxied_tokens_refusal_fails_its_own_collect_and_leaves_the_other_token_pai
             600_u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()?;
     // A deposit is the user's own transfer: it needs nothing of the exchange.
@@ -1150,7 +1158,7 @@ fn graphql_says_what_a_token_is_whether_a_balance_is_open_and_what_is_owed(
     };
     // Tokens: a plain one, a firm one, one its issuer's service may answer for.
     let firm = issue_token(&chain, 1_000_000, true, true)?;
-    let run_by_issuer = proxied_token(&chain, PROXY_TRANSFER | PROXY_READ)?;
+    let run_by_issuer = proxied_token(&chain, Proxies::TRANSFER | Proxies::READ)?;
     let fields = "issuer firm settings proxies mayProxy refused cancelled";
     let reply = ask(None, &format!("{{a:token(id:{}){{{fields}}} b:token(id:{firm}){{{fields}}} c:token(id:{run_by_issuer}){{{fields}}}}}", f.base));
     assert_eq!(

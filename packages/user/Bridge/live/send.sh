@@ -65,7 +65,7 @@ ask() { # question: yes with YES=1, else asked
     [ "${YES:-}" = 1 ] && return 0
     local answer; read -r -p "$1 [y/N] " answer; [ "$answer" = y ] || [ "$answer" = Y ]
 }
-FROM='{"trustee":"","kind":0,"tag":""}'
+FROM='{"trustee":"","kind":0,"tag":0}'
 SEND="{\"token\":\"$TOKEN\",\"amount\":\"$AMOUNT\",\"to\":\"$TO\",\"days\":$DAYS,\"from\":$FROM}"
 
 # ---- 1. send, on this network ----

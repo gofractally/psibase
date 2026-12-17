@@ -84,7 +84,7 @@ use crate::custody::{
 };
 use crate::tables::tables::*;
 use exchange_core::claims::{part, written_down_is_due};
-use psibase::services::tokens::{Wrapper as Tokens, FROZEN};
+use psibase::services::tokens::{Orders, TransferFlags, Wrapper as Tokens};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,7 +155,7 @@ pub fn look(market: u64, token: u32) -> Look {
         (0, false)
     } else {
         let row = Tokens::call().getEscrow(token, book_of(market));
-        (row.amount.value, row.orders & FROZEN != 0)
+        (row.amount.value, row.orders.has(Orders::FROZEN))
     };
     let found = Look {
         owed: e.balance,
@@ -232,7 +232,7 @@ pub type Moved = Vec<(AccountNumber, u32, i128)>;
 pub type Held = Vec<(AccountNumber, u64, u32, u64, u64)>;
 
 fn frozen_for(user: AccountNumber, token: u32) -> bool {
-    Tokens::call().getEscrow(token, funds_of(user)).orders & FROZEN != 0
+    Tokens::call().getEscrow(token, funds_of(user)).orders.has(Orders::FROZEN)
 }
 
 fn pay(user: AccountNumber, market: u64, token: u32, amount: u64) {
@@ -243,7 +243,7 @@ fn pay(user: AccountNumber, market: u64, token: u32, amount: u64) {
         amount.into(),
         "exchange settlement".into(),
         vec![],
-        0,
+        TransferFlags::NONE,
         FUNDS_TERMS,
     );
 }
@@ -314,7 +314,7 @@ pub fn settle() -> (Moved, Held) {
                         amount.into(),
                         "exchange commitment".into(),
                         vec![],
-                        0,
+                        TransferFlags::NONE,
                         BOOK_TERMS,
                     );
                     moved.push((account, token, net));

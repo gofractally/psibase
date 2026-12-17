@@ -1010,7 +1010,7 @@ impl ApiHandler for Bridge {
                     trustee: trustee.to_lowercase(),
                     beneficiary: user.to_string(),
                     kind: from.kind,
-                    tag: from.tag.trim().to_lowercase(),
+                    tag: from.tag,
                     name: String::new(),
                 },
             };
@@ -1308,7 +1308,7 @@ impl ApiHandler for Bridge {
                 .map(|source| {
                     let ours = source.from.trustee == logic::BRIDGE
                         && source.from.kind == api::KIND_DEPOSIT
-                        && source.from.tag.is_empty();
+                        && source.from.tag == 0;
                     api::Source {
                         what: if ours {
                             "bridge".to_string()

@@ -817,8 +817,8 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
                 amount.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
     };
@@ -940,8 +940,8 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
         5.into(),
         "".into(),
         vec![],
-        1,
-        0,
+        psibase::services::tokens::TransferFlags::PROVE,
+        psibase::services::tokens::Terms::NONE,
     );
     proven.get()?;
     assert_eq!(token_calls(&proven.trace), Vec::<String>::new());

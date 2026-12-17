@@ -76,16 +76,16 @@ fn deposit(account: AccountNumber) -> Address {
     Address {
         trustee: BRIDGE,
         beneficiary: account,
-        kind: KIND_DEPOSIT,
-        tag: String::new(),
+        kind: tokens::Kind(KIND_DEPOSIT),
+        tag: tokens::Tag::NONE,
     }
 }
 fn the_pool() -> Address {
     Address {
         trustee: BRIDGE,
         beneficiary: BRIDGE,
-        kind: KIND_POOL,
-        tag: String::new(),
+        kind: tokens::Kind(KIND_POOL),
+        tag: tokens::Tag::NONE,
     }
 }
 
@@ -187,7 +187,12 @@ impl Net {
         let chain = &self.chains[on];
         let t = tokens::Wrapper::push_from(chain, issuer());
         let token = t
-            .createWith(Precision::new(2).unwrap(), MAX_ISSUED.into(), settings, 0)
+            .createWith(
+                Precision::new(2).unwrap(),
+                MAX_ISSUED.into(),
+                tokens::TokenSettings(settings),
+                tokens::Proxies::NONE,
+            )
             .get()
             .unwrap();
         t.mint(token, 300_000.into(), memo("")).get().unwrap();
@@ -202,8 +207,8 @@ impl Net {
                 100_000.into(),
                 memo(""),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
             .unwrap();
@@ -333,8 +338,8 @@ impl Net {
                     amount.into(),
                     memo("to send"),
                     vec![],
-                    0,
-                    0,
+                    psibase::services::tokens::TransferFlags::NONE,
+                    psibase::services::tokens::Terms::NONE,
                 ),
                 Wrapper::pack_from(user).send(token, amount.into(), id(to), receiver, 1),
             ],
@@ -545,8 +550,8 @@ impl Net {
             amount.into(),
             memo(""),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()
         .unwrap();

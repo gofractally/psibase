@@ -916,8 +916,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
             50_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Tokens::push_from(&chain, CAROL)
@@ -928,8 +928,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
             1_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Wrapper::push_from(&chain, ALICE)
@@ -951,8 +951,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 10_000.into(),
                 "".into(),
                 vec![],
-                0,
-                0
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE
             )
             .get()
             .is_err(),
@@ -972,8 +972,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
             10_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     assert_eq!((held(token, &at), own(BOB, token)), (10_000, 40_000));
@@ -988,8 +988,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 5.into(),
                 "".into(),
                 vec![],
-                0,
-                0
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE
             )
             .get()
             .is_err(),
@@ -1004,8 +1004,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 5.into(),
                 "".into(),
                 vec![],
-                0,
-                0
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE
             )
             .get()
             .is_err(),
@@ -1020,8 +1020,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 5.into(),
                 "".into(),
                 vec![],
-                0,
-                0
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE
             )
             .get()
             .is_err(),
@@ -1235,8 +1235,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
             1_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
@@ -1260,8 +1260,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
             9_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     assert_eq!(
@@ -1305,8 +1305,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
             2_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
@@ -1364,8 +1364,8 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 amount.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()?;
         Wrapper::push_from(&chain, payer)
@@ -1453,8 +1453,8 @@ fn a_host_that_returns(chain: psibase::Chain) -> Result<(), psibase::Error> {
             50_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Wrapper::push_from(&chain, HOSTS).setToken(token).get()?;
@@ -1522,8 +1522,8 @@ fn a_host_that_returns(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 10_000.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()?;
     }
@@ -1698,8 +1698,8 @@ fn the_accounts_cap(chain: psibase::Chain) -> Result<(), psibase::Error> {
             50_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     Wrapper::push_from(&chain, ALICE)
@@ -1736,8 +1736,8 @@ fn the_accounts_cap(chain: psibase::Chain) -> Result<(), psibase::Error> {
             30_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     assert!(error!(claim(1)).contains("set no cap for this host: nothing may be drawn"));

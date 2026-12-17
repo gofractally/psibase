@@ -51,12 +51,11 @@ fn memo_of(text: &str) -> Memo {
 
 /// `{bridge, user, 16}`: what the bridge holds for an account.
 pub fn deposit(user: AccountNumber) -> Address {
-    Address {
-        trustee: AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"),
-        beneficiary: user,
-        kind: KIND_DEPOSIT,
-        tag: String::new(),
-    }
+    Address::held(
+        AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"),
+        user,
+        KIND_DEPOSIT,
+    )
 }
 
 /// `bridge.open(token)`: once for a token of this chain, before its first deposit.
@@ -73,8 +72,8 @@ pub fn into_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
         Quantity::new(units),
         memo_of(memo::TO_SEND),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     ))
 }
 
@@ -107,8 +106,8 @@ pub fn out_of_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
         Quantity::new(units),
         memo_of(memo::RECEIVED),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     ))
 }
 

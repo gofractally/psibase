@@ -11,7 +11,9 @@ use bridge_core::{
     Tid, TokenInfo, Totals, Wrapped,
 };
 use psibase::services::token_types::{Precision, TokenName};
-use psibase::services::tokens::{Address, Wrapper as Tokens};
+use psibase::services::tokens::{
+    Address, Kind, Orders, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
+};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use relay::core::{CheckpointClaim, EventsClaim};
 use relay::Record;
@@ -40,12 +42,7 @@ fn n(a: Account) -> AccountNumber {
 }
 
 pub fn address(a: &Addr) -> Address {
-    Address {
-        trustee: n(a.trustee),
-        beneficiary: n(a.beneficiary),
-        kind: a.kind,
-        tag: psibase::services::tokens::Tag(a.tag),
-    }
+    Address::tagged(n(a.trustee), n(a.beneficiary), a.kind, a.tag)
 }
 
 fn memo(text: &str) -> psibase::Memo {
@@ -293,7 +290,7 @@ impl Chain for OnChain {
         Tokens::call().getToken(token).map(|t| TokenInfo {
             issuer: t.issuer.value,
             precision: t.precision,
-            flags: t.flags,
+            flags: t.flags.bits(),
             max_issued: t.max_issued,
             issued: t.issued,
             cancelled: t.cancelled != 0,
@@ -322,7 +319,7 @@ impl Chain for OnChain {
         Ok(())
     }
     fn set_offer(&mut self, token: Tid, kind: u8, terms: u8) -> Result<()> {
-        Tokens::call().setOffer(token, kind, Some(terms));
+        Tokens::call().setOffer(token, Kind(kind), Some(Terms(terms)));
         Ok(())
     }
     fn create(&mut self, precision: u8, max_issued: Amount, flags: u8) -> Result<Tid> {
@@ -330,8 +327,8 @@ impl Chain for OnChain {
         Ok(Tokens::call().createWith(
             Precision::new(precision).unwrap(),
             max_issued.into(),
-            flags,
-            0,
+            TokenSettings(flags),
+            Proxies::NONE,
         ))
     }
     fn mint(&mut self, token: Tid, amount: Amount, text: &str) -> Result<()> {
@@ -342,7 +339,7 @@ impl Chain for OnChain {
         let row = Tokens::call().getEscrow(token, address(addr));
         Ok(Look {
             amount: row.amount.value,
-            frozen: row.orders & psibase::services::tokens::FROZEN != 0,
+            frozen: row.orders.has(Orders::FROZEN),
         })
     }
     fn transfer(
@@ -361,8 +358,8 @@ impl Chain for OnChain {
             amount.into(),
             memo(text),
             vec![],
-            0,
-            terms,
+            TransferFlags::NONE,
+            Terms(terms),
         );
         Ok(())
     }

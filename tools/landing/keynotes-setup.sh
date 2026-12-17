@@ -61,7 +61,7 @@ push() {  # push <what it is, for the message>: one transaction, read from stand
 
 # 1. Fuel: 100 psi each, from the producer's balance, as the boot funds the sign-up's account.
 for account in $APPS appstore; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$account\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":1000000},\"memo\":\"\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" |
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$account\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":1000000},\"memo\":\"\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" |
         push "fuel for $account"
     echo "$account: given fuel"
 done

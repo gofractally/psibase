@@ -805,7 +805,7 @@ impl Host {
                             trustee: "bridge".to_string(),
                             beneficiary: self.user.clone(),
                             kind: 16,
-                            tag: String::new(),
+                            tag: 0,
                             name: String::new()
                         },
                         "from: what the bridge holds for the user"
@@ -816,7 +816,7 @@ impl Host {
                             trustee: self.user.clone(),
                             beneficiary: self.user.clone(),
                             kind: 0,
-                            tag: String::new(),
+                            tag: 0,
                             name: String::new()
                         },
                         "to: the user's own balance, and nowhere else"
@@ -839,8 +839,8 @@ impl Host {
                             let from = Address {
                                 trustee: bridge,
                                 beneficiary: me,
-                                kind: 16,
-                                tag: String::new(),
+                                kind: psibase::services::tokens::Kind(16),
+                                tag: psibase::services::tokens::Tag::NONE,
                             };
                             let action = Tokens::pack().transfer(
                                 a.token,
@@ -849,8 +849,8 @@ impl Host {
                                 Quantity::new(units),
                                 Memo::new(a.memo).unwrap(),
                                 vec![],
-                                0,
-                                0,
+                                psibase::services::tokens::TransferFlags::NONE,
+                                psibase::services::tokens::Terms::NONE,
                             );
                             self.open.get_mut(&a.tx).unwrap().push(Act {
                                 service: "tokens".to_string(),
@@ -870,7 +870,7 @@ impl Host {
                         trustee: "bridge".to_string(),
                         beneficiary: self.user.clone(),
                         kind: 16,
-                        tag: String::new(),
+                        tag: 0,
                         name: String::new()
                     },
                     "to: what the bridge holds for the user"
@@ -893,8 +893,8 @@ impl Host {
                         let to = Address {
                             trustee: bridge,
                             beneficiary: me,
-                            kind: a.to.kind,
-                            tag: String::new(),
+                            kind: psibase::services::tokens::Kind(a.to.kind),
+                            tag: psibase::services::tokens::Tag::NONE,
                         };
                         let action = Tokens::pack().transfer(
                             a.token,
@@ -903,8 +903,8 @@ impl Host {
                             Quantity::new(units),
                             Memo::new(a.memo).unwrap(),
                             vec![],
-                            0,
-                            0,
+                            psibase::services::tokens::TransferFlags::NONE,
+                            psibase::services::tokens::Terms::NONE,
                         );
                         self.open.get_mut(&a.tx).unwrap().push(Act {
                             service: "tokens".to_string(),
@@ -1670,7 +1670,7 @@ impl Host {
                 trustee: trustee.to_string(),
                 beneficiary: self.user.clone(),
                 kind: from.kind,
-                tag: from.tag.clone(),
+                tag: from.tag,
                 name: String::new(),
             },
         };
@@ -4424,15 +4424,16 @@ fn a_no_in_the_wallet_to_a_take_is_said_once_and_it_stays_held_by_the_bridge() {
 #[test]
 fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
     let mut host = Host::start();
-    let rent = "72656e74000000000000000000000000".to_string();
-    let wallets = |what: &str, trustee: &str, kind: u8, tag: &str, name: &str, amount: &str| {
+    // (The tag of the sub-account named `rent`: the name's code.)
+    let rent = tokens_client_api::tag_of_name("rent").unwrap();
+    let wallets = |what: &str, trustee: &str, kind: u8, tag: u64, name: &str, amount: &str| {
         tokens_client_api::Source {
             what: what.to_string(),
             from: tokens_client_api::Address {
                 trustee: trustee.to_string(),
                 beneficiary: "alice".to_string(),
                 kind,
-                tag: tag.to_string(),
+                tag,
                 name: name.to_string(),
             },
             name: name.to_string(),
@@ -4450,14 +4451,14 @@ fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
     host.sources = vec![
         (
             7,
-            wallets("sub-account", "alice", 16, &rent, "rent", "40.00"),
+            wallets("sub-account", "alice", 16, rent, "rent", "40.00"),
         ),
-        (7, wallets("holding", "shop", 20, "", "", "2.50")),
+        (7, wallets("holding", "shop", 20, 0, "", "2.50")),
         // What the bridge itself already holds for her to send: said as that.
-        (7, wallets("holding", "bridge", 16, "", "", "3.00")),
+        (7, wallets("holding", "bridge", 16, 0, "", "3.00")),
         (
             8,
-            wallets("sub-account", "alice", 17, &rent, "rent", "9.00"),
+            wallets("sub-account", "alice", 17, rent, "rent", "9.00"),
         ),
     ];
     let listed = host.sendable().unwrap();
@@ -4504,7 +4505,8 @@ fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
 fn a_send_is_paid_from_the_place_named_and_what_the_bridge_already_holds_is_sent_without_the_wallet(
 ) {
     let mut host = Host::start();
-    let rent = "72656e74000000000000000000000000".to_string();
+    // (The tag of the sub-account named `rent`: the name's code.)
+    let rent = tokens_client_api::tag_of_name("rent").unwrap();
     // FROM A SUB-ACCOUNT: the wallet is asked to move it from there (the played wallet checks `from`).
     host.send_from(
         "cfe",
@@ -4530,7 +4532,7 @@ fn a_send_is_paid_from_the_place_named_and_what_the_bridge_already_holds_is_sent
         PaidFrom {
             trustee: "bridge".to_string(),
             kind: 16,
-            tag: String::new(),
+            tag: 0,
         },
     )
     .unwrap();

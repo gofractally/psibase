@@ -15,10 +15,7 @@
 //!   own balance too, counted per receiver.
 
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens::{
-    self, Address, Wrapper as Tokens, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO,
-    TRUSTEE_WITHDRAWS,
-};
+use psibase::services::tokens::{self, Address, Kind, Terms, TransferFlags, Wrapper as Tokens};
 use psibase::services::virtual_server::{
     commission_address, fees_address, fuel_address, KIND_COMMISSION, KIND_FEES, KIND_FUEL,
     KIND_RESERVE,
@@ -30,29 +27,33 @@ use psibase::{AccountNumber, ServiceWrapper};
 /// empty (so settlement never frees or allocates a row) and it is drawn
 /// on in part. The token service knows nothing of fuel: these are ordinary
 /// terms of an escrow kind of this service's own (`KIND_FUEL`).
-pub const FUEL_TERMS: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO;
+pub const FUEL_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS
+    .with(Terms::ANYONE_DEPOSITS)
+    .with(Terms::KEEP_ZERO);
 
 /// A named reserve of fuel: as fuel, but gone when it is empty. There is
 /// one per credential, and a used-up one leaves no row behind.
-pub const RESERVE_TERMS: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS;
+pub const RESERVE_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS.with(Terms::ANYONE_DEPOSITS);
 
 /// The fee receiver's fees: this service pays in; the receiver withdraws,
 /// in part if it likes; kept when empty, so that once it is open paying
 /// into it allocates nothing.
-pub const FEES_TERMS: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO;
+pub const FEES_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS
+    .with(Terms::BENEFICIARY_WITHDRAWS)
+    .with(Terms::KEEP_ZERO);
 
 /// An inviter's commission, the half paid in tokens it can spend, where
 /// its balance would not take the payment at once: this service pays in;
 /// the inviter withdraws, in part if it likes; kept when empty.
-pub const COMMISSION_TERMS: u8 = BENEFICIARY_WITHDRAWS | KEEP_ZERO;
+pub const COMMISSION_TERMS: Terms = Terms::BENEFICIARY_WITHDRAWS.with(Terms::KEEP_ZERO);
 
 /// Every kind of escrow this service offers, with its terms.
-pub fn offers() -> Vec<(u8, u8)> {
+pub fn offers() -> Vec<(Kind, Terms)> {
     vec![
-        (KIND_FUEL, FUEL_TERMS),
-        (KIND_RESERVE, RESERVE_TERMS),
-        (KIND_FEES, FEES_TERMS),
-        (KIND_COMMISSION, COMMISSION_TERMS),
+        (Kind(KIND_FUEL), FUEL_TERMS),
+        (Kind(KIND_RESERVE), RESERVE_TERMS),
+        (Kind(KIND_FEES), FEES_TERMS),
+        (Kind(KIND_COMMISSION), COMMISSION_TERMS),
     ]
 }
 
@@ -150,7 +151,7 @@ pub fn transfer(token: u32, from: Address, to: Address, amount: u64) {
         Quantity::new(amount),
         "".into(),
         Vec::new(),
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     );
 }

@@ -69,8 +69,8 @@ fn deposit(account: AccountNumber) -> Address {
     Address {
         trustee: BRIDGE,
         beneficiary: account,
-        kind: KIND_DEPOSIT,
-        tag: String::new(),
+        kind: tokens::Kind(KIND_DEPOSIT),
+        tag: tokens::Tag::NONE,
     }
 }
 
@@ -215,8 +215,8 @@ impl Net {
             .createWith(
                 Precision::new(2).unwrap(),
                 MAX_ISSUED.into(),
-                bridge_core::WRAPPED_FLAGS,
-                0,
+                tokens::TokenSettings(bridge_core::WRAPPED_FLAGS),
+                tokens::Proxies::NONE,
             )
             .get()
             .unwrap();
@@ -232,8 +232,8 @@ impl Net {
                 100_000.into(),
                 memo(""),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
             .unwrap();
@@ -438,8 +438,8 @@ impl Net {
                 amount.into(),
                 memo("to send"),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             ));
         }
         actions.push(Wrapper::pack_from(user).send(token, amount.into(), self.id(to), receiver, 1));
@@ -777,8 +777,8 @@ fn there_and_back_through_the_real_relay(_chain: psibase::Chain) -> Result<(), p
                 1000.into(),
                 memo(""),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             ),
         ],
     )

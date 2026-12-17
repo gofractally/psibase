@@ -1227,7 +1227,7 @@ class Node(API):
         without the Genesis package), bob accepts it and takes payments of
         it at once, and each ends with `amount` of it.
         '''
-        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
+        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": "0"}
         # One transaction: each action needs what the one before it did.
         actions = [Action(sender, 'tokens', method, data) for sender, method, data in [
             ('alice', 'create', {"precision": 4, "max_issued": {"value": 1000000000000000}}),

@@ -4138,8 +4138,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
             5_000_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()
         .unwrap();
@@ -4163,8 +4163,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
             paid.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()
         .unwrap();
@@ -4268,8 +4268,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
                 amount.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
             .unwrap();

@@ -15,8 +15,8 @@ describe("an action's arguments, read with the schema its service publishes", ()
             shown: true,
             arguments: [
                 { name: "token_id", value: "1" },
-                { name: "from", value: 'trustee: alice, beneficiary: alice, kind: 0, tag: ""' },
-                { name: "to", value: 'trustee: bob, beneficiary: bob, kind: 0, tag: ""' },
+                { name: "from", value: 'trustee: alice, beneficiary: alice, kind: 0, tag: 0' },
+                { name: "to", value: 'trustee: bob, beneficiary: bob, kind: 0, tag: 0' },
                 { name: "amount", value: "18446744073709551615" },
                 { name: "memo", value: "rent for December" },
                 { name: "data", value: "18 bytes: 00112233445566778899aabbccddeeff…" },

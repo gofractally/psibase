@@ -24,8 +24,8 @@ BUILD=${BUILD:-$HOME/psibase-tokens-build}
 TOKEN=$(cat "$CHAIN/psi-token")
 "$BUILD/rust/release/psibase" push -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket" - <<JSON
 [{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":$TOKEN,
-  "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},
-  "to":{"trustee":"$TO","beneficiary":"$TO","kind":0,"tag":""},
+  "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},
+  "to":{"trustee":"$TO","beneficiary":"$TO","kind":0,"tag":"0"},
   "amount":{"value":${2:-1000000}},"memo":"from the treasury","data":"","flags":0,"terms":0}}]
 JSON
 echo "sent to $TO: it is in their balance if they take psi in automatically; otherwise it waits in their wallet until they accept it"

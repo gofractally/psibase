@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { STATE } from "./plugin";
+import { STATE, sameTag } from "./plugin";
 import {
     SIGN_IN,
     allowCommand,
@@ -198,7 +198,7 @@ describe("when the wallet needs the person", () => {
     it("what was entered is kept for the account, and read back once", () => {
         const held = new Map<string, string>();
         const kept = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
-        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" }, label: "cfe" };
+        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "8243122538396811264" }, label: "cfe" };
         keepDraft("alice", draft, 1000, kept);
         expect(takeDraft("bob", 2000, kept)).toBeNull();
         expect(takeDraft("alice", 2000, kept)).toEqual({ draft: { ...draft, again: false }, fresh: true });
@@ -207,6 +207,28 @@ describe("when the wallet needs the person", () => {
         expect(takeDraft("alice", 2000, kept)).toEqual({ draft: { ...draft, again: true }, fresh: true });
         held.set("bridge:send-draft:alice", "not json");
         expect(takeDraft("alice", 2000, kept)).toBeNull();
+    });
+    // THE FAULT this keeps out: a tag is a 64-bit number; read as a JS number it loses its last digits above 2^53
+    // and the send would be paid from another place (or from none).
+    it("the place it is paid from keeps its tag exact, in either form it crosses in; a tag that is no 64-bit number is no place", () => {
+        const held = new Map<string, string>();
+        const kept = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
+        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", label: "cfe" };
+        const through = (tag: unknown) => {
+            held.set("bridge:send-draft:alice", JSON.stringify({ ...draft, from: { trustee: "alice", kind: 16, tag }, at: 1000 }));
+            return takeDraft("alice", 2000, kept)!.draft.from;
+        };
+        // The largest, and the first a JS number does not hold: their digits, as they came.
+        expect(through("18446744073709551615")).toEqual({ trustee: "alice", kind: 16, tag: "18446744073709551615" });
+        expect(through("9007199254740993")).toEqual({ trustee: "alice", kind: 16, tag: "9007199254740993" });
+        expect(through(7)).toEqual({ trustee: "alice", kind: 16, tag: 7 });
+        expect(through("7")).toEqual({ trustee: "alice", kind: 16, tag: "7" });
+        expect(through(0)).toEqual({ trustee: "alice", kind: 16, tag: 0 });
+        // Not a tag: hex text, nothing, a fraction, a negative, more than 64 bits, a number that already lost digits.
+        for (const bad of ["72656e74000000000000000000000000", "", "07", "1.5", 1.5, -1, "18446744073709551616", 2 ** 53, null, undefined, {}])
+            expect(through(bad), String(bad)).toEqual({ trustee: "", kind: 0, tag: 0 });
+        expect(sameTag(7, "7")).toBe(true);
+        expect(sameTag("18446744073709551615", "18446744073709551614")).toBe(false);
     });
 });
 

@@ -15,7 +15,7 @@ import * as P from "@/lib/portal-words";
 import { TO_WORDS, leaveField, quietProps } from "@/lib/quiet";
 import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
-import { type BridgePlugin, type Network, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { type BridgePlugin, type Network, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting, sameTag } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
@@ -126,7 +126,7 @@ type Said = {
     need?: NeedsUser;
 };
 
-const samePlace = (a: PaidFrom, b: PaidFrom) => a.trustee === b.trustee && a.kind === b.kind && a.tag === b.tag;
+const samePlace = (a: PaidFrom, b: PaidFrom) => a.trustee === b.trustee && a.kind === b.kind && sameTag(a.tag, b.tag);
 /** A proof is asked for again this often, and for this long, while this chain cannot give it yet. */
 const RETRY_SECONDS = 2;
 const MAX_WAIT_SECONDS = 60;

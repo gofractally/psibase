@@ -15,8 +15,8 @@ TO=${3:?usage: fuel.sh <build-dir> <chain-dir> <account> [amount]}
 TOKEN=$(cat "$DIR/psi-token")
 "$BUILD/rust/release/psibase" push -a "http://${PSIBASE_HOST:?PSIBASE_HOST}/" --proxy "unix:$DIR/socket" - > /dev/null <<JSON
 [{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":$TOKEN,
-  "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},
-  "to":{"trustee":"vserver","beneficiary":"$TO","kind":31,"tag":""},
+  "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},
+  "to":{"trustee":"vserver","beneficiary":"$TO","kind":31,"tag":"0"},
   "amount":{"value":${4:-1000000000}},"memo":"fuel from the treasury","data":"","flags":0,"terms":0}}]
 JSON
 echo "$TO has more fuel"

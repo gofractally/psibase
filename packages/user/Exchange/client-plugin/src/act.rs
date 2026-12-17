@@ -42,7 +42,7 @@ pub struct WalletAddress {
     pub trustee: String,
     pub beneficiary: String,
     pub kind: u8,
-    pub tag: String,
+    pub tag: u64,
     pub name: String,
 }
 

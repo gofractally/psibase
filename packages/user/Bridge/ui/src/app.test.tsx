@@ -1122,7 +1122,8 @@ describe("the token to send", () => {
         expect((one("send-to") as HTMLInputElement).value).toBe("");
     });
     it("is paid from the balance unless the person chooses another place the wallet lists: asked only where there is more than the balance", async () => {
-        const rent = { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" };
+        // (A tag above 2^53 crosses as its decimal digits, and is handed back as it came.)
+        const rent = { trustee: "alice", kind: 16, tag: "8243122538396811264" };
         const plugin = withTokens();
         plugin.tokens = [
             {
@@ -1130,8 +1131,8 @@ describe("the token to send", () => {
                 sources: [
                     { what: "balance", from: OWN, name: "", amount: "120.00", whole_only: false },
                     { what: "sub-account", from: rent, name: "rent", amount: "40.00", whole_only: false },
-                    { what: "holding", from: { trustee: "shop", kind: 20, tag: "" }, name: "", amount: "2.50", whole_only: true },
-                    { what: "bridge", from: { trustee: "bridge", kind: 16, tag: "" }, name: "", amount: "3.00", whole_only: false },
+                    { what: "holding", from: { trustee: "shop", kind: 20, tag: 0 }, name: "", amount: "2.50", whole_only: true },
+                    { what: "bridge", from: { trustee: "bridge", kind: 16, tag: 0 }, name: "", amount: "3.00", whole_only: false },
                 ],
             },
             TOKENS[2],

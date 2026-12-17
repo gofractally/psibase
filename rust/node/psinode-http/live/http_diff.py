@@ -179,7 +179,7 @@ GRAPHQL = {
     'accounts': ['{ getAccount(accountName: "alice") { accountNum authService } }',
                  '{ getAccount(accountName: "nobodyhere") { accountNum } }'],
     SERVICE: ['{ token(tokenId: 1) { id precision } }',
-              '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }',
+              '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }',
               '{ nosuchfield }', '{ token(tokenId: 1) { id '],
     'producers': ['query { producers { name } nextProducers { name } }'],
     'explorer': ['{ blocks(last: 3) { edges { node { header { blockNum previous producer } } } } }',
@@ -541,7 +541,7 @@ def transactions(capture, b):
         return b.pack_signed_transaction(t)
 
     def own(account):
-        return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+        return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '0'}
 
     key = {'service': 'verify-k1', 'rawData': '00' * 33}
     nosuch = psibase.Action('alice', SERVICE, 'nosuchmethod', rawData=b'')

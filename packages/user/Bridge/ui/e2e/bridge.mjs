@@ -794,8 +794,8 @@ const sendWithoutBrowser = async () => {
     if (!SEND_AS || !PSIBASE || !DIR_A) throw new Error("nothing sends: name SEND_AS (an account on chain A that posts without a key and holds SEND_TOKEN), PSIBASE (the psibase program) and DIR_A (chain A's directory, with its socket)");
     const query = (service, text) => ask(rootA, service, text);
     const seq = Number((await query("relay", `sent(toChain: "${idB}")`)).sent ?? 0);
-    const own = { trustee: SEND_AS, beneficiary: SEND_AS, kind: 0, tag: "" };
-    const held = { trustee: "bridge", beneficiary: SEND_AS, kind: 16, tag: "" };
+    const own = { trustee: SEND_AS, beneficiary: SEND_AS, kind: 0, tag: "0" };
+    const held = { trustee: "bridge", beneficiary: SEND_AS, kind: 16, tag: "0" };
     const actions = [
         { sender: SEND_AS, service: "tokens", method: "transfer", data: { token_id: SEND_TOKEN, from: own, to: held, amount: { value: SEND_UNITS }, memo: "to send to chain B", data: "", flags: 0, terms: 0 } },
         { sender: SEND_AS, service: "bridge", method: "send", data: { token: SEND_TOKEN, amount: { value: SEND_UNITS }, toChain: idB, receiver: NAME.B, days: 1 } },

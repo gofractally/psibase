@@ -15,27 +15,26 @@
 //!   tagged with the market's number. It is opened by the exchange's own
 //!   first transfer, which states its terms; nothing is offered for kind 17.
 //!   Only the exchange moves it.
-use psibase::services::tokens::{
-    Address, TokenRow, BENEFICIARY_WITHDRAWS, KEEP_ZERO, PROXY_TRANSFER, TOKEN_UNCANCELLABLE,
-    TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE, TRUSTEE_WITHDRAWS,
-};
+use psibase::services::tokens::{Address, Kind, Proxies, Terms, TokenRow, TokenSettings};
 use psibase::AccountNumber;
 
 /// The kind of a user's trading balance.
-pub const KIND_FUNDS: u8 = 16;
+pub const KIND_FUNDS: Kind = Kind(16);
 /// The kind of a book's committed funds.
-pub const KIND_BOOK: u8 = 17;
+pub const KIND_BOOK: Kind = Kind(17);
 
 /// A trading balance: the exchange takes from it (the net of the user's own
 /// action), the user takes from it (a withdrawal, any part), only the two
 /// of them pay into it (no third-party bit), and the row stays when empty:
 /// a trading balance that touches zero between two orders is not removed
 /// and made again.
-pub const FUNDS_TERMS: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO;
+pub const FUNDS_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS
+    .with(Terms::BENEFICIARY_WITHDRAWS)
+    .with(Terms::KEEP_ZERO);
 /// A book's funds: only the exchange takes from them and, with no
 /// third-party bit and the exchange as both parties, only the exchange
 /// pays into them. Kept when empty.
-pub const BOOK_TERMS: u8 = TRUSTEE_WITHDRAWS | KEEP_ZERO;
+pub const BOOK_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS.with(Terms::KEEP_ZERO);
 
 /// `{exchange, user, 16}`.
 pub fn funds_of(user: AccountNumber) -> Address {
@@ -47,18 +46,15 @@ pub fn funds_of(user: AccountNumber) -> Address {
 /// books are two addresses. (A market numbered 0 would have the address
 /// with no tag: still an address of its own.)
 pub fn book_of(market: u64) -> Address {
-    Address {
-        trustee: crate::SERVICE,
-        beneficiary: crate::SERVICE,
-        kind: KIND_BOOK,
-        tag: psibase::services::tokens::Tag(market),
-    }
+    Address::tagged(crate::SERVICE, crate::SERVICE, KIND_BOOK, market)
 }
 
 // ---- which tokens the exchange holds, and what it keeps of each ----
 
 /// The three rights an issuer gives up for good.
-pub const FIRM_SETTINGS: u8 = TOKEN_UNRECALLABLE | TOKEN_UNFREEZABLE | TOKEN_UNCANCELLABLE;
+pub const FIRM_SETTINGS: TokenSettings = TokenSettings::UNRECALLABLE
+    .with(TokenSettings::UNFREEZABLE)
+    .with(TokenSettings::UNCANCELLABLE);
 
 pub const NOT_HELD_CANCELLED: &str = "the exchange does not hold a cancelled token";
 
@@ -76,7 +72,7 @@ pub fn not_held(token: &TokenRow) -> Option<&'static str> {
 /// cancelling, and the token may proxy nothing. Each of the four is for
 /// good in `tokens`, so a token found firm stays firm.
 pub fn is_firm(token: &TokenRow) -> bool {
-    token.cancelled == 0 && token.may_proxy == 0 && token.flags & FIRM_SETTINGS == FIRM_SETTINGS
+    token.cancelled == 0 && token.may_proxy.is_empty() && token.flags.has(FIRM_SETTINGS)
 }
 
 /// What a book keeps of each of its tokens (`Escrow::state`), so that
@@ -99,7 +95,7 @@ pub fn state_of(token: Option<&TokenRow>) -> u8 {
         Some(t) if t.cancelled != 0 => STATE_CANCELLED,
         Some(t) => {
             (if is_firm(t) { STATE_FIRM } else { 0 })
-                | (if t.may_proxy & PROXY_TRANSFER != 0 {
+                | (if t.may_proxy.has(Proxies::TRANSFER) {
                     STATE_PROXIED
                 } else {
                     0
@@ -112,12 +108,15 @@ pub fn state_of(token: Option<&TokenRow>) -> u8 {
 mod tests {
     use super::*;
 
-    fn token(flags: u8, may_proxy: u8, cancelled: u32) -> TokenRow {
+    const NO_SETTING: TokenSettings = TokenSettings::NONE;
+    const NO_PROXY: Proxies = Proxies::NONE;
+
+    fn token(flags: TokenSettings, may_proxy: Proxies, cancelled: u32) -> TokenRow {
         TokenRow {
             id: 1,
             precision: 4,
             flags,
-            proxies: 0,
+            proxies: Proxies::NONE,
             may_proxy,
             issuer: psibase::account!("issuer"),
             issued: 0,
@@ -129,7 +128,7 @@ mod tests {
 
     #[test]
     fn terms_are_the_designed_bits_and_a_books_tag_is_its_number() {
-        assert_eq!((FUNDS_TERMS, BOOK_TERMS), (0x23, 0x21));
+        assert_eq!((FUNDS_TERMS.bits(), BOOK_TERMS.bits()), (0x23, 0x21));
         use psibase::services::tokens::Tag;
         assert_eq!(book_of(1).tag, Tag(1));
         assert_eq!(book_of(u64::MAX).tag, Tag(u64::MAX));
@@ -145,36 +144,37 @@ mod tests {
 
     #[test]
     fn which_tokens_are_held_and_what_is_kept_of_each() {
-        use psibase::services::tokens::{
-            PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, TOKEN_ISSUER_SEES_ALL,
-        };
         // A plain token: held, not firm until all three rights are given up.
-        assert_eq!(not_held(&token(0, 0, 0)), None);
-        assert_eq!(state_of(Some(&token(0, 0, 0))), 0);
-        for missing in [TOKEN_UNRECALLABLE, TOKEN_UNFREEZABLE, TOKEN_UNCANCELLABLE] {
-            assert!(!is_firm(&token(FIRM_SETTINGS & !missing, 0, 0)));
+        assert_eq!(not_held(&token(NO_SETTING, NO_PROXY, 0)), None);
+        assert_eq!(state_of(Some(&token(NO_SETTING, NO_PROXY, 0))), 0);
+        for missing in [
+            TokenSettings::UNRECALLABLE,
+            TokenSettings::UNFREEZABLE,
+            TokenSettings::UNCANCELLABLE,
+        ] {
+            assert!(!is_firm(&token(FIRM_SETTINGS.without(missing), NO_PROXY, 0)));
         }
-        assert_eq!(state_of(Some(&token(FIRM_SETTINGS, 0, 0))), STATE_FIRM);
+        assert_eq!(state_of(Some(&token(FIRM_SETTINGS, NO_PROXY, 0))), STATE_FIRM);
         // (The issuer reading everything changes nothing the exchange holds.)
-        assert!(is_firm(&token(FIRM_SETTINGS | TOKEN_ISSUER_SEES_ALL, 0, 0)));
+        assert!(is_firm(&token(FIRM_SETTINGS | TokenSettings::ISSUER_SEES_ALL, NO_PROXY, 0)));
         // A token its issuer's service answers for, or may come to: held.
         // Only the right over TRANSFERS changes how it is paid.
-        for group in [PROXY_ACCEPT, PROXY_SET_UP, PROXY_READ] {
-            assert_eq!(not_held(&token(0, group, 0)), None);
-            assert_eq!(state_of(Some(&token(0, group, 0))), 0);
+        for group in [Proxies::ACCEPT, Proxies::SET_UP, Proxies::READ] {
+            assert_eq!(not_held(&token(NO_SETTING, group, 0)), None);
+            assert_eq!(state_of(Some(&token(NO_SETTING, group, 0))), 0);
         }
-        assert_eq!(not_held(&token(0, PROXY_TRANSFER, 0)), None);
+        assert_eq!(not_held(&token(NO_SETTING, Proxies::TRANSFER, 0)), None);
         assert_eq!(
-            state_of(Some(&token(0, PROXY_TRANSFER | PROXY_READ, 0))),
+            state_of(Some(&token(NO_SETTING, Proxies::TRANSFER | Proxies::READ, 0))),
             STATE_PROXIED
         );
         // Cancelled, or swept: not taken up, and nothing else is said of it.
         assert_eq!(
-            not_held(&token(FIRM_SETTINGS, 0, 1)),
+            not_held(&token(FIRM_SETTINGS, NO_PROXY, 1)),
             Some(NOT_HELD_CANCELLED)
         );
         assert_eq!(
-            state_of(Some(&token(FIRM_SETTINGS, PROXY_TRANSFER, 1))),
+            state_of(Some(&token(FIRM_SETTINGS, Proxies::TRANSFER, 1))),
             STATE_CANCELLED
         );
         assert_eq!(state_of(None), STATE_CANCELLED);
