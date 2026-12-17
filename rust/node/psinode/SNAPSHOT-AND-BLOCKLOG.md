@@ -714,6 +714,18 @@ status). No test makes a real flush fail under a running node: the engine
 has no public way to make one fail, and its own tests cover the engine's
 side.
 
+### A clean stop waits for the compactor's segment (gofractally/psitri#69)
+
+When the store is closed, its compactor finishes the segment it is copying,
+and the sync that ends it, before its thread ends: a stop in the middle of a
+segment used to cost the store one free segment, and on a store at its limit
+with one free segment that was the last. So a clean stop of the node can take
+that much longer. Measured on the engine alone (psitri `1392ce1f`, fsync
+level, an internal SSD, a segment of 229,000 objects of 128 bytes): 74 to
+102 ms with the store's files cold, 19 to 34 ms warm. Not measured: a slower
+drive, a fuller segment, the store's own node types. Nothing in the node
+times a close.
+
 ## 4. Tests
 
 See `NOTES.md`, "Gap 12".
