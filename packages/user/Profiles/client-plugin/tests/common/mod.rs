@@ -457,10 +457,10 @@ pub fn changed_by(
     use psibase::{AccountNumber, UiEvents};
     let event = profiles_core::ui::ProfilesUi::Changed {
         account: AccountNumber::from_exact(account).unwrap(),
-        display_name: words.map(|w| w.0.to_string()),
-        bio: words.map(|w| w.1.to_string()),
+        display_name: words.map(|w| psio::pssz::BoundedString(w.0.to_string())),
+        bio: words.map(|w| psio::pssz::BoundedString(w.1.to_string())),
         picture,
-        provider: provider.map(str::to_string),
+        provider: provider.map(|p| psio::pssz::BoundedString(p.to_string())),
     };
     let bit = event.ui_event_bit();
     // (The node writes the emitting service and the kind into the body.)

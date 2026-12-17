@@ -661,11 +661,11 @@ fn fold(body: &[u8], block: u32) -> bool {
             let before = row.clone();
             if let Some(display_name) = display_name {
                 row.found = true;
-                row.display_name = display_name;
+                row.display_name = display_name.into_inner();
             }
             if let Some(bio) = bio {
                 row.found = true;
-                row.bio = bio;
+                row.bio = bio.into_inner();
             }
             if let Some(has) = picture {
                 row.picture = if has {
@@ -681,7 +681,7 @@ fn fold(body: &[u8], block: u32) -> bool {
                 changed = true;
             }
         }
-        if let Some(origin) = provider {
+        if let Some(origin) = provider.map(|origin| origin.into_inner()) {
             if let Some(held) = s
                 .providers
                 .get_mut(&name)

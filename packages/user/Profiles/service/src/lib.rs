@@ -128,6 +128,7 @@ pub mod service {
     use profiles_core::ui::ProfilesUi;
     use psibase::services::sites::Wrapper as Sites;
     use psibase::*;
+    use psio::pssz::BoundedString;
 
     /// What `account` changed, said to everybody: a profile is public.
     /// The parts that are `Some` are their new values.
@@ -137,13 +138,15 @@ pub mod service {
         picture: Option<bool>,
         provider: Option<String>,
     ) {
+        // (Each text is within the bound its type declares: the action
+        // refused a longer one before it wrote anything.)
         let (display_name, bio) = words.unzip();
         ProfilesUi::Changed {
             account,
-            display_name,
-            bio,
+            display_name: display_name.map(BoundedString),
+            bio: bio.map(BoundedString),
             picture,
-            provider,
+            provider: provider.map(BoundedString),
         }
         .emit_public();
     }
