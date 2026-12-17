@@ -41,6 +41,13 @@ pub struct Host {
     held: Vec<u64>,
     /// The events the plugin told its views, by name.
     pub events: Vec<String>,
+    /// What the user chooses in the host's chooser the next time it is
+    /// shown: (name, bytes) of each file; none: nothing is chosen.
+    pub chosen: Vec<(String, Vec<u8>)>,
+    /// The choosers the plugin had the host show.
+    pub choosers: Vec<psibase_client_plugin::host::PickOptions>,
+    /// The parts of chosen files the plugin read: (handle, offset, length).
+    pub file_reads: Vec<(u64, u64, u32)>,
     /// Every other request to the host, by method (`present`, `dismiss`).
     pub other: Vec<String>,
     /// The pauses the plugin is in.
@@ -187,6 +194,30 @@ impl Host {
                             id: "cd".repeat(32),
                             block: self.stamp(),
                         })
+                    }
+                    "pick_files" => {
+                        let a: args::pick_files = psio::from_pssz(&envelope.body).unwrap();
+                        self.choosers.push(a.options);
+                        let picked: Vec<psibase_client_plugin::host::Picked> = self
+                            .chosen
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (name, bytes))| psibase_client_plugin::host::Picked {
+                                handle: 100 + i as u64,
+                                name: name.clone(),
+                                path: name.clone(),
+                                size: bytes.len() as u64,
+                            })
+                            .collect();
+                        psio::to_pssz(&picked)
+                    }
+                    "read_file" => {
+                        let a: args::read_file = psio::from_pssz(&envelope.body).unwrap();
+                        self.file_reads.push((a.handle, a.offset, a.length));
+                        let bytes = &self.chosen[(a.handle - 100) as usize].1;
+                        let from = (a.offset as usize).min(bytes.len());
+                        let to = (from + a.length as usize).min(bytes.len());
+                        psio::to_pssz(&bytes[from..to].to_vec())
                     }
                     "sleep" => {
                         self.sleeping.push(envelope.request);

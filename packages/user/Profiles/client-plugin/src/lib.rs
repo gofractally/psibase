@@ -16,6 +16,7 @@
 //! | `profile`, `profiles`, `provider`        | yes                 | with the user's permission  | no           |
 //! | `request_permission`                     | no                  | on its own page             | no           |
 //! | `save`, `set_picture`, `remove_picture`  | yes                 | no                          | no           |
+//! | `choose_picture`                         | yes                 | no                          | no           |
 //! | `grant`, `revoke`, `ask_again`           | yes                 | no                          | no           |
 //! | `answer_request`                         | yes                 | no                          | no           |
 //!
@@ -452,6 +453,40 @@ async fn allowed(app: &str, origin: &str, account: &str, why: Option<&str>) -> R
     ))
 }
 
+/// The user's own picture, set: one transaction of the service's
+/// `uploadAvatar`. Its id. What is not one of the four kinds of picture, is
+/// empty or is over the size is refused before anything is sent.
+async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result<String> {
+    let Some(kind) = psibase::image_content_type::parse(&content_type) else {
+        return Err(Error::new("a picture is a PNG, JPEG, WebP or GIF image"));
+    };
+    if image.is_empty() || image.len() > MAX_PICTURE {
+        return Err(Error::new("a picture is at most 100 KiB"));
+    }
+    let mut transaction = host::transaction();
+    // The service's `uploadAvatar(image, contentType)`.
+    transaction.add("uploadAvatar", psio::to_pssz(&(image.clone(), kind)));
+    let change = picture::begin(Change {
+        picture: Some(PictureChange::Set {
+            content_type,
+            image,
+        }),
+        ..Change::default()
+    });
+    let applied = match transaction.submit().await {
+        Ok(applied) => applied,
+        Err(error) => {
+            picture::drop_change(change);
+            return Err(error);
+        }
+    };
+    // What is held of the user now has a picture, at the one address
+    // the service serves it from; the rest is as it was.
+    picture::confirm(change, user, applied.block.clone());
+    emit().profile_changed();
+    Ok(applied.id)
+}
+
 impl ApiHandler for Profiles {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
@@ -633,34 +668,49 @@ impl ApiHandler for Profiles {
     async fn set_picture(&self, image: Vec<u8>, content_type: String) -> Result<String> {
         own_view_only()?;
         let user = signed_in()?;
-        let Some(kind) = psibase::image_content_type::parse(&content_type) else {
-            return Err(Error::new("a picture is a PNG, JPEG, WebP or GIF image"));
+        put_picture(&user, image, content_type).await
+    }
+
+    async fn choose_picture(&self) -> Result<bool> {
+        own_view_only()?;
+        let user = signed_in()?;
+        // THE HOST'S OWN CHOOSER: the user's choice is the host's to say,
+        // and the file is read from the host by the number it gave.
+        let picked = host::pick_files(host::PickOptions {
+            title: api::CHOOSE_PICTURE_TITLE.to_string(),
+            multiple: false,
+            files: true,
+            folders: false,
+        })
+        .await?;
+        let Some(file) = picked.into_iter().next() else {
+            return Ok(false);
         };
-        if image.is_empty() || image.len() > MAX_PICTURE {
-            return Err(Error::new("a picture is at most 100 KiB"));
+        // A file larger than any picture is not read at all.
+        if file.size > MAX_PICTURE as u64 {
+            return Err(Error::new(format!(
+                "That file is {} KiB: a picture is at most 100 KiB.",
+                file.size.div_ceil(1024)
+            )));
         }
-        let mut transaction = host::transaction();
-        // The service's `uploadAvatar(image, contentType)`.
-        transaction.add("uploadAvatar", psio::to_pssz(&(image.clone(), kind)));
-        let change = picture::begin(Change {
-            picture: Some(PictureChange::Set {
-                content_type,
-                image,
-            }),
-            ..Change::default()
-        });
-        let applied = match transaction.submit().await {
-            Ok(applied) => applied,
-            Err(error) => {
-                picture::drop_change(change);
-                return Err(error);
+        let mut image = Vec::with_capacity(file.size as usize);
+        while (image.len() as u64) < file.size {
+            let more = (file.size - image.len() as u64).min(host::MAX_READ as u64) as u32;
+            let part = host::read_file(file.handle, image.len() as u64, more).await?;
+            if part.is_empty() {
+                break;
             }
+            image.extend_from_slice(&part);
+        }
+        // (What the host gave is held to what it said the file is.)
+        image.truncate(file.size as usize);
+        let Some(content_type) = api::picture_type(&image) else {
+            return Err(Error::new(
+                "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image.",
+            ));
         };
-        // What is held of the user now has a picture, at the one address
-        // the service serves it from; the rest is as it was.
-        picture::confirm(change, &user, applied.block.clone());
-        emit().profile_changed();
-        Ok(applied.id)
+        put_picture(&user, image, content_type.to_string()).await?;
+        Ok(true)
     }
 
     async fn remove_picture(&self) -> Result<String> {

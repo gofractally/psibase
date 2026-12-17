@@ -62,24 +62,47 @@ pub mod what {
     pub const PROFILES: &str = "profiles";
 }
 
-/// What an account says of itself.
+/// What an account shows of itself: a display name, a few words and a picture.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Profile {
+    /// The account's name.
     pub account: String,
-    /// Empty: the account has given none.
+    /// The name the account shows; empty if it has given none.
     pub display_name: String,
+    /// A few words the account wrote about itself; empty if it has given none.
     pub bio: String,
-    /// Where its picture is served: a path of the profiles service's own
-    /// site (`/avatar/<account>`). EMPTY: it has no picture, and nothing
-    /// is to be asked for (the service says which: `avatar(account)`).
+    /// The path of the account's picture on the Profiles app's own site
+    /// (`/avatar/<account>`); empty if it has no picture.
+    // (The service says which accounts have one: `avatar(account)`.)
     pub avatar: String,
 }
 
 /// The words of the user's own profile, as `save` takes them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Words {
+    /// The name the user shows; empty for none.
     pub display_name: String,
+    /// A few words about the user; empty for none.
     pub bio: String,
+}
+
+/// What the host's file chooser says it is for (`choose_picture`).
+pub const CHOOSE_PICTURE_TITLE: &str = "Choose a picture";
+
+/// What kind of picture a file is, by how it begins: one of the four the
+/// profiles service takes, as its content type; none for any other file.
+pub fn picture_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 interface! {
@@ -143,6 +166,15 @@ interface! {
         /// most 100 KiB of them; `content_type` one of `image/png`,
         /// `image/jpeg`, `image/webp`, `image/gif`.
         fn set_picture(image: Vec<u8>, content_type: String) -> String;
+        /// THE USER CHOOSES A PICTURE FROM THEIR OWN FILES, where the view
+        /// has no bytes to hand over (a terminal): the host shows its own
+        /// chooser ([`CHOOSE_PICTURE_TITLE`]), and this plugin reads the
+        /// one file chosen from the host; its bytes never pass through a
+        /// view. The same rules as `set_picture`: at most 100 KiB (a larger
+        /// file is not read at all), and a PNG, JPEG, WebP or GIF image, by
+        /// how the file begins. Then the same one transaction. True: the
+        /// picture was set. False: nothing was chosen.
+        fn choose_picture() -> bool;
         /// The user has no picture any more: one transaction (the
         /// service's `removeAvatar`). Its id.
         fn remove_picture() -> String;

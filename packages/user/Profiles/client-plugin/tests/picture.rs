@@ -131,3 +131,140 @@ fn taking_the_picture_away_is_one_transaction_of_remove_avatar_and_the_profile_h
     }
     assert_eq!(host.submitted.len(), 1);
 }
+
+// ---- `choose_picture`: the user chooses a file in the host's own chooser ----
+
+fn png(len: usize) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend((0..len.saturating_sub(8)).map(|i| (i % 251) as u8));
+    bytes
+}
+
+fn choose(host: &mut Host) -> Result<bool, String> {
+    host.view("choose_picture", psio::to_pssz(&()))
+        .map(|body| psio::from_pssz::<bool>(&body).unwrap())
+}
+
+#[test]
+fn a_chosen_file_is_read_from_the_host_and_is_one_transaction_of_upload_avatar() {
+    let mut host = Host::start();
+    host.node_has("alice", "Alice", "");
+    assert_eq!(host.mine().avatar, "");
+    let file = png(5000);
+    host.chosen = vec![("me.png".to_string(), file.clone())];
+    assert_eq!(choose(&mut host), Ok(true));
+    // The host's chooser, for one file, under the app's words.
+    assert_eq!(host.choosers.len(), 1);
+    let asked = &host.choosers[0];
+    assert_eq!(
+        (
+            asked.title.as_str(),
+            asked.multiple,
+            asked.files,
+            asked.folders
+        ),
+        ("Choose a picture", false, true, false)
+    );
+    // The file the user chose, by the number the host gave for it, whole.
+    assert_eq!(host.file_reads, vec![(100, 0, 5000)]);
+    assert_eq!(host.submitted.len(), 1);
+    assert_eq!(host.submitted[0].len(), 1);
+    assert_eq!(host.submitted[0][0].method, "uploadAvatar");
+    assert_eq!(host.submitted[0][0].data, psio::to_pssz(&(file, 0u8)));
+    // Held as the page's own picture is: the profile that is held has it.
+    assert_eq!(host.mine().avatar, "/avatar/alice");
+}
+
+#[test]
+fn the_kind_of_picture_is_read_from_how_the_file_begins_whatever_it_is_named() {
+    // (The service's list of kinds: PNG 0, JPEG 1, GIF 2, WebP 3.)
+    let jpeg = [&[0xff, 0xd8, 0xff, 0xe0][..], &[7; 40]].concat();
+    let gif = [&b"GIF89a"[..], &[7; 40]].concat();
+    let webp = [&b"RIFF"[..], &[1, 2, 3, 4], b"WEBP", &[7; 40]].concat();
+    for (file, content_type) in [
+        (png(64), "image/png"),
+        (jpeg, "image/jpeg"),
+        (gif, "image/gif"),
+        (webp, "image/webp"),
+    ] {
+        let mut host = Host::start();
+        host.chosen = vec![("notes.txt".to_string(), file.clone())];
+        assert_eq!(choose(&mut host), Ok(true), "{content_type}");
+        let kind = psibase::image_content_type::parse(content_type).unwrap();
+        assert_eq!(
+            host.submitted[0][0].data,
+            psio::to_pssz(&(file, kind)),
+            "{content_type}"
+        );
+    }
+}
+
+#[test]
+fn nothing_chosen_is_nothing_done() {
+    let mut host = Host::start();
+    assert_eq!(choose(&mut host), Ok(false));
+    assert_eq!(host.choosers.len(), 1);
+    assert!(host.file_reads.is_empty());
+    assert!(host.submitted.is_empty());
+}
+
+#[test]
+fn a_file_over_100_kib_is_not_read_at_all_and_exactly_100_kib_is_taken() {
+    let mut host = Host::start();
+    host.chosen = vec![("big.png".to_string(), png(100 * 1024 + 1))];
+    assert_eq!(
+        choose(&mut host),
+        Err("That file is 101 KiB: a picture is at most 100 KiB.".to_string())
+    );
+    assert!(host.file_reads.is_empty());
+    assert!(host.submitted.is_empty());
+    host.chosen = vec![("fits.png".to_string(), png(100 * 1024))];
+    assert_eq!(choose(&mut host), Ok(true));
+    assert_eq!(host.submitted.len(), 1);
+}
+
+#[test]
+fn a_file_that_is_no_picture_is_refused_in_plain_words_and_nothing_is_sent() {
+    for file in [
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
+        b"hello".to_vec(),
+        b"RIFF\x01\x02\x03\x04WAVE and more".to_vec(),
+        b"\x89PNG".to_vec(),
+        Vec::new(),
+    ] {
+        let mut host = Host::start();
+        // (Named as a picture: the name is not what decides.)
+        host.chosen = vec![("me.png".to_string(), file.clone())];
+        assert_eq!(
+            choose(&mut host),
+            Err(
+                "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image."
+                    .to_string()
+            ),
+            "{file:?}"
+        );
+        assert!(host.submitted.is_empty());
+    }
+}
+
+#[test]
+fn only_profiles_own_view_has_a_picture_chosen_and_nobody_else_is_shown_a_chooser() {
+    let mut host = Host::start();
+    host.chosen = vec![("me.png".to_string(), png(64))];
+    for (origin, from) in [
+        ("shop", "shop"),
+        ("shop", "shop/view"),
+        ("shop", common::VIEW),
+        ("profiles", "shop"),
+    ] {
+        assert_eq!(
+            host.ask(origin, from, "choose_picture", psio::to_pssz(&()))
+                .method,
+            ERROR,
+            "{from} on {origin}"
+        );
+    }
+    assert!(host.choosers.is_empty());
+    assert!(host.file_reads.is_empty());
+    assert!(host.submitted.is_empty());
+}
