@@ -204,6 +204,48 @@ fn each_case_the_root_the_seeds_and_each_seeds_key_of_each_type() {
     }
 }
 
+/// The verify-384 signer module's vectors (what a loader holds a fetched
+/// signer.wasm to before it gives it a real seed) say they take their type
+/// seeds and secrets from the derivation vectors. Held to it here: each is
+/// one case's owner or active P-384 key, none is missing, and its secret
+/// and public key are what this crate makes of its type seed.
+#[test]
+fn the_p384_signer_modules_vectors_are_these_cases_keys() {
+    const SIGNER: &str =
+        include_str!("../../../packages/system/VerifyP384/listing/signer-vectors.json");
+    // SubjectPublicKeyInfo of a compressed P-384 point: what precedes the 49 bytes.
+    const SPKI: &str = "3046301006072a8648ce3d020106052b81040022033200";
+    let signer: Value = serde_json::from_str(SIGNER).expect("the signer's vectors are JSON");
+    assert_eq!(signer["verifier"], "verify-384");
+    let mut theirs: Vec<&Value> = signer["vectors"].as_array().unwrap().iter().collect();
+    let v = vectors();
+    for case in v["cases"].as_array().unwrap() {
+        for slot in ["owner", "active"] {
+            let name = format!("{}; {slot}", case["name"].as_str().unwrap());
+            let key = &case[slot]["verify-384"];
+            let at = theirs
+                .iter()
+                .position(|t| t["name"] == name.as_str())
+                .unwrap_or_else(|| panic!("the signer's vectors have no \"{name}\""));
+            let their = theirs.remove(at);
+            assert_eq!(their["typeSeed"], key["typeSeed"], "{name}: type seed");
+            assert_eq!(their["secret"], key["privateKey"], "{name}: secret");
+            let (private, public) = key_of("verify-384", &fixed(&their["typeSeed"]));
+            assert_eq!(hex(&private), their["secret"], "{name}: secret of the seed");
+            assert_eq!(
+                format!("{SPKI}{}", hex(&public)),
+                their["publicKey"].as_str().unwrap(),
+                "{name}: public key"
+            );
+        }
+    }
+    assert!(
+        theirs.is_empty(),
+        "signer vectors of no case here: {:?}",
+        theirs.iter().map(|t| &t["name"]).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn the_wide_number_is_reduced_to_a_private_key_at_the_edges() {
     let v = vectors();
