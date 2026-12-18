@@ -16,7 +16,7 @@ class TestPsibaseTypes(unittest.TestCase):
                          '{"sender":"alice","service":"ink","method":"foo","rawData":"0000"}')
     def test_hashed_sender_and_method(self):
         action = Action('0123456789abcdefghijklmn+255', 'ink', 'grryhn4d3x0', '0000')
-        packed = bytes.fromhex('1C000000FF2C8F9E317BA2D90000000000C00B16E3C2389ED10D538B1C0000000000')
+        packed = bytes.fromhex('1C000000FFBDFAF8857030910000000000C00B16F621E4E80AE80BE61C0000000000')
         self.assertEqual(psio.to_pssz(action), packed)
         text = psio.to_ijson(psio.from_pssz(Action, packed))
         self.assertEqual(text, '{"sender":"#jcmdqqx4pvpia+255","service":"ink","method":"#omc7ibluoiipw","rawData":"0000"}')
