@@ -4,9 +4,11 @@
 //! object, given as text by `ex+1`. If `memo-format.md` (a short template
 //! and a positional tuple) is agreed, only this file changes.
 
+use crate::history::Leg;
 use crate::wire::JTransfer;
 use ex_client_api::live::{Entry, Price, BUY, SELL};
 use ex_client_api::SPOT_KIND;
+use ex_model::ledger::kind::{LEVEL, PAID, POOL};
 use serde_json::Value;
 
 pub mod what {
@@ -40,11 +42,52 @@ fn signed(v: Option<&Value>) -> Option<i64> {
     }
 }
 
-/// One transfer as the history shows it. `user`: the person; `ex`: the
-/// exchange's account. `is_final` is the reader's to say.
-pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Entry {
+/// A leg's place among the transfers ONE action sends, in the fixed order
+/// the service sends them (actions.md rule 9 and the rules of claim,
+/// cancel, entry and exit; tokens-contract.md M): from its `w` and the
+/// kind of the row on the exchange's side. It says WHICH leg of its action
+/// a transfer is (an entry's shares; a claim's proceeds). It does not say
+/// which transfers are one line: that is `t` alone ([`decode`]).
+///   a take, a placing that traded: 0 a level's fill (one a level), 1 the
+///     payment to the levels, 2 the payment to the pool (with the fee), 3
+///     the pool's fill, 4 the rest placed;
+///   a claim: 0 the proceeds, 1 what comes back;
+///   a cancel: 0 what comes back, 1 the proceeds;
+///   an entry: 0 the payment to the levels, 1 the net with the pool (one a
+///     token), 2 the shares;
+///   an exit: 0 the shares, 1 what the pool pays (one a token).
+fn step(w: &str, t: &JTransfer) -> u8 {
+    match w {
+        "fill" if t.from.kind == LEVEL => 0,
+        "fill" => 3,
+        "pay" if t.to.kind == PAID => 1,
+        "pay" => 2,
+        "place" => 4,
+        "claim" if t.from.kind == PAID => 0,
+        "claim" => 1,
+        "cancel" if t.from.kind == LEVEL => 0,
+        "cancel" => 1,
+        "enter" if t.to.kind == PAID => 0,
+        "enter" if t.from.kind == POOL || t.to.kind == POOL => 1,
+        "enter" => 2,
+        "exit" if t.from.kind == POOL => 1,
+        _ => 0,
+    }
+}
+
+/// One transfer as a leg of the history: the line it is alone, its place
+/// in its action, and THE TRADE IT IS A PART OF (`t` of its data: the
+/// `seq` of the action's `traded` event; actions.md list (17)(i)). A
+/// transfer that is no part of a trade carries none. `user`: the person;
+/// `ex`: the exchange's account. `is_final` is the reader's to say.
+pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Leg {
+    let (entry, w, trade) = decoded(t, user, ex);
+    Leg { step: step(&w, t), entry, t: trade }
+}
+
+fn decoded(t: &JTransfer, user: &str, ex: &str) -> (Entry, String, Option<u64>) {
     let incoming = t.to.trustee == ex && t.to.beneficiary == user && t.to.kind == SPOT_KIND && !(t.from.trustee == user && t.from.beneficiary == user);
-    let mut entry = Entry { seq: t.seq, time: t.time, token: t.token_id, amount: t.amount, memo: t.memo.clone(), what: what::OTHER.into(), ..Entry::default() };
+    let mut entry = Entry { seq: t.seq, time: t.time, token: t.token_id, amount: t.amount, memo: t.memo.clone(), what: what::OTHER.into(), legs: 1, ..Entry::default() };
     entry.incoming = incoming || (t.to.beneficiary == user && t.to.kind == SPOT_KIND);
     let data: Option<Value> = (!t.data.is_empty()).then(|| serde_json::from_str(&t.data).ok()).flatten();
     let Some(data) = data.as_ref().and_then(Value::as_object).filter(|d| int(d.get("v")) == Some(1)) else {
@@ -56,9 +99,10 @@ pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Entry {
         } else if t.data.is_empty() && spot(&t.from) && own(&t.to) {
             entry.what = what::WITHDRAW.into();
         }
-        return entry;
+        return (entry, String::new(), None);
     };
-    entry.what = match data.get("w").and_then(Value::as_str) {
+    let w = data.get("w").and_then(Value::as_str).unwrap_or_default().to_string();
+    entry.what = match Some(w.as_str()) {
         Some("place") => what::PLACE,
         Some("fill") => what::FILL,
         Some("pay") => what::PAY,
@@ -78,5 +122,5 @@ pub fn decode(t: &JTransfer, user: &str, ex: &str) -> Entry {
     entry.base = int(data.get("b"));
     entry.quote = int(data.get("q"));
     entry.fee = int(data.get("f"));
-    entry
+    (entry, w, int(data.get("t")))
 }

@@ -278,7 +278,12 @@ button:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{
 }
 
 /* open orders: an order's time and what it has to collect are controls of their own */
-.mini.when{font-size:12.5px;font-weight:500;padding:0 6px;white-space:normal;line-height:1.25;max-width:92px;text-align:right}
+.mini.when{font-size:12.5px;font-weight:500;padding:4px 6px;white-space:normal;line-height:1.25;max-width:176px;text-align:right}
+.when .l2,.when-n .l2,.does .l2{font-size:11.5px;font-weight:400;color:var(--ink3);white-space:normal}
+.fld .note{color:var(--ink3);font-size:12px;margin-top:6px}
+td.does{font-size:12.5px;max-width:190px;line-height:1.25;padding-top:4px;padding-bottom:4px}
+/* (narrow: what a stop does is under the market's name, and wraps there) */
+span.does{font-size:12.5px;line-height:1.25;white-space:normal}
 .mini.when.dim{color:var(--ink3)}
 #toast a{color:inherit;font-weight:650;margin-left:8px}
 @media (max-width:700px){

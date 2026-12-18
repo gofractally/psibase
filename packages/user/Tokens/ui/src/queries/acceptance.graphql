@@ -1,0 +1,4 @@
+query($token: Int!) {
+  user
+  acceptance(token: $token) { token { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll uncancellable proxies mayProxy cancelled } accepted standing refused }
+}

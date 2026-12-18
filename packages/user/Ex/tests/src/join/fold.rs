@@ -23,7 +23,7 @@ use serde_json::Value;
 
 /// alice's four views (the plugin's own stream test opens the same).
 const QUERIES: [&str; 4] = [
-    "{ markets { id pool { base quote shares } last { m x } day { start base } prevClose { m x } } stamp { block live } }",
+    "{ markets { id pool { base quote shares } last { m x } day { start base } prevClose { m x } } stamp { block } }",
     "{ market(id: 1) { id pool { base quote } bestBid { m x } bestAsk { m x } last { m x } } book(market: 1) { side price { m x } remaining } trades(market: 1) { seq side base quote time } }",
     "{ orders { id market side price { m x } remaining claimable open } }",
     "{ balances { token { id } spot inOrders claimable } }",
@@ -33,10 +33,9 @@ const QUERIES: [&str; 4] = [
 /// service, by the plugin's own queries and parsers.
 fn fresh(rig: &mut Rig) -> Picture {
     let block = rig.head();
-    let tokens: Vec<u32> = rig.mock.model.ledger.tokens.keys().copied().collect();
     let base = wire::base(rig.ask(None, &wire::base_query()).as_bytes(), block).unwrap();
     let open = wire::open(rig.ask(None, &wire::open_query(1, 100)).as_bytes(), block).unwrap().unwrap();
-    let (mine, _) = wire::mine(rig.ask(Some(ALICE), &wire::mine_query(ALICE, &tokens)).as_bytes(), block, ALICE, &tokens).unwrap();
+    let (mine, _) = wire::mine(rig.ask(Some(ALICE), &wire::mine_query(ALICE)).as_bytes(), block, ALICE).unwrap();
     Picture { base: Some(base), open: [(1, open)].into(), mine: Some(mine) }
 }
 
@@ -52,12 +51,13 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     let queries: Vec<Query> = QUERIES.iter().map(|text| w.rig.open(text, "{}")).collect();
     let loaded = ex_client_plugin::held();
     assert!(loaded.base.as_ref().unwrap().behind && !loaded.open[&1].caught_up, "the load is behind the head by the service's own word");
-    // THE LOAD: one subscription a part, and nothing else.
+    // THE LOAD: the one subscription, opened anew as each of the three views brought its part; nothing else.
     let subscribed = w.rig.subscribed_taken();
     assert_eq!(subscribed.len(), 3, "the list, the open market, the person: {subscribed:?}");
     assert!(w.rig.reads_taken().is_empty(), "nothing but the subscriptions is read before a later block is heard");
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let (mut done, mut refused, mut trades, mut fills, mut days) = (0, 0, 0, 0, 0);
+    let mut spots: Vec<Vec<(u64, u64)>> = Vec::new();
     for step in 0..200 {
         let who = PEOPLE[rng.below(3) as usize];
         for action in w.action(&mut rng, who).unwrap_or_default() {
@@ -81,6 +81,18 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
             panic!("step {step}: what the plugin holds by the chain's events is not what a fresh read gives: {why}");
         }
         fills += held.mine.as_ref().unwrap().orders.values().filter(|o| o.earned > 0).count();
+        // HER EXCHANGE BALANCES are no part of that picture: they are the token service's own rows of what
+        // `ex` holds for her, read by the wallet's query (the rig) and said by the wallet's live `heldBy`.
+        // What the view is shown at this block is the model's ledger, token by token.
+        let shown = w.rig.newest(&queries[3]);
+        let said: Vec<(u64, u64)> = shown["data"]["balances"].as_array().unwrap_or_else(|| panic!("step {step}: the balances: {shown}")).iter().map(|b| (b["token"]["id"].as_u64().unwrap(), number(&b["spot"]))).collect();
+        let ledger = &w.rig.mock.model.ledger;
+        let model: Vec<(u64, u64)> = said.iter().map(|(token, _)| (*token, ledger.balance(&model::Address::spot(ALICE), *token as u32))).collect();
+        assert_eq!(said, model, "step {step}: her exchange balances as the view is shown them, and the ledger's");
+        assert!(said.len() >= 3, "the three tokens of the two markets: {said:?}");
+        if spots.last() != Some(&said) {
+            spots.push(said);
+        }
         if step == 0 {
             // THE LOAD'S FIXED COST, once a later block was heard: the
             // trades and the list rows the index had not at the load.
@@ -93,6 +105,8 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     }
     eprintln!("NOTE join fold: {done} actions done, {refused} refused, {trades} trades, {fills} filled-order observations, {days} days passed");
     assert!(done > 150 && trades > 40 && fills > 50 && days > 2, "the stream is too thin to say anything: {done} done, {trades} trades, {fills} fills, {days} days");
+    assert!(spots.len() > 30, "her balances moved too seldom to say anything: {}", spots.len());
+    assert_eq!((w.rig.wallet.opened.len(), w.rig.wallet.lives.len()), (1, 1), "ONE query on the wallet, opened once: {:?}", w.rig.wallet.opened);
     // EVENTS ONLY: the node was not read once more, and nothing was subscribed to again.
     assert_eq!(w.rig.reads_taken(), Vec::<String>::new());
     assert!(w.rig.subscribed_taken().is_empty());
@@ -103,6 +117,11 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
     }
     w.rig.b.sound();
     Ok(())
+}
+
+/// A 64-bit number of an answer: a number, or its decimal text.
+fn number(v: &Value) -> u64 {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or_else(|| panic!("a number: {v}"))
 }
 
 fn order(market: u32, side: &str, amount: u64, quote: u64, base: u64, kind: &str) -> OrderInput {
@@ -144,18 +163,18 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
     // wrong order cannot do the same thing.
     intent(rig, "create_market", psio::to_pssz(&(base, quote, 10_000_000u64, 20_000_000u64, 3000u32)), vec![model::Action::CreateMarket { base, quote, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 3000 }]);
     let market = 1u32;
-    // A deposit and a withdrawal through the wallet: `open`, the person's own transfer, `report`, in ONE transaction.
+    // A deposit through the wallet: `open` and the person's own transfer, in ONE transaction. A withdrawal: the transfer.
     intent(
         rig,
         "deposit",
         psio::to_pssz(&(other, 70_000u64, "SPOT".to_string(), None::<u32>, false)),
-        vec![model::Action::Open { token: other }, model::Action::TokensTransfer { token: other, from: model::Address::wallet(ALICE), to: model::Address::spot(ALICE), amount: 70_000 }, model::Action::Report { token: other }],
+        vec![model::Action::Open { token: other }, model::Action::TokensTransfer { token: other, from: model::Address::wallet(ALICE), to: model::Address::spot(ALICE), amount: 70_000 }],
     );
     intent(
         rig,
         "withdraw",
         psio::to_pssz(&(quote, 31_000u64)),
-        vec![model::Action::TokensTransfer { token: quote, from: model::Address::spot(ALICE), to: model::Address::wallet(ALICE), amount: 31_000 }, model::Action::Report { token: quote }],
+        vec![model::Action::TokensTransfer { token: quote, from: model::Address::spot(ALICE), to: model::Address::wallet(ALICE), amount: 31_000 }],
     );
     // Orders: a bid and an ask that rest, a post-only, a market buy that takes the ask's level.
     intent(rig, "place_limit", psio::to_pssz(&(order(market, "BUY", 40_000, 190, 100, "STANDARD"),)), vec![limit(market, 0, 40_000, 190, 100)]);
@@ -270,17 +289,17 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
 
     let mut differences = Vec::new();
     for (((name, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
-        assert!(chain.get("data").is_some_and(|d| !d.is_null()) || *name == "history", "{name}: the plugin answers nothing over the chain: {chain}");
+        assert!(chain.get("data").is_some_and(|d| !d.is_null()), "{name}: the plugin answers nothing over the chain: {chain}");
         parted(name, chain, mock, &mut differences);
     }
-    // THE ONE PLACE THEY PART, known and said: the person's history. Over
-    // the chain `me.transfers` is not built, and the plugin says so; over
-    // the mock the walk reads the mock's own log.
-    let history = over_chain.last().unwrap();
-    assert!(history["errors"][0]["message"].as_str().is_some_and(|m| m.contains("not built")), "the history over the chain: {history}");
-    assert!(over_mock.last().unwrap()["data"]["history"].as_array().is_some_and(|rows| !rows.is_empty()), "the history over the mock");
-    let elsewhere: Vec<&(String, String)> = differences.iter().filter(|(path, _)| !path.starts_with("history")).collect();
-    assert!(elsewhere.is_empty(), "the plugin answers the page differently over the chain and over the mock: {elsewhere:#?}");
+    // THE PERSON'S HISTORY: the token service of today answers no read of one pair's transfers, whoever
+    // asks; `ex+1`'s call ends the request, the node answers 500 with the token service's words, and the
+    // host fails the plugin's read with them. The mock's token service and the played host do the same.
+    let refused = format!("the node refused the query (500): {}", super::wire::NO_PAIR_READ);
+    for (over, history) in [("the chain", over_chain.last().unwrap()), ("the mock", over_mock.last().unwrap())] {
+        assert_eq!((&history["data"]["history"], history["errors"][0]["message"].as_str()), (&Value::Null, Some(refused.as_str())), "the history over {over}: {history}");
+    }
+    assert!(differences.is_empty(), "the plugin answers the page differently over the chain and over the mock: {differences:#?}");
     Ok(())
 }
 

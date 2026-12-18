@@ -139,4 +139,11 @@ export {
     LIVE_ITEM_MAX_BYTES,
     isBytes,
     isLiveItem,
+    type Beside,
+    CALL_BYTES_MAX,
+    CALL_BYTES_MAX_VALUES,
+    isBeside,
+    packBeside,
+    transferOfBeside,
+    unpackBeside,
 } from "./client-plugin";

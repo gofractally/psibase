@@ -7,25 +7,25 @@
 psio_pql_macros::pql_query! {
     pub mod list,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ markets { id base { id name precision } quote { id name precision } feePpm shareToken pool { base quote } last { m x text } prevClose { m x } day { base quote } } stamp { block live } }",
+    query = "{ markets { id base { id name precision } quote { id name precision } feePpm shareToken pool { base quote } last { m x text } prevClose { m x } day { base quote } } }",
 }
 
 psio_pql_macros::pql_query! {
     pub mod market,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($id: Int!) { market(id: $id) { id base { id name precision } quote { id name precision } feePpm shareToken pool { base quote feeBase feeQuote shares } bestBid { m x } bestAsk { m x } last { m x text } prevClose { m x } day { high { text } low { text } base quote } } book(market: $id) { side price { m x } remaining } trades(market: $id, last: 12) { seq side base px { text } time } stamp { block live } }",
+    query = "query($id: Int!) { market(id: $id) { id base { id name precision } quote { id name precision } feePpm shareToken pool { base quote feeBase feeQuote shares } bestBid { m x } bestAsk { m x } last { m x text } prevClose { m x } day { high { text } low { text } base quote } } book(market: $id) { side price { m x } remaining } trades(market: $id, last: 12) { seq side base px { text } time } }",
 }
 
 psio_pql_macros::pql_query! {
     pub mod mine,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ orders { id market side kind price { m x } remaining claimable open expires auto } balances { token { id name precision } wallet spot inOrders claimable } stamp { block live } }",
+    query = "{ orders { id market side kind price { m x } remaining claimable open expires auto } balances { token { id name precision } wallet spot inOrders claimable } }",
 }
 
 psio_pql_macros::pql_query! {
     pub mod history,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ history(last: 20) { seq time what market token amount incoming } }",
+    query = "{ history(last: 20) { seq time what market side token amount incoming avg { quote base } } }",
 }
 
 psio_pql_macros::pql_query! {

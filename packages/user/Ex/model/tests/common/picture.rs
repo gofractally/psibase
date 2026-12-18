@@ -6,7 +6,7 @@
 
 use ex_model::model::{Action, Answer, Event, Outcome};
 use ex_model::wide::w;
-use ex_model::{Address, Model, Price};
+use ex_model::{Model, Price};
 use std::collections::BTreeMap;
 
 type GenKey = (u32, u8, u16, i8, u32);
@@ -26,7 +26,6 @@ pub struct Picture {
     /// (market, side, m, x, generation) -> (R, S, acc, open)
     pub gens: BTreeMap<GenKey, (u64, u128, u128, bool)>,
     pub orders: BTreeMap<u64, MyOrder>,
-    pub balances: BTreeMap<(String, u32), u64>,
     pub max_levels: u32,
     pub tape: BTreeMap<u64, (u32, u8, u64, u64)>,
     pub markets: BTreeMap<u32, (u32, u32, u32, u32, u8, u32)>,
@@ -100,12 +99,6 @@ impl Picture {
                     taken: o.taken,
                 },
             );
-        }
-        for ((a, token), row) in &m.ledger.rows {
-            if a.is_spot() {
-                p.balances
-                    .insert((a.beneficiary.clone(), *token), row.amount);
-            }
         }
         p
     }
@@ -201,32 +194,14 @@ impl Picture {
                     .entry(*seq)
                     .or_insert((*market, *side, *base, *quote));
             }
-            Event::BalanceChanged {
-                account,
-                token,
-                amount,
-            } => {
-                self.balances.insert((account.clone(), *token), *amount);
-            }
             Event::ConfigChanged { max_levels } => self.max_levels = *max_levels,
         }
     }
 
     /// One accepted step: its events, twice over (applying an event again
-    /// changes nothing), and what the tape must have gained. A person's own
-    /// Tokens transfer is not an action of `ex`: that balance is stale until
-    /// a `report` (live.md G2), so it leaves the picture.
+    /// changes nothing), and what the tape must have gained. (A balance is
+    /// no part of this picture: `ex` says none; the token service does.)
     pub fn step(&mut self, sender: &str, action: &Action, out: &Outcome) -> Result<(), String> {
-        if let Action::TokensTransfer {
-            token, from, to, ..
-        } = action
-        {
-            for a in [from, to] {
-                if a.is_spot() {
-                    self.balances.remove(&(a.beneficiary.clone(), *token));
-                }
-            }
-        }
         let had = self.tape.len();
         for e in out.events.iter().chain(out.events.iter()) {
             self.apply(e);
@@ -333,15 +308,6 @@ impl Picture {
                 .open;
             if gen.3 != open {
                 return Err(format!("order {id}: pictured open = {}, is {open}", gen.3));
-            }
-        }
-        // Every pictured balance is the row's.
-        for ((account, token), amount) in &self.balances {
-            let is = m.ledger.balance(&Address::spot(account), *token);
-            if *amount != is {
-                return Err(format!(
-                    "balance of {account}, token {token}: pictured {amount}, is {is}"
-                ));
             }
         }
         Ok(())

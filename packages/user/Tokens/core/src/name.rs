@@ -19,12 +19,14 @@
 //! named token is `issuer.name`; and a token its issuer has not named is
 //! `issuer.#number`.
 //!
-//! THE CHAIN KEEPS THE NUMBER AS IT IS GIVEN and checks only that it is
-//! not 0: the coder's tables (3 KB) are not in the action service, whose
-//! memory is limited. Whoever makes a name from text makes it with the
-//! coder, which gives a name's exact code or nothing; and whoever shows
-//! one shows its text, which is nothing for a number that is no name's
-//! code: such a token is called as an unnamed one.
+//! THE CHAIN KEEPS ONLY THE CODE OF A NAME: `SetName` and `CreateNamed`
+//! refuse a number that is not the exact code of a text
+//! ([`TokenName::is_code`]: 0, or a number whose text does not encode back
+//! to it), with "not a token name". So no stored name is without its text,
+//! and no two stored numbers read as one text. Whoever makes a name from
+//! text makes it with the coder, which gives a name's exact code or
+//! nothing. (A reader still shows a number that is no name's code as an
+//! unnamed token: [`label`] does not trust what it is handed.)
 //!
 //! TWO TYPES ARE CALLED `TokenName`, with one coder and one number. THIS
 //! crate's [`TokenName`] (`tokens_core::name::TokenName`) is the rules'
@@ -78,6 +80,12 @@ impl TokenName {
     /// The name's number: what is stored and sent.
     pub const fn number(&self) -> u64 {
         self.0
+    }
+    /// WHETHER THE NUMBER IS A NAME'S CODE: the text it decodes to encodes
+    /// back to it, exactly. What the rules ask before a name is stored
+    /// (`SetName`, `CreateNamed`).
+    pub fn is_code(&self) -> bool {
+        self.text().is_some()
     }
     /// The name's text. `None`: the number is the code of no name (the
     /// text it decodes to does not encode back to it).

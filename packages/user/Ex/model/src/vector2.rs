@@ -334,7 +334,6 @@ fn number(e: &Event) -> u8 {
         Event::LevelChanged { .. } => 2,
         Event::Traded { .. } => 3,
         Event::OrderChanged { .. } => 4,
-        Event::BalanceChanged { .. } => 5,
         Event::ConfigChanged { .. } => 6,
     }
 }

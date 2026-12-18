@@ -49,18 +49,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000", "1000000", "1000000", "0", "0", 1002]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 10, "9000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9999999000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 11, "1000000"]
           }
         ]
       }

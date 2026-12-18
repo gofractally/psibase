@@ -9,7 +9,7 @@ import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind
 import { clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { useLive } from "../lib/use";
-import { type Pending, prices, tokenLabel, usePage, words } from "../view";
+import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
 
 type OrderType = "limit" | "market" | "stop";
 const MAX_ORDERS = 256;
@@ -304,6 +304,9 @@ export function OrderForm(props: {
                 </div>
             )}
             <div className="sum">
+                {/* what the app does later with no press: the person's permission is this choice in this form */}
+                {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
+                {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 <div><span>Available</span><b id="avail">{page.user ? (buy ? px.quote(have, px.qp) + " " + quote : px.base(have, px.bp) + " " + base) : "—"}</b></div>
                 {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
                 {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && (

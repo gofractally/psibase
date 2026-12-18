@@ -3,8 +3,10 @@
 //! WHAT A VIEW SHOWS IS A LIVE QUERY (`live`, `ex_client_api::live`),
 //! answered from THE PICTURE the plugin holds ([`picture`]): the answer of
 //! one subscription per part (the market list; each open market; the
-//! person's orders and balances) and then ONLY the service's UI events,
-//! folded in as they come. Nothing is polled and no timer reads data. A
+//! person's orders) and then ONLY the service's UI events, folded in as
+//! they come; and from THE PERSON'S EXCHANGE BALANCES as the wallet's
+//! plugin says them, in ONE live query on it ([`seam_held`]: `heldBy`).
+//! Nothing is polled and no timer reads data. A
 //! gap or a reset ends a subscription: subscribing again is the one
 //! re-read. A node that answers and does not follow leaves the picture
 //! "not live": it is read again only on the person's own applied action or
@@ -26,7 +28,6 @@ pub mod memo;
 pub mod picture;
 pub mod preview;
 pub mod query;
-pub mod seam_balance;
 pub mod seam_held;
 pub mod wire;
 
@@ -36,7 +37,7 @@ use picture::{Ev, Picture};
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, live::Live, table, Error, Page, Remote, Result, Signal, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
-use query::{Root, TokenMeta, Want, World};
+use query::{Held, Root, TokenMeta, Want, World};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{poll_fn, Future};
@@ -67,6 +68,10 @@ table!(Device, persistent, String, |row| row.key.clone());
 pub struct HistoryRow {
     pub seq: u64,
     pub entry: api::live::Entry,
+    /// Its place among its action's transfers (`memo::decode`).
+    pub step: u8,
+    /// The trade it is a part of (the `t` of its data); none: of no trade.
+    pub t: Option<u64>,
 }
 table!(HistoryRow, persistent, u64, |row| row.seq);
 
@@ -92,25 +97,34 @@ const ONE: &str = "1";
 
 // ------------------------------------------------------ what is held
 
-/// One subscription: `gone` ends it; `said` is notified whenever it said
-/// something (an answer, an end).
+/// One opening of the subscription: `gone` ends it.
 #[derive(Clone)]
 struct Sub {
     gone: Signal,
-    said: Signal,
+    /// Which opening this is.
+    own: Rc<()>,
 }
 
 impl Sub {
     fn new() -> Sub {
-        Sub { gone: Signal::new(), said: Signal::new() }
+        Sub { gone: Signal::new(), own: Rc::new(()) }
     }
 }
 
+/// THE ONE SUBSCRIPTION ON `ex+1` (list (17)(ii)). A host keeps one
+/// subscription a service: a second one ends the first ("replaced by a
+/// newer subscription"). So the plugin holds ONE, whose text names every
+/// part in use ([`wire::union_query`]: the list, each open market, the
+/// person's orders), and opens it anew when a part comes into use that the
+/// standing one does not name: the new answer has every part, and each is
+/// replaced by it. A part that is let go of opens nothing: its events are
+/// not folded any more, and the next opening does not name it.
 #[derive(Default)]
 struct Subs {
-    base: Option<Sub>,
-    open: BTreeMap<u32, Sub>,
-    mine: Option<(String, Sub)>,
+    /// The parts in use.
+    parts: Vec<Part>,
+    /// The opening that stands, and the parts it names that are still in use.
+    sub: Option<(Sub, Vec<Part>)>,
 }
 
 thread_local! {
@@ -118,6 +132,8 @@ thread_local! {
     /// What is held changed: each open query is evaluated again.
     static CHANGED: Signal = Signal::new();
     static SUBS: RefCell<Subs> = RefCell::new(Subs::default());
+    /// The subscription said something (an answer, events, its end): who waits for a part looks again.
+    static SAID: Signal = Signal::new();
     /// How many open queries select each market, and the history.
     static INTEREST: RefCell<BTreeMap<u32, usize>> = const { RefCell::new(BTreeMap::new()) };
     static HISTORY_VIEWS: Cell<usize> = const { Cell::new(0) };
@@ -127,6 +143,10 @@ thread_local! {
     static RESTORED: Cell<bool> = const { Cell::new(false) };
     /// The one wake-up asked of the host: its number and the time it is for.
     static WAKE: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
+    /// The markets the plugin itself has open for its armed stops ([`keep_watch`]).
+    static WATCH: RefCell<BTreeSet<u32>> = const { RefCell::new(BTreeSet::new()) };
+    /// The one live query on the wallet's plugin ([`held_watch`]); dropped, it is withdrawn.
+    static HELD_WATCH: RefCell<Option<pcp::live::Watch>> = const { RefCell::new(None) };
 }
 
 fn world() -> Rc<RefCell<World>> {
@@ -145,7 +165,8 @@ pub fn start_again_for_tests() {
     READING.with(|r| r.borrow_mut().clear());
     RESTORED.with(|r| r.set(false));
     WAKE.with(|w| w.set((0, 0)));
-    auto::grant_for_tests(auto::PERMISSION);
+    WATCH.with(|w| w.borrow_mut().clear());
+    HELD_WATCH.with(|h| h.borrow_mut().take());
 }
 
 /// What is held now. For this crate's tests, which compare it with a
@@ -243,7 +264,61 @@ async fn restore() -> Result<()> {
     w.device = device;
     w.expiries = expiries.into_iter().map(|e| (e.order, e)).collect();
     w.stops = stops;
+    drop(w);
+    // The app opened: what the person permitted is watched from now on.
+    keep_watch();
     Ok(())
+}
+
+/// THE PLUGIN'S OWN INTEREST, for what the person permitted in advance
+/// ("while this app is open on this device", whatever page it shows): an
+/// expiration that carries the permission needs the picture of the person's
+/// orders (an overdue cancel is sent when the app next opens), and an armed
+/// stop of this device needs the live picture of its market. Held from the
+/// app's opening (the records are read) or from the placing, until the
+/// permission is used, withdrawn or gone. Nothing here is a timer: it is
+/// called where a record is read, made, used or ended.
+fn keep_watch() {
+    let user = host::user();
+    let w = world();
+    let (orders, markets) = {
+        let w = w.borrow();
+        let orders = !user.is_empty() && (w.expiries.values().any(Expiry::permitted) || !w.unbound.is_empty());
+        let markets: BTreeSet<u32> = w.stops.iter().filter(|s| !user.is_empty() && s.state == auto::stop::ARMED && s.device == w.device).map(|s| s.market).collect();
+        (orders, markets)
+    };
+    if orders && !SUBS.with(|s| s.borrow().parts.contains(&Part::Mine(user.clone()))) {
+        pcp::spawn(async move { hold(&Want::Mine, &user).await });
+    }
+    let (new, over): (Vec<u32>, Vec<u32>) = WATCH.with(|held| {
+        let mut held = held.borrow_mut();
+        let change = (markets.difference(&held).copied().collect(), held.difference(&markets).copied().collect());
+        *held = markets;
+        change
+    });
+    for market in &new {
+        INTEREST.with(|i| *i.borrow_mut().entry(*market).or_default() += 1);
+    }
+    if !new.is_empty() {
+        // (All of them in one opening.)
+        start(&new.iter().map(|market| Part::Open(*market)).collect::<Vec<_>>());
+    }
+    for market in over {
+        let left = INTEREST.with(|i| {
+            let mut i = i.borrow_mut();
+            let left = i.get_mut(&market).map(|n| {
+                *n -= 1;
+                *n
+            });
+            if left == Some(0) {
+                i.remove(&market);
+            }
+            left
+        });
+        if left == Some(0) {
+            let_go(market);
+        }
+    }
 }
 
 // ------------------------------------------------------ subscriptions
@@ -264,21 +339,37 @@ impl Part {
         }
     }
 
-    /// The subscription's query, from what is held now.
+    /// The part's name in the one subscription's text, and the root it is asked of.
+    fn name(&self) -> String {
+        match self {
+            Part::Base => "base".into(),
+            Part::Open(market) => format!("m{market}"),
+            Part::Mine(_) => "mine".into(),
+        }
+    }
+
+    fn root(&self) -> &'static str {
+        match self {
+            Part::Base | Part::Open(_) => "public",
+            Part::Mine(_) => "me",
+        }
+    }
+
+    /// The part's own query, from what is held now: what it is read with alone, and its text in the one subscription's.
     fn query(&self) -> String {
         let w = world();
         let w = w.borrow();
         match self {
             Part::Base => wire::base_query(),
             Part::Open(market) => wire::open_query(*market, picture::book_kept(w.picture.max_levels())),
-            Part::Mine(user) => wire::mine_query(user, &mine_tokens(&w.picture)),
+            Part::Mine(user) => wire::mine_query(user),
         }
     }
 }
 
-/// The tokens the person's subscription names (the service lists no
-/// "tokens held": the plugin asks for the tokens of the markets it knows,
-/// the open ones first; `opened` and `spot` take at most 100).
+/// The tokens of the markets the plugin knows, the open ones first, at
+/// most 100: nobody lists "the tokens an app holds for a person", so the
+/// wallet is asked about these.
 fn mine_tokens(p: &Picture) -> Vec<u32> {
     let mut tokens: Vec<u32> = Vec::new();
     let open = p.open.values().map(|o| &o.market);
@@ -295,7 +386,7 @@ fn mine_tokens(p: &Picture) -> Vec<u32> {
 
 /// What a subscription said: its answer replaces the part; its events are
 /// folded into it, in the order they came.
-fn take(part: &Part, update: &host::Update, tokens: &[u32], service: u64) -> std::result::Result<(), String> {
+fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result<(), String> {
     let w = world();
     let mut w = w.borrow_mut();
     let w = &mut *w;
@@ -316,8 +407,7 @@ fn take(part: &Part, update: &host::Update, tokens: &[u32], service: u64) -> std
                 }
             },
             Part::Mine(user) => {
-                let (mine, more) = wire::mine(answer, update.block, user, tokens)?;
-                w.known_spot = tokens.iter().copied().collect();
+                let (mine, more) = wire::mine(answer, update.block, user)?;
                 w.picture.mine = Some(mine);
                 w.orders_after = more;
             }
@@ -360,7 +450,7 @@ fn take(part: &Part, update: &host::Update, tokens: &[u32], service: u64) -> std
                     mine.apply(update.block, e);
                     match e {
                         // The person's own transaction moved something: newer history may exist.
-                        Ev::BalanceChanged { account, .. } if account == user => w.history.due = true,
+                        // (What moves a balance and no order is heard from the wallet: `held_said`.)
                         Ev::OrderChanged { account, order, market, side, m, x, open, .. } if account == user => {
                             w.history.due = true;
                             // An order that came to rest: the expiration written before its transaction is bound to it.
@@ -448,6 +538,8 @@ async fn after(part: &Part) -> Result<()> {
                     }
                 }
             }
+            // A market that is new has tokens the wallet was not asked about.
+            held_watch(false);
         }
         Part::Open(market) => {
             let due = w.borrow().picture.open.get(market).filter(|o| o.handover_due()).map(|o| (o.folded, o.block));
@@ -475,7 +567,7 @@ async fn after(part: &Part) -> Result<()> {
                     open.sides[side as usize].page(levels, more);
                 }
             }
-            // A stop that fired: the ONE take (only with the permission in advance; held).
+            // A stop that fired: the ONE take the person permitted when they placed it.
             let fired = std::mem::take(&mut w.borrow_mut().fired);
             for id in fired {
                 send_stop(id).await?;
@@ -506,130 +598,166 @@ async fn after(part: &Part) -> Result<()> {
                 Table::<Unbound>::new().erase(&key).await?;
             }
             // The picture changed: what is due is looked at (nothing is read).
-            due().await?;
-            // Newer history, if a view shows it; else when one next does.
+            due(false).await?;
+            // Newer history, if a view shows it; else when one next does. (On its own: the walk reads page
+            // after page, and the one subscription's next events, of every part, are not kept waiting for it.)
             if HISTORY_VIEWS.with(Cell::get) > 0 && w.borrow().history_ready {
-                walk(user).await?;
+                walk_beside(user.clone());
             }
         }
     }
     Ok(())
 }
 
-/// Follows one part for as long as it is wanted.
-async fn follow(part: Part, sub: Sub) -> Result<()> {
+/// Follows ONE opening of the subscription, for as long as it lasts and
+/// stands: its answer replaces every part it names, its events are folded
+/// into each.
+///
+/// WHEN THE SUBSCRIPTION ENDS, NOTHING IS ASKED AGAIN FROM HERE: no pause,
+/// no retry, no second subscription. What is held stands, not followed
+/// ("not live"), or a part has failed in the words it ended with; and it is
+/// subscribed to again by the person's press (`refresh`), their next
+/// applied action, or a view opening a query ([`again`]) and by nothing
+/// else (live.md R-F; the owner's rule: no timer re-reads or re-asks).
+async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
     let service = AccountNumber::from_exact(api::SERVICE).map_err(|_| Error::new("no such service"))?.value;
     let mut gone = sub.gone.wait();
+    let texts: Vec<(String, String)> = named.iter().map(|part| (part.name(), part.query())).collect();
+    let mut updates = host::subscribe(wire::union_query(&texts));
+    let mut heard = false;
     loop {
-        let tokens = match &part {
-            Part::Mine(_) => mine_tokens(&world().borrow().picture),
-            _ => Vec::new(),
-        };
-        let mut updates = host::subscribe(part.query());
-        let mut heard = false;
-        loop {
-            let item = poll_fn(|cx| {
-                if Pin::new(&mut gone).poll(cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                let mut next = updates.next();
-                Pin::new(&mut next).poll(cx).map(Some)
-            })
-            .await;
-            // Let go of: the stream is dropped here, which says so.
-            let Some(item) = item else { return Ok(()) };
-            match item {
-                Some(Ok(update)) => {
-                    heard = true;
-                    if let Err(why) = take(&part, &update, &tokens, service) {
+        let item = poll_fn(|cx| {
+            if Pin::new(&mut gone).poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            let mut next = updates.next();
+            Pin::new(&mut next).poll(cx).map(Some)
+        })
+        .await;
+        // Replaced by a newer opening: the stream is dropped here, which says so.
+        let Some(item) = item else { return Ok(()) };
+        // The parts this opening names and that are still in use. None: a newer opening stands.
+        let Some(parts) = standing(&sub) else { return Ok(()) };
+        match item {
+            Some(Ok(update)) => {
+                heard = true;
+                let mut answer = update.answer.as_deref().map(wire::parts);
+                for part in &parts {
+                    let own = match &mut answer {
+                        None => Ok(None),
+                        Some(Ok(all)) => all.body(&part.name(), part.root()).map(Some),
+                        Some(Err(why)) => Err(why.clone()),
+                    };
+                    let said = own.and_then(|answer| take(part, &host::Update { block: update.block, answer, events: update.events.clone() }, service));
+                    if let Err(why) = said {
                         world().borrow_mut().failed.insert(part.want(), why);
                     }
-                    sub.said.notify_all();
-                    announce();
-                    if let Err(error) = after(&part).await {
+                }
+                SAID.with(Signal::notify_all);
+                announce();
+                for part in &parts {
+                    // (A market there is not has nothing to follow.)
+                    if matches!(part, Part::Open(market) if world().borrow().failed.contains_key(&Want::Open(*market))) {
+                        continue;
+                    }
+                    if let Err(error) = after(part).await {
                         pcp::log(&format!("ex: {part:?}: {}", error.message()));
                     }
-                    announce();
-                    if matches!(&part, Part::Open(market) if world().borrow().failed.contains_key(&Want::Open(*market))) {
-                        return Ok(());
-                    }
                 }
-                Some(Err(error)) => {
-                    ended(&part, error.kind());
+                announce();
+            }
+            Some(Err(error)) => {
+                for part in &parts {
+                    ended(part, error.kind());
                     if !heard && error.kind() != kind::NO_PLACE {
                         world().borrow_mut().failed.insert(part.want(), error.text().to_string());
                     }
-                    sub.said.notify_all();
-                    announce();
-                    break;
                 }
-                None => {
-                    ended(&part, kind::LOST);
-                    sub.said.notify_all();
-                    announce();
-                    break;
-                }
+                break;
+            }
+            None => {
+                parts.iter().for_each(|part| ended(part, kind::LOST));
+                break;
             }
         }
-        // Subscribed again AT ONCE: the host holds the next subscription
-        // until the node can be asked. One that ended before it said
-        // anything (a host that does not hold it) is not asked for in a loop.
-        if !heard {
-            let _ = host::sleep(2_000).await;
-            world().borrow_mut().failed.remove(&part.want());
+    }
+    freed(&sub);
+    SAID.with(Signal::notify_all);
+    announce();
+    Ok(())
+}
+
+/// The parts the opening names that are still in use. None: it does not stand any more.
+fn standing(sub: &Sub) -> Option<Vec<Part>> {
+    SUBS.with(|s| s.borrow().sub.as_ref().filter(|(held, _)| Rc::ptr_eq(&held.own, &sub.own)).map(|(_, named)| named.clone()))
+}
+
+/// The subscription's place, if `sub` still has it: free for the next opening.
+fn freed(sub: &Sub) {
+    SUBS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.sub.as_ref().is_some_and(|(held, _)| Rc::ptr_eq(&held.own, &sub.own)) {
+            s.sub = None;
         }
+    });
+}
+
+/// The parts are in use. If the subscription that stands names them all,
+/// nothing is opened; else THE ONE SUBSCRIPTION IS OPENED ANEW, naming
+/// every part in use, and the one before it is let go of (the host ends it
+/// in any case). True: opened.
+fn start(parts: &[Part]) -> bool {
+    let opened = SUBS.with(|s| {
+        let mut s = s.borrow_mut();
+        let s = &mut *s;
+        for part in parts {
+            if let Part::Mine(user) = part {
+                // Another person's part is no part any more.
+                let others = |p: &Part| !matches!(p, Part::Mine(of) if of != user);
+                s.parts.retain(others);
+                if let Some((_, named)) = &mut s.sub {
+                    named.retain(others);
+                }
+            }
+            if !s.parts.contains(part) {
+                s.parts.push(part.clone());
+            }
+        }
+        if s.sub.as_ref().is_some_and(|(_, named)| parts.iter().all(|part| named.contains(part))) {
+            return None;
+        }
+        if let Some((old, _)) = s.sub.take() {
+            old.gone.notify_all();
+        }
+        let sub = Sub::new();
+        s.sub = Some((sub.clone(), s.parts.clone()));
+        Some((s.parts.clone(), sub))
+    });
+    match opened {
+        Some((named, sub)) => {
+            pcp::spawn(follow(named, sub));
+            true
+        }
+        None => false,
     }
 }
 
-/// The part is subscribed to (if it was not) and has said something.
-async fn subscribed(part: Part) -> Result<()> {
-    let (sub, new) = SUBS.with(|s| {
-        let mut s = s.borrow_mut();
-        let slot = match &part {
-            Part::Base => &mut s.base,
-            Part::Open(market) => {
-                if let Some(sub) = s.open.get(market) {
-                    return (sub.clone(), false);
-                }
-                let sub = Sub::new();
-                s.open.insert(*market, sub.clone());
-                return (sub, true);
-            }
-            Part::Mine(user) => {
-                if let Some((of, sub)) = &s.mine {
-                    if of == user {
-                        return (sub.clone(), false);
-                    }
-                    sub.gone.notify_all();
-                }
-                let sub = Sub::new();
-                s.mine = Some((user.clone(), sub.clone()));
-                return (sub, true);
-            }
-        };
-        match slot {
-            Some(sub) => (sub.clone(), false),
-            None => {
-                let sub = Sub::new();
-                *slot = Some(sub.clone());
-                (sub, true)
-            }
-        }
-    });
-    if new {
-        pcp::spawn(follow(part.clone(), sub.clone()));
-    }
+/// The parts are subscribed to (if they were not) and each has said something.
+async fn subscribed(parts: &[Part]) -> Result<()> {
+    start(parts);
     loop {
-        let said = sub.said.wait();
+        let said = SAID.with(Signal::wait);
         let w = world();
         let held = {
             let w = w.borrow();
-            w.failed.contains_key(&part.want())
-                || match &part {
-                    Part::Base => w.picture.base.is_some(),
-                    Part::Open(market) => w.picture.open.contains_key(market),
-                    Part::Mine(user) => w.picture.mine.as_ref().is_some_and(|m| &m.user == user),
-                }
+            parts.iter().all(|part| {
+                w.failed.contains_key(&part.want())
+                    || match part {
+                        Part::Base => w.picture.base.is_some(),
+                        Part::Open(market) => w.picture.open.contains_key(market),
+                        Part::Mine(user) => w.picture.mine.as_ref().is_some_and(|m| &m.user == user),
+                    }
+            })
         };
         if held {
             return Ok(());
@@ -638,47 +766,224 @@ async fn subscribed(part: Part) -> Result<()> {
     }
 }
 
+/// A part is in use no more: the subscription that stands is left as it
+/// is, the part's events are not folded, and the next opening does not
+/// name it.
+fn dropped(gone: impl Fn(&Part) -> bool) {
+    SUBS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.parts.retain(|part| !gone(part));
+        if let Some((_, named)) = &mut s.sub {
+            named.retain(|part| !gone(part));
+        }
+    });
+}
+
 /// An open market nobody selects any more is let go of.
 fn let_go(market: u32) {
-    if let Some(sub) = SUBS.with(|s| s.borrow_mut().open.remove(&market)) {
-        sub.gone.notify_all();
-    }
+    dropped(|part| *part == Part::Open(market));
     let w = world();
     let mut w = w.borrow_mut();
     w.picture.open.remove(&market);
     w.failed.remove(&Want::Open(market));
 }
 
-/// THE PERSON'S OWN ACTION, applied, or their asking: every part that is
-/// held and not followed is read again, once (live.md R-F). A part that is
-/// followed is not touched: its events say what changed.
+/// A SUBSCRIPTION THAT ENDED IS ASKED FOR AGAIN, here and nowhere else:
+/// when the person presses Refresh, when an action of their own was
+/// applied, and when a view opens a query (a navigation). If a part is
+/// held and not followed and no subscription stands, ONE is opened, naming
+/// every part in use: its answer replaces what is held, and where the node
+/// follows it the parts are live again. What ended before it said anything
+/// is asked for again by the queries that want it. A subscription that
+/// stands is not touched.
+fn again() {
+    let w = world();
+    let parts: Vec<Part> = {
+        let mut w = w.borrow_mut();
+        w.failed.retain(|_, why| why == "no market");
+        let p = &w.picture;
+        let mut parts = Vec::new();
+        if p.base.as_ref().is_some_and(|b| !b.followed) {
+            parts.push(Part::Base);
+        }
+        parts.extend(p.open.iter().filter(|(_, o)| !o.followed).map(|(market, _)| Part::Open(*market)));
+        parts.extend(p.mine.as_ref().filter(|m| !m.followed).map(|m| Part::Mine(m.user.clone())));
+        parts
+    };
+    if !parts.is_empty() {
+        start(&parts);
+    }
+    // The wallet's query, if it ended or could not say: asked again, once.
+    let held = {
+        let w = w.borrow();
+        w.held.wanted && !w.held.fresh && (!w.held.open || w.held.failed.is_some())
+    };
+    if held {
+        held_watch(true);
+    }
+    announce();
+}
+
+/// THE PERSON'S PRESS, OR THEIR OWN APPLIED ACTION: every part that is held
+/// and not followed is read again, once (live.md R-F): the host may hold
+/// the subscription asked for again ([`again`]) until the node has a place,
+/// and what the person just did or asked for is to be seen now. A part
+/// that is followed is not touched: its events say what changed.
 async fn read_again() -> Result<()> {
     let w = world();
     let (base, open, mine) = {
         let w = w.borrow();
         (w.picture.base.as_ref().is_some_and(|b| !b.followed), w.picture.open.iter().filter(|(_, o)| !o.followed).map(|(m, _)| *m).collect::<Vec<_>>(), w.picture.mine.as_ref().filter(|m| !m.followed).map(|m| m.user.clone()))
     };
+    // (A part its new subscription answered meanwhile is followed: the read does not replace it.)
     if base {
         let (body, block) = read(wire::base_query(), 0).await?;
         let fresh = wire::base(&body, block).map_err(Error::new)?;
-        w.borrow_mut().picture.base = Some(picture::Base { followed: false, behind: false, ..fresh });
+        let mut w = w.borrow_mut();
+        if w.picture.base.as_ref().is_none_or(|b| !b.followed) {
+            w.picture.base = Some(picture::Base { followed: false, behind: false, ..fresh });
+        }
     }
     for market in open {
         let kept = picture::book_kept(w.borrow().picture.max_levels());
         let (body, block) = read(wire::open_query(market, kept), 0).await?;
         if let Some(fresh) = wire::open(&body, block).map_err(Error::new)? {
-            // (Not followed: no later block will be heard of, so what the index lacks is not waited for.)
-            w.borrow_mut().picture.open.insert(market, picture::Open { followed: false, caught_up: true, ..fresh });
+            let mut w = w.borrow_mut();
+            if w.picture.open.get(&market).is_some_and(|o| !o.followed) {
+                // (Not followed: no later block will be heard of, so what the index lacks is not waited for.)
+                w.picture.open.insert(market, picture::Open { followed: false, caught_up: true, ..fresh });
+            }
         }
     }
     if let Some(user) = mine {
-        let tokens = mine_tokens(&w.borrow().picture);
-        let (body, block) = read(wire::mine_query(&user, &tokens), 0).await?;
-        let (fresh, _) = wire::mine(&body, block, &user, &tokens).map_err(Error::new)?;
-        w.borrow_mut().picture.mine = Some(picture::Mine { followed: false, ..fresh });
+        let (body, block) = read(wire::mine_query(&user), 0).await?;
+        let (fresh, _) = wire::mine(&body, block, &user).map_err(Error::new)?;
+        let mut w = w.borrow_mut();
+        if w.picture.mine.as_ref().is_some_and(|m| !m.followed && m.user == user) {
+            w.picture.mine = Some(picture::Mine { followed: false, ..fresh });
+        }
+    }
+    // The balances, where the wallet does not follow them: its query is opened anew, which reads them.
+    let held = {
+        let w = w.borrow();
+        w.held.wanted && !w.held.fresh && !w.held.followed
+    };
+    if held {
+        held_watch(true);
     }
     announce();
     Ok(())
+}
+
+// ------------------------------------------------------ the person's balances
+
+/// The tokens the wallet is asked about: those a view named, then those of
+/// the markets known; at most the wallet's hundred.
+fn held_tokens(w: &World) -> Vec<u32> {
+    let mut tokens: Vec<u32> = w.held.extra.iter().copied().take(seam_held::MAX_TOKENS).collect();
+    for token in mine_tokens(&w.picture) {
+        if !tokens.contains(&token) && tokens.len() < seam_held::MAX_TOKENS {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+/// THE ONE LIVE QUERY ON THE WALLET'S PLUGIN: `heldBy` of [`held_tokens`],
+/// kept open from when a view first selects the person's balances. It is
+/// opened anew (the one before is withdrawn) when the tokens to ask about
+/// change, and with `again` (the query ended or could not say, or the
+/// wallet does not follow the rows and the person acted or pressed: a
+/// query newly opened is read by the wallet). Nothing here waits or asks
+/// on a clock: every answer is the wallet's own doing.
+fn held_watch(again: bool) {
+    let user = host::user();
+    let w = world();
+    let (tokens, request) = {
+        let mut w = w.borrow_mut();
+        if !w.held.wanted || user.is_empty() {
+            return;
+        }
+        let tokens = held_tokens(&w);
+        // Opened: the first time; when the tokens to ask a query that STANDS about changed; and `again`.
+        // (A query that ended is not asked for again from here: only by `again`.)
+        let first = !w.held.open && w.held.asked.is_empty();
+        let changed = w.held.open && w.held.asked != tokens;
+        if !(again || first || changed) {
+            return;
+        }
+        if tokens.is_empty() {
+            // No market is known and no token was named: there is nothing to ask, and nothing is held.
+            HELD_WATCH.with(|h| h.borrow_mut().take());
+            w.held = Held { wanted: true, heard: true, followed: true, ..Held::default() };
+            return;
+        }
+        let request = match seam_held::request(&tokens) {
+            Ok(request) => request,
+            Err(why) => {
+                w.held.failed = Some(why);
+                return;
+            }
+        };
+        if !w.held.heard {
+            w.held.followed = true;
+        }
+        w.held.asked = tokens.clone();
+        w.held.open = true;
+        w.held.fresh = true;
+        w.held.failed = None;
+        (tokens, request)
+    };
+    let watch = pcp::live::watch(api::WALLET, request, move |item| held_said(&tokens, &user, item));
+    HELD_WATCH.with(|h| *h.borrow_mut() = Some(watch));
+}
+
+/// What the wallet's query said: the rows of `asked` replace what was held
+/// of the person's exchange balances. A query that ended, or a field that
+/// failed, leaves what was held standing, not followed, and says why.
+fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
+    let w = world();
+    let moved = {
+        let mut w = w.borrow_mut();
+        let held = &mut w.held;
+        held.fresh = false;
+        let moved = match item {
+            Err(error) => {
+                held.open = false;
+                held.followed = false;
+                held.failed = Some(error.text().to_string());
+                false
+            }
+            Ok(live) => match seam_held::read(&live.answer) {
+                // Not read yet: the wallet answers again when it has.
+                Ok(None) => false,
+                Ok(Some(rows)) => {
+                    // (A token that was not asked before is not a balance that moved.)
+                    let moved = held.answered.iter().any(|token| held.spot.get(token) != rows.get(token));
+                    held.answered = asked.iter().copied().collect();
+                    held.spot = rows;
+                    held.heard = true;
+                    held.followed = live.followed;
+                    held.failed = None;
+                    moved
+                }
+                Err(why) => {
+                    held.followed = false;
+                    held.failed = Some(why);
+                    false
+                }
+            },
+        };
+        if moved {
+            // Something moved the person's balance (on any device): newer history may exist.
+            w.history.due = true;
+        }
+        moved && w.history_ready
+    };
+    if moved && HISTORY_VIEWS.with(Cell::get) > 0 {
+        walk_beside(user.to_string());
+    }
+    announce();
 }
 
 // ------------------------------------------------------ the wallet
@@ -708,23 +1013,18 @@ async fn token_meta(token: u32) -> Result<TokenMeta> {
     Ok(meta)
 }
 
-/// The person's own balance of a token, and this app's permissions, as
-/// the wallet says them now. (Not live: tokens-contract.md R7, R9.)
+/// The person's own balance of a token, as the wallet says it now, under
+/// the read grant (asked again after the person's own action; none: this
+/// app may not read it).
 async fn wallet_says(token: u32) {
     let balance = match tokens_plugin().sources_of_user(token).await {
         Ok(sources) => Some(sources.iter().filter(|s| s.what == "balance").map(|s| s.units).sum::<u64>()),
         Err(_) => None,
     };
-    let standing = tokens_plugin().my_permission(token).await.ok().flatten().is_some();
     let w = world();
     let mut w = w.borrow_mut();
     w.read_grant = balance.is_some() || (w.read_grant && w.wallet.values().any(Option::is_some));
     w.wallet.insert(token, balance);
-    if standing {
-        w.standing.insert(token);
-    } else {
-        w.standing.remove(&token);
-    }
 }
 
 /// After the person's own applied action: the wallet's figures that are
@@ -748,7 +1048,7 @@ async fn history_ready() -> Result<()> {
     let w = world();
     let mut w = w.borrow_mut();
     if !w.history_ready {
-        w.history = history::Reader::restored(rows.into_iter().map(|r| r.entry).collect(), saved);
+        w.history = history::Reader::restored(rows.into_iter().map(|r| history::Leg { entry: r.entry, step: r.step, t: r.t }).collect(), saved);
         w.history_ready = true;
     }
     Ok(())
@@ -766,8 +1066,8 @@ async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
     };
     let rows = page.rows.iter().map(|t| memo::decode(t, user, api::SERVICE)).collect();
     let changed = w.borrow_mut().history.page(rows, page.up_to, page.more, now_s());
-    for entry in changed.keep {
-        Table::<HistoryRow>::new().put(&HistoryRow { seq: entry.seq, entry }).await?;
+    for leg in changed.keep {
+        Table::<HistoryRow>::new().put(&HistoryRow { seq: leg.entry.seq, entry: leg.entry, step: leg.step, t: leg.t }).await?;
     }
     if changed.saved {
         let saved = w.borrow().history.saved.clone();
@@ -786,6 +1086,28 @@ async fn walk(user: &str) -> Result<()> {
         let Some(ask) = ask else { return Ok(()) };
         history_page(user, ask).await?;
     }
+}
+
+/// The walk for newer records, begun BESIDE the views (the person's own
+/// events; the wallet's word that a balance moved) and not waited for by
+/// what began it. What it could not read is the history's failure, exactly
+/// as for a query that waited for the walk itself: a history that is shown
+/// does not go on saying what it held (nothing, on a new device) when the
+/// node could not be asked. A walk that came through leaves no failure.
+fn walk_beside(user: String) {
+    pcp::spawn(async move {
+        let walked = walk(&user).await;
+        {
+            let w = world();
+            let mut w = w.borrow_mut();
+            match &walked {
+                Ok(()) => w.failed.remove(&Want::History),
+                Err(error) => w.failed.insert(Want::History, error.text().to_string()),
+            };
+        }
+        announce();
+        Ok(())
+    });
 }
 
 // ------------------------------------------------------ navigation
@@ -811,17 +1133,23 @@ async fn closed_page(want: &Want, text: String) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// The parts of the subscription that hold what is wanted. (The person's
+/// part goes with the list: the tokens the wallet is asked about are the
+/// markets'.)
+fn parts_of(want: &Want, user: &str) -> Vec<Part> {
+    match want {
+        Want::Base | Want::Held(_) => vec![Part::Base],
+        Want::Open(market) => vec![Part::Open(*market)],
+        Want::Mine => vec![Part::Base, Part::Mine(user.to_string())],
+        _ => Vec::new(),
+    }
+}
+
 /// Has the plugin hold what a query selects (the navigation).
 async fn hold(want: &Want, user: &str) -> Result<()> {
     let w = world();
     match want {
-        Want::Base => subscribed(Part::Base).await?,
-        Want::Open(market) => subscribed(Part::Open(*market)).await?,
-        Want::Mine => {
-            // The person's rows are asked for by token: the list first.
-            subscribed(Part::Base).await?;
-            subscribed(Part::Mine(user.to_string())).await?;
-        }
+        Want::Base | Want::Open(_) | Want::Mine => subscribed(&parts_of(want, user)).await?,
         Want::MarketsAfter(after) => {
             let (body, _) = read(wire::markets_query(Some(*after)), 0).await?;
             let (rows, more, _) = wire::markets(&body).map_err(Error::new)?;
@@ -832,16 +1160,36 @@ async fn hold(want: &Want, user: &str) -> Result<()> {
                 base.more = more;
             }
         }
-        Want::Spot(token) => {
-            let (body, _) = read(wire::spot_query(user, &[*token]), 0).await?;
-            let rows = wire::spot_rows(&body, &[*token]).map_err(Error::new)?;
-            let mut w = w.borrow_mut();
-            w.known_spot.insert(*token);
-            if let Some(mine) = &mut w.picture.mine {
-                for (token, amount) in rows {
-                    // (An event since is newer than the read.)
-                    mine.spot.entry(token).or_insert(amount);
+        Want::Held(token) => {
+            // The markets' tokens are asked along: the list first.
+            subscribed(&[Part::Base]).await?;
+            {
+                let mut w = w.borrow_mut();
+                w.held.wanted = true;
+                if let Some(token) = token {
+                    w.held.extra.insert(*token);
                 }
+            }
+            held_watch(false);
+            loop {
+                let changed = CHANGED.with(Signal::wait);
+                {
+                    let w = w.borrow();
+                    let said = match token {
+                        Some(token) => w.held.answered.contains(token),
+                        None => w.held.heard,
+                    };
+                    if said {
+                        break;
+                    }
+                    if let Some(why) = &w.held.failed {
+                        return Err(Error::new(why.clone()));
+                    }
+                    if token.is_some_and(|token| !w.held.asked.contains(&token)) {
+                        return Err(Error::new("the balances of at most 100 tokens are read at a time"));
+                    }
+                }
+                changed.await;
             }
         }
         Want::Candles(market, interval, None) => {
@@ -998,7 +1346,28 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
         round += 1;
         if wants.is_empty() || round > 12 {
             let w = w.borrow();
-            return Ok(Live { block: w.picture.block(), pending: w.pending > 0, answer });
+            // Followed: every part held is, and the balances are where a view selected them.
+            let followed = w.picture.followed() && (!w.held.wanted || w.held.followed);
+            return Ok(Live { block: w.picture.block(), pending: w.pending > 0, followed, answer });
+        }
+        // The tokens whose balance is wanted are asked of the wallet together: one query, opened once.
+        {
+            let mut w = w.borrow_mut();
+            for want in &wants {
+                if let Want::Held(Some(token)) = want {
+                    w.held.extra.insert(*token);
+                }
+            }
+        }
+        // And the parts the query wants come into use together: ONE opening of the subscription for all of them.
+        let mut parts: Vec<Part> = Vec::new();
+        for part in wants.iter().flat_map(|want| parts_of(want, &user)) {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        if !parts.is_empty() && parts.iter().any(|part| !world().borrow().failed.contains_key(&part.want())) {
+            start(&parts);
         }
         for want in wants {
             // What another query is having read now is waited for, not read twice.
@@ -1024,29 +1393,55 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
 
 /// Looks at what is due (the wake-up, the app's opening, a change of the
 /// picture). Reads nothing from the node.
-async fn due() -> Result<bool> {
+///
+/// `asked`: a view's call is being served (`tick`): a host that sends
+/// nothing a plugin starts of its own accord sends in it.
+async fn due(asked: bool) -> Result<bool> {
     let now = now_s();
     let w = world();
     let records: Vec<Expiry> = w.borrow().expiries.values().cloned().collect();
     let mut any = false;
     for record in records {
         let resting = w.borrow().picture.mine.as_ref().map(|m| m.orders.contains_key(&record.order));
-        match auto::expiry_due(&record, now, resting, auto::permission()) {
+        match auto::expiry_due(&record, now, resting) {
             auto::Due::Wait => any |= now >= record.expires,
             auto::Due::Drop => {
                 w.borrow_mut().expiries.remove(&record.order);
+                w.borrow_mut().unsent.remove(&record.order);
                 Table::<Expiry>::new().erase(&record.order).await?;
                 any = true;
             }
             auto::Due::Cancel => {
-                // (Only with the permission in advance: held.)
+                any = true;
+                // (The host would not send it without a view's call: it waits for one.)
+                if !asked && w.borrow().unsent.contains(&record.order) {
+                    continue;
+                }
+                // THE ONE CANCEL the person permitted when they gave the order its time. The
+                // permission is used BEFORE the transaction leaves (written to the device first):
+                // whatever happens to it once it left, this record never sends a second.
                 let sent = Expiry { sent: now, ..record.clone() };
                 w.borrow_mut().expiries.insert(record.order, sent.clone());
                 Table::<Expiry>::new().put(&sent).await?;
-                let mut transaction = host::transaction();
-                transaction.add("cancel", psio::to_pssz(&(record.order,)));
-                let _ = transaction.submit().await;
-                any = true;
+                let words = format!("cancel order {} at the time you set", record.order);
+                let again = match send_permitted(vec![("cancel", psio::to_pssz(&(record.order,)))], words).await {
+                    // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
+                    Permitted::Applied(_) | Permitted::Refused(_) => None,
+                    // The person was asked after all and said no: the permission is withdrawn, the row asks.
+                    Permitted::Declined(_) => Some(Expiry { auto: false, ..record.clone() }),
+                    // Nothing left this device: the permission is not used.
+                    Permitted::NotSent(_) => {
+                        w.borrow_mut().unsent.insert(record.order);
+                        Some(record.clone())
+                    }
+                };
+                if let Some(record) = again {
+                    // (Only if it is still this record: the person may have changed it meanwhile.)
+                    if w.borrow().expiries.get(&record.order) == Some(&sent) {
+                        Table::<Expiry>::new().put(&record).await?;
+                        w.borrow_mut().expiries.insert(record.order, record);
+                    }
+                }
             }
         }
     }
@@ -1057,6 +1452,12 @@ async fn due() -> Result<bool> {
 /// THE ONE WAKE-UP: asked of the host for the earliest expiration, and
 /// asked again when the list changes. What it wakes reads nothing: it
 /// compares the time with the records and the picture already in memory.
+///
+/// BOTH HOSTS ANSWER A SLEEP AFTER A MINUTE AT THE MOST, whatever was asked
+/// (their own cap: `Supervisor/ui/src/host/host.ts`, `rust/clpsi/src/
+/// driver.rs`). So a later time is waited for in such pieces, ONE pending
+/// at a time. A piece that ends before the time looks at the clock and at
+/// nothing else: nothing is read, nothing is said to a view.
 fn wake() {
     let now = now_s();
     let records: Vec<Expiry> = world().borrow().expiries.values().cloned().collect();
@@ -1069,31 +1470,52 @@ fn wake() {
     let Some(at) = next else { return };
     let mine = number + 1;
     pcp::spawn(async move {
-        let ms = ((at - now) as u64 * 1000 + 200).min(u32::MAX as u64) as u32;
-        let _ = host::sleep(ms).await;
-        if WAKE.with(Cell::get).0 == mine {
-            WAKE.with(|w| w.set((mine, 0)));
-            due().await?;
-            announce();
+        loop {
+            // (A newer wake-up took over: the answer to this one's sleep does nothing.)
+            if WAKE.with(Cell::get).0 != mine {
+                return Ok(());
+            }
+            let now = now_s();
+            if now >= at {
+                break;
+            }
+            let ms = ((at - now) as u64 * 1000 + 200).min(u32::MAX as u64) as u32;
+            // (No time of the plugin's own on it: the host answers when it does.)
+            if host::api::Proxy(Remote::new(envelope::HOST).timeout(0)).sleep(ms).await.is_err() {
+                // The host ended it: nothing is pending, and the next look at what is due asks again.
+                if WAKE.with(Cell::get).0 == mine {
+                    WAKE.with(|w| w.set((mine, 0)));
+                }
+                return Ok(());
+            }
         }
+        WAKE.with(|w| w.set((mine, 0)));
+        due(false).await?;
+        announce();
         Ok(())
     });
 }
 
-/// A stop that fired sends its ONE take, and is DONE or FAILED by the result.
+/// A stop that fired sends its ONE take, and is DONE or FAILED by the
+/// result. It is SENT on the device BEFORE the take leaves: whatever
+/// happens to it, this stop never sends a second (a take is not harmless
+/// twice).
 async fn send_stop(id: String) -> Result<()> {
     let w = world();
     let Some(stop) = w.borrow().stops.iter().find(|s| s.id == id).cloned() else { return Ok(()) };
     Table::<StopRec>::new().put(&stop).await?;
-    let result = submit(vec![take_action(stop.market, stop.side, stop.amount, (stop.worst_quote, stop.worst_base), stop.at_least)]).await;
-    let result = match (result.state.as_str(), result.id, result.refused) {
-        (api::state::APPLIED, Some(tx), _) => Ok(tx),
-        (_, _, refused) => Err(refused.unwrap_or_default()),
-    };
+    keep_watch();
+    let words = format!("your stop: {} when the price is reached", if stop.side == 1 { "sell" } else { "buy" });
+    let result = send_permitted(vec![take_action(stop.market, stop.side, stop.amount, (stop.worst_quote, stop.worst_base), stop.at_least)], words).await;
     let done = {
         let mut w = w.borrow_mut();
         let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else { return Ok(()) };
-        auto::sent(stop, result, now_s());
+        match result {
+            Permitted::Applied(tx) => auto::sent(stop, Ok(tx), now_s()),
+            Permitted::Refused(text) => auto::sent(stop, Err(text), now_s()),
+            // Nothing left this device: the stop is reached and the view asks.
+            Permitted::Declined(_) | Permitted::NotSent(_) => auto::unsent(stop),
+        }
         stop.clone()
     };
     Table::<StopRec>::new().put(&done).await?;
@@ -1105,20 +1527,72 @@ async fn send_stop(id: String) -> Result<()> {
 
 type Act = (&'static str, Vec<u8>);
 
+/// What became of a transaction sent under the person's permission in advance.
+enum Permitted {
+    /// In a block: its transaction.
+    Applied(String),
+    /// It left this device: the chain refused it, or what became of it is
+    /// not known. The permission is used.
+    Refused(String),
+    /// The person was asked after all, and said no.
+    Declined(#[allow(dead_code)] String),
+    /// The host did not send it (nobody's call to send it in, a locked key,
+    /// no connection): nothing left this device.
+    NotSent(#[allow(dead_code)] String),
+}
+
+/// ONE transaction the person permitted BEFOREHAND, sent with no press at
+/// this moment: under this plugin's own record of the permission
+/// (`submit_under`: the host signs on the plugin's word and tells the
+/// person under what; no host keeps a record of it).
+async fn send_permitted(actions: Vec<Act>, words: String) -> Permitted {
+    let w = world();
+    w.borrow_mut().pending += 1;
+    announce();
+    let mut transaction = host::transaction();
+    for (method, data) in actions {
+        transaction.add(method, data);
+    }
+    let result = transaction.submit_under(words).await;
+    w.borrow_mut().pending -= 1;
+    announce();
+    match result {
+        Ok(done) => {
+            applied().await;
+            Permitted::Applied(done.id)
+        }
+        Err(error) => match error.kind() {
+            kind::CHAIN | kind::OUT_OF_FUEL | kind::UNKNOWN_OUTCOME | kind::KEY_REPLACED => Permitted::Refused(error.text().to_string()),
+            kind::DECLINED => Permitted::Declined(error.text().to_string()),
+            _ => Permitted::NotSent(error.text().to_string()),
+        },
+    }
+}
+
 fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Act {
     ("take", psio::to_pssz(&(market, 0u8, side, amount, wire::Ratio { quote: worst.0, base: worst.1 }, at_least)))
 }
 
 fn refusal(error: &Error) -> Receipt {
+    Receipt::refused(error.text())
+}
+
+/// What the wallet's plugin failed a call with: its refusal, as a
+/// receipt's words; or, where THE WALLET NEEDS THE PERSON first (its
+/// `needs-user`, naming its request), the failure itself, which ends the
+/// intent's call AS THE WALLET SAID IT: only so can a host take the person
+/// to the wallet's own view of that request (`Receipt`).
+fn wallet_said(error: Error) -> Result<Receipt> {
     match error.needed() {
-        Some((app, id)) => Receipt::needs_user(format!("{app}/{id}")),
-        None => Receipt::refused(error.text()),
+        Some(_) => Err(error),
+        None => Ok(refusal(&error)),
     }
 }
 
 /// After the person's own applied action: what has no event is asked for
 /// again (a part that is not followed; the wallet's figures).
 async fn applied() {
+    again();
     let _ = read_again().await;
     wallet_again().await;
     // The person's own transaction moved something: newer history exists.
@@ -1179,8 +1653,8 @@ fn spot_address(user: &str) -> wallet::Address {
 }
 
 /// A deposit or a withdrawal: the person's own transfer, asked of the
-/// wallet's plugin into ONE transaction this plugin opened, with the
-/// plugin's own bookkeeping actions before and after it.
+/// wallet's plugin into ONE transaction this plugin opened, after the
+/// plugin's own action where there is one (a deposit's `open`).
 async fn through_wallet(token: u32, amount: u64, from: wallet::Address, to: wallet::Address, memo: &str, standing: bool, first: Option<Act>) -> Result<Receipt> {
     let precision = token_meta(token).await?.precision;
     let amount = decimal(amount, precision);
@@ -1198,12 +1672,9 @@ async fn through_wallet(token: u32, amount: u64, from: wallet::Address, to: wall
         }
         Err(error) => {
             tx.drop().await?;
-            return Ok(refusal(&error));
+            return wallet_said(error);
         }
     }
-    // THE STAGE 1 BALANCE SEAM: every device of the person hears the new balance.
-    let (method, data) = seam_balance::report(token);
-    tx.add(method, data).await?;
     w.borrow_mut().pending += 1;
     announce();
     let result = tx.submit().await;
@@ -1227,13 +1698,15 @@ impl ApiHandler for Ex {
         let w = world();
         let other = w.borrow().picture.mine.as_ref().is_some_and(|m| m.user != user) || w.borrow().user != user;
         if other {
-            if let Some((_, sub)) = SUBS.with(|s| s.borrow_mut().mine.take()) {
-                sub.gone.notify_all();
-            }
+            dropped(|part| matches!(part, Part::Mine(_)));
+            HELD_WATCH.with(|h| h.borrow_mut().take());
             let mut w = w.borrow_mut();
             let kept = std::mem::take(&mut *w);
             *w = World { picture: Picture { mine: None, ..kept.picture }, tokens: kept.tokens, reached: kept.reached, user, ..World::default() };
             RESTORED.with(|r| r.set(false));
+            drop(w);
+            // (Nothing is held for a person's records until theirs are read.)
+            keep_watch();
         }
         announce();
         Ok(())
@@ -1241,8 +1714,9 @@ impl ApiHandler for Ex {
 
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         own_view_only()?;
-        // A view opens a query (a navigation): what could not be read before is asked for again.
-        world().borrow_mut().failed.retain(|_, why| why == "no market");
+        // A view opens a query (a navigation): what could not be read before is asked for again, and a
+        // subscription that ended is asked for again.
+        again();
         let changed = CHANGED.with(Signal::clone);
         let selects = Rc::new(RefCell::new(Selects::default()));
         pcp::live::serve(&changed, || {
@@ -1261,16 +1735,16 @@ impl ApiHandler for Ex {
     async fn request_read(&self) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(match tokens_plugin().request_read().await {
+        match tokens_plugin().request_read().await {
             Ok(answer) if answer == wallet::read::GRANTED => {
                 world().borrow_mut().read_grant = true;
                 wallet_again().await;
                 announce();
-                Receipt::applied("")
+                Ok(Receipt::applied(""))
             }
-            Ok(_) => Receipt::refused("declined"),
-            Err(error) => refusal(&error),
-        })
+            Ok(_) => Ok(Receipt::refused("declined")),
+            Err(error) => wallet_said(error),
+        }
     }
 
     async fn deposit(&self, token: u32, amount: u64, target: String, _market: Option<u32>, standing: bool) -> Result<Receipt> {
@@ -1316,6 +1790,8 @@ impl ApiHandler for Ex {
                 Table::<Unbound>::new().put(&record).await?;
                 world().borrow_mut().unbound.push(record.clone());
                 unbound = Some(record.key);
+                // The record is bound by the order's own event: the person's orders are pictured before the order is sent.
+                hold(&Want::Mine, &host::user()).await?;
             }
         }
         let input = wire::OrderIn { market: order.market, mode: preview::mode_number(&order.mode), side, amount: order.amount, limit: wire::Ratio { quote: limit.quote, base: limit.base }, kind: preview::kind_number(&order.kind) };
@@ -1363,6 +1839,8 @@ impl ApiHandler for Ex {
         signed_in()?;
         restore().await?;
         let w = world();
+        // (A record the person changes is a new one: nothing is remembered of the old one's sending.)
+        w.borrow_mut().unsent.remove(&order);
         match expires {
             None => {
                 w.borrow_mut().expiries.remove(&order);
@@ -1379,6 +1857,7 @@ impl ApiHandler for Ex {
                 w.borrow_mut().expiries.insert(order, record);
             }
         }
+        keep_watch();
         wake();
         announce();
         Ok(Receipt::applied(""))
@@ -1410,7 +1889,7 @@ impl ApiHandler for Ex {
             worst_quote: stop.worst_price.quote,
             worst_base: stop.worst_price.base,
             at_least: stop.at_least,
-            state: auto::armed_state(stop.auto, auto::permission()).into(),
+            state: auto::armed_state(stop.auto).into(),
             made: now,
             device: w.borrow().device.clone(),
             tx: None,
@@ -1428,6 +1907,7 @@ impl ApiHandler for Ex {
         let id = record.id.clone();
         w.stops.push(record);
         drop(w);
+        keep_watch();
         announce();
         Ok(Receipt::applied(id))
     }
@@ -1448,6 +1928,7 @@ impl ApiHandler for Ex {
             stop.clone()
         };
         Table::<StopRec>::new().put(&record).await?;
+        keep_watch();
         announce();
         Ok(Receipt::applied(id))
     }
@@ -1455,7 +1936,7 @@ impl ApiHandler for Ex {
     async fn tick(&self) -> Result<bool> {
         own_view_only()?;
         restore().await?;
-        let any = due().await?;
+        let any = due(true).await?;
         announce();
         Ok(any)
     }
@@ -1492,6 +1973,7 @@ impl ApiHandler for Ex {
 
     async fn refresh(&self) -> Result<bool> {
         own_view_only()?;
+        again();
         read_again().await?;
         wallet_again().await;
         announce();

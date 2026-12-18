@@ -37,7 +37,7 @@ type Query {
   poolHistory(market: Int!, interval: Int!, last: Int, before: Int): [PoolPoint!]
   "STAGE 2: always empty."
   rateHistory(market: Int!, token: Int!, interval: Int!, last: Int, before: Int): [RatePoint!]!
-  "The block the picture is as of, and whether it is live."
+  "The block the picture is as of. (Whether it is live: `followed` of the answer.)"
   stamp: Stamp!
   "The person's open orders, of one market or of all, at most 256."
   orders(market: Int): [Order!]
@@ -45,7 +45,8 @@ type Query {
   stops(market: Int): [Stop!]
   """
   True: this build sends an order's cancel at its time, and a stop's
-  take at its price, by itself. False: the view asks at the time.
+  take at its price, by itself, for a record that carries the person's
+  permission (plugin.schema LIMIT (ii)).
   """
   autoPermission: Boolean!
   """
@@ -54,16 +55,19 @@ type Query {
   """
   balances(tokens: [Int!]): [Balance!]
   """
-  The person's transfers with the exchange, decoded, newest first,
-  at most 100 a page; `before`: an entry's seq, for older ones.
-  `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM,
-  CANCEL, ENTER, EXIT, OTHER.
+  The person's history with the exchange, ONE LINE AN ACTION (a
+  match: the transfers one action made, with the deal's average
+  price), newest first, at most 100 a page; `before`: an entry's seq,
+  for older ones. `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL,
+  CLAIM, CANCEL, ENTER, EXIT, OTHER.
   """
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
-  `read`: the wallet lets this app read the person's balances.
-  `deposit`: a standing permission exists to deposit this token.
-  Both as the wallet last said (an action or a navigation).
+  `read`: the wallet lets this app read the person's balances, as
+  the wallet last said (an action or a navigation). `deposit`:
+  false. (The wallet tells an app nothing of a standing permission
+  for a destination: whether a deposit is asked each time is seen
+  when it is made.)
   """
   hasPermission(token: Int): Permission
   """
@@ -222,13 +226,13 @@ type RatePoint {
 }
 
 """
-The block the picture is as of, and whether the node sends this
-plugin its events (false: "not live"; the picture is read again only
-on the person's own action or a navigation).
+The block the picture is as of. (Whether it is live is no field of
+the schema: it is `followed` of every answer, the library's word.
+False: "not live"; the picture is read again only on the person's
+own action or a navigation.)
 """
 type Stamp {
   block: Int!
-  live: Boolean!
 }
 
 """
@@ -286,9 +290,13 @@ type Balance {
 }
 
 """
-One transfer between the person and the exchange, decoded. `what`:
+One line of the person's history: the transfers between the person
+and the exchange that ONE action made (a match), decoded. `what`:
 DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM, CANCEL, ENTER, EXIT
-or OTHER. `final` false: shown, not yet kept on the device.
+or OTHER. `seq`, `time`: of its first transfer. `avg`: the average
+price of a trade, quote/base of the deal; null where the line is no
+trade. `price`: one level's, a detail. `legs`: the transfers in the
+line. `final` false: shown, not yet kept on the device.
 """
 type Entry {
   seq: UInt64!
@@ -304,13 +312,16 @@ type Entry {
   base: UInt64
   quote: UInt64
   fee: UInt64
+  avg: Ratio
+  legs: Int!
   memo: String!
   final: Boolean!
 }
 
 """
-`read`: the wallet's read grant for this app. `deposit`: a standing
-permission exists for this token into the exchange balance.
+`read`: the wallet's read grant for this app. `deposit`: false (the
+wallet tells an app nothing of a standing permission for a
+destination).
 """
 type Permission {
   read: Boolean!

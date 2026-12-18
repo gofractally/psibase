@@ -96,6 +96,26 @@ export const LIVE_QUERY_MAX_BYTES = 64 * 1024;
 export const LIVE_ITEM_MAX_BYTES = 8 * 1024 * 1024;
 const isBytes = (value: unknown, most: number): value is Uint8Array => Object.prototype.toString.call(value) === "[object Uint8Array]" && (value as Uint8Array).byteLength <= most;
 /**
+ * THE BYTE VALUES OF A PAGE'S CALL AND OF ITS RESULT (common-lib messaging `Beside`) are carried as a live query's
+ * bytes are: `beside.bytes`, a list of `Uint8Array`, goes on as it came, both ways, and the dock reads neither it
+ * nor the JSON whose markers name its values. What is not byte values as they are carried (text, a list of numbers,
+ * more than 8 MiB together, more than 64 values) is not carried, and the page is told in words.
+ */
+export const CALL_BYTES_MAX = 8 * 1024 * 1024;
+export const CALL_BYTES_MAX_VALUES = 64;
+type Beside = { marker: string; bytes: Uint8Array[] };
+const isBeside = (value: unknown): value is Beside => {
+    const v = value as { marker?: unknown; bytes?: unknown } | null;
+    if (!v || typeof v.marker !== "string" || !/^[0-9A-F]{32}$/.test(v.marker) || !Array.isArray(v.bytes) || v.bytes.length > CALL_BYTES_MAX_VALUES) return false;
+    let total = 0;
+    for (const bytes of v.bytes as unknown[]) {
+        if (!isBytes(bytes, CALL_BYTES_MAX)) return false;
+        total += bytes.byteLength;
+    }
+    return total <= CALL_BYTES_MAX;
+};
+const buffersOf = (beside: Beside): Transferable[] => [...new Set(beside.bytes.map((bytes) => bytes.buffer as ArrayBuffer))];
+/**
  * What the dock does for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`): `seal`
  * (carried to the supervisor's frame) and `peer` (the introducer, which the dock itself is the router of: peer.ts).
  */
@@ -527,7 +547,11 @@ export const carrier = (deps: {
             }
             else if (m.action === "call") {
                 if (typeof m.id !== "number" || typeof m.method !== "string" || typeof m.args !== "string") return true;
-                deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args, ...(typeof m.as === "string" ? { as: m.as } : {}) });
+                // (Its byte values as they came, beside the JSON; what is not byte values is not carried, and the page is told.)
+                const beside = (data as { beside?: unknown }).beside;
+                if (beside !== undefined && !isBeside(beside))
+                    return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "reply", id: m.id, ok: false, source: "host", code: "bad-arguments", message: `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)` } }), true;
+                deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args, ...(typeof m.as === "string" ? { as: m.as } : {}), ...(beside ? { beside } : {}) });
             } else if (m.action === "live") {
                 // (Its bytes as they came; what is not bytes, or is more than a query may be, is not carried, and the page is told.)
                 const query = (data as { query?: unknown }).query;
@@ -687,13 +711,20 @@ export const carrier = (deps: {
                 // ONE ANSWER OF A PAGE'S LIVE QUERY: its bytes go on as they came, handed over to the page's window.
                 // What is not an answer as it is carried, or is more than one may be, ends the query: the page is
                 // told in words, and the supervisor that nobody waits.
-                const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; answer?: unknown };
+                const item = m.payload as { id?: unknown; block?: unknown; pending?: unknown; followed?: unknown; answer?: unknown };
                 if (typeof item.id !== "number") return;
-                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
+                if (!Number.isInteger(item.block) || (item.block as number) < 0 || typeof item.pending !== "boolean" || typeof item.followed !== "boolean" || !isBytes(item.answer, LIVE_ITEM_MAX_BYTES)) {
                     deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id: item.id });
                     return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id: item.id, message: "what came for the live query is not an answer of one (or is more than 8 MiB)" } });
                 }
-                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id: item.id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
+            }
+            if (kind === "reply" && (m.payload as { beside?: unknown }).beside !== undefined) {
+                // A REPLY WITH ITS RESULT'S BYTE VALUES: they go on as they came, handed over to the page's window.
+                const reply = m.payload as { id?: unknown; beside?: unknown };
+                if (!isBeside(reply.beside))
+                    return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "reply", id: reply.id, ok: false, source: "host", code: "unavailable", message: "what came with the answer is not its byte values (or is more than 8 MiB)" } });
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload }, buffersOf(reply.beside));
             }
             if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },

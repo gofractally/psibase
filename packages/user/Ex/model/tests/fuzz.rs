@@ -207,14 +207,9 @@ fn action(rng: &mut Rng, m: &Model) -> (&'static str, Action) {
         97 => Action::SetMaxLevels {
             n: 1 + rng.below(6) as u32,
         },
-        98 => {
-            let token = 1 + rng.below(8) as u32;
-            if rng.below(2) == 0 {
-                Action::Open { token }
-            } else {
-                Action::Report { token }
-            }
-        }
+        98 => Action::Open {
+            token: 1 + rng.below(8) as u32,
+        },
         _ => Action::TokensTransfer {
             token: 2,
             from: Address::spot(rng.pick(&PEOPLE)),
@@ -241,7 +236,6 @@ fn name(a: &Action) -> &'static str {
         Action::ExitPool { .. } => "exitPool",
         Action::SetMaxLevels { .. } => "setMaxLevels",
         Action::Open { .. } => "open",
-        Action::Report { .. } => "report",
         _ => "other",
     }
 }
@@ -297,18 +291,6 @@ fn fuzz(seed: u64, steps: u32, faults: Faults) -> Result<Seen, String> {
                     p.step(who, &act, &out)
                         .and_then(|_| p.agrees(&m))
                         .map_err(|t| format!("live: {t} (seed {seed}, step {i}: {who} {act:?})"))?;
-                }
-                // The plugin appends `report` to a deposit or a withdrawal.
-                if let Action::TokensTransfer { token, .. } = &act {
-                    let (next, out) = m
-                        .step(1000 + i, who, &Action::Report { token: *token })
-                        .expect("report");
-                    m = next;
-                    for p in pictures.iter_mut() {
-                        p.step(who, &Action::Report { token: *token }, &out)
-                            .and_then(|_| p.agrees(&m))
-                            .map_err(|t| format!("live: {t} (seed {seed}, step {i}: report)"))?;
-                    }
                 }
                 seen.orders_checked += m.orders.len() as u32;
                 seen.closed_held += m
@@ -405,7 +387,7 @@ fn the_stream_is_deterministic() {
 /// invariant that fault breaks. One fault per invariant at least.
 #[test]
 fn the_stream_finds_each_planted_fault() {
-    let cases: [(&[Fault], &[&str]); 17] = [
+    let cases: [(&[Fault], &[&str]); 16] = [
         (&[Fault::FeeNotInPot], &["I1"]),
         (&[Fault::CancelKeepsR], &["I2"]),
         (&[Fault::DustKept], &["E5"]),
@@ -424,7 +406,6 @@ fn the_stream_finds_each_planted_fault() {
             &[Fault::ClosedLevelEventMissing],
             &["live: order", "live: generation"],
         ),
-        (&[Fault::BalanceEventDifference], &["live: balance"]),
         (&[Fault::EnterNoTraded], &["live: the tape"]),
     ];
     for (faults, expected) in cases {

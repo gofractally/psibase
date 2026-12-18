@@ -114,10 +114,8 @@ function title(a: ActivityLike, me: string): string {
         case "fueled": {
             const payer = from.holder === from.owner ? from.holder : "";
             if (to.owner === me) {
-                if (payer === me) return "Bought fuel";
-                return payer
-                    ? `${payer} gave you fuel`
-                    : "Fuel was added for you";
+                if (payer === me) return "Fuel refill";
+                return payer ? `Fuel refill from ${payer}` : "Fuel refill";
             }
             if (payer === me) return `Bought fuel for ${to.owner}`;
             return payer

@@ -118,13 +118,16 @@ fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
         let refused = super::queries::ask(&b.chain, other, query).unwrap_err();
         assert!(refused.contains("permission denied"), "{refused}");
     }
-    // One order, and the spot rows, are the user's own too.
-    let one = format!("{{ me(user: \"alice\") {{ order(id: {ask}) {{ id }} spot(tokens: [{base}, {quote}]) opened(tokens: [{base}, 4000000000]) margin(market: {market}) }} }}");
+    // One order is the user's own too. (What `ex` holds for an account is not this root's to say: it is
+    // the token service's rows, which the wallet reads.)
+    let one = format!("{{ me(user: \"alice\") {{ order(id: {ask}) {{ id }} margin(market: {market}) }} }}");
     let said = super::queries::ask(&b.chain, Some(alice), &one).unwrap();
     assert_eq!(said["me"]["order"], serde_json::Value::Null, "another account's order was told");
-    assert_eq!(said["me"]["spot"], serde_json::json!([b.spot(alice, base), b.spot(alice, quote)]));
-    assert_eq!(said["me"]["opened"], serde_json::json!([true, false]));
     assert_eq!(said["me"]["margin"], serde_json::json!([]));
+    for gone in ["spot(tokens: [1])", "opened(tokens: [1])"] {
+        let refused = super::queries::ask(&b.chain, Some(alice), &format!("{{ me(user: \"alice\") {{ {gone} }} }}")).unwrap_err();
+        assert!(refused.contains("Unknown field"), "{gone}: {refused}");
+    }
     Ok(())
 }
 

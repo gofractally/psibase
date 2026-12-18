@@ -16,6 +16,8 @@
 //!
 //! - [`package`]: the package as the tester installs it: the page, the
 //!   client plugin and the terminal view answered from Files by `ex+1`.
+//! - [`walk`]: a person trades on the chain through the terminal view,
+//!   key by key.
 //!
 //! Run: `tests/run.sh join::` (the suite "ex join").
 
@@ -26,6 +28,7 @@ pub mod rig;
 
 mod fold;
 mod package;
+mod walk;
 mod wire;
 
 use ex_model as model;
@@ -118,7 +121,7 @@ impl World {
             95..=96 => vec![model::Action::CancelAll { market }],
             _ => {
                 let token = [self.base, self.quote, self.other][rng.below(3) as usize];
-                vec![model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount: 1 + rng.below(5_000) }, model::Action::Report { token }]
+                vec![model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount: 1 + rng.below(5_000) }]
             }
         })
     }

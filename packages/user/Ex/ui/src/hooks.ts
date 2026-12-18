@@ -155,7 +155,11 @@ export type Stop = {
  */
 export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity };
 
-/** One movement between the person and the exchange, decoded. */
+/**
+ * One line of the person's history: what ONE action moved between the person and the exchange (a match), decoded.
+ * `avg`: THE PERSON'S PRICE of a trade, the average of the match (quote/base of the deal); null where the line is no
+ * trade. `price`: one level's (where an order rests), a detail and never the line's price. `legs`: the transfers in the line.
+ */
 export type Entry = {
     seq: Seq;
     time: Time;
@@ -170,6 +174,8 @@ export type Entry = {
     base: Quantity | null;
     quote: Quantity | null;
     fee: Quantity | null;
+    avg: Ratio | null;
+    legs: number;
     memo: string;
     /** False while it is not final: shown, not yet kept. */
     final: boolean;
@@ -212,8 +218,10 @@ export type PoolEntry = {
 /** read: the wallet's read grant for this app. deposit: a standing permission exists for this token into the exchange balance. */
 export type Permission = { read: boolean; deposit: boolean };
 /**
- * APPLIED: in a block. NEEDS_USER: the wallet must ask; the view opens the wallet's page named in `ask` and calls the
- * intent again. REFUSED: `refused` is the service's or the wallet's text.
+ * APPLIED: in a block. REFUSED: `refused` is the service's or the wallet's text. NEEDS_USER: the wallet must ask the
+ * person first, on a page of its own: `refused` is the wallet's own sentence, shown beside ONE button whose press
+ * hands `ask` to `open_wallet`; back on this page the person sends the intent again. (In Home's frame the wallet's
+ * page is shown over this one and the intent simply waits: no NEEDS_USER is seen there.)
  */
 export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; ask: string | null };
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
@@ -266,6 +274,8 @@ export interface PluginQueries {
     parse_price(market: MarketId, side: Side, text: string): Live<ParsedPrice | null>;
 }
 export interface PluginIntents {
+    /** The person pressed "Open wallet" under a NEEDS_USER receipt: `ask` is what that receipt carried. The page builds no address. */
+    open_wallet(ask: string): void;
     request_read(): Promise<Receipt>;
     /** From the wallet into the exchange balance (or, stage 2, the Margin account of `market`). */
     deposit(token: TokenId, amount: Quantity, target: Target, market: MarketId | null, standing: boolean): Promise<Receipt>;

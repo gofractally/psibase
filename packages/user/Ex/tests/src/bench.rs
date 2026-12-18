@@ -298,11 +298,6 @@ impl Bench {
         self.done(r.trace, result)
     }
 
-    pub fn report(&mut self, sender: AccountNumber, token: u32) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).report(token);
-        self.done(r.trace, Value::Null)
-    }
-
     pub fn set_max_levels(&mut self, sender: AccountNumber, n: u32) -> Done {
         let r = crate::Wrapper::push_from(&self.chain, sender).setMaxLevels(n);
         self.done(r.trace, Value::Null)

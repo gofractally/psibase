@@ -1,8 +1,8 @@
 {
   "v": 1,
-  "name": "events-report-config",
-  "rules": ["E8", "0", "3", "11", "13"],
-  "note": "Rules 0, 13 and 11 and event 0: `open` says the balance whether it opened the row or not; `report` says the balance of an open row after the person's own deposit and withdrawal (which are Tokens transfers and emit nothing of `ex`), does nothing for a row that is not open, and is `no token` for no token; `setMaxLevels` emits configChanged; marketCreated carries the base precision and `sidePoolOf` (0, then 1 for a market whose base or quote is market 1's share token).",
+  "name": "events-open-config",
+  "rules": ["0", "3", "11"],
+  "note": "Rules 0 and 11 and event 0: `open` opens the row once, a second `open` changes nothing, and neither emits anything; the person's own deposit and withdrawal are Tokens transfers and emit nothing of `ex` (a balance is read from the token service, never said by `ex`: there is no rule 13 and no event 5); `setMaxLevels` emits configChanged; marketCreated carries the base precision and `sidePoolOf` (0, then 1 for a market whose base or quote is market 1's share token).",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -30,12 +30,7 @@
         "refused": null,
         "result": null,
         "transfers": [],
-        "events": [
-          {
-            "name": "balanceChanged",
-            "fields": ["erin", 1, "0"]
-          }
-        ]
+        "events": []
       }
     },
     {
@@ -47,28 +42,11 @@
         "refused": null,
         "result": null,
         "transfers": [],
-        "events": [
-          {
-            "name": "balanceChanged",
-            "fields": ["erin", 1, "0"]
-          }
-        ]
-      }
-    },
-    {
-      "time": 1002,
-      "sender": "erin",
-      "action": "report",
-      "args": { "token": 2 },
-      "expect": {
-        "refused": null,
-        "result": null,
-        "transfers": [],
         "events": []
       }
     },
     {
-      "time": 1003,
+      "time": 1002,
       "sender": "erin",
       "action": "tokens.transfer",
       "args": { "token": 1, "from": "erin.erin.0.0", "to": "ex.erin.16.0", "amount": "300" },
@@ -80,24 +58,7 @@
       }
     },
     {
-      "time": 1004,
-      "sender": "erin",
-      "action": "report",
-      "args": { "token": 1 },
-      "expect": {
-        "refused": null,
-        "result": null,
-        "transfers": [],
-        "events": [
-          {
-            "name": "balanceChanged",
-            "fields": ["erin", 1, "300"]
-          }
-        ]
-      }
-    },
-    {
-      "time": 1005,
+      "time": 1003,
       "sender": "erin",
       "action": "tokens.transfer",
       "args": { "token": 1, "from": "ex.erin.16.0", "to": "erin.erin.0.0", "amount": "100" },
@@ -108,26 +69,9 @@
         "events": []
       }
     },
+    { "time": 1004, "sender": "erin", "action": "open", "args": { "token": 9 }, "expect": { "refused": "no token" } },
     {
-      "time": 1006,
-      "sender": "erin",
-      "action": "report",
-      "args": { "token": 1 },
-      "expect": {
-        "refused": null,
-        "result": null,
-        "transfers": [],
-        "events": [
-          {
-            "name": "balanceChanged",
-            "fields": ["erin", 1, "200"]
-          }
-        ]
-      }
-    },
-    { "time": 1007, "sender": "erin", "action": "report", "args": { "token": 9 }, "expect": { "refused": "no token" } },
-    {
-      "time": 1008,
+      "time": 1005,
       "sender": "alice",
       "action": "createMarket",
       "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "100000000000", "feePpm": 1000 },
@@ -146,25 +90,13 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1008]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
+            "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1005]
           }
         ]
       }
     },
     {
-      "time": 1009,
+      "time": 1006,
       "sender": "alice",
       "action": "createMarket",
       "args": { "base": 3, "quote": 2, "baseAmount": "1000000", "quoteAmount": "200000000", "feePpm": 3000 },
@@ -183,25 +115,13 @@
           },
           {
             "name": "poolChanged",
-            "fields": [2, "1000000", "200000000", "1000000", "0", "0", 1009]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "999000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9899800000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 4, "1000000"]
+            "fields": [2, "1000000", "200000000", "1000000", "0", "0", 1006]
           }
         ]
       }
     },
     {
-      "time": 1010,
+      "time": 1007,
       "sender": "alice",
       "action": "createMarket",
       "args": { "base": 1, "quote": 3, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 0 },
@@ -220,26 +140,14 @@
           },
           {
             "name": "poolChanged",
-            "fields": [3, "1000000", "1000000", "1000000", "0", "0", 1010]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9998999000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "998000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 5, "1000000"]
+            "fields": [3, "1000000", "1000000", "1000000", "0", "0", 1007]
           }
         ]
       }
     },
-    { "time": 1011, "sender": "bob", "action": "setMaxLevels", "args": { "n": 5 }, "expect": { "refused": "not owner" } },
+    { "time": 1008, "sender": "bob", "action": "setMaxLevels", "args": { "n": 5 }, "expect": { "refused": "not owner" } },
     {
-      "time": 1012,
+      "time": 1009,
       "sender": "ex",
       "action": "setMaxLevels",
       "args": { "n": 5 },

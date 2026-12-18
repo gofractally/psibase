@@ -39,7 +39,7 @@ fn key_of(line: &str) -> Option<&'static str> {
 }
 
 fn redraw() {
-    let (lines, hint, failed, said) = with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty() || m.wallet.is_some()));
+    let (lines, hint, failed, said) = with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty()));
     SCREEN.with(|screen| {
         let mut screen = screen.borrow_mut();
         let Some(screen) = screen.as_mut() else {
@@ -106,6 +106,7 @@ async fn run(asks: Vec<Ask>) {
             Ask::PlaceLimit(order) => p.place_limit(order).await,
             Ask::Take { market, side, amount, worst_price, at_least } => p.take(market, side, amount, worst_price, at_least).await,
             Ask::Cancel(order) => p.cancel(order).await,
+            Ask::SetExpiry { order, expires, auto } => p.set_expiry(order, expires, auto).await,
             Ask::Claim(order) => p.claim(order).await,
             Ask::Deposit { token, amount } => p.deposit(token, amount, "SPOT".into(), None, false).await,
             Ask::Withdraw { token, amount } => p.withdraw(token, amount).await,
@@ -120,7 +121,7 @@ async fn run(asks: Vec<Ask>) {
                 continue;
             }
         };
-        with(|m| m.heard(receipt.map_err(|e| e.text().to_string())));
+        with(|m| m.heard(receipt.map_err(|e| crate::model::failed(e.kind(), e.text()))));
         redraw();
     }
 }
@@ -148,7 +149,10 @@ impl ViewHandler for View {
     }
 
     async fn key(&self, key: Key) -> Result<()> {
-        let asks = with(|m| m.press(key.code.as_str()));
+        let asks = with(|m| {
+            m.now = (pcp::now_ms() / 1000) as u32;
+            m.press(key.code.as_str())
+        });
         watch();
         redraw();
         run(asks).await;

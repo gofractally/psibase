@@ -53,8 +53,14 @@ pub struct MockTokens {
     /// Ascending by seq.
     pub log: Vec<TransferRecord>,
     in_second: (u32, u32),
-    /// The parties that turned their counterparty index on (R3: without
-    /// it, a read with a counterparty is refused and nothing is scanned).
+    /// The parties for which a read with a counterparty is ANSWERED.
+    /// EMPTY IS THE TOKEN SERVICE OF TODAY: it refuses every read that
+    /// names a counterparty, for every party ("<party> has not turned on
+    /// its counterparty index"), its links per pair being not built, and
+    /// it has no action that turns anything on. A party named here is
+    /// answered as its `transfersIn` says it will be once they are: only
+    /// the plugin's own tests name one (the history reader has nothing
+    /// else to read); the join names none, and holds this to the chain.
     pub counterparty_index: BTreeSet<String>,
     /// How many records of a chain ONE call walks at most (the real one:
     /// 512 entries): a page may come short, or empty, with `more` true.
@@ -87,12 +93,11 @@ impl MockTokens {
     }
 
     /// `transfersIn(party, token_id?, counterparty?, before, limit)`:
-    /// DESCENDING from `before` (0: from the newest), at most [`PAGE_MAX`].
+    /// DESCENDING from `before` (0: from the newest); a `limit` above
+    /// [`PAGE_MAX`] is [`PAGE_MAX`], as the service has it.
     pub fn transfers_in(&mut self, party: &str, token: Option<u32>, counterparty: Option<&str>, before: u64, limit: u32) -> Result<TransferPage, String> {
         self.calls += 1;
-        if limit > PAGE_MAX {
-            return Err(format!("at most {PAGE_MAX} transfers a call"));
-        }
+        let limit = limit.min(PAGE_MAX);
         if counterparty.is_some() && !self.counterparty_index.contains(party) {
             return Err(format!("{party} has not turned on its counterparty index"));
         }
@@ -233,8 +238,8 @@ mod tests {
     #[test]
     fn the_walk_is_newest_first_from_before_with_at_most_a_hundred_and_says_more() {
         let mut t = filled(250);
-        assert!(t.transfers_in("ex", None, None, 0, 101).is_err());
-        let first = t.transfers_in("ex", None, None, 0, 100).unwrap();
+        // (A limit above the most is the most, as the service has it: not a refusal.)
+        let first = t.transfers_in("ex", None, None, 0, 4_000).unwrap();
         assert_eq!((first.transfers.len(), first.more), (100, true));
         assert!(first.transfers.windows(2).all(|w| w[0].seq > w[1].seq));
         assert_eq!(first.last, first.transfers[99].seq);

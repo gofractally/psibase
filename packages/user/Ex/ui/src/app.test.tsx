@@ -69,6 +69,124 @@ describe("the page", () => {
         expect(doc.querySelector("#msg")?.textContent).toBe("");
         expect(doc.querySelector("#est")?.textContent).toBe("638.2813 USD");
     });
+    it("an order with a time says the app cancels it then, in the contract's words; the person withdraws that on the open order and the row asks", async () => {
+        const doc = await page("");
+        const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`) as HTMLButtonElement;
+        // (the dummy's order 9102 has a time and the person's permission; 9101 has no time)
+        expect(when("9102").textContent).toMatch(/^cancels at \d\d-\d\d \d\d:\d\dwhile this app is open on one of your devices$/);
+        expect(when("9101").textContent).toBe("Until cancelled");
+        await act(async () => when("9102").click());
+        const then = doc.querySelector("#e-then") as HTMLSelectElement;
+        expect([then.value, doc.querySelector("#e-while")?.textContent]).toEqual(["cancel", "while this app is open on one of your devices"]);
+        await act(async () => {
+            then.value = "ask";
+            then.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(doc.querySelector("#e-while")).toBeNull();
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect(when("9102").textContent).toMatch(/^asks at \d\d-\d\d \d\d:\d\d$/);
+        // and given again, by the same sheet
+        await act(async () => when("9102").click());
+        expect((doc.querySelector("#e-then") as HTMLSelectElement).value).toBe("ask");
+    });
+    it("an order seen past its time is handed to the plugin in the page's own call, once, and on no timer", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            // (the dummy's order 9107 is cancelled 2 s from now; 9101 asks 3 s from now)
+            const doc = await page("show=expiring");
+            const { hooks } = await import("#hooks");
+            const tick = vi.spyOn(hooks, "tick");
+            const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`);
+            // The page's one wake-up, at the earliest time: the order with the permission goes.
+            await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+            expect([tick.mock.calls.length, when("9107"), when("9101")?.textContent?.slice(0, 7)]).toEqual([1, null, "asks at"]);
+            // The next one: the other order is past its time, and the row asks. Seeing it due, the page calls once more.
+            await act(async () => void (await vi.advanceTimersByTimeAsync(1_300)));
+            expect(when("9101")?.textContent).toBe("Expired: cancel?");
+            expect(tick.mock.calls.length).toBe(3);
+            // Once for what it saw: not again when the orders change otherwise, and never by itself.
+            await act(async () => {
+                const cancelled = hooks.cancel(9110n);
+                await vi.advanceTimersByTimeAsync(1_000);
+                await cancelled;
+            });
+            expect([when("9110"), when("9101")?.textContent, tick.mock.calls.length]).toEqual([null, "Expired: cancel?", 3]);
+            await act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
+            expect(tick.mock.calls.length).toBe(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("the history says what the person paid: one line a trade, at the average of the match, never an order's own price nor the tape's", async () => {
+        const doc = await page("");
+        const { hooks } = await import("#hooks");
+        const { first } = await import("./lib/history");
+        const { prices } = await import("./view");
+        const { gridRatio } = await import("./lib/price");
+        // A buy order a little under the best offer: part of it trades, and the rest of it rests at its own price.
+        const market = (await first(hooks.market(1)))!;
+        const offer = gridRatio(market.best_ask!), limit = { quote: offer.quote * 9999n, base: offer.base * 10000n }; // prettier-ignore
+        await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 30_000_000n, limit, kind: "STANDARD", expires: null, auto: false })));
+        const [line] = await first(hooks.history(null, null, null, 1, null));
+        // ONE line of it: the trade, with the order that rests as its detail.
+        expect([line.what, line.order !== null, line.price !== null, line.legs > 1, line.avg]).toEqual(["FILL", true, true, true, { quote: line.quote, base: line.base }]);
+        // (somebody's trade after hers: the market's last price is no longer her own)
+        await act(async () => void (await hooks.take(1, "SELL", 20_000_000n, { quote: 1n, base: 1_000_000n }, 0n)));
+        await act(async () => [...doc.querySelectorAll("#atabs button")].find((b) => b.textContent?.startsWith("History"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+        const row = doc.querySelector(`#acct tr[data-seq="${line.seq}"]`)!;
+        const cell = row.querySelector("[data-price]")!;
+        const px = prices(market), after = (await first(hooks.market(1)))!; // prettier-ignore
+        // Her price: the average, by the one text function. (The order's own price and the tape's are other figures.)
+        const [average, own, reached] = [px.text(px.ratio(line.avg!)), px.grid(line.price!), px.text(px.ratio(after.last!))];
+        expect(new Set([average, own, reached]).size).toBe(3);
+        expect(cell.textContent).toBe(average);
+        expect(cell.getAttribute("title")).toBe(`Order price ${own}`);
+        expect(row.textContent).toContain("Bought");
+        // A line that is no trade has no price of the person's: an order placed says its own price as a detail only.
+        const placed = (await first(hooks.history(null, ["PLACE"], null, 1, null)))[0];
+        const other = doc.querySelector(`#acct tr[data-seq="${placed.seq}"] [data-price]`)!;
+        expect([placed.avg, other.textContent, other.getAttribute("title")?.startsWith("Order price ")]).toEqual([null, "—", true]);
+    });
+    it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
+        const doc = await page("stage2=on");
+        expect(doc.querySelector("#exp-does")).toBeNull();
+        const expires = doc.querySelector("#expires") as HTMLSelectElement;
+        await act(async () => {
+            expires.value = "3600";
+            expires.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \d{4}-\d\d-\d\d \d\d:\d\d while this app is open on one of your devices$/);
+        // (the dummy's stop s311: a sell stop of this device, armed)
+        expect(doc.querySelector('#acct [data-does="s311"]')?.textContent).toBe("sells when the price reaches 61,000.00while this app is open on this device");
+        await act(async () => (doc.querySelectorAll(".types button")[2] as HTMLButtonElement).click());
+        await type(doc.querySelector("#price") as HTMLInputElement, "61000");
+        // (the form opens on Buy)
+        expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
+    });
+    it("the wallet must ask first: the sheet stays and says so, and ONE button hands what the receipt carried to the hooks", async () => {
+        const doc = await page("state=needs-user");
+        const opened: string[] = [];
+        (globalThis as unknown as { exMock: { open_wallet(ask: string): void } }).exMock.open_wallet = (ask) => void opened.push(ask);
+        await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
+        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
+        await type(doc.querySelector("#d-amt") as HTMLInputElement, "100");
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        const offered = [...doc.querySelectorAll("#dmsg button")] as HTMLButtonElement[];
+        expect([doc.querySelector("#dmsg")?.firstChild?.textContent, offered.map((b) => b.textContent), doc.querySelectorAll("#dmsg a").length]).toEqual(["Approve in your wallet", ["Open wallet"], 0]);
+        expect(opened).toEqual([]);
+        await act(async () => offered[0].click());
+        // (the page builds no address: what it hands on is the receipt's own `ask`, whatever that is)
+        expect(opened).toEqual(["https://wallet.mock.invalid/approve?app=ex&token=2"]);
+        expect((doc.querySelector("#d-amt") as HTMLInputElement).value).toBe("100");
+        // the same where no sheet is open (the read grant): the word under the page carries the button
+        const under = [...doc.querySelectorAll("#toast button")] as HTMLButtonElement[];
+        expect([under.map((b) => b.textContent), doc.querySelectorAll("#toast a").length]).toEqual([["Open wallet"], 0]);
+        await act(async () => under[0].click());
+        expect(opened.length).toBe(2);
+        expect(opened[1]).toBe(opened[0]);
+    });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");
         expect(doc.querySelector("#go")?.textContent).toBe("Sign in");

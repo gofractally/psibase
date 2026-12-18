@@ -121,9 +121,6 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
         "open" => Action::Open {
             token: small(a, "token")?,
         },
-        "report" => Action::Report {
-            token: small(a, "token")?,
-        },
         "createMarket" => Action::CreateMarket {
             base: small(a, "base")?,
             quote: small(a, "quote")?,
@@ -214,7 +211,6 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
     let ratio = |r: &Ratio| json!({ "quote": s(r.quote), "base": s(r.base) });
     match a {
         Action::Open { token } => ("open", json!({ "token": token })),
-        Action::Report { token } => ("report", json!({ "token": token })),
         Action::CreateMarket {
             base,
             quote,
@@ -337,7 +333,7 @@ pub fn data(d: &Data) -> Value {
         o.insert("m".into(), json!(p.m));
         o.insert("x".into(), json!(p.x));
     }
-    for (name, v) in [("o", d.o), ("b", d.b), ("q", d.q), ("f", d.f)] {
+    for (name, v) in [("o", d.o), ("b", d.b), ("q", d.q), ("f", d.f), ("t", d.t)] {
         if let Some(v) = v {
             o.insert(name.into(), s(v));
         }
@@ -371,11 +367,6 @@ fn event(e: &Event) -> Value {
                 side_pool_of
             ]),
         ),
-        Event::BalanceChanged {
-            account,
-            token,
-            amount,
-        } => ("balanceChanged", json!([account, token, s(amount)])),
         Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
         Event::PoolChanged {
             market,
@@ -831,8 +822,7 @@ pub const TEXTS: &[&str] = &[
 /// held by tests of the crate that plant a fault.)
 pub const RULES: &[&str] = &[
     "T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3",
-    "I4", "I5", "I6", "E8", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12",
-    "13",
+    "I4", "I5", "I6", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12", "M",
 ];
 
 /// The rules and refusal texts no vector of the set covers.

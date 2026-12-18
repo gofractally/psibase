@@ -16,7 +16,7 @@
 #![allow(non_upper_case_globals)]
 
 use psibase::services::token_types::{ContentId, Decimal, Precision, Quantity, TokenName};
-use psibase::services::tokens::{Amount, Tag, Volume};
+use psibase::services::tokens::{Amount, Seq, Tag, Volume};
 use psibase::*;
 use psio::pssz::schema_ir::{self, schema_for, AnyType, AnyValue as V, ToPsszSchema};
 use std::collections::BTreeSet;
@@ -384,6 +384,11 @@ fn rust_and_cpp_declare_the_same_types() {
     same_key::<Tag>(&f, "Tag");
     same_text::<Tag>(&f, "Tag");
     same_serde_text::<Tag>(&f, "Tag");
+    // A transfer's number, with a value above 2^63.
+    same_schema_and_bytes::<Seq>(&mut f, "Seq");
+    same_key::<Seq>(&f, "Seq");
+    same_text::<Seq>(&f, "Seq");
+    same_serde_text::<Seq>(&f, "Seq");
 
     // Core records (slice R3).
     same_schema_and_bytes::<BlockHeaderCode>(&mut f, "BlockHeaderCode");

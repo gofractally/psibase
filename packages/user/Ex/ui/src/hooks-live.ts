@@ -11,7 +11,7 @@
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
-import { type Methods, flag, intent, plugin, shape, watch } from "./plugin-live";
+import { type Methods, flag, intent, plugin, proceed, shape, watch } from "./plugin-live";
 import autoPermissionQuery from "./queries/auto-permission.graphql";
 import balancesQuery from "./queries/balances.graphql";
 import bookQuery from "./queries/book.graphql";
@@ -79,7 +79,9 @@ export const hooks: H.ExHooks = {
     candles: (market, interval, last, before) => live<H.Candle[]>(candlesQuery, { market, interval, last, before }, "candles"),
     pool_history: (market, interval, last, before) => live<H.PoolPoint[]>(poolHistoryQuery, { market, interval, last, before }, "poolHistory"),
     rate_history: (market, token, interval, last, before) => live<H.RatePoint[]>(rateHistoryQuery, { market, token, interval, last, before }, "rateHistory"),
-    stamp: live<H.Stamp>(stampQuery, {}, "stamp"),
+    // (NOT LIVE is no field of the plugin's schema: it is `followed` of the answer, the library's word.)
+    stamp: (handler) =>
+        watch<object, { stamp?: { block: number } }, H.Stamp>(stampQuery, {}, (data, followed) => (data.stamp ? { block: data.stamp.block, live: followed } : undefined), handler),
     // ---- the person's picture (nobody signed in: nothing)
     orders: (market) => live<H.Order[]>(ordersQuery, { market }, "orders", [], true),
     stops: (market) => live<H.Stop[]>(stopsQuery, { market }, "stops", []),
@@ -99,6 +101,7 @@ export const hooks: H.ExHooks = {
         watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(parsePriceQuery, { market, side, text }, (data) => (data.parsePrice === undefined ? undefined : (shape(data.parsePrice) as H.ParsedPrice | null)), handler),
 
     // ---- intents
+    open_wallet: (ask) => proceed(ask),
     request_read: () => intent("request_read", {}),
     deposit: (token, amount, target, market, standing) => intent("deposit", { token, amount: u64(amount), target, market, standing }),
     withdraw: (token, amount) => intent("withdraw", { token, amount: u64(amount) }),

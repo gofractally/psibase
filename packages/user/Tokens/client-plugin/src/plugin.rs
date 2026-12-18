@@ -247,6 +247,30 @@ async fn typed_token(
     }
 }
 
+/// The signed-in user's OWN balance of one token, for the wallet's own
+/// view's keyed list (`live`: `balancesOf`): from the wallet's tables
+/// where the token is there, otherwise the user's one record for it, by
+/// its key ("0" where there is none). `None`: there is no such token.
+pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
+    let Some(info) = token(token_id).await? else {
+        return Ok(None);
+    };
+    state::ready().await?;
+    let text = match Table::<Balance>::new().get(&token_id).await? {
+        Some(balance) => balance.amount,
+        None => match logic::user_balance_from_json(
+            &host::query(logic::balance_query(&host::user(), token_id)?).await?,
+        )? {
+            Some(line) => line.balance,
+            None => "0".to_string(),
+        },
+    };
+    Ok(Some(api::OneBalance {
+        units: logic::parse_amount(&text, info.precision)?,
+        text,
+    }))
+}
+
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
     token(id)
         .await?
@@ -1417,6 +1441,57 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
 /// row of this user and that app, allowed). Without it: the failure
 /// `not-granted`, whether the user was never asked or said no. Nobody is
 /// asked here: the app asks with `request_read`.
+/// WHAT THE ASKING APP HOLDS FOR THE SIGNED-IN USER in one token: the rows
+/// whose TRUSTEE is the app that asks, and whether there are more than
+/// were read. The same rows `held_by_app` answers (its rule: an app is
+/// told what its own account is a party of, without a grant), each as the
+/// row it is: one that holds nothing is there while the service keeps it,
+/// and is gone once it is removed.
+///
+/// WHOSE rows: the sender's, by the broker's stamp. There is no argument
+/// for it.
+pub(crate) async fn held_by(token: u32) -> Result<(Vec<api::HeldByRow>, bool)> {
+    let app = own_data_app()?;
+    signed_in()?;
+    let (user, me) = (host::user(), state::me()?);
+    // The service's list of what is held for the user, within one token
+    // and ONE TRUSTEE, the asking app: read by that key, it has no row of
+    // anybody else's.
+    let query = logic::mine_within_query(&user, token, &app, psibase_client_plugin::page::MAX_PAGE, "")?;
+    let answer = match host::read(query.clone()).await {
+        Ok(read) => String::from_utf8(read.body)
+            .map_err(|_| Error::new("the wallet's answer is not text"))?,
+        Err(_) => host::query(query).await?,
+    };
+    let (view, _) = logic::list_page_from_json(&answer, me)?;
+    let trustee = logic::account_value(&app)?;
+    let precision = view.tokens.get(&token).map_or(0, |info| info.precision);
+    let rows = view
+        .rows
+        .iter()
+        // Held to the rule whatever the answer holds: the asking app is
+        // the trustee, the user the beneficiary, of the token it named.
+        // (A transfer that waits is no holding: as in `held_by_app`.)
+        .filter(|((id, addr), _)| {
+            *id == token
+                && addr.trustee == trustee
+                && addr.beneficiary == me
+                && !addr.is_own()
+                && !addr.is_pending()
+        })
+        .map(|((_, addr), row)| api::HeldByRow {
+            token_id: token,
+            kind: addr.kind,
+            tag: addr.tag,
+            amount: tokens_core::decimal::format(row.amount, precision),
+            terms: row.terms,
+            frozen: row.orders & tokens_core::orders::FROZEN != 0,
+            changed: crate::live::last_change(token, addr),
+        })
+        .collect();
+    Ok((rows, logic::held_through(&view, List::Mine).is_some()))
+}
+
 async fn readers_app() -> Result<String> {
     let app = calling_app()?;
     signed_in()?;
@@ -1433,19 +1508,18 @@ async fn readers_app() -> Result<String> {
 type Places = BTreeMap<String, ((u8, u8), (u64, u64))>;
 
 /// A page of the user's history, newest first, with the tokens it
-/// mentions and each row's places (by cursor). `fuel_use`: with what the
-/// user's own fuel was used for.
+/// mentions and each row's places (by cursor). NOTHING OF IT IS LEFT OUT:
+/// a movement of the user's fuel is a movement as any other.
 async fn history_page(
     token: u32,
     page: Page,
-    fuel_use: bool,
     of: Option<&api::Address>,
 ) -> Result<(
     Connection<api::Activity>,
     BTreeMap<u32, api::TokenInfo>,
     Places,
 )> {
-    history_page_of(token, page, fuel_use, of, false).await
+    history_page_of(token, page, of, false).await
 }
 
 /// `whole_token`: the token's WHOLE history, for its issuer where the
@@ -1453,7 +1527,6 @@ async fn history_page(
 async fn history_page_of(
     token: u32,
     page: Page,
-    fuel_use: bool,
     of: Option<&api::Address>,
     whole_token: bool,
 ) -> Result<(
@@ -1474,27 +1547,27 @@ async fn history_page_of(
         }
         state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
-        // (One address's movements are all of that address's: nothing of
-        // them is left out, the fuel's own included.)
-        let mut query = match whole_token {
-            true => logic::token_history_query(&user, token, size as u32, &after)?,
-            false => {
-                logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?
-            }
+        // THE SERVICE TAKES NO FILTER: the page is the user's history (of
+        // the token, where one is named). A view of ONE ADDRESS keeps the
+        // rows of that address from the page read, below: such a page may
+        // show fewer rows than it has; its cursor is the last entry the
+        // service read, so the next page goes on from there. Nothing else
+        // is left out of a page: what the billing service did with the
+        // user's fuel is shown as any other movement.
+        let only = match of {
+            // Each part is what it should be before it is compared.
+            Some(address) => Some(logic::address(
+                &address.trustee,
+                &address.beneficiary,
+                address.kind,
+                address.tag,
+            )?),
+            None => None,
         };
-        if let Some(address) = of {
-            // Each part is what it should be before it is written into a query.
-            let (trustee, beneficiary) = (
-                logic::account(&address.trustee)?,
-                logic::account(&address.beneficiary)?,
-            );
-            let tag = address.tag;
-            query = query.replacen(
-                "history(",
-                &format!("history(trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\", ", address.kind),
-                1,
-            );
-        }
+        let query = match whole_token {
+            true => logic::token_history_query(&user, token, size as u32, &after)?,
+            false => logic::history_query(&user, token, size as u32, &after)?,
+        };
         // The history is the node's index, read by a query of its own
         // (HTTP), which may be answered from a head a moment behind the
         // one the event socket has already brought the tables to. A page
@@ -1527,29 +1600,29 @@ async fn history_page_of(
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
-                let node = &edge["node"];
-                let tag = |name: &str| logic::number_64_of(&node[name]);
-                let kind = |name: &str| node[name].as_u64().unwrap_or(0) as u8;
+                // (An entry that is no movement of funds is no line.)
+                let node = &edge["node"]["transfer"];
+                let tag = |side: &str| logic::number_64_of(&node[side]["tag"]);
+                let kind = |side: &str| node[side]["kind"].as_u64().unwrap_or(0) as u8;
                 places.insert(
                     cursor,
-                    (
-                        (kind("fromKind"), kind("toKind")),
-                        (tag("fromTag"), tag("toTag")),
-                    ),
+                    ((kind("from"), kind("to")), (tag("from"), tag("to"))),
                 );
             }
         }
         let raw = logic::history_from_json(&answer)?;
+        // WHAT THIS VIEW SHOWS OF THE PAGE: one address's movements, or
+        // all of it.
+        let raw = match &only {
+            Some(at) => raw.of_address(at),
+            None => raw,
+        };
         let tokens = tokens_of(raw.token_ids().into_iter()).await?;
         let precisions: BTreeMap<u32, u8> =
             tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
+        // (What the sender of a waiting transfer that ended on this page
+        // said comes with the entry that ended it: `waited`.)
         let mut data = raw.page(&user, &precisions)?;
-        // A waiting transfer that ended on this page and was sent before
-        // it: what its sender said, one query for all of them.
-        let unpaired = data.unpaired();
-        if !unpaired.is_empty() {
-            data.supply_sent_memos(&state::sent_memos(&user, &unpaired).await);
-        }
         if let Some(stamp) = stamp {
             data.block = stamp.number;
         }
@@ -1557,7 +1630,7 @@ async fn history_page_of(
             .items
             .into_iter()
             .map(|line| psibase_client_plugin::Edge {
-                cursor: line.cursor,
+                cursor: line.cursor.clone(),
                 node: api::Activity {
                     kind: line.kind,
                     token: label(&tokens, line.token_id),
@@ -1575,6 +1648,8 @@ async fn history_page_of(
                     waiting_tag: line.waiting_tag,
                     sent_memo: line.sent_memo,
                     by: line.by,
+                    // (A history's cursor is the entry's number.)
+                    seq: line.cursor.parse().unwrap_or(0),
                 },
             })
             .collect();
@@ -1583,7 +1658,13 @@ async fn history_page_of(
                 has_next_page: !data.next.is_empty(),
                 has_previous_page: !after.is_empty(),
                 start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
-                end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+                // (Where older entries remain, the page goes on from the
+                // last entry the service READ, which a view that left
+                // rows out of the page did not show.)
+                end_cursor: match data.next.is_empty() {
+                    true => edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+                    false => data.next.clone(),
+                },
             },
             edges,
             block: data.block,
@@ -2181,6 +2262,13 @@ impl ApiHandler for Tokens {
         state::pql(query).await
     }
 
+    async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
+        // (Held to its class by the dispatcher already: the wallet's own
+        // view, or another app's plugin. Each field has its own rule.)
+        callers::held_to(Caller::Live, "live")?;
+        crate::live::serve(query).await
+    }
+
     async fn token_stats(&self, id: u32) -> Result<Option<api::TokenStats>> {
         let answer = host::query(logic::token_stats_query(id)).await?;
         Ok(
@@ -2229,12 +2317,12 @@ impl ApiHandler for Tokens {
     // ---- display-ready: the same words in every view (`show`, `ticket`) ----
 
     async fn history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
-        Ok(history_page(token, page, false, None).await?.0)
+        Ok(history_page(token, page, None).await?.0)
     }
 
     async fn token_history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
         own_view_only()?;
-        Ok(history_page_of(token, page, false, None, true).await?.0)
+        Ok(history_page_of(token, page, None, true).await?.0)
     }
 
     async fn address_history(
@@ -2247,7 +2335,7 @@ impl ApiHandler for Tokens {
         if token == 0 {
             return Err(Error::new("an address's history is of one token"));
         }
-        Ok(history_page(token, page, true, Some(&address)).await?.0)
+        Ok(history_page(token, page, Some(&address)).await?.0)
     }
 
     async fn address_at(&self, token: u32, address: api::Address) -> Result<api::AddressState> {
@@ -2296,27 +2384,16 @@ impl ApiHandler for Tokens {
         &self,
         token: u32,
         address: Option<api::Address>,
-        fuel_use: bool,
         page: Page,
     ) -> Result<Connection<api::ActivityRow>> {
         own_view_only()?;
         let user = host::user();
-        // One account's, of one token: the service reads it from its index
-        // of addresses (`history(... trustee, beneficiary, kind, tag)`), a
-        // full page of that account's own movements. A service that does
-        // not know those arguments (an older one), or all tokens at once
-        // (the index is by token): a page of the whole history, of which
-        // the rows that touch the account are kept, so that a page may be
-        // short or empty with more to follow.
-        let indexed = match (&address, token) {
-            (Some(address), 1..) => history_page(token, page.clone(), fuel_use, Some(address))
-                .await
-                .ok(),
-            _ => None,
-        };
-        let (rows, tokens, places) = match indexed {
-            Some(found) => found,
-            None => history_page(token, page, fuel_use, None).await?,
+        // One account's: the rows of the page read that touch it (the
+        // service takes no filter), so that a page may be short or empty
+        // with more to follow.
+        let (rows, tokens, places) = match (&address, token) {
+            (Some(address), 1..) => history_page(token, page, Some(address)).await?,
+            _ => history_page(token, page, None).await?,
         };
         let mut out = Connection {
             edges: Vec::new(),
@@ -2324,8 +2401,8 @@ impl ApiHandler for Tokens {
             block: rows.block,
         };
         for edge in rows.edges {
-            // One account's: the rows of this page that touch it (the
-            // node has no index by address yet), so a page may be short.
+            // One account's: the rows of this page that touch it, so a
+            // page may be short.
             if let Some(address) = &address {
                 let (kinds, tags) = places.get(&edge.cursor).cloned().unwrap_or_default();
                 if !show::touches(&edge.node, address, kinds, tags) {
@@ -5137,7 +5214,7 @@ impl ApiHandler for Tokens {
         }
         signed_in()?;
         let user = host::user();
-        let answer = host::query(logic::first_fuel_query(&app, &user, token)?).await?;
+        let answer = host::query(logic::first_fuel_query(&user, token)?).await?;
         Ok(logic::first_fuel_from_json(&answer, &app, &user, token)?
             .map_or(String::new(), |units| units.to_string()))
     }

@@ -41,18 +41,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -78,10 +66,6 @@
           {
             "name": "orderChanged",
             "fields": ["carol", "1", 1, 0, 799, -3, 0, "199750000", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9999800250000"]
           }
         ]
       }
@@ -95,11 +79,11 @@
         "refused": null,
         "result": { "shares": "19829972", "sold": { "base": "19796923", "quote": "0" }, "bought": { "base": "0", "quote": "1948323078" }, "fee": "19798", "paidIn": { "base": "20183278", "quote": "1948323045" }, "returned": { "base": "1", "quote": "33" }, "levels": 1 },
         "transfers": [
-          { "token": 2, "from": "ex.ex.19.4298965791", "to": "ex.ex.18.1", "amount": "199750000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798" } },
-          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.22.1", "amount": "2000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798" } },
-          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "37999999", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798" } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "33", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798" } },
-          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "19829972", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798" } }
+          { "token": 2, "from": "ex.ex.19.4298965791", "to": "ex.ex.18.1", "amount": "199750000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798", "t": "12884901888" } },
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.22.1", "amount": "2000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798", "t": "12884901888" } },
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "37999999", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798", "t": "12884901888" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "33", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798", "t": "12884901888" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "19829972", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "20183278", "q": "1948323045", "f": "19798", "t": "12884901888" } }
         ],
         "events": [
           {
@@ -124,18 +108,6 @@
               1002,
               "12884901888"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999960000001"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "10000000000033"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 3, "19829972"]
           }
         ]
       }
@@ -164,10 +136,6 @@
           {
             "name": "orderChanged",
             "fields": ["carol", "1", 1, 0, 799, -3, 0, "199750000", "0", "1999999", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 1, "10000001999999"]
           }
         ]
       }

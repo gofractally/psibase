@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
-import { type Dummy, type DummyOptions, makeDummy } from "./hooks-dummy";
+import { type Dummy, type DummyOptions, TAPE_KEPT, makeDummy } from "./hooks-dummy";
 import { HistoryPages, first } from "./lib/history";
 import { enter } from "./lib/pool";
 import { minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
@@ -97,6 +97,14 @@ describe("a market order", () => {
     });
 });
 
+describe("the dummy keeps what the node keeps", () => {
+    it("its tape is as long as the index's ring (a hand copy: red when either changes)", async () => {
+        const { readFileSync } = await import("node:fs");
+        const ring = readFileSync(new URL("../../index-service/src/tape.rs", import.meta.url), "utf8");
+        expect(Number(/^pub const TAPE: usize = (\d+);$/m.exec(ring)?.[1])).toBe(TAPE_KEPT);
+    });
+});
+
 describe("expiration and stops are the client's", () => {
     it("with the permission the plugin cancels at the time, when the page wakes it", async () => {
         const d = dummy(), usd = await spot(d, USD), at = d.now() + 3600; // prettier-ignore
@@ -112,15 +120,22 @@ describe("expiration and stops are the client's", () => {
         expect((await now(d.orders(1))).some((o) => o.id === mine.id)).toBe(false);
         expect((await spot(d, USD)).spot).toBe(usd.spot);
     });
-    it("without it the order is due and nothing is sent", async () => {
-        const d = dummy({ auto: false }), at = d.now() + 60; // prettier-ignore
-        expect(await now(d.auto_permission)).toBe(false);
-        await d.place_limit(limit("BUY", "60000", 1_000_000n, { expires: at }));
+    it("an order placed without the permission, or whose permission was withdrawn, is due and nothing is sent", async () => {
+        const d = dummy(), at = d.now() + 60; // prettier-ignore
+        expect(await now(d.auto_permission)).toBe(true);
+        await d.place_limit(limit("BUY", "60000", 1_000_000n, { expires: at, auto: false }));
         const id = ((await now(d.orders(1))).at(-1) as Order).id;
         expect((await now(d.orders(1))).at(-1)).toMatchObject({ auto: "ASK" });
+        // placed with it, and withdrawn on the open order
+        await d.place_limit(limit("BUY", "59000", 1_000_000n, { expires: at }));
+        const second = ((await now(d.orders(1))).at(-1) as Order).id;
+        expect((await now(d.orders(1))).at(-1)).toMatchObject({ auto: "ARMED" });
+        expect((await d.set_expiry(second, at, false)).state).toBe("APPLIED");
+        expect((await now(d.orders(1))).find((o) => o.id === second)).toMatchObject({ expires: at, auto: "ASK" });
         d.advance(61);
         await d.tick();
         expect((await now(d.orders(1))).find((o) => o.id === id)).toMatchObject({ auto: "DUE", open: true });
+        expect((await now(d.orders(1))).find((o) => o.id === second)).toMatchObject({ auto: "DUE", open: true });
     });
     it("a time is set, changed and cleared on a resting order; a time already past is refused", async () => {
         const d = dummy(), id = 9101n; // prettier-ignore
@@ -158,8 +173,8 @@ describe("expiration and stops are the client's", () => {
         expect((await spot(d, BTC)).spot).toBe(sold);
     });
     it("without the permission a stop only asks; cancelled, it is kept as cancelled", async () => {
-        const d = dummy({ auto: false });
-        await d.place_stop(stop);
+        const d = dummy();
+        await d.place_stop({ ...stop, auto: false });
         await push(d);
         const btc = await spot(d, BTC);
         for (let i = 0; i < 10; i++) d.tick_once();

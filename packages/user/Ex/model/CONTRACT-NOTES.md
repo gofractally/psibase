@@ -7,6 +7,28 @@ reading written here, the vectors hold it, and a build that reads otherwise diff
 named. Nothing here overrides the contract: if the contract is amended, the model and the vectors
 follow and the entry goes.
 
+## H2 2026-12-18: what below is no longer so (the old words are left where they stand)
+
+- **No `report`, no E8, no event 5.** Rule 13 (`report`), step E8 and `balanceChanged` are
+  removed from the model, the service and the vectors: a person's balance is the token
+  service's to say, read through the wallet's plugin. So in entries 6, 24, 25, 26 and in "The
+  event bound of `cancelAll`" every `balanceChanged`, E8 and `report` is gone: within an action
+  the model writes events 0, 1, 2, 4, 3, 6; `open` writes none; an action sends up to three
+  events fewer than the bounds say and `cancelAll` at most 65 (the bounds are left as upper
+  bounds, also in `tests/common/picture.rs`). The vector `events-report-config` of entry 28 is
+  `events-open-config`. "`report` is a step like any action of `ex`" in the vector format no
+  longer applies: there is no such step.
+- **`t` in `data`** (actions.md list (17)(i), added to entry 2): every transfer of an action
+  that trades carries `t`, the `seq` of its `traded`, numbered as entry 27 says; a transfer of
+  an action that does not trade has no `t`. The seq is taken before the action's first
+  transfer. Readings: a crossing `placeLimit` names the trade also in the placing of what
+  rests; an `enterPool` that converted names it in all its transfers. Planted fault
+  `TradeNotNamed` (family `history`); vector `history-two-takes-one-second` (a market with no
+  fee: a take wholly from a level, then in the same second an equal take wholly from the pool;
+  the two differ in nothing but `t`).
+- What event 5 held about balances is held by each vector's `final.rows` and by `sound()`
+  after every step of the stream.
+
 ## Agreed with the service builder (through the coordinator)
 
 1. **Memo per kind of transfer** (`data.w`): place "Order placed", fill "Order filled", pay
@@ -1029,4 +1051,47 @@ it yet (the answer's shape is the schema's to decide).
 Still only here, not in the contract: 9m's step 5 is tested on the figures after the transfers;
 an order's `lend_orders` count falls when the order goes, not when its generation closes; a
 cover step is on the tape as a trade with no account (event 3 right after its 13).
+
+## Stage 2, run 4 (package A2b, 2026-12-18)
+
+### The merge with the exchange (claude/exchange at 957be8f0c2), before anything of run 4
+
+Stage 1 changed under stage 2 (H2 at the top of this file; exchange commit 434d989069): no
+`report`, no E8, no event 5, and `t` in the `data` of a trade's transfers. The merge keeps the
+exchange's stage 1 as it is and stage 2 as run 3 left it.
+
+- **The clash was formatting.** Git reported 27 conflicts in 5 files (`src/model.rs`,
+  `src/vector.rs`, `tests/common/picture.rs`, `tests/fuzz.rs`, `tests/live.rs`): run 3 had put
+  the crate in rustfmt's default style and the exchange edits the old long lines. With the
+  common ancestor and the exchange's side formatted the same way, a three-way merge of each
+  file leaves TWO real conflicts, both in `src/model.rs`, both "each side added a line": the
+  taker's pocket of a margin take (`pocket2`) beside the trade's `t` in `pay_legs`; and
+  `Data::trade` beside the `pub(crate)` run 2 gave `Data::order`. The crate is in rustfmt's
+  default style after the merge; the exchange's copies of these files are not, so the next
+  merge either way meets the same clash unless the exchange formats them or takes this branch.
+- **What stage 2 lost:** `vector2.rs` gave event 5 its place in the fixed order; that arm is
+  gone (no event has the number; the order's other places stand).
+- **Stage 1's vector files** (77 `.vec.json`) come out of `ex-vec gen` BYTE-EQUAL to the
+  exchange's at 957be8f0c2 (`git diff origin/claude/exchange -- vectors` shows only stage 2's
+  own `README.md` lines and `clock-functions.txt`).
+- **Stage 2's vector files:** 71 of 74 changed, in two ways only and in one note: 775
+  `balanceChanged` events are gone, and the `fill`, `pay` and `enter` transfers of an action
+  that traded through stage 1's legs carry `t` (163 `fill`, 163 `pay`, 12 `enter`). The three
+  that did not change move no token (`open-bits-each`, `open-bits-missing-part`,
+  `params-bad-each`). `m-take-from-margin`'s note lost its "(no event 5)".
+- **Not decided, not built: `t` on stage 2's own sales.** Stage 1 says every transfer of a
+  trade names it. A cover step's legs (`w = cover`, 45 transfers in the vectors) and the
+  collateral `payBack` sells (`w = pay`, 6 transfers) carry no `t`, though each has a `traded`
+  with its own seq (the model numbers a cover's trade before the take it precedes). Shapes:
+  (1) each sale's transfers name its own `traded` (the legs, and for a cover also the penalty,
+  the reward and the repayment, or only the legs: the text would have to say which transfers
+  are "of the trade"); costs one field on up to `covers_per_action * (Lc + 6)` transfers an
+  action, and changes every cover and `payBack` vector; (2) only the legs that move the two
+  traded tokens name it, the penalty, reward and repayment do not (the history shows a cover
+  as a sale and three separate lines); (3) nothing, as now: the history cannot tell two cover
+  steps of one action apart except by order. The model stays at (3) until the text says.
+- **live-2.md** has two rows that leaned on event 5 (`me.spot` after a cover; "every transfer
+  is in an action that sends the person 4, 5, 10, 11 or 14"). The second is now false for the
+  reward of a cover of a stranger's position: no personal event of `ex` reaches the sender.
+  Written there as a dated line; nothing in the model depends on it.
 

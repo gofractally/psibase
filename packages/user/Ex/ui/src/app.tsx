@@ -46,7 +46,7 @@ export function App() {
     const [pending, setPending] = useState<Pending[]>([]);
     const [lendPreview, setLendPreview] = useState<number | null>(null);
     const [sheet, setSheet] = useState<Sheet | null>(null);
-    const [toast, setToast] = useState<{ text: string; href?: string; n: number } | null>(null);
+    const [toast, setToast] = useState<{ text: string; ask?: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
     const market = markets?.find((m) => m.id === marketId) ?? markets?.[0] ?? null;
@@ -78,6 +78,13 @@ export function App() {
         const wake = setTimeout(() => void hooks.tick(), Math.max(0, (next - hooks.now()) * 1000) + 200);
         return () => clearTimeout(wake);
     }, [next]);
+    // An order seen past its time (the page opened after it, or its cancel did not leave): one call, in which the
+    // plugin sends what the person permitted. A browser signs what a page's own call accounts for, and nothing a
+    // plugin starts by itself. It follows what is shown; it is no timer.
+    const due = orders.filter((o) => o.auto === "DUE").map((o) => String(o.id)).join(" ");
+    useEffect(() => {
+        if (due) void hooks.tick();
+    }, [due]);
 
     // A market just made is shown as soon as the list has it.
     useEffect(() => {
@@ -88,10 +95,10 @@ export function App() {
     }, [wanted, markets]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const say = useCallback((text: string, href?: string) => {
-        setToast((t) => ({ text, href, n: (t?.n ?? 0) + 1 }));
+    const say = useCallback((text: string, ask?: string) => {
+        setToast((t) => ({ text, ask, n: (t?.n ?? 0) + 1 }));
         if (hide.current) clearTimeout(hide.current);
-        hide.current = setTimeout(() => setToast(null), href ? 8000 : 2200);
+        hide.current = setTimeout(() => setToast(null), ask ? 8000 : 2200);
     }, []);
     const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before))), []);
 
@@ -106,8 +113,8 @@ export function App() {
             async send(intent: Promise<Receipt>, done: string) {
                 const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e), ask: null }));
                 if (r.state === "APPLIED") return say(done), { refused: null, ask: null };
-                // the wallet must ask first: its page is offered, and the person presses again after
-                const refused = r.state === "NEEDS_USER" ? "Approve in your wallet" : words(r.refused ?? "refused");
+                // the wallet must ask first: its own sentence and ONE button to its page; the person presses again after
+                const refused = r.state === "NEEDS_USER" ? (r.refused ?? "Approve in your wallet") : words(r.refused ?? "refused");
                 say(refused, r.state === "NEEDS_USER" ? (r.ask ?? undefined) : undefined);
                 return { refused, ask: r.state === "NEEDS_USER" ? r.ask : null };
             },
@@ -174,7 +181,7 @@ export function App() {
             {toast && (
                 <div id="toast" role="status" key={toast.n}>
                     {toast.text}
-                    {toast.href && <> <a href={toast.href} target="_top" rel="noreferrer">Open wallet</a></>}
+                    {toast.ask && <> <button type="button" className="mini" onClick={() => hooks.open_wallet(toast.ask!)}>Open wallet</button></>}
                 </div>
             )}
         </PageContext.Provider>

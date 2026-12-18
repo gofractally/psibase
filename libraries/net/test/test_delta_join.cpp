@@ -257,11 +257,25 @@ namespace
       {
          while (headNum() < to)
          {
-            if (large.contains(headNum() + 1))
-               install(headNum() + 1);
-            else if (changes.contains(headNum() + 1))
-               change(headNum() + 1);
+            // The producer opens the block after its head when that
+            // block's second has come on its clock, not before (blocknet,
+            // start_leader, blockAheadBound). The boot block is dated the
+            // clock's own second, so for the one step after it no block
+            // is open: what the next block is to hold goes into it at the
+            // step after, when it is.
+            const bool     open   = nodes.getBlockContext() != nullptr;
+            const BlockNum before = headNum();
+            if (open && large.contains(before + 1))
+               install(before + 1);
+            else if (open && changes.contains(before + 1))
+               change(before + 1);
             runFor(ctx, 1s);
+            // (a step without a block makes none, and opens one)
+            if (!open)
+            {
+               REQUIRE(headNum() == before);
+               REQUIRE(nodes.getBlockContext() != nullptr);
+            }
             const auto head = chain().get_head_state();
             states.try_emplace(head->blockNum(), stateOf(shared(), head->revision));
             if (head->nextProducers)

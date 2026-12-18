@@ -2,9 +2,11 @@
 
 The contract is `mocks/trade/build/` (`actions.md`, `service.schema`, `live.md`,
 `tokens-contract.md`, `vectors/README.md`). This build follows change lists (1) to (10) for the
-service `ex` and for the queries that `ex+1` can answer from `ex`'s own tables. NOT BUILT: the
-index service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`,
-`indexBlock`) and `me.transfers`; see "The queries".
+service `ex` and for the queries that `ex+1` can answer from `ex`'s own tables, and the index
+service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`,
+`indexBlock`; its tape by list (16): see "The index service"), and list (17)(i): a trade named
+in every transfer of it. Since H2 (2026-12-18) it stands on step 3's token service: see "On the
+real tokens of step 3".
 
 The model's notes are `../model/CONTRACT-NOTES.md`; its numbers are cited as "model N". Where
 both builds had to choose, they chose the same, and the shared vectors hold the choice.
@@ -13,6 +15,13 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 
 1. **Memos** are constant plain words per kind of transfer (`data.w`): what a person reads in a
    wallet (model 1). `data` is one keyed pjson object, packed by the tree's coder (model 2).
+   **`t`** (list (17)(i)): every transfer of an action that trades carries `t`, the `seq` its
+   `traded` says, as a u64 member of `data` (`rules::Leg::t`). The number is taken ONCE, when
+   the action is known to trade and before its first transfer (`rules::Run::trade`), so the
+   legs made before the trade is summed already have it: a take's fills and payments; a
+   crossing `placeLimit`'s fills, payments AND the placing of what rests; `enterPool`'s
+   conversion and, with it, the entry's own transfers. A transfer of an action that does not
+   trade has no `t` member (not `t: 0`).
 2. **`insufficient funds`** is one read of SPOT(sender) per token before any transfer (model 3).
 3. **`levels`** counts level legs that traded; a passed-over level (TS G1) counts toward the
    limit N7 but not in `levels` (model 4).
@@ -41,14 +50,16 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 9. **Check order**: `filled too little` before `nothing done` (model 13); `overflow` of a post
    only bid's quote before `insufficient funds` (model 14).
 10. **Events** (lists 8 and 10). Within an action: 0, 1, 2 (generations in the order first
-    touched), 4, 3, 5 (base, quote, share token), 6. `orderChanged` only for the sender's own
+    touched), 4, 3, 6. (5, `balanceChanged`, is gone since H2: "On the real tokens of step 3".) `orderChanged` only for the sender's own
     order (model 16). `levelChanged` of a CLOSED generation carries its frozen `R` and `S`, is
     repeated when an order leaves it, and is not sent when the last order leaves and it is swept.
     `enterPool` emits `traded` when its conversion traded: `base` and `quote` are the
     conversion's, `poolBase` the base its pool legs moved.
 11. **The most events of one action.** Every action but `cancelAll`: at most `max_levels + 6`.
     `cancelAll`: at most `2 * CANCEL_ALL_MAX + 3` = 67 (32 generations, 32 orders, the pool, two
-    balances).
+    balances). Both stand as upper bounds and are no longer reached: without event 5 an action
+    sends up to three fewer, `cancelAll` at most 65. The texts and the model's check
+    (`model/tests/common/picture.rs`) were left at the larger figures.
 12. **A cost beyond a u64** (quote plus fee of a take or of a standard order) is `insufficient
     funds`: the sum is only compared with a balance, never paid as one amount (TS A3; vector
     `rounding-grid-top`). The service answered `overflow` before the vector showed the model's
@@ -58,9 +69,11 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 
 - **`traded.seq`**: block number << 32 | the trade's number in its block, counted over the whole
   service in one row (`SeqTable`: the block and the next number), rewritten by each trade.
-- **E8** reads SPOT(sender) once per token moved, at the very end of the action, after the PAID
-  check. `open` emits the balance always (0 for a row it has just opened); `report` only for an
-  open row.
+- **`traded.seq`** is taken before the action's first transfer since list (17)(i) (reading 1),
+  and only by an action that trades: the numbers a block's trades get are unchanged.
+- **E8 is removed** (H2 2026-12-18; it read SPOT(sender) once per token moved at the end of the
+  action and sent `balanceChanged`). With it went the action `report` and `open`'s event:
+  `open` sends no event now.
 - **Indexes for the queries**: the pair index (lower token, higher token, fee) for `marketsOf`;
   (base, market) and (quote, market) for `sidePoolsOf`, merged by id (two seeks, not one index
   (token, market): the row is the market's own, so nothing extra is written at `createMarket`);
@@ -89,9 +102,60 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 - **A wallet receives a stranger's transfer at once** only after `accept` AND `setState(token,
   1)`; otherwise it waits under its sender. `ex` pays only into SPOT rows (E6), which this does
   not touch.
-- **Reads.** `getEscrow` answers the trustee and its sub-accounts, so `ex+1` reads the PAID,
-  LEVEL and SPOT rows itself. (`heldBy` of `tokens+1` lists only rows held for somebody else:
-  not PAID or LEVEL.)
+- **Reads.** `getEscrow` answers the trustee and its sub-accounts, so `ex+1` reads the PAID
+  and LEVEL rows itself. (`heldBy` of `tokens+1` lists only rows held for somebody else:
+  not PAID or LEVEL.) `ex+1` no longer reads a SPOT row for anybody: a person's exchange
+  balance is asked of the wallet (below).
+
+## On the real tokens of step 3 (H2, 2026-12-18)
+
+The tree is merged with `claude/tokens-wallet-live` and head. What the token service is there,
+and what `ex` does with it:
+
+- **`me.transfers` IS the token service's range read of the pair**, one call a request:
+  `r_tokens::transfersIn(party = ex, token_id, counterparty = Some(the person), before, limit)`
+  (`query-service/src/lib.rs`, `transfers`), its `last` and `more` handed on as `upTo` and
+  `more`. Nothing of `ex` or `ex+2` stands in for it and no row is filtered here: finding one
+  pair's transfers is the token service's index to keep. THE TOKEN SERVICE REFUSES IT TODAY,
+  for every party: a call that names a counterparty aborts with "<party> has not turned on its
+  counterparty index" (`Tokens/query-service/src/lib.rs:1484-1486`), the links per pair are not
+  built and no action turns anything on. So on a chain `me.transfers` fails, in those words
+  (the node answers the request 500; tested: `tests/src/join`, `fold` and `walk`).
+  A pair with no transfers would answer an empty page once the read exists; that is held on
+  the mock only (`mock-backends`, a party in `counterparty_index`).
+  A `limit` above 100 is 100 (Tokens' own clamp; `ex+1` passes the caller's).
+- **WHAT THE HISTORY READ COSTS, with and without a pair index.** Without one, the only read
+  of Tokens that answers is the party's own (`transfersIn(ex, token?, None, ..)`, by Tokens'
+  index of an account's entries): every transfer of EVERY person with `ex`, newest first. One
+  person's page would be a filter over everybody's legs, unbounded in what it walks for a page:
+  a scan, and it is not done (the owner's rule). With a pair index a page is one walk of that
+  pair's records, at most 100 a call, whoever else trades; its price is Tokens' to state (the
+  contract's estimate was 8 more billed bytes a leg and a head row a pair, never measured).
+- **NO COUNTERPARTY TERMS BIT EXISTS, so none is set (3b is NOT DONE).** The terms of step 3 are
+  0x01, 0x02, 0x04, 0x10, 0x20 and 0x40 (`Tokens/core/src/lib.rs:102-141`); none of them is
+  about a counterparty, a pair or the history, and no call of the service or its query service
+  takes such a setting. `ex` opens SPOT 0x23, POOL and PAID 0x21, LEVEL 0x01 as before (and
+  MARGIN, stage 2, is not opened by this build at all). If Tokens later adds a bit that must be
+  stated when a row OPENS, the rows opened before it cannot get it: terms are fixed at the
+  opening. The places a row is opened, for whoever adds it: `rules::open` through `chain.rs`
+  `open_row` (SPOT, by `setOrder`), and the first transfer into POOL, PAID and a LEVEL
+  (`rules.rs`: `TERMS_POOL`, `TERMS_PAID`, `TERMS_LEVEL`, the terms each transfer states).
+- **`open` still makes two calls** (`setOrder` on, then off: tokens-contract B3). Step 3 has
+  the one-call form (B4: `setOrder(.., on = false, terms)` opens a row empty); the switch was
+  not in this round and the two calls are accepted by the real service.
+- **A PERSON'S BALANCE IS NOT `ex`'S TO SAY.** Removed, with no second path left: the action
+  `report` (rule 13), event 5 `balanceChanged`, step E8, and `ex+1`'s `me.spot` and
+  `me.opened` (asking for either answers "Unknown field"; `tests/src/direct.rs`). The plugin
+  reads the row the token service holds through the wallet plugin's live `heldBy`
+  (`client-plugin/CONTRACT-NOTES.md` 5). These are declared shapes (an action, an event, two
+  query fields) and went because NO CHAIN RUNS `ex` YET; once one is meant to live, an action
+  or event is no longer removed like this.
+- WHAT THE MODEL'S EVENTS NO LONGER HOLD: the vectors compared a balance after each step
+  through event 5. The balances are now held by each vector's `final.rows` (every row of the
+  token service at the end), by the model's `sound()` after every step of the random stream,
+  and in the join by the plugin's `balances` against the model's ledger at every step.
+- A deposit and a withdrawal are the wallet's transfers, signed by the person: no action of
+  `ex` but `open` is in them, and a withdrawal has none.
 
 ## The vector driver (`tests/src/driver.rs`)
 
@@ -121,20 +185,18 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   of a level; `summed` is the page's own; the cursor is `side.rank`.
 - `marketsOf` (cursor: the fee) and `sidePoolsOf` (cursor: the market's id) are connections;
   `reach` is gone from the public root (`Quote.reach` stays).
-- NOT BUILT, and answering an explicit error rather than something made up: `me.transfers`
-  ("not built: the token service's range read of transfers"). It is ONE `transfersIn` call of
-  Tokens (tokens-contract.md R3), and this tree's Tokens (c24a882165) has no `transfersIn` and no
-  pair chain: section S of that file lists it under "what cannot be done until the tree is on
-  the step 3 branch". Nothing of `ex` or `ex+2` stands in for it. `ratePoints` is always empty
+- `me.transfers` is ONE `transfersIn` call of the token service ("On the real tokens of step
+  3": refused by it today). `me.spot` and `me.opened` are gone. `ratePoints` is always empty
   (stage 2).
 
 ## The index service (`ex+2`, crate `ex-index`)
 
 - `ex` hands ONE record per action that traded or changed a pool to `ex+2` with
-  `psibase::index_event` (index thread 2; `service/src/index.rs` has the record, 86 bytes):
-  the trade (event 3's figures, `px` and `seq`), the pool as the action left it (X + FX, Y + FY,
-  T), and the block's time as events 1 and 3 say it (list 11). `ex+2` reads no clock and no
-  other service.
+  `psibase::index_event` (index thread 2; `service/src/index.rs` has the record, 74 bytes; it
+  was 86 with event 3's `poolBase` and `levels`, which the index no longer keeps):
+  the trade (event 3's `side`, `base`, `quote`, `fee`, `px` and `seq`), the pool as the action
+  left it (X + FX, Y + FY, T), and the block's time as events 1 and 3 say it (list 11). `ex+2`
+  reads no clock and no other service. The record names no account.
 - Its tables are in the index thread's own database. `ex+1` reads them through the `db`
   service, which opens that database read only for the accounts of the same app
   (`packages/system/Db/src/Db.cpp`, "AN INDEX THREAD'S DATABASE, FROM OUTSIDE THE THREAD").
@@ -143,24 +205,155 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   refuses an unprivileged service ("service may not open databases"); `ex+1` therefore calls
   `db.open` by name and imports the handle.
 - The index is read ONE BLOCK LATE (`indexBlock` says which block it holds).
-- NO QUERY SCANS. Every list is one seek and a run of rows in key order, and everything is
-  bounded per market. Bytes are key plus packed value, measured:
+- NO QUERY SCANS. The tape is ONE row a market, read by its key (the next section). Every
+  other list is one seek and a run of rows in key order, and everything is bounded per market.
+  Bytes are key plus packed value, measured (the lines `MEASURE` of `tests/src/indexed.rs`):
 
   | Query | Index (key) | Kept per market | Cost of a trade |
   |---|---|---|---|
-  | `trades`, `tradesAfter` | trades (market, seq) | newest 500 | 1 new row, 84 bytes; the oldest removed when full |
+  | `trades`, `tradesAfter` | tape (market) | 1 row: a ring of the newest 194 trades | the row put back, 8,177 bytes (key 15 + value 8,162), one record of it changed |
   | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 84 bytes rewritten: 504 |
   | `poolPoints` | points (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 76 bytes rewritten: 456 |
-  | `Market.last`, `prevClose` | markets (market) | 1 row | 107 bytes rewritten |
+  | `Market.last`, `prevClose`, `indexed` | markets (market) | 1 row | 111 bytes rewritten |
   | `indexBlock` | head | 1 row for the service | 16 bytes rewritten |
 
-  A trade: 15 rows written, 1,167 bytes, of which at most 84 + 6 x 160 are new rows (a new
-  candle and point only when an interval starts) and none once the lists are full. A pool
-  change without a trade: 8 rows, 579 bytes. A market at its bounds holds 1.42 MB whatever is
-  traded. The service's own cost per trade besides: the 86 bytes of the record in the block and
-  one row (the seq counter, list 8).
+  A trade: 15 rows written, 9,264 bytes; none of them is a new row but the ring at a market's
+  first trade, and a candle and a point when an interval starts (160 bytes an interval, until
+  its 1,440 are there). A pool change without a trade: 8 rows, 583 bytes. A market at its
+  bounds holds 17,282 rows, 1,390,688 bytes (1.39 MB), whatever is traded. The service's own
+  cost per trade besides: the 74 bytes of the record in the block and one row (the seq counter,
+  list 8).
 - `Px` packs to 6 bytes in pssz as a member struct (list 14 says 5: `m` 4 and `x` 1; the sixth
-  is the packing's, for a struct inside a struct).
+  is the packing's, for a struct inside a struct). The ring's own price (`TapePx`) is a
+  fixed-layout record and packs to the 5.
+
+### The tape is one row (list (16) iii)
+
+The owner: "we only need to keep the matched trade history for however many records we can pack
+in 8kb circular buffer in a single row in the DB".
+
+- THE ROW (`index-service/src/lib.rs` `TapeRow`, `index-service/src/tape.rs`), all of it pssz by
+  psio's derives, nothing packed by hand:
+
+  ```
+  TapeRow   { market: u32, written: u64, ring: [TapeTrade; 194] }                           8,162 bytes
+  TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, fee: u64, px: TapePx }     42 bytes
+  TapePx    { m: u32, x: i8 }                                                                    5 bytes
+  ```
+
+  `TapeTrade` and `TapePx` are fixed-layout records (`definition_will_not_change`: a record's
+  bytes are its fields' and nothing else, 8 + 4 + 1 + 8 + 8 + 8 + 5 = 42), and an array of them
+  is its records one after another. The row is an ordinary table row (an extensible record: a
+  2-byte header, then 4 + 8 + 194 x 42). So the value is 8,162 bytes WHATEVER it holds: the
+  size is exact, not a bound, and no test has to search for a worst content. Under its key
+  (15 bytes) the row is 8,177.
+- N = 194 (`tape::TAPE`), the most records for which the packed value is at most 8,192 bytes
+  (`tape::ROW_BOUND`): a 195th would make it 8,204. The seven fields cannot be under 42 bytes
+  as fixed-size fields, and 195 x 42 = 8,190 leaves 2 bytes: 195 would fit only in a row that
+  holds nothing but a 2-byte cursor, with no market (a table's key is taken from its row), no
+  count of trades (which `known` needs) and no header. The plain table row was taken, at the
+  price of that one record.
+- THE RING: `written` counts the market's trades ever written, and trade k (from 0) lies in slot
+  `k mod 194`. The row has all its slots from the market's first trade (the unused ones are
+  zero records), so it never changes size, and a trade's work is the same at the first wrap
+  and the thousandth.
+- A TRADE WRITES IN PLACE: `ex+2` reads the row's bytes, overwrites one 42-byte record and the
+  count through psio's mutable view (`PsszMutView`; pssz-spec section 17: a fixed-size value
+  overwritten in place leaves the bytes canonical), and puts the bytes back. No other record is
+  unpacked or packed. The row is still put back WHOLE: the service's `kv_put` takes a value, not
+  a part of one. That is the ring's cost (the table under "Before and after").
+- THE ROW IS MADE BY A MARKET'S FIRST TRADE, whole (`TapeRow::empty`, packed once by the
+  coder). The other choice, with the market (its first record is the pool `createMarket`
+  makes), would put 8 KB under every market made, traded or not, and `createMarket` has no fee
+  of its own in stage 1. A market that never trades holds no ring; `trades` of it is empty and
+  `tradesAfter` says `known: true` with no rows.
+- TABLE 0: the ring took the number of the table it replaces (`TradeTable`, one row a trade,
+  key (market, seq)): the table macro allows no gap in the numbers. On a chain that ran the old
+  index, the old rows would lie on under table 0 as dead rows (the ring's key, a market alone,
+  is the key of none of them, and nothing walks the table); whoever upgrades such a chain
+  removes them. No chain is meant to live with Ex yet.
+- REMOVED: `TradeTable` and `TradeRow` (one row a trade) with the removal of the oldest;
+  `TRADES_KEPT` (500); `MarketRow.trades` (the count of the rows); `Trade.poolBase` and
+  `Trade.levels` in the queries, and the same two fields of the hand-over record (event 3
+  keeps both). Nothing else is kept per trade anywhere: candles, points, `last`, `prevClose`,
+  `day`, `handed` and `done` are as they were.
+- THE QUERIES READ ONE ROW EACH: the market's ring by its key, 8,162 bytes of value under 15 of
+  key: no seek and no run (and `indexBlock`, where asked, the head row as before).
+  `trades(market, last, before)`: the ring's records under `before`, newest first, at most
+  `last` and at most 100; a page older than the ring's oldest record is empty.
+  `tradesAfter(market, after)`: the records after `after`, oldest first. The ring holds 194,
+  under the 500 a call may give, so `more` is never true (it is answered as the schema asks).
+- `known`, THE READING TAKEN: `known` is false when the ring HAS DROPPED a trade and `after` is
+  older than its oldest record's seq; true otherwise, and for a market with no ring. So `known:
+  true` says exactly "`rows` are every trade after `after`". List (16) says "`known: false`
+  when `after` is older than the ring's oldest"; to the letter that is also false for `after:
+  0`, or any seq before the market's first trade, on a ring that has lost nothing, where the
+  answer IS everything. `after` need not be a trade's seq (the plugin asks from 0 and from its
+  own mark, a block's last seq). This is the rule `MockEx` already had, and it CHANGES what
+  the service said before the ring: `known` was then "`after` is a record of the tape", false
+  for 0 and for a block's last seq.
+- WHAT FOLLOWED outside the two services: `MockEx` (`mock-backends/src/ex.rs`, the stand-in of
+  the plugin's and the terminal view's tests) keeps 194 (`TAPE_KEPT`, a copy by hand of
+  `tape::TAPE`: no test of this package holds the two equal), a trade row without `poolBase`
+  and `levels`, and the `known` rule it had. The plugin's wire type for a trade never read the
+  two fields. The picture's own 500 (`client-plugin/src/picture.rs`) stays: it is the device's
+  bound on what it has heard, which live.md 5 calls its own; only its comment said the node
+  keeps as many. The shared vectors and the model hold events, not index rows: unchanged.
+- BEFORE AND AFTER, the tape of 500 rows as built (1def3618d1) and the ring:
+
+  | | One row a trade, 500 kept | The ring |
+  |---|---|---|
+  | Rows written by a trade | 15 | 15 |
+  | Rows removed by a trade, at most | 13 | 12 |
+  | Bytes written by a trade | 1,175 (the trade's row: 84) | 9,264 (the ring's row: 8,177) |
+  | Rows a trade adds once a market's lists are full | 1, and 1 removed | 0 |
+  | A market's rows at its bounds | 17,781 | 17,282 |
+  | A market's largest size | 1,424,515 bytes (1.42 MB) | 1,390,688 bytes (1.39 MB) |
+  | The record handed over, in the block | 86 bytes | 74 bytes |
+  | The worst record, gas (limit 1,000,000) | 691,250 | 678,750 |
+
+  The ring writes 8 KB a trade where the row wrote 84 bytes: 7.9 times the bytes of a trade's
+  indexing. What it buys is one row a market for the tape, read and written by its key: no
+  seek, no run, no removal, and 499 rows fewer a market. (The left column is the old tape's
+  measured rows with the market row as it was built, 115 bytes: the 111 measured now and the 4
+  of the count of trades. These notes said 1,167 bytes a trade and a market row of 107 before:
+  figures from before the count of records went into that row.)
+
+- THE TESTS (`tests/src/indexed.rs`), each with the planted faults that turn it red
+  (`build/runs/faults.py` plants one at a time in `ex+2` or `ex+1` and runs that one test;
+  the first four need no chain and run on the service's own functions):
+  - `the_ring_row_is_the_most_records_that_fit_in_8192_bytes`: N one too many (195, "the row is
+    8204 bytes"); N one too few (193, "has room for one more record").
+  - `the_ring_holds_exactly_the_newest_trades_in_order` (N - 1, N, N + 1 and 3N + 5 trades): a
+    trade written one slot on; the wrap overwriting the newest; the count not raised.
+  - `a_page_of_trades_goes_back_across_the_wrap`: the order reversed; `before` taken as "up to
+    and with".
+  - `trades_after_knows_the_rings_oldest_and_not_what_has_left`: `known` for a seq that has
+    left; the ring's oldest not known; not known while nothing has left.
+  - `the_tape_the_candles_and_the_points_are_what_was_traded` (a chain; every row against event
+    3's own fields): a record's `quote` and `fee` swapped; the block's time left out; the ring
+    put under another market's key; the ring started again by every trade; `trades` without
+    its `before`; `tradesAfter` with the rows of another seq.
+  - `only_the_newest_trades_candles_and_points_are_kept` (a chain; the stored row's bytes after
+    1, N - 1, N and N + 1 trades, and the ring after 1,445): a page of more than 100; `known`
+    true whatever the seq; the gas limit under the worst record (a).
+  - `a_markets_first_trade_makes_its_ring_when_its_points_are_full` (a chain): the gas limit
+    under record (b).
+
+### Public events name nobody (list (16) iv)
+
+- Held by construction, not by a test. The types of events 0, 1, 2, 3 and 6
+  (`service/src/lib.rs`, `mod ui`: `MarketCreated`, `PoolChanged`, `LevelChanged`, `Traded`,
+  `ConfigChanged`) have no field of an account, and `emit` (`service/src/chain.rs`) sends
+  those five to `Audience::Public` and the one that carries `account` (4 `OrderChanged`; 5
+  `BalanceChanged` was the other and is gone) to `Audience::of(&[that account])` and nobody
+  else. Read as built for
+  list (16); nothing had to change.
+- The rule from here on: no change may add an account to one of the five. No test stands for
+  it: a test that the types lack a field could go red only from a change of the interface,
+  which is the very thing the rule is about. It is a rule for whoever changes `mod ui`.
+- The tape names nobody either: neither the hand-over record nor the ring's record holds an
+  account.
 
 ### Can a record be lost? (the hand-over to `ex+2`)
 
@@ -171,30 +364,40 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   hand-over call itself can (`indexEvent` is refused inside the transaction when the node will
   not take the request, and then the whole action is refused).
 - So it is made impossible by construction, not caught afterwards:
-  1. The work of one record is FIXED: one market row read, at most 15 rows written and 13
-     removed, every key and value of a fixed size. Nothing a trader chooses adds work: not the
-     levels crossed (a number in the record), not amounts, not the market, not the time. A
-     record only selects among the branches (trade or pool change; candle and point of each
-     interval new or there; each list full or not).
-  2. The WORST record takes the dearest branch of each: a trade that starts a new candle and
-     a new point in all six intervals with all twelve lists and the tape full. MEASURED by
-     bisection on the stated gas (`build/runs/gas.py`, lists 13 and 14 and the record count in): recorded at 691,250
-     gas, lost at 690,000. (The first trade of a market and a pool change are cheaper: nothing
-     is removed.)
-  3. `ex` states 1,000,000 gas a record (`index::GAS`): the measured worst and 45%. The margin
-     is for the compiled code, the only thing the count depends on: another compiler or
-     library version moves it; no data does.
-  4. The test `only_the_newest_trades_candles_and_points_are_kept` runs that worst record five
-     times (1,445 trades a day apart) and fails if one is missing from the tape, the candles or
-     the points. Planted: the limit at 685,000 (0.7% under where a record is lost): red. A rebuild
-     that passes the limit therefore fails the suite before it ships.
+  1. The work of one record is FIXED: one market row read and, for a trade, the market's ring
+     row (8,162 bytes from its first trade on); at most 15 rows written and 12 removed, every
+     key and value of a fixed size. Nothing a trader chooses adds work: not the levels crossed,
+     not amounts, not the market, not the time, not how many trades the ring holds (one record
+     is overwritten where it lies). A record only selects among the branches (trade or pool
+     change; the market's first trade or a later one; candle and point of each interval new or
+     there; each list full or not).
+  2. The WORST record takes the dearest branch of each, and there are two to measure, because
+     a market's first trade cannot have a list of candles to trim:
+     (a) a trade that starts a new candle and a new point in all six intervals with all twelve
+     lists full: 15 rows written, 12 removed, the ring written in place;
+     (b) a market's FIRST trade, which packs the ring row whole, with its six lists of points
+     full (pool changes only, before): 15 rows written, 6 removed.
+     MEASURED by bisection on the stated gas (`build/runs/gas.py`), with the ring and the
+     74-byte record: (a) recorded at 678,750 gas, lost at 677,500; (b) recorded at 615,078,
+     lost at 611,406. With one row a trade (500 kept) the worst was (a) at 691,250. (A pool
+     change is cheaper than either: no candle, no ring.)
+  3. `ex` states 1,000,000 gas a record (`index::GAS`), as before the ring: the measured worst
+     and 47%. The margin is for the compiled code, the only thing the count depends on:
+     another compiler or library version moves it; no data does.
+  4. The test `only_the_newest_trades_candles_and_points_are_kept` runs (a) five times (1,445
+     trades a day apart) and fails if one is missing from the ring, the candles or the points;
+     `a_markets_first_trade_makes_its_ring_when_its_points_are_full` runs (b). Each is red
+     with the limit at the figure where its record is lost (the bisection's own runs,
+     `build/runs/gas.txt`). A rebuild that passes the limit therefore fails the suite before
+     it ships.
   5. The other ways an event fails (no code, a trap, an abort, a refused host call) are in
      `ex+2`'s own code and not reachable by a record `ex` makes: it aborts only for a record
      that is not `ex`'s or does not unpack, sums saturate, and it calls nothing but its tables.
 - What grows with something an attacker controls: NOTHING in a record's work. What an attacker
   does control is how many records there are (one per action that trades or changes a pool,
-  each billed its stated gas to the sender) and how many markets exist (1.42 MB each at most,
-  made by `createMarket`, which has no fee of its own in stage 1).
+  each billed its stated gas to the sender) and how many markets exist (1.39 MB each at most,
+  made by `createMarket`, which has no fee of its own in stage 1; the ring's 8 KB of it only
+  once the market has traded).
 - THE CHECK THAT SHOWS A LOSS (built): `ex` counts the records it hands over, per market
   (`PoolRow.handed`; not the seq counter, which is one number for the service and counts
   trades only), and `ex+2` counts the records it indexed (`MarketRow.records`). The query
@@ -205,7 +408,7 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   writes, and 8 bytes in `ex+2`'s market row, which every record already rewrites: no new row
   and no new write. Tests: the worst-record test asks it first (1,446 handed, 1,446 done), and
   with the gas limit planted too low it is that line that fails ("records were lost").
-- `tradesAfter.more` can never be true while the tape keeps 500 and a call gives 500; it is
+- `tradesAfter.more` can never be true while the ring holds 194 and a call gives 500; it is
   answered as the schema asks.
 - `prevClose`: the `px` of the last trade before the day of the newest one, or, when nothing
   has traded today, of the newest one. `day`: the D1 candle of today, null without one.

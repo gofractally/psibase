@@ -37,18 +37,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "250000000", "200000", "250000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999750000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9999999800000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "250000000"]
           }
         ]
       }
@@ -83,10 +71,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "1", 1, 1, 901, -20, 0, "110988", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999999889012"]
           }
         ]
       }
@@ -100,8 +84,8 @@
         "refused": null,
         "result": { "base": "100000", "quote": "81", "fee": "1", "levels": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "82", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "81", "f": "1" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "100000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "81" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "82", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "81", "f": "1", "t": "17179869184" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "100000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "81", "t": "17179869184" } }
         ],
         "events": [
           {
@@ -122,14 +106,6 @@
               1003,
               "17179869184"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999999989012"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999999918"]
           }
         ]
       }

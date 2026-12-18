@@ -20,6 +20,7 @@
 #include <psibase/fileUtil.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/http.hpp>
+#include <psibase/siblingPage.hpp>
 #include <psibase/log.hpp>
 #include <psibase/node.hpp>
 #include <psibase/node_status.hpp>
@@ -1739,6 +1740,21 @@ HostConfigRow toHostConfig(const PsinodeConfig& config, const PsinodeServiceConf
    return result;
 }
 
+// The node's own host names for the HTTP layer (http_config::hosts), from
+// the service part of the configuration. psinode has no --host of its own:
+// see psibase::http::nodeHostNamesOf, which repeats x-admin's reading
+// (packages/local/XAdmin/src/XAdmin.cpp, XAdmin::startSession).
+void setNodeHostNames(psibase::http::http_config& http_config, const PsinodeServiceConfig& service)
+{
+   const std::vector<std::string>* configHosts = nullptr;
+   if (auto pos = service.config.find("host"); pos != service.config.end())
+      configHosts = std::get_if<std::vector<std::string>>(&pos->second);
+   auto hosts =
+       psibase::http::nodeHostNamesOf(service.argv ? &*service.argv : nullptr, configHosts);
+   std::lock_guard l{http_config.hosts_mutex};
+   http_config.hosts = std::move(hosts);
+}
+
 // Asio's timers are not usable for shutdown because they keep the io_context alive
 struct ShutdownTimer
 {
@@ -2415,6 +2431,7 @@ void run(const std::string&              db_path,
                     http_config->listen          = config.listen;
                     http_config->idle_timeout_us = http_timeout.duration.count();
                  }
+                 setNodeHostNames(*http_config, combinedConfig.service);
                  tpool.setNumThreads(service_threads);
                  {
                     auto       path = std::filesystem::path(db_path) / "config";
@@ -2635,6 +2652,7 @@ void run(const std::string&              db_path,
       http_config->idle_timeout_us  = http_timeout.duration.count();
       http_config->ui_events        = ui_events;
       http_config->listen           = listen;
+      setNodeHostNames(*http_config, extra_options);
       http_config->status           = http::http_status{
           .slow = system->sharedDatabase.isSlow(), .startup = 1, .needgenesis = 1};
       // A producer that waits to start its consensus record signs

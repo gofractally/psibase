@@ -1,12 +1,10 @@
 import type { Draft, Form, GroupRow, RowAction } from "@/lib/groups";
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { commands, give } from "@/lib/commands";
 import { zReceipt } from "@/lib/groups";
-import QueryKey from "@/lib/query-keys";
 import { FROM_WALLET } from "@/lib/request-link";
 
 import { toast } from "@shared/shadcn/ui/sonner";
@@ -41,23 +39,10 @@ export const useRowActions = (
     tokenId: number,
     onDone?: (draft: Draft) => void,
 ) => {
-    const client = useQueryClient();
     const navigate = useNavigate();
     const accountChanged = useAccountChanged();
     const [asking, setAsking] = useState<Asking | null>(null);
     const [busy, setBusy] = useState(false);
-
-    const again = useCallback(() => {
-        const keys = [
-            QueryKey.groups(user, tokenId),
-            QueryKey.figures(user),
-            QueryKey.addressHistoryOf(user, tokenId),
-            QueryKey.acceptance(user, tokenId),
-            // Whatever was done cost fuel, and adding fuel changed it.
-            QueryKey.fuel(user),
-        ];
-        for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-    }, [client, user, tokenId]);
 
     const place = useCallback(
         async (draft: Draft, form: Form) => {
@@ -74,7 +59,8 @@ export const useRowActions = (
                         : undefined,
                 });
                 setAsking(null);
-                again();
+                // (What it changed is the plugin's to say: the open live
+                // queries are answered again, and nothing is read here.)
                 onDone?.(draft);
             } catch (error) {
                 toast.error(form.failed || "It could not be done", {
@@ -87,7 +73,7 @@ export const useRowActions = (
                 setBusy(false);
             }
         },
-        [user, again, onDone, accountChanged],
+        [user, onDone, accountChanged],
     );
 
     /** A row's action was pressed: its form, or the thing itself. */
@@ -123,5 +109,5 @@ export const useRowActions = (
         [user, place, accountChanged, navigate],
     );
 
-    return { asking, busy, act, place, close: () => setAsking(null), again };
+    return { asking, busy, act, place, close: () => setAsking(null) };
 };

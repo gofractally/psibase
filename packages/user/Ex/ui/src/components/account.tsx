@@ -8,7 +8,7 @@ import { amount, pct, shortStamp, stamp, trim, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive } from "../lib/use";
-import { type Pending, pairName, prices, tokenLabel, usePage } from "../view";
+import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
 
@@ -121,17 +121,21 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const waits = s.state === "ARMED" || s.state === "ASK";
                         const reached = s.state === "ASK" && stopReached(m.pool, s.side, s.trigger);
                         const state = s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? "On another device" : s.watching ? "Armed" : "Not watching";
+                        const does = stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
                         const fire = async () => {
                             if (!(await page.act(hooks.take(s.market, s.side, s.amount, s.worst_price, s.at_least), sell ? "Sold" : "Bought"))) void hooks.cancel_stop(s.id);
                         };
                         return (
-                            <tr key={s.id} data-stop={s.id} title={`${sell ? "sells" : "buys"} when the price reaches ${px.text(px.ratio(s.trigger))} while this app is open on this device`}>
-                                <td>{pairName(m, page.markets)}<span className="show-n l2">{sideTag(sell, true)}</span></td>
+                            <tr key={s.id} data-stop={s.id}>
+                                <td>
+                                    {pairName(m, page.markets)}<span className="show-n l2">{sideTag(sell, true)}</span>
+                                    {does && <span className="show-n l2 does" data-does-n={s.id}>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</span>}
+                                </td>
                                 <td className="hide-n">{sideTag(sell, true)}</td>
                                 <td>{px.text(px.ratio(s.trigger))}</td>
                                 <td>{px.base(s.amount, 6)} {base}</td>
                                 <td className="hide-n"><span className={"tag" + (waits && !s.watching ? " wait" : "")}>{state}</span></td>
-                                <td className="dim hide-n">—</td>
+                                <td className="hide-n wrap does" data-does={s.id}>{does ? <>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</> : <span className="dim">—</span>}</td>
                                 <td className="act">
                                     {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>Stop reached: {sell ? "sell" : "buy"}?</button>}
                                     {waits && <button className="mini" data-cstop={s.id} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
@@ -146,7 +150,8 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const left = sell ? o.remaining : baseFloor(o.remaining, o.price);
                         const gets = sell ? m.quote : m.base;
                         const due = o.auto === "DUE";
-                        const ends = o.expires === null ? "—" : due ? "Expired: cancel?" : "cancels at " + shortStamp(o.expires);
+                        const ends = expiryWords(o.auto, o.expires === null ? "" : shortStamp(o.expires));
+                        const when = <>{due ? <span className="tag wait">{ends.says}</span> : ends.says}{ends.whileOpen && <span className="l2">{ends.whileOpen}</span>}</>; // prettier-ignore
                         const mark = () => props.setMarked(props.marked === o.id ? null : o.id);
                         return (
                             <tr key={String(o.id)} data-mark={String(o.id)} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
@@ -156,7 +161,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                     <span className="show-n l2">{sideTag(sell)}</span>
                                     {/* narrow: the order's time is under the market's name, and is pressed there to change it */}
                                     <button className={"mini when-n show-n" + (o.expires === null ? " dim" : "")} data-expires-n={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
-                                        {due ? <span className="tag wait">{ends}</span> : o.expires === null ? "Until cancelled" : ends}
+                                        {when}
                                     </button>
                                 </td>
                                 <td className="hide-n">{sideTag(sell)}</td>
@@ -168,8 +173,8 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                         : <span className="dim">—</span>}
                                 </td>
                                 <td className="hide-n">
-                                    <button className={"mini when" + (o.expires === null ? " dim" : "")} data-expires={String(o.id)} title={o.expires === null ? "Until cancelled" : stamp(o.expires) + " UTC, while this app is open on one of your devices"} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
-                                        {due ? <span className="tag wait">{ends}</span> : o.expires === null ? "Until cancelled" : ends}
+                                    <button className={"mini when" + (o.expires === null ? " dim" : "")} data-expires={String(o.id)} title={o.expires === null ? undefined : stamp(o.expires) + " UTC"} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
+                                        {when}
                                     </button>
                                 </td>
                                 <td className="act">
@@ -364,18 +369,21 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
                         const m = e.market !== null ? page.markets.find((x) => x.id === e.market) : undefined;
                         const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
                         const own = t ? `${amount(e.amount, t.precision, 6)} ${tokenLabel(t, page.markets)}` : String(e.amount);
-                        let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
+                        let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = "", detail: string | undefined; // prettier-ignore
                         if (m) {
                             const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
                             if (e.what === "FILL" && e.base && e.quote) {
                                 const sell = e.side === "SELL";
                                 [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
                                 amt = `${px.base(e.base, 6)} ${b}`;
-                                price = px.text(px.ratio({ base: e.base, quote: e.quote }));
                                 if (e.fee) fee = sell ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`;
                             } else if (e.what === "ENTER" || e.what === "EXIT") {
                                 amt = [e.base ? `${px.base(e.base, 6)} ${b}` : "", e.quote ? `${px.quote(e.quote, 2)} ${q}` : ""].filter(Boolean).join(" + ") || own;
-                            } else if (e.price) price = px.grid(e.price);
+                            }
+                            // THE PERSON'S PRICE is the average of the match, by the one text function. An order's own
+                            // price is a detail of the line, never its price; the tape's price is not the person's.
+                            if (e.avg) price = px.text(px.ratio(e.avg));
+                            if (e.price) detail = `Order price ${px.grid(e.price)}`;
                         }
                         return (
                             <tr key={String(e.seq)} data-seq={String(e.seq)} data-final={String(e.final)}>
@@ -383,7 +391,7 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
                                 <td style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span></td>
                                 <td className="hide-n wrap">{m ? pairName(m, page.markets) : "—"}</td>
                                 <td className="wrap">{amt}</td>
-                                <td className="hide-n">{price}</td>
+                                <td className="hide-n" data-price title={detail}>{price}</td>
                                 <td className="hide-n dim">{fee}</td>
                             </tr>
                         ); // prettier-ignore

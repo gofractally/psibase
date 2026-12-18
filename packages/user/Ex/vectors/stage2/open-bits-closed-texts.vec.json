@@ -90,18 +90,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -158,18 +146,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1012]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999001000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900100000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "999000000"]
           }
         ]
       }
@@ -183,8 +159,8 @@
         "refused": null,
         "result": { "base": "46000000", "quote": "4822035677", "fee": "4822036", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826857713", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "f": "4822036" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826857713", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "f": "4822036", "t": "60129542144" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "t": "60129542144" } }
         ],
         "events": [
           {
@@ -209,14 +185,6 @@
               1013,
               "60129542144"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "10000046000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9995173142287"]
           }
         ]
       }

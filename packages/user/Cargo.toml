@@ -81,6 +81,7 @@ members = [
     "Teams/client-plugin/api",
     "Teams/cli-view",
     "Profiles",
+    "Profiles/core",
     "Profiles/service",
     "Profiles/plugin",
     "Profiles/query-service",

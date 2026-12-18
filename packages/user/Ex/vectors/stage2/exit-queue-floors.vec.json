@@ -90,18 +90,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "10100", "2070", "10100", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999999989900"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9999999997930"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "10100"]
           }
         ]
       }
@@ -129,10 +117,6 @@
           {
             "name": "exitChanged",
             "fields": ["alice", 1, 1, "21474836480000", "0", "0", "0", "0", "0", "0", "5000", "0"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "5100"]
           }
         ]
       }
@@ -204,18 +188,6 @@
           {
             "name": "queueChanged",
             "fields": [1, 1, "2900", "21474836480000", "142918594106794154654617335121342648811", "29264283555200707857850216239132066185", "2100", 1004, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 1, "9999999998000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9999999999590"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 3, "2000"]
           }
         ]
       }

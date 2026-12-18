@@ -530,6 +530,38 @@ to the top, is made anew (each names the new one below it), and the
 account's row is set. A reader of any block sees the tree before or the
 tree after. `setPath("/", id)` sets the row itself.
 
+- **A service that holds a file's bytes in its own action** stores them
+  with one call (gofractally/psibase#2592): `put(path, bytes, tier)` is
+  `putChunks` of one chunk and `setPath` of its id, and answers that id
+  in text. The hash is computed in the action instead of checked, by the
+  same code that stores a chunk for `putChunks`, so the id is the one
+  `putChunks` + `setPath` give the same bytes and the one the IPFS tools
+  give them. At most one chunk (1,048,576 bytes; more is refused: a
+  larger file is put as its chunks); no bytes is the empty file. The
+  path is in the SENDER's files, as every path is: a service that calls
+  `put` writes its own files. What was at the path is replaced, and
+  released when nothing else names it, as `setPath` does it; the folder
+  above the path must be there (`mkdir`). Taking the file out again is
+  `unpin(path)`.
+- **What is stored under an id, asked inside a transaction**:
+  `stat(ids)` answers, for at most 64 content ids (in text) and in the
+  order asked, `{ kind, size, tier }` or nothing. `kind`: 0 file, 1
+  folder. `size`: a file's bytes, all of them (of a file of many chunks,
+  the whole; of a file stored compressed, the stored bytes); a folder: 0.
+  `tier`: of a file of one chunk, that chunk's (0 objective, 1
+  replicated); of a file of more than one chunk and of a folder, 0, which
+  is where ITS rows are: the chunks of such a file each have their own
+  tier, said by the `stat` of each chunk's id. Nothing: no row is under
+  that id, or nothing holds it, or its release has begun, or the text is
+  no content id. Only the small rows are read (at most three reads an
+  id), never content, and those rows are objective for both tiers: the
+  size and tier of a replicated file are known inside a transaction; its
+  bytes are not readable there. It is the query service's `stat`, from
+  the same function (`store::stored_whole`). An id says nothing of what
+  the bytes are.
+- **The type a name is served with**: `contentType(name)` answers
+  `core::content_type_of(name)`, the one table of "What a file is served
+  as", below.
 - **A copy is free**: the same id under one more name. Nothing beneath it
   is written, at the copy or ever after; a later change in one of the
   two makes new folders on ITS path, and the other names what it named.
@@ -562,7 +594,19 @@ ttf, otf, mp4, webm, mp3, ogg, wav, zip; anything else
 `application/octet-stream`), as IPFS gateways do and as `x-ipfs` does
 (its table is the first fourteen of these). By id alone (`/ipfs/<file
 id>`): `application/octet-stream`. That table is what `resolve`, a
-listing and an account's WEBSITE use (SITES.md).
+listing, an account's WEBSITE (SITES.md) and the action
+`contentType(name)` use.
+
+**By id, with a name** (`/ipfs/<file id>?filename=<name>`, as IPFS
+gateways take it): the file is answered exactly as a file of that name in
+a folder is (`/ipfs/<folder id>/<name>`): the same code with the name
+given, so the same type (the table just below, on this origin), the same
+headers and the same confinement, and it may be read from any origin as
+any file asked by its id may. There is no type to be had this way that a
+folder naming the same bytes so would not give, and anyone can store such
+a folder. The name is one name (percent-escaped where it must be); one
+with `/` in it is refused (400). The bytes sent are the stored bytes: no
+encoding is read from the name. Without `filename`, as before.
 
 **On the Files app's own origin** (`ipfs.<network>/@account/path`,
 `/ipfs/<id>/path`) a file is somebody's file and never a page of the app,

@@ -39,18 +39,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "2000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9998000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -64,8 +52,8 @@
         "refused": null,
         "result": { "shares": "48784455", "sold": { "base": "0", "quote": "97568911" }, "bought": { "base": "46515235", "quote": "0" }, "fee": "97569", "paidIn": { "base": "46515235", "quote": "102333517" }, "returned": { "base": "0", "quote": "3" }, "levels": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "199999997", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "46515235", "q": "102333517", "f": "97569" } },
-          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "48784455", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "46515235", "q": "102333517", "f": "97569" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "199999997", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "46515235", "q": "102333517", "f": "97569", "t": "8589934592" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "48784455", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "46515235", "q": "102333517", "f": "97569", "t": "8589934592" } }
         ],
         "events": [
           {
@@ -86,14 +74,6 @@
               1001,
               "8589934592"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999800000003"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 3, "48784455"]
           }
         ]
       }

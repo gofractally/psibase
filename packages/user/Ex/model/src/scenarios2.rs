@@ -660,7 +660,7 @@ fn margin_account() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("m-take-from-margin", &["9m", "M1", "I9", "I10", "C1"], "Rule 9m without debt. Bob moves 200,000,000 quote into his margin account and buys in margin mode: the pool leg of stage 1's pin (624,414 base up to 100.125) is paid MARGIN -> POOL and delivered POOL -> MARGIN; then a take through carol's ask at 100.25 is delivered LEVEL -> MARGIN and paid MARGIN -> PAID. He sells 300,000 base back from the margin account. No spot row is named (no event 5); event 10 says what is counted after each; the result's `borrowed`, `repaid`, `covers` are 0. A trade the account cannot pay, either way, is `borrowing not open`.", MARGIN)
+        s2("m-take-from-margin", &["9m", "M1", "I9", "I10", "C1"], "Rule 9m without debt. Bob moves 200,000,000 quote into his margin account and buys in margin mode: the pool leg of stage 1's pin (624,414 base up to 100.125) is paid MARGIN -> POOL and delivered POOL -> MARGIN; then a take through carol's ask at 100.25 is delivered LEVEL -> MARGIN and paid MARGIN -> PAID. He sells 300,000 base back from the margin account. No spot row is named; event 10 says what is counted after each; the result's `borrowed`, `repaid`, `covers` are 0. A trade the account cannot pay, either way, is `borrowing not open`.", MARGIN)
             .usual()
             .step("bob", to_margin(1, 2, 200_000_000))
             .step("bob", take_m(1, BUY, 1_000_000, p(801), 0))

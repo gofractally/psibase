@@ -108,10 +108,6 @@ pub enum Action {
     Open {
         token: u32,
     },
-    /// Rule 13.
-    Report {
-        token: u32,
-    },
     CreateMarket {
         base: u32,
         quote: u32,
@@ -232,6 +228,10 @@ pub struct Data {
     pub b: Option<u64>,
     pub q: Option<u64>,
     pub f: Option<u64>,
+    /// THE TRADE the transfer is a part of (actions.md list (17)): the
+    /// `seq` the action's `traded` carries. None: the transfer is no part
+    /// of a trade.
+    pub t: Option<u64>,
 }
 
 impl Data {
@@ -245,7 +245,13 @@ impl Data {
             b: None,
             q: None,
             f: None,
+            t: None,
         }
+    }
+    /// Names the trade, where the action traded.
+    pub(crate) fn trade(mut self, t: Option<u64>) -> Data {
+        self.t = t;
+        self
     }
     pub(crate) fn order(mut self, s: u8, o: u64) -> Data {
         self.s = Some(s);
@@ -358,12 +364,6 @@ pub enum Event {
         time: u32,
         seq: u64,
     },
-    /// E8: the sender's spot row of `token` after the action (absolute).
-    BalanceChanged {
-        account: String,
-        token: u32,
-        amount: u64,
-    },
     ConfigChanged {
         max_levels: u32,
     },
@@ -443,7 +443,7 @@ pub(crate) struct Run {
     left_closed: Vec<(LevelKey, u32)>,
     /// Generations swept (E5; lists 12 and 13), with their `acc`.
     emptied: Vec<(LevelKey, u32, u128)>,
-    /// Events 5 (rules 0 and 13) and 6: after everything else.
+    /// Event 6: after everything else.
     extra: Vec<Event>,
     /// Stage 2: what the action noted for its events and its result.
     pub(crate) x2: crate::stage2::Scratch,
@@ -514,52 +514,6 @@ impl Model {
             }
         }
         let mut events = run.events(self);
-        // E8: the sender's spot row of each token the action moved, read once
-        // at the end; base, quote, then the share token.
-        let me = Address::spot(sender);
-        let mut moved: Vec<u32> = vec![];
-        for t in &run.transfers {
-            if (t.from == me || t.to == me) && !moved.contains(&t.token) {
-                moved.push(t.token);
-            }
-        }
-        let rank = |token: &u32| {
-            run.m
-                .markets
-                .values()
-                .filter_map(|m| {
-                    [m.base, m.quote, m.share_token]
-                        .iter()
-                        .position(|t| t == token)
-                })
-                .min()
-                .unwrap_or(3)
-        };
-        let named = run.transfers.first().map(|t| t.data.mk);
-        let place = |token: &u32| {
-            named
-                .and_then(|mk| run.m.markets.get(&mk))
-                .and_then(|m| {
-                    [m.base, m.quote, m.share_token]
-                        .iter()
-                        .position(|t| t == token)
-                })
-                .unwrap_or_else(|| 3 + rank(token))
-        };
-        moved.sort_by_key(place);
-        for token in moved {
-            let now = run.m.ledger.balance(&me, token);
-            let amount = if run.m.faults.has(Fault::BalanceEventDifference) {
-                now.abs_diff(self.ledger.balance(&me, token))
-            } else {
-                now
-            };
-            events.push(Event::BalanceChanged {
-                account: sender.to_string(),
-                token,
-                amount,
-            });
-        }
         events.extend(run.extra.clone());
         if events.iter().any(|e| matches!(e, Event::Traded { .. })) {
             run.m.trades_in_block += 1;
@@ -739,14 +693,6 @@ impl Run {
         match action {
             Action::Two(_) => unreachable!("stage 2 answers its own actions"),
             Action::Open { token } => self.open(*token).map(|_| Answer::None),
-            Action::Report { token } => {
-                // Rule 13: changes nothing; says the balance of an open row.
-                if !self.m.ledger.tokens.contains_key(token) {
-                    return no("no token");
-                }
-                self.report(*token);
-                Ok(Answer::None)
-            }
             Action::CreateMarket {
                 base,
                 quote,
@@ -827,18 +773,6 @@ impl Run {
         }
     }
 
-    fn report(&mut self, token: u32) {
-        let me = Address::spot(&self.sender);
-        if self.m.ledger.row(&me, token).is_some() {
-            let amount = self.m.ledger.balance(&me, token);
-            self.extra.push(Event::BalanceChanged {
-                account: self.sender.clone(),
-                token,
-                amount,
-            });
-        }
-    }
-
     // Rule 0.
     fn open(&mut self, token: u32) -> R<()> {
         if !self.m.ledger.tokens.contains_key(&token) {
@@ -853,7 +787,6 @@ impl Run {
         self.m
             .ledger
             .open(&Address::spot(&self.sender), token, stated)?;
-        self.report(token);
         Ok(())
     }
 
@@ -1449,12 +1382,16 @@ impl Run {
         let (gets, pays) = if buy { (base, quote) } else { (quote, base) };
         // Stage 2 (9m): a margin take is paid from and into the margin account.
         let me = self.pocket2(mk, pays);
+        // Every transfer of a trade names it (list (17)): the seq its `traded` carries.
+        let t = (l.base > 0 && !self.f().has(Fault::TradeNotNamed)).then(|| self.seq());
         let fill = Data::new("fill", mk)
             .order(side, order)
-            .deal(l.base, l.quote);
+            .deal(l.base, l.quote)
+            .trade(t);
         let pay = Data::new("pay", mk)
             .order(side, order)
-            .deal(l.base, l.quote);
+            .deal(l.base, l.quote)
+            .trade(t);
         for (p, amount) in &l.fills {
             self.send(
                 gets,
@@ -1665,12 +1602,14 @@ impl Run {
         }
         self.pay_legs(mk, buy, &l, out.order)?;
         if let Some((id, offered)) = placed {
+            // (The rest of a placing that traded is a transfer of that trade's action: it names it too.)
+            let t = (l.base > 0 && !f.has(Fault::TradeNotNamed)).then(|| self.seq());
             self.send(
                 pays,
                 me,
                 Address::level(mk, book, at.rank()),
                 offered,
-                Data::new("place", mk).order(o.side, id).at(at),
+                Data::new("place", mk).order(o.side, id).at(at).trade(t),
             )?;
         }
         Ok(out)
@@ -2057,9 +1996,12 @@ impl Run {
             out.sold.base + out.bought.base,
             out.sold.quote + out.bought.quote,
         );
+        let mut t = None;
         if cb > 0 && !f.has(Fault::EnterNoTraded) {
             let side = if out.bought.base > 0 { BUY } else { SELL };
             let px = self.print(mk, last_level, cb, cq);
+            // An entry that converted is a trade: its transfers name it (list (17)).
+            t = (!f.has(Fault::TradeNotNamed)).then(|| self.seq());
             self.traded = Some(Event::Traded {
                 market: mk,
                 side,
@@ -2122,7 +2064,8 @@ impl Run {
         let after = self.m.markets[&mk].clone();
         let data = Data::new("enter", mk)
             .deal(out.paid_in.base, out.paid_in.quote)
-            .fee(out.fee);
+            .fee(out.fee)
+            .trade(t);
         let me = Address::spot(&self.sender);
         let sell = excess.is_gt();
         for (book, p, amount) in &fills {

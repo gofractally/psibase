@@ -112,10 +112,12 @@ export const leafTypes: psio.PsszCustomHandlers = {
         },
     },
     // The token ledger's numbers (rust/psibase/src/services/tokens.rs): an amount of a token (64 bits), a
-    // sum of amounts (128 bits), and a tag ("0" for none; 64 bits).
+    // sum of amounts (128 bits), a tag ("0" for none; 64 bits), and a transfer's number (64 bits; every one
+    // is above 2^53).
     Amount: digits("an amount"),
     Volume: digits("a volume"),
     Tag: digits("a tag"),
+    Seq: digits("a transfer's number"),
 };
 const handlers = leafTypes;
 

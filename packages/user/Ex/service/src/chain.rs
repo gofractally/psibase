@@ -20,13 +20,11 @@ use psio::pjson::Value;
 pub struct OnChain {
     ex: AccountNumber,
     sender: AccountNumber,
-    /// The tokens of which SPOT(sender) was moved (E8).
-    touched: Vec<u32>,
 }
 
 impl OnChain {
     pub fn new() -> OnChain {
-        OnChain { ex: psibase::get_service(), sender: psibase::get_sender(), touched: Vec::new() }
+        OnChain { ex: psibase::get_service(), sender: psibase::get_sender() }
     }
 }
 
@@ -66,6 +64,9 @@ pub fn pack_leg(leg: &Leg) -> Vec<u8> {
     if let Some(f) = leg.f {
         members.push((b"f", Value::UInt(f as u128)));
     }
+    if let Some(t) = leg.t {
+        members.push((b"t", Value::UInt(t as u128)));
+    }
     let mut out = Vec::new();
     psio::pjson::encode(&Value::Object(members), &mut out);
     out
@@ -100,9 +101,6 @@ impl World for OnChain {
         let n = table.get_index_pk().get(&()).filter(|s| s.block == block).map_or(0, |s| s.next);
         table.put(&SeqRow { block, next: n + 1 }).unwrap();
         (block as u64) << 32 | n as u64
-    }
-    fn spot_touched(&mut self) -> Vec<u32> {
-        core::mem::take(&mut self.touched)
     }
     fn now(&self) -> u32 {
         // The block's header as `transact` gives it, of which one field
@@ -201,10 +199,6 @@ impl World for OnChain {
         Look { amount: row.amount.value, exists: row.exists, frozen: row.orders.0 & Orders::FROZEN.0 != 0 }
     }
     fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, terms: u8, leg: &Leg) {
-        let mine = crate::rules::spot(self.ex, self.sender);
-        if (*from == mine || *to == mine) && !self.touched.contains(&token) {
-            self.touched.push(token);
-        }
         Tokens::call().transfer(token, *from, *to, Quantity::from(amount), memo(leg.memo()), pack_leg(leg), TransferFlags(0), Terms(terms));
     }
     fn open_row(&mut self, token: u32, at: &Address, terms: u8) {
@@ -245,9 +239,6 @@ impl World for OnChain {
                 let p = crate::math::Price::from_rank(g.rank);
                 let e = ui::LevelChanged { market: g.market, side: g.side, m: p.m, x: p.x, generation: g.g, remaining: if g.open { g.r } else { g.r0 }, shares: g.s, acc: g.acc, open: g.open };
                 stream(&Audience::Public, ui::LEVEL_CHANGED, &psio::to_pssz(&e));
-            }
-            Event::BalanceChanged(account, token, amount) => {
-                stream(&Audience::of(&[account.value]), ui::BALANCE_CHANGED, &psio::to_pssz(&ui::BalanceChanged { account, token, amount }));
             }
             Event::ConfigChanged(max_levels) => {
                 stream(&Audience::Public, ui::CONFIG_CHANGED, &psio::to_pssz(&ui::ConfigChanged { maxLevels: max_levels }));

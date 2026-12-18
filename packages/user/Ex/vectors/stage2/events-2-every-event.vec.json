@@ -91,18 +91,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "100000000", "10000000000", "100000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999900000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9990000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "100000000"]
           }
         ]
       }
@@ -160,10 +148,6 @@
           {
             "name": "positionChanged",
             "fields": ["bob", 1, "0", "300000000", "0", "0", 0]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999700000000"]
           }
         ]
       }
@@ -177,8 +161,8 @@
         "refused": null,
         "result": { "base": "100000", "quote": "10010011", "fee": "10011", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "10020022", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "10010011", "f": "10011" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "100000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "10010011" } }
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "10020022", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "10010011", "f": "10011", "t": "21474836480" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "100000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "100000", "q": "10010011", "t": "21474836480" } }
         ],
         "events": [
           {
@@ -263,10 +247,6 @@
           {
             "name": "positionChanged",
             "fields": ["bob", 1, "0", "289979978", "0", "0", 0]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "10000000105000"]
           }
         ]
       }
@@ -294,10 +274,6 @@
           {
             "name": "exitChanged",
             "fields": ["alice", 1, 1, "85899345920000000", "0", "0", "0", "0", "0", "0", "20000000", "0"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "80000000"]
           }
         ]
       }
@@ -336,9 +312,9 @@
         "refused": null,
         "result": { "shares": "501497", "sold": { "base": "0", "quote": "99300" }, "bought": { "base": "991", "quote": "0" }, "fee": "100", "paidIn": { "base": "500991", "quote": "50200450" }, "returned": { "base": "0", "quote": "150" }, "levels": 0 },
         "transfers": [
-          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "500000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "500991", "q": "50200450", "f": "100" } },
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "50299850", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "500991", "q": "50200450", "f": "100" } },
-          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "501497", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "500991", "q": "50200450", "f": "100" } }
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "500000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "500991", "q": "50200450", "f": "100", "t": "47244640256" } },
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "50299850", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "500991", "q": "50200450", "f": "100", "t": "47244640256" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "501497", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "500991", "q": "50200450", "f": "100", "t": "47244640256" } }
         ],
         "events": [
           {
@@ -367,18 +343,6 @@
               1609,
               "47244640256"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999999605000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999649700150"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 3, "501497"]
           }
         ]
       }
@@ -412,14 +376,6 @@
           {
             "name": "exitChanged",
             "fields": ["alice", 1, 1, "85899345920000000", "0", "0", "535789", "53687635", "0", "0", "20000000", "536334"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999900535789"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9990053687635"]
           }
         ]
       }
@@ -565,18 +521,6 @@
           {
             "name": "exitChanged",
             "fields": ["alice", 1, 1, "0", "0", "0", "0", "0", "0", "0", "0", "0"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999900605195"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9990060642464"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "99394188"]
           }
         ]
       }
@@ -651,18 +595,6 @@
           {
             "name": "poolChanged",
             "fields": [2, "1000000000", "100000000000", "1000000000", "0", "0", 2212]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9998900605195"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9890060642464"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 4, "1000000000"]
           }
         ]
       }

@@ -8,7 +8,7 @@ import { amount as show, clean, fieldText, parseAmount, pct, stamp } from "../li
 import { sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useLive } from "../lib/use";
-import { type Sheet, pairName, prices, tokenLabel, usePage, words } from "../view";
+import { type Sheet, WHILE_ANY_DEVICE, pairName, prices, tokenLabel, usePage, words } from "../view";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 
 type Common = { close: () => void; market: Market; balances: Balance[]; marginBalances: MarginBalance[]; orders: Order[]; extras: OrderExtra[] };
@@ -56,7 +56,7 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => { setMsg(""); setAsk(null); }}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status">{msg}{ask && <a id="dask" className="mini" href={ask} target="_blank" rel="noreferrer">Open wallet</a>}</div>
+                <div id="dmsg" role="status">{msg}{ask && <button id="dask" type="button" className="mini" onClick={() => page.hooks.open_wallet(ask)}>Open wallet</button>}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled}>{props.ok}</button>
@@ -288,10 +288,12 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
     const page = usePage(), { hooks } = page, o = orders.find((x) => x.id === order); // prettier-ignore
     const [expires, setExpires] = useState(o?.expires == null ? "none" : "custom");
     const [at, setAt] = useState(o?.expires == null ? "" : stamp(o.expires));
+    // The person's permission for the one cancel at that time: theirs to give with the time, and to withdraw here.
+    const [then, setThen] = useState(o?.auto === "ASK" ? "ask" : "cancel");
     if (!o) return null;
     const m = page.markets.find((x) => x.id === o.market);
     return (
-        <Frame title={"Expires" + (m ? " · " + pairName(m, page.markets) : "")} ok="Set" done={expires === "none" ? "Until cancelled" : "Time set"} close={close} send={() => hooks.set_expiry(order, expiryTime(expires, at, hooks.now()), true)}>
+        <Frame title={"Expires" + (m ? " · " + pairName(m, page.markets) : "")} ok="Set" done={expires === "none" ? "Until cancelled" : then === "ask" ? "Asks at that time" : "Time set"} close={close} send={() => hooks.set_expiry(order, expiryTime(expires, at, hooks.now()), then === "cancel")}>
             <div className="fld">
                 <span>Expires</span>
                 <div className="kind">
@@ -306,6 +308,18 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
                     </div>
                 )}
             </div>
+            {expires !== "none" && (
+                <div className="fld">
+                    <span>At that time</span>
+                    <div className="kind">
+                        <select id="e-then" aria-label="At that time" value={then} onChange={(e) => setThen(e.target.value)}>
+                            <option value="cancel">Cancel the order</option>
+                            <option value="ask">Ask me</option>
+                        </select>
+                    </div>
+                    {then === "cancel" && <div className="note" id="e-while">{WHILE_ANY_DEVICE}</div>}
+                </div>
+            )}
             <div style={{ height: 4 }} />
         </Frame>
     ); // prettier-ignore

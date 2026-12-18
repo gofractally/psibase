@@ -77,12 +77,12 @@ shape! {
 }
 
 shape! {
-    /// The block the picture is as of, and whether the node sends this
-    /// plugin its events (false: "not live"; the picture is read again only
-    /// on the person's own action or a navigation).
+    /// The block the picture is as of. (Whether it is live is no field of
+    /// the schema: it is `followed` of every answer, the library's word.
+    /// False: "not live"; the picture is read again only on the person's
+    /// own action or a navigation.)
     pub struct Stamp {
         pub block: u32,
-        pub live: bool,
     }
 }
 
@@ -248,9 +248,13 @@ shape! {
 }
 
 shape! {
-    /// One transfer between the person and the exchange, decoded. `what`:
+    /// One line of the person's history: the transfers between the person
+    /// and the exchange that ONE action made (a match), decoded. `what`:
     /// DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM, CANCEL, ENTER, EXIT
-    /// or OTHER. `final` false: shown, not yet kept on the device.
+    /// or OTHER. `seq`, `time`: of its first transfer. `avg`: the average
+    /// price of a trade, quote/base of the deal; null where the line is no
+    /// trade. `price`: one level's, a detail. `legs`: the transfers in the
+    /// line. `final` false: shown, not yet kept on the device.
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -265,6 +269,8 @@ shape! {
         pub base: Option<u64>,
         pub quote: Option<u64>,
         pub fee: Option<u64>,
+        pub avg: Option<Ratio>,
+        pub legs: u32,
         pub memo: String,
         #[graphql(name = "final")]
         pub is_final: bool,
@@ -318,8 +324,9 @@ shape! {
 }
 
 shape! {
-    /// `read`: the wallet's read grant for this app. `deposit`: a standing
-    /// permission exists for this token into the exchange balance.
+    /// `read`: the wallet's read grant for this app. `deposit`: false (the
+    /// wallet tells an app nothing of a standing permission for a
+    /// destination).
     pub struct Permission {
         pub read: bool,
         pub deposit: bool,
