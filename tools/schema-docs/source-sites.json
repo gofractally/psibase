@@ -3,7 +3,7 @@
   "service": "tokens",
   "what": "the emit site: every UI event of the service leaves here; the audience is the caller's argument",
   "path": "packages/user/Tokens/service/src/chain.rs",
-  "line": 477,
+  "line": 454,
   "symbol": "fn emit(&mut self, audience: Audience, event: Event)",
   "calls": "self\\.emit\\("
  },
@@ -11,7 +11,7 @@
   "service": "tokens",
   "what": "the events (one variant each, with its fields)",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 22,
+  "line": 24,
   "symbol": "pub enum Event {",
   "max": 170
  },
@@ -19,14 +19,14 @@
   "service": "tokens",
   "what": "the number of each event",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 207,
+  "line": 305,
   "symbol": "pub fn index(&self) -> u8"
  },
  {
   "service": "tokens",
   "what": "the bytes of each event, as the packer writes them",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 239,
+  "line": 339,
   "symbol": "pub fn data(&self) -> Vec<u8>",
   "max": 120
  },
@@ -34,7 +34,7 @@
   "service": "tokens",
   "what": "the record given to the node: readers, then the body",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 534,
+  "line": 627,
   "symbol": "pub fn pack(audience: &Audience, event: &Event) -> Vec<u8>"
  },
  {
@@ -144,7 +144,7 @@
   "service": "escrow",
   "what": "the emit site",
   "path": "packages/user/Escrow/service/src/chain.rs",
-  "line": 74,
+  "line": 78,
   "symbol": "fn stream(audience: &Audience, index: u8, data: &[u8])",
   "calls": "\\bstream\\("
  },
@@ -152,7 +152,7 @@
   "service": "escrow",
   "what": "where an event of the rules is given its audience and its bytes",
   "path": "packages/user/Escrow/service/src/chain.rs",
-  "line": 143,
+  "line": 160,
   "symbol": "fn emit(&mut self, event: Event)",
   "max": 60
  },
@@ -160,7 +160,7 @@
   "service": "escrow",
   "what": "the events",
   "path": "packages/user/Escrow/core/src/lib.rs",
-  "line": 221,
+  "line": 213,
   "symbol": "pub enum Event {",
   "max": 60
  },
@@ -258,7 +258,7 @@
   "service": "sites",
   "what": "the emit site: to everybody",
   "path": "packages/user/Sites/src/Sites.cpp",
-  "line": 404,
+  "line": 405,
   "symbol": "void fileChanged(AccountNumber site, std::string path, const Checksum256& contentHash)"
  },
  {
