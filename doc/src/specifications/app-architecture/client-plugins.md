@@ -2119,3 +2119,11 @@ every legacy plugin call.
   or a host restart), so an eviction path is feasible, but none is specified. **Question:**
   should the architecture define an eviction or unloading policy for loaded plugins under
   memory pressure, and if so, what should the criteria be?
+- **First-time load latency for serial, on-demand plugin loading.** Because plugins are loaded
+  strictly on demand and the next needed plugin is only discovered when the previous one
+  reaches its call, the first call through a deep multi-plugin call path pays a serial
+  download latency at each hop. This first-time load cost has not been sufficiently measured
+  or benchmarked. **Question:** what is the actual first-time load latency for a realistic
+  multi-plugin call path under this serial download model, how does it compare to the legacy
+  upfront dependency-tree download, and should measurements be taken before committing to the
+  architecture?
