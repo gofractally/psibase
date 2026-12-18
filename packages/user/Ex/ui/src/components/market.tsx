@@ -174,7 +174,7 @@ export function Trades({ market }: { market: Market }) {
 
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
-export function Details({ market, book, stamp, margin, orders, extras }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[] }) {
+export function Details({ market, book, stamp, margin, orders, extras, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null }) {
     const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [
         `market ${market.id}   base token ${market.base.id} (precision ${market.base.precision})   quote token ${market.quote.id} (precision ${market.quote.precision})   as of block ${stamp?.block ?? "?"}`,
@@ -189,6 +189,8 @@ export function Details({ market, book, stamp, margin, orders, extras }: { marke
         `change, high, low and volume are since 00:00 UTC`,
         `and sends: place_limit · take · cancel · cancel_all · claim · set_expiry · deposit · withdraw · enter_pool · exit_pool · create_market`,
         `history rows are kept on this device once final; only newer ones are asked for`,
+        // (The words of whoever failed the read, as they came. Nothing reads them.)
+        ...(unread !== null ? [`history could not be read: ${unread || "no reason was given"}`] : []),
         ...(margin
             ? [
                   `Margin (stage 2, sample data): margin ${margin.maintenance_margin / 1000}; borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
 import { type Dummy, type DummyOptions, TAPE_KEPT, makeDummy } from "./hooks-dummy";
-import { HistoryPages, first } from "./lib/history";
+import { HistoryPages, first, rowsOf } from "./lib/history";
 import { enter } from "./lib/pool";
 import { minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
 
@@ -61,7 +61,7 @@ describe("a limit order", () => {
         const mine = (await now(d.orders(1))).at(-1) as Order;
         expect((await d.cancel(mine.id)).state).toBe("APPLIED");
         expect((await spot(d, USD)).spot).toBe(before.spot);
-        expect((await now(d.history(null, ["CANCEL"], mine.id, 10, null))).map((e) => [e.what, e.amount, e.incoming])).toEqual([["CANCEL", mine.remaining, true]]);
+        expect(rowsOf(await now(d.history(null, ["CANCEL"], mine.id, 10, null))).map((e) => [e.what, e.amount, e.incoming])).toEqual([["CANCEL", mine.remaining, true]]);
         expect(await d.cancel(mine.id)).toMatchObject({ state: "REFUSED", refused: "no order" });
     });
 });
@@ -343,7 +343,7 @@ describe("the contract's shape", () => {
         expect(await d.place_limit(limit("BUY", "60000", 100_000_000_000n))).toMatchObject({ state: "REFUSED", refused: "insufficient funds" });
     });
     it("history: final pages are asked for once through the page cache, and the tail is not kept", async () => {
-        const d = dummy(), pages = new HistoryPages((m, before, last) => first(d.history(m, null, null, last, before))); // prettier-ignore
+        const d = dummy(), pages = new HistoryPages((m, before, last) => first(d.history(m, null, null, last, before)).then(rowsOf)); // prettier-ignore
         const tail = (await now(d.history(null, null, null, 25, null))) as Entry[];
         expect(tail.length).toBe(25);
         expect(d.asked.history).toEqual([]);

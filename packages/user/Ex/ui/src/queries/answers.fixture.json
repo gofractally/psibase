@@ -528,5 +528,28 @@
     },
     "order": "1",
     "spot": "999723456"
+  },
+  "history-none": {
+    "answer": "0009000000040000000400000001",
+    "data": {
+      "history": []
+    }
+  },
+  "history-unread": {
+    "answer": "00040000000000000004000000080000000800000055000000746865206e6f64652072656675736564207468652071756572792028353030293a20657820686173206e6f74207475726e6564206f6e2069747320636f756e746572706172747920696e64657800000000",
+    "errors": [
+      {
+        "message": "the node refused the query (500): ex has not turned on its counterparty index",
+        "locations": [
+          {
+            "line": 1,
+            "column": 86
+          }
+        ],
+        "path": [
+          "history"
+        ]
+      }
+    ]
   }
 }

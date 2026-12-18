@@ -94,7 +94,9 @@ export const shape = (value: unknown, ids = false): unknown => {
  * Keeps one prepared query open. `pick` takes what the hook answers out of the answer's data; undefined: the
  * answer does not have it (a field failed: nobody is signed in, the market is not there), and `nobody` is handed
  * on if the hook has one. `followed` is the answer's own word, the library's: the node sends the plugin its
- * events (false: "not live"). Returns the stop.
+ * events (false: "not live"). `failed`: the hook has something of its own to hand on where the answer does not
+ * have it, WHATEVER failed (a field, the whole request, an answer that cannot be read), with the words of whoever
+ * failed it; nothing here reads those words. Returns the stop.
  */
 export const watch = <Variables extends object, Data, T>(
     artifact: PqlArtifact,
@@ -102,6 +104,7 @@ export const watch = <Variables extends object, Data, T>(
     pick: (data: Data, followed: boolean) => T | undefined,
     onValue: (value: T) => void,
     nobody?: T,
+    failed?: (why: string) => T,
 ): (() => void) => {
     const prepared = loadPrepared<Variables, Data>(artifact);
     let stop: (() => void) | undefined;
@@ -111,14 +114,17 @@ export const watch = <Variables extends object, Data, T>(
         stop = plugin().live(
             prepared.request(variables),
             (item) => {
-                let picked: T | undefined;
+                let picked: T | undefined, why = ""; // prettier-ignore
                 try {
                     const answer = prepared.read(item.answer);
                     picked = answer.data ? pick(answer.data, item.followed) : undefined;
-                } catch {
+                    if (picked === undefined) why = (answer.errors ?? []).map((e) => e.message).join("; ");
+                } catch (e) {
                     picked = undefined;
+                    why = text(e);
                 }
                 if (picked !== undefined) onValue(picked);
+                else if (failed) onValue(failed(why));
                 else if (nobody !== undefined) onValue(nobody);
             },
             // (It is over: nothing arrives by itself any more. What was shown stays; the stamp says "not live".)

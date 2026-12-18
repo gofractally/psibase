@@ -26,6 +26,7 @@ import { ClientPluginError } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
 import { hooks } from "./hooks-live";
+import { rowsOf } from "./lib/history";
 import { type Plugin, pxRatio, shape, setPlugin } from "./plugin-live";
 import fixture from "./queries/answers.fixture.json";
 
@@ -124,7 +125,8 @@ describe("each query of the contract is one prepared live query, and its answer 
     };
 
     it("answers every query file there is", () => {
-        expect(Object.keys(opens).sort()).toEqual(Object.keys(cases).filter((name) => name !== "model").sort());
+        // (Beside the query files the fixture holds `model`, and the history's two other answers: none, and unread.)
+        expect(Object.keys(opens).sort()).toEqual(Object.keys(cases).filter((name) => "request" in cases[name]).sort());
     });
 
     for (const [name, open] of Object.entries(opens)) {
@@ -173,7 +175,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         const base = answered("balances", hooks.balances(null)).value.find((b) => b.token.id === 1)!;
         expect(base.spot).toBe(big(cases.model.spot));
         expect(typeof base.in_orders).toBe("bigint");
-        const entry = answered("history", hooks.history(null, null, null, 20, null)).value.find((e) => e.what === "DEPOSIT")!;
+        const entry = rowsOf(answered("history", hooks.history(null, null, null, 20, null)).value).find((e) => e.what === "DEPOSIT")!;
         expect([entry.amount, typeof entry.seq, entry.incoming, entry.final]).toEqual([123456n, "bigint", true, true]);
         const trade = answered("trades", hooks.trades(1, 10, null)).value[0];
         expect([typeof trade.seq, typeof trade.base, typeof trade.time]).toEqual(["bigint", "bigint", "number"]);
@@ -237,6 +239,27 @@ describe("a live query", () => {
         hooks.market(1)((m) => markets.push(m));
         host.opened[1].onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(markets).toEqual([]);
+    });
+
+    it("a history that could not be read is handed on as unread, whatever failed it; one that has no rows is an empty list", () => {
+        // (The bytes are the plugin's own: its answer where the token service refuses the read, and where she has no rows.)
+        const told = fixture as unknown as { "history-unread": { answer: string; errors: { message: string }[] }; "history-none": { answer: string } };
+        const host = play();
+        const seen: (H.Entry[] | H.Unread)[] = [];
+        hooks.history(null, null, null, 20, null)((answer) => seen.push(answer));
+        const hand = (answer: Uint8Array) => host.opened[0].onItem({ block: 9, pending: false, followed: true, answer });
+        hand(bytes(told["history-unread"].answer));
+        expect(told["history-unread"].errors[0].message.length).toBeGreaterThan(0);
+        expect(seen).toEqual([{ unread: told["history-unread"].errors[0].message }]);
+        hand(bytes(told["history-none"].answer));
+        expect(seen[1]).toEqual([]);
+        // ANY failure of the read, and not these words: an answer that cannot be read at all is unread too.
+        hand(new Uint8Array([2]));
+        expect(Array.isArray(seen[2])).toBe(false);
+        expect(Object.keys(seen[2])).toEqual(["unread"]);
+        // (And rows are rows.)
+        host.answer("history");
+        expect(rowsOf(seen[3]).length).toBeGreaterThan(0);
     });
 
     it("says who is signed in from the plugin's state", () => {

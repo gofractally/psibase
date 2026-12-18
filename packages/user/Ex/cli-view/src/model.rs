@@ -18,6 +18,8 @@ use psibase_client_plugin::live::Live;
 /// The plugin was replaced by one with another schema while the view was open.
 pub const UPDATED: &str = "Exchange was updated: open it again.";
 pub const NOT_LIVE: &str = "Not live";
+/// The history could not be read just now: the page's words for it (components/account.tsx).
+pub const NOT_AVAILABLE: &str = "Not available";
 pub const TABS: [&str; 4] = ["Markets", "Orders", "Balances", "History"];
 pub const BOOK_ROWS: usize = 8;
 
@@ -743,6 +745,8 @@ impl Model {
         let listed = matches!(self.screen, Screen::Markets | Screen::Orders | Screen::Balances | Screen::History);
         match (self.screen, key) {
             (_, "r") if !self.not_live.is_empty() => return vec![Ask::Refresh],
+            // (The history that could not be read is asked for again by the same key.)
+            (Screen::History, "r") if self.unread.iter().any(|(screen, _)| *screen == Screen::History) => return vec![Ask::Refresh],
             (_, "1" | "2" | "3" | "4") if listed => {
                 let to = [Screen::Markets, Screen::Orders, Screen::Balances, Screen::History][key.parse::<usize>().unwrap() - 1];
                 self.go(to);
@@ -1120,9 +1124,17 @@ pub fn lines(model: &Model) -> Vec<String> {
             },
         },
     }
-    if let Some((_, why)) = model.unread.iter().find(|(screen, _)| *screen == model.screen).filter(|_| !model.user.is_empty()) {
+    if let Some((screen, why)) = model.unread.iter().find(|(screen, _)| *screen == model.screen).filter(|_| !model.user.is_empty()) {
         out.push(String::new());
-        out.push(format!("  {why}"));
+        if *screen == Screen::History {
+            // THE HISTORY THAT COULD NOT BE READ, whatever failed the read: marked as a picture that is not
+            // live is, two words and the key that asks again, and never as an empty one. What the node said
+            // is not printed: it is no word of a person's, and the terminal has no place for details. (With
+            // "Not live" above, the key is said there.)
+            out.push(format!("  {NOT_AVAILABLE}{}", if model.not_live.is_empty() { "   r   Refresh" } else { "" }));
+        } else {
+            out.push(format!("  {why}"));
+        }
     }
     if !model.message.is_empty() {
         out.push(String::new());

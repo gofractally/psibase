@@ -7,15 +7,15 @@
 import { hooks } from "#hooks";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Account, type AccountTab } from "./components/account";
+import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
 import { zoomFor } from "./components/charts";
-import { Sheets } from "./components/dialogs";
+import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
-import { HistoryPages, first } from "./lib/history";
+import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
-import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
+import { type Page, PageContext, type Pending, type Sheet, takeDraft, words } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
@@ -45,7 +45,7 @@ export function App() {
     const [marked, setMarkedId] = useState<OrderId | null>(null);
     const [pending, setPending] = useState<Pending[]>([]);
     const [lendPreview, setLendPreview] = useState<number | null>(null);
-    const [sheet, setSheet] = useState<Sheet | null>(null);
+    const [sheet, setSheet] = useState<Sheet | null>(takeDraft);
     const [toast, setToast] = useState<{ text: string; ask?: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
@@ -60,6 +60,9 @@ export function App() {
     const marginBalances = useLive(`mbal:${user}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
     const positions = useLive(`pos:${user}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
     const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.margin_market(id) : null) ?? null;
+    // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
+    const tail = useLive(`history:${user}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
+    const unread = tail && isUnread(tail) ? tail.unread : null;
 
     // Dark, light or the device's: the person's setting.
     useEffect(() => {
@@ -100,7 +103,7 @@ export function App() {
         if (hide.current) clearTimeout(hide.current);
         hide.current = setTimeout(() => setToast(null), ask ? 8000 : 2200);
     }, []);
-    const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before))), []);
+    const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before)).then(rowsOf)), []);
 
     const page = useMemo<Page>(
         () => ({
@@ -131,7 +134,31 @@ export function App() {
         [features, settings, user, markets, say],
     );
 
-    if (!market) return <main id="app" data-ntab={ntab} />;
+    const toasted = toast && (
+        <div id="toast" role="status" key={toast.n}>
+            {toast.text}
+            {toast.ask && <> <button type="button" className="mini" onClick={() => hooks.open_wallet(toast.ask!)}>Open wallet</button></>}
+        </div>
+    ); // prettier-ignore
+    // (No answer yet: nothing is said of the markets.)
+    if (!markets) return <main id="app" data-ntab={ntab} />;
+    // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.
+    if (!market)
+        return (
+            <PageContext.Provider value={page}>
+                <main id="app" data-markets="none">
+                    <section className="panel" id="nomarkets">
+                        <div className="empty">
+                            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 38h32M12 30l8-9 7 6 9-13" /></svg>
+                            No markets
+                            <button className="first" id="firstmarket" onClick={() => (user ? setSheet({ kind: "new" }) : hooks.sign_in())}>{user ? "New market" : "Sign in"}</button>
+                        </div>
+                    </section>
+                </main>
+                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} />}
+                {toasted}
+            </PageContext.Provider>
+        ); // prettier-ignore
 
     const pick = (l: Level) => {
         setPicked((p) => ({ price: l.price, n: (p?.n ?? 0) + 1 }));
@@ -173,17 +200,12 @@ export function App() {
                 <Account
                     market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions}
                     pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
-                    punit={punit} setPunit={setPunit} pages={pages}
+                    punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null}
                 />
-                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} />
+                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread} />
             </main>
             <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} marginBalances={marginBalances} orders={orders} extras={extras} />
-            {toast && (
-                <div id="toast" role="status" key={toast.n}>
-                    {toast.text}
-                    {toast.ask && <> <button type="button" className="mini" onClick={() => hooks.open_wallet(toast.ask!)}>Open wallet</button></>}
-                </div>
-            )}
+            {toasted}
         </PageContext.Provider>
     ); // prettier-ignore
 }

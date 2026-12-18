@@ -4,7 +4,15 @@
 // is not final yet is asked for again each time. The newest rows (the live
 // tail) are a live query the view holds open itself; they are never kept
 // here.
-import type { Entry, Live, MarketId, Seq } from "../hooks";
+import type { Entry, Live, MarketId, Seq, Unread } from "../hooks";
+
+/** The answer says the history could not be read: by its shape, never by its words. */
+export const isUnread = (answer: Entry[] | Unread): answer is Unread => !Array.isArray(answer);
+/** An answer's rows. One that could not be read is no page: nothing is kept of it, and whoever asked is told. */
+export const rowsOf = (answer: Entry[] | Unread): Entry[] => {
+    if (isUnread(answer)) throw new Error(answer.unread);
+    return answer;
+};
 
 /** A page, newest first. `older`: the key to ask the next page before; null: there is none. */
 export type HistoryPage = { rows: Entry[]; older: Seq | null; final: boolean };

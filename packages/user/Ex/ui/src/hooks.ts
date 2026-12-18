@@ -234,6 +234,13 @@ export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amo
 /** A typed decimal price as the exact fraction, and where it would rest. */
 export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
 
+/**
+ * A list that COULD NOT BE READ just now: the read failed, whoever failed it and whatever it said. It is never an
+ * empty list, and a view never says "none" for it: it marks it "Not available". `unread`: the words of whoever
+ * failed it, which are shown behind Details and nowhere else, and which nothing reads.
+ */
+export type Unread = { unread: string };
+
 export type Stop_ = () => void;
 /** A live query: `handler` is answered now and again at every change. Returns the stop. */
 export type Live<T> = (handler: (value: T) => void) => Stop_;
@@ -263,8 +270,11 @@ export interface PluginQueries {
     auto_permission: Live<boolean>;
     /** Null: the tokens of the open market and any held. */
     balances(tokens: TokenId[] | null): Live<Balance[]>;
-    /** Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages). */
-    history(market: MarketId | null, what: What[] | null, order: OrderId | null, last: number, before: Seq | null): Live<Entry[]>;
+    /**
+     * Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages).
+     * `Unread`: it could not be read (the token service keeps the transfers, and may refuse the read).
+     */
+    history(market: MarketId | null, what: What[] | null, order: OrderId | null, last: number, before: Seq | null): Live<Entry[] | Unread>;
     has_permission(token: TokenId | null): Live<Permission>;
     // ---- previews ----
     /** `at_least` null: a limit order. Not null: a market order (0: fill what fits; the amount: all or nothing). */

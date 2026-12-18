@@ -475,8 +475,20 @@ fn a_list_that_could_not_be_read_says_why_and_is_not_shown_as_an_empty_one() {
     let mut open = Open::over(host, "alice");
     open.press("4");
     let last = |open: &Open| lines(&open.model).last().cloned().unwrap_or_default();
-    assert_eq!(last(&open), "  the node refused the query (500): ex has not turned on its counterparty index", "{}", open.text());
+    // Marked "Not available", with the key that asks again: never "none", and no word of what the node said.
+    assert_eq!(last(&open), "  Not available   r   Refresh", "{}", open.text());
     assert!(!open.text().contains("No history yet") && !open.model.history_known, "{}", open.text());
+    assert!(!open.text().contains("refused") && !open.text().contains("counterparty") && !open.text().contains("500"), "{}", open.text());
+    // ANY failure of that read, and not those words: the same mark where the token service fails it otherwise.
+    assert!(open.model.unread.iter().any(|(screen, why)| *screen == Screen::History && why.contains("counterparty")), "the words are kept, and read by nothing: {:?}", open.model.unread);
+    // The key asks again: the node is asked once more, and where it answers now the rows are shown (here: none).
+    let asked = open.host.chain.tokens.calls;
+    open.press("r");
+    assert_eq!(open.host.chain.tokens.calls - asked, 1, "Refresh asks for the history again");
+    assert_eq!(last(&open), "  Not available   r   Refresh", "it is refused again: {}", open.text());
+    open.host.chain.tokens.counterparty_index.insert("ex".into());
+    open.press("r");
+    assert!(open.text().ends_with("  No history yet") && !open.text().contains("Not available"), "an answer with no rows is none: {}", open.text());
     // The balances, where the wallet cannot say what the exchange holds: its words, on that screen. Her
     // open order is shown all the same: it is the exchange's own to say.
     const WORDS: &str = "the wallet could not read what the exchange holds";
@@ -633,7 +645,7 @@ fn the_words_are_the_pages() {
         assert!(said.contains(words), "the terminal does not say: {words}\n{said}");
     }
     // (Said only with shares held or after an action: the tests above walk there.)
-    for words in ["Your part", "You get", "You receive", "Returned", "Collected", "Order cancelled", "Not live", "Refresh", "Open wallet", "No open orders", "No history yet", "No trades yet", "No orders", "Enter a worst price", "Sign in"] {
+    for words in ["Your part", "You get", "You receive", "Returned", "Collected", "Order cancelled", "Not live", "Not available", "Refresh", "Open wallet", "No open orders", "No history yet", "No trades yet", "No orders", "Enter a worst price", "Sign in"] {
         assert!(page.contains(words), "the page does not say: {words}");
     }
     // Words of refusal and of history kinds: the page's own tables, entry for entry.

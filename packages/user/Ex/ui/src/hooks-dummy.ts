@@ -14,15 +14,20 @@ import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
     OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
     Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
+    Unread,
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
 import { enter, fee as feeOf, poolEntry } from "./lib/pool";
 import { baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
-export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring";
+export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet";
+/** What the node says where the history cannot be read (`show=unread`): shown behind Details, read by nothing. */
+export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
     show?: Show;
+    /** "none": a network on which no market has been made yet. */
+    markets?: "none";
     stage2?: boolean;
     scheme?: Scheme;
     /** Milliseconds between an intent and its being applied; 0: the next microtask. */
@@ -198,6 +203,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let nextTx = 1;
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
     const asked = { history: [] as string[] };
+    let reads = show !== "nowallet", readAsked = false; // prettier-ignore
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
     const add = (map: Map<TokenId, bigint>, id: TokenId, v: bigint) => {
@@ -695,7 +701,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // in the order the person got them (the mock's order): what is at the exchange first
         const order = [...spot.keys(), ...margin.keys(), ...wallet.keys()];
         const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || get(margin, id) > 0n || get(wallet, id) > 0n || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
-        return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({ token: tok(id), wallet: get(wallet, id), spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id) }));
+        return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({ token: tok(id), wallet: reads ? get(wallet, id) : null, spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id) }));
     };
     const positionRows = (): Position[] => {
         if (!user || !stage2) return [];
@@ -735,7 +741,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         },
 
         // ---------------------------------------------- plugin.schema: queries
-        markets: (first, after) => open<Market[]>(["MARKETS", "POOL", "BOOK", "TRADES"], () => page([...markets.values()], first, after).map(view)),
+        markets: (first, after) => open<Market[]>(["MARKETS", "POOL", "BOOK", "TRADES"], () => (options.markets === "none" ? [] : page([...markets.values()], first, after).map(view))),
         market: (id) => open<Market | null>(["MARKETS", "POOL", "BOOK", "TRADES"], () => (markets.has(id) ? view(M_(id)) : null)),
         side_pools_of: (market, first, after) => open<Market[]>(["MARKETS", "POOL"], () => (markets.has(market) ? page([...markets.values()].filter((m) => m.base === M_(market).share || m.quote === M_(market).share), first, after).map(view) : [])),
         book: (market) => open<Level[]>(["BOOK"], () => {
@@ -758,6 +764,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         balances: (asked) => open<Balance[]>(["BALANCES", "ORDERS", "SESSION"], () => balanceRows(asked)),
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
+            if (show === "unread") return open<Entry[] | Unread>(["SESSION"], () => ({ unread: UNREAD_WORDS }));
             return open<Entry[]>(["HISTORY", "SESSION"], () =>
                 user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.time <= finalTime() })) : [],
             ); // prettier-ignore
@@ -781,7 +788,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ---------------------------------------------- plugin.schema: intents
         // (No wallet to go to here: what was asked is taken as allowed, and the intent sent again is applied.)
         open_wallet: () => undefined,
-        request_read: () => send(0, () => undefined, "SESSION"),
+        // (`show=nowallet`: the wallet has not let this app read yet; with `needsUser` it names its page first, once.)
+        request_read: () => {
+            if (!reads && options.needsUser && !readAsked) {
+                readAsked = true;
+                return Promise.resolve<Receipt>({ state: "NEEDS_USER", id: null, refused: null, ask: "https://wallet.mock.invalid/approve?app=ex&read" });
+            }
+            return send(0, () => void (reads = true), "SESSION", "BALANCES");
+        },
         deposit: (token, amount, target, market) => {
             // the wallet has not been asked about this token yet: its page is named, and the intent is sent again after
             if (options.needsUser && user && !approved.has(token)) {

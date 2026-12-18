@@ -40,8 +40,18 @@ export const trim = (v: number, d = 4): string => {
     const s = fixed(v, d);
     return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
 };
-/** An amount for reading: at most `d` places. */
-export const amount = (atoms: Quantity, precision: number, d = 4): string => trim(units(atoms, precision), Math.min(d, precision));
+/**
+ * An amount for reading: grouped, at most `d` places (rounded half up), trailing zeros dropped. EXACT, whatever its
+ * size: whole-number arithmetic. (An amount is 64 bits; a number holds 53, and a balance read through one loses its
+ * smallest units past 9,007,199,254,740,992 of them.)
+ */
+export const amount = (atoms: Quantity, precision: number, d = 4): string => {
+    const places = Math.max(0, Math.min(d, precision)), cut = pow10(precision - places), unit = pow10(places); // prettier-ignore
+    const size = atoms < 0n ? -atoms : atoms, v = (size + cut / 2n) / cut; // prettier-ignore
+    const whole = (v / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const part = places ? (v % unit).toString().padStart(places, "0").replace(/0+$/, "") : "";
+    return (atoms < 0n && v > 0n ? "-" : "") + whole + (part ? "." + part : "");
+};
 
 /** Quote atoms per base atom, as quote UNITS per base UNIT. */
 export const priceScale = (basePrecision: number, quotePrecision: number): number => 10 ** quotePrecision / 10 ** basePrecision;

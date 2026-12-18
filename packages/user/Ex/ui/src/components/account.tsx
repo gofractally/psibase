@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, MarginBalance, MarginMarket, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stop } from "../hooks";
-import type { HistoryPages } from "../lib/history";
+import type { HistoryPage, HistoryPages } from "../lib/history";
 import { amount, pct, shortStamp, stamp, trim, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
@@ -14,7 +14,9 @@ import { RatioBar } from "./form";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
-const PAGE = 25;
+/** The rows of one page of the history, and of its live tail. */
+export const HISTORY_PAGE = 25;
+const PAGE = HISTORY_PAGE;
 
 const Icon = ({ d }: { d: ReactNode }) => (
     <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2">{d}</svg>
@@ -28,6 +30,8 @@ export function Account(props: {
     market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; balances: Balance[]; marginBalances: MarginBalance[]; positions: Position[];
     pending: Pending[]; mode: Mode; margin: MarginMarket | null; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
+    /** The history's newest rows as the page holds them open; null: no answer yet, or it could not be read (`unread`). */
+    tail: Entry[] | null; unread: boolean;
 }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
@@ -40,8 +44,8 @@ export function Account(props: {
         ["pool", "Pool"],
     ];
     const tab = tabs.some(([t]) => t === props.tab) ? props.tab : "orders";
-    // The newest rows of the history are held open here, whichever tab shows: what the live tail said is kept as it passes.
-    const tail = useLive(`history:${page.user}`, page.user ? () => page.hooks.history(null, null, null, PAGE, null) : null);
+    // What the live tail of the history said is kept as it passes (the page holds the tail open, whichever tab shows).
+    const { tail } = props;
     const seen = useRef(new Map<Seq, Entry>());
     for (const e of tail ?? []) seen.current.set(e.seq, e);
     // how far back the person has asked to see: so many pages older than `anchor`
@@ -65,7 +69,7 @@ export function Account(props: {
                     : tab === "positions" ? <Positions {...props} />
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "lending" ? <Lending {...props} />
-                    : tab === "history" ? <History tail={tail ?? []} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
+                    : tab === "history" ? <History tail={tail ?? []} unread={props.unread} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
                     : <PoolTab {...props} />}
             </div>
         </section>
@@ -327,11 +331,24 @@ const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw",
  * final is asked for once and kept (lib/history.ts): shown again, it is not asked for again.
  */
 type Back = { depth: number; anchor: Seq | null };
-function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
+/** NOT AVAILABLE: it could not be read just now. The mark of "Not live", and its one button; why is behind Details. */
+const Unavailable = ({ again }: { again: () => void }) => (
+    <div className="unread" id="unread">
+        <span className="badge off"><i />Not available</span>
+        <button className="ghost" id="reread" onClick={again}>Refresh</button>
+    </div>
+); // prettier-ignore
+
+function History(props: { tail: Entry[]; unread: boolean; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
+    const { tail, seen, back, setBack, pages } = props;
     const page = usePage(), { depth, anchor } = back; // prettier-ignore
     const [older, setOlder] = useState<Entry[]>([]);
     const [end, setEnd] = useState(false);
     const [busy, setBusy] = useState(false);
+    // (An older page that could not be read: said as the newest rows are, and asked for again with them.)
+    const [lost, setLost] = useState(false);
+    const [again, setAgain] = useState(0);
+    const unread = props.unread || lost;
     useEffect(() => {
         if (!depth || anchor === null) return;
         let off = false;
@@ -339,27 +356,38 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
         void (async () => {
             const rows: Entry[] = [];
             let before: Seq | null = anchor;
-            for (let i = 0; i < depth && before !== null; i++) {
-                const p = await pages.page(null, before, PAGE);
-                rows.push(...p.rows);
-                before = p.older;
+            let failed = false;
+            for (let i = 0; i < depth && before !== null && !failed; i++) {
+                const p: HistoryPage | null = await pages.page(null, before, PAGE).catch(() => null);
+                if (!p) failed = true;
+                else {
+                    rows.push(...p.rows);
+                    before = p.older;
+                }
             }
             if (off) return;
             setOlder(rows);
-            setEnd(before === null);
+            setEnd(!failed && before === null);
+            setLost(failed);
             setBusy(false);
         })();
         return () => { off = true; }; // prettier-ignore
-    }, [depth, anchor, pages]);
+    }, [depth, anchor, pages, again]);
     const rows = useMemo(() => {
         const newest = [...seen.values()].filter((e) => anchor === null || e.seq >= anchor).sort((a, b) => (a.seq < b.seq ? 1 : -1));
         return [...newest, ...older];
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [tail, older, anchor]);
-    if (!rows.length) return <Empty icon={<BoxIcon />}>No history</Empty>;
+    const reread = () => {
+        page.hooks.refresh();
+        if (lost) setAgain((n) => n + 1);
+    };
+    // NEVER "none" FOR WHAT COULD NOT BE READ: "No history" is said of an answer that had no rows, and of nothing else.
+    if (!rows.length) return unread ? <Empty icon={<BoxIcon />}><Unavailable again={reread} /></Empty> : <Empty icon={<BoxIcon />}>No history</Empty>; // prettier-ignore
     const more = () => setBack({ depth: depth + 1, anchor: anchor ?? rows[rows.length - 1].seq });
     return (
         <>
+            {unread && <div className="toolbar"><Unavailable again={reread} /></div>}
             <table>
                 <thead>
                     <tr><th>Time</th><th>What</th><th className="hide-n">Market</th><th>Amount</th><th className="hide-n">Price</th><th className="hide-n">Fee</th></tr>

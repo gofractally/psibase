@@ -121,14 +121,14 @@ describe("the page", () => {
     it("the history says what the person paid: one line a trade, at the average of the match, never an order's own price nor the tape's", async () => {
         const doc = await page("");
         const { hooks } = await import("#hooks");
-        const { first } = await import("./lib/history");
+        const { first, rowsOf } = await import("./lib/history");
         const { prices } = await import("./view");
         const { gridRatio } = await import("./lib/price");
         // A buy order a little under the best offer: part of it trades, and the rest of it rests at its own price.
         const market = (await first(hooks.market(1)))!;
         const offer = gridRatio(market.best_ask!), limit = { quote: offer.quote * 9999n, base: offer.base * 10000n }; // prettier-ignore
         await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 30_000_000n, limit, kind: "STANDARD", expires: null, auto: false })));
-        const [line] = await first(hooks.history(null, null, null, 1, null));
+        const [line] = rowsOf(await first(hooks.history(null, null, null, 1, null)));
         // ONE line of it: the trade, with the order that rests as its detail.
         expect([line.what, line.order !== null, line.price !== null, line.legs > 1, line.avg]).toEqual(["FILL", true, true, true, { quote: line.quote, base: line.base }]);
         // (somebody's trade after hers: the market's last price is no longer her own)
@@ -144,7 +144,7 @@ describe("the page", () => {
         expect(cell.getAttribute("title")).toBe(`Order price ${own}`);
         expect(row.textContent).toContain("Bought");
         // A line that is no trade has no price of the person's: an order placed says its own price as a detail only.
-        const placed = (await first(hooks.history(null, ["PLACE"], null, 1, null)))[0];
+        const placed = rowsOf(await first(hooks.history(null, ["PLACE"], null, 1, null)))[0];
         const other = doc.querySelector(`#acct tr[data-seq="${placed.seq}"] [data-price]`)!;
         expect([placed.avg, other.textContent, other.getAttribute("title")?.startsWith("Order price ")]).toEqual([null, "—", true]);
     });
@@ -183,9 +183,68 @@ describe("the page", () => {
         // the same where no sheet is open (the read grant): the word under the page carries the button
         const under = [...doc.querySelectorAll("#toast button")] as HTMLButtonElement[];
         expect([under.map((b) => b.textContent), doc.querySelectorAll("#toast a").length]).toEqual([["Open wallet"], 0]);
+        // (That a press REACHES this button is the style sheet's doing, which this DOM does not compute: the node walk
+        // presses it where it is drawn, e2e/ex-walk.mjs "Show wallet".)
         await act(async () => under[0].click());
         expect(opened.length).toBe(2);
         expect(opened[1]).toBe(opened[0]);
+    });
+    it("in a sheet, Show's answer is said in the sheet (the word at the foot of the page is under it), and the sheet comes back as it stood after the wallet's page", async () => {
+        let doc = await page("state=needs-user&show=nowallet");
+        const mock = () => (globalThis as unknown as { exMock: { open_wallet(ask: string): void } }).exMock;
+        const opened: string[] = [];
+        mock().open_wallet = (ask) => void opened.push(ask);
+        await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
+        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
+        await type(doc.querySelector("#d-amt") as HTMLInputElement, "12.5");
+        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        const offered = [...doc.querySelectorAll("#dlg #dmsg button")] as HTMLButtonElement[];
+        expect([doc.querySelector("#dmsg")?.firstChild?.textContent, offered.map((b) => b.textContent)]).toEqual(["Approve in your wallet", ["Open wallet"]]);
+        // The person goes to the wallet's page: the sheet is kept for this tab ...
+        await act(async () => offered[0].click());
+        expect(opened.length).toBe(1);
+        await act(async () => root?.unmount());
+        // ... and the page, loaded anew when they are back, opens it as it stood. Once: loaded again, it does not.
+        doc = await page("state=needs-user&show=nowallet");
+        expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
+        expect((doc.querySelector("#d-amt") as HTMLInputElement).value).toBe("12.5");
+        await act(async () => root?.unmount());
+        doc = await page("state=needs-user&show=nowallet");
+        expect(doc.querySelector("#dlg")).toBeNull();
+    });
+    it("a history that could not be read is marked Not available with the one way to ask again, and why is behind Details; an answer with no rows says none", async () => {
+        const { UNREAD_WORDS } = await import("./hooks-dummy");
+        let doc = await page("show=unread&atab=history");
+        const mock = (globalThis as unknown as { exMock: { refresh(): void } }).exMock;
+        expect(doc.querySelector("#acct #unread .badge.off")?.textContent).toBe("Not available");
+        expect(doc.querySelector("#acct")?.textContent).not.toContain("No history");
+        // (What the node said is plumbing: behind Details, and not on the panel.)
+        expect(doc.querySelector("#acct")?.textContent).not.toContain(UNREAD_WORDS);
+        expect(doc.querySelector("#detailtext")?.textContent).toContain(`history could not be read: ${UNREAD_WORDS}`);
+        const refresh = vi.spyOn(mock, "refresh");
+        await act(async () => (doc.querySelector("#acct #reread") as HTMLButtonElement).click());
+        expect(refresh).toHaveBeenCalledTimes(1);
+        await act(async () => root?.unmount());
+        // An answer that came, with no rows: none. Nothing of "not available", on the panel or behind Details.
+        doc = await page("show=empty&atab=history");
+        expect(doc.querySelector("#acct .empty")?.textContent).toBe("No history");
+        expect(doc.querySelector("#unread")).toBeNull();
+        expect(doc.querySelector("#detailtext")?.textContent).not.toContain("history could not be read");
+    });
+    it("a network with no market yet says so, with the one thing to do: a new market signed in, Sign in otherwise", async () => {
+        let doc = await page("markets=none");
+        expect(doc.querySelector("#nomarkets .empty")?.textContent).toBe("No marketsNew market");
+        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        expect(doc.querySelector("#dlg h3")?.textContent).toBe("New market");
+        await act(async () => root?.unmount());
+        doc = await page("markets=none&show=signedout");
+        const mock = (globalThis as unknown as { exMock: { sign_in(): void } }).exMock;
+        const signIn = vi.spyOn(mock, "sign_in");
+        expect(doc.querySelector("#firstmarket")?.textContent).toBe("Sign in");
+        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        expect(signIn).toHaveBeenCalledTimes(1);
+        expect(doc.querySelector("#dlg")).toBeNull();
     });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");

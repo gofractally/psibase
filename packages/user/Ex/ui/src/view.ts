@@ -29,11 +29,34 @@ export type Page = {
 };
 /** The sheets: deposit and withdraw, transfer, the pool, a sale of shares, a new market, a lending order's edit. */
 export type Sheet =
-    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId }
+    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId; amount?: string }
     | { kind: "transfer"; token: TokenId }
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId } }
     | { kind: "edit" | "expiry"; order: OrderId };
+/**
+ * A SHEET KEPT ACROSS A VISIT TO THE WALLET'S PAGE (Supervisor/DOCK-APPS.md 5: keep the person's draft). At the app's
+ * own address the wallet's page is another address, and this page is loaded anew when the person comes back: the
+ * sheet they were in is opened again as it stood. Kept for this tab only, taken once, and nothing else is kept.
+ */
+const DRAFT = "ex.sheet";
+export const keepDraft = (sheet: Sheet): void => {
+    try {
+        sessionStorage.setItem(DRAFT, JSON.stringify(sheet));
+    } catch {
+        // (no storage: the sheet is not kept)
+    }
+};
+export const takeDraft = (): Sheet | null => {
+    try {
+        const kept = sessionStorage.getItem(DRAFT);
+        sessionStorage.removeItem(DRAFT);
+        const sheet = kept ? (JSON.parse(kept) as Sheet) : null;
+        return sheet && sheet.kind === "fund" && (sheet.what === "deposit" || sheet.what === "withdraw") && Number.isInteger(sheet.token) && (sheet.amount === undefined || typeof sheet.amount === "string") ? sheet : null;
+    } catch {
+        return null;
+    }
+};
 export const PageContext = createContext<Page | null>(null);
 export const usePage = (): Page => {
     const page = useContext(PageContext);

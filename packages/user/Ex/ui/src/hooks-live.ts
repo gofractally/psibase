@@ -87,8 +87,16 @@ export const hooks: H.ExHooks = {
     stops: (market) => live<H.Stop[]>(stopsQuery, { market }, "stops", []),
     auto_permission: live<boolean>(autoPermissionQuery, {}, "autoPermission"),
     balances: (tokens) => live<H.Balance[]>(balancesQuery, { tokens }, "balances", []),
-    history: (market, what, order, last, before) =>
-        live<H.Entry[]>(historyQuery, { market, what, order: order === null ? null : u64(order), last, before: before === null ? null : u64(before) }, "history", []),
+    // (A history that could not be read is not an empty one: whatever failed the read, it is handed on as unread.)
+    history: (market, what, order, last, before) => (handler) =>
+        watch<object, { history?: unknown }, H.Entry[] | H.Unread>(
+            historyQuery,
+            { market, what, order: order === null ? null : u64(order), last, before: before === null ? null : u64(before) },
+            (data) => (data.history === undefined || data.history === null ? undefined : (shape(data.history) as H.Entry[])),
+            handler,
+            undefined,
+            (unread) => ({ unread }),
+        ),
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
     quote: (order, at_least) =>
