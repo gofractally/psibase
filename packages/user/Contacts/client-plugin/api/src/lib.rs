@@ -16,8 +16,10 @@
 //!   `edit`, `remove`), `import_list`, whether names and pictures are shown
 //!   (`show_profiles`), and the decisions about other apps
 //!   (`answer_request`, `choose`, `answer_suggestion`, `revoke`).
-//!   `export_list` gives the list as a text to save. THE PLUGIN SENDS ITS
-//!   VIEWS NO EVENT to read by.
+//!   `export_list` gives the list as a text to save. CONTACTS' OWN VIEWS
+//!   READ BY NO EVENT: what changed is the next answer of their queries.
+//!   (One event is still sent, `contacts_changed`, with `contact(account)`
+//!   to read by: DOCK ONLY. Both go when the dock's carrier has live.)
 //! - ANOTHER APP never reads the list. It can ask for two things:
 //!   - `pick()`: the user chooses one contact, in the Contacts app's own
 //!     view, and the app gets that one account. The choice is the

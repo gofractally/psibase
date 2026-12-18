@@ -849,9 +849,16 @@ fn an_app_suggesting_a_contact_is_told_no_when_the_user_says_not_now() {
         text: "carol\nMom\n/".to_string(),
         asked_at: 0,
     };
+    // (Another request waits before it: the one the client presents is
+    // the one decided, found by its id.)
+    let earlier = api::live::Asking {
+        id: "invite-add-0".to_string(),
+        text: "erin\nSis\n/".to_string(),
+        ..asking.clone()
+    };
     let mut played = Played {
         contacts: people(),
-        waiting: vec![asking],
+        waiting: vec![earlier, asking],
         ..Default::default()
     }
     .open();
