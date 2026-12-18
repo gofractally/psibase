@@ -255,7 +255,8 @@ fn nothing_depends_on_the_time() {
             Value::Object(o) => {
                 o.remove("time");
                 if o.get("name").and_then(Value::as_str) == Some("traded") {
-                    o["fields"].as_array_mut().unwrap().pop();
+                    // (market, side, base, quote, fee, poolBase, levels, time, seq)
+                    o["fields"].as_array_mut().unwrap().remove(7);
                 }
                 o.values_mut().for_each(strip);
             }
@@ -267,7 +268,7 @@ fn nothing_depends_on_the_time() {
     let times = |v: &Value| v["steps"].as_array().unwrap().iter().map(|s| s["time"].as_u64().unwrap()).collect::<Vec<_>>();
     assert_eq!(times(&a)[12] - times(&a)[0], 12);
     assert_eq!(times(&b)[12] - times(&b)[0], 12 * 315_360_000);
-    let traded = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "traded").unwrap()["fields"].as_array().unwrap().last().unwrap().clone();
+    let traded = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "traded").unwrap()["fields"][7].clone();
     assert_eq!((num(&traded(&a)), num(&traded(&b))), (1001, 315_361_000));
     for v in [&mut a, &mut b] {
         strip(v);

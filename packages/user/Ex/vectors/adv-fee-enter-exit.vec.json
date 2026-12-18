@@ -37,11 +37,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3]
+            "fields": [1, 1, 2, 1000, 3, 4, 0]
           },
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999000000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9900000000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -62,11 +74,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 1, 2, 1001, 4]
+            "fields": [2, 1, 2, 1001, 4, 4, 0]
           },
           {
             "name": "poolChanged",
             "fields": [2, "1000000000", "100000000000", "1000000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9998000000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9800000000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 4, "1000000000"]
           }
         ]
       }
@@ -88,6 +112,22 @@
           {
             "name": "poolChanged",
             "fields": [1, "1009994988", "99999999902", "1004985068", "5011", "0"]
+          },
+          {
+            "name": "traded",
+            "fields": [1, 1, "4985069", "496034135", "4986", "4985069", 0, 1002, "12884901888"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 1, "9999990000001"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 2, "98"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 3, "4985068"]
           }
         ]
       }
@@ -109,6 +149,18 @@
           {
             "name": "poolChanged",
             "fields": [1, "1004985070", "99503965866", "1000000000", "4987", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 1, "9999995009943"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 2, "496034134"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 3, "0"]
           }
         ]
       }
@@ -132,7 +184,15 @@
           },
           {
             "name": "traded",
-            "fields": [2, 1, "4985069", "496034135", "4991", "4985069", 0, 1004]
+            "fields": [2, 1, "4985069", "496034135", "4991", "4985069", 0, 1004, "21474836480"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 1, "9999990019883"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["mallory", 2, "992068269"]
           }
         ]
       }

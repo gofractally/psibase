@@ -48,11 +48,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 6]
+            "fields": [1, 1, 2, 1000, 6, 4, 0]
           },
           {
             "name": "poolChanged",
             "fields": [1, "10000", "2048", "10000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999999990000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9999999997952"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 6, "10000"]
           }
         ]
       }
@@ -75,11 +87,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 2, 1, 100000, 7]
+            "fields": [2, 2, 1, 100000, 7, 4, 0]
           },
           {
             "name": "poolChanged",
             "fields": [2, "1000000", "1000000", "1000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 2, "9999999000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 1, "9999999000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 7, "1000000"]
           }
         ]
       }
@@ -100,11 +124,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 1, 2, 0, 8]
+            "fields": [3, 1, 2, 0, 8, 4, 0]
           },
           {
             "name": "poolChanged",
             "fields": [3, "1000000", "1000000", "1000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 1, "9999998000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 2, "9999998000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 8, "1000000"]
           }
         ]
       }

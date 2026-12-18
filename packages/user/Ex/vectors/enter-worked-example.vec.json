@@ -34,11 +34,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3]
+            "fields": [1, 1, 2, 1000, 3, 4, 0]
           },
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "2000000000", "1000000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999000000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9998000000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -60,6 +72,22 @@
           {
             "name": "poolChanged",
             "fields": [1, "1099948833", "1999999999", "1048784454", "51165", "0"]
+          },
+          {
+            "name": "traded",
+            "fields": [1, 1, "48784455", "93030469", "48785", "48784455", 0, 1001, "8589934592"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 1, "9999900000002"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 2, "10000000000001"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 3, "48784454"]
           }
         ]
       }

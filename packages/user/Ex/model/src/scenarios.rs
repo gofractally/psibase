@@ -52,6 +52,11 @@ impl V {
         self.v["funds"].as_array_mut().unwrap().push(json!({ "account": account, "token": token, "wallet": amount.to_string() }));
         self
     }
+    /// Marks the vector as one the real Tokens cannot play (README).
+    pub fn model_only(mut self, why: &str) -> V {
+        self.v["modelOnly"] = json!(why);
+        self
+    }
     pub fn max_levels(mut self, n: u32) -> V {
         self.v["config"]["max_levels"] = json!(n);
         self
@@ -97,6 +102,9 @@ fn n(v: u64) -> String {
 }
 pub fn open(token: u32) -> Step {
     ("open", json!({ "token": token }))
+}
+pub fn report(token: u32) -> Step {
+    ("report", json!({ "token": token }))
 }
 pub fn create(base: u32, quote: u32, x: u64, y: u64, fee: u32) -> Step {
     ("createMarket", json!({ "base": base, "quote": quote, "baseAmount": n(x), "quoteAmount": n(y), "feePpm": fee }))
@@ -206,19 +214,19 @@ fn basics() -> Vec<(String, Value)> {
             .step("alice", create(1, 2, 20_000, 1_000_000, 3000))
             .step("alice", create(2, 1, 1_000_000, 20_000, 2000))
             .done(),
-        vec("create-precisions", &["3", "N6"], "N6: MINX is one whole base unit and at least 2^11 atoms: precision 0 (2,048), 6 (1,000,000), 18 (10^18).")
+        vec("create-precisions", &["3", "N6"], "N6: MINX is one whole base unit and at least 2^11 atoms: precision 0 (2,048), 6 (1,000,000), 8 (100,000,000; Tokens allows no more than 8). One atom under each is `pool too small`.")
             .token(1, 0)
             .token(2, 6)
-            .token(3, 18)
+            .token(3, 8)
             .fund("alice", 1, RICH)
             .fund("alice", 2, RICH)
-            .fund("alice", 3, 3_000_000_000_000_000_000)
+            .fund("alice", 3, RICH)
             .step("alice", create(1, 2, 2_047, 5_000, 1000))
             .step("alice", create(1, 2, 2_048, 5_000, 1000))
             .step("alice", create(2, 1, 999_999, 5_000, 2000))
             .step("alice", create(2, 1, 1_000_000, 5_000, 2000))
-            .step("alice", create(3, 1, 999_999_999_999_999_999, 5_000, 1000))
-            .step("alice", create(3, 1, 1_000_000_000_000_000_000, 5_000, 1000))
+            .step("alice", create(3, 1, 99_999_999, 5_000, 1000))
+            .step("alice", create(3, 1, 100_000_000, 5_000, 1000))
             .done(),
         vec("place-margin-not-open", &["12", "6", "9"], "Rule 12 and the `mode` of rules 6 and 9: everything of margin answers `margin not open` in stage 1.")
             .usual()
@@ -621,14 +629,14 @@ fn pools() -> Vec<(String, Value)> {
 }
 
 fn edges() -> Vec<(String, Value)> {
-    let low = |v: V| v.token(1, 0).token(2, 18).fund("alice", 1, RICH).fund("alice", 2, RICH).fund("bob", 1, RICH).fund("bob", 2, 1_000_000_000_000);
+    let low = |v: V| v.token(1, 0).token(2, 8).fund("alice", 1, RICH).fund("alice", 2, RICH).fund("bob", 1, RICH).fund("bob", 2, 1_000_000_000_000);
     let mut out = vec![
         vec("rounding-one-atom", &["9", "N4", "TS 1"], "One atom each way: a buy of 1 base atom pays ceil and a fee of at least one atom; a sell of 1 atom receives floor and pays a fee of one atom on top.")
             .usual()
             .step("bob", take(1, BUY, 1, ANY_BUY, 1))
             .step("bob", take(1, SELL, 1, ANY_SELL, 1))
             .done(),
-        low(vec("rounding-grid-top", &["6", "9", "N1", "N3", "TS A3"], "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom, precision 0 against 18. One atom costs a u64; two do not fit: `overflow` (an amount paid). A buyer who cannot pay the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`."))
+        low(vec("rounding-grid-top", &["6", "9", "N1", "N3", "TS A3"], "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom (precisions 0 and 8; the edge is the size of the price, not the precision). One atom costs a u64; two do not fit: `overflow` (an amount paid). A buyer who cannot pay the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`."))
             .step("alice", create(1, 2, 1_000_000, 1_000_000, 1000))
             .step("alice", post(1, SELL, 5, (18_428_729_675_200_069_632, 1)))
             .step("bob", take(1, BUY, 997_954, (18_428_729_675_200_069_632, 1), 0))
@@ -639,21 +647,21 @@ fn edges() -> Vec<(String, Value)> {
             .step("alice", create(1, 2, 1_000_000, 20_000_000, 1000))
             .step("bob", post(1, BUY, 100, (u64::MAX, 1 << 60)))
             .done(),
-        vec("rounding-wide-shares", &["6", "TS A4", "TS 6"], "A level's shares need more than 128 bits in between (TS A4): an ask of 2^63 atoms is sold down to 2^48 (S / R = 2^15, under the 65536 that would close it); an order of 2^62 joining gets floor(2^62 * 2^63 / 2^48) = 2^77 shares; the next order of 2^62 multiplies 2^62 by about 2^77.")
+        vec("rounding-wide-shares", &["6", "TS A4", "TS 6"], "A level's shares need more than 128 bits in between (TS A4): an ask of 2^62 atoms is sold down to 2^47 (S / R = 2^15, under the 65536 that would close it); an order of 2^61 joining gets floor(2^61 * 2^62 / 2^47) = 2^76 shares; the next order of 2^61 multiplies 2^61 by about 2^76 (137 bits). Token 1's whole supply is 2^63 + 2^44: within the u64 a token's supply must fit.")
             .token(1, 0)
             .token(2, 0)
             .fund("alice", 1, 1 << 44)
             .fund("alice", 2, RICH)
-            .fund("bob", 1, 1 << 63)
+            .fund("bob", 1, 1 << 62)
             .fund("carol", 2, RICH)
-            .fund("dave", 1, 1 << 62)
-            .fund("erin", 1, 1 << 62)
+            .fund("dave", 1, 1 << 61)
+            .fund("erin", 1, 1 << 61)
             .step("alice", create(1, 2, 1 << 44, 4096, 1000))
             .step("carol", take(1, BUY, 1 << 44, (1, 1 << 30), 0))
-            .step("bob", post(1, SELL, 1 << 63, (1, 1 << 30)))
-            .step("carol", take(1, BUY, (1 << 63) - (1 << 48), (1, 1 << 30), (1 << 63) - (1 << 48)))
-            .step("dave", post(1, SELL, 1 << 62, (1, 1 << 30)))
-            .step("erin", post(1, SELL, 1 << 62, (1, 1 << 30)))
+            .step("bob", post(1, SELL, 1 << 62, (1, 1 << 30)))
+            .step("carol", take(1, BUY, (1 << 62) - (1 << 47), (1, 1 << 30), (1 << 62) - (1 << 47)))
+            .step("dave", post(1, SELL, 1 << 61, (1, 1 << 30)))
+            .step("erin", post(1, SELL, 1 << 61, (1, 1 << 30)))
             .step("carol", take(1, BUY, 1 << 40, (1, 1 << 30), 1 << 40))
             .step("dave", claim(2))
             .step("erin", claim(3))
@@ -664,17 +672,17 @@ fn edges() -> Vec<(String, Value)> {
             .step("bob", take(1, BUY, u64::MAX, p(801), 0))
             .step("bob", post(1, SELL, u64::MAX, p(802)))
             .done(),
-        vec("rounding-precision-18", &["3", "6", "N5", "N6"], "Precision 18 as base: one whole unit is 10^18 atoms, so MINX = 10^18 and the minimum order at (901, -53) is ceil(10^18 / 901) = 1,109,877,913,429,523 atoms.")
-            .token(1, 18)
+        vec("rounding-precision-8", &["3", "6", "N5", "N6"], "Tokens' largest precision, 8, as base: one whole unit is 10^8 atoms, so MINX = 10^8, and the minimum order at (901, -20) is ceil(10^8 / 901) = 110,988 atoms: one atom under is `order too small`.")
+            .token(1, 8)
             .token(2, 0)
-            .fund("alice", 1, 9_000_000_000_000_000_000)
+            .fund("alice", 1, RICH)
             .fund("alice", 2, RICH)
-            .fund("bob", 1, 9_000_000_000_000_000_000)
+            .fund("bob", 1, RICH)
             .fund("bob", 2, RICH)
-            .step("alice", create(1, 2, 2_000_000_000_000_000_000, 200_000, 1000))
-            .step("bob", post(1, SELL, 1_109_877_913_429_522, (800, 8_000_000_000_000_000)))
-            .step("bob", post(1, SELL, 1_109_877_913_429_523, (800, 8_000_000_000_000_000)))
-            .step("bob", take(1, BUY, 1_000_000_000_000_000, ANY_BUY, 0))
+            .step("alice", create(1, 2, 250_000_000, 200_000, 1000))
+            .step("bob", post(1, SELL, 110_987, (901, 1 << 20)))
+            .step("bob", post(1, SELL, 110_988, (901, 1 << 20)))
+            .step("bob", take(1, BUY, 100_000, ANY_BUY, 0))
             .done(),
         vec("rejected-still-paid", &["E6", "8", "9", "tokens A10"], "tokens-contract.md A10: a person who set \"reject\" on a token is still paid into SPOT by a fill and by a claim (the trustee's deposit does not consult the setting).")
             .usual()
@@ -686,14 +694,14 @@ fn edges() -> Vec<(String, Value)> {
             .step("bob", claim(1))
             .step("bob", take(1, SELL, 1000, ANY_SELL, 0))
             .done(),
-        vec("rejected-listing", &["3", "tokens A12", "tokens C3"], "The listing rule and its two residues (tokens-contract.md A12, C3): `token not listable` for a token that may proxy ACCEPT (5) or TRANSFER (6) or lacks one of the three settings (7, 8, 9); `token frozen` for a frozen spot row (base, then quote); and Tokens' own text when the issuer denied `ex` (only \"refused\" is compared).")
+        vec("rejected-listing", &["3", "tokens A12", "tokens C3"], "The listing rule as it can be met on chain (tokens-contract.md A12, C3): `token not listable` for a token that lacks one of the three settings (7, 8, 9) and for a proxied token (5 may proxy ACCEPT, 6 TRANSFER: Tokens creates such a token only WITHOUT the three settings, so on chain it fails the rule twice over; the proxy clause alone is `rejected-proxy-rule`, model only); `token frozen` for a frozen spot row (base, then quote); and Tokens' own text when the issuer denied `ex` (only \"refused\" is compared).")
             .people()
-            .token_as(json!({ "id": 5, "precision": 4, "flags": 7, "mayProxy": 2 }))
-            .token_as(json!({ "id": 6, "precision": 4, "flags": 7, "mayProxy": 1 }))
+            .token_as(json!({ "id": 5, "precision": 4, "flags": 0, "mayProxy": 2 }))
+            .token_as(json!({ "id": 6, "precision": 4, "flags": 0, "mayProxy": 1 }))
             .token_as(json!({ "id": 7, "precision": 4, "flags": 6, "mayProxy": 0 }))
             .token_as(json!({ "id": 8, "precision": 4, "flags": 5, "mayProxy": 0 }))
             .token_as(json!({ "id": 9, "precision": 4, "flags": 3, "mayProxy": 0 }))
-            .token_as(json!({ "id": 10, "precision": 4, "flags": 7, "mayProxy": 4 }))
+            .token_as(json!({ "id": 10, "precision": 4, "flags": 7, "mayProxy": 0 }))
             .token_as(json!({ "id": 11, "precision": 4, "flags": 7, "deniesEx": true }))
             .fund_as(json!({ "account": "alice", "token": 10, "spot": "10000000", "frozen": true }))
             .wallet("alice", 11, 10_000_000)
@@ -705,6 +713,56 @@ fn edges() -> Vec<(String, Value)> {
             .step("alice", create(10, 2, 1_000_000, 1_000_000, 100_001))
             .step("alice", create(1, 10, 1_000_000, 1_000_000, 1000))
             .step("alice", open(11))
+            .done(),
+        vec("rejected-proxy-rule", &["3", "tokens C3"], "MODEL ONLY. Rule 3's proxy clause by itself: a token with all three settings that may proxy ACCEPT (5) or TRANSFER (6) is `token not listable`; another proxy bit (10) does not matter. Tokens creates no such token (a proxied token keeps take, freeze and cancel), so no chain can play this; the clause stays in the rule as a second lock.")
+            .model_only("Tokens does not create a proxied token with the three settings")
+            .people()
+            .token_as(json!({ "id": 5, "precision": 4, "flags": 7, "mayProxy": 2 }))
+            .token_as(json!({ "id": 6, "precision": 4, "flags": 7, "mayProxy": 1 }))
+            .token_as(json!({ "id": 10, "precision": 4, "flags": 7, "mayProxy": 4 }))
+            .fund("alice", 5, 10_000_000)
+            .fund("alice", 6, 10_000_000)
+            .fund("alice", 10, 10_000_000)
+            .step("alice", create(5, 2, 1_000_000, 1_000_000, 1000))
+            .step("alice", create(1, 6, 1_000_000, 1_000_000, 1000))
+            .step("alice", create(10, 2, 1_000_000, 1_000_000, 1000))
+            .done(),
+        vec("events-closed-generation", &["E8", "6", "7", "8", "E5", "TS A4"], "live.md R-B and section 3: bob (6,000,000) and dave (4,000,000) share an ask generation; it is sold down to R = 100 and closed by alice's joining order (levelChanged of generation 0 with open = false, R = 100, S = 10,000,000, then generation 1). Bob's cancel in the CLOSED generation sends its levelChanged again: the figures of a closed generation are frozen at the close, so the event repeats them and dave's remaining, floor(4,000,000 * 100 / 10,000,000) = 40, does not move. Dave's claim empties it (E5: no generation is left to report). Every action ends with the sender's balances (E8).")
+            .usual()
+            .step("carol", take(1, BUY, 624_414, p(801), 0))
+            .step("bob", post(1, SELL, 6_000_000, p(801)))
+            .step("dave", post(1, SELL, 4_000_000, p(801)))
+            .step("carol", take(1, BUY, 9_999_900, p(801), 9_999_900))
+            .step("alice", post(1, SELL, 50_000, p(801)))
+            .step("bob", cancel(1))
+            .step("dave", claim(2))
+            .step("carol", take(1, BUY, 50_000, p(801), 50_000))
+            .step("alice", claim(3))
+            .done(),
+        vec("events-enter-conversion", &["E8", "4"], "Rule 4 (list 8): an entry in the pool's own proportion converts nothing and is not on the tape; an entry with quote only buys base from bob's ask and from the pool and emits `traded` with side 0 and the conversion's base, quote and fee; an entry with base only sells and emits it with side 1. balanceChanged for base, quote and the share token, in that order.")
+            .usual()
+            .step("dave", enter(1, 1_000_000, 100_000_000, 0))
+            .step("carol", take(1, BUY, 625_039, p(801), 0))
+            .step("bob", post(1, SELL, 1001, p(801)))
+            .step("dave", enter(1, 0, 1_000_000_000, 0))
+            .step("dave", enter(1, 1_000_000, 0, 0))
+            .done(),
+        vec("events-report-config", &["E8", "0", "3", "11", "13"], "Rules 0, 13 and 11 and event 0: `open` says the balance whether it opened the row or not; `report` says the balance of an open row after the person's own deposit and withdrawal (which are Tokens transfers and emit nothing of `ex`), does nothing for a row that is not open, and is `no token` for no token; `setMaxLevels` emits configChanged; marketCreated carries the base precision and `sidePoolOf` (0, then 1 for a market whose base or quote is market 1's share token).")
+            .people()
+            .wallet("erin", 1, 500)
+            .step("erin", open(1))
+            .step("erin", open(1))
+            .step("erin", report(2))
+            .step("erin", move_tokens(1, "erin.erin.0.0", "ex.erin.16.0", 300))
+            .step("erin", report(1))
+            .step("erin", move_tokens(1, "ex.erin.16.0", "erin.erin.0.0", 100))
+            .step("erin", report(1))
+            .step("erin", report(9))
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .step("alice", create(3, 2, 1_000_000, 200_000_000, 3000))
+            .step("alice", create(1, 3, 1_000_000, 1_000_000, 0))
+            .step("bob", set_max(5))
+            .step("ex", set_max(5))
             .done(),
         vec("timeless-long-rest", &["T0", "6", "7", "8", "9"], "T0: an order has no time. An order placed at time 1,000 fills, is claimed and cancelled 95 years of seconds later exactly as it would the next second (only `traded` carries the time).")
             .usual()

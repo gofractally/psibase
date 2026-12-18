@@ -73,6 +73,10 @@ faults! {
     FeeNotInPot = "", "the fee is in the row but in no figure";
     SetMaxLevelsAnySender = "take-limit", "setMaxLevels by anybody";
     MarginOpen = "place", "the margin actions do not refuse";
+    // live.md (list 8).
+    ClosedLevelEventMissing = "events", "an event left out for a closed generation";
+    BalanceEventDifference = "events", "balanceChanged carrying a difference instead of the balance";
+    EnterNoTraded = "events", "enterPool's conversion not on the tape";
 }
 
 /// A set of planted faults.

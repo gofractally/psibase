@@ -2,11 +2,11 @@
   "v": 1,
   "name": "rounding-grid-top",
   "rules": ["6", "9", "N1", "N3", "TS A3"],
-  "note": "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom, precision 0 against 18. One atom costs a u64; two do not fit: `overflow` (an amount paid). A buyer who cannot pay the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`.",
+  "note": "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom (precisions 0 and 8; the edge is the size of the price, not the precision). One atom costs a u64; two do not fit: `overflow` (an amount paid). A buyer who cannot pay the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
-    { "id": 2, "precision": 18, "listable": true }
+    { "id": 2, "precision": 8, "listable": true }
   ],
   "accounts": ["alice", "bob"],
   "funds": [
@@ -32,11 +32,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3]
+            "fields": [1, 1, 2, 1000, 3, 0, 0]
           },
           {
             "name": "poolChanged",
             "fields": [1, "1000000", "1000000", "1000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999999000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9999999000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 3, "1000000"]
           }
         ]
       }
@@ -62,6 +74,10 @@
           {
             "name": "orderChanged",
             "fields": ["alice", "1", 1, 1, 1023, 54, 0, "5", "0", "0", 1, true]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999998999995"]
           }
         ]
       }

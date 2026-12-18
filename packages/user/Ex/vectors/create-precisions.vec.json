@@ -2,18 +2,18 @@
   "v": 1,
   "name": "create-precisions",
   "rules": ["3", "N6"],
-  "note": "N6: MINX is one whole base unit and at least 2^11 atoms: precision 0 (2,048), 6 (1,000,000), 18 (10^18).",
+  "note": "N6: MINX is one whole base unit and at least 2^11 atoms: precision 0 (2,048), 6 (1,000,000), 8 (100,000,000; Tokens allows no more than 8). One atom under each is `pool too small`.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 6, "listable": true },
-    { "id": 3, "precision": 18, "listable": true }
+    { "id": 3, "precision": 8, "listable": true }
   ],
   "accounts": ["alice"],
   "funds": [
     { "account": "alice", "token": 1, "spot": "10000000000000" },
     { "account": "alice", "token": 2, "spot": "10000000000000" },
-    { "account": "alice", "token": 3, "spot": "3000000000000000000" }
+    { "account": "alice", "token": 3, "spot": "10000000000000" }
   ],
   "steps": [
     { "time": 1000, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "2047", "quoteAmount": "5000", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
@@ -33,11 +33,23 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 4]
+            "fields": [1, 1, 2, 1000, 4, 0, 0]
           },
           {
             "name": "poolChanged",
             "fields": [1, "2048", "5000", "2048", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999999997952"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9999999995000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 4, "2048"]
           }
         ]
       }
@@ -59,37 +71,61 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 2, 1, 2000, 5]
+            "fields": [2, 2, 1, 2000, 5, 6, 0]
           },
           {
             "name": "poolChanged",
             "fields": [2, "1000000", "5000", "1000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 2, "9999998995000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999999992952"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 5, "1000000"]
           }
         ]
       }
     },
-    { "time": 1004, "sender": "alice", "action": "createMarket", "args": { "base": 3, "quote": 1, "baseAmount": "999999999999999999", "quoteAmount": "5000", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
+    { "time": 1004, "sender": "alice", "action": "createMarket", "args": { "base": 3, "quote": 1, "baseAmount": "99999999", "quoteAmount": "5000", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
     {
       "time": 1005,
       "sender": "alice",
       "action": "createMarket",
-      "args": { "base": 3, "quote": 1, "baseAmount": "1000000000000000000", "quoteAmount": "5000", "feePpm": 1000 },
+      "args": { "base": 3, "quote": 1, "baseAmount": "100000000", "quoteAmount": "5000", "feePpm": 1000 },
       "expect": {
         "refused": null,
         "result": 3,
         "transfers": [
-          { "token": 3, "from": "ex.alice.16.0", "to": "ex.ex.18.3", "amount": "1000000000000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 3, "b": "1000000000000000000", "q": "5000" } },
-          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.3", "amount": "5000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 3, "b": "1000000000000000000", "q": "5000" } },
-          { "token": 6, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1000000000000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 3, "b": "1000000000000000000", "q": "5000" } }
+          { "token": 3, "from": "ex.alice.16.0", "to": "ex.ex.18.3", "amount": "100000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 3, "b": "100000000", "q": "5000" } },
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.3", "amount": "5000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 3, "b": "100000000", "q": "5000" } },
+          { "token": 6, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "100000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 3, "b": "100000000", "q": "5000" } }
         ],
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 3, 1, 1000, 6]
+            "fields": [3, 3, 1, 1000, 6, 8, 0]
           },
           {
             "name": "poolChanged",
-            "fields": [3, "1000000000000000000", "5000", "1000000000000000000", "0", "0"]
+            "fields": [3, "100000000", "5000", "100000000", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 3, "9999900000000"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999999987952"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 6, "100000000"]
           }
         ]
       }
@@ -99,16 +135,16 @@
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999999987952", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9999998995000", "terms": 35 },
-      { "address": "ex.alice.16.0", "token": 3, "amount": "2000000000000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "9999900000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 4, "amount": "2048", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 5, "amount": "1000000", "terms": 35 },
-      { "address": "ex.alice.16.0", "token": 6, "amount": "1000000000000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 6, "amount": "100000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "2048", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "5000", "terms": 33 },
       { "address": "ex.ex.18.2", "token": 1, "amount": "5000", "terms": 33 },
       { "address": "ex.ex.18.2", "token": 2, "amount": "1000000", "terms": 33 },
       { "address": "ex.ex.18.3", "token": 1, "amount": "5000", "terms": 33 },
-      { "address": "ex.ex.18.3", "token": 3, "amount": "1000000000000000000", "terms": 33 }
+      { "address": "ex.ex.18.3", "token": 3, "amount": "100000000", "terms": 33 }
     ],
     "queries": [
       {
@@ -147,7 +183,7 @@
         "query": "public { market(id: 3) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000000000000", "quote": "5000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000000000000" } }
+            "market": { "pool": { "base": "100000000", "quote": "5000", "feeBase": "0", "feeQuote": "0", "shares": "100000000" } }
           }
         }
       },

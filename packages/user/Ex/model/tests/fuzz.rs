@@ -2,7 +2,10 @@
 //! accounts, the invariants checked after every one. No clock, no outside
 //! randomness: the seed is the whole input.
 
+#[path = "common/picture.rs"]
+mod picture;
 use ex_model::check::{check_invariants, check_state};
+use picture::Picture;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::model::{Action, OrderInput};
@@ -112,7 +115,14 @@ fn action(rng: &mut Rng, m: &Model) -> (&'static str, Action) {
             Action::ExitPool { market, shares: if held > 0 && rng.below(4) != 0 { 1 + rng.below(held) } else { rng.amount(usual) }, at_least: Pair::default() }
         }
         97 => Action::SetMaxLevels { n: 1 + rng.below(6) as u32 },
-        98 => Action::Open { token: 1 + rng.below(8) as u32 },
+        98 => {
+            let token = 1 + rng.below(8) as u32;
+            if rng.below(2) == 0 {
+                Action::Open { token }
+            } else {
+                Action::Report { token }
+            }
+        }
         _ => Action::TokensTransfer { token: 2, from: Address::spot(rng.pick(&PEOPLE)), to: Address::wallet(who), amount: 1 + rng.below(100) },
     };
     let who = if matches!(act, Action::SetMaxLevels { .. }) && rng.below(3) != 0 { "ex" } else { who };
@@ -130,6 +140,7 @@ fn name(a: &Action) -> &'static str {
         Action::ExitPool { .. } => "exitPool",
         Action::SetMaxLevels { .. } => "setMaxLevels",
         Action::Open { .. } => "open",
+        Action::Report { .. } => "report",
         _ => "other",
     }
 }
@@ -139,6 +150,10 @@ struct Seen {
     refused: BTreeMap<String, u32>,
     level_legs: u32,
     rests: u32,
+    /// Maker orders whose derived figures were compared, and how many of
+    /// them were in a closed generation at the time.
+    orders_checked: u32,
+    closed_held: u32,
 }
 
 /// Runs `steps` random actions; the first invariant that fails, with its step.
@@ -146,8 +161,16 @@ fn fuzz(seed: u64, steps: u32, faults: Faults) -> Result<Seen, String> {
     let mut rng = Rng(seed);
     let mut m = start(faults);
     check_state(&m)?;
-    let mut seen = Seen { accepted: BTreeMap::new(), refused: BTreeMap::new(), level_legs: 0, rests: 0 };
+    let mut seen = Seen { accepted: BTreeMap::new(), refused: BTreeMap::new(), level_legs: 0, rests: 0, orders_checked: 0, closed_held: 0 };
+    // live.md: one picture from a read at the start and one from a read in
+    // the middle, each kept by events only from then on.
+    let mut pictures = vec![Picture::read(&m)];
     for i in 0..steps {
+        if i == steps / 2 {
+            pictures.push(Picture::read(&m));
+        }
+        // Three actions a block, so trades share blocks (`seq`).
+        m.at_block(1 + i / 3);
         let (who, act) = action(&mut rng, &m);
         let before = m.clone();
         match m.step(1000 + i, who, &act) {
@@ -157,6 +180,19 @@ fn fuzz(seed: u64, steps: u32, faults: Faults) -> Result<Seen, String> {
                 seen.level_legs += out.transfers.iter().filter(|t| t.data.w == "fill" && t.from.kind == 19).count() as u32;
                 seen.rests += out.transfers.iter().filter(|t| t.data.w == "place").count() as u32;
                 m = next;
+                for p in pictures.iter_mut() {
+                    p.step(who, &act, &out).and_then(|_| p.agrees(&m)).map_err(|t| format!("live: {t} (seed {seed}, step {i}: {who} {act:?})"))?;
+                }
+                // The plugin appends `report` to a deposit or a withdrawal.
+                if let Action::TokensTransfer { token, .. } = &act {
+                    let (next, out) = m.step(1000 + i, who, &Action::Report { token: *token }).expect("report");
+                    m = next;
+                    for p in pictures.iter_mut() {
+                        p.step(who, &Action::Report { token: *token }, &out).and_then(|_| p.agrees(&m)).map_err(|t| format!("live: {t} (seed {seed}, step {i}: report)"))?;
+                    }
+                }
+                seen.orders_checked += m.orders.len() as u32;
+                seen.closed_held += m.orders.values().filter(|o| !m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open).count() as u32;
             }
             Err(text) => {
                 // The service's own alarms (E4, rule 8, S1) never fire on honest input.
@@ -176,7 +212,7 @@ fn fuzz(seed: u64, steps: u32, faults: Faults) -> Result<Seen, String> {
 fn six_thousand_random_actions_keep_every_invariant() {
     let mut texts = BTreeMap::new();
     let mut accepted = BTreeMap::new();
-    let (mut legs, mut rests) = (0, 0);
+    let (mut legs, mut rests, mut derived, mut closed) = (0, 0, 0, 0);
     for seed in [1, 2, 3] {
         let seen = fuzz(seed, 2000, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
         for (k, n) in seen.refused {
@@ -187,6 +223,8 @@ fn six_thousand_random_actions_keep_every_invariant() {
         }
         legs += seen.level_legs;
         rests += seen.rests;
+        derived += seen.orders_checked;
+        closed += seen.closed_held;
     }
     println!("accepted {accepted:?}\nrefused {texts:?}\nlevel legs {legs}, orders rested {rests}");
     // The stream is not a stream of refusals: each action is ACCEPTED often,
@@ -195,6 +233,11 @@ fn six_thousand_random_actions_keep_every_invariant() {
         assert!(accepted.get(action).copied().unwrap_or(0) >= least, "{action}: accepted {:?} times", accepted.get(action));
     }
     assert!(legs >= 300 && rests >= 500, "level legs {legs}, rests {rests}");
+    // live.md section 3 was really put to the test: after every step every
+    // resting order's remaining and claimable were derived from levelChanged
+    // alone and were the model's; many of them in closed generations.
+    println!("maker figures derived and compared: {derived}, of them in a closed generation: {closed}");
+    assert!(derived >= 50_000 && closed >= 500, "derived {derived}, closed {closed}");
     for alarm in ["fault: paid", "fault: due", "fault: spot"] {
         assert!(!texts.contains_key(alarm), "`{alarm}` on honest input");
     }
@@ -215,7 +258,7 @@ fn the_stream_is_deterministic() {
 /// invariant that fault breaks. One fault per invariant at least.
 #[test]
 fn the_stream_finds_each_planted_fault() {
-    let cases: [(&[Fault], &[&str]); 14] = [
+    let cases: [(&[Fault], &[&str]); 17] = [
         (&[Fault::FeeNotInPot], &["I1"]),
         (&[Fault::CancelKeepsR], &["I2"]),
         (&[Fault::DustKept], &["E5"]),
@@ -230,6 +273,9 @@ fn the_stream_finds_each_planted_fault() {
         (&[Fault::ExitRoundsUp], &["share value", "I1", "I6"]),
         (&[Fault::EnterRoundsDown], &["share value"]),
         (&[Fault::MakerSpotDebit, Fault::GuardS1Removed], &["S1"]),
+        (&[Fault::ClosedLevelEventMissing], &["live: order", "live: generation"]),
+        (&[Fault::BalanceEventDifference], &["live: balance"]),
+        (&[Fault::EnterNoTraded], &["live: the tape"]),
     ];
     for (faults, expected) in cases {
         let set = faults.iter().fold(Faults::NONE, |s, f| s.with(*f));

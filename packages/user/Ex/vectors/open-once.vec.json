@@ -23,7 +23,12 @@
         "refused": null,
         "result": null,
         "transfers": [],
-        "events": []
+        "events": [
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "0"]
+          }
+        ]
       }
     },
     {
@@ -47,7 +52,12 @@
         "refused": null,
         "result": null,
         "transfers": [],
-        "events": []
+        "events": [
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "500"]
+          }
+        ]
       }
     },
     {

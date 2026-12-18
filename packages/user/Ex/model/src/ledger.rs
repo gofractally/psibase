@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub const EX: &str = "ex";
+/// Tokens: a precision is at most 8.
+pub const MAX_PRECISION: u8 = 8;
 
 pub mod kind {
     pub const OWN: u8 = 0;
@@ -130,11 +132,35 @@ impl Ledger {
     pub fn next_token(&self) -> u32 {
         self.tokens.keys().next_back().map_or(1, |t| t + 1)
     }
+    /// Tokens' own rules of creating a token, so that no vector is written
+    /// that the real Tokens cannot play: precision at most 8; a token that
+    /// may be proxied keeps take, freeze and cancel (none of the three
+    /// settings).
+    pub fn create(&mut self, id: u32, token: Token) -> Result<(), String> {
+        if token.precision > MAX_PRECISION {
+            return Err(format!("token {id}: precision {} (Tokens allows at most {MAX_PRECISION})", token.precision));
+        }
+        if token.may_proxy != 0 && token.flags & flags::LISTABLE != 0 {
+            return Err(format!("token {id}: a proxied token keeps take, freeze and cancel (flags {} with mayProxy {})", token.flags, token.may_proxy));
+        }
+        self.tokens.insert(id, token);
+        Ok(())
+    }
     /// Test set-up: an amount appears at an address (it is issued there).
-    pub fn fund(&mut self, a: &Address, token: u32, amount: u64, terms: u8) {
+    /// A token's whole supply fits a u64, as in Tokens.
+    pub fn issue(&mut self, a: &Address, token: u32, amount: u64, terms: u8) -> Result<(), String> {
+        let t = self.tokens.get_mut(&token).ok_or(format!("fund: no token {token}"))?;
+        if t.supply + amount as u128 > u64::MAX as u128 {
+            return Err(format!("token {token}: max issued supply exceeded"));
+        }
+        t.supply += amount as u128;
         let row = self.rows.entry((a.clone(), token)).or_insert(Row { amount: 0, terms, frozen: false });
         row.amount += amount;
-        self.tokens.get_mut(&token).expect("fund: no token").supply += amount as u128;
+        Ok(())
+    }
+    /// `issue`, for tests that know it fits.
+    pub fn fund(&mut self, a: &Address, token: u32, amount: u64, terms: u8) {
+        self.issue(a, token, amount, terms).expect("fund");
     }
     /// `accept(token)` by `ex`.
     pub fn accept(&mut self, token: u32) -> Result<(), String> {

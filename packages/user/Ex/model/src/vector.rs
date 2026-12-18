@@ -58,19 +58,24 @@ pub fn setup(v: &Value) -> R<Model> {
             supply: 0,
             denies_ex: t.get("deniesEx").and_then(Value::as_bool).unwrap_or(false),
         };
-        ledger.tokens.insert(small(t, "id")?, token);
+        // A vector marked `modelOnly` may hold what Tokens would not create.
+        if v.get("modelOnly").is_some() {
+            ledger.tokens.insert(small(t, "id")?, token);
+        } else {
+            ledger.create(small(t, "id")?, token)?;
+        }
     }
     for f in v.get("funds").and_then(Value::as_array).into_iter().flatten() {
         let (account, token) = (text(f, "account")?, small(f, "token")?);
         if f.get("spot").is_some() {
             ledger.accepted.insert(token);
-            ledger.fund(&Address::spot(account), token, big(f, "spot")?, terms::SPOT);
+            ledger.issue(&Address::spot(account), token, big(f, "spot")?, terms::SPOT)?;
             if f.get("frozen").and_then(Value::as_bool) == Some(true) {
                 ledger.rows.get_mut(&(Address::spot(account), token)).unwrap().frozen = true;
             }
         }
         if f.get("wallet").is_some() {
-            ledger.fund(&Address::wallet(account), token, big(f, "wallet")?, terms::OWN);
+            ledger.issue(&Address::wallet(account), token, big(f, "wallet")?, terms::OWN)?;
         }
     }
     let mut m = Model::new(ledger);
@@ -83,6 +88,7 @@ pub fn setup(v: &Value) -> R<Model> {
 pub fn action(name: &str, a: &Value) -> R<Action> {
     Ok(match name {
         "open" => Action::Open { token: small(a, "token")? },
+        "report" => Action::Report { token: small(a, "token")? },
         "createMarket" => Action::CreateMarket { base: small(a, "base")?, quote: small(a, "quote")?, base_amount: big(a, "baseAmount")?, quote_amount: big(a, "quoteAmount")?, fee_ppm: small(a, "feePpm")? },
         "enterPool" => Action::EnterPool { market: small(a, "market")?, base: big(a, "base")?, quote: big(a, "quote")?, at_least: big(a, "atLeast")? },
         "exitPool" => {
@@ -151,11 +157,13 @@ fn transfer(t: &Transfer) -> Value {
 
 fn event(e: &Event) -> Value {
     let (name, fields) = match e {
-        Event::MarketCreated { market, base, quote, fee_ppm, share_token } => ("marketCreated", json!([market, base, quote, fee_ppm, share_token])),
+        Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => ("marketCreated", json!([market, base, quote, fee_ppm, share_token, base_precision, side_pool_of])),
+        Event::BalanceChanged { account, token, amount } => ("balanceChanged", json!([account, token, s(amount)])),
+        Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
         Event::PoolChanged { market, x, y, t, fx, fy } => ("poolChanged", json!([market, s(x), s(y), s(t), s(fx), s(fy)])),
         Event::LevelChanged { market, side, m, x, generation, r, s: shares, acc, open } => ("levelChanged", json!([market, side, m, x, generation, s(r), s(shares), s(acc), open])),
         Event::OrderChanged { account, order, market, side, m, x, generation, s: shares, acc0, taken, kind, open } => ("orderChanged", json!([account, s(order), market, side, m, x, generation, s(shares), s(acc0), s(taken), kind, open])),
-        Event::Traded { market, side, base, quote, fee, pool_base, levels, time } => ("traded", json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, time])),
+        Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => ("traded", json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, time, s(seq)])),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -289,6 +297,8 @@ pub fn write(v: &Value, faults: Faults) -> Result<Value, Trouble> {
         clock = time;
         let sender = text(step, "sender").map_err(at)?;
         let act = action(text(step, "action").map_err(at)?, field(step, "args").map_err(at)?).map_err(at)?;
+        // One block a step: block numbers are the step's place, from 1.
+        m.at_block(i as u32 + 1);
         let r = m.step(time, sender, &act);
         let r = match r {
             Ok((next, outcome)) => {
@@ -428,7 +438,7 @@ pub const TEXTS: &[&str] = &[
 /// Every rule of actions.md a vector must name in its `rules`. (`fault: paid`
 /// and `fault: due` cannot be reached by actions: E4 and rule 8's test are
 /// held by tests of the crate that plant a fault.)
-pub const RULES: &[&str] = &["T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3", "I4", "I5", "I6", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12"];
+pub const RULES: &[&str] = &["T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3", "I4", "I5", "I6", "E8", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12", "13"];
 
 /// The rules and refusal texts no vector of the set covers.
 pub fn uncovered(all: &[Value]) -> Vec<String> {

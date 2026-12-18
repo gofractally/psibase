@@ -78,6 +78,10 @@ pub struct Model {
     pub markets: BTreeMap<u32, Market>,
     pub levels: BTreeMap<LevelKey, Level>,
     pub orders: BTreeMap<u64, Order>,
+    /// The block the next action is in, and the trades it has had so far
+    /// (`traded.seq`). `at_block` moves it.
+    pub block: u32,
+    pub trades_in_block: u32,
     pub faults: Faults,
 }
 
@@ -94,6 +98,8 @@ pub struct OrderInput {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
     Open { token: u32 },
+    /// Rule 13.
+    Report { token: u32 },
     CreateMarket { base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32 },
     EnterPool { market: u32, base: u64, quote: u64, at_least: u64 },
     ExitPool { market: u32, shares: u64, at_least: Pair },
@@ -215,11 +221,15 @@ pub struct Transfer {
 /// The UI events of actions.md section 5.
 #[derive(Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Event {
-    MarketCreated { market: u32, base: u32, quote: u32, fee_ppm: u32, share_token: u32 },
+    MarketCreated { market: u32, base: u32, quote: u32, fee_ppm: u32, share_token: u32, base_precision: u8, side_pool_of: u32 },
     PoolChanged { market: u32, x: u64, y: u64, t: u64, fx: u64, fy: u64 },
     LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
     OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32 },
+    /// `seq` = block number << 32 | the number of this trade in the block.
+    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32, seq: u64 },
+    /// E8: the sender's spot row of `token` after the action (absolute).
+    BalanceChanged { account: String, token: u32, amount: u64 },
+    ConfigChanged { max_levels: u32 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -278,17 +288,31 @@ struct Run {
     gone: Vec<(u64, Order)>,
     traded: Option<Event>,
     created: Option<Event>,
+    /// Generations in the order the action first touched them.
+    touched: Vec<(LevelKey, u32)>,
+    /// Closed generations an order of which went, and which remain.
+    left_closed: Vec<(LevelKey, u32)>,
+    /// Events 5 (rules 0 and 13) and 6: after everything else.
+    extra: Vec<Event>,
 }
 
 impl Model {
     pub fn new(ledger: Ledger) -> Model {
-        Model { ledger, next_market: 1, next_order: 1, max_levels: MAX_LEVELS_DEFAULT, markets: BTreeMap::new(), levels: BTreeMap::new(), orders: BTreeMap::new(), faults: Faults::NONE }
+        Model { ledger, next_market: 1, next_order: 1, max_levels: MAX_LEVELS_DEFAULT, markets: BTreeMap::new(), levels: BTreeMap::new(), orders: BTreeMap::new(), block: 0, trades_in_block: 0, faults: Faults::NONE }
+    }
+
+    /// The next actions are in block `block` (never an earlier one).
+    pub fn at_block(&mut self, block: u32) {
+        if block != self.block {
+            self.block = block;
+            self.trades_in_block = 0;
+        }
     }
 
     /// One action: the refusal's text (nothing changed), or the state after
     /// it and what it did.
     pub fn step(&self, time: u32, sender: &str, action: &Action) -> Result<(Model, Outcome), String> {
-        let mut run = Run { m: self.clone(), sender: sender.to_string(), time, transfers: vec![], paid: BTreeSet::new(), closed: vec![], gone: vec![], traded: None, created: None };
+        let mut run = Run { m: self.clone(), sender: sender.to_string(), time, transfers: vec![], paid: BTreeSet::new(), closed: vec![], gone: vec![], traded: None, created: None, touched: vec![], left_closed: vec![], extra: vec![] };
         let result = run.act(action)?;
         // E4: the PAID check.
         for mk in &run.paid {
@@ -297,7 +321,29 @@ impl Model {
                 return no("fault: paid");
             }
         }
-        let events = run.events(self);
+        let mut events = run.events(self);
+        // E8: the sender's spot row of each token the action moved, read once
+        // at the end; base, quote, then the share token.
+        let me = Address::spot(sender);
+        let mut moved: Vec<u32> = vec![];
+        for t in &run.transfers {
+            if (t.from == me || t.to == me) && !moved.contains(&t.token) {
+                moved.push(t.token);
+            }
+        }
+        let rank = |token: &u32| run.m.markets.values().filter_map(|m| [m.base, m.quote, m.share_token].iter().position(|t| t == token)).min().unwrap_or(3);
+        let named = run.transfers.first().map(|t| t.data.mk);
+        let place = |token: &u32| named.and_then(|mk| run.m.markets.get(&mk)).and_then(|m| [m.base, m.quote, m.share_token].iter().position(|t| t == token)).unwrap_or_else(|| 3 + rank(token));
+        moved.sort_by_key(place);
+        for token in moved {
+            let now = run.m.ledger.balance(&me, token);
+            let amount = if run.m.faults.has(Fault::BalanceEventDifference) { now.abs_diff(self.ledger.balance(&me, token)) } else { now };
+            events.push(Event::BalanceChanged { account: sender.to_string(), token, amount });
+        }
+        events.extend(run.extra.clone());
+        if events.iter().any(|e| matches!(e, Event::Traded { .. })) {
+            run.m.trades_in_block += 1;
+        }
         Ok((run.m, Outcome { result, transfers: run.transfers, events }))
     }
 
@@ -357,7 +403,13 @@ impl Run {
         self.m.markets.get_mut(&id).expect("market")
     }
     fn gen(&mut self, key: LevelKey, g: u32) -> &mut Gen {
+        if !self.touched.contains(&(key, g)) {
+            self.touched.push((key, g));
+        }
         self.m.levels.get_mut(&key).expect("level").gens.get_mut(&g).expect("generation")
+    }
+    fn seq(&self) -> u64 {
+        (self.m.block as u64) << 32 | self.m.trades_in_block as u64
     }
     fn spot(&self, token: u32) -> u64 {
         self.m.ledger.balance(&Address::spot(&self.sender), token)
@@ -397,6 +449,14 @@ impl Run {
         let sender = self.sender.clone();
         match action {
             Action::Open { token } => self.open(*token).map(|_| Answer::None),
+            Action::Report { token } => {
+                // Rule 13: changes nothing; says the balance of an open row.
+                if !self.m.ledger.tokens.contains_key(token) {
+                    return no("no token");
+                }
+                self.report(*token);
+                Ok(Answer::None)
+            }
             Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm } => self.create(*base, *quote, *base_amount, *quote_amount, *fee_ppm).map(Answer::Number),
             Action::EnterPool { market, base, quote, at_least } => self.enter(*market, *base, *quote, *at_least).map(Answer::Enter),
             Action::ExitPool { market, shares, at_least } => self.exit(*market, *shares, *at_least).map(|_| Answer::None),
@@ -413,6 +473,7 @@ impl Run {
                     return no("bad number");
                 }
                 self.m.max_levels = *n;
+                self.extra.push(Event::ConfigChanged { max_levels: *n });
                 Ok(Answer::None)
             }
             Action::ToMargin { .. } | Action::ToSpot { .. } | Action::WithdrawMargin { .. } => {
@@ -437,6 +498,14 @@ impl Run {
         }
     }
 
+    fn report(&mut self, token: u32) {
+        let me = Address::spot(&self.sender);
+        if self.m.ledger.row(&me, token).is_some() {
+            let amount = self.m.ledger.balance(&me, token);
+            self.extra.push(Event::BalanceChanged { account: self.sender.clone(), token, amount });
+        }
+    }
+
     // Rule 0.
     fn open(&mut self, token: u32) -> R<()> {
         if !self.m.ledger.tokens.contains_key(&token) {
@@ -444,7 +513,9 @@ impl Run {
         }
         self.m.ledger.accept(token)?;
         let stated = if self.f().has(Fault::OpenOtherTerms) { terms::POOL } else { terms::SPOT };
-        self.m.ledger.open(&Address::spot(&self.sender), token, stated)
+        self.m.ledger.open(&Address::spot(&self.sender), token, stated)?;
+        self.report(token);
+        Ok(())
     }
 
     // Rule 3.
@@ -499,7 +570,8 @@ impl Run {
         self.send(quote, me.clone(), Address::pool(id), y0, data.clone())?;
         self.m.ledger.mint(share_token, t + f.has(Fault::MintExtra) as u64);
         self.send(share_token, Address::issuer(), me, t, data)?;
-        self.created = Some(Event::MarketCreated { market: id, base, quote, fee_ppm, share_token });
+        let side_pool_of = self.m.share_of(base).or(self.m.share_of(quote)).unwrap_or(0);
+        self.created = Some(Event::MarketCreated { market: id, base, quote, fee_ppm, share_token, base_precision: bp, side_pool_of });
         Ok(id)
     }
 
@@ -586,6 +658,9 @@ impl Run {
                 g
             }
         };
+        if !self.touched.contains(&(key, g)) {
+            self.touched.push((key, g));
+        }
         let gen = level.gens.get_mut(&g).unwrap();
         gen.r = r;
         gen.s += s;
@@ -794,7 +869,7 @@ impl Run {
         self.send(pays, me.clone(), Address::pool(mk), add(to_pool, l.fee)?, pay.fee(l.fee))?;
         self.send(gets, Address::pool(mk), me, from_pool, fill)?;
         if l.base > 0 {
-            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.time });
+            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.time, seq: self.seq() });
         }
         Ok(())
     }
@@ -976,10 +1051,14 @@ impl Run {
             }
             gen.n -= 1;
             let leftover = gen.open && gen.s == 0 && gen.r > 0;
+            let stays_closed = !gen.open && gen.n > 0;
             let mut last = o.clone();
             last.taken += claimable;
             self.m.orders.remove(&id);
             self.gone.push((id, last));
+            if stays_closed {
+                self.left_closed.push((key, o.g));
+            }
             if leftover {
                 // TS 7: an open generation left with no share and something in R is closed.
                 self.close(key, o.g)?;
@@ -1052,6 +1131,7 @@ impl Run {
         let mut fills: Vec<(u8, Price, u64)> = vec![];
         let mut to_paid = 0u64;
         let mut delivered = Pair::default();
+        let mut pool_base = 0u64;
         let rows = |m: &Market| (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
         let (rx0, ry0) = rows(&before);
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
@@ -1097,6 +1177,7 @@ impl Run {
                     out.sold.base += dx;
                     out.bought.quote += dy;
                     out.fee += fe;
+                    pool_base += dx;
                     made = true;
                 }
             } else {
@@ -1118,6 +1199,7 @@ impl Run {
                     out.sold.quote += dy;
                     out.bought.base += dx;
                     out.fee += fe;
+                    pool_base += dx;
                     made = true;
                 }
             }
@@ -1196,6 +1278,12 @@ impl Run {
             if d < cap {
                 break;
             }
+        }
+        // Rule 4 (list 8): a conversion that traded is on the tape.
+        let (cb, cq) = (out.sold.base + out.bought.base, out.sold.quote + out.bought.quote);
+        if cb > 0 && !f.has(Fault::EnterNoTraded) {
+            let side = if out.bought.base > 0 { BUY } else { SELL };
+            self.traded = Some(Event::Traded { market: mk, side, base: cb, quote: cq, fee: out.fee, pool_base, levels: out.levels, time: self.time, seq: self.seq() });
         }
         // Minting: the most shares the holding pays for, pot included.
         let m = self.m.markets[&mk].clone();
@@ -1295,18 +1383,25 @@ impl Run {
             let (r, s) = if open { (gen.r, gen.s) } else { (gen.final_r, gen.final_s) };
             Event::LevelChanged { market: key.0, side: key.1, m: p.m, x: p.x, generation: g, r, s, acc: gen.acc, open }
         };
-        // A generation closed in the action: its last figures. One touched
-        // after it closed sends nothing.
-        for (key, g, gen) in &self.closed {
-            out.push(level(key, *g, gen, false));
-        }
-        for (key, l) in &self.m.levels {
-            if let Some(g) = l.open() {
-                let gen = &l.gens[&g];
-                let was = before.levels.get(key).and_then(|b| b.gens.get(&g));
-                if was.is_none_or(|b| (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)) {
-                    out.push(level(key, g, gen, true));
+        // One per generation, in the order first touched (R-B). A generation
+        // closed in the action says its last figures; a closed one an order
+        // left says them again (they are frozen: live.md section 3 holds).
+        let quiet = self.m.faults.has(Fault::ClosedLevelEventMissing);
+        for (key, g) in &self.touched {
+            if let Some((_, _, last)) = self.closed.iter().find(|(k, c, _)| k == key && c == g) {
+                if !quiet {
+                    out.push(level(key, *g, last, false));
                 }
+                continue;
+            }
+            let Some(gen) = self.m.levels.get(key).and_then(|l| l.gens.get(g)) else { continue };
+            if gen.open {
+                let was = before.levels.get(key).and_then(|b| b.gens.get(g));
+                if was.is_none_or(|b| (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)) {
+                    out.push(level(key, *g, gen, true));
+                }
+            } else if self.left_closed.contains(&(*key, *g)) && !quiet {
+                out.push(level(key, *g, gen, false));
             }
         }
         let order = |id: u64, o: &Order, open: bool| Event::OrderChanged { account: o.owner.clone(), order: id, market: o.market, side: o.side, m: o.price.m, x: o.price.x, generation: o.g, s: o.s, acc0: o.acc0, taken: o.taken, kind: o.kind, open };
