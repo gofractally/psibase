@@ -306,6 +306,26 @@ function(psibase_page_queries TARGET_NAME)
     add_custom_command(OUTPUT ${WEB_APPS_DIR}/${TARGET_NAME}.stamp APPEND DEPENDS ${stamp})
 endfunction()
 
+# The wallet's page: its live queries (packages/user/Tokens/ui/src/queries),
+# prepared against the schema the wallet's client plugin publishes.
+set(TOKENS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens)
+psibase_page_queries(Tokens_js
+    SCHEMA ${TOKENS_DIR}/client-plugin/api/schema.bin
+    SDL ${TOKENS_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${TOKENS_DIR}/ui/src/queries
+    OUT ${TOKENS_DIR}/ui/src/generated
+)
+
+# The Resources page: its live queries (packages/system/VirtualServer/ui/src/queries),
+# prepared against the schema vserver's client plugin publishes.
+set(VSERVER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer)
+psibase_page_queries(VServer_js
+    SCHEMA ${VSERVER_DIR}/client-plugin/schema.bin
+    SDL ${VSERVER_DIR}/client-plugin/schema.graphql
+    QUERIES ${VSERVER_DIR}/ui/src/queries
+    OUT ${VSERVER_DIR}/ui/src/generated
+)
+
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no
 # package. Its tests are t-page-queries-example-test and

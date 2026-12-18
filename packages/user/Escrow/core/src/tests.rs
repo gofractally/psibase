@@ -157,7 +157,12 @@ impl World {
         self.at(token, &Addr::tagged(EC, party, KIND_RELEASED, id))
     }
     /// The buyer sets `amount` aside for the escrow, in its own namespace, under a seed.
-    fn fund(&mut self, token: Tid, seed: u64, amount: Amount) -> tokens_core::Result<Option<Tid>> {
+    fn fund(
+        &mut self,
+        token: Tid,
+        seed: u64,
+        amount: Amount,
+    ) -> tokens_core::Result<tokens_core::actions::Done> {
         let to = funding(M, EC, seed as u32);
         self.l.push(
             M,
@@ -231,9 +236,7 @@ impl World {
                 ..
             } = e
             {
-                if e.kind() == tokens_core::events::Kind::History {
-                    out.push((*by, *from, *to, *amount, memo.clone(), data.clone()));
-                }
+                out.push((*by, *from, *to, *amount, memo.clone(), data.clone()));
             }
         }
         out
@@ -267,6 +270,7 @@ fn world() -> (World, Tid) {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,
@@ -1164,6 +1168,7 @@ fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,
@@ -1778,13 +1783,27 @@ fn memo_and_data_are_in_no_row() {
         w.tickets,
         w.index,
         w.agents.keys(),
-        w.l.state
+        // (The token ledger's rows but its history log, which is where a
+        // transfer's memo and data are kept, by the token service.)
+        w.l.state.without_log()
     );
     assert!(
         !state.contains("SECRET") && !state.contains(&format!("{:?}", b"SECRETDATA")),
         "{state}"
     );
-    // (They are in the events.)
+    // They are in the token ledger's log entries of the two transfers
+    // that carried them, and in the events.
+    assert_eq!(
+        w.l.state
+            .log
+            .values()
+            .filter(|entry| matches!(
+                entry,
+                tokens_core::log::Entry::Transfer { memo, .. } if memo == "SECRETMEMO"
+            ))
+            .count(),
+        2
+    );
     assert!(format!("{:?}", w.events).contains("SECRETMEMO"));
     assert_eq!(
         w.transfers().iter().filter(|t| t.4 == "SECRETMEMO").count(),
@@ -1966,6 +1985,7 @@ fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,

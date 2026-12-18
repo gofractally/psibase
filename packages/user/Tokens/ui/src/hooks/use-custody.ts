@@ -1,16 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
-
-import QueryKey from "@/lib/query-keys";
+import { custodyQuery } from "@/generated/custody.pql";
 import { zCustody } from "@/lib/schemas";
 
-import { callWalletAs, camel } from "@/lib/plugin";
+import { useLiveQuery } from "./use-live-query";
 
 /**
  * Whether `custodian` would take the user's deposit of a token in its
  * holding of type `kind`, on what terms, and what it holds for them there
- * now: read from the chain each time the page is opened, and again after
- * the user moved something (the page asks). Nothing is asked until the
- * token is known.
+ * now, as the client plugin answers it from the chain: a live query, open
+ * while the page is, answered again when something of the user's changed
+ * (what the user moved there among it). Nothing is asked until the token
+ * is known.
  */
 export const useCustody = (
     user: string,
@@ -19,20 +18,10 @@ export const useCustody = (
     kind: number,
     enabled = true,
 ) =>
-    useQuery({
-        queryKey: QueryKey.custody(user, tokenId, custodian, kind),
-        enabled: enabled && tokenId !== undefined,
-        // What it says is what a transaction is about to be judged by.
-        staleTime: 0,
-        gcTime: 0,
-        queryFn: async () =>
-            zCustody.parse(
-                camel(
-                    await callWalletAs(user, "custody", {
-                        token: tokenId!,
-                        custodian,
-                        kind,
-                    }),
-                ),
-            ),
-    });
+    useLiveQuery(
+        "custody",
+        custodyQuery,
+        enabled && tokenId !== undefined && user !== "" ? { token: tokenId, custodian, kind } : undefined,
+        user,
+        (data) => (data.custody ? zCustody.parse(data.custody) : undefined),
+    );

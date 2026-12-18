@@ -426,7 +426,14 @@ pub mod service {
     /// service writes a tag in its stored transfers. The stored history
     /// is read through SQLite, which has no unsigned 64-bit number, and a
     /// ticket's history is sought by this column.
+    ///
+    /// `seq` IS THE STEP'S PLACE IN HISTORY: one number of the chain's
+    /// sequence (`psibase::get_sequence`), taken when the event is
+    /// emitted, written signed as `ticket` is. The token service numbers
+    /// its transfers from the same sequence, so a ticket's transfers and
+    /// its steps that moved nothing are put in one order by their numbers.
     #[event(history)]
+    #[allow(clippy::too_many_arguments)]
     pub fn stepped(
         ticket: i64,
         token_id: u32,
@@ -443,6 +450,7 @@ pub mod service {
         closed: bool,
         memo: String,
         data: Vec<u8>,
+        seq: i64,
     ) {
     }
 

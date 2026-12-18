@@ -1,0 +1,1 @@
+query($name: String!) { findToken(name: $name) { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll uncancellable proxies mayProxy cancelled } }

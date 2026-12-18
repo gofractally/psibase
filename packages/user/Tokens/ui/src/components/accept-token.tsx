@@ -1,12 +1,9 @@
 import type { TokenInfo } from "@/lib/schemas";
 
-import { useQueryClient } from "@tanstack/react-query";
-
 import { useAcceptance } from "@/hooks/use-acceptance";
 import { useCommand } from "@/hooks/use-command";
 import { commands } from "@/lib/commands";
 import { issuerRights, termsUrl } from "@/lib/issuer";
-import QueryKey from "@/lib/query-keys";
 import { tokenName } from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -83,7 +80,6 @@ export const AcceptToken = ({
     token: TokenInfo;
     waiting: boolean;
 }) => {
-    const client = useQueryClient();
     const name = tokenName(token.id);
     const standing = useAcceptance(user, token.id);
     // The token as just read, where it was: its settings are what the
@@ -95,10 +91,6 @@ export const AcceptToken = ({
             success: `You accepted ${name}`,
             error: `Could not accept ${name}`,
         },
-        onSuccess: () =>
-            void client.invalidateQueries({
-                queryKey: QueryKey.acceptance(user, token.id),
-            }),
     });
     // Accepted meanwhile (the live wallet follows by itself): nothing to offer.
     if (standing.data?.accepted) return null;

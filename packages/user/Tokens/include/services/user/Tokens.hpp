@@ -36,6 +36,14 @@ namespace UserService
    /// digits in a string).
    using TokensTag = psibase::Tag;
 
+   /// A transfer's number (and every other log entry's): one value of the
+   /// chain's sequence, given to the transfer by the token service
+   /// (`psibase::Seq`, <psibase/TokenNumbers.hpp>; in JSON its decimal
+   /// digits in a string). Its high 32 bits are the time of its block in
+   /// whole seconds; 0 is no number. A transfer that waits is kept at the
+   /// address whose tag is its number.
+   using TokensSeq = psibase::Seq;
+
    // THE NAMED ONE-BYTE TYPES of the token service, as
    // `psibase::services::tokens::{Kind, TransferFlags, Terms, Orders,
    // TokenSettings, Proxies}` are in Rust. Each is its one byte wherever it
@@ -163,6 +171,10 @@ namespace UserService
       static const TokensTokenSettings unfreezable;
       /// The issuer gave up cancelling the issuance.
       static const TokensTokenSettings uncancellable;
+      /// The issuer keeps a list of every transfer of the token, from the
+      /// moment this is on: turned on and off with `setHistory`, only on
+      /// a token whose issuer sees all. `setTokenConf` refuses it.
+      static const TokensTokenSettings keepsHistory;
       /// The issuer may read every balance and transfer of the token:
       /// given when the token is created (`createWith`) or never.
       static const TokensTokenSettings issuerSeesAll;
@@ -170,6 +182,7 @@ namespace UserService
    inline constexpr TokensTokenSettings TokensTokenSettings::unrecallable{1 << 0};
    inline constexpr TokensTokenSettings TokensTokenSettings::unfreezable{1 << 1};
    inline constexpr TokensTokenSettings TokensTokenSettings::uncancellable{1 << 2};
+   inline constexpr TokensTokenSettings TokensTokenSettings::keepsHistory{1 << 3};
    inline constexpr TokensTokenSettings TokensTokenSettings::issuerSeesAll{1 << 4};
 
    /// Issuer overrides: the groups of actions a token routes to its
@@ -297,6 +310,7 @@ namespace UserService
       /// The named bytes, under the names the service gives them.
       using Kind          = TokensKind;
       using Tag           = TokensTag;
+      using Seq           = TokensSeq;
       using TransferFlags = TokensTransferFlags;
       using Terms         = TokensTerms;
       using Orders        = TokensOrders;
@@ -344,31 +358,37 @@ namespace UserService
                                 Proxies       may_proxy,
                                 TokenName     name);
       /// The same as `transfer` from `{sender, sender, unissued}` to the
-      /// sender's own balance: only the token's issuer can.
-      void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
+      /// sender's own balance: only the token's issuer can. Answers the
+      /// transfer's number, as `transfer` does.
+      Seq mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
       /// The same as `transfer` from the sender's own balance to `{issuer,
-      /// issuer, retired}`, which nothing leaves.
-      void burn(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
+      /// issuer, retired}`, which nothing leaves. Answers the transfer's
+      /// number, as `transfer` does.
+      Seq burn(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
       /// Moves `amount` of a token from one address to another: the one rule
       /// by which funds move. `flags`: `prove`, `wait`. `terms`: the terms the
       /// sender expects of the escrow it pays into, none for nothing stated;
       /// stated, the transfer is refused where `to` is an escrow in somebody
       /// else's namespace whose terms are not exactly these. Proxied where
       /// the token routes transfers to its issuer's service.
-      void transfer(std::uint32_t             token_id,
-                    TokensAddress            from,
-                    TokensAddress            to,
-                    Quantity                  amount,
-                    psibase::Memo             memo,
-                    std::vector<std::uint8_t> data,
-                    TransferFlags             flags,
-                    Terms                     terms);
+      ///
+      /// Answers THE TRANSFER'S NUMBER (`Seq`): the key of its entry in the
+      /// history log, which the transaction pays for; no number (0) where
+      /// the issuer's service did the transfer itself.
+      Seq transfer(std::uint32_t             token_id,
+                   TokensAddress             from,
+                   TokensAddress             to,
+                   Quantity                  amount,
+                   psibase::Memo             memo,
+                   std::vector<std::uint8_t> data,
+                   TransferFlags             flags,
+                   Terms                     terms);
       /// The base actions: the built-in rule, never proxied, for the token's
       /// issuer only (sender == issuer is the whole authentication) and only
       /// while the token proxies the action's group.
-      void baseTransfer(std::uint32_t             token_id,
-                        TokensAddress            from,
-                        TokensAddress            to,
+      Seq  baseTransfer(std::uint32_t             token_id,
+                        TokensAddress             from,
+                        TokensAddress             to,
                         Quantity                  amount,
                         psibase::Memo             memo,
                         std::vector<std::uint8_t> data,
@@ -382,13 +402,14 @@ namespace UserService
       TokensEscrow baseGetEscrow(std::uint32_t token_id, TokensAddress address);
       /// The issuer's own account of a movement of a token whose transfers
       /// its service runs: emitted as this service's transfer event with
-      /// flag 128. Changes nothing stored; never a merkle event.
-      void issuerEvent(std::uint32_t             token_id,
-                       TokensAddress            from,
-                       TokensAddress            to,
-                       Quantity                  amount,
-                       psibase::Memo             memo,
-                       std::vector<std::uint8_t> data);
+      /// flag 128, and kept as an entry of the history log under the
+      /// number it answers. Changes no balance; never a merkle event.
+      Seq issuerEvent(std::uint32_t             token_id,
+                      TokensAddress             from,
+                      TokensAddress             to,
+                      Quantity                  amount,
+                      psibase::Memo             memo,
+                      std::vector<std::uint8_t> data);
       /// What the token proxies, within what it may proxy.
       void setProxies(std::uint32_t token_id, Proxies proxies);
       /// The issuer gives up, for good, the right to proxy these groups.
@@ -440,6 +461,15 @@ namespace UserService
       /// `issuerSeesAll` is fixed when the token is created and refused
       /// here. Issuer only.
       void setTokenConf(std::uint32_t token_id, TokenSettings setting);
+      /// Turns the issuer's list of every transfer of its token on or off
+      /// (`keepsHistory`). Issuer only, and only for a token created with
+      /// `issuerSeesAll`. Entries are listed from the moment it is on.
+      void setHistory(std::uint32_t token_id, bool on);
+      /// Removes up to `n` (at most 64) entries of the history log that
+      /// are older than 18 months, oldest first; answers how many went.
+      /// Anyone may call it; the caller's transaction is credited the
+      /// bytes freed.
+      std::uint32_t cleanLog(std::uint32_t n);
       /// Sets the token's icon: `handle` is the 36 bytes of the content id
       /// of an image file in the content store (the Files app, `ipfs`). The
       /// file must be in the store and at most 32,768 bytes: the service
@@ -486,28 +516,6 @@ namespace UserService
       struct Events
       {
          using Account = psibase::AccountNumber;
-         struct History
-         {
-            void transferred(std::uint32_t token_id,
-                             Account a, Account b, Account c, Account d,
-                             std::uint8_t from_kind, std::uint8_t to_kind,
-                             // The tags as SIGNED 64-bit numbers with the
-                             // tag's bits: a reader takes the tag back by
-                             // a cast to std::uint64_t.
-                             std::int64_t from_tag, std::int64_t to_tag,
-                             std::uint64_t amount, std::uint8_t flags,
-                             std::string memo, std::vector<std::uint8_t> data,
-                             Account by) {}
-            void tokenLog(std::uint32_t token_id, std::uint8_t kind,
-                          std::uint64_t value, Account account) {}
-            /// A token's totals at the close of a day on which it moved
-            /// (cumulative; the volumes as digits).
-            void dayclosed(std::uint32_t token_id, std::uint32_t day,
-                           std::uint64_t transfers, std::string volume,
-                           std::uint64_t moves, std::string moved,
-                           std::uint32_t holders,
-                           std::uint64_t issued, std::uint64_t retired) {}
-         };
          struct Merkle
          {
             void proven(std::uint32_t token_id,
@@ -548,6 +556,8 @@ namespace UserService
       method(setState, token_id, state),
       method(setOffer, token_id, kind, terms),
       method(setTokenConf, token_id, setting),
+      method(setHistory, token_id, on),
+      method(cleanLog, n),
       method(setIcon, token_id, handle),
       method(removeIcon, token_id),
       method(setName, token_id, name),
@@ -559,11 +569,6 @@ namespace UserService
       method(readAs, token_id, asker, address),
       method(getOffer, token_id, account, kind),
       method(canReceive, token_id, from, to),
-   );
-   PSIBASE_REFLECT_HISTORY_EVENTS(Tokens,
-      method(transferred, token_id, a, b, c, d, from_kind, to_kind, from_tag, to_tag, amount, flags, attr(memo, utf8), data, by),
-      method(tokenLog, token_id, kind, value, account),
-      method(dayclosed, token_id, day, transfers, attr(volume, utf8), moves, attr(moved, utf8), holders, issued, retired),
    );
    PSIBASE_REFLECT_MERKLE_EVENTS(Tokens,
       method(proven, token_id, a, b, c, d, from_kind, to_kind, from_tag, to_tag, amount, attr(memo, utf8), data),

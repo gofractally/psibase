@@ -7,11 +7,11 @@
 
 use crate::tables::tables::*;
 use crate::{Address, Wrapper};
-use crate::{Kind, KindName, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags};
+use crate::{Kind, KindName, Orders, Proxies, Seq, Tag, Terms, TokenSettings, TransferFlags};
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::*;
-use std::collections::BTreeSet;
-use tokens_core::actions::Action;
+use std::collections::{BTreeMap, BTreeSet};
+use tokens_core::actions::{Action, Done};
 use tokens_core::events::{self, Audience, Event};
 use tokens_core::ledger::{Addr, Ledger};
 use tokens_core::model::fuzz::{
@@ -65,12 +65,76 @@ fn tag_of(value: &serde_json::Value) -> Tag {
     })
 }
 
+/// WHAT A TEST ASKS OF EACH ENTRY OF A HISTORY: its number, and the
+/// transfer where it is one.
+pub(crate) const MOVES: &str = "seq transfer { time tokenId from to amount flags memo data by }";
+
+/// A HISTORY'S ANSWER AS THE TESTS READ IT: every connection of entries in
+/// it (`history`, `tokenHistory`, asked with [`MOVES`]) with its edges
+/// OLDEST FIRST, the entries that are no transfers left out, and each
+/// node flat: `seq`, `time`, `tokenId`, the address the funds left as `a`
+/// (trustee), `b` (beneficiary), `fromKind`, `fromTag`, the address they
+/// are at as `c`, `d`, `toKind`, `toTag`, and `amount`, `flags`, `memo`,
+/// `data`, `by`. (The service answers a page in the order it read it,
+/// newest first for `last`; `pageInfo` is left as it was answered.)
+pub(crate) fn flat(mut reply: serde_json::Value) -> serde_json::Value {
+    fn walk(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let entries = map
+                    .get("edges")
+                    .and_then(|e| e.as_array())
+                    .is_some_and(|edges| {
+                        edges.iter().all(|edge| edge["node"].get("seq").is_some())
+                    });
+                if entries {
+                    let mut edges: Vec<serde_json::Value> = map["edges"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|edge| !edge["node"]["transfer"].is_null())
+                        .map(|edge| {
+                            let (node, t) = (&edge["node"], &edge["node"]["transfer"]);
+                            let mut flat = serde_json::json!({
+                                "seq": node["seq"], "time": t["time"], "tokenId": t["tokenId"],
+                                "a": t["from"]["trustee"], "b": t["from"]["beneficiary"],
+                                "fromKind": t["from"]["kind"], "fromTag": t["from"]["tag"],
+                                "c": t["to"]["trustee"], "d": t["to"]["beneficiary"],
+                                "toKind": t["to"]["kind"], "toTag": t["to"]["tag"],
+                                "amount": t["amount"], "flags": t["flags"], "memo": t["memo"],
+                                "data": t["data"], "by": t["by"],
+                            });
+                            if let Some(waited) = t.get("waited") {
+                                flat["waited"] = waited.clone();
+                            }
+                            let mut edge = edge.clone();
+                            edge["node"] = flat;
+                            edge
+                        })
+                        .collect();
+                    let seq = |edge: &serde_json::Value| -> u64 {
+                        digits(&edge["node"]["seq"]).parse().unwrap()
+                    };
+                    edges.sort_by_key(seq);
+                    map.insert("edges".into(), serde_json::Value::Array(edges));
+                } else {
+                    map.values_mut().for_each(walk);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut reply);
+    reply
+}
+
 /// Every account of a test accepts a token (those that exist: the others'
 /// actions fail and are nothing), so that the test's claims and set-ups
 /// are of accounts that hold the token by its terms. Accepting changes
 /// nothing of what arrives: a payment to an account that has only
 /// accepted still waits.
-fn all_accept(chain: &Chain, token: u32) {
+pub(crate) fn all_accept(chain: &Chain, token: u32) {
     for name in [
         "alice", "bob", "carol", "dave", "erin", "exchange", "vserver", "shop", "bank", "keeper",
     ] {
@@ -85,12 +149,22 @@ fn all_accept(chain: &Chain, token: u32) {
 /// What `push` answers for an action whose arguments their types refuse.
 const OUT_OF_RANGE: &str = "an argument is outside what its type holds";
 
-/// Plays one action on the chain. `Ok(Some(id))` for a created token.
-fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, String> {
+/// Plays one action on the chain: what it answered, as the rules say it
+/// (`Done`): a created token's number, a transfer's number (nothing where
+/// the issuer's service did the transfer and the action answered
+/// `Seq::NONE`), how many entries `cleanLog` removed.
+fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Done, String> {
     let w = Wrapper::push_from(chain, n(sender));
     let done = |r: ChainEmptyResult| match r.trace.error_text() {
         Some(error) => Err(error),
-        None => Ok(None),
+        None => Ok(Done::Nothing),
+    };
+    let moved = |r: ChainResult<Seq>| match r.trace.error_text() {
+        Some(error) => Err(error),
+        None => Ok(match r.get().unwrap() {
+            Seq::NONE => Done::Nothing,
+            seq => Done::Transfer(seq.0),
+        }),
     };
     // The actions take a precision and a memo as types that cannot hold
     // a value out of range, so such an action cannot be sent this way at
@@ -118,19 +192,19 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             };
             match r.trace.error_text() {
                 Some(error) => Err(error),
-                None => Ok(Some(r.get().unwrap())),
+                None => Ok(Done::Token(r.get().unwrap())),
             }
         }
         Action::Mint {
             token,
             amount,
             memo,
-        } => done(w.mint(token, amount.into(), text(memo)?)),
+        } => moved(w.mint(token, amount.into(), text(memo)?)),
         Action::Burn {
             token,
             amount,
             memo,
-        } => done(w.burn(token, amount.into(), text(memo)?)),
+        } => moved(w.burn(token, amount.into(), text(memo)?)),
         Action::Transfer {
             token,
             from,
@@ -140,7 +214,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             data,
             flags,
             terms,
-        } => done(w.transfer(
+        } => moved(w.transfer(
             token,
             Address::of(&from),
             Address::of(&to),
@@ -159,7 +233,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             data,
             flags,
             terms,
-        } => done(w.baseTransfer(
+        } => moved(w.baseTransfer(
             token,
             Address::of(&from),
             Address::of(&to),
@@ -185,7 +259,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             amount,
             memo,
             data,
-        } => done(w.issuerEvent(
+        } => moved(w.issuerEvent(
             token,
             Address::of(&from),
             Address::of(&to),
@@ -195,6 +269,14 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         )),
         Action::SetProxies { token, proxies } => done(w.setProxies(token, Proxies(proxies))),
         Action::GiveUpProxy { token, bits } => done(w.giveUpProxy(token, Proxies(bits))),
+        Action::SetHistory { token, on } => done(w.setHistory(token, on)),
+        Action::CleanLog { n } => {
+            let r = w.cleanLog(n);
+            match r.trace.error_text() {
+                Some(error) => Err(error),
+                None => Ok(Done::Cleaned(r.get().unwrap())),
+            }
+        }
         Action::Cancel { token, days } => done(w.cancel(token, days)),
         Action::Sweep { token, items } => {
             use tokens_core::actions::SweepItem;
@@ -255,7 +337,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             );
             match r.trace.error_text() {
                 Some(error) => Err(error),
-                None => Ok(Some(r.get().unwrap())),
+                None => Ok(Done::Token(r.get().unwrap())),
             }
         }
         Action::SetName { token, name } => {
@@ -284,21 +366,10 @@ fn block_seconds(chain: &Chain) -> u32 {
     status.current.time.ticks()
 }
 
-/// `text` with every waiting transfer's tag written as its place in the
-/// order the model was given them (`#0`, `#1`, ...): what is the same in
-/// every run of a sequence, where a tag's value is not.
-fn untagged(text: &str, model: &MemLedger) -> String {
-    let mut out = text.to_string();
-    for (tag, place) in &model.tag_order {
-        out = out.replace(&format!("tag: {tag}"), &format!("tag: #{place}"));
-    }
-    out
-}
-
 /// The events the chain streamed since the last call are the model's: the
-/// same events, in the same order, to the same readers. (The block also
-/// holds the service's history events, which the node stores and streams
-/// to nobody: those are read back through the query, not here.)
+/// same events, in the same order, to the same readers. (A transfer's
+/// event carries its number: a model that numbers transfers otherwise
+/// than the chain fails here at the first transfer.)
 fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) -> usize {
     chain.finish_block();
     let emitted: Vec<(Audience, Event)> = chain
@@ -333,7 +404,7 @@ fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) -> usize 
 }
 
 /// The rows of the transfers that wait on the chain.
-fn pending_rows(chain: &Chain) -> Vec<AddressRow> {
+pub(crate) fn pending_rows(chain: &Chain) -> Vec<AddressRow> {
     chain
         .open::<_, AddressTable>()
         .get_index_pk()
@@ -550,6 +621,96 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         .get(&())
         .unwrap();
     assert_eq!(settings.last_token, s.config.last_token);
+
+    // THE HISTORY LOG: every entry under its number, and the three
+    // indexes, entry for entry.
+    let log = LogRows::read(chain);
+    assert_eq!(log.entries, s.log, "the log at {at}");
+    assert_eq!(log.by_account, s.by_account, "an account's entries at {at}");
+    assert_eq!(
+        log.by_account_token, s.by_account_token,
+        "an account's entries of a token at {at}"
+    );
+    assert_eq!(log.by_token, s.by_token, "a token's entries at {at}");
+
+    // A token's days.
+    let days: BTreeMap<(Tid, u16), tokens_core::stats::DayTotals> = chain
+        .open::<_, DayTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| {
+            (
+                (r.token, r.day),
+                tokens_core::stats::DayTotals {
+                    transfers: r.transfers,
+                    volume: r.volume,
+                    moves: r.moves,
+                    moved: r.moved,
+                    holders: r.holders,
+                    issued: r.issued,
+                    retired: r.retired,
+                },
+            )
+        })
+        .collect();
+    assert_eq!(days, s.days, "the days of tokens at {at}");
+}
+
+/// THE ROWS OF THE HISTORY LOG AS THEY ARE STORED, read from the service
+/// database by their keys (`crate::history`'s four tables): the entries
+/// by number, and the three indexes.
+#[derive(Debug, Default)]
+pub(crate) struct LogRows {
+    pub entries: BTreeMap<u64, tokens_core::log::Entry>,
+    pub by_account: BTreeSet<(Account, u64)>,
+    pub by_account_token: BTreeSet<(Account, Tid, u64)>,
+    pub by_token: BTreeSet<(Tid, u64)>,
+    /// Every row of the four tables: (table number, key, value).
+    pub raw: Vec<(u16, Vec<u8>, Vec<u8>)>,
+}
+
+impl LogRows {
+    pub(crate) fn read(chain: &Chain) -> LogRows {
+        let mut rows = LogRows::default();
+        let be64 = |bytes: &[u8]| u64::from_be_bytes(bytes.try_into().unwrap());
+        let be32 = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().unwrap());
+        for table in crate::history::TABLES {
+            // (A table's keys: the service, the table, the index 0, then
+            // the key's members big-endian.)
+            let mut prefix = psio::to_key(&(Wrapper::SERVICE, table));
+            prefix.push(0);
+            for (key, _) in chain.database_rows(DbId::Service) {
+                let Some(rest) = key.strip_prefix(&prefix[..]) else {
+                    continue;
+                };
+                let value = chain.kv_get_bytes(DbId::Service, &key).unwrap();
+                rows.raw.push((table, key.clone(), value.clone()));
+                match table {
+                    100 => {
+                        let stored: crate::history::Stored = psio::from_pssz(&value).unwrap();
+                        rows.entries.insert(be64(rest), stored.entry().unwrap());
+                    }
+                    101 => {
+                        assert!(value.is_empty(), "an index entry has a value");
+                        rows.by_account.insert((be64(&rest[..8]), be64(&rest[8..])));
+                    }
+                    102 => {
+                        assert!(value.is_empty(), "an index entry has a value");
+                        rows.by_account_token.insert((
+                            be64(&rest[..8]),
+                            be32(&rest[8..12]),
+                            be64(&rest[12..]),
+                        ));
+                    }
+                    _ => {
+                        assert!(value.is_empty(), "an index entry has a value");
+                        rows.by_token.insert((be32(&rest[..4]), be64(&rest[4..])));
+                    }
+                }
+            }
+        }
+        rows
+    }
 }
 
 /// THE CHAIN AGREES WITH THE MODEL (gofractally/psibase#2544 for the two
@@ -568,17 +729,18 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
 ///   numbers. AMONG THEM A DAY'S CLOSE (`DayClosed`): a day ends every 97
 ///   steps, on the chain, and the model's clock is the chain's at every
 ///   step (#2544), so both close the same days;
-/// - the waiting transfers, by tag: one the service makes where the rules
-///   make none, or under another tag.
+/// - THE NUMBERS: every transfer's number is the chain's sequence, and
+///   the model makes the same ones (the block's seconds, then the count
+///   of numbers given in the block): the answer of each transfer action,
+///   the tag of each waiting transfer and the `seq` of each event are
+///   compared, so a model that numbers otherwise fails at the first
+///   transfer;
+/// - THE LOG, its three indexes and the day rows, entry for entry
+///   (`assert_same_rows`), and at the end the chain's log replayed into
+///   balances against the address rows.
 ///
-/// THE SEQUENCE IS A FUNCTION OF THE SEED ALONE (#2544). A waiting
-/// transfer's tag is made from a transaction's id, which is another number
-/// in every run (a transaction names the block before it, whose id is not
-/// the same from run to run), and the sequence chooses among waiting
-/// transfers by position: they are offered to it in the order they came
-/// in (`MemLedger::rows_in_order`), not in the order of their tags'
-/// values. The sequence is printed (`TRACE` lines, shown where the test
-/// fails); two runs print the same.
+/// THE SEQUENCE IS A FUNCTION OF THE SEED ALONE (#2544). It is printed
+/// (`TRACE` lines, shown where the test fails); two runs print the same.
 #[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let users = [
@@ -815,31 +977,14 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             other => other,
         };
 
-        // The chain goes first: a transfer that waits is named by a tag
-        // made from the transaction's id, which only the chain has. The
-        // model is given that tag, and has to want it in the same place.
         // THE SEQUENCE IS THE SEED'S AND NOTHING ELSE'S: the same actions,
         // in the same order, every time this test is run. It is printed
-        // (shown where the test fails), the tags of waiting transfers by
-        // the order they came in (their values are made from transaction
-        // ids, and are other numbers every run): two runs print the same
-        // lines.
-        println!(
-            "TRACE {step} {sender} {}",
-            untagged(&format!("{action:?}"), &model)
-        );
-        let before = waiting(&chain);
+        // (shown where the test fails).
+        println!("TRACE {step} {sender} {action:?}");
         // (The time of the block the action runs in: read before it is
         // pushed. See below.)
         let now = block_seconds(&chain);
         let actual = push(&chain, sender, &action);
-        model.tags = waiting(&chain).difference(&before).copied().collect();
-        waited += model.tags.len();
-        assert!(
-            model.tags.len() <= 1,
-            "step {step}: one action made {} waiting transfers",
-            model.tags.len()
-        );
         // THE MODEL'S CLOCK IS THE CHAIN'S, AT EVERY STEP: the time of the
         // block the action ran in. (It was the model's own, set from the
         // chain only when a cancellation succeeded: the model then saw
@@ -862,12 +1007,20 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             after == now || after == now + 1,
             "step {step}: the block time went from {now} to {after} over one action"
         );
-        model.time = now;
+        // THE MODEL'S BLOCK IS THE CHAIN'S: its time, and the sequence's
+        // count from 0 (the tester ends the block with each push, and no
+        // service of this chain takes a number when a block starts; if
+        // one ever does, the first transfer's number differs here and
+        // the count it took goes in place of the 0).
+        model.begin_block(now, 0);
         let expected = model.push(sender, &action);
-        assert!(
-            model.tags.is_empty(),
-            "step {step}: {action:?} waits on the chain and not in the model"
-        );
+        if let Ok(Done::Transfer(seq)) = &expected {
+            let waits = matches!(
+                model.state.log.get(seq),
+                Some(tokens_core::log::Entry::Transfer { to, .. }) if to.is_pending()
+            );
+            waited += waits as usize;
+        }
         match (&expected, &actual) {
             (Ok(a), Ok(b)) => {
                 assert_eq!(a, b, "step {step}: {action:?}");
@@ -892,7 +1045,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                 panic!("step {step}: {action:?} by {sender}: model {expected:?}, chain {actual:?}")
             }
         }
-        if let Ok(Some(id)) = actual {
+        if let Ok(Done::Token(id)) = actual {
             // The issuer is the account that created it.
             assert_eq!(
                 Wrapper::push(&chain).getToken(id).get()?.unwrap().issuer,
@@ -912,6 +1065,41 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     }
     assert_same_rows(&chain, &model, 900);
     days_closed += assert_same_events(&chain, &mut model, 900);
+    // THE CHAIN'S LOG REPLAYED GIVES EVERY BALANCE ON THE CHAIN: the
+    // entries as they are stored, played into the model's replay, against
+    // the address rows and the totals as they are stored.
+    let stored = LogRows::read(&chain);
+    assert!(
+        stored.entries.len() > 100,
+        "the log has {} entries",
+        stored.entries.len()
+    );
+    let replayed = MemLedger {
+        state: tokens_core::model::State {
+            log: stored.entries,
+            ..Default::default()
+        },
+        ..MemLedger::default()
+    };
+    for id in &tokens {
+        let (rows, totals) = replayed.replay(*id);
+        let on_chain: BTreeMap<Addr, u64> = chain
+            .open::<_, AddressTable>()
+            .get_index_pk()
+            .iter()
+            .filter(|r| r.token == *id && r.amount != 0)
+            .map(|r| {
+                (
+                    Addr::tagged(r.trustee.value, r.beneficiary.value, r.kind, r.tag),
+                    r.amount,
+                )
+            })
+            .collect();
+        assert_eq!(rows, on_chain, "token {id}: the chain's log replayed");
+        if let Some(row) = chain.open::<_, TotalsTable>().get_index_pk().get(id) {
+            assert_eq!((totals.issued, totals.retired), (row.issued, row.retired));
+        }
+    }
     println!(
         "{agreed_ok} actions succeeded on both; {waited} transfers waited; refused: {refused:?}"
     );
@@ -1362,7 +1550,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(
     let history = |user: AccountNumber, args: &str| -> serde_json::Value {
         let login = chain.login(user, Wrapper::SERVICE).unwrap();
         let query = format!(
-            "query {{ history(user: \"{user}\"{args}) {{ edges {{ node {{ a b c d amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+            "query {{ history(user: \"{user}\"{args}) {{ edges {{ node {{ {MOVES} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
         );
         let reply: serde_json::Value = chain
             .graphql_auth(Wrapper::SERVICE, &query, &login)
@@ -1371,7 +1559,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(
             reply.get("errors").is_none(),
             "{user}'s history{args}: {reply}"
         );
-        reply["data"].clone()
+        flat(reply)["data"].clone()
     };
     let memos = |data: &serde_json::Value| -> Vec<String> {
         data["history"]["edges"]
@@ -1410,9 +1598,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(
     assert_eq!(his["history"]["pageInfo"]["hasPreviousPage"], true);
     // His history in the token he barely touched is those two rows, one
     // from before all his others and one from after: read from the index
-    // over account and token. (From the index over the account alone the
-    // reader would go through every row of his to find them, and it stops
-    // a query at 5,000 rows visited: this was refused.)
+    // over account and token, whatever he did in other tokens.
     let few = history(bob, &format!(", tokenId: {other}, last: 25"));
     assert_eq!(memos(&few), ["rare", "rare again"]);
     assert_eq!(few["history"]["pageInfo"]["hasPreviousPage"], false);
@@ -1424,7 +1610,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(
 }
 
 /// Several actions sent as one transaction.
-fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
+pub(crate) fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
     let mut trx = Transaction {
         actions,
         ..Default::default()
@@ -1437,13 +1623,12 @@ fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTra
     })
 }
 
-/// A waiting transfer's tag is made from the transaction and from what the
-/// transfer is about, the amount included: two transfers in ONE transaction
-/// that differ only in the amount wait apart, each to be taken by itself;
-/// two alike in everything wait as one. (The amount was left out: a 30 and
-/// a 40 became one 70, which moves only whole.)
+/// A WAITING TRANSFER'S TAG IS ITS OWN NUMBER: two transfers in ONE
+/// transaction wait apart, each to be taken by itself, also two that are
+/// alike in everything. (A tag made from the transaction and the
+/// transfer's particulars made one row of two alike.)
 #[psibase::test_case(packages("Tokens"))]
-fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(
+fn transfers_in_one_transaction_wait_apart_also_when_alike_in_everything(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let alice = account!("alice");
@@ -1479,10 +1664,20 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(
     assert!(trace.error.is_none(), "{:?}", trace.error);
     assert_eq!(waiting(), [30, 40]);
 
-    // The same amount twice in one transaction: one transfer of the sum.
+    // The same amount twice in one transaction: two transfers, two rows,
+    // under two numbers of which the second is the larger.
     let trace = push_together(&chain, vec![to_bob(25), to_bob(25)]);
     assert!(trace.error.is_none(), "{:?}", trace.error);
-    assert_eq!(waiting(), [30, 40, 50]);
+    assert_eq!(waiting(), [25, 25, 30, 40]);
+    let alike: Vec<u64> = pending_rows(&chain)
+        .iter()
+        .filter(|row| row.amount == 25)
+        .map(|row| row.tag)
+        .collect();
+    assert_eq!(alike.len(), 2);
+    assert_eq!(alike[0] + 1, alike[1], "two numbers of one block, in order");
+    // (Each number's high half is its block's time.)
+    assert!(Seq(alike[0]).seconds() > 0);
 
     // Each of the first two is taken by itself.
     let rows: Vec<_> = pending_rows(&chain);
@@ -1505,7 +1700,7 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(
             Terms::NONE,
         )
         .get()?;
-    assert_eq!(waiting(), [40, 50]);
+    assert_eq!(waiting(), [25, 25, 40]);
     Ok(())
 }
 
@@ -1573,10 +1768,21 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(
     let login = chain.login(bob, Wrapper::SERVICE)?;
     let reply: serde_json::Value = chain.graphql_auth(
         Wrapper::SERVICE,
-        r#"query { history(user: "bob", last: 25) { edges { node { memo fromTag toTag } } } }"#,
+        &format!(
+            r#"query {{ history(user: "bob", last: 25) {{ edges {{ node {{ {MOVES} }} }} }} }}"#
+        ),
         &login,
     )?;
     assert!(reply.get("errors").is_none(), "{reply}");
+    let reply = flat(reply);
+    // (A waiting transfer's tag is the number of the transfer that sent it.)
+    let numbers: Vec<Tag> = reply["data"]["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| tag_of(&edge["node"]["seq"]))
+        .collect();
+    assert_eq!(numbers, [first_tag, second_tag]);
     let rows: Vec<(String, Tag, Tag)> = reply["data"]["history"]["edges"]
         .as_array()
         .unwrap()
@@ -1951,6 +2157,35 @@ const ORDER: &str = r#"{"order":7,"items":[1,2,3],"note":"two of each"}"#;
 const ORDER_PJSON: &str =
     "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
 
+/// A PUSHED ACTION, WHATEVER IT ANSWERS: its refusal, if it was refused.
+/// (A transfer answers its number, most other actions nothing.)
+pub(crate) trait Pushed {
+    fn error(&self) -> Option<String>;
+}
+impl Pushed for ChainEmptyResult {
+    fn error(&self) -> Option<String> {
+        self.trace.error_text()
+    }
+}
+impl<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> Pushed
+    for ChainResult<T>
+{
+    fn error(&self) -> Option<String> {
+        self.trace.error_text()
+    }
+}
+
+/// The action was refused, in words that contain `why`.
+fn refused(r: impl Pushed, why: &str) {
+    let error = r.error().unwrap_or_default();
+    assert!(error.contains(why), "{error:?} is not {why:?}");
+}
+
+/// The same, for the tests that call it so.
+fn failed(r: impl Pushed, words: &str) {
+    refused(r, words)
+}
+
 /// A transfer's `data` is well-formed pjson, at most 256 bytes: tags,
 /// sizes, counts, offsets and depth are checked, and what is not a frame is
 /// refused. Whether a frame is the one canonical encoding of its value is
@@ -2244,19 +2479,17 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(
         junk.body
     );
 
-    // The stored history is answered as pql too, as the plugin and the
-    // page ask for it: an event's own fields beside its block, a cursor
-    // that is the event's row number, and the same answer to the text.
+    // The history is answered as pql too, as the plugin and the page ask
+    // for it: an entry's number, the transfer it is, a cursor that is the
+    // entry's number, and the same answer to the text.
     chain.finish_block();
     chain.start_block();
-    const ACTIVITY: &str =
-        "tokenId a b c d fromKind toKind fromTag toTag amount flags memo data by";
     let mut asked = 0;
     for (user, query) in [
-        (bob, format!("query {{ history(user: \"bob\", last: 5) {{ edges {{ cursor node {{ block {{ blockNum blockTime }} {ACTIVITY} }} }} pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }} }} headBlock }}")),
-        (bob, format!("{{ history(user: \"bob\", tokenId: {token}, first: 1) {{ edges {{ cursor node {{ memo }} }} pageInfo {{ hasNextPage }} }} }}")),
-        (bob, format!("{{ m0: history(user: \"bob\", tokenId: {token}, trustee: \"bob\", beneficiary: \"bob\", kind: 0, tag: \"0\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }} }}")),
-        (alice, format!("{{ history(user: \"alice\", tokenId: {token}, withoutTrustee: \"bob\", withoutKind: 16, last: 3) {{ edges {{ node {{ amount memo }} }} }} }}")),
+        (bob, format!("query {{ history(user: \"bob\", last: 5) {{ edges {{ cursor node {{ {MOVES} }} }} pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }} }} headBlock }}")),
+        (bob, format!("{{ history(user: \"bob\", tokenId: {token}, first: 1) {{ edges {{ cursor node {{ transfer {{ memo }} }} }} pageInfo {{ hasNextPage }} }} }}")),
+        (bob, format!("{{ m0: history(user: \"bob\", tokenId: {token}, last: 1) {{ edges {{ node {{ transfer {{ to memo }} }} }} }} }}")),
+        (alice, format!("{{ history(user: \"alice\", tokenId: {token}, last: 3) {{ edges {{ node {{ seq transfer {{ amount memo }} change {{ what whatName value by }} }} }} }} }}")),
     ] {
         let (as_text, as_pql) = (text(user, &query), pql(user, &query));
         assert!(as_pql.get("errors").is_none(), "{query}: {as_pql}");
@@ -2264,16 +2497,31 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(
         asked += 1;
     }
     assert_eq!(asked, 4);
-    let seen = pql(bob, &format!("{{ history(user: \"bob\", last: 5) {{ edges {{ cursor node {{ block {{ blockNum blockTime }} {ACTIVITY} }} }} pageInfo {{ hasPreviousPage }} }} }}"));
+    let answered = pql(bob, &format!("{{ history(user: \"bob\", last: 5) {{ edges {{ cursor node {{ {MOVES} }} }} pageInfo {{ hasPreviousPage }} }} }}"));
+    // (As it was answered: newest first.)
+    let newest_first: Vec<u64> = answered["data"]["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| digits(&edge["cursor"]).parse().unwrap())
+        .collect();
+    assert!(
+        newest_first.windows(2).all(|pair| pair[0] > pair[1]),
+        "{answered}"
+    );
+    let seen = flat(answered);
     let edges = seen["data"]["history"]["edges"].as_array().unwrap();
     assert!(edges.len() >= 2, "{seen}");
     let first = &edges[0];
+    // A CURSOR IS THE ENTRY'S NUMBER: its digits in text, the same as the
+    // node's `seq`.
     assert!(
         first["cursor"]
             .as_str()
             .is_some_and(|cursor| cursor.parse::<u64>().is_ok()),
         "{seen}"
     );
+    assert_eq!(first["cursor"], first["node"]["seq"], "{seen}");
     assert_eq!(first["node"]["memo"], "first", "{seen}");
     assert_eq!(
         (
@@ -2288,26 +2536,31 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(
         ),
         "{seen}"
     );
-    assert!(
-        first["node"]["block"]["blockNum"]
-            .as_u64()
-            .is_some_and(|n| n > 0),
-        "{seen}"
-    );
-    // A time is RFC 3339 text, as a page reads it.
-    let time = first["node"]["block"]["blockTime"]
+    // A time is RFC 3339 text, as a page reads it: the time of the
+    // transfer's block, which is the high half of its number.
+    let time = first["node"]["time"]
         .as_str()
         .unwrap_or_else(|| panic!("{seen}"));
     assert!(
         time.len() >= 20 && time.as_bytes()[10] == b'T' && time.ends_with('Z'),
         "{time}"
     );
+    let seconds = Seq(digits(&first["node"]["seq"]).parse().unwrap()).seconds();
+    assert_eq!(time, BlockTime::from_ticks(seconds).to_string(), "{seen}");
     // A page back from a cursor: what comes before it.
     let before = edges[1]["cursor"].as_str().unwrap();
     let back = pql(bob, &format!("{{ history(user: \"bob\", last: 1, before: \"{before}\") {{ edges {{ cursor }} pageInfo {{ hasPreviousPage hasNextPage }} }} }}"));
     assert_eq!(
         back["data"]["history"]["edges"][0]["cursor"], first["cursor"],
         "{back}"
+    );
+    // A cursor that is no number does not compile into a query: refused,
+    // and nothing answered.
+    let bad = "{ history(user: \"bob\", last: 1, before: \"nope\") { edges { cursor } } }";
+    let answer = text(bob, bad);
+    assert!(
+        answer["errors"][0]["message"].is_string() && answer["data"]["history"].is_null(),
+        "{answer}"
     );
     // The same refusals there: another account's history, and a whole
     // token's history for a token that was not created to show it.
@@ -2352,7 +2605,12 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(
         "tokenHistory(",
         "headBlock",
         "history(",
-        "type ActivityWithBlockContext",
+        "type Activity ",
+        "type Transfer ",
+        "ActivityConnectionBySeq",
+        "scalar Seq",
+        "transfer(",
+        "transfers(",
         // The list form of each field that reads one thing by its key.
         "addresses(",
         "tokensStats(",
@@ -2477,16 +2735,11 @@ mod footprint {
     /// Places in the code that can grow the memory (`memory.grow`). To
     /// become 0: then the module cannot grow, by construction.
     pub const GROW_SITES: usize = 1;
-    /// Bytes of data, which is copied into memory at every start (22,513
-    /// on arm64 and 22,635 on x86 when the limit was set).
-    ///
-    /// THE WASM'S SIZE IS NOT LIMITED (the owner, 2026-12-06: "size guard
-    /// can be removed for .wasm size"): code may grow, memory may not. The
-    /// test still prints the bytes of code and of the whole module, so
-    /// that the numbers stay in sight. (They were limited to 220,000 and
-    /// 244,000 until issuer overrides and cancelling took the code to
-    /// 248,774 and the module to 272,721.)
-    pub const DATA: usize = 23_000;
+    // THE BYTES OF DATA ARE NOT LIMITED (the owner removed the limit of
+    // 23,000 bytes, 2026-12-18), NOR IS THE WASM'S SIZE (the owner,
+    // 2026-12-06: "size guard can be removed for .wasm size"). The test
+    // prints the bytes of data, of code and of the whole module, so that
+    // the numbers stay in sight.
 }
 
 /// The wasm of this service as it is installed on the chain: the bytes that
@@ -2590,11 +2843,6 @@ fn the_action_service_uses_no_more_memory_than_it_did(
         "{grow_sites} places in the service can grow its memory; there were {}",
         footprint::GROW_SITES
     );
-    assert!(
-        data <= footprint::DATA,
-        "the service's data is {data} bytes; the limit is {}",
-        footprint::DATA
-    );
     Ok(())
 }
 
@@ -2626,13 +2874,6 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(
         reply
             .get("errors")
             .is_some_and(|e| e.to_string().contains(words))
-    };
-    let failed = |r: ChainEmptyResult, words: &str| {
-        let error = r.trace.error_text();
-        assert!(
-            error.as_deref().is_some_and(|e| e.contains(words)),
-            "{error:?}, expected {words}"
-        );
     };
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
@@ -2808,6 +3049,35 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(
         .iter()
         .all(|row| row.token == seen));
 
+    // THE ISSUER'S LIST OF EVERY TRANSFER OF ITS TOKEN is kept only from
+    // the moment its issuer turns it on (`setHistory`), and only for a
+    // token created to let its issuer see all. Until then `tokenHistory`
+    // is refused, in words that say how to turn it on.
+    let token_history = |user: AccountNumber, token: u32| {
+        ask(user, &format!("tokenHistory(user: \"{user}\", tokenId: {token}, last: 20) {{ edges {{ node {{ seq transfer {{ memo }} change {{ whatName }} }} }} }}"))
+    };
+    assert!(refused(
+        &token_history(alice, seen),
+        "this token keeps no history for its issuer: its issuer turns that on with setHistory"
+    ));
+    failed(
+        a.setHistory(unseen, true),
+        "only a token created to let its issuer see all keeps a history for its issuer",
+    );
+    failed(
+        b.setHistory(seen, true),
+        "only the token's owner may do this",
+    );
+    failed(
+        a.setTokenConf(seen, TokenSettings::KEEPS_HISTORY),
+        "this setting is turned on and off with setHistory",
+    );
+    a.setHistory(seen, true).get()?;
+    assert_eq!(
+        a.getToken(seen).get()?.unwrap().flags,
+        TokenSettings::ISSUER_SEES_ALL | TokenSettings::KEEPS_HISTORY
+    );
+
     // A movement between bob and carol, in each token. Alice is a party
     // of neither.
     for token in [unseen, seen] {
@@ -2860,33 +3130,56 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(
             "the acceptance, token {token}"
         );
     }
-    // The stored history: the issuer of the token that sees all reads
-    // all of it; of the other it is refused, though the events exist.
-    let history = |user: AccountNumber, token: u32| {
-        ask(user, &format!("tokenHistory(user: \"{user}\", tokenId: {token}, last: 20) {{ edges {{ node {{ memo }} }} }}"))
-    };
-    let all = history(alice, seen);
+    // THE TOKEN'S HISTORY: the issuer of the token that sees all reads
+    // every entry made SINCE IT TURNED THE HISTORY ON, whoever's: the
+    // change that turned it on, carol's acceptance is no entry, and the
+    // movement between bob and carol, of which alice is no party.
+    // Nothing from before (the 100 minted, the 30 sent to bob).
+    let all = token_history(alice, seen);
     assert!(all.get("errors").is_none(), "{all}");
-    let memos: Vec<&str> = all["data"]["tokenHistory"]["edges"]
+    let listed: Vec<String> = all["data"]["tokenHistory"]["edges"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|e| e["node"]["memo"].as_str())
+        .map(|e| match e["node"]["transfer"]["memo"].as_str() {
+            Some(memo) => format!("transfer:{memo}"),
+            None => format!(
+                "change:{}",
+                e["node"]["change"]["whatName"].as_str().unwrap()
+            ),
+        })
         .collect();
-    assert!(memos.contains(&"between us"), "{all}");
+    // (Newest first.)
+    assert_eq!(listed, ["transfer:between us", "change:historyOn"], "{all}");
     assert!(refused(
-        &history(alice, unseen),
+        &token_history(alice, unseen),
         "created to let its issuer see all"
     ));
     assert!(refused(
-        &history(bob, seen),
+        &token_history(bob, seen),
         "created to let its issuer see all"
     ));
+    // Turned off: refused again, and what was listed stays (it is read
+    // again when the history is turned back on, with the two changes).
+    a.setHistory(seen, false).get()?;
+    assert!(refused(
+        &token_history(alice, seen),
+        "this token keeps no history for its issuer"
+    ));
+    a.setHistory(seen, true).get()?;
+    let again = token_history(alice, seen);
+    assert_eq!(
+        again["data"]["tokenHistory"]["edges"]
+            .as_array()
+            .map(Vec::len),
+        Some(4),
+        "{again}"
+    );
     // (Bob reads that movement in his own history, of either token.)
     let own = ask(
         bob,
         &format!(
-            "history(user: \"bob\", tokenId: {unseen}, last: 5) {{ edges {{ node {{ memo }} }} }}"
+            "history(user: \"bob\", tokenId: {unseen}, last: 5) {{ edges {{ node {{ transfer {{ memo }} }} }} }}"
         ),
     );
     assert!(own.to_string().contains("between us"), "{own}");
@@ -2970,12 +3263,13 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(
     Ok(())
 }
 
-// One account's activity: the movements in and out of ONE address of a
-// token, read from the index of addresses the package declares at install.
-// It is told to the address's trustee and its beneficiary, and to nobody
-// else; and it is never the account's other movements gone through.
+// One address's activity: the movements in and out of ONE address of a
+// token are in the history of each of its two accounts, with both
+// addresses whole (kind and tag, a tag above 2^63 exactly), and in
+// nobody else's. `history` itself takes no address: a page keeps the
+// rows of the address it shows.
 #[psibase::test_case(packages("Tokens"))]
-fn one_accounts_activity_is_read_by_its_address(
+fn one_addresss_movements_are_in_its_accounts_history_and_no_one_elses(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
@@ -3092,19 +3386,12 @@ fn one_accounts_activity_is_read_by_its_address(
 
     let ask = |asker: AccountNumber, args: &str| -> serde_json::Value {
         let login = chain.login(asker, Wrapper::SERVICE).unwrap();
-        let query = format!("query {{ history({args}) {{ edges {{ node {{ memo }} }} }} }}");
-        chain
-            .graphql_auth(Wrapper::SERVICE, &query, &login)
-            .unwrap()
-    };
-    let memos = |reply: &serde_json::Value| -> Vec<String> {
-        assert!(reply.get("errors").is_none(), "refused: {reply}");
-        reply["data"]["history"]["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["node"]["memo"].as_str().unwrap().to_string())
-            .collect()
+        let query = format!("query {{ history({args}) {{ edges {{ node {{ {MOVES} }} }} }} }}");
+        flat(
+            chain
+                .graphql_auth(Wrapper::SERVICE, &query, &login)
+                .unwrap(),
+        )
     };
     let refused = |reply: &serde_json::Value| {
         reply["errors"][0]["message"]
@@ -3112,111 +3399,109 @@ fn one_accounts_activity_is_read_by_its_address(
             .unwrap_or_default()
             .to_string()
     };
+    // THE MOVEMENTS OF ONE ADDRESS, out of an account's history of the
+    // token: the entries whose source or destination is that address
+    // (trustee, beneficiary, kind and tag, all four), oldest first.
+    let of = |reply: &serde_json::Value, trustee: &str, beneficiary: &str, kind: u8, tag: Tag| {
+        assert!(reply.get("errors").is_none(), "refused: {reply}");
+        let at = |node: &serde_json::Value, t: &str, b: &str, k: &str, g: &str| {
+            node[t] == trustee
+                && node[b] == beneficiary
+                && node[k].as_u64() == Some(kind as u64)
+                && tag_of(&node[g]) == tag
+        };
+        reply["data"]["history"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["node"])
+            .filter(|node| {
+                at(node, "a", "b", "fromKind", "fromTag") || at(node, "c", "d", "toKind", "toTag")
+            })
+            .cloned()
+            .collect::<Vec<serde_json::Value>>()
+    };
+    let memos = |rows: &[serde_json::Value]| -> Vec<String> {
+        rows.iter()
+            .map(|node| node["memo"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let hers = ask(
+        alice,
+        &format!(r#"user: "alice", tokenId: {token}, last: 50"#),
+    );
 
     // The account she named: its three movements and no other of hers.
-    // (A tag in a query written as text: its decimal digits, in quotes
-    // so that one above 2^53 is read exactly.)
-    let hers = format!(
-        r#"user: "alice", tokenId: {token}, kind: {}, tag: "{}", last: 25"#,
-        kind::FIRST_FREE,
-        tag.0
-    );
-    assert_eq!(memos(&ask(alice, &hers)), ["save", "save more", "take out"]);
-    // THE ONE SHE NUMBERED ABOVE 2^63 IS FOUND BY ITS TAG, AND ITS TAG IS
-    // READ BACK EXACTLY (the stored history is read through SQLite, which
-    // has no unsigned 64-bit number: the stored column is the tag's bits
-    // as a signed one).
-    let login = chain.login(alice, Wrapper::SERVICE)?;
-    let reply: serde_json::Value = chain.graphql_auth(
-        Wrapper::SERVICE,
-        &format!(
-            r#"query {{ history(user: "alice", tokenId: {token}, kind: {}, tag: "{}", last: 25) {{ edges {{ node {{ memo fromTag toTag }} }} }} }}"#,
-            kind::FIRST_FREE,
-            high.0
-        ),
-        &login,
-    )?;
-    assert!(reply.get("errors").is_none(), "{reply}");
-    let found: Vec<(String, Tag, Tag)> = reply["data"]["history"]["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            let node = &e["node"];
-            (
-                node["memo"].as_str().unwrap().to_string(),
-                tag_of(&node["fromTag"]),
-                tag_of(&node["toTag"]),
-            )
-        })
-        .collect();
-    assert_eq!(found, [("numbered".to_string(), Tag::NONE, high)]);
-    // In an answer written as text a tag is its decimal digits, all of
-    // them (the node's text door writes a 64-bit number bare; psio's
-    // interoperable JSON puts one this large in quotes).
     assert_eq!(
-        reply["data"]["history"]["edges"][0]["node"]["toTag"]
-            .to_string()
-            .trim_matches('"'),
+        memos(&of(&hers, "alice", "alice", kind::FIRST_FREE, tag)),
+        ["save", "save more", "take out"]
+    );
+    // THE ONE SHE NUMBERED ABOVE 2^63: ITS TAG IS READ BACK EXACTLY.
+    let found = of(&hers, "alice", "alice", kind::FIRST_FREE, high);
+    assert_eq!(memos(&found), ["numbered"]);
+    assert_eq!(
+        (tag_of(&found[0]["fromTag"]), tag_of(&found[0]["toTag"])),
+        (Tag::NONE, high)
+    );
+    // In an answer written as text a tag is its decimal digits, all of
+    // them.
+    assert_eq!(
+        found[0]["toTag"].to_string().trim_matches('"'),
         "17293822569102704647"
     );
-    // A TAG OF 0 IS NO TAG, as none named is: her own balance either way.
-    let none_named = format!(r#"user: "alice", tokenId: {token}, kind: 0, last: 25"#);
-    let zero = format!(r#"user: "alice", tokenId: {token}, kind: 0, tag: "0", last: 25"#);
-    assert_eq!(memos(&ask(alice, &zero)), memos(&ask(alice, &none_named)));
     // Her own balance: what left it and what came to it, the mint among them.
-    let own_balance = format!(r#"user: "alice", tokenId: {token}, kind: 0, last: 25"#);
     assert_eq!(
-        memos(&ask(alice, &own_balance)),
+        memos(&of(&hers, "alice", "alice", 0, Tag::NONE)),
         ["", "to bob", "save", "save more", "take out", "numbered"]
     );
-    // What bob keeps for her: asked by her, and asked by bob as its trustee.
-    let for_her = format!(
-        r#"user: "alice", tokenId: {token}, trustee: "bob", kind: {}, last: 25"#,
-        kind::FIRST_FREE
-    );
-    assert_eq!(memos(&ask(alice, &for_her)), ["kept for alice"]);
-    let by_trustee = format!(
-        r#"user: "bob", tokenId: {token}, beneficiary: "alice", kind: {}, last: 25"#,
-        kind::FIRST_FREE
-    );
-    assert_eq!(memos(&ask(bob, &by_trustee)), ["kept for alice"]);
-    // A page of one is the newest, as for the whole history.
+    // What bob keeps for her is in her history, and in bob's as its trustee.
     assert_eq!(
-        memos(&ask(alice, &hers.replace("last: 25", "last: 1"))),
-        ["take out"]
+        memos(&of(&hers, "bob", "alice", kind::FIRST_FREE, Tag::NONE)),
+        ["kept for alice"]
     );
+    let his = ask(bob, &format!(r#"user: "bob", tokenId: {token}, last: 50"#));
+    assert_eq!(
+        memos(&of(&his, "bob", "alice", kind::FIRST_FREE, Tag::NONE)),
+        ["kept for alice"]
+    );
+    // And nothing of hers that he is no party of.
+    assert!(of(&his, "alice", "alice", kind::FIRST_FREE, tag).is_empty());
 
-    // Nobody else: carol is neither of the address's two accounts, whether
-    // she asks as herself or names another user.
-    let as_carol = format!(
-        r#"user: "carol", tokenId: {token}, trustee: "bob", beneficiary: "alice", kind: {}, last: 25"#,
-        kind::FIRST_FREE
+    // Nobody else: carol has no entry of it, and is refused alice's history.
+    let hers_too = ask(
+        carol,
+        &format!(r#"user: "carol", tokenId: {token}, last: 50"#),
     );
     assert!(
-        refused(&ask(carol, &as_carol)).starts_with("permission denied"),
-        "{}",
-        ask(carol, &as_carol)
+        hers_too["data"]["history"]["edges"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "{hers_too}"
+    );
+    let as_alice = ask(
+        carol,
+        &format!(r#"user: "alice", tokenId: {token}, last: 50"#),
     );
     assert!(
-        refused(&ask(carol, &hers)).starts_with("permission denied"),
-        "{}",
-        ask(carol, &hers)
+        refused(&as_alice).starts_with("permission denied"),
+        "{as_alice}"
     );
-    // An address is of one token.
-    let no_token = format!(
-        r#"user: "alice", kind: {}, tag: "{}", last: 25"#,
-        kind::FIRST_FREE,
-        tag.0
-    );
-    assert!(refused(&ask(alice, &no_token)).contains("give `tokenId`"));
-    // A tag in a query is a number: not a name, not hex.
-    for word in ["savings", "ff"] {
-        let named = format!(
-            r#"user: "alice", tokenId: {token}, kind: {}, tag: "{word}", last: 25"#,
-            kind::FIRST_FREE
+    // `history` TAKES NO ADDRESS AND NO FILTER: the arguments are not the
+    // schema's, and a query that gives one is refused whole.
+    for gone in [
+        r#"address: {trustee: "alice", beneficiary: "alice", kind: 0, tag: "0"}"#,
+        r#"withoutTrustee: "bob""#,
+        "withoutKind: 16",
+        "kind: 0",
+    ] {
+        let reply = ask(
+            alice,
+            &format!(r#"user: "alice", tokenId: {token}, {gone}, last: 5"#),
         );
-        assert!(!refused(&ask(alice, &named)).is_empty(), "{word}");
+        assert!(
+            !refused(&reply).is_empty() && reply["data"]["history"].is_null(),
+            "{gone}: {reply}"
+        );
     }
     Ok(())
 }
@@ -3269,7 +3554,7 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
             Terms::NONE,
         )
     };
-    let proven = |result: ChainEmptyResult| -> usize {
+    let proven = |result: ChainResult<Seq>| -> usize {
         assert!(result.trace.error.is_none(), "{:?}", result.trace.error);
         merkle_events(&result.trace)
     };
@@ -3355,15 +3640,18 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     Ok(())
 }
 
-/// MEMO AND DATA ARE IN NO ROW, of any table in any database this service
-/// writes. A transfer that waits, one that opens an escrow, one that
-/// lands, a mint and a burn each carry a marker memo and marker data;
-/// every row of every table is then searched for both. They are in the
-/// history events, and a transfer that waits and is accepted is two of
-/// those, each with its own memo, found together by the address of its
-/// temporary escrow.
+/// MEMO AND DATA ARE IN THE TRANSFER'S LOG ROW AND IN NO OTHER ROW, of any
+/// table in any database this service writes. A transfer that waits, one
+/// that opens an escrow, one that lands, a mint and a burn each carry a
+/// marker memo and marker data; every row this service has, in the main
+/// state and in the write-only database, is then searched for both: they
+/// are in the rows of the log (`crate::history`, table 100), once for
+/// each transfer, and nowhere else. A transfer that waits and is
+/// accepted is two entries, each with its own memo: the waiting row
+/// reads the first by its tag (`AddressRow.transfer`), and the entry
+/// that ends it names the one that sent it (`Transfer.waited`).
 #[psibase::test_case(packages("Tokens"))]
-fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(
+fn memo_and_data_are_in_the_log_row_and_in_no_other(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
@@ -3425,68 +3713,57 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(
     .get()?;
     a.burn(token, 5.into(), mark()).get()?;
 
-    // Every row of every table, as its stored value.
-    let mut stored: Vec<Vec<u8>> = Vec::new();
-    stored.extend(
-        chain
-            .open::<_, SettingsTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
+    // EVERY ROW THIS SERVICE HAS, in the main state and in the write-only
+    // database, by its key: the log's rows (table 100) apart from all
+    // the others.
+    let own = psio::to_key(&Wrapper::SERVICE);
+    let log_table = psio::to_key(&(Wrapper::SERVICE, 100u16));
+    let (mut log_rows, mut other_rows): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
+    for db in [DbId::Service, DbId::WriteOnly] {
+        for (key, _) in chain.database_rows(db) {
+            if !key.starts_with(&own) {
+                continue;
+            }
+            let mut row = chain.kv_get_bytes(db, &key).unwrap();
+            // (The key too: nothing of a memo is in a key.)
+            row.extend_from_slice(&key);
+            if db == DbId::Service && key.starts_with(&log_table) {
+                log_rows.push(row);
+            } else {
+                other_rows.push(row);
+            }
+        }
+    }
+    let has = |row: &[u8], marker: &[u8]| row.windows(marker.len()).any(|w| w == marker);
+    assert!(
+        other_rows.len() >= 20,
+        "only {} rows were read",
+        other_rows.len()
     );
-    stored.extend(
-        chain
-            .open::<_, TokenTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
-    );
-    stored.extend(
-        chain
-            .open::<_, IconTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
-    );
-    stored.extend(
-        chain
-            .open::<_, AddressTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
-    );
-    stored.extend(
-        chain
-            .open::<_, OfferTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
-    );
-    stored.extend(
-        chain
-            .open::<_, ByTrusteeTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
-    );
-    stored.extend(
-        chain
-            .open::<_, HolderTable>()
-            .get_index_pk()
-            .iter()
-            .map(|row| psio::to_pssz(&row)),
-    );
-    assert!(stored.len() >= 8, "only {} rows were read", stored.len());
-    for row in &stored {
+    for row in &other_rows {
+        assert!(!has(row, MARK.as_bytes()), "a row holds the memo: {row:?}");
         assert!(
-            !row.windows(MARK.len()).any(|w| w == MARK.as_bytes()),
-            "a row holds the memo: {row:?}"
-        );
-        assert!(
-            !row.windows(16).any(|w| w == b"MARKER-DATA-91c2"),
+            !has(row, b"MARKER-DATA-91c2"),
             "a row holds the data: {row:?}"
         );
     }
+    // IN THE LOG: the memo once for each of the five movements (the mint,
+    // the three transfers, the burn), the data once for each of the three
+    // transfers that carried it.
+    assert_eq!(
+        log_rows
+            .iter()
+            .filter(|row| has(row, MARK.as_bytes()))
+            .count(),
+        5
+    );
+    assert_eq!(
+        log_rows
+            .iter()
+            .filter(|row| has(row, b"MARKER-DATA-91c2"))
+            .count(),
+        3
+    );
     // The waiting row is there, and is ten bytes of value beside its key.
     let waiting = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
@@ -3495,6 +3772,46 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(
         (30, terms::WAITING, 0)
     );
     let tag = Tag(waiting[0].tag);
+
+    // THE WAITING ROW READS ITS TRANSFER BY ITS TAG, which is the
+    // transfer's number: the sender's memo and data, for the receiver.
+    let login = chain.login(bob, Wrapper::SERVICE)?;
+    let rows: serde_json::Value = chain.graphql_auth(
+        Wrapper::SERVICE,
+        r#"query { mine(user: "bob") { edges { node { kind tag amount transfer { seq memo data by } } } } }"#,
+        &login,
+    )?;
+    assert!(rows.get("errors").is_none(), "{rows}");
+    let nodes: Vec<&serde_json::Value> = rows["data"]["mine"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| &edge["node"])
+        .collect();
+    let waits: Vec<&&serde_json::Value> = nodes
+        .iter()
+        .filter(|node| node["kind"].as_u64() == Some(kind::WAITING as u64))
+        .collect();
+    assert_eq!(waits.len(), 1, "{rows}");
+    let sent = &waits[0]["transfer"];
+    assert_eq!(
+        (
+            tag_of(&sent["seq"]),
+            sent["memo"].as_str(),
+            sent["by"].as_str()
+        ),
+        (tag, Some(MARK), Some("alice")),
+        "{rows}"
+    );
+    assert_eq!(bytes_of(&sent["data"]), data, "{rows}");
+    // (A row of another kind names no transfer.)
+    assert!(
+        nodes
+            .iter()
+            .filter(|node| node["kind"].as_u64() != Some(kind::WAITING as u64))
+            .all(|node| node["transfer"].is_null()),
+        "{rows}"
+    );
 
     // Bob accepts, with a memo of his own.
     let escrow = Address {
@@ -3517,26 +3834,46 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(
     chain.finish_block();
 
     // THE LINK: the activity of the temporary escrow's address is the two
-    // events of the one waiting transfer, each with its own memo, and the
-    // sender's data is in the first.
+    // entries of the one waiting transfer, each with its own memo; the
+    // sender's data is in the first; and the second NAMES the first
+    // (`waited`: the entry whose number is the tag of the address it left).
     let login = chain.login(bob, Wrapper::SERVICE)?;
     let query = format!(
-        r#"query {{ history(user: "bob", tokenId: {token}, trustee: "alice", kind: 1, tag: "{}", last: 25) {{ edges {{ node {{ a b c d fromKind toKind fromTag toTag amount flags memo data }} }} }} }}"#,
-        tag.0
+        r#"query {{ history(user: "bob", tokenId: {token}, last: 25) {{ edges {{ node {{ seq transfer {{ time tokenId from to amount flags memo data by waited {{ seq memo by }} }} }} }} }} }}"#
     );
     let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &query, &login)?;
     assert!(reply.get("errors").is_none(), "{reply}");
+    let reply = flat(reply);
+    // (Of bob's history of the token, the entries in and out of the
+    // temporary escrow: the address whose kind is 1 and whose tag is the
+    // transfer's number.)
     let events: Vec<&serde_json::Value> = reply["data"]["history"]["edges"]
         .as_array()
         .unwrap()
         .iter()
         .map(|edge| &edge["node"])
+        .filter(|node| {
+            (node["toKind"].as_u64() == Some(1) && tag_of(&node["toTag"]) == tag)
+                || (node["fromKind"].as_u64() == Some(1) && tag_of(&node["fromTag"]) == tag)
+        })
         .collect();
     assert_eq!(events.len(), 2, "{reply}");
     let (sent, accepted) = (events[0], events[1]);
     assert_eq!(
         (sent["memo"].as_str(), accepted["memo"].as_str()),
         (Some(MARK), Some("received, thanks"))
+    );
+    // (The transfer that waits is named by its own number.)
+    assert_eq!(tag_of(&sent["seq"]), tag);
+    assert!(sent["waited"].is_null(), "{sent}");
+    assert_eq!(
+        (
+            tag_of(&accepted["waited"]["seq"]),
+            accepted["waited"]["memo"].as_str(),
+            accepted["waited"]["by"].as_str()
+        ),
+        (tag, Some(MARK), Some("alice")),
+        "{accepted}"
     );
     assert_eq!(bytes_of(&sent["data"]), data, "{sent}");
     assert_eq!(
@@ -3574,88 +3911,17 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(
         (Some("bob"), Some("bob"), Some(0))
     );
     assert_eq!(sent["flags"].as_u64(), Some(flag::PROVE as u64));
-    // WHAT A TRUSTEE DID BY ITSELF with what it holds for the account under
-    // one kind is left out of the account's history when asked (how a
-    // wallet hides a billing service's charges): carol holds 20 of
-    // kind 31 for bob on her offer and takes 3 of it into her own
-    // balance. (Given as a parameter the kind matched nothing, and the
-    // charges were listed: the wallet's history had two entries too many.)
-    let c = Wrapper::push_from(&chain, carol);
-    c.setOffer(
-        token,
-        Kind(31),
-        Some(Terms(
-            terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO,
-        )),
-    )
-    .get()?;
-    let prepaid = Address {
-        trustee: carol,
-        beneficiary: bob,
-        kind: Kind(31),
-        tag: Tag::NONE,
-    };
-    b.transfer(
-        token,
-        Address::own(bob),
-        prepaid.clone(),
-        20.into(),
-        Memo::new("prepaid".into()).unwrap(),
-        vec![],
-        TransferFlags::NONE,
-        Terms::NONE,
-    )
-    .get()?;
-    c.transfer(
-        token,
-        prepaid,
-        Address::own(carol),
-        3.into(),
-        Memo::new("charge".into()).unwrap(),
-        vec![],
-        TransferFlags::NONE,
-        Terms::NONE,
-    )
-    .get()?;
-    chain.finish_block();
-    let login = chain.login(bob, Wrapper::SERVICE)?;
-    let memos = |args: &str| -> Vec<String> {
-        let query = format!(
-            r#"query {{ history(user: "bob", tokenId: {token}{args}, last: 25) {{ edges {{ node {{ memo }} }} }} }}"#
-        );
-        let reply: serde_json::Value = chain
-            .graphql_auth(Wrapper::SERVICE, &query, &login)
-            .unwrap();
-        assert!(reply.get("errors").is_none(), "{reply}");
-        reply["data"]["history"]["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["node"]["memo"].as_str().unwrap().to_string())
-            .collect()
-    };
-    let all = memos("");
-    assert!(
-        all.contains(&"charge".to_string()) && all.contains(&"prepaid".to_string()),
-        "{all:?}"
-    );
-    let quiet = memos(r#", withoutTrustee: "carol", withoutKind: 31"#);
-    assert!(
-        !quiet.contains(&"charge".to_string()),
-        "the trustee's own use is listed: {quiet:?}"
-    );
-    // What the account paid in itself is always there.
-    assert!(quiet.contains(&"prepaid".to_string()), "{quiet:?}");
-    assert_eq!(quiet.len() + 1, all.len());
-
     // A mint and a burn are entries like any other: out of unissued,
     // into retired.
     let login = chain.login(alice, Wrapper::SERVICE)?;
     let reply: serde_json::Value = chain.graphql_auth(
         Wrapper::SERVICE,
-        r#"query { history(user: "alice", last: 25) { edges { node { fromKind toKind amount memo } } } }"#,
+        &format!(
+            r#"query {{ history(user: "alice", last: 50) {{ edges {{ node {{ {MOVES} }} }} }} }}"#
+        ),
         &login,
     )?;
+    let reply = flat(reply);
     let kinds: Vec<(u64, u64)> = reply["data"]["history"]["edges"]
         .as_array()
         .unwrap()
@@ -3672,6 +3938,10 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(
     Ok(())
 }
 
+/// WHAT A TRANSFER STORES, AND IS BILLED: its address rows as before, and
+/// its entry in the history log, which is in the main state and paid by
+/// the transaction that makes the transfer: 5 rows of 211 bytes, billed
+/// 316, for a plain transfer between two own balances.
 #[psibase::test_case(packages("Tokens"))]
 fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let alice = account!("alice");
@@ -3699,7 +3969,7 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     // curve over its key and value, gofractally/psibase#2509; and there
     // is no breakdown by write, the node counts and calls nobody).
     let mut used: Vec<(String, i64)> = Vec::new();
-    let mut note = |what: &str, result: ChainEmptyResult| -> Result<(), psibase::Error> {
+    let mut note = |what: &str, result: ChainResult<Seq>| -> Result<(), psibase::Error> {
         result.get()?;
         println!("{what}:\n{}", chain.trace_disk_usage(&result.trace));
         let stored = result.trace.storage_settled().expect("settled").user;
@@ -3794,6 +4064,67 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
             Terms::NONE,
         ),
     )?;
+    // A PLAIN TRANSFER, between two own balances that both exist, with no
+    // memo and no data: no address row is made or removed, so all it
+    // stores is its LOG ENTRY. Counted here row by row, in the service's
+    // own rows of the main state and of the write-only database.
+    Wrapper::push_from(&chain, bob)
+        .setState(token, State::Accept as u8)
+        .get()?;
+    let own = psio::to_key(&Wrapper::SERVICE);
+    let rows_of = |db: DbId| -> BTreeMap<Vec<u8>, usize> {
+        chain
+            .database_rows(db)
+            .into_iter()
+            .filter(|(key, _)| key.starts_with(&own))
+            .collect()
+    };
+    let (main_before, display_before) = (rows_of(DbId::Service), rows_of(DbId::WriteOnly));
+    note(
+        "plain",
+        a.transfer(
+            token,
+            Address::own(alice),
+            Address::own(bob),
+            7.into(),
+            memo(""),
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        ),
+    )?;
+    let (main_after, display_after) = (rows_of(DbId::Service), rows_of(DbId::WriteOnly));
+    let new: Vec<(usize, usize)> = main_after
+        .iter()
+        .filter(|(key, _)| !main_before.contains_key(*key))
+        .map(|(key, value)| (key.len(), *value))
+        .collect();
+    let (rows, bytes) = (
+        new.len(),
+        new.iter().map(|(key, value)| key + value).sum::<usize>(),
+    );
+    let billed: u64 = new
+        .iter()
+        .map(|(key, value)| psibase::storage_cost(*key as u64, *value as u64))
+        .sum();
+    println!(
+        "MEASURE transfer what=\"plain, two own balances, no memo, no data\" rows={rows} bytes={bytes} billed={billed} keys_values={new:?}"
+    );
+    // THE LOG ROW (key 19, the packed transfer 76) AND ITS FOUR INDEX
+    // ENTRIES (each party's: key 27 and key 31, no value): 5 rows, 211
+    // bytes, billed 142 + 2 x 41 + 2 x 46 = 316.
+    let mut shape = new.clone();
+    shape.sort_unstable();
+    assert_eq!(shape, [(19, 76), (27, 0), (27, 0), (31, 0), (31, 0)]);
+    assert_eq!((rows, bytes, billed), (5, 211, 316));
+    // No row of the main state went, none changed its size, and the
+    // write-only database is as it was.
+    assert_eq!(main_after.len(), main_before.len() + 5);
+    assert!(main_before
+        .iter()
+        .all(|(key, value)| main_after.get(key) == Some(value)));
+    assert_eq!(display_after, display_before);
+
     // An address row is 80 bytes with its key, whatever the address: a
     // stored key of 40 (the table's prefix, 10; the index, 1; beneficiary,
     // token, trustee, kind and tag, 29) and a value of 40. That is
@@ -3803,19 +4134,32 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     // part of the objective net, not charged.)
     let row = psibase::storage_cost(40, 40) as i64;
     assert_eq!(row, 117);
+    // EVERY TRANSFER ALSO STORES ITS LOG ENTRY, billed to the transaction
+    // that makes it: the log row (a key of 19 and the packed transfer, 76
+    // bytes and its memo) and, for each distinct account of its two
+    // addresses, two index entries (keys of 27 and 31, no value).
+    let entry = |memo: u64, parties: u64| {
+        (psibase::storage_cost(19, 76 + memo)
+            + parties * (psibase::storage_cost(27, 0) + psibase::storage_cost(31, 0)))
+            as i64
+    };
+    assert_eq!(entry(0, 2), 316);
     let was = [
         // The temporary escrow's row. The receiver's row is not written.
-        ("waits", row),
+        ("waits", row + entry(4, 2)),
         // The escrow's row goes; the receiver's balance row is there
         // already (it accepted the token: that is when it was made).
-        ("accepted", -row),
+        ("accepted", -row + entry(0, 2)),
         // Opened under the keeper's offer: the row.
-        ("deposited", row),
+        ("deposited", row + entry(4, 2)),
         // (The keeper's own balance row was made when it accepted.)
-        ("settled", 0),
-        ("row to row", row),
+        ("settled", entry(0, 2)),
+        // (Three accounts: the keeper and the two it holds for.)
+        ("row to row", row + entry(5, 3)),
         // Kept at zero: the row stays; the keeper's balance exists.
-        ("emptied", 0),
+        ("emptied", entry(0, 2)),
+        // What the transaction is billed for a plain transfer.
+        ("plain", 316),
     ];
     assert_eq!(used, was.map(|(what, stored)| (what.to_string(), stored)));
     Ok(())
@@ -4068,10 +4412,6 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     };
     let (from_open, from_closed, unnamed) = (create(bridge)?, create(bridge)?, create(bridge)?);
     let (alices, own, stray) = (create(alice)?, create(alice)?, create(alice)?);
-    let refused = |r: ChainEmptyResult, why: &str| {
-        let error = r.trace.error_text().unwrap_or_default();
-        assert!(error.contains(why), "{error:?} is not {why:?}");
-    };
     let name = |text: &str| TokenName::from_exact(text).unwrap();
     let set = |who: AccountNumber, token: u32, name: TokenName| {
         Wrapper::push_from(&chain, who).setName(token, name)
@@ -4134,17 +4474,26 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     assert_eq!(gold, stray + 1, "a refused creation makes no token");
     assert_eq!(a.getNamed(alice, name("usd-savings")).get()?, Some(gold));
 
-    // A NUMBER THAT IS NO NAME'S CODE is kept as it is given (the service
-    // checks only that it is not 0) and is shown as an unnamed token is.
+    // A NUMBER THAT IS NO NAME'S CODE IS REFUSED ON CHAIN, by `setName`
+    // and by `createNamed` (which then makes no token): nothing is stored
+    // for it, and the token can still be named.
     let odd = (1..10_000u64)
         .map(|n| name("gold").value ^ (n << 40))
         .map(TokenName::new)
         .find(|n| n.text().is_none())
         .expect("some number near a name's is no name's");
-    set(alice, stray, odd).get()?;
-    assert_eq!(a.getName(stray).get()?.map(|n| n.name), Some(odd));
-    assert_eq!(a.getNamed(alice, odd).get()?, Some(stray));
-    refused(set(alice, stray, name("silver")), "named already");
+    refused(set(alice, stray, odd), "not a token name");
+    assert!(born(alice, odd)
+        .trace
+        .error_text()
+        .is_some_and(|e| e.contains("not a token name")));
+    assert_eq!(a.getName(stray).get()?, None);
+    assert_eq!(a.getNamed(alice, odd).get()?, None);
+    assert_eq!(
+        born(alice, name("after-odd")).get()?,
+        gold + 1,
+        "a refused name makes no token"
+    );
 
     let named = |issuer: AccountNumber, text: &str| crate::IssuerName {
         issuer,
@@ -4208,7 +4557,7 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
             line(Some("open-psi"), "alice.open-psi"),
             // Named as its issuer's account: the name alone.
             line(Some("alice"), "alice"),
-            // A number that is no name's code: as an unnamed token.
+            // Refused a number that is no name's code: still unnamed.
             line(None, &format!("alice.#{stray}")),
             line(Some("usd-savings"), "alice.usd-savings"),
         ]
@@ -4530,10 +4879,6 @@ fn a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes(
     let token = a
         .create(Precision::new(2).unwrap(), 1_000_000.into())
         .get()?;
-    let refused = |r: ChainEmptyResult, why: &str| {
-        let error = r.trace.error_text().unwrap_or_default();
-        assert!(error.contains(why), "{error:?} is not {why:?}");
-    };
     let icons = || -> Vec<(u32, PackageHandle)> {
         chain
             .open::<_, IconTable>()
@@ -4743,10 +5088,6 @@ fn the_issuer_allows_denies_and_forgets_a_holder(
         )
         .get()?;
     let open = a.create(two, 1_000.into()).get()?;
-    let refused = |r: ChainEmptyResult, why: &str| {
-        let error = r.trace.error_text().unwrap_or_default();
-        assert!(error.contains(why), "{error:?} is not {why:?}");
-    };
     // What is recorded: the rows of the table, as (token, account, number).
     let rows = || -> Vec<(u32, AccountNumber, u8)> {
         chain
@@ -4918,10 +5259,6 @@ fn a_setting_is_turned_on_by_its_bit_value_as_create_with_takes_it(
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
     let two = Precision::new(2).unwrap();
-    let refused = |r: ChainEmptyResult, why: &str| {
-        let error = r.trace.error_text().unwrap_or_default();
-        assert!(error.contains(why), "{error:?} is not {why:?}");
-    };
     let flags = |token: u32| {
         Wrapper::push(&chain)
             .getToken(token)
@@ -4971,10 +5308,18 @@ fn a_setting_is_turned_on_by_its_bit_value_as_create_with_takes_it(
     // Refused, and nothing changes: no bit; a bit that is no setting
     // (alone, and beside one that is); the setting fixed at creation
     // (alone, and beside one that could be turned on); not the issuer.
-    for none in [0, 8, 32, 64, 128, 8 | 1] {
+    for none in [0, 32, 64, 128, 32 | 1] {
         refused(
             a.setTokenConf(token, TokenSettings(none)),
             "no such setting",
+        );
+    }
+    // (8 is the issuer's history of the token: it goes on and off, with
+    // `setHistory`, and is no right given up.)
+    for history in [8, 8 | 1] {
+        refused(
+            a.setTokenConf(token, TokenSettings(history)),
+            "this setting is turned on and off with setHistory",
         );
     }
     for fixed in [sees, sees | recall] {
@@ -5217,10 +5562,6 @@ fn the_bytes_of_the_interface_have_names_and_are_one_byte(
     );
     // 4 to 15 are reserved: no address has such a kind, and none is
     // offered; 1 to 3 are never offered either.
-    let refused = |r: ChainEmptyResult, why: &str| {
-        let error = r.trace.error_text().unwrap_or_default();
-        assert!(error.contains(why), "{error:?} is not {why:?}");
-    };
     for reserved in [4u8, 9, 15] {
         let mut to = pocket.clone();
         to.kind = Kind(reserved);
@@ -5857,6 +6198,7 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
         "Kind",
         "KindName",
         "Tag",
+        "Seq",
         "Terms",
         "Orders",
         "TokenSettings",
@@ -5894,9 +6236,14 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
         "amount: Amount!",
         "terms: Terms!",
         "orders: Orders!",
-        // A movement.
-        "fromTag: Tag!",
-        "toTag: Tag!",
+        // A movement: an entry of the history log, under its number.
+        "seq: Seq!",
+        "from: Address!",
+        "to: Address!",
+        "time: DateTime!",
+        "waited: Transfer",
+        "transfer(user: AccountNumber!, seq: Seq!): Transfer",
+        "transfers(user: AccountNumber!, seqs: [Seq!]!): [Transfer]",
         "flags: TransferFlags!",
         "data: TransferData!",
         // Totals.
@@ -5945,10 +6292,10 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
         "amount",
         "terms",
         "orders",
-        "fromTag",
-        "toTag",
-        "fromKind",
-        "toKind",
+        "seq",
+        "from",
+        "to",
+        "time",
         "volume",
         "custodyVolume",
         "day",
@@ -5972,10 +6319,10 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
         assert!(reply.get("errors").is_none(), "{query}: {reply}");
         reply["data"].clone()
     };
-    let seen = ask(
+    let seen = flat(ask(
         alice,
-        &format!("token(tokenId: {token}) {{ id precision issuer issued maxIssued cancelled }} history(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ tokenId a d amount memo data fromTag }} }} }}"),
-    );
+        &format!("token(tokenId: {token}) {{ id precision issuer issued maxIssued cancelled }} history(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ {MOVES} }} }} }}"),
+    ));
     let t = &seen["token"];
     assert_eq!(
         (
@@ -6028,6 +6375,25 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
         "{wire:?}"
     );
     assert_eq!(tag_of(&moved["fromTag"]), Tag::NONE);
+    // A TRANSFER'S NUMBER (`Seq`): its decimal digits in a string in
+    // text, always (every number is above 2^53); its 8 bytes on the wire.
+    let seq: u64 = moved["seq"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a number is its digits in a string: {seen}"))
+        .parse()
+        .unwrap();
+    assert!(seq > 1 << 53, "{seq}");
+    let (as_pql, wire) = pql_answer(
+        &chain,
+        alice,
+        &format!("{{ transfer(user: \"alice\", seq: \"{seq}\") {{ seq memo }} }}"),
+    );
+    assert_eq!(
+        as_pql["data"]["transfer"],
+        serde_json::json!({ "seq": seq.to_string(), "memo": "for bob" }),
+        "{as_pql}"
+    );
+    assert!(wire.windows(8).any(|w| w == seq.to_le_bytes()), "{wire:?}");
 
     // A CANCELLED TOKEN'S TIME: the time from which it may be swept, as
     // an RFC 3339 time, which is the token record's `cancelled` seconds.
@@ -6050,11 +6416,13 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
 }
 
 /// THAT AN ACCOUNT ACCEPTED A TOKEN IS STATE, NOT STORED HISTORY: the
-/// account's balance row is the record, the pages are told by the UI
-/// event `Accepted`, and no history event is written for it (the stored
-/// `accepted` event, its two indexes and its query are gone).
+/// account's balance row is the record, and the pages are told by the UI
+/// event `Accepted`. AND NO EVENT OF THIS SERVICE IS A HISTORY EVENT ANY
+/// MORE: a transfer emits its UI event (with the transfer's number) and,
+/// where it is proven, a merkle event; what is kept of it is its row in
+/// the history log, with its memo.
 #[psibase::test_case(packages("Tokens"))]
-fn an_acceptance_is_a_balance_row_and_a_ui_event_and_no_stored_history(
+fn an_acceptance_is_a_balance_row_and_a_ui_event_and_no_event_is_stored_history(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     use psibase::ToServiceSchema;
@@ -6069,25 +6437,31 @@ fn an_acceptance_is_a_balance_row_and_a_ui_event_and_no_stored_history(
 
     Wrapper::push_from(&chain, bob).accept(token).get()?;
     chain.finish_block();
-    let emitted: Vec<_> = chain
-        .take_events()
-        .into_iter()
-        .filter(|e| e.service == Wrapper::SERVICE)
-        .collect();
+    let ours = |chain: &Chain| -> Vec<EmittedEvent> {
+        chain
+            .take_events()
+            .into_iter()
+            .filter(|e| e.service == Wrapper::SERVICE)
+            .collect()
+    };
+    let told = |emitted: &[EmittedEvent]| -> Vec<Event> {
+        emitted
+            .iter()
+            .filter(|e| e.kind == events::Kind::Ui as u32)
+            .map(|e| {
+                let (_, body) = events::unpack(&e.event).expect("a packed event");
+                events::unpack_body(body)
+                    .expect("one of this service's events")
+                    .1
+            })
+            .collect()
+    };
+    let emitted = ours(&chain);
     // The pages are told, once.
-    let told: Vec<Event> = emitted
-        .iter()
-        .filter(|e| e.kind == events::Kind::Ui as u32)
-        .map(|e| {
-            let (_, body) = events::unpack(&e.event).expect("a packed event");
-            events::unpack_body(body)
-                .expect("one of this service's events")
-                .1
-        })
-        .collect();
+    let said = told(&emitted);
     assert!(
-        matches!(told[..], [Event::Accepted { token: t, account, .. }] if t == token && account == bob.value),
-        "{told:?}"
+        matches!(said[..], [Event::Accepted { token: t, account, .. }] if t == token && account == bob.value),
+        "{said:?}"
     );
     // Nothing is stored for it.
     assert_eq!(
@@ -6108,17 +6482,57 @@ fn an_acceptance_is_a_balance_row_and_a_ui_event_and_no_stored_history(
             .count(),
         1
     );
-    // The service declares no such history event.
+
+    // A TRANSFER, proven: its UI event carries its number; a merkle event
+    // is emitted; NO history event is; and its memo is in its log row,
+    // under that number.
+    a.mint(token, 100.into(), "".into()).get()?;
+    chain.finish_block();
+    chain.take_events();
+    let sent = a.transfer(
+        token,
+        Address::own(alice),
+        Address::own(bob),
+        30.into(),
+        Memo::new("kept in the log".into()).unwrap(),
+        vec![],
+        TransferFlags(flag::PROVE),
+        Terms::NONE,
+    );
+    let seq = sent.get()?;
+    assert_ne!(seq, Seq::NONE);
+    assert_eq!(merkle_events(&sent.trace), 1);
+    chain.finish_block();
+    let emitted = ours(&chain);
+    assert_eq!(
+        emitted
+            .iter()
+            .filter(|e| e.kind == events::Kind::History as u32)
+            .count(),
+        0,
+        "a transfer writes no history event"
+    );
+    let said = told(&emitted);
+    assert!(
+        matches!(&said[..], [Event::Transferred { token: t, seq: n, memo, .. }] if *t == token && *n == seq.0 && memo == "kept in the log"),
+        "{said:?}"
+    );
+    let log = LogRows::read(&chain);
+    assert!(
+        matches!(
+            log.entries.get(&seq.0),
+            Some(tokens_core::log::Entry::Transfer { memo, amount: 30, .. }) if memo == "kept in the log"
+        ),
+        "{:?}",
+        log.entries.get(&seq.0)
+    );
+    // The service declares no history event at all.
     let schema = Wrapper::schema();
     let stored: Vec<String> = schema
         .history
         .keys()
         .map(|method| method.to_string())
         .collect();
-    assert!(!stored.iter().any(|name| name == "accepted"), "{stored:?}");
-    assert!(
-        stored.iter().any(|name| name == "transferred"),
-        "{stored:?}"
-    );
+    assert!(stored.is_empty(), "{stored:?}");
     Ok(())
 }

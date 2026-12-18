@@ -872,7 +872,57 @@ namespace
    static_assert(!Tag::fromText("") && !Tag::fromText("00") && !Tag::fromText("01"));
    static_assert(psio::is_transparent_v<Amount> && psio::is_transparent_v<Volume> &&
                  psio::is_transparent_v<Tag>);
+
+   // A transfer's number: its digits, and its high half is its block's time.
+   static_assert(Seq::fromText("17293822569102704647")->value == 0xf000'0000'0000'0007ull);
+   static_assert(!Seq::fromText("") && !Seq::fromText("07") && !Seq::fromText("-1") &&
+                 !Seq::fromText("18446744073709551616"));
+   static_assert(Seq{0xf000'0000'0000'0007ull}.seconds() == 0xf000'0000u);
+   static_assert(psio::is_transparent_v<Seq>);
+
+   struct Numbered
+   {
+      Seq         seq;
+      friend bool operator==(const Numbered&, const Numbered&) = default;
+   };
+   PSIO_REFLECT(Numbered, seq)
 }  // namespace
+
+// A `Seq` is written as its digits in a string by typed code and through
+// `psibase_types()` alike, and read back from them: also above 2^63, where
+// a reader that took it for a signed number would go wrong.
+TEST_CASE("Seq: its digits in a string through psibase_types()")
+{
+   static_assert(psio::schema_custom_id<Seq>() == "Seq");
+   const Numbered    value{Seq{0xf000'0000'0000'0007ull}};
+   const std::string typed = R"({"seq":"17293822569102704647"})";
+   CHECK(ijson(value) == typed);
+   CHECK(psio::to_json(value) == typed);
+
+   const auto        schema = psio::SchemaBuilder{}.insert<Numbered>("Numbered").build();
+   const st::AnyType root{st::Type{"Numbered"}};
+   std::vector<char> bytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
+   const auto  handlers = psibase_types();
+   std::string text;
+   REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{bytes}, text,
+                            nullptr, &handlers)
+               .ok());
+   CHECK(text == typed);
+   std::vector<char> packed;
+   REQUIRE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{typed}, packed,
+                            nullptr, psio::json_parser::automatic, &handlers)
+               .ok());
+   CHECK(packed == bytes);
+   // A bare number, and digits with a leading zero, are no Seq.
+   for (std::string_view bad : {R"({"seq":7})", R"({"seq":"07"})", R"({"seq":""})"})
+   {
+      std::vector<char> out;
+      CHECK_FALSE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{bad}, out,
+                                   nullptr, psio::json_parser::automatic, &handlers)
+                      .ok());
+   }
+}
 
 // The numbers and texts here are the ones the Rust test of
 // `psibase::schema_handlers()` (rust/psibase/tests/service_schema.rs) and the

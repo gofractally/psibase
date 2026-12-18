@@ -3,6 +3,16 @@
 // and tells the plugin what the user decided. What it shows changes when
 // the plugin says it changed, never from a press's own return.
 //
+// WHAT IT READS, IT READS AS LIVE QUERIES of the plugin's own view
+// (../lib/live.ts, gofractally/psibase#2583): the request
+// (queries/approveRequest.graphql) and, once the request names its token,
+// that token's details and the user's balance of it
+// (queries/approveToken.graphql). Each is open while the page shows the
+// request and is answered again by the plugin when its answer changed: the
+// page makes no call to read, hears no event of the plugin's and reads
+// nothing on a clock. What moves with time (the minutes left, "expired") is
+// counted from the instant in the request's answer (`expires`).
+//
 // The words and the rules are in ./ask.ts (pure, tested); this file draws.
 import {
     type ClientPluginState,
@@ -11,7 +21,10 @@ import {
     dock,
 } from "@psibase/common-lib";
 
+import { type ApproveRequestData, approveRequestQuery } from "../generated/approveRequest.pql";
+import { type ApproveTokenData, approveTokenQuery } from "../generated/approveToken.pql";
 import { framed, leaveTo } from "../lib/host";
+import { type Live, watchLive, written } from "../lib/live";
 import {
     type Asking,
     type Requested,
@@ -49,20 +62,8 @@ import {
 // (In a frame this page is a question's sheet: approve.html ends it shortly after its last line.)
 if (framed()) document.documentElement.dataset.framed = "";
 
-type Page = {
-    first: number | null;
-    after: string | null;
-    last: number | null;
-    before: string | null;
-};
-type TokenInfo = { id: number; precision: number; label?: string; issuer?: string; unrecallable?: boolean; unfreezable?: boolean };
-type BalanceLine = { token: TokenInfo; amount: string };
+// (The plugin's INTENTS only: what the page reads is a live query's answer.)
 type Methods = {
-    /**
-     * One request by its id, for the account the wallet is open as. An id
-     * nothing can be shown under here is the failure `no-request`.
-     */
-    request: { args: { id: string }; result: Requested };
     /** The user's decision; answers the path to go back to on the asking app's site. */
     decide: { args: { id: string; allow: boolean }; result: { back: string } };
     /** Approves, and gives a standing permission with these limits. See STANDING_FROM_THIS_PAGE. */
@@ -70,17 +71,8 @@ type Methods = {
         args: { id: string; each: string; total: string; days: number };
         result: { back: string };
     };
-    token: { args: { id: number }; result: TokenInfo | null };
-    balances: {
-        args: { page: Page };
-        result: { edges: { node: BalanceLine }[] };
-    };
 };
-type Events = {
-    /** A request appeared or changed state (also when it is found expired). */
-    decisions_changed: Record<string, never>;
-    balance_changed: { balance: BalanceLine };
-};
+type Events = Record<string, never>;
 
 // THE CAUTION ("Read the name before you approve ... anyone can make an
 // account with a name close to one you know"). The owner's rule as it
@@ -376,44 +368,78 @@ const drawWho = () => {
 
 // -------------------------------------------------------------- reading
 
-const FIRST: Page = { first: 100, after: null, last: null, before: null };
+/** One open live query: what it holds now, how to open it anew, how to let go of it. */
+type Watch<D> = { read: () => Live<D>; retry: () => void; stop: () => void };
 
-/** What the user has of the token, for "what is left". Nothing if it cannot be had. */
-const readBalance = async (ask: Requested) => {
-    try {
-        const [token, mine] = await Promise.all([
-            plugin.call("token", { id: ask.token }),
-            plugin.call("balances", { page: FIRST }),
-        ]);
-        const line = mine.edges.find(
-            (edge) => edge.node.token.id === ask.token,
-        )?.node;
-        have = {
-            precision: token?.precision,
-            balance: line?.amount ?? (token ? "0" : undefined),
-        };
-    } catch {
-        have = {};
-    }
+/** The request this page is for, as the plugin's own view is answered it; open while the page shows it. */
+let requestLive: Watch<ApproveRequestData> | null = null;
+/** The request's token and the user's balance of it; open once the request named its token. */
+let tokenLive: { token: number; watch: Watch<ApproveTokenData> } | null = null;
+
+/** Lets go of what is open (the page is another account's, or shows nothing of a request). */
+const letGo = () => {
+    requestLive?.stop();
+    requestLive = null;
+    tokenLive?.watch.stop();
+    tokenLive = null;
 };
 
 /**
- * A record with the label of its token. A token the plugin cannot name is
- * called by its number: the amount is the record's either way.
+ * The request's token as its live query says it now: the label, what the
+ * wallet read of the token, and the user's balance of it. `named`: the
+ * query was answered, or failed (which is "it cannot be had": a token the
+ * plugin cannot name is called by its number, and no balance line is
+ * shown); `counted`: and it said the balance, or why not. A request is
+ * not drawn first with a number for a name and then with the name, nor
+ * with Approve live before the balance is known.
  */
-const labelled = async (record: Requested): Promise<Asking> => {
-    const token = await plugin
-        .call("token", { id: record.token })
-        .catch(() => null);
+const tokenOf = (
+    record: Requested,
+    reader: string,
+): { label: string; facts: Asking["facts"]; have: typeof have; named: boolean; counted: boolean } => {
+    // (A request about no token, the read grant: nothing to read.)
+    if (!record.token) {
+        tokenLive?.watch.stop();
+        tokenLive = null;
+        return { label: labelOf(null, record.token), facts: undefined, have: {}, named: true, counted: true };
+    }
+    if (tokenLive?.token !== record.token) {
+        tokenLive?.watch.stop();
+        tokenLive = {
+            token: record.token,
+            watch: watchLive(
+                "approveToken",
+                approveTokenQuery,
+                { tokens: [record.token] },
+                reader,
+                shown,
+            ),
+        };
+    }
+    const live = tokenLive.watch.read();
+    const token = live.data?.tokens?.[0] ?? null;
+    const balance = live.data?.balancesOf?.[0];
     // (What the wallet's own plugin read of the token; what it left out is not guessed.)
-    const facts = token?.issuer ? { issuer: token.issuer, unrecallable: token.unrecallable === true, unfreezable: token.unfreezable === true } : undefined;
-    return { ...record, label: labelOf(token, record.token), facts };
+    const facts = token?.issuer
+        ? { issuer: token.issuer, unrecallable: token.unrecallable === true, unfreezable: token.unfreezable === true }
+        : undefined;
+    return {
+        label: labelOf(token, record.token),
+        facts,
+        have: {
+            precision: token?.precision,
+            // ("0" where the user has no record of the token: the plugin's own text.)
+            balance: token && balance ? balance.text : undefined,
+        },
+        named: live.error !== undefined || live.data !== undefined,
+        counted: live.error !== undefined || (live.data !== undefined && live.data.balancesOf != null),
+    };
 };
 
 let reading = 0;
 // The page shows what the user just decided about a READ GRANT. The plugin
-// keeps that answer and not the request, and says `decisions_changed`: read
-// again then, the request is gone, and "This request is not known here"
+// keeps that answer and not the request, and the request's live query is
+// answered `no-request` then: drawn, the request is gone, and "This request is not known here"
 // took the place of "You allowed this" a moment after the press (seen in a
 // browser: Exchange e2e/grant.mjs, G4). What the user decided stays on the
 // page until the wallet is another account's.
@@ -451,6 +477,7 @@ const drawNotOpenAs = (who: string | null | undefined, user: string | undefined)
     asked = null;
     askedAs = "";
     have = {};
+    letGo();
     other(
         notOpenAs(who, user),
         [],
@@ -463,6 +490,11 @@ const drawNotOpenAs = (who: string | null | undefined, user: string | undefined)
     );
 };
 
+/**
+ * WHO THE PAGE IS FOR, then the request's live query opened for that
+ * account. Run when the plugin has started, when the session or the
+ * account changed, and never on a clock.
+ */
 const read = async () => {
     if (!id) return draw({ kind: "unknown" });
     if (state.status === "starting") return;
@@ -484,41 +516,73 @@ const read = async () => {
         const first = switchFirst(hinted, state.user || null, connected);
         if (first) {
             asked = null;
+            askedAs = "";
+            letGo();
             return draw(first);
         }
     }
-    let record: Asking;
+    // The request, as a live query of the account the page is for: an
+    // answer that names another account is shown to nobody (`watchLive`).
     const reader = state.user;
-    try {
-        record = await labelled(
-            await plugin.callAs(reader || null, "request", { id }),
+    if (!reader) return draw({ kind: "unknown" });
+    if (askedAs !== reader || !requestLive) {
+        letGo();
+        askedAs = reader;
+        requestLive = watchLive(
+            "approveRequest",
+            approveRequestQuery,
+            { id },
+            reader,
+            shown,
         );
-    } catch (e) {
-        if (mine !== reading) return;
-        if (isNoRequest(why(e))) {
+    }
+    // (What it holds already, a failure to start the plugin too: `tell` is for what comes after.)
+    shown();
+};
+
+/**
+ * DRAWS WHAT THE LIVE QUERIES HOLD NOW. Called when one of them was
+ * answered (`watchLive`'s `tell`) and when the page's own clock or a press
+ * changed what is to be shown. It reads nothing and asks nothing.
+ */
+function shown(): void {
+    if (!requestLive || decidedHere) return;
+    const live = requestLive.read();
+    // (On its way, or an answer for another account: nothing of it is shown.)
+    if (live.data === undefined && live.error === undefined) return;
+    const said = live.data?.request;
+    if (!said) {
+        const reason = live.error ?? "the wallet gave no answer";
+        if (isNoRequest(reason)) {
             // A request this page was showing whose time has run out is
-            // said to have expired: the page read when it ends. Any other
-            // id says nothing of itself.
+            // said to have expired, also once the plugin dropped it. Any
+            // other id says nothing of itself.
             const was = asked && screenOf(asked);
             if (was?.kind !== "over" || was.how !== "expired") asked = null;
+            tokenLive?.watch.stop();
+            tokenLive = null;
             return draw(was?.kind === "over" ? was : { kind: "unknown" });
         }
         // No answer is not "no such request": say what happened and offer to ask again.
+        const watch = requestLive;
         return other(
             ["The request could not be read"],
-            [why(e)],
-            { label: "Try again", run: () => void read() },
+            [reason],
+            { label: "Try again", run: () => watch.retry() },
             walletLink,
         );
     }
-    if (mine !== reading) return;
-    asked = record;
-    askedAs = reader;
-    const screen = screenOf(asked);
-    if (screen.kind === "decide") await readBalance(screen.ask);
-    if (mine !== reading) return;
+    const record = written(said) as Requested;
+    const token = tokenOf(record, askedAs);
+    const next: Asking = { ...record, label: token.label, facts: token.facts };
+    const screen = screenOf(next);
+    // (The token's name, and for a request to decide the balance, come
+    // with their own answer: until then the page shows what it showed.)
+    if (screen.kind === "decide" ? !token.counted : screen.kind === "over" && !token.named) return;
+    asked = next;
+    have = screen.kind === "decide" ? token.have : {};
     draw(screen);
-};
+}
 
 // ------------------------------------------------------------- deciding
 
@@ -579,12 +643,14 @@ const decide = (allow: boolean, standing = false) => {
                     },
                 );
             }
-            // Nowhere to go: show what the plugin now holds.
-            return read();
+            // Nowhere to go: what the plugin now holds is what the live
+            // query says, by itself.
+            return shown();
         })
         .catch((e) => {
-            // Decided or gone meanwhile: what the plugin holds is the truth.
-            if (isNoRequest(why(e))) return read();
+            // Decided or gone meanwhile: what the plugin holds is the truth
+            // (the live query's answer).
+            if (isNoRequest(why(e))) return shown();
             status.className = "bad";
             status.textContent = `Not ${allow ? "approved" : "declined"}: ${why(e)}`;
             // The wallet is another account's by now: nothing was decided,
@@ -638,17 +704,8 @@ document.addEventListener("pointerdown", settled, true);
 document.addEventListener("keydown", settled, true);
 window.addEventListener("pageshow", refocused);
 
-// Subscribe first, then read.
-plugin.on("decisions_changed", quietly);
-plugin.on("balance_changed", () => {
-    const showing = asked;
-    if (showing && screenOf(showing).kind === "decide")
-        void readBalance(showing).then(() => {
-            if (asked === showing && screenOf(showing).kind === "decide")
-                drawDecide(showing);
-        });
-});
 // Another account, or the plugin was started again: everything read is void.
+// (An open live query asks anew by itself then, ../lib/live.ts: here, who the page is for.)
 plugin.onSession(() => {
     asked = null;
     decidedHere = false;
@@ -667,17 +724,16 @@ plugin.onState((next) => {
         quietly();
     }
 });
-// The minutes left are counted here; when they are gone the plugin is asked what became of it.
-// (Only while the page is shown; once at once when it is shown again.)
-let ranOut: Asking | null = null;
+// A REDRAW ONLY, NEVER A READ: the minutes left, and "expired" once they
+// are gone, are counted from the instant in the request's answer
+// (`expires`) against this device's clock. The plugin is asked nothing
+// here: if it later drops the request, the live query's answer says so by
+// itself. (Only while the page is shown; once at once when it is shown again.)
 dock.every(15000, () => {
-    if (!asked || asked.state !== "pending" || asked === ranOut) return;
+    if (!asked || asked.state !== "pending" || pressing) return;
     const screen = screenOf(asked);
-    if (screen.kind === "over") {
-        // Its time ran out while it was shown: say so once, and let the plugin find it gone.
-        ranOut = asked;
-        draw(screen);
-        quietly();
-    } else if (screen.kind === "decide" && !pressing) drawDecide(asked);
+    if (screen.kind === "decide") drawDecide(asked);
+    // Its time ran out while it was shown: say so, once.
+    else if (screen.kind === "over" && !$("decide").hidden) draw(screen);
 });
 if (!id) draw({ kind: "unknown" });

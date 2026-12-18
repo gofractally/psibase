@@ -2266,7 +2266,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2313,7 +2314,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2358,7 +2360,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2403,7 +2406,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2450,7 +2454,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2497,7 +2502,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2544,7 +2550,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2591,7 +2598,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2638,7 +2646,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2685,7 +2694,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2732,7 +2742,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2780,7 +2791,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2828,7 +2840,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2873,7 +2886,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2920,7 +2934,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -2967,7 +2982,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3014,7 +3030,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3061,7 +3078,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3109,7 +3127,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3121,10 +3140,10 @@
       ]
     },
     {
-      "name": "fueled: Bought fuel",
+      "name": "fueled: Fuel refill",
       "me": "alice",
       "row": {
-        "title": "Bought fuel",
+        "title": "Fuel refill",
         "names": [],
         "memo": "",
         "sent_memo": "",
@@ -3154,11 +3173,12 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
-        "Bought fuel",
+        "Fuel refill",
         "−5.0000"
       ],
       "says_among_tokens": [
@@ -3166,10 +3186,10 @@
       ]
     },
     {
-      "name": "fueled: @genesis gave you fuel",
+      "name": "fueled: Fuel refill from @genesis",
       "me": "alice",
       "row": {
-        "title": "@genesis gave you fuel",
+        "title": "Fuel refill from @genesis",
         "names": [
           "genesis"
         ],
@@ -3201,11 +3221,12 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
-        "@genesis gave you fuel",
+        "Fuel refill from @genesis",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -3213,10 +3234,10 @@
       ]
     },
     {
-      "name": "fueled: Fuel was added for you",
+      "name": "fueled: Fuel refill",
       "me": "alice",
       "row": {
-        "title": "Fuel was added for you",
+        "title": "Fuel refill",
         "names": [],
         "memo": "",
         "sent_memo": "",
@@ -3246,11 +3267,12 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
-        "Fuel was added for you",
+        "Fuel refill",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -3293,7 +3315,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3341,7 +3364,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3388,7 +3412,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3435,7 +3460,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3483,7 +3509,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3530,7 +3557,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3578,7 +3606,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3625,7 +3654,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3672,7 +3702,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3720,7 +3751,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3768,7 +3800,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3815,7 +3848,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3862,7 +3896,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3910,7 +3945,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -3955,7 +3991,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4002,7 +4039,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4049,7 +4087,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4096,7 +4135,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4143,7 +4183,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4190,7 +4231,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4238,7 +4280,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4286,7 +4329,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4333,7 +4377,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4380,7 +4425,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4428,7 +4474,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4473,7 +4520,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4521,7 +4569,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4569,7 +4618,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4617,7 +4667,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4664,7 +4715,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4712,7 +4764,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4760,7 +4813,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4808,7 +4862,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4853,7 +4908,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4900,7 +4956,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [
@@ -4948,7 +5005,8 @@
           "to_kind": 0,
           "waiting_tag": 161,
           "sent_memo": "for lunch",
-          "by": "alice"
+          "by": "alice",
+          "seq": 0
         }
       },
       "says": [
@@ -4995,7 +5053,8 @@
           "to_kind": 0,
           "waiting_tag": 0,
           "sent_memo": "",
-          "by": ""
+          "by": "",
+          "seq": 0
         }
       },
       "says": [

@@ -33,6 +33,7 @@ pub mod standing;
 pub mod callers;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
+pub mod live;
 pub mod pages;
 pub mod picture;
 pub mod plugin;
@@ -53,6 +54,8 @@ impl From<errors::ErrorType> for psibase_client_plugin::Error {
 }
 
 psibase_client_plugin::export! {
+    // (It answers live queries: a request answered more than once.)
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched,
         state::Issued, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved],
