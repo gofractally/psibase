@@ -34,11 +34,13 @@ export const queryClient = new QueryClient({
             staleTime: (query) =>
                 query.state.dataUpdateCount === 0 ? 0 : Infinity,
             /**
-             * A read that failed says so at once and is not asked again on a
-             * clock. It is asked again by a press, by the next mount (it holds
+             * A read that failed is asked once more, at once, and then says
+             * so: one bounded second attempt, never on a clock. After that
+             * it is asked again by a press, by the next mount (it holds
              * nothing) or by the next invalidate.
              */
-            retry: false,
+            retry: 1,
+            retryDelay: 0,
         },
     },
 });

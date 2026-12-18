@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { EVALUATIONS_SERVICE } from "@/lib/constants";
 import { zAccount } from "@shared/lib/schemas/account";
+import { queryClient } from "@shared/lib/query-client";
 import { supervisor } from "@shared/lib/supervisor";
 
 const Params = z.object({
@@ -31,5 +32,11 @@ export const usePropose = () =>
             console.log("Proposing...", pars);
 
             void (await supervisor.functionCall(pars));
+            // The evaluation as its pages show it is read again: nothing
+            // else reads it after this command (the shared query client
+            // reads nothing again by itself, gofractally/psibase#2583).
+            void queryClient.invalidateQueries({
+                queryKey: ["evaluation", owner, evaluationId],
+            });
         },
     });

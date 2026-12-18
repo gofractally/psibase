@@ -50,7 +50,8 @@ describe("the shared query client reads only when asked", () => {
             refetchOnWindowFocus: false,
             refetchOnReconnect: false,
             refetchOnMount: true,
-            retry: false,
+            retry: 1,
+            retryDelay: 0,
         });
         expect(typeof staleTime).toBe("function");
     });
@@ -142,7 +143,7 @@ describe("the shared query client reads only when asked", () => {
         unmount();
     });
 
-    it("asks a failed read once, says the error, and asks again on the next mount", async () => {
+    it("asks a failed read once more, at once, then says the error, and asks again on the next mount", async () => {
         let fail = true;
         const { key, made, options } = reads(() => {
             if (fail) throw new Error("refused");
@@ -150,16 +151,30 @@ describe("the shared query client reads only when asked", () => {
         });
         const unmount = mount(options);
         await settled();
-        expect(made.count).toBe(1);
+        // Two, and no third: not a loop, and nothing left waiting on a clock.
+        expect(made.count).toBe(2);
         expect(queryClient.getQueryState(key)?.status).toBe("error");
         expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
         unmount();
         fail = false;
         const again = mount(options);
         await settled();
-        expect(made.count).toBe(2);
+        expect(made.count).toBe(3);
         expect(queryClient.getQueryData(key)).toBe("answer");
         again();
+    });
+
+    it("shows the answer when only the first attempt failed", async () => {
+        const { key, made, options } = reads(() => {
+            if (made.count === 1) throw new Error("refused once");
+            return "answer";
+        });
+        const unmount = mount(options);
+        await settled();
+        expect(made.count).toBe(2);
+        expect(queryClient.getQueryState(key)?.status).toBe("success");
+        expect(queryClient.getQueryData(key)).toBe("answer");
+        unmount();
     });
 
     it("leaves a query's own choice alone", async () => {
