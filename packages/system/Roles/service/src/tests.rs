@@ -1,6 +1,6 @@
 //! `roles` on a tester chain: who may tell a role, what the query
-//! service answers once the account has another auth service, and who
-//! is answered. Each test names the fault it is there to catch.
+//! service answers while a service holds a slot of the account and once
+//! it does not, who is answered, and who is told. Each test names the fault it is there to catch.
 //!
 //! The auth services that speak here are `auth-any` and `auth-delg`
 //! themselves: on the tester chain a transaction may be sent as a system
@@ -9,7 +9,7 @@
 #![allow(non_snake_case)]
 
 use crate::tables::{Role, RoleTable};
-use crate::{Grant, Wrapper, APPROVE, PROPOSE, VIEW};
+use crate::{Grant, RolesUi, Wrapper, APPROVE, PROPOSE, SLOT_MANAGER, SLOT_OWNER, VIEW};
 use psibase::services::{accounts, auth_any, auth_delegate};
 use psibase::*;
 
@@ -20,7 +20,8 @@ const DAVE: AccountNumber = account!("dave");
 const ERIN: AccountNumber = account!("erin");
 const ANY: AccountNumber = auth_any::SERVICE;
 const DELG: AccountNumber = auth_delegate::SERVICE;
-const ONLY: &str = "only the account's auth service";
+const ONLY: &str = "only a service says who may act as an account";
+const HOLDS: &str = "it still holds a slot of the account";
 
 fn accounts_on_auth_any(chain: &Chain) {
     for name in [ALICE, BOB, CAROL, DAVE, ERIN] {
@@ -28,9 +29,16 @@ fn accounts_on_auth_any(chain: &Chain) {
     }
 }
 
-/// The rows, as they are in the table.
+/// The rows that name one of the test's people, as they are in the
+/// table. (Installing a package tells rows too: a service's sub-account
+/// is made owned by the service, and auth-delg publishes that.)
 fn rows(chain: &Chain) -> Vec<Role> {
-    chain.open::<_, RoleTable>().get_index_pk().iter().collect()
+    chain
+        .open::<_, RoleTable>()
+        .get_index_pk()
+        .iter()
+        .filter(|row| [ALICE, BOB, CAROL, DAVE, ERIN].contains(&row.user))
+        .collect()
 }
 
 fn row(user: AccountNumber, account: AccountNumber, authService: AccountNumber, level: u8) -> Role {
@@ -39,6 +47,7 @@ fn row(user: AccountNumber, account: AccountNumber, authService: AccountNumber, 
         account,
         authService,
         level,
+        kind: crate::kind_of(authService),
     }
 }
 
@@ -86,15 +95,17 @@ fn refused(reply: &serde_json::Value, text: &str) {
     assert!(reply["errors"].to_string().contains(text), "{reply}");
 }
 
-// FAULT: somebody other than the account's auth service (another auth
-// service, a user, the account itself) gives or takes a role; or a
-// person's roles are answered to somebody else.
+// FAULT: an account that is no service writes a row; a service writes
+// a row under another's name; a row of a service the account never chose
+// is answered, or cannot be removed; or a person's roles are answered to
+// somebody else.
 #[psibase::test_case(packages("Roles", "AuthDelegate"))]
-fn only_the_accounts_auth_service_says_its_roles(
+fn a_service_writes_under_its_own_name_and_is_answered_only_in_a_slot(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     accounts_on_auth_any(&chain);
-    for sender in [DELG, DAVE, ALICE] {
+    // Not a service: refused.
+    for sender in [DAVE, ALICE] {
         Wrapper::push_from(&chain, sender)
             .tell(BOB, ALICE, APPROVE)
             .match_error(ONLY)?;
@@ -108,11 +119,36 @@ fn only_the_accounts_auth_service_says_its_roles(
             )
             .match_error(ONLY)?;
     }
-    // (an account that does not exist has no auth service)
+    // A SERVICE ALICE NEVER CHOSE says bob may act as her: the row stands
+    // under that service's name, is answered to nobody, and anybody
+    // removes it.
+    Wrapper::push_from(&chain, DELG)
+        .tell(BOB, ALICE, APPROVE)
+        .get()?;
+    assert_eq!(rows(&chain), vec![row(BOB, ALICE, DELG, APPROVE)]);
+    assert_eq!(roles(&chain, BOB), vec![]);
+    refused(
+        &ask(&chain, Some(BOB), ALICE),
+        "only an account you may act as",
+    );
+    assert_eq!(
+        Wrapper::push_from(&chain, ERIN)
+            .clear(ALICE, DELG, 10)
+            .get()?,
+        1
+    );
+    assert_eq!(rows(&chain), vec![]);
+    // (an account that does not exist has no slots: the same)
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, account!("nobody"), APPROVE)
-        .match_error(ONLY)?;
+        .get()?;
     assert_eq!(roles(&chain, BOB), vec![]);
+    assert_eq!(
+        Wrapper::push_from(&chain, ERIN)
+            .clear(account!("nobody"), ANY, 10)
+            .get()?,
+        1
+    );
     assert_eq!(rows(&chain), vec![]);
     Wrapper::push_from(&chain, ANY)
         .tell(BOB, ALICE, 4)
@@ -128,12 +164,12 @@ fn only_the_accounts_auth_service_says_its_roles(
         .tell(BOB, ALICE, VIEW)
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ALICE, ANY, "view")]);
-    // Nor does anybody else take it back.
-    for sender in [DELG, BOB] {
-        Wrapper::push_from(&chain, sender)
-            .tell(BOB, ALICE, 0)
-            .match_error(ONLY)?;
-    }
+    // Nor does anybody else take it back: another service takes back
+    // only what stands under its own name (nothing).
+    Wrapper::push_from(&chain, DELG).tell(BOB, ALICE, 0).get()?;
+    Wrapper::push_from(&chain, BOB)
+        .tell(BOB, ALICE, 0)
+        .match_error(ONLY)?;
     assert_eq!(roles(&chain, BOB), vec![role(ALICE, ANY, "view")]);
 
     // A person is answered about itself and about an account it may act
@@ -191,8 +227,8 @@ fn set_replaces_what_the_auth_service_said_of_the_account(
 }
 
 // FAULT: a row is still answered after the account selected another
-// auth service; the former auth service can still write; rows of the
-// auth service in force can be cleared; or clearing is unbounded.
+// auth service; what the former auth service writes is answered; rows of
+// the auth service in force can be cleared; or clearing is unbounded.
 #[psibase::test_case(packages("Roles", "AuthDelegate"))]
 fn what_a_former_auth_service_said_is_not_answered(
     chain: psibase::Chain,
@@ -208,7 +244,7 @@ fn what_a_former_auth_service_said_is_not_answered(
         vec![role(ALICE, ANY, "approve"), role(ERIN, ANY, "approve")]
     );
 
-    // Alice selects auth-delg (owner: dave). Nothing is sent to `roles`.
+    // Alice selects auth-delg (owner: dave), which tells the registry so.
     auth_delegate::Wrapper::push_from(&chain, ALICE)
         .setOwner(DAVE)
         .get()?;
@@ -217,18 +253,18 @@ fn what_a_former_auth_service_said_is_not_answered(
         .get()?;
     assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "approve")]);
     assert_eq!(roles(&chain, CAROL), vec![]);
-    // Dave owns her: that is read from auth-delg, which told nothing.
+    // Dave owns her: auth-delg published it (FAULT: auth-delg's setOwner
+    // does not tell the registry).
     assert_eq!(roles(&chain, DAVE), vec![role(ALICE, DELG, "approve")]);
-    // The old auth service says nothing more of her; the new one may.
+    // What the old auth service says of her now is written under its
+    // name and answered to nobody.
+    Wrapper::push_from(&chain, ANY)
+        .tell(CAROL, ALICE, VIEW)
+        .get()?;
     Wrapper::push_from(&chain, ANY)
         .tell(CAROL, ALICE, APPROVE)
-        .match_error(ONLY)?;
-    Wrapper::push_from(&chain, ANY)
-        .tell(BOB, ALICE, 0)
-        .match_error(ONLY)?;
-    Wrapper::push_from(&chain, DELG)
-        .tell(DAVE, ALICE, APPROVE)
         .get()?;
+    assert_eq!(roles(&chain, CAROL), vec![]);
     assert_eq!(roles(&chain, DAVE), vec![role(ALICE, DELG, "approve")]);
     assert_eq!(
         ask(&chain, Some(DAVE), DAVE)["data"]["rolesOf"][0]["owned"],
@@ -242,10 +278,10 @@ fn what_a_former_auth_service_said_is_not_answered(
     // the account's now, nothing.
     Wrapper::push_from(&chain, ERIN)
         .clear(ALICE, DELG, 10)
-        .match_error("still the account's auth service")?;
+        .match_error(HOLDS)?;
     Wrapper::push_from(&chain, ERIN)
         .clear(ERIN, ANY, 10)
-        .match_error("still the account's auth service")?;
+        .match_error(HOLDS)?;
     assert_eq!(
         Wrapper::push_from(&chain, ERIN)
             .clear(ALICE, ANY, 1)
@@ -358,8 +394,15 @@ fn a_person_is_offered_the_accounts_they_own_and_no_others(
     let (shop, stall) = (account!("shop0000"), account!("stall000"));
     make_owned(&chain, ALICE, shop, ALICE);
     make_owned(&chain, BOB, stall, BOB);
-    // Nothing was told to the registry: ownership is read.
-    assert_eq!(rows(&chain), vec![]);
+    // auth-delg told the registry (FAULT: its newAccount does not).
+    let mut told = rows(&chain);
+    told.sort_by_key(|r| r.user.value);
+    let mut expected = vec![
+        row(ALICE, shop, DELG, APPROVE),
+        row(BOB, stall, DELG, APPROVE),
+    ];
+    expected.sort_by_key(|r| r.user.value);
+    assert_eq!(told, expected);
 
     assert_eq!(
         answered(&chain, ALICE),
@@ -537,8 +580,8 @@ fn owned_accounts_never_take_the_place_of_a_told_role(
             ERIN.to_string()
         )
     );
-    // Then the owned ones, in the order auth-delg keeps them (the same
-    // at every asking): the first sixty-two of the seventy.
+    // Then the owned ones, in order of name (the order auth-delg keeps
+    // them in too): the first sixty-two of the seventy.
     let kept = auth_delegate::Wrapper::push_from(&chain, BOB)
         .ownedBy(ALICE, AccountNumber::new(0), 64)
         .get()?;
@@ -550,5 +593,328 @@ fn owned_accounts_never_take_the_place_of_a_told_role(
     assert_eq!(rows[2..], expected[..]);
     // An answer that is whole does not say "more".
     assert_eq!(answered(&chain, ERIN).1, false);
+    Ok(())
+}
+
+/// What `user` is answered about itself: (account, auth service, slot),
+/// in the order answered.
+fn slots(chain: &Chain, user: AccountNumber) -> Vec<(String, String, String)> {
+    chain.finish_block();
+    let session = chain.login(user, Wrapper::SERVICE).unwrap();
+    let reply: serde_json::Value = chain
+        .graphql_auth(
+            Wrapper::SERVICE,
+            &format!(r#"query {{ rolesOf(who: "{user}") {{ account authService slot }} }}"#),
+            &session,
+        )
+        .unwrap();
+    reply["data"]["rolesOf"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .iter()
+        .map(|role| {
+            (
+                role["account"].as_str().unwrap().to_string(),
+                role["authService"].as_str().unwrap().to_string(),
+                role["slot"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+// FAULT (the two slots of gofractally/psibase#2593): a service that is
+// only the account's OWNER is not answered, or its rows can be cleared by
+// anybody; an answer does not say which slot the service holds; a
+// service that left one slot and keeps the other stops being answered.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn a_row_is_answered_with_the_slots_its_service_holds(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    let slot = |account: AccountNumber, auth: AccountNumber, slot: &str| {
+        (account.to_string(), auth.to_string(), slot.to_string())
+    };
+    // Erin: managed by auth-any (which says bob may act as her), owned
+    // through auth-delg by carol.
+    Wrapper::push_from(&chain, ANY)
+        .tell(BOB, ERIN, PROPOSE)
+        .get()?;
+    assert_eq!(slots(&chain, BOB), vec![slot(ERIN, ANY, "both")]);
+    auth_delegate::Wrapper::push_from(&chain, ERIN)
+        .setOwner(CAROL)
+        .get()?;
+    // (named, and not in a slot yet: not answered)
+    assert_eq!(slots(&chain, CAROL), vec![]);
+    accounts::Wrapper::push_from(&chain, ERIN)
+        .setOwner(DELG)
+        .get()?;
+    assert_eq!(slots(&chain, BOB), vec![slot(ERIN, ANY, "manager")]);
+    assert_eq!(slots(&chain, CAROL), vec![slot(ERIN, DELG, "owner")]);
+    // Neither service's rows can be cleared: each holds a slot.
+    for service in [ANY, DELG] {
+        Wrapper::push_from(&chain, DAVE)
+            .clear(ERIN, service, 10)
+            .match_error(HOLDS)?;
+    }
+    // A service in the owner slot only still says who may act.
+    Wrapper::push_from(&chain, DELG)
+        .tell(DAVE, ERIN, VIEW)
+        .get()?;
+    assert_eq!(slots(&chain, DAVE), vec![slot(ERIN, DELG, "owner")]);
+
+    // Erin makes auth-delg her manager too: it holds both, auth-any
+    // neither, and what auth-any said is answered no more and is cleared.
+    accounts::Wrapper::push_from(&chain, ERIN)
+        .setManager(DELG)
+        .get()?;
+    assert_eq!(slots(&chain, CAROL), vec![slot(ERIN, DELG, "both")]);
+    assert_eq!(slots(&chain, BOB), vec![]);
+    assert_eq!(
+        Wrapper::push_from(&chain, DAVE)
+            .clear(ERIN, ANY, 10)
+            .get()?,
+        1
+    );
+    Ok(())
+}
+
+/// The registry's UI events since this was last asked: each with its
+/// readers.
+fn told(chain: &Chain) -> Vec<(Vec<AccountNumber>, RolesUi)> {
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == 0)
+        .map(|e| {
+            let event = unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers.expect("readers, never the public"),
+                RolesUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+fn set_event(
+    user: AccountNumber,
+    account: AccountNumber,
+    authService: AccountNumber,
+    slot: u8,
+    level: u8,
+) -> (Vec<AccountNumber>, RolesUi) {
+    (
+        vec![user],
+        RolesUi::Set {
+            user,
+            account,
+            authService,
+            slot,
+            level,
+            owned: authService == DELG,
+        },
+    )
+}
+
+fn removed_event(
+    user: AccountNumber,
+    account: AccountNumber,
+    authService: AccountNumber,
+) -> (Vec<AccountNumber>, RolesUi) {
+    (
+        vec![user],
+        RolesUi::Removed {
+            user,
+            account,
+            authService,
+        },
+    )
+}
+
+// FAULT: the user a row names is not told when the row is set, changed
+// or removed (by `tell`, `set`, `clear`, or auth-delg publishing an
+// owner); somebody else is told; a row written again as it is tells; the
+// event says another slot than the service holds.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn the_user_of_a_row_is_told_when_it_is_set_changed_or_removed(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    const BOTH: u8 = SLOT_MANAGER | SLOT_OWNER;
+    told(&chain);
+    let any = Wrapper::push_from(&chain, ANY);
+
+    any.tell(BOB, ALICE, PROPOSE).get()?;
+    assert_eq!(
+        told(&chain),
+        vec![set_event(BOB, ALICE, ANY, BOTH, PROPOSE)]
+    );
+    // As it is: nobody is told. Another level: told.
+    any.tell(BOB, ALICE, PROPOSE).get()?;
+    assert_eq!(told(&chain), vec![]);
+    any.tell(BOB, ALICE, VIEW).get()?;
+    assert_eq!(told(&chain), vec![set_event(BOB, ALICE, ANY, BOTH, VIEW)]);
+    any.tell(BOB, ALICE, 0).get()?;
+    assert_eq!(told(&chain), vec![removed_event(BOB, ALICE, ANY)]);
+    // Not there: nobody is told.
+    any.tell(BOB, ALICE, 0).get()?;
+    assert_eq!(told(&chain), vec![]);
+
+    // `set`: who is new or changed is told so, who is no longer named is
+    // told it is gone, who stays as it was is told nothing.
+    let grant = |user, level| Grant { user, level };
+    any.set(ALICE, vec![grant(BOB, APPROVE), grant(CAROL, VIEW)])
+        .get()?;
+    assert_eq!(
+        told(&chain),
+        vec![
+            set_event(BOB, ALICE, ANY, BOTH, APPROVE),
+            set_event(CAROL, ALICE, ANY, BOTH, VIEW)
+        ]
+    );
+    any.set(ALICE, vec![grant(CAROL, VIEW), grant(DAVE, PROPOSE)])
+        .get()?;
+    assert_eq!(
+        told(&chain),
+        vec![
+            removed_event(BOB, ALICE, ANY),
+            set_event(DAVE, ALICE, ANY, BOTH, PROPOSE)
+        ]
+    );
+
+    // auth-delg publishes an owner: the owner is told, of an account that
+    // is this service's (made with it) with both slots, and of one that
+    // only named it (erin keeps auth-any) with none: that row is not
+    // answered until erin puts auth-delg in a slot, which no event tells.
+    let gift = account!("gift0000");
+    make_owned(&chain, BOB, gift, ALICE);
+    assert_eq!(
+        told(&chain),
+        vec![set_event(ALICE, gift, DELG, BOTH, APPROVE)]
+    );
+    auth_delegate::Wrapper::push_from(&chain, ERIN)
+        .setOwner(BOB)
+        .get()?;
+    assert_eq!(told(&chain), vec![set_event(BOB, ERIN, DELG, 0, APPROVE)]);
+    // Another owner: the one before is told it is gone, the new one told.
+    auth_delegate::Wrapper::push_from(&chain, ERIN)
+        .setOwner(CAROL)
+        .get()?;
+    assert_eq!(
+        told(&chain),
+        vec![
+            removed_event(BOB, ERIN, DELG),
+            set_event(CAROL, ERIN, DELG, 0, APPROVE)
+        ]
+    );
+    // The same owner again: nothing.
+    auth_delegate::Wrapper::push_from(&chain, ERIN)
+        .setOwner(CAROL)
+        .get()?;
+    assert_eq!(told(&chain), vec![]);
+    // Erin makes auth-delg her owner: a row told from then on says so.
+    accounts::Wrapper::push_from(&chain, ERIN)
+        .setOwner(DELG)
+        .get()?;
+    assert_eq!(told(&chain), vec![]);
+    Wrapper::push_from(&chain, DELG)
+        .tell(DAVE, ERIN, VIEW)
+        .get()?;
+    assert_eq!(
+        told(&chain),
+        vec![set_event(DAVE, ERIN, DELG, SLOT_OWNER, VIEW)]
+    );
+
+    // `clear`: each user whose row goes is told.
+    Wrapper::push_from(&chain, DELG)
+        .tell(BOB, DAVE, VIEW)
+        .get()?;
+    told(&chain);
+    Wrapper::push_from(&chain, ERIN)
+        .clear(DAVE, DELG, 10)
+        .get()?;
+    assert_eq!(told(&chain), vec![removed_event(BOB, DAVE, DELG)]);
+    Ok(())
+}
+
+/// What anybody is answered (no session).
+fn anybody(chain: &Chain, query: &str) -> serde_json::Value {
+    chain.finish_block();
+    chain.graphql_auth(Wrapper::SERVICE, query, "").unwrap()
+}
+
+// FAULT: who may act as an account is refused somebody; rows of a
+// service that holds no slot are answered; a row does not say its
+// service's slot; a list is answered out of order, or without a place for
+// an account that does not exist, or longer than 64.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn who_may_act_as_an_account_is_answered_to_anybody(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    // Erin: managed by auth-any (bob may propose), owned through
+    // auth-delg by bob too. Two services, two slots, one person: two rows
+    // that differ in the service.
+    Wrapper::push_from(&chain, ANY)
+        .tell(BOB, ERIN, PROPOSE)
+        .get()?;
+    auth_delegate::Wrapper::push_from(&chain, ERIN)
+        .setOwner(BOB)
+        .get()?;
+    accounts::Wrapper::push_from(&chain, ERIN)
+        .setOwner(DELG)
+        .get()?;
+    // Alice: a service she never chose names carol; and auth-any dave.
+    Wrapper::push_from(&chain, DELG)
+        .tell(CAROL, ALICE, APPROVE)
+        .get()?;
+    Wrapper::push_from(&chain, ANY)
+        .tell(DAVE, ALICE, VIEW)
+        .get()?;
+    let fields = "user authService slot level owned";
+    let erin = serde_json::json!([
+        {"user": "bob", "authService": "auth-any", "slot": "manager", "level": "propose", "owned": false},
+        {"user": "bob", "authService": "auth-delg", "slot": "owner", "level": "approve", "owned": true},
+    ]);
+    let alice = serde_json::json!([
+        {"user": "dave", "authService": "auth-any", "slot": "both", "level": "view", "owned": false},
+    ]);
+    let reply = anybody(
+        &chain,
+        &format!(r#"query {{ actorsOf(account: "erin") {{ {fields} }} }}"#),
+    );
+    assert_eq!(reply["data"]["actorsOf"], erin, "{reply}");
+    let reply = anybody(
+        &chain,
+        &format!(r#"query {{ actorsOf(account: "nobody") {{ {fields} }} }}"#),
+    );
+    assert!(
+        reply["data"]["actorsOf"].is_null() && reply["errors"].is_null(),
+        "{reply}"
+    );
+    // In the order asked, an account that is none in its place.
+    let reply = anybody(
+        &chain,
+        &format!(
+            r#"query {{ actorsOfEach(accounts: ["alice", "nobody", "erin", "carol"]) {{ {fields} }} }}"#
+        ),
+    );
+    assert_eq!(
+        reply["data"]["actorsOfEach"],
+        serde_json::json!([alice, null, erin, []]),
+        "{reply}"
+    );
+    let many = vec![r#""alice""#; 65].join(",");
+    let reply = anybody(
+        &chain,
+        &format!(r#"query {{ actorsOfEach(accounts: [{many}]) {{ user }} }}"#),
+    );
+    assert!(
+        reply["errors"].to_string().contains("at most 64 accounts"),
+        "{reply}"
+    );
+    // Bob holds one role as erin in `rolesOf` (the account is one role):
+    // the one held by membership.
+    assert_eq!(roles(&chain, BOB), vec![role(ERIN, ANY, "propose")]);
     Ok(())
 }

@@ -24,7 +24,7 @@ pub fn roles_query(who: &str) -> Result<String> {
         return Err(Error::new(format!("{who:?} is not an account name")));
     }
     Ok(format!(
-        "query {{ rolesOf(who: \"{who}\") {{ account authService level public owned via deeper waiting ready more }} }}"
+        "query {{ rolesOf(who: \"{who}\") {{ account authService level slot public owned via deeper waiting ready more }} }}"
     ))
 }
 
@@ -50,6 +50,7 @@ pub fn read_roles(answer: &str) -> Result<Vec<Role>> {
             account: text(row, "account"),
             auth_service: text(row, "authService"),
             level: text(row, "level"),
+            slot: text(row, "slot"),
             public: row["public"].as_bool().unwrap_or(false),
             owned: row["owned"].as_bool().unwrap_or(false),
             via: text(row, "via"),
