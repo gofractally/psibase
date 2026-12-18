@@ -185,9 +185,12 @@ service or page outside this package (a service that shows a token calls
 answers it as `Token.label`, the client plugin as `TokenInfo.label`.
 
 **What a person types for a token** is the same rule read backwards
-(`tokens_core::name::typed`): a number (`7`, `#7`, `alice.#7`); `issuer.name`
-(`mybank.usd-savings`); or one word (`psi`), which is the token of that name issued by the
-account of that name. The wallet's plugin lower-cases what a person types before it reads it.
+(`tokens_core::name::typed`): a number (`7`, `#7`); a number with its issuer (`alice.#7`);
+`issuer.name` (`mybank.usd-savings`); or one word (`psi`), which is the token of that name
+issued by the account of that name. A number written with an issuer names the token of that
+number only where that account is its issuer: `typed` gives the issuer with the number, the
+reader checks it against the token's record, and a number written with another account is
+refused: "bob.#7 is not a token: token 7 is alice.gold." The wallet's plugin lower-cases what a person types before it reads it.
 
 **The network's token.** The account `psi` issues the network's token and names it `psi`, so
 it is called `psi`. It is created at boot by the `genesis` service acting as `psi`
@@ -5144,7 +5147,8 @@ trimmed and lower-cased:
 
 | Typed | Read as |
 |---|---|
-| "3", "#3", "alice.#3" | the token of that number |
+| "3", "#3" | the token of that number |
+| "alice.#3" | the token of that number where `alice` is its issuer; refused where it is another account's ("alice.#3 is not a token: token 3 is bob.gold.") |
 | "mybank.usd-savings" | the token named `usd-savings` by the account `mybank` |
 | "psi" (one word) | the token named `psi` by the account `psi` |
 
@@ -5157,8 +5161,9 @@ The part before the last dot has to be an account's name. Every label the plugin
 - Emits: nothing.
 - Refused when: the text has none of the forms: `That is not a token. Write what it is called,
   like psi or alice.gold, or its number.`; the number 0:
-  `There is no token 0`. A well-formed name that no token has is not refused: the answer is
-  nothing.
+  `There is no token 0`; a number written with an account that is not the issuer of the
+  token of that number: `bob.#3 is not a token: token 3 is alice.gold.` A well-formed name
+  that no token has is not refused: the answer is nothing.
 - See also: `token`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2133`;

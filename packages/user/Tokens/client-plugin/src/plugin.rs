@@ -218,6 +218,35 @@ async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
         .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
 }
 
+/// THE TOKEN A TYPED TEXT NAMES (`logic::token_name`), for `find_token`
+/// and for every form's token field: `Ok(None)` where there is no such
+/// token. The inner `Err`: a number written with an account that is not
+/// the issuer of the token of that number (`logic::number_is_of`), which
+/// names no token.
+async fn typed_token(
+    name: &str,
+) -> Result<std::result::Result<Option<api::TokenInfo>, crate::errors::ErrorType>> {
+    match logic::token_name(name)? {
+        logic::TokenName::Number { id, issuer } => {
+            let found = token(id).await?;
+            if let Some(token) = &found {
+                if let Err(not_issuers) =
+                    logic::number_is_of(issuer.as_deref(), id, &token.issuer, &token.label)
+                {
+                    return Ok(Err(not_issuers));
+                }
+            }
+            Ok(Ok(found))
+        }
+        logic::TokenName::Named { issuer, name } => {
+            let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
+            Ok(Ok(logic::token_by_name_from_json(&answer)?.map(
+                |(id, info)| state::token_info(&logic::token_details(id, &info)),
+            )))
+        }
+    }
+}
+
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
     token(id)
         .await?
@@ -1584,7 +1613,12 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
         ticket::token_chosen(draft, &ctx.spendable)
     };
     if show::is_token_name(&asked) {
-        ctx.token = Tokens.find_token(asked).await?;
+        match typed_token(&asked).await? {
+            Ok(token) => ctx.token = token,
+            // (A number written with an account that is not its issuer:
+            // the field's problem, in the refusal's words.)
+            Err(not_issuers) => ctx.token_problem = Some(not_issuers.to_string()),
+        }
     }
     // What the tables say refuses nothing unless it has its basis.
     ctx.basis = state::basis();
@@ -2149,14 +2183,7 @@ impl ApiHandler for Tokens {
     }
 
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
-        match logic::token_name(&name)? {
-            logic::TokenName::Number(id) => token(id).await,
-            logic::TokenName::Named { issuer, name } => {
-                let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
-                Ok(logic::token_by_name_from_json(&answer)?
-                    .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
-            }
-        }
+        Ok(typed_token(&name).await??)
     }
 
     async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {

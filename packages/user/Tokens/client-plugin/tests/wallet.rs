@@ -5488,6 +5488,109 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
     }
 }
 
+/// `issuer.#number` names the token of that number ONLY where its issuer
+/// is that issuer: written with another account it is refused in words
+/// that say what the token of that number is, by `find_token` and in a
+/// form's token field alike.
+#[test]
+fn a_number_written_with_an_issuer_is_that_issuers_token_or_it_is_refused() {
+    let subscription = start();
+    answer(subscription, 40);
+    let find = |request: u64, text: &str| {
+        asks_node(request, "find_token", psio::to_pssz(&(text.to_string(),)))
+    };
+    // What the node's answer is replied with, where that is a refusal.
+    let refused = |request: u64, asked: &Envelope, json: &str| -> String {
+        broker::reply(
+            plugin,
+            asked.request,
+            OK,
+            psio::to_pssz(&json.as_bytes().to_vec()),
+        );
+        let reply = sent()
+            .into_iter()
+            .find(|e| e.in_reply_to == Some(request))
+            .expect("a reply");
+        assert_eq!(reply.method, ERROR, "answered, not refused");
+        psio::from_pssz::<String>(&reply.body).unwrap()
+    };
+    let token_3 = format!(
+        r#"{{"data":{{"token":{}}}}}"#,
+        token_json(3, "alice", "null")
+    );
+    let token_5 = format!(
+        r#"{{"data":{{"token":{}}}}}"#,
+        token_json(5, "mybank", r#""usd-savings""#)
+    );
+    const NOT_BOBS: &str = "bob.#3 is not a token: token 3 is alice.#3.";
+    const NOT_PSIS: &str = "psi.#5 is not a token: token 5 is mybank.usd-savings.";
+
+    // The issuer written is the token's: found, named or not.
+    let asked = find(800, "alice.#3").unwrap();
+    let found: Option<api::TokenInfo> = answered(800, &asked, &token_3);
+    assert_eq!(found.unwrap().label, "alice.#3");
+    let asked = find(801, "Mybank.#5").unwrap();
+    let found: Option<api::TokenInfo> = answered(801, &asked, &token_5);
+    assert_eq!(found.unwrap().label, "mybank.usd-savings");
+    // Another account written before the number: refused, with what the
+    // token of that number is.
+    let asked = find(802, "bob.#3").unwrap();
+    assert!(query_of(&asked).contains("token(tokenId: 3)"));
+    assert_eq!(refused(802, &asked, &token_3), NOT_BOBS);
+    let asked = find(803, "psi.#5").unwrap();
+    assert_eq!(refused(803, &asked, &token_5), NOT_PSIS);
+    // No token of that number: none, as for any number.
+    let asked = find(804, "bob.#9").unwrap();
+    let found: Option<api::TokenInfo> = answered(804, &asked, r#"{"data":{"token":null}}"#);
+    assert!(found.is_none());
+    // The number alone says nothing of the issuer.
+    let asked = find(805, "#3").unwrap();
+    let found: Option<api::TokenInfo> = answered(805, &asked, &token_3);
+    assert_eq!(found.unwrap().id, 3);
+    // The issuer written has to be an account's name.
+    assert_eq!(
+        find(806, "not_an_account.#3").unwrap_err(),
+        "That is not a token. Write what it is called, like psi or alice.gold, or its number."
+    );
+
+    // THE TOKEN FIELD OF A FORM: the same reading, and the refusal is the
+    // field's problem; the form names no token and is not ready.
+    let form = |request: u64, typed: &str| {
+        asks_node(
+            request,
+            "form",
+            psio::to_pssz(&(api::Draft {
+                account: "bob".into(),
+                amount: "1".into(),
+                token_text: typed.into(),
+                ..api::Draft::of(api::draft::SEND)
+            },)),
+        )
+    };
+    let field = |form: &api::Form| {
+        let token = form.fields.iter().find(|f| f.name == "token").unwrap();
+        (form.draft.token, token.problem.clone())
+    };
+    let asked = form(810, "alice.#3").unwrap();
+    let shown: api::Form = answered(810, &asked, &token_3);
+    // (The token is found: what the field says is of the token itself.)
+    assert_eq!(
+        field(&shown),
+        (
+            3,
+            "You have no alice.#3 as of block 40. Choose a token you hold.".to_string()
+        )
+    );
+    let asked = form(811, "bob.#3").unwrap();
+    let shown: api::Form = answered(811, &asked, &token_3);
+    assert_eq!(field(&shown), (0, NOT_BOBS.to_string()));
+    assert!(!shown.ready);
+    let asked = form(812, "psi.#5").unwrap();
+    let shown: api::Form = answered(812, &asked, &token_5);
+    assert_eq!(field(&shown), (0, NOT_PSIS.to_string()));
+    assert!(!shown.ready);
+}
+
 #[test]
 fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refused_in_words() {
     use psibase::services::token_types::{Precision, Quantity, TokenName};

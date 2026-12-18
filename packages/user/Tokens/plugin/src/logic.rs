@@ -867,7 +867,8 @@ pub fn setting_to_turn_on(bit: u8, enabled: bool) -> Result<u8> {
 }
 
 /// What a person typed to name a token (`tokens_core::name::typed`): its
-/// number ("3", "#3", "alice.#3"), its issuer's name of it
+/// number ("3", "#3"; "alice.#3" is token 3 only where it is alice's:
+/// [`number_is_of`]), its issuer's name of it
 /// ("mybank.usd-savings"), or one word ("psi": the token of that name
 /// issued by the account of that name). The issuer has to be an
 /// account's name. Letters are read in either case: names have small
@@ -882,12 +883,35 @@ pub fn token_name(text: &str) -> Result<TokenName> {
         Some(TokenName::Named { issuer, name }) if account_value(&issuer).is_ok_and(|v| v != 0) => {
             Ok(TokenName::Named { issuer, name })
         }
-        Some(TokenName::Number(id)) => Ok(TokenName::Number(id)),
+        // (A number's issuer, where one is written, is an account's name
+        // too; that it is THE TOKEN'S is checked once the token is read.)
+        Some(TokenName::Number { id, issuer })
+            if issuer
+                .as_deref()
+                .is_none_or(|issuer| account_value(issuer).is_ok_and(|v| v != 0)) =>
+        {
+            Ok(TokenName::Number { id, issuer })
+        }
         // (The number 0 names no token; anything else is not a name.)
         _ if text.trim_start_matches('#').bytes().all(|b| b == b'0') && text.contains('0') => {
             Err(ErrorType::TokenNotFound(0))
         }
         _ => Err(ErrorType::NotAToken),
+    }
+}
+
+/// THE CHECK OF A TYPED NUMBER'S ISSUER, for every reader of
+/// [`token_name`]: `written` is the issuer the number was written with
+/// (`TokenName::Number::issuer`), and `issuer` and `called` are the
+/// issuer and the label of the token of that number as it was read.
+/// `Err`: the number was written with an account that is not the token's
+/// issuer ("bob.#3 is not a token: token 3 is alice.gold.").
+pub fn number_is_of(written: Option<&str>, id: u32, issuer: &str, called: &str) -> Result<()> {
+    match written {
+        Some(written) if !tokens_core::name::is_issuers(Some(written), issuer) => Err(
+            ErrorType::NotIssuersToken(tokens_core::name::not_issuers(written, id, called)),
+        ),
+        _ => Ok(()),
     }
 }
 

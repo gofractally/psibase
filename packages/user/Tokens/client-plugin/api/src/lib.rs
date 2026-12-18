@@ -2219,7 +2219,9 @@ interface! {
         /// account of that name. Nothing where no token has that name.
         /// Text that has neither form is refused with `That is not a
         /// token. Write what it is called, like psi or alice.gold, or its
-        /// number.`; the number 0 with `There is no token 0`. Anyone may
+        /// number.`; the number 0 with `There is no token 0`; a number
+        /// written with an account that is not its issuer with
+        /// `bob.#3 is not a token: token 3 is alice.gold.` Anyone may
         /// call.
         fn find_token(name: String) -> Option<TokenInfo>;
         /// A COMPILED QUERY of the token service (pql: the body a client

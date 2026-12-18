@@ -88,39 +88,64 @@ pub fn label(issuer: &str, name: Option<&TokenName>, id: u32) -> String {
 /// What a person typed to name a token ([`typed`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Typed {
-    /// By its number: "7", "#7", "alice.#7".
-    Number(u32),
+    /// By its number: "7" and "#7" (`issuer` is `None`), and "alice.#7"
+    /// (`issuer` is `alice`). A NUMBER WRITTEN WITH AN ISSUER names the
+    /// token of that number only where that account is its issuer:
+    /// whoever looks the token up checks it ([`is_issuers`]) and refuses
+    /// the text otherwise ([`not_issuers`]).
+    Number { id: u32, issuer: Option<String> },
     /// By its issuer's name of it: "alice.gold" is (`alice`, gold); one
     /// word, "psi", is the token of that name issued by the account of
     /// that name, (`psi`, psi).
     Named { issuer: String, name: TokenName },
 }
 
+/// Whether the token found for a typed NUMBER is the one the text names:
+/// `written` is the issuer the number was written with ([`Typed::Number`];
+/// `None` for the number alone, which names the token whoever issued it),
+/// `issuer` the token's own.
+pub fn is_issuers(written: Option<&str>, issuer: &str) -> bool {
+    written.is_none_or(|written| written == issuer)
+}
+
+/// What is said of `written.#id` where token `id` is another account's:
+/// `called` is what that token is called ([`label`]).
+pub fn not_issuers(written: &str, id: u32, called: &str) -> String {
+    format!("{written}.#{id} is not a token: token {id} is {called}.")
+}
+
 /// The token a text names, by the rule of [`label`] read backwards.
 /// `None`: the text has none of the forms (the number 0 is no token). The
 /// issuer is not checked to be an account's name here: the reader of the
 /// answer looks the token up, and finds none for an issuer that is none.
+/// Nor can a number's issuer be checked here: it is given with the number
+/// for the reader to check against the token's record.
 pub fn typed(text: &str) -> Option<Typed> {
     let text = text.trim();
-    let number = |digits: &str| -> Option<Typed> {
+    let number = |digits: &str, issuer: Option<&str>| -> Option<Typed> {
         // (`parse` alone would take a sign; ten digits hold any u32.)
         if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         match digits.parse::<u32>() {
-            Ok(id) if id != 0 => Some(Typed::Number(id)),
+            Ok(id) if id != 0 => Some(Typed::Number {
+                id,
+                issuer: issuer.map(str::to_string),
+            }),
             _ => None,
         }
     };
     if let Some(digits) = text.strip_prefix('#') {
-        return number(digits);
+        return number(digits, None);
     }
     if text.bytes().all(|b| b.is_ascii_digit()) {
-        return number(text);
+        return number(text, None);
     }
     match text.rsplit_once('.') {
-        // ("alice.#7": a token its issuer has not named.)
-        Some((_, last)) if last.starts_with('#') => number(&last[1..]),
+        // ("alice.#7": token 7, where it is alice's.)
+        Some((issuer, last)) if last.starts_with('#') && !issuer.is_empty() => {
+            number(&last[1..], Some(issuer))
+        }
         Some((issuer, name)) if !issuer.is_empty() => Some(Typed::Named {
             issuer: issuer.to_string(),
             name: TokenName::parse(name)?,
@@ -136,6 +161,22 @@ pub fn typed(text: &str) -> Option<Typed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_written_with_an_issuer_is_that_issuers_token_only() {
+        // The number alone: the token, whoever issued it.
+        assert!(is_issuers(None, "alice"));
+        // Written with its issuer: that token.
+        assert!(is_issuers(Some("alice"), "alice"));
+        // Written with another account: not a token.
+        assert!(!is_issuers(Some("bob"), "alice"));
+        assert!(!is_issuers(Some("alic"), "alice"));
+        assert!(!is_issuers(Some(""), "alice"));
+        assert_eq!(
+            not_issuers("bob", 7, "alice.gold"),
+            "bob.#7 is not a token: token 7 is alice.gold."
+        );
+    }
 
     #[test]
     fn what_an_issuer_may_call_a_token() {
@@ -224,10 +265,21 @@ mod tests {
                 name: TokenName::parse(name).unwrap(),
             })
         };
-        assert_eq!(typed("7"), Some(Typed::Number(7)));
-        assert_eq!(typed(" #12 "), Some(Typed::Number(12)));
-        assert_eq!(typed("alice.#7"), Some(Typed::Number(7)));
-        assert_eq!(typed("4294967295"), Some(Typed::Number(u32::MAX)));
+        let number = |id: u32, issuer: Option<&str>| {
+            Some(Typed::Number {
+                id,
+                issuer: issuer.map(str::to_string),
+            })
+        };
+        assert_eq!(typed("7"), number(7, None));
+        assert_eq!(typed(" #12 "), number(12, None));
+        assert_eq!(typed("4294967295"), number(u32::MAX, None));
+        // A number written with an issuer keeps the issuer: the token of
+        // that number is named only where it is that account's.
+        assert_eq!(typed("alice.#7"), number(7, Some("alice")));
+        assert_eq!(typed("psi.#7"), number(7, Some("psi")));
+        assert_ne!(typed("alice.#7"), typed("bob.#7"));
+        assert_ne!(typed("alice.#7"), typed("#7"));
         // One word: the token of that name issued by the account of that name.
         assert_eq!(typed("psi"), named("psi", "psi"));
         assert_eq!(typed("mybank.usd-savings"), named("mybank", "usd-savings"));
@@ -237,13 +289,16 @@ mod tests {
             let text = label(issuer, Some(&TokenName::parse(name).unwrap()), 3);
             assert_eq!(typed(&text), named(issuer, name), "{text}");
         }
-        assert_eq!(typed(&label("alice", None, 9)), Some(Typed::Number(9)));
+        assert_eq!(typed(&label("alice", None, 9)), number(9, Some("alice")));
         for bad in [
             "",
             "0",
             "#0",
             "#",
             "alice.#0",
+            ".#7",
+            "alice.#",
+            "alice.#4294967296",
             "4294967296",
             "99999999999",
             "+1",

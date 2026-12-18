@@ -689,9 +689,27 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         name: code(name),
     };
     // By its number.
-    assert_eq!(token_name("3").unwrap(), TokenName::Number(3));
-    assert_eq!(token_name(" #12 ").unwrap(), TokenName::Number(12));
-    assert_eq!(token_name("alice.#3").unwrap(), TokenName::Number(3));
+    let number = |id: u32, issuer: Option<&str>| TokenName::Number {
+        id,
+        issuer: issuer.map(str::to_string),
+    };
+    assert_eq!(token_name("3").unwrap(), number(3, None));
+    assert_eq!(token_name(" #12 ").unwrap(), number(12, None));
+    // A number written with an issuer keeps it (in small letters): the
+    // reader checks it against the token's record.
+    assert_eq!(token_name("alice.#3").unwrap(), number(3, Some("alice")));
+    assert_eq!(token_name("Alice.#3").unwrap(), number(3, Some("alice")));
+    assert_eq!(number_is_of(None, 3, "alice", "alice.#3"), Ok(()));
+    assert_eq!(
+        number_is_of(Some("alice"), 3, "alice", "alice.gold"),
+        Ok(())
+    );
+    assert_eq!(
+        number_is_of(Some("bob"), 3, "alice", "alice.gold")
+            .unwrap_err()
+            .to_string(),
+        "bob.#3 is not a token: token 3 is alice.gold."
+    );
     // By its issuer's name of it; the name may have hyphens.
     assert_eq!(token_name("alice.gold").unwrap(), named("alice", "gold"));
     assert_eq!(
@@ -724,6 +742,7 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         "alice.q9q9q9q9q9q9q9q9q9",
         // (The issuer is no account's name.)
         "not_an_account.gold",
+        "not_an_account.#3",
     ] {
         // In a token's words: the number 0 names no token, anything
         // else is not a token (never "Not an account name").

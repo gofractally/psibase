@@ -1067,9 +1067,14 @@ impl Queries for TokensPlugin {
     #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
     fn find_token(name: String) -> Result<Option<types::TokenInfo>, Error> {
         let found = match logic::token_name(&name)? {
-            logic::TokenName::Number(id) => {
+            logic::TokenName::Number { id, issuer } => {
                 let json = server::post_graphql_get_json(&logic::token_query(id))?;
-                logic::token_from_json(&json)?
+                let found = logic::token_from_json(&json)?;
+                if let Some((id, info)) = &found {
+                    let details = logic::token_details(*id, info);
+                    logic::number_is_of(issuer.as_deref(), *id, &details.issuer, &details.label)?;
+                }
+                found
             }
             logic::TokenName::Named { issuer, name } => {
                 let json =
