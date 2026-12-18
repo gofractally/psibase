@@ -91,12 +91,90 @@ fn opened() -> (Host, Vec<Query>) {
     (host, queries)
 }
 
+/// The parts a subscription's text names, in its order.
+fn parts_named(text: &str) -> Vec<&str> {
+    let mut found: Vec<(usize, &str)> = [("base: public {", "base"), ("m1: public {", "m1"), ("m2: public {", "m2"), ("mine: me(user: \"alice\") {", "mine")].iter().filter_map(|(mark, name)| text.find(mark).map(|at| (at, *name))).collect();
+    found.sort();
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+/// LIST (17)(ii). A host keeps ONE subscription a service: a second one ends the first (the played host does
+/// as both real ones, in their words). So the plugin holds one, whose text names every part in use, opened
+/// anew when a part comes into use; and every part goes on following by its events.
+#[test]
+fn one_subscription_names_every_part_in_use_and_every_part_follows_by_it() {
+    let mut host = Host::with_market();
+    host.act("carol", Action::CreateMarket { base: BASE, quote: OTHER, base_amount: 10_000_000, quote_amount: 5_000_000, fee_ppm: 1000 }).unwrap();
+    host.block();
+    const LIST: &str = "{ markets { id pool { base quote } } }";
+    const MARKET: &str = "{ market(id: 1) { pool { base quote } } book(market: 1) { side remaining } }";
+    const ORDERS: &str = "{ orders { id remaining claimable } }";
+    let list = host.open(LIST);
+    let market = host.open(MARKET);
+    let orders = host.open(ORDERS);
+    let opened = host.subscribed_taken();
+    assert_eq!(opened.iter().map(|text| parts_named(text)).collect::<Vec<_>>(), [vec!["base"], vec!["base", "m1"], vec!["base", "m1", "mine"]], "{opened:?}");
+    assert_eq!(host.open_subscriptions(), [opened[2].clone()], "ONE stands at the host: the newest");
+    // Nothing of an older opening is taken for an end of the picture: every part is live.
+    for query in [&list, &market, &orders] {
+        host.latest(query);
+        assert!(host.followed(query));
+    }
+    // EVERY PART FOLLOWS, by the one subscription's events: alice's order rests (the market's book, her
+    // orders); bob takes it and into the pool (the list's row, the market's pool, her order's figures).
+    host.act("alice", limit(1, 1, 30_000, 201, 100)).unwrap();
+    host.block();
+    assert_eq!(host.latest(&market)["book"].as_array().map(Vec::len), Some(1));
+    assert_eq!(host.latest(&orders)["orders"][0]["remaining"], serde_json::json!(30_000));
+    host.act("bob", take(1, 0, 60_000, 1_000, 1)).unwrap();
+    host.block();
+    host.block();
+    let m = host.chain.model.markets[&1].clone();
+    let pool = serde_json::json!({ "base": m.x, "quote": m.y });
+    assert_eq!(host.latest(&list)["markets"][0]["pool"], pool, "the list follows");
+    let said = host.latest(&market);
+    assert_eq!((&said["market"]["pool"], said["book"].as_array().map(Vec::len)), (&pool, Some(0)), "the market follows");
+    let said = host.latest(&orders);
+    assert_eq!(said["orders"][0]["remaining"], serde_json::json!(0), "her orders follow");
+    assert!(said["orders"][0]["claimable"].as_u64().is_some_and(|c| c > 0), "{said}");
+    assert!(host.subscribed_taken().is_empty(), "and nothing was subscribed to for it");
+    // A PART THAT COMES INTO USE opens the one subscription anew, with its name beside the others.
+    let other = host.open("{ market(id: 2) { pool { base quote } } }");
+    let again = host.subscribed_taken();
+    assert_eq!(again.iter().map(|text| parts_named(text)).collect::<Vec<_>>(), [vec!["base", "m1", "mine", "m2"]], "{again:?}");
+    assert_eq!(host.open_subscriptions(), again, "still one");
+    host.act("bob", take(2, 0, 10_000, 1_000, 1)).unwrap();
+    host.act("bob", take(1, 0, 10_000, 1_000, 1)).unwrap();
+    host.block();
+    host.block();
+    let (one, two) = (host.chain.model.markets[&1].clone(), host.chain.model.markets[&2].clone());
+    assert_eq!(host.latest(&other)["market"]["pool"], serde_json::json!({ "base": two.x, "quote": two.y }));
+    assert_eq!(host.latest(&market)["market"]["pool"], serde_json::json!({ "base": one.x, "quote": one.y }), "the older parts follow on");
+    // A PART LET GO OF opens nothing: the subscription stands, and the next opening does not name it.
+    host.close(market);
+    assert!(host.subscribed_taken().is_empty());
+    assert_eq!(host.open_subscriptions(), again);
+    host.act("bob", take(1, 0, 10_000, 1_000, 1)).unwrap();
+    host.block();
+    host.block();
+    let one = host.chain.model.markets[&1].clone();
+    assert_eq!(host.latest(&list)["markets"][0]["pool"], serde_json::json!({ "base": one.x, "quote": one.y }), "the list's row of that market follows on");
+    host.close(other);
+    let market = host.open(MARKET);
+    let anew = host.subscribed_taken();
+    assert_eq!(anew.iter().map(|text| parts_named(text)).collect::<Vec<_>>(), [vec!["base", "mine", "m1"]], "market 2 is named no more: {anew:?}");
+    assert_eq!(host.latest(&market)["market"]["pool"], serde_json::json!({ "base": one.x, "quote": one.y }));
+    assert!(host.slept.is_empty(), "no pause of the plugin's own: {:?}", host.slept);
+}
+
 #[test]
 fn the_picture_kept_by_events_equals_a_fresh_read_after_every_step_and_nothing_is_read_again() {
     let (mut host, queries) = opened();
-    // THE LOAD: one subscription a part.
+    // THE LOAD: ONE subscription stands, and its text names the three parts. It was opened anew as each
+    // view's parts came into use (the list; the open market; the person), and the host ended each older one.
     let subscribed = host.subscribed_taken();
-    assert_eq!(subscribed.len(), 3, "the list, the open market, the person: {subscribed:?}");
+    assert_eq!(subscribed.iter().map(|text| parts_named(text)).collect::<Vec<_>>(), [vec!["base"], vec!["base", "m1"], vec!["base", "m1", "mine"]], "{subscribed:?}");
+    assert_eq!(host.open_subscriptions(), [subscribed[2].clone()], "one stands: the newest");
     assert!(host.reads_taken().is_empty(), "nothing but the subscriptions is read before a later block is heard");
     // The person's balances are the wallet's to say: ONE live query on it, for the tokens of the two markets.
     assert_eq!(host.wallet.opened.len(), 1, "{:?}", host.wallet.opened);
@@ -196,14 +274,11 @@ fn after_a_subscription_ended_nothing_is_asked_until_the_person_presses() {
     assert_eq!((host.subscribed_taken(), host.reads_taken()), (Vec::<String>::new(), Vec::<String>::new()), "nothing is asked again by itself");
     assert!(host.slept.is_empty(), "no pause of the plugin's own: {:?}", host.slept);
     assert!(host.open_subscriptions().is_empty() && host.held_subscriptions() == 0);
-    // THE PRESS: one subscription a part.
+    // THE PRESS: ONE subscription, which names every part in use.
     assert_eq!(host.view("refresh", psio::to_pssz(&())).map(|b| psio::from_pssz::<bool>(&b).unwrap()), Ok(true));
     let again = host.subscribed_taken();
-    assert_eq!(again.len(), 3, "one subscription a part: {again:?}");
-    let mut texts = again.clone();
-    texts.sort();
-    texts.dedup();
-    assert_eq!(texts.len(), 3, "each part once");
+    assert_eq!(again.len(), 1, "ONE subscription: {again:?}");
+    assert!(["base: public {", "m1: public {", "mine: me(user: \"alice\") {"].iter().all(|part| again[0].contains(part)), "{again:?}");
     assert!(host.slept.is_empty());
     let held = ex_client_plugin::held();
     agrees(&held, &fresh(&host, held.chain_time())).unwrap();

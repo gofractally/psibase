@@ -168,6 +168,35 @@ pub fn base_query() -> String {
     format!("query {{ public {{ config {{ maxLevels }} indexBlock markets(first: 100) {{ edges {{ node {{ {MARKET} }} }} pageInfo {{ hasNextPage }} }} }} }}")
 }
 
+/// THE ONE SUBSCRIPTION'S TEXT (list (17)(ii)): every part in use under a
+/// name of its own, in one query. A part's text is its own query's
+/// ([`base_query`], [`open_query`], [`mine_query`]) under that name, so the
+/// service answers each part as it answers that query alone.
+pub fn union_query(parts: &[(String, String)]) -> String {
+    let named: Vec<String> = parts.iter().map(|(name, text)| format!("{name}: {}", text.strip_prefix("query { ").and_then(|t| t.strip_suffix(" }")).expect("a part's own query"))).collect();
+    format!("query {{ {} }}", named.join(" "))
+}
+
+/// The one subscription's answer, by the parts' names.
+pub struct Parts(serde_json::Map<String, serde_json::Value>);
+
+/// Reads the one subscription's answer. A refusal of the query is every part's.
+pub fn parts(answer: &[u8]) -> Result<Parts, String> {
+    let mut said: serde_json::Value = serde_json::from_slice(answer).map_err(|e| format!("the exchange's answer: {e}"))?;
+    match (said.get_mut("data").map(serde_json::Value::take), said.get("errors")) {
+        (Some(serde_json::Value::Object(data)), None) => Ok(Parts(data)),
+        (_, errors) => Err(format!("the exchange refused the query: {}", errors.cloned().unwrap_or_default())),
+    }
+}
+
+impl Parts {
+    /// One part's answer, as the body its own query is answered with (`root`: `public` or `me`).
+    pub fn body(&mut self, name: &str, root: &str) -> Result<Vec<u8>, String> {
+        let part = self.0.remove(name).ok_or_else(|| missing(name))?;
+        Ok(serde_json::json!({ "data": { root: part } }).to_string().into_bytes())
+    }
+}
+
 /// A further page of the list (a navigation), and the list's handover read.
 pub fn markets_query(after: Option<u32>) -> String {
     let after = after.map(|id| format!(", after: \"{id}\"")).unwrap_or_default();

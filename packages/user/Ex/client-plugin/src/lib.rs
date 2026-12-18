@@ -97,27 +97,34 @@ const ONE: &str = "1";
 
 // ------------------------------------------------------ what is held
 
-/// One subscription: `gone` ends it; `said` is notified whenever it said
-/// something (an answer, an end).
+/// One opening of the subscription: `gone` ends it.
 #[derive(Clone)]
 struct Sub {
     gone: Signal,
-    said: Signal,
-    /// Which subscription this is (a part that is subscribed to again has another).
+    /// Which opening this is.
     own: Rc<()>,
 }
 
 impl Sub {
     fn new() -> Sub {
-        Sub { gone: Signal::new(), said: Signal::new(), own: Rc::new(()) }
+        Sub { gone: Signal::new(), own: Rc::new(()) }
     }
 }
 
+/// THE ONE SUBSCRIPTION ON `ex+1` (list (17)(ii)). A host keeps one
+/// subscription a service: a second one ends the first ("replaced by a
+/// newer subscription"). So the plugin holds ONE, whose text names every
+/// part in use ([`wire::union_query`]: the list, each open market, the
+/// person's orders), and opens it anew when a part comes into use that the
+/// standing one does not name: the new answer has every part, and each is
+/// replaced by it. A part that is let go of opens nothing: its events are
+/// not folded any more, and the next opening does not name it.
 #[derive(Default)]
 struct Subs {
-    base: Option<Sub>,
-    open: BTreeMap<u32, Sub>,
-    mine: Option<(String, Sub)>,
+    /// The parts in use.
+    parts: Vec<Part>,
+    /// The opening that stands, and the parts it names that are still in use.
+    sub: Option<(Sub, Vec<Part>)>,
 }
 
 thread_local! {
@@ -125,6 +132,8 @@ thread_local! {
     /// What is held changed: each open query is evaluated again.
     static CHANGED: Signal = Signal::new();
     static SUBS: RefCell<Subs> = RefCell::new(Subs::default());
+    /// The subscription said something (an answer, events, its end): who waits for a part looks again.
+    static SAID: Signal = Signal::new();
     /// How many open queries select each market, and the history.
     static INTEREST: RefCell<BTreeMap<u32, usize>> = const { RefCell::new(BTreeMap::new()) };
     static HISTORY_VIEWS: Cell<usize> = const { Cell::new(0) };
@@ -278,7 +287,7 @@ fn keep_watch() {
         let markets: BTreeSet<u32> = w.stops.iter().filter(|s| !user.is_empty() && s.state == auto::stop::ARMED && s.device == w.device).map(|s| s.market).collect();
         (orders, markets)
     };
-    if orders && !SUBS.with(|s| s.borrow().mine.as_ref().is_some_and(|(of, _)| of == &user)) {
+    if orders && !SUBS.with(|s| s.borrow().parts.contains(&Part::Mine(user.clone()))) {
         pcp::spawn(async move { hold(&Want::Mine, &user).await });
     }
     let (new, over): (Vec<u32>, Vec<u32>) = WATCH.with(|held| {
@@ -287,9 +296,12 @@ fn keep_watch() {
         *held = markets;
         change
     });
-    for market in new {
-        INTEREST.with(|i| *i.borrow_mut().entry(market).or_default() += 1);
-        pcp::spawn(subscribed(Part::Open(market)));
+    for market in &new {
+        INTEREST.with(|i| *i.borrow_mut().entry(*market).or_default() += 1);
+    }
+    if !new.is_empty() {
+        // (All of them in one opening.)
+        start(&new.iter().map(|market| Part::Open(*market)).collect::<Vec<_>>());
     }
     for market in over {
         let left = INTEREST.with(|i| {
@@ -327,7 +339,23 @@ impl Part {
         }
     }
 
-    /// The subscription's query, from what is held now.
+    /// The part's name in the one subscription's text, and the root it is asked of.
+    fn name(&self) -> String {
+        match self {
+            Part::Base => "base".into(),
+            Part::Open(market) => format!("m{market}"),
+            Part::Mine(_) => "mine".into(),
+        }
+    }
+
+    fn root(&self) -> &'static str {
+        match self {
+            Part::Base | Part::Open(_) => "public",
+            Part::Mine(_) => "me",
+        }
+    }
+
+    /// The part's own query, from what is held now: what it is read with alone, and its text in the one subscription's.
     fn query(&self) -> String {
         let w = world();
         let w = w.borrow();
@@ -571,29 +599,32 @@ async fn after(part: &Part) -> Result<()> {
             }
             // The picture changed: what is due is looked at (nothing is read).
             due(false).await?;
-            // Newer history, if a view shows it; else when one next does.
+            // Newer history, if a view shows it; else when one next does. (On its own: the walk reads page
+            // after page, and the one subscription's next events, of every part, are not kept waiting for it.)
             if HISTORY_VIEWS.with(Cell::get) > 0 && w.borrow().history_ready {
-                walk(user).await?;
+                let user = user.clone();
+                pcp::spawn(async move { walk(&user).await });
             }
         }
     }
     Ok(())
 }
 
-/// Follows one part: ONE subscription, for as long as it lasts and is
-/// wanted.
+/// Follows ONE opening of the subscription, for as long as it lasts and
+/// stands: its answer replaces every part it names, its events are folded
+/// into each.
 ///
 /// WHEN THE SUBSCRIPTION ENDS, NOTHING IS ASKED AGAIN FROM HERE: no pause,
 /// no retry, no second subscription. What is held stands, not followed
-/// ("not live"), or the part has failed in the words it ended with; its
-/// place is free, and it is subscribed to again by the person's press
-/// (`refresh`), their next applied action, or a view opening a query
-/// ([`again`]) and by nothing else (live.md R-F; the owner's rule: no timer
-/// re-reads or re-asks).
-async fn follow(part: Part, sub: Sub) -> Result<()> {
+/// ("not live"), or a part has failed in the words it ended with; and it is
+/// subscribed to again by the person's press (`refresh`), their next
+/// applied action, or a view opening a query ([`again`]) and by nothing
+/// else (live.md R-F; the owner's rule: no timer re-reads or re-asks).
+async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
     let service = AccountNumber::from_exact(api::SERVICE).map_err(|_| Error::new("no such service"))?.value;
     let mut gone = sub.gone.wait();
-    let mut updates = host::subscribe(part.query());
+    let texts: Vec<(String, String)> = named.iter().map(|part| (part.name(), part.query())).collect();
+    let mut updates = host::subscribe(wire::union_query(&texts));
     let mut heard = false;
     loop {
         let item = poll_fn(|cx| {
@@ -604,123 +635,130 @@ async fn follow(part: Part, sub: Sub) -> Result<()> {
             Pin::new(&mut next).poll(cx).map(Some)
         })
         .await;
-        // Let go of: the stream is dropped here, which says so.
+        // Replaced by a newer opening: the stream is dropped here, which says so.
         let Some(item) = item else { return Ok(()) };
+        // The parts this opening names and that are still in use. None: a newer opening stands.
+        let Some(parts) = standing(&sub) else { return Ok(()) };
         match item {
             Some(Ok(update)) => {
                 heard = true;
-                if let Err(why) = take(&part, &update, service) {
-                    world().borrow_mut().failed.insert(part.want(), why);
+                let mut answer = update.answer.as_deref().map(wire::parts);
+                for part in &parts {
+                    let own = match &mut answer {
+                        None => Ok(None),
+                        Some(Ok(all)) => all.body(&part.name(), part.root()).map(Some),
+                        Some(Err(why)) => Err(why.clone()),
+                    };
+                    let said = own.and_then(|answer| take(part, &host::Update { block: update.block, answer, events: update.events.clone() }, service));
+                    if let Err(why) = said {
+                        world().borrow_mut().failed.insert(part.want(), why);
+                    }
                 }
-                sub.said.notify_all();
+                SAID.with(Signal::notify_all);
                 announce();
-                if let Err(error) = after(&part).await {
-                    pcp::log(&format!("ex: {part:?}: {}", error.message()));
+                for part in &parts {
+                    // (A market there is not has nothing to follow.)
+                    if matches!(part, Part::Open(market) if world().borrow().failed.contains_key(&Want::Open(*market))) {
+                        continue;
+                    }
+                    if let Err(error) = after(part).await {
+                        pcp::log(&format!("ex: {part:?}: {}", error.message()));
+                    }
                 }
                 announce();
-                if matches!(&part, Part::Open(market) if world().borrow().failed.contains_key(&Want::Open(*market))) {
-                    return Ok(());
-                }
             }
             Some(Err(error)) => {
-                ended(&part, error.kind());
-                if !heard && error.kind() != kind::NO_PLACE {
-                    world().borrow_mut().failed.insert(part.want(), error.text().to_string());
+                for part in &parts {
+                    ended(part, error.kind());
+                    if !heard && error.kind() != kind::NO_PLACE {
+                        world().borrow_mut().failed.insert(part.want(), error.text().to_string());
+                    }
                 }
                 break;
             }
             None => {
-                ended(&part, kind::LOST);
+                parts.iter().for_each(|part| ended(part, kind::LOST));
                 break;
             }
         }
     }
-    freed(&part, &sub);
-    sub.said.notify_all();
+    freed(&sub);
+    SAID.with(Signal::notify_all);
     announce();
     Ok(())
 }
 
-/// The part's place, if `sub` still has it: free for the next subscription.
-fn freed(part: &Part, sub: &Sub) {
+/// The parts the opening names that are still in use. None: it does not stand any more.
+fn standing(sub: &Sub) -> Option<Vec<Part>> {
+    SUBS.with(|s| s.borrow().sub.as_ref().filter(|(held, _)| Rc::ptr_eq(&held.own, &sub.own)).map(|(_, named)| named.clone()))
+}
+
+/// The subscription's place, if `sub` still has it: free for the next opening.
+fn freed(sub: &Sub) {
     SUBS.with(|s| {
         let mut s = s.borrow_mut();
-        let own = |held: &Sub| Rc::ptr_eq(&held.own, &sub.own);
-        match part {
-            Part::Base => {
-                if s.base.as_ref().is_some_and(own) {
-                    s.base = None;
-                }
-            }
-            Part::Open(market) => {
-                if s.open.get(market).is_some_and(own) {
-                    s.open.remove(market);
-                }
-            }
-            Part::Mine(_) => {
-                if s.mine.as_ref().is_some_and(|(_, held)| own(held)) {
-                    s.mine = None;
-                }
-            }
+        if s.sub.as_ref().is_some_and(|(held, _)| Rc::ptr_eq(&held.own, &sub.own)) {
+            s.sub = None;
         }
     });
 }
 
-/// The part's subscription, started if it has none: it, and whether it is new.
-fn start(part: &Part) -> (Sub, bool) {
-    let (sub, new) = SUBS.with(|s| {
+/// The parts are in use. If the subscription that stands names them all,
+/// nothing is opened; else THE ONE SUBSCRIPTION IS OPENED ANEW, naming
+/// every part in use, and the one before it is let go of (the host ends it
+/// in any case). True: opened.
+fn start(parts: &[Part]) -> bool {
+    let opened = SUBS.with(|s| {
         let mut s = s.borrow_mut();
-        let slot = match part {
-            Part::Base => &mut s.base,
-            Part::Open(market) => {
-                if let Some(sub) = s.open.get(market) {
-                    return (sub.clone(), false);
+        let s = &mut *s;
+        for part in parts {
+            if let Part::Mine(user) = part {
+                // Another person's part is no part any more.
+                let others = |p: &Part| !matches!(p, Part::Mine(of) if of != user);
+                s.parts.retain(others);
+                if let Some((_, named)) = &mut s.sub {
+                    named.retain(others);
                 }
-                let sub = Sub::new();
-                s.open.insert(*market, sub.clone());
-                return (sub, true);
             }
-            Part::Mine(user) => {
-                if let Some((of, sub)) = &s.mine {
-                    if of == user {
-                        return (sub.clone(), false);
-                    }
-                    sub.gone.notify_all();
-                }
-                let sub = Sub::new();
-                s.mine = Some((user.clone(), sub.clone()));
-                return (sub, true);
-            }
-        };
-        match slot {
-            Some(sub) => (sub.clone(), false),
-            None => {
-                let sub = Sub::new();
-                *slot = Some(sub.clone());
-                (sub, true)
+            if !s.parts.contains(part) {
+                s.parts.push(part.clone());
             }
         }
+        if s.sub.as_ref().is_some_and(|(_, named)| parts.iter().all(|part| named.contains(part))) {
+            return None;
+        }
+        if let Some((old, _)) = s.sub.take() {
+            old.gone.notify_all();
+        }
+        let sub = Sub::new();
+        s.sub = Some((sub.clone(), s.parts.clone()));
+        Some((s.parts.clone(), sub))
     });
-    if new {
-        pcp::spawn(follow(part.clone(), sub.clone()));
+    match opened {
+        Some((named, sub)) => {
+            pcp::spawn(follow(named, sub));
+            true
+        }
+        None => false,
     }
-    (sub, new)
 }
 
-/// The part is subscribed to (if it was not) and has said something.
-async fn subscribed(part: Part) -> Result<()> {
-    let (sub, _) = start(&part);
+/// The parts are subscribed to (if they were not) and each has said something.
+async fn subscribed(parts: &[Part]) -> Result<()> {
+    start(parts);
     loop {
-        let said = sub.said.wait();
+        let said = SAID.with(Signal::wait);
         let w = world();
         let held = {
             let w = w.borrow();
-            w.failed.contains_key(&part.want())
-                || match &part {
-                    Part::Base => w.picture.base.is_some(),
-                    Part::Open(market) => w.picture.open.contains_key(market),
-                    Part::Mine(user) => w.picture.mine.as_ref().is_some_and(|m| &m.user == user),
-                }
+            parts.iter().all(|part| {
+                w.failed.contains_key(&part.want())
+                    || match part {
+                        Part::Base => w.picture.base.is_some(),
+                        Part::Open(market) => w.picture.open.contains_key(market),
+                        Part::Mine(user) => w.picture.mine.as_ref().is_some_and(|m| &m.user == user),
+                    }
+            })
         };
         if held {
             return Ok(());
@@ -729,11 +767,22 @@ async fn subscribed(part: Part) -> Result<()> {
     }
 }
 
+/// A part is in use no more: the subscription that stands is left as it
+/// is, the part's events are not folded, and the next opening does not
+/// name it.
+fn dropped(gone: impl Fn(&Part) -> bool) {
+    SUBS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.parts.retain(|part| !gone(part));
+        if let Some((_, named)) = &mut s.sub {
+            named.retain(|part| !gone(part));
+        }
+    });
+}
+
 /// An open market nobody selects any more is let go of.
 fn let_go(market: u32) {
-    if let Some(sub) = SUBS.with(|s| s.borrow_mut().open.remove(&market)) {
-        sub.gone.notify_all();
-    }
+    dropped(|part| *part == Part::Open(market));
     let w = world();
     let mut w = w.borrow_mut();
     w.picture.open.remove(&market);
@@ -742,11 +791,12 @@ fn let_go(market: u32) {
 
 /// A SUBSCRIPTION THAT ENDED IS ASKED FOR AGAIN, here and nowhere else:
 /// when the person presses Refresh, when an action of their own was
-/// applied, and when a view opens a query (a navigation). Each part that is
-/// held and not followed, and has no subscription, gets ONE: its answer
-/// replaces what is held, and where the node follows it the part is live
-/// again. What ended before it said anything is asked for again by the
-/// queries that want it. A part that is followed is not touched.
+/// applied, and when a view opens a query (a navigation). If a part is
+/// held and not followed and no subscription stands, ONE is opened, naming
+/// every part in use: its answer replaces what is held, and where the node
+/// follows it the parts are live again. What ended before it said anything
+/// is asked for again by the queries that want it. A subscription that
+/// stands is not touched.
 fn again() {
     let w = world();
     let parts: Vec<Part> = {
@@ -761,8 +811,8 @@ fn again() {
         parts.extend(p.mine.as_ref().filter(|m| !m.followed).map(|m| Part::Mine(m.user.clone())));
         parts
     };
-    for part in &parts {
-        start(part);
+    if !parts.is_empty() {
+        start(&parts);
     }
     // The wallet's query, if it ended or could not say: asked again, once.
     let held = {
@@ -1063,17 +1113,23 @@ async fn closed_page(want: &Want, text: String) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// The parts of the subscription that hold what is wanted. (The person's
+/// part goes with the list: the tokens the wallet is asked about are the
+/// markets'.)
+fn parts_of(want: &Want, user: &str) -> Vec<Part> {
+    match want {
+        Want::Base | Want::Held(_) => vec![Part::Base],
+        Want::Open(market) => vec![Part::Open(*market)],
+        Want::Mine => vec![Part::Base, Part::Mine(user.to_string())],
+        _ => Vec::new(),
+    }
+}
+
 /// Has the plugin hold what a query selects (the navigation).
 async fn hold(want: &Want, user: &str) -> Result<()> {
     let w = world();
     match want {
-        Want::Base => subscribed(Part::Base).await?,
-        Want::Open(market) => subscribed(Part::Open(*market)).await?,
-        Want::Mine => {
-            // The person's rows are asked for by token: the list first.
-            subscribed(Part::Base).await?;
-            subscribed(Part::Mine(user.to_string())).await?;
-        }
+        Want::Base | Want::Open(_) | Want::Mine => subscribed(&parts_of(want, user)).await?,
         Want::MarketsAfter(after) => {
             let (body, _) = read(wire::markets_query(Some(*after)), 0).await?;
             let (rows, more, _) = wire::markets(&body).map_err(Error::new)?;
@@ -1086,7 +1142,7 @@ async fn hold(want: &Want, user: &str) -> Result<()> {
         }
         Want::Held(token) => {
             // The markets' tokens are asked along: the list first.
-            subscribed(Part::Base).await?;
+            subscribed(&[Part::Base]).await?;
             {
                 let mut w = w.borrow_mut();
                 w.held.wanted = true;
@@ -1282,6 +1338,16 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
                     w.held.extra.insert(*token);
                 }
             }
+        }
+        // And the parts the query wants come into use together: ONE opening of the subscription for all of them.
+        let mut parts: Vec<Part> = Vec::new();
+        for part in wants.iter().flat_map(|want| parts_of(want, &user)) {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        if !parts.is_empty() && parts.iter().any(|part| !world().borrow().failed.contains_key(&part.want())) {
+            start(&parts);
         }
         for want in wants {
             // What another query is having read now is waited for, not read twice.
@@ -1603,9 +1669,7 @@ impl ApiHandler for Ex {
         let w = world();
         let other = w.borrow().picture.mine.as_ref().is_some_and(|m| m.user != user) || w.borrow().user != user;
         if other {
-            if let Some((_, sub)) = SUBS.with(|s| s.borrow_mut().mine.take()) {
-                sub.gone.notify_all();
-            }
+            dropped(|part| matches!(part, Part::Mine(_)));
             HELD_WATCH.with(|h| h.borrow_mut().take());
             let mut w = w.borrow_mut();
             let kept = std::mem::take(&mut *w);

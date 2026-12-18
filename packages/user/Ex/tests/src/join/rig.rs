@@ -631,6 +631,10 @@ impl Rig {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
+                        // ONE SUBSCRIPTION A SERVICE, as both real hosts keep it: the older one is over.
+                        for (old, _) in std::mem::take(&mut self.subs) {
+                            broker::reply(plugin, old, ERROR, failure("host", played::REPLACED));
+                        }
                         let (status, answer) = self.asked(self.reader().as_deref(), &text);
                         if status != 200 {
                             broker::reply(plugin, id, ERROR, played::refused_query(status, answer.as_bytes()));

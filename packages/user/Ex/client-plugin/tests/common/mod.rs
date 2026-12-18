@@ -374,6 +374,11 @@ fn failure(kind: &str, text: &str) -> Vec<u8> {
     psio::to_pssz(&format!("{kind}: {text}"))
 }
 
+/// BOTH REAL HOSTS KEEP ONE SUBSCRIPTION A SERVICE: a new one replaces the service's earlier one, which
+/// ends with the failure `host` and these words (`Supervisor/ui/src/host/events.ts`, `subscribe`;
+/// `rust/clpsi/src/events.rs`, `Command::Subscribe`). The played hosts do the same.
+pub const REPLACED: &str = "replaced by a newer subscription";
+
 /// A QUERY THE NODE DID NOT ANSWER (a status other than 200), AS A REAL HOST
 /// TELLS A PLUGIN: the call fails, kind `refused`, "the node refused the
 /// query (<status>): <words>" (`Supervisor/ui/src/host/refused-query.ts`
@@ -766,6 +771,13 @@ impl Host {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
+                        // ONE SUBSCRIPTION A SERVICE, as both real hosts keep it: the older one is over.
+                        let older: Vec<u64> = self.subs.keys().copied().chain(self.held_subs.iter().map(|(id, _)| *id)).collect();
+                        self.subs.clear();
+                        self.held_subs.clear();
+                        for old in older {
+                            broker::reply(plugin, old, ERROR, failure("host", REPLACED));
+                        }
                         if let Some(why) = &self.refuse_subscriptions {
                             broker::reply(plugin, id, ERROR, failure("refused", why));
                             continue;

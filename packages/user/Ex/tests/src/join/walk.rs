@@ -265,9 +265,13 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     // The page's candles of the market, open on the same plugin beside the terminal's screen.
     let candles = open.rig.open(include_str!("../../../ui/src/queries/candles.graphql"), r#"{"market":1,"interval":60,"last":5}"#);
     assert_eq!(open.rig.latest(&candles)["data"]["candles"], json!([]));
-    // (What a market shown for the first time is loaded with: its trades since the index's block, its candles.)
+    // (What a market shown for the first time is loaded with: the ONE subscription is opened anew with the
+    // market's part beside the others, so the list's part is answered again too and owes its handover read
+    // where the index is behind the head; then the market's trades since the index's block, and its candles.)
     let reads = open.rig.reads_taken();
-    assert!(reads.len() <= 2 && reads.iter().all(|r| r.contains("tradesAfter(") || r.contains("candles(")), "{reads:?}");
+    assert!(reads.len() <= 3 && reads.iter().all(|r| r.contains("tradesAfter(") || r.contains("candles(") || r.contains("markets(first: 100)")), "{reads:?}");
+    let subscribed = open.rig.subscribed_taken();
+    assert!(subscribed.last().is_some_and(|text| ["base: public {", "m1: public {", "mine: me(user: \"alice1\") {"].iter().all(|part| text.contains(part))), "the one subscription names every part in use: {subscribed:?}");
     open.rig.subscribed_taken();
 
     // ---- THE SECOND ACCOUNT BUYS THROUGH IT, AND THE PERSON PRESSES NOTHING

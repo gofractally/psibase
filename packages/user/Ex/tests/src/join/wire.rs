@@ -82,6 +82,21 @@ fn ask_all(w: &mut World) -> usize {
 
     for person in PEOPLE {
         let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(person), |b| wire::mine(b, block, person));
+        // THE ONE SUBSCRIPTION'S TEXT (list (17)(ii)): every part under its own name in one query. Both
+        // answer it, and each part read out of the answer is what the part's own query is answered with.
+        let texts = [("base", wire::base_query()), ("m1", wire::open_query(1, 100)), ("m2", wire::open_query(2, 100)), ("mine", wire::mine_query(person))].map(|(name, text)| (name.to_string(), text));
+        let together = read(rig, "the one subscription", Some(person), &wire::union_query(&texts), |b| {
+            let mut all = wire::parts(b)?;
+            Ok((wire::base(&all.body("base", "public")?, block)?, wire::open(&all.body("m1", "public")?, block)?, wire::open(&all.body("m2", "public")?, block)?, wire::mine(&all.body("mine", "me")?, block, person)?.0))
+        });
+        let alone = (
+            read(rig, "list", None, &wire::base_query(), |b| wire::base(b, block)),
+            read(rig, "market", None, &wire::open_query(1, 100), |b| wire::open(b, block)),
+            read(rig, "market", None, &wire::open_query(2, 100), |b| wire::open(b, block)),
+            mine.clone(),
+        );
+        assert_eq!(together, alone, "{person}: the parts of the one subscription's answer, and each part's own");
+        count(&together);
         if let Some(first) = mine.orders.keys().next() {
             count(&read(rig, "orders page", Some(person), &wire::orders_query(person, &first.to_string()), wire::orders_page));
         }
