@@ -27,8 +27,8 @@
 //      is not 32 bytes, a record that is missing, is not base64, is too
 //      short or does not open (AES-GCM refuses a wrong key, a changed byte
 //      and a record moved to another name), a user that is not the one the
-//      caller expects, a token that is not text of a token's form or names
-//      another account. Never a partial answer (a user without a token) and
+//      caller expects, a token that is not text of a token's form, names
+//      another account or has expired. Never a partial answer (a user without a token) and
 //      never a remembered one: every call reads everything again.
 //   3. ONE STATEMENT OF THE FORMAT: the constants below, each naming the
 //      file and the item it mirrors (by name: line numbers rot). Each of
@@ -123,6 +123,9 @@ export const TAG_BYTES = 16;
 
 /** A token's form: three base64url parts. Its middle part is JSON whose `sub` is the account (RTransact's login token). */
 const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const EXPIRY_MARGIN_SECS = 30;
+const expOf = (exp: unknown): number | undefined =>
+    typeof exp === "number" && Number.isSafeInteger(exp) ? exp : typeof exp === "string" && /^-?\d+$/.test(exp) ? Number(exp) : undefined;
 /** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 10 of a-z, 0-9 and single hyphens inside). */
 export const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -152,6 +155,7 @@ export type ReaderEnv = {
     userAgent: string;
     /** This document's cookie text, where there is a document: where the client key is on WebKit. Only read. */
     cookie?: () => string;
+    now?: () => number;
 };
 
 export type Identity = { user: string; token: string };
@@ -372,17 +376,20 @@ export const readRows = async (env: ReaderEnv, plain: (source: RecordSource) => 
 };
 
 /** The token in a `query_tokens` record's plaintext, if it is a token whose subject is `user`; or why not. */
-export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"]): { token: string } | { why: string } => {
+export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"], now: number): { token: string } | { why: string } => {
     const token = utf8(bytes);
     if (token === undefined || !TOKEN_FORM.test(token)) return { why: "the record of the token is not a token" };
-    let subject: unknown;
+    let claims: { sub?: unknown; exp?: unknown } | undefined;
     try {
         const body = fromBase64Url(token.split(".")[1]);
-        subject = JSON.parse((body && utf8(body)) ?? "")?.sub;
+        claims = JSON.parse((body && utf8(body)) ?? "");
     } catch {
         return { why: "the token cannot be read" };
     }
-    if (subject !== user) return { why: "the token is another account's" };
+    if (claims?.sub !== user) return { why: "the token is another account's" };
+    const exp = expOf(claims?.exp);
+    if (exp === undefined) return { why: "the token has no readable exp" };
+    if (exp - EXPIRY_MARGIN_SECS <= now / 1000) return { why: "the token has expired" };
     return { token };
 };
 
@@ -441,7 +448,7 @@ export const readIdentity = async (app: string, expectedUser: string, chain: str
 
         const tokenBytes = await open(tokenName, tokenRow.sealed);
         if (!tokenBytes) return no("the record of the token does not open");
-        const token = tokenOf(tokenBytes, user, utf8);
+        const token = tokenOf(tokenBytes, user, utf8, (env.now ?? Date.now)());
         if ("why" in token) return no(token.why);
 
         return { ok: true, identity: { user, token: token.token } };

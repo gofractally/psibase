@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { type FakeHostDb, fakeHostDb } from "./hostdb-fake";
 import { type ReadRoute, nodeRows } from "./hostdb-rows";
-import { stores, text, writer } from "./reader-test-stores";
+import { LATER, stores, text, writer } from "./reader-test-stores";
 import { readSession } from "./session-reader";
 import { readStart } from "./start-reader";
 import { type ReaderEnv, bareName, readIdentity } from "./token-reader";
@@ -19,7 +19,7 @@ import { type ReaderEnv, bareName, readIdentity } from "./token-reader";
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
 const APP = "tokens";
-const jwt = (sub: string) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.c2ln`;
+const jwt = (sub: string) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub, exp: LATER })).toString("base64url")}.c2ln`;
 /** `ConnectedAccounts { accounts }` as psio writes it (the layout stated in session-reader.ts). */
 const pssz = (names: string[]) => {
     const parts = names.map((n) => text.encode(n));
