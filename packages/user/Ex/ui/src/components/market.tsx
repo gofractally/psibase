@@ -3,7 +3,7 @@
 // plumbing is said).
 import { useMemo, useState } from "react";
 
-import type { Candle, Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
+import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
 import { clock, fixed, pct, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
@@ -14,13 +14,13 @@ export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15
 export type ChartMode = "price" | "depth" | "rate" | "pool";
 
 // ------------------------------------------------------------------ strip
-export function Strip({ market, day, stamp, punit, margin, marginMode }: { market: Market; day: Candle[]; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
+export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
-    const change = market.change_24h_ppm ?? 0, up = change >= 0; // prettier-ignore
-    const high = day.length ? Math.max(...day.map((c) => px.ratio(c.high))) : null;
-    const low = day.length ? Math.min(...day.map((c) => px.ratio(c.low))) : null;
-    const volume = day.reduce((s, c) => s + units(c.base, px.bp), 0);
+    // since 00:00 UTC: the last price against the last one before today, and today's candle
+    const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0; // prettier-ignore
+    const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
+    const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
     const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
     return (
@@ -30,7 +30,7 @@ export function Strip({ market, day, stamp, punit, margin, marginMode }: { marke
                 <span className="car" />
             </button>
             <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
-            <div className="stat"><small>Change</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
+            <div className="stat" title="Since 00:00 UTC"><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
             <div className="stat wideonly"><small>Volume</small><b id="vol">{trim(volume, 2)} {base}</b></div>
@@ -83,9 +83,9 @@ export function ChartPanel(props: {
     const [read, setRead] = useState<HTMLElement | null>(null);
     const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
     const candles = useLive(`candles:${market.id}:${interval}`, mode === "price" ? () => hooks.candles(market.id, interval, 300, null) : null);
-    const points = useLive(`pool:${market.id}:${interval}`, mode === "pool" ? () => hooks.pool_history(market.id, interval, 300) : null);
+    const points = useLive(`pool:${market.id}:${interval}`, mode === "pool" ? () => hooks.pool_history(market.id, interval, 300, null) : null);
     const token = rtok ? market.base.id : market.quote.id;
-    const rates = useLive(`rate:${market.id}:${token}:${interval}`, mode === "rate" && margin ? () => hooks.rate_history(market.id, token, interval, 300) : null);
+    const rates = useLive(`rate:${market.id}:${token}:${interval}`, mode === "rate" && margin ? () => hooks.rate_history(market.id, token, interval, 300, null) : null);
     const seg = (id: string, items: [string | number, string][], value: string | number, set: (v: never) => void) => (
         <div className="seg" id={id}>
             {items.map(([v, text]) => <button key={v} aria-pressed={v === value} onClick={() => set(v as never)}>{text}</button>)}
@@ -107,7 +107,7 @@ export function ChartPanel(props: {
                 {mode === "depth" && (
                     <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(Math.min(5, Math.max(0, zoom + d)))} edge={margin?.edge} marked={props.marked} preview={props.preview} readInto={read} />
                 )}
-                {mode === "pool" && points && <PoolChart market={market} points={points} interval={interval} inBase={!!punit} readInto={read} />}
+                {mode === "pool" && points && <PoolChart market={market} points={points} interval={interval} now={hooks.now()} inBase={!!punit} readInto={read} />}
                 {mode === "rate" && margin && rates && <RateChart points={rates} rule={margin.rate_rule} target={margin.utilisation_target} interval={interval} readInto={read} />}
             </div>
         </section>
@@ -136,7 +136,8 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
         )); // prettier-ignore
         return side === "SELL" ? out.reverse() : out;
     };
-    const b = market.best_bid, a = market.best_ask, sp = a && b ? px.num(a) - px.num(b) : 0; // prettier-ignore
+    // (the best prices are read from the book held open here: a market's own are live only for the market whose book is open)
+    const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, sp = a && b ? px.num(a) - px.num(b) : 0; // prettier-ignore
     return (
         <section className="panel" id="book">
             <div className="phead"><h2>Order book</h2></div>
@@ -173,8 +174,8 @@ export function Trades({ market }: { market: Market }) {
 
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
-export function Details({ market, stamp, margin, orders, extras }: { market: Market; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[] }) {
-    const b = market.best_bid, a = market.best_ask, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
+export function Details({ market, book, stamp, margin, orders, extras }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[] }) {
+    const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [
         `market ${market.id}   base token ${market.base.id} (precision ${market.base.precision})   quote token ${market.quote.id} (precision ${market.quote.precision})   as of block ${stamp?.block ?? "?"}`,
         `best bid (m, x) = (${b ? b.m : 0}, ${b ? b.x : 0})   best ask (m, x) = (${a ? a.m : 0}, ${a ? a.x : 0})   price = m * 2^x quote units per base unit, 512 <= m <= 1023`,
@@ -183,7 +184,9 @@ export function Details({ market, stamp, margin, orders, extras }: { market: Mar
         `a price may be typed freely: an order rests at the grid price back from it (a buy below, a sell above); the smallest order is one grid position, ${fixed(100 / (a?.m ?? 1023), 4)}% of one ${market.base.name ?? "share"} at the best ask`,
         `a market order fills what fits inside its worst price and one order's reach, and the rest is returned; ticked "All or nothing" it is refused unless it fills whole`,
         `an order with a time is cancelled by this app at that time, while this app is open on one of your devices; the exchange itself keeps an order until it is cancelled${timed ? ` (${timed} of your orders have a time)` : ""}`,
-        `this page reads the client plugin: markets, market, book, trades, candles, orders, balances, history, quote, pool_entry, parse_price`,
+        `this page reads the client plugin: markets, book, trades, candles, pool_history, orders, stops, balances, history, quote, pool_entry, parse_price`,
+        `every figure is kept current by the exchange's events (poolChanged, levelChanged, traded, orderChanged, balanceChanged); nothing is asked for on a timer${stamp && !stamp.live ? "; this view is NOT live: it is read again when you act, change market or press Refresh" : ""}`,
+        `change, high, low and volume are since 00:00 UTC`,
         `and sends: place_limit · take · cancel · cancel_all · claim · set_expiry · deposit · withdraw · enter_pool · exit_pool · create_market`,
         `history rows are kept on this device once final; only newer ones are asked for`,
         ...(margin

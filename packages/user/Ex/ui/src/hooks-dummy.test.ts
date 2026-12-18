@@ -3,9 +3,10 @@
 // (src/hooks.ts) and nothing else.
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { Balance, Entry, Live, Order, OrderInput, Quote, Ratio, Stop } from "./hooks";
+import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
 import { type Dummy, type DummyOptions, makeDummy } from "./hooks-dummy";
 import { HistoryPages, first } from "./lib/history";
+import { enter } from "./lib/pool";
 import { minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
 
 let made: Dummy[] = [];
@@ -187,6 +188,15 @@ describe("the pool", () => {
         const after = (await now(d.market(1)))!;
         expect(after.pool.shares - m.pool.shares).toBe(e.shares);
     });
+    it("keeps the conversion's fee BESIDE the reserves, as the service does (lib/pool `enter`)", async () => {
+        const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, 10_000_000n, 0n, m.fee_ppm); // prettier-ignore
+        expect(want.entry.fee).toBeGreaterThan(0n);
+        await d.enter_pool(1, 10_000_000n, 0n, 0n);
+        const after = (await now(d.market(1)))!.pool;
+        expect(after).toEqual(want.after);
+        expect(after.fee_base - m.pool.fee_base).toBeGreaterThanOrEqual(want.entry.fee);
+        expect(after.base - m.pool.base).toBe(want.entry.sold.base + want.entry.paid_in.base - (after.fee_base - m.pool.fee_base - want.entry.fee));
+    });
     it("is left at once in stage 1: the shares go and both tokens arrive", async () => {
         const d = dummy(), m = (await now(d.market(1)))!, btc = await spot(d, BTC), usd = await spot(d, USD), shares = await spot(d, m.share_token); // prettier-ignore
         expect(await d.exit_pool(1, shares.spot + 1n, 0n, 0n)).toMatchObject({ state: "REFUSED", refused: "insufficient shares" });
@@ -197,16 +207,102 @@ describe("the pool", () => {
         expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
     });
     it("a market is made by anybody: listed with an unnamed share token; too small a pool and a twin are refused", async () => {
-        const d = dummy(), count = (await now(d.markets)).length; // prettier-ignore
+        const d = dummy(), count = (await now(d.markets(100, null))).length; // prettier-ignore
         expect(await d.create_market(4, USD, 10n, 10n, 3000)).toMatchObject({ state: "REFUSED", refused: "pool too small" });
         expect(await d.create_market(4, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "same token" });
         expect((await d.create_market(4, USD, 100_000_000n, 3_200_000n, 3000)).state).toBe("APPLIED");
-        const all = await now(d.markets), m = all.at(-1)!; // prettier-ignore
+        const all = await now(d.markets(100, null)), m = all.at(-1)!; // prettier-ignore
         expect(all.length).toBe(count + 1);
         expect(m).toMatchObject({ fee_ppm: 3000, pool: { base: 100_000_000n, quote: 3_200_000n, shares: 100_000_000n } });
         expect((await spot(d, m.share_token)).token.name).toBeNull();
         expect((await spot(d, m.share_token)).spot).toBe(100_000_000n);
         expect(await d.create_market(USD, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
+    });
+});
+
+describe("live data, never asked for twice", () => {
+    it("somebody else's trade is PUSHED to every open query it changes: book, trades, market, pool chart", async () => {
+        const d = dummy(), seen = { book: 0, trades: 0, market: 0, pool: 0, orders: 0 }; // prettier-ignore
+        const stops = [d.book(1)(() => seen.book++), d.trades(1, 10, null)(() => seen.trades++), d.market(1)(() => seen.market++), d.pool_history(1, 3600, 10, null)(() => seen.pool++), d.orders(null)(() => seen.orders++)];
+        expect(seen).toEqual({ book: 1, trades: 1, market: 1, pool: 1, orders: 1 });
+        const tape = (await now(d.trades(1, 1, null)))[0].seq;
+        for (let i = 0; i < 30 && (await now(d.trades(1, 1, null)))[0].seq === tape; i++) d.tick_once();
+        expect((await now(d.trades(1, 1, null)))[0].seq).not.toBe(tape);
+        expect(seen.book).toBeGreaterThan(1);
+        expect(seen.trades).toBeGreaterThan(1);
+        expect(seen.market).toBeGreaterThan(1);
+        expect(seen.pool).toBeGreaterThan(1);
+        for (const stop of stops) stop();
+    });
+    it("not live: nothing is pushed for what others do; the person's own action, a newly opened query or Refresh reads it again", async () => {
+        const d = dummy({ show: "busy" });
+        expect(await now(d.stamp)).toMatchObject({ live: false });
+        let pushed = 0, last = 0n; // prettier-ignore
+        const stop = d.trades(1, 1, null)((t) => { pushed++; last = t[0].seq; }); // prettier-ignore
+        const shown = last;
+        for (let i = 0; i < 40; i++) d.tick_once();
+        expect(pushed).toBe(1);
+        // a navigation: a query newly opened reads what is
+        const newest = (await now(d.trades(1, 1, null)))[0].seq;
+        expect(newest).not.toBe(shown);
+        expect(last).toBe(shown);
+        d.refresh();
+        expect(pushed).toBe(2);
+        expect(last).toBe(newest);
+        expect(await now(d.stamp)).toMatchObject({ live: false });
+        for (let i = 0; i < 40; i++) d.tick_once();
+        expect(pushed).toBe(2);
+        // the person's own applied action reads the picture again too
+        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
+        expect(pushed).toBe(3);
+        stop();
+    });
+    it("markets come by id, a page at a time; the change shown is since 00:00 UTC (prev_close, day)", async () => {
+        const d = dummy(), all = await now(d.markets(100, null)); // prettier-ignore
+        expect(all.map((m) => m.id)).toEqual([1, 2, 3, 4]);
+        expect((await now(d.markets(2, null))).map((m) => m.id)).toEqual([1, 2]);
+        expect((await now(d.markets(2, "2"))).map((m) => m.id)).toEqual([3, 4]);
+        expect((await now(d.markets(1000, null))).length).toBeLessThanOrEqual(100);
+        const m = all[0], today = d.now() - (d.now() % 86400), days = await now(d.candles(1, 86400, 2, null)); // prettier-ignore
+        expect(m.day).toEqual(days[0]);
+        expect(m.day!.start).toBe(today);
+        expect(m.prev_close).toEqual(days[1].close);
+        expect((await now(d.side_pools_of(1, 100, null))).map((x) => x.id)).toEqual([4]);
+    });
+    it("pool history: worked-out fields, a point only where the pool changed, closed points fixed and the open one live", async () => {
+        const d = dummy(), rows = (await now(d.pool_history(1, 3600, 500, null))) as PoolPoint[], m = (await now(d.market(1)))!; // prettier-ignore
+        expect(rows.length).toBeGreaterThan(50);
+        for (const r of rows) {
+            expect(r.size_quote).toBe(2n * r.quote);
+            expect(r.share_quote).toEqual({ quote: r.quote, base: r.shares });
+            expect(r.share_base).toEqual({ quote: r.base, base: r.shares });
+        }
+        // newest first, and some intervals have no point
+        expect(rows.every((r, i) => !i || r.start < rows[i - 1].start)).toBe(true);
+        expect(rows.some((r, i) => i > 0 && rows[i - 1].start - r.start > 3600)).toBe(true);
+        // the open point is the pool as it is now, fees beside the reserves included
+        expect(rows[0]).toMatchObject({ base: m.pool.base + m.pool.fee_base, quote: m.pool.quote + m.pool.fee_quote, shares: m.pool.shares });
+        expect((await now(d.pool_history(1, 3600, 5, rows[3].start))).map((r) => r.start)).toEqual(rows.slice(4, 9).map((r) => r.start));
+        // a buy: its fee is quote, added to the open point; the closed ones stay as they were
+        const fee = (await now(d.quote(limit("BUY", "64400", 5_000_000n), 0n))).fee;
+        await d.take(1, "BUY", 5_000_000n, price("64400", "BUY"), 0n);
+        const after = await now(d.pool_history(1, 3600, 500, null));
+        expect(after[0].start).toBe(rows[0].start);
+        expect(after[0].fee_quote - rows[0].fee_quote).toBe(fee);
+        expect(after[0].fee_base).toBe(rows[0].fee_base);
+        expect(after.slice(1)).toEqual(rows.slice(1));
+        expect(await now(d.rate_history(1, USD, 3600, 10, null))).toEqual([]);
+        expect((await now(dummy({ stage2: true }).rate_history(1, USD, 3600, 10, null))).length).toBe(10);
+    });
+    it("the wallet must ask first: NEEDS_USER names its page, nothing moves, and the intent sent again is applied", async () => {
+        const d = dummy({ needsUser: true }), before = await spot(d, USD); // prettier-ignore
+        const first = await d.deposit(USD, 10_000n, "SPOT", null, false);
+        expect(first).toMatchObject({ state: "NEEDS_USER", id: null, refused: null });
+        expect(first.ask).toMatch(/^https:\/\/wallet\./);
+        expect(await spot(d, USD)).toEqual(before);
+        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
+        expect((await spot(d, USD)).spot - before.spot).toBe(10_000n);
+        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
     });
 });
 

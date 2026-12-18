@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 
 import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
 import { fixed, pct, shortStamp, trim, units } from "../lib/num";
-import { depthPoints, levelBase } from "../lib/pool";
+import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
 import { prices } from "../view";
@@ -273,22 +273,27 @@ export const sideTotal = (levels: Level[]) => levels.reduce((t, l) => t + levelB
 
 // ------------------------------------------------------------------- pool
 /** Three panels, one time axis: the pool's size, the fees taken, the value of one share. */
-export function PoolChart({ market, points, interval, inBase, readInto }: { market: Market; points: PoolPoint[]; interval: number; inBase: boolean; readInto: HTMLElement | null }) {
+export function PoolChart({ market, points, interval, now, inBase, readInto }: { market: Market; points: PoolPoint[]; interval: number; now: number; inBase: boolean; readInto: HTMLElement | null }) {
     const px = prices(market), unitName = (inBase ? market.base.name : market.quote.name) ?? "shares"; // prettier-ignore
     return (
         <Plot label="Pool chart" readInto={readInto}>
             {(W, H, at) => {
                 const Bm = 18, top = 18, gap = 22, all = H - Bm - top - 2 * gap, PH = Math.round(all * 0.4), FH = Math.round(all * 0.25), SH = all - PH - FH; // prettier-ignore
-                const rows = points.slice(0, Math.floor((W - R) / (W < 500 ? 5 : 8))).reverse();
+                // one row an interval: where the history has no point (the pool did not change), the one before is carried forward
+                type Row = PoolRow & { time: number };
+                const rows: Row[] = carried(points, interval, now, Math.floor((W - R) / (W < 500 ? 5 : 8))).map((r) => ({ ...r, time: r.start }));
                 if (rows.length < 2) return [null, <Empty>No history yet</Empty>]; // prettier-ignore
-                const price = (r: PoolPoint) => units(r.quote, px.qp) / (units(r.base, px.bp) || 1), dec = inBase ? Math.min(4, px.bp) : 0, fd = inBase ? 6 : 2; // prettier-ignore
-                const size = (r: PoolPoint) => 2 * (inBase ? units(r.base, px.bp) : units(r.quote, px.qp));
-                const fees = (r: PoolPoint) => units(r.fees, px.qp) / (inBase ? price(r) : 1);
-                const share = (r: PoolPoint) => size(r) / (units(r.shares, px.bp) || 1);
+                const price = (r: Row) => units(r.quote, px.qp) / (units(r.base, px.bp) || 1), dec = inBase ? Math.min(4, px.bp) : 0, fd = inBase ? 6 : 2; // prettier-ignore
+                const part = (v: { quote: bigint; base: bigint }, precision: number) => (v.base > 0n ? Number(v.quote) / Number(v.base) / 10 ** (precision - px.bp) : 0);
+                const size = (r: Row) => (inBase ? 2 * units(r.base, px.bp) : units(r.size_quote, px.qp));
+                // fees are taken in both tokens (a buy's in quote, a sell's in base): shown in one, at the interval's price
+                const fees = (r: Row) => (inBase ? units(r.fee_base, px.bp) + units(r.fee_quote, px.qp) / (price(r) || 1) : units(r.fee_quote, px.qp) + units(r.fee_base, px.bp) * price(r));
+                // one share: its part of both sides, said in one token (both sides are worth the same)
+                const share = (r: Row) => 2 * (inBase ? part(r.share_base, px.bp) : part(r.share_quote, px.qp));
                 const t0 = rows[0].time, t1 = rows[rows.length - 1].time, slot = (W - R) / rows.length; // prettier-ignore
                 const x = (t: number) => ((t - t0) / (t1 - t0 || 1)) * (W - R - slot) + slot / 2;
                 let y0 = top;
-                const panel = (name: string, f: (r: PoolPoint) => number, h: number, kind: "area" | "bars" | "line", d: number) => {
+                const panel = (name: string, f: (r: Row) => number, h: number, kind: "area" | "bars" | "line", d: number) => {
                     const v = rows.map(f), lo = kind === "bars" ? 0 : Math.min(...v), hi = Math.max(...v, 1e-12), pad = kind === "bars" ? 0 : (hi - lo) * 0.12 || hi * 0.01, base = y0; // prettier-ignore
                     const y = (w: number) => base + h - ((w - (lo - pad)) / (hi - lo + 2 * pad || 1)) * h;
                     const dd = rows.map((r, i) => `${i ? "L" : "M"}${x(r.time).toFixed(1)},${y(f(r)).toFixed(1)}`).join("");
@@ -334,11 +339,13 @@ export function PoolChart({ market, points, interval, inBase, readInto }: { mark
 
 // ------------------------------------------------------------------- rate
 /** Stage 2. Above: the rate, a step line. Below: what is borrowed against the pool, and its target. One token at a time. */
-export function RateChart({ points, rule, target, interval, readInto }: { points: RatePoint[]; rule: RateRule; target: number; interval: number; readInto: HTMLElement | null }) {
+export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: RateRule; target: number; interval: number; readInto: HTMLElement | null }) {
     return (
         <Plot label="Rate chart" readInto={readInto}>
             {(W, H, at) => {
                 const Bm = 20, top = 10, gap = 26, all = H - Bm - top - gap, PH = Math.round(all * 0.58), UH = all - PH, utop = top + PH + gap; // prettier-ignore
+                // what is borrowed against what could be: the figure the rate follows
+                const points = history.map((p) => ({ time: p.start, rate: p.rate_ppm, utilisation: p.lendable > 0n ? Number((p.borrowed * 1_000_000n) / p.lendable) : 0 }));
                 const rows = points.slice(0, Math.floor((W - R) / (W < 500 ? 4 : 6))).reverse();
                 if (rows.length < 2) return [null, <Empty>No history yet</Empty>]; // prettier-ignore
                 const t0 = rows[0].time, t1 = rows[rows.length - 1].time + interval; // prettier-ignore

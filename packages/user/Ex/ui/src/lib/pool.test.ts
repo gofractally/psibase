@@ -1,12 +1,12 @@
 // Entering the pool (section 1.10), the pool's curve and the depth series, and a take's bounds.
 import { describe, expect, it } from "vitest";
 
-import type { Level } from "../hooks";
-import { type Reserves, depthPoints, isqrt, poolBaseTo, poolEntry, sharesWorth } from "./pool";
+import type { Level, Pool, PoolPoint } from "../hooks";
+import { carried, depthPoints, enter, isqrt, largest, poolBaseTo, poolEntry, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
-const pool: Reserves = { base: 1_000_000_000n, quote: 2_000_000_000n, shares: 1_000_000_000n };
+const pool: Pool = { base: 1_000_000_000n, quote: 2_000_000_000n, fee_base: 0n, fee_quote: 0n, shares: 1_000_000_000n };
 
 describe("the whole-number square root", () => {
     it("is rounded down, also for numbers past 2^128", () => {
@@ -18,25 +18,43 @@ describe("the whole-number square root", () => {
     });
 });
 
+describe("the largest value that still holds", () => {
+    it("is found from any guess, low, high or exact, without walking", () => {
+        for (const edge of [0n, 1n, 7n, 1000n, 10n ** 30n]) {
+            for (const from of [0n, 1n, edge, edge + 1n, edge * 3n + 5n, 10n ** 31n]) {
+                let asked = 0;
+                expect(largest(10n ** 31n, (d) => (asked++, d <= edge), from)).toBe(edge);
+                expect(asked).toBeLessThan(450);
+            }
+        }
+        expect(largest(5n, () => true, 2n)).toBe(5n);
+        expect(largest(0n, () => true)).toBe(0n);
+    });
+});
+
 describe("entering the pool with one token", () => {
-    it("the design's worked example, figure for figure", () => {
-        const e = poolEntry(pool, 100_000_000n, 0n, 1000);
-        expect(e.sold).toEqual({ base: 48_833_240n, quote: 0n }); // d = 48,784,455 and the fee on it
+    it("the worked example with the fee pot (vectors/enter-worked-example), figure for figure", () => {
+        const { entry: e, after } = enter(pool, 100_000_000n, 0n, 1000);
+        expect(e.sold).toEqual({ base: 48_784_455n, quote: 0n });
         expect(e.fee).toBe(48_785n);
         expect(e.bought).toEqual({ base: 0n, quote: 93_030_469n });
         expect(e.shares).toBe(48_784_454n);
-        expect(e.paid_in).toEqual({ base: 51_166_757n, quote: 93_030_468n });
-        expect(e.returned).toEqual({ base: 3n, quote: 1n });
+        expect(e.paid_in).toEqual({ base: 51_166_758n, quote: 93_030_468n });
+        expect(e.returned).toEqual({ base: 2n, quote: 1n });
         expect(e.price_before).toEqual({ quote: 2_000_000_000n, base: 1_000_000_000n });
-        expect(e.price_after).toEqual({ quote: 1_999_999_999n, base: 1_099_999_997n });
+        // the pool after (the vector's poolChanged): the conversion's fee and the entrant's part of the pot are BESIDE the reserves
+        expect(after).toEqual({ base: 1_099_948_833n, quote: 1_999_999_999n, fee_base: 51_165n, fee_quote: 0n, shares: 1_048_784_454n });
+        expect(e.price_after).toEqual({ quote: after.quote, base: after.base });
     });
-    it("with the other token it is the mirror", () => {
-        const mirror: Reserves = { ...pool, base: pool.quote, quote: pool.base };
-        const e = poolEntry(mirror, 0n, 100_000_000n, 1000);
-        expect(e.sold).toEqual({ base: 0n, quote: 48_833_240n });
-        expect(e.bought).toEqual({ base: 93_030_469n, quote: 0n });
-        expect(e.shares).toBe(48_784_454n);
-        expect(e.paid_in).toEqual({ base: 93_030_468n, quote: 51_166_757n });
+    it("with the other token it is the mirror (vectors/enter-quote-only): the fee is quote", () => {
+        const { entry: e, after } = enter(pool, 0n, 200_000_000n, 1000);
+        expect(e.sold).toEqual({ base: 0n, quote: 97_568_911n });
+        expect(e.fee).toBe(97_569n);
+        expect(e.bought).toEqual({ base: 46_515_235n, quote: 0n });
+        expect(e.shares).toBe(48_784_455n);
+        expect(e.paid_in).toEqual({ base: 46_515_235n, quote: 102_333_517n });
+        expect(e.returned).toEqual({ base: 0n, quote: 3n });
+        expect(after).toEqual({ base: 1_000_000_000n, quote: 2_199_897_668n, fee_base: 0n, fee_quote: 102_329n, shares: 1_048_784_455n });
     });
     it("with no fee the conversion is sqrt(X (X + a)) - X", () => {
         const e = poolEntry(pool, 100_000_000n, 0n, 0);
@@ -50,32 +68,42 @@ describe("entering the pool with one token", () => {
         expect(e.shares).toBe(10_000_000n);
         expect(e.returned).toEqual({ base: 0n, quote: 0n });
     });
-    it("both tokens in another proportion: only the excess is converted, and the holders' share value does not fall", () => {
+    it("the proportion is that of the reserves AND the fees beside them; an entrant pays for its part of both", () => {
+        const pot: Pool = { ...pool, fee_base: 10_000_000n, fee_quote: 0n };
+        // in the proportion of all the pool holds (1,010 : 2,000): nothing to convert
+        const e = enter(pot, 10_100_000n, 20_000_000n, 1000);
+        expect(e.entry.sold).toEqual({ base: 0n, quote: 0n });
+        expect(e.entry.shares).toBe(10_000_000n);
+        expect(e.entry.paid_in).toEqual({ base: 10_100_000n, quote: 20_000_000n });
+        expect(e.after).toEqual({ base: 1_010_000_000n, quote: 2_020_000_000n, fee_base: 10_100_000n, fee_quote: 0n, shares: 1_010_000_000n });
+        // in the proportion of the reserves alone, base is short: quote is converted
+        expect(poolEntry(pot, 10_000_000n, 20_000_000n, 1000).sold.quote).toBeGreaterThan(0n);
+    });
+    it("both tokens in another proportion: only the excess is converted", () => {
         const e = poolEntry(pool, 50_000_000n, 20_000_000n, 1000);
         expect(e.sold.base > 0n && e.sold.base < 40_000_000n).toBe(true);
         expect(e.bought.quote > 0n).toBe(true);
-        // everything the entrant brought is paid in, converted or returned
-        expect(e.paid_in.base + e.sold.base + e.returned.base).toBe(50_000_000n);
-        expect(e.paid_in.quote + e.returned.quote).toBe(20_000_000n + e.bought.quote);
-        // sqrt(X Y) / T does not fall
-        const X = e.price_after.base, Y = e.price_after.quote, T = pool.shares + e.shares; // prettier-ignore
-        expect(X * Y * pool.shares * pool.shares >= pool.base * pool.quote * T * T).toBe(true);
     });
-    it("whatever is brought: never more is paid in than was brought, the rest comes back, and a share is worth no less after", () => {
+    it("whatever is brought: it is accounted for to the atom, nothing comes back negative, and a share is worth no less after", () => {
         let seed = 7;
         const rnd = (top: bigint) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (BigInt(seed) * top) / 0x7fffffffn; }; // prettier-ignore
         for (let i = 0; i < 400; i++) {
-            const pool = { base: 1000n + rnd(10n ** 12n), quote: 1000n + rnd(10n ** 14n), shares: 1000n + rnd(10n ** 12n) };
-            const a = i % 3 === 1 ? 0n : rnd(pool.base), b = i % 3 === 2 ? 0n : rnd(pool.quote), ppm = Number(rnd(100_000n)); // prettier-ignore
-            const e = poolEntry(pool, a, b, ppm);
+            const p: Pool = { base: 1000n + rnd(10n ** 12n), quote: 1000n + rnd(10n ** 14n), fee_base: i % 2 ? rnd(10n ** 9n) : 0n, fee_quote: i % 5 ? rnd(10n ** 11n) : 0n, shares: 1000n + rnd(10n ** 12n) };
+            const a = i % 3 === 1 ? 0n : rnd(p.base), b = i % 3 === 2 ? 0n : rnd(p.quote), ppm = Number(rnd(100_000n)); // prettier-ignore
+            const { entry: e, after } = enter(p, a, b, ppm);
             expect(e.returned.base >= 0n && e.returned.quote >= 0n).toBe(true);
-            // what was brought = what the conversion took (and its fee) - what it gave + what was paid in + what comes back
-            expect(e.sold.base - e.bought.base + e.paid_in.base + e.returned.base).toBe(a);
-            expect(e.sold.quote - e.bought.quote + e.paid_in.quote + e.returned.quote).toBe(b);
-            // the pool after, a share: at least what it was
-            const X1 = pool.base + e.sold.base - e.bought.base + e.paid_in.base, Y1 = pool.quote + e.sold.quote - e.bought.quote + e.paid_in.quote, T1 = pool.shares + e.shares; // prettier-ignore
-            expect(X1 * Y1 * pool.shares * pool.shares >= pool.base * pool.quote * T1 * T1).toBe(true);
-            expect(e.price_after).toEqual({ quote: Y1, base: X1 });
+            const feeBase = e.sold.base > 0n ? e.fee : 0n, feeQuote = e.sold.quote > 0n ? e.fee : 0n; // prettier-ignore
+            // what was brought = what the conversion took and its fee - what it gave + what was paid in + what comes back
+            expect(e.sold.base + feeBase - e.bought.base + e.paid_in.base + e.returned.base).toBe(a);
+            expect(e.sold.quote + feeQuote - e.bought.quote + e.paid_in.quote + e.returned.quote).toBe(b);
+            // and all of it that did not come back is in the pool: its reserves or the fees beside them
+            expect(after.base + after.fee_base - p.base - p.fee_base).toBe(a - e.returned.base);
+            expect(after.quote + after.fee_quote - p.quote - p.fee_quote).toBe(b - e.returned.quote);
+            expect(after.shares - p.shares).toBe(e.shares);
+            // the curve never falls; a share stands for no less of the curve and no less of either fee pot
+            expect(after.base * after.quote >= p.base * p.quote).toBe(true);
+            expect(after.base * after.quote * p.shares * p.shares >= p.base * p.quote * after.shares * after.shares).toBe(true);
+            expect(after.fee_base * p.shares >= p.fee_base * after.shares && after.fee_quote * p.shares >= p.fee_quote * after.shares).toBe(true);
         }
     });
     it("nothing brought, nothing minted", () => {
@@ -84,6 +112,26 @@ describe("entering the pool with one token", () => {
     it("shares are worth their part of both sides, rounded down", () => {
         expect(sharesWorth(pool, 3n)).toEqual({ base: 3n, quote: 6n });
         expect(sharesWorth({ ...pool, shares: 3n }, 1n)).toEqual({ base: 333_333_333n, quote: 666_666_666n });
+    });
+});
+
+describe("the pool charts' rows", () => {
+    const at = (start: number, quote: bigint, fee: bigint): PoolPoint => ({ start, base: 10n, quote, shares: 5n, fee_base: 0n, fee_quote: fee, size_quote: 2n * quote, share_quote: { quote, base: 5n }, share_base: { quote: 10n, base: 5n } });
+    // newest first, as the history answers; nothing changed in the intervals at 200, 300 and 500
+    const points = [at(600, 40n, 4n), at(400, 30n, 3n), at(100, 20n, 2n), at(0, 10n, 1n)];
+    it("one row an interval: where the pool did not change, the point before is carried forward with no fees", () => {
+        const rows = carried(points, 100, 650, 100);
+        expect(rows.map((r) => [r.start, r.quote, r.fee_quote, r.carried])).toEqual([
+            [0, 10n, 1n, false], [100, 20n, 2n, false], [200, 20n, 0n, true], [300, 20n, 0n, true], [400, 30n, 3n, false], [500, 30n, 0n, true], [600, 40n, 4n, false],
+        ]); // prettier-ignore
+        expect(rows[3].size_quote).toBe(40n);
+        // the fees shown are those taken, once
+        expect(rows.reduce((t, r) => t + r.fee_quote, 0n)).toBe(10n);
+    });
+    it("runs on to the interval of now, and keeps to the newest rows asked for, starting from the state then", () => {
+        expect(carried(points, 100, 899, 100).map((r) => [r.start, r.quote, r.carried]).slice(-3)).toEqual([[600, 40n, false], [700, 40n, true], [800, 40n, true]]);
+        expect(carried(points, 100, 650, 4).map((r) => [r.start, r.quote, r.carried])).toEqual([[300, 20n, true], [400, 30n, false], [500, 30n, true], [600, 40n, false]]);
+        expect(carried([], 100, 650, 4)).toEqual([]);
     });
 });
 

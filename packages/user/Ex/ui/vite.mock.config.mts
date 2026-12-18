@@ -1,3 +1,4 @@
+import fs from "fs";
 import path from "path";
 import { type Plugin, defineConfig } from "vite";
 
@@ -11,6 +12,14 @@ const appDirectory = path.resolve(__dirname);
 //
 // The build's one script and one stylesheet are put into the page itself,
 // and what the page asks of a node (`data-live` lines) is taken out.
+//
+// THE PAGE AT mock-dist/index.html IS SHOWN TO PEOPLE WHILE WE WORK (served
+// with reload on change): it is never left half written or broken. The
+// build goes to mock-build/, and only a build that succeeded is moved over
+// the page, in one rename. EX_MOCK_OUT names another folder to put the page
+// in (the planted-fault runs, which must not be shown to anybody).
+const built = path.resolve(appDirectory, "mock-build");
+const shown = path.resolve(appDirectory, process.env.EX_MOCK_OUT ?? "mock-dist");
 const oneFile = (): Plugin => ({
     name: "ex-mock-one-file",
     enforce: "post",
@@ -37,6 +46,12 @@ const oneFile = (): Plugin => ({
         }
         page.source = html;
     },
+    closeBundle() {
+        const page = path.join(built, "index.html");
+        if (!fs.existsSync(page) || fs.statSync(page).size < 1000) throw new Error("the mock was not built");
+        fs.mkdirSync(shown, { recursive: true });
+        fs.renameSync(page, path.join(shown, "index.html"));
+    },
 });
 
 export default defineConfig({
@@ -49,9 +64,8 @@ export default defineConfig({
     esbuild: { jsx: "automatic" },
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
     build: {
-        outDir: "mock-dist",
-        // One file, written over each time: nothing is cleared.
-        emptyOutDir: false,
+        outDir: built,
+        emptyOutDir: true,
         minify: false,
         sourcemap: false,
         modulePreload: false,

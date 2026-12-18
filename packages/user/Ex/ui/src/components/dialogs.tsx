@@ -32,6 +32,7 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState("");
+    const [ask, setAsk] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         const d = ref.current;
@@ -42,18 +43,20 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
         if (intent === null) return;
         if (typeof intent === "string") return setMsg(intent);
         setBusy(true);
-        const refused = await page.act(intent, props.done);
+        const { refused, ask } = await page.send(intent, props.done);
         setBusy(false);
+        // the wallet must ask first: its page is offered here, and the same button sends the intent again
+        setAsk(ask);
         if (refused) return setMsg(refused);
         props.after?.();
         props.close();
     };
     return (
         <dialog id="dlg" ref={ref} onClose={props.close} onCancel={props.close}>
-            <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
+            <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => { setMsg(""); setAsk(null); }}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status">{msg}</div>
+                <div id="dmsg" role="status">{msg}{ask && <a id="dask" className="mini" href={ask} target="_blank" rel="noreferrer">Open wallet</a>}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled}>{props.ok}</button>

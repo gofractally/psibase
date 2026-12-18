@@ -2,6 +2,7 @@
 //
 //   yarn mock && node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
+//   EX_FILE=<another build of the page>
 //
 // It serves the one built file over https on loopback (mock-loop/serve.mjs),
 // and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
@@ -17,7 +18,7 @@ const here = path.dirname(new URL(import.meta.url).pathname);
 const require = createRequire(process.env.EX_PLAYWRIGHT ?? "/Users/dlarimer/agents/social/demo/e2e/node_modules/");
 const pw = require("playwright-core");
 const SERVE = process.env.EX_SERVE ?? "/Users/dlarimer/agents/social/mock-loop/serve.mjs";
-const FILE = path.join(here, "..", "mock-dist", "index.html");
+const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const PORT = Number(process.env.EX_PORT ?? 8898);
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
 const SIZES = (process.env.EX_SIZES ?? "1280x800,390x844").split(",").map((s) => s.split("x").map(Number));
@@ -160,6 +161,7 @@ async function stage1(context, narrow, scheme, tag) {
 
     ok((await w.text("#pair")) === "BTC/USD", "the first market is not BTC/USD");
     ok((await w.text("#live")).includes("Live"), "not marked Live");
+    ok(/Today/.test(await w.text("#strip")) && /^(▲ \+|▼ -?)\d+\.\d\d%$/.test((await w.text("#chg")).trim()), "the change since 00:00 UTC is not shown as Today");
     // stage 2 is off: none of it is on the page
     for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]', "#kind option[value=LEND]"]) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
     ok(!(await w.text(".types")).includes("Stop"), "stage 2 is off but Stop is offered");
@@ -282,18 +284,20 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press(narrow ? "#acct [data-collect-n]" : "#acct [data-collect]");
     await w.toast("Collected");
     await w.until("nothing left to collect", async () => (await w.count("#acct [data-collect]")) === 0);
-    if (!narrow) {
-        // an order's time is changed where it is shown
-        await w.press('#acct [data-expires="9101"]');
-        ok((await w.value("#e-expires")) === "none", "the sheet does not start from the order's own time");
-        await w.choose("#e-expires", "3600");
-        await w.press("#ok");
-        await w.toast("Time set");
-        await w.until("the row says when", async () => (await w.text('#acct [data-expires="9101"]')).startsWith("cancels at"));
-        // marked, it is shown on the depth chart
-        await w.press('#acct tr[data-mark="9101"] td:nth-child(3)');
-        await w.until("the depth chart", async () => (await page.getAttribute("#mode button:nth-child(2)", "aria-pressed")) === "true");
-    }
+    // an order's time is changed where it is shown: in its column, or (narrow) on the line under the market's name
+    const when = narrow ? '#acct [data-expires-n="9101"]' : '#acct [data-expires="9101"]';
+    ok((await w.text(when)) === "Until cancelled", "an order with no time does not say Until cancelled");
+    await w.press(when);
+    ok((await w.value("#e-expires")) === "none", "the sheet does not start from the order's own time");
+    await w.targets("the time sheet");
+    await w.choose("#e-expires", "3600");
+    await w.press("#ok");
+    await w.toast("Time set");
+    await w.until("the row says when", async () => (await w.text(when)).startsWith("cancels at"));
+    // marked, it is shown on the depth chart
+    await w.press('#acct tr[data-mark="9101"] td:nth-child(3)');
+    await w.until("the depth chart", async () => (await page.getAttribute("#mode button:nth-child(2)", "aria-pressed")) === "true");
+    if (narrow) ok((await page.getAttribute("#app", "data-ntab")) === "chart", "a marked order does not show the chart");
 
     // ---- balances: deposit and withdraw
     await w.atab("balances");
@@ -440,8 +444,10 @@ async function states(context, narrow, tag) {
     ok((await w.text("#n-orders")) === "256 / 256", "the order limit is not shown");
     await w.section("order");
     ok((await w.text("#go")) === "Order limit reached" && (await w.page.isDisabled("#go")), "at the limit an order can still be sent");
+    // Refresh is the person's own press: the picture is read again, once. It is still not live (that is the node's to say).
     await w.press("#refresh");
-    await w.until("live again", async () => (await w.text("#live")).trim() === "Live");
+    await w.page.waitForTimeout(200);
+    ok((await w.text("#live")).includes("Not live") && (await w.count("#refresh")) === 1, "a press of Refresh made the view call itself live");
     await done(w, `${tag} busy`);
 
     // an order's time comes: with the permission the app cancels it ...
@@ -459,6 +465,27 @@ async function states(context, narrow, tag) {
     await w.press('#acct tr[data-mark="9107"] [data-cancel]');
     await w.until("the one pressed is cancelled", async () => (await w.count("#acct tr[data-mark]")) === 3);
     await done(w, `${tag} expiring ask`);
+}
+
+// --------------------------------------------- the wallet must ask first
+async function needsUser(context, narrow, tag) {
+    const w = await open(context, "tick=off&state=needs-user", narrow);
+    await w.atab("balances");
+    const avail = async () => num(await w.text('#acct tr[data-token="2"] [data-available]'));
+    const usd = await avail();
+    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    await w.type("#d-amt", "100");
+    await w.press("#ok");
+    // nothing is deposited yet: the sheet stays, says so, and offers the wallet's page
+    await w.until("the wallet is offered", async () => (await w.count("#dask")) === 1 && (await w.text("#dmsg")).startsWith("Approve in your wallet"));
+    ok(/^https:\/\/wallet\..*token=2$/.test(await w.page.getAttribute("#dask", "href")), "the wallet's page offered is not the one the receipt named");
+    await w.see("#dask");
+    await w.targets("the sheet while the wallet must ask");
+    ok((await w.count("dialog[open]")) === 1 && (await w.value("#d-amt")) === "100", "the sheet did not stay as it was");
+    // ... and the same button sends the intent again
+    await w.press("#ok");
+    await w.until("deposited on the second press", async () => (await w.count("dialog")) === 0 && Math.abs((await avail()) - usd - 100) < 0.01);
+    await done(w, `${tag} needs-user`);
 }
 
 // ----------------------------------------------------------------- stage 2
@@ -515,14 +542,14 @@ async function stage2(context, narrow, tag) {
     await w.press('#d-side [data-v="MARGIN"]');
     ok((await w.text(".sum")).length > 0 && (await w.text("dialog .sum")).includes("Can leave Margin"), "a withdrawal from Margin does not say what can leave");
     await w.press("dialog .foot .ghost");
-    if (!narrow) {
-        await w.press('#acct tr[data-token="2"] [data-transfer]');
-        await w.press('#t-dir [data-v="out"]');
-        ok((await w.text("dialog .sum")).includes("Can move"), "a transfer out of Margin does not say what can move");
-        await w.press("#t-max");
-        await w.press("#ok");
-        await w.toast("Transferred");
-    }
+    // (on a narrow page too: nothing a person can do on a wide one is missing)
+    await w.press('#acct tr[data-token="2"] [data-transfer]');
+    await w.targets("the transfer sheet");
+    await w.press('#t-dir [data-v="out"]');
+    ok((await w.text("dialog .sum")).includes("Can move"), "a transfer out of Margin does not say what can move");
+    await w.press("#t-max");
+    await w.press("#ok");
+    await w.toast("Transferred");
     await w.section("chart");
     await w.press("#mode button:nth-child(3)");
     await w.until("the rate chart", async () => (await w.text("#mode button:nth-child(3)")) === "Rate" && (await w.count("#plot svg")) === 1 && (await w.count("#rtok button")) === 2);
@@ -567,6 +594,7 @@ try {
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));
+            await run("the wallet must ask", "light", (c) => needsUser(c, narrow, tag));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
         }
         await browser.close();

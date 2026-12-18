@@ -12,11 +12,11 @@
 // `margin not open` and every stage-2 query answers nothing.
 import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
-    OrderInput, Pair, ParsedPrice, Permission, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
+    OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
     Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
-import { fee as feeOf, poolEntry } from "./lib/pool";
+import { enter, fee as feeOf, poolEntry } from "./lib/pool";
 import { baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
@@ -33,6 +33,8 @@ export type DummyOptions = {
     frozen?: boolean;
     /** False: no permission in advance; every expiration and stop asks at its time. */
     auto?: boolean;
+    /** The wallet must ask first: a token's first deposit answers NEEDS_USER with the wallet's page; sent again, it is applied. */
+    needsUser?: boolean;
 };
 export type Dummy = ExHooks & {
     /** How often a page of history older than the newest was asked for (tests and the walk). */
@@ -69,7 +71,7 @@ type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: n
 type M = {
     id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint;
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
-    borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
+    /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
 }; // prettier-ignore
 
 export function makeDummy(options: DummyOptions = {}): Dummy {
@@ -167,7 +169,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const markets = new Map<MarketId, M>();
     const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId): M => ({
         id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
-        borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
+        taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
     for (const id of [1, 2, 3, 4]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
@@ -194,7 +196,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let nextOrder = 9500n;
     let nextSeq = 1000n;
     let nextTx = 1;
-    let live = show !== "busy";
+    const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
     const asked = { history: [] as string[] };
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
@@ -227,13 +229,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (lendable) l.lendable = l.lendable + amount > 0n ? l.lendable + amount : 0n;
         if (l.remaining <= 0n) list.splice(list.indexOf(l), 1);
     }
+    const poolOf_ = (m: M): Pool => ({ base: m.X, quote: m.Y, fee_base: m.FX, fee_quote: m.FY, shares: m.T });
     const poolPrice = (m: M) => (m.X > 0n ? N(m.Y) / N(m.X) / scale(m) : m.spec.price);
     /** What `shares` of a pool are: their part of the reserves and of the fee pot, rounded down. */
     const worth = (m: M, shares: bigint): Pair => (m.T > 0n ? { base: ((m.X + m.FX) * shares) / m.T, quote: ((m.Y + m.FY) * shares) / m.T } : { base: 0n, quote: 0n });
 
     // ------------------------------------------------- history (entries)
-    function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: { time: Time; block: number }) {
-        entries.unshift({ seq: nextSeq++, block: at?.block ?? block + 1, time: at?.time ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, memo: what.toLowerCase(), ...row });
+    function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
+        entries.unshift({ seq: nextSeq++, time: at ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, memo: what.toLowerCase(), ...row });
     }
     if (user && show !== "empty") {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
@@ -242,18 +245,19 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         for (let i = 70; i > 0; i--) {
             const mk = 1 + (i % 3), s = SPEC[mk], side: Side = rnd() < 0.5 ? "BUY" : "SELL", base = s.size * (0.02 + rnd() * 0.2), px = s.price * (1 + (rnd() - 0.5) * 0.05); // prettier-ignore
             const b = B(base * unit(s.base)), q = B(base * px * unit(s.quote)); // prettier-ignore
-            log("FILL", { market: mk, side, token: s.base, amount: b, incoming: side === "BUY", base: b, quote: q, fee: (side === "SELL" ? b : q) / 1000n }, { time: NOW - 90000 - i * 5400, block: 4000 - i * 40 });
+            log("FILL", { market: mk, side, token: s.base, amount: b, incoming: side === "BUY", base: b, quote: q, fee: (side === "SELL" ? b : q) / 1000n }, NOW - 90000 - i * 5400);
         }
         seed = save;
-        log("DEPOSIT", { token: 3, amount: 100_000_000n, incoming: true }, { time: NOW - 86460, block: 4983 });
-        log("DEPOSIT", { token: 2, amount: 300_000_000n, incoming: true }, { time: NOW - 86400, block: 5013 });
-        log("ENTER", { market: 1, token: 5, amount: 1_200_000n, incoming: true, base: 1_200_000n, quote: 768_000_000n }, { time: NOW - 40000, block: 28213 });
-        log("FILL", { market: 2, side: "SELL", token: 4, amount: 50_000_000n, incoming: false, base: 50_000_000n, quote: 15_990_000n, fee: 50_000n }, { time: NOW - 9100, block: 43663 });
-        log("PLACE", { market: 1, side: "BUY", order: 9102n, token: 2, amount: 76_500_000n, incoming: false, quote: 76_500_000n }, { time: NOW - 5400, block: 45513 });
-        log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 63_985n }, { time: NOW - 2600, block: 46913 });
-        log("PLACE", { market: 1, side: "SELL", order: 9107n, token: 3, amount: 8_000_000n, incoming: false, base: 8_000_000n }, { time: NOW - 420, block: 48003 });
+        log("DEPOSIT", { token: 3, amount: 100_000_000n, incoming: true }, NOW - 86460);
+        log("DEPOSIT", { token: 2, amount: 300_000_000n, incoming: true }, NOW - 86400);
+        log("ENTER", { market: 1, token: 5, amount: 1_200_000n, incoming: true, base: 1_200_000n, quote: 768_000_000n }, NOW - 40000);
+        log("FILL", { market: 2, side: "SELL", token: 4, amount: 50_000_000n, incoming: false, base: 50_000_000n, quote: 15_990_000n, fee: 50_000n }, NOW - 9100);
+        log("PLACE", { market: 1, side: "BUY", order: 9102n, token: 2, amount: 76_500_000n, incoming: false, quote: 76_500_000n }, NOW - 5400);
+        log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 63_985n }, NOW - 2600);
+        log("PLACE", { market: 1, side: "SELL", order: 9107n, token: 3, amount: 8_000_000n, incoming: false, base: 8_000_000n }, NOW - 420);
     }
-    const finalBlock = () => block - 2;
+    /** A record is final when its time is not after that of the last final block: here, two seconds back. */
+    const finalTime = () => now() - 2;
 
     // ------------------------------------------------------ the person's
     if (user && show !== "empty") {
@@ -298,8 +302,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         simCache.set(k, made);
         return made;
     }
-    function rates(id: MarketId, token: TokenId, iv: number, n: number): RatePoint[] {
-        const S = sim(id, token), t = now(), last = t - (t % iv), rows: RatePoint[] = []; // prettier-ignore
+    type RateRow = { time: Time; rate: Ppm; utilisation: Ppm };
+    function rates(id: MarketId, token: TokenId, iv: number, n: number): RateRow[] {
+        const S = sim(id, token), t = now(), last = t - (t % iv), rows: RateRow[] = []; // prettier-ignore
         for (let i = 0; i < n; i++) {
             const time = last - i * iv, f = Math.min(HOURS - 1, (time - S.start) / 3600), h = Math.floor(f); // prettier-ignore
             if (h < 0) break;
@@ -394,9 +399,20 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         sub.run();
         return () => void subs.delete(sub);
     }; // prettier-ignore
+    /** THE PUSH: every open query one of these parts feeds is answered again. Nothing asks; this is the only way an answer changes. */
     function changed(...parts: Part[]) {
         for (const sub of [...subs]) if (subs.has(sub) && sub.parts.some((p) => parts.includes(p))) sub.run();
     }
+    /**
+     * What somebody ELSE did. Live: pushed, as the service's events are. NOT LIVE (live.md R-F): held back; the picture is
+     * read again only on the person's own applied action, a navigation (a query newly opened reads what is) or Refresh.
+     */
+    const held = new Set<Part>();
+    function others(...parts: Part[]) {
+        if (live) return changed(...parts);
+        for (const p of parts) held.add(p);
+    }
+    const again = (): Part[] => { const parts = [...held]; held.clear(); return parts; }; // prettier-ignore
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const later = (ms: number, run: () => void) => {
         if (ms <= 0) return void queueMicrotask(run);
@@ -409,7 +425,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             later(wait, () => {
                 const refused = user ? apply() || null : "not signed in";
                 if (!refused) block++;
-                changed(...parts, "STAMP", "HISTORY");
+                changed(...parts, "STAMP", "HISTORY", ...(refused ? [] : again()));
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
                 done(refused ? { state: "REFUSED", id: null, refused, ask: null } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ask: null });
@@ -436,6 +452,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }
     }
     /** The pool over time: its reserves follow the candles' closing prices; the newest point is the pool as it is now. */
+    const point = (start: Time, base: bigint, quote: bigint, shares: bigint, fee_base: bigint, fee_quote: bigint): PoolPoint => ({
+        start, base, quote, shares, fee_base, fee_quote, size_quote: 2n * quote, share_quote: { quote, base: shares }, share_base: { quote: base, base: shares },
+    }); // prettier-ignore
+    /**
+     * The pool over time, newest first. Closed intervals are made once and never change; an interval in which the pool
+     * did not change HAS NO POINT (here: about one in six of the made ones). The open interval's point is the pool as
+     * it is now, with the fees of the trades of the interval so far.
+     */
     function poolRows(m: M, iv: number): PoolPoint[] {
         const cs = series(m, iv), fr = m.fee / 1e6, sc = scale(m); // prettier-ignore
         let rows = m.points.get(iv);
@@ -444,28 +468,33 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             let L = Math.sqrt((N(m.X) / unit(m.base)) * (N(m.Y) / unit(m.quote))), sh = N(m.T); // prettier-ignore
             cs.forEach((c, i) => {
                 const P = N(c.close.quote) / N(c.close.base) / sc, fees = N(c.quote) * fr; // prettier-ignore
-                rows!.push({ time: c.start, base: B((L / Math.sqrt(P)) * unit(m.base)), quote: B(L * Math.sqrt(P) * unit(m.quote)), shares: B(sh), fees: B(fees) });
-                L -= fees / unit(m.quote) / (2 * Math.sqrt(P)); // back in time: before this interval's fees went into the pool
+                // (buys pay their fee in quote, sells in base: about half the volume each way)
+                if (i === 0 || i % 6 !== 4) rows!.push(point(c.start, B((L / Math.sqrt(P)) * unit(m.base)), B(L * Math.sqrt(P) * unit(m.quote)), B(sh), B((fees / 2 / unit(m.quote) / P) * unit(m.base)), B(fees / 2)));
+                else return; // the pool did not change in this one
+                L -= fees / unit(m.quote) / (2 * Math.sqrt(P)); // back in time: before this interval's fees
                 if (i === Math.floor(cs.length * 0.45)) { L *= 0.88; sh *= 0.88; } // and before somebody entered the pool
             });
             m.points.set(iv, rows);
         }
-        const t = now(), start = t - (t % iv), c0 = cs[0]; // prettier-ignore
-        const point: PoolPoint = { time: start, base: m.X + m.FX, quote: m.Y + m.FY, shares: m.T, fees: c0 && c0.start === start ? B(N(c0.quote) * fr) : 0n };
-        if (rows.length && rows[0].time === start) rows[0] = point;
-        else rows.unshift(point);
+        const t = now(), start = t - (t % iv), had = rows[0]?.start === start ? rows[0] : null; // prettier-ignore
+        const open = point(start, m.X + m.FX, m.Y + m.FY, m.T, (had?.fee_base ?? 0n) + m.taken.base, (had?.fee_quote ?? 0n) + m.taken.quote);
+        m.taken = { base: 0n, quote: 0n };
+        // (no trade and no entry since the last point: the pool did not change, and there is no new point)
+        const same = !had && rows[0] && rows[0].base === open.base && rows[0].quote === open.quote && rows[0].shares === open.shares;
+        if (had) rows[0] = open;
+        else if (!same) rows.unshift(open);
         return rows;
     }
     const sidePoolOf = (m: M): MarketId | null => poolOf(m.base)?.id ?? poolOf(m.quote)?.id ?? null;
     function view(m: M): Market {
-        const day = series(m, 3600).slice(0, 24), t = m.trades[0]; // prettier-ignore
+        const days = series(m, 86400), t = m.trades[0], today = now() - (now() % 86400); // prettier-ignore
         const last: Ratio | null = t ? { quote: t.quote, base: t.base } : null;
-        const first = day.length ? day[day.length - 1].open : null;
-        const num = (r: Ratio) => N(r.quote) / N(r.base);
+        // today's candle (from 00:00 UTC), and the last price before it
+        const day = days[0]?.start === today ? days[0] : null, before = day ? days[1] : days[0]; // prettier-ignore
         return {
             id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, side_pool_of: sidePoolOf(m),
             pool: { base: m.X, quote: m.Y, fee_base: m.FX, fee_quote: m.FY, shares: m.T }, best_bid: m.bids[0]?.price ?? null, best_ask: m.asks[0]?.price ?? null,
-            last, change_24h_ppm: last && first ? Math.round(((num(last) - num(first)) / num(first)) * 1e6) : null,
+            last, prev_close: before?.close ?? null, day: day ? { ...day } : null,
         }; // prettier-ignore
     }
 
@@ -549,8 +578,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }
         m.X = t.pool.base;
         m.Y = t.pool.quote;
-        if (buy) m.FY += t.fee;
-        else m.FX += t.fee;
+        if (buy) { m.FY += t.fee; m.taken.quote += t.fee; } // prettier-ignore
+        else { m.FX += t.fee; m.taken.base += t.fee; } // prettier-ignore
         for (const l of t.book) l.lendable = min(l.lendable, l.remaining);
         if (buy) m.asks = t.book;
         else m.bids = t.book;
@@ -644,7 +673,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (t.base <= 0n) return;
         applyTake(m, side, t);
         block++;
-        changed(...ALL, "HISTORY", "STAMP");
+        others(...ALL, "HISTORY", "STAMP");
         checkStops();
     }
     let ticking: ReturnType<typeof setInterval> | null = null;
@@ -667,8 +696,22 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         return [{ market: m.id, borrowed: { base: get(borrowed, m.base), quote: get(borrowed, m.quote) }, ratio: Math.round(f.ratio * 1e6), line: f.line ? gridOf(f.line, m) : null, free: { base: movableOf(m.base), quote: movableOf(m.quote) } }];
     };
     const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK" });
+    /** A page of markets by id: at most 100, after the cursor (the id of the last of the page before). */
+    const page = (all: M[], first: number, after: string | null): M[] => all.sort((a, b) => a.id - b.id).filter((m) => after === null || m.id > Number(after)).slice(0, Math.max(0, Math.min(first, 100)));
     const marginNotOpen = (): Promise<Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: "margin not open", ask: null });
     const marginOf = (market: MarketId) => (stage2 && market === MARGIN_MARKET ? null : "margin not open");
+
+    const approved = new Set<TokenId>();
+    const deposit = (token: TokenId, amount: Quantity, target: "SPOT" | "MARGIN", market: MarketId | null) => send(delay, () => {
+        if (amount <= 0n) return "zero amount";
+        if (target === "MARGIN" && marginOf(market ?? 0)) return "margin not open";
+        if (!tokens.some((t) => t.id === token)) return "no token";
+        if (get(wallet, token) < amount) return "insufficient funds";
+        add(wallet, token, -amount);
+        if (target === "MARGIN") marginGets(token, amount);
+        else add(spot, token, amount);
+        log("DEPOSIT", { token, amount, incoming: true });
+    }, "BALANCES", "POSITIONS"); // prettier-ignore
 
     const hooks: Dummy = {
         asked,
@@ -683,15 +726,22 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         },
 
         // ---------------------------------------------- plugin.schema: queries
-        markets: open<Market[]>(["MARKETS", "POOL", "BOOK", "TRADES"], () => [...markets.values()].map(view)),
+        markets: (first, after) => open<Market[]>(["MARKETS", "POOL", "BOOK", "TRADES"], () => page([...markets.values()], first, after).map(view)),
         market: (id) => open<Market | null>(["MARKETS", "POOL", "BOOK", "TRADES"], () => (markets.has(id) ? view(M_(id)) : null)),
-        side_pools_of: (market) => open<Market[]>(["MARKETS", "POOL"], () => (markets.has(market) ? [...markets.values()].filter((m) => m.base === M_(market).share || m.quote === M_(market).share).map(view) : [])),
+        side_pools_of: (market, first, after) => open<Market[]>(["MARKETS", "POOL"], () => (markets.has(market) ? page([...markets.values()].filter((m) => m.base === M_(market).share || m.quote === M_(market).share), first, after).map(view) : [])),
         book: (market) => open<Level[]>(["BOOK"], () => {
             const m = markets.get(market);
             return m ? [...m.bids.slice(0, 100), ...m.asks.slice(0, 100)].map((l) => ({ side: l.side, price: l.price, remaining: l.remaining })) : [];
         }), // prettier-ignore
         trades: (market, last, before) => open<Trade[]>(["TRADES"], () => (markets.get(market)?.trades ?? []).filter((t) => before === null || t.seq < before).slice(0, Math.min(last, 100))),
         candles: (market, interval, last, before) => open<Candle[]>(["CANDLES"], () => (markets.has(market) && INTERVALS.includes(interval) ? series(M_(market), interval).filter((c) => before === null || c.start < before).slice(0, Math.min(last, 500)).map((c) => ({ ...c })) : [])),
+        pool_history: (market, interval, last, before) => open<PoolPoint[]>(["POOL", "TRADES"], () => (markets.has(market) && INTERVALS.includes(interval) ? poolRows(M_(market), interval).filter((r) => before === null || r.start < before).slice(0, Math.min(last, 500)).map((r) => ({ ...r })) : [])),
+        rate_history: (market, token, interval, last, before) => open<RatePoint[]>(["RATE"], () => {
+            const m = markets.get(market);
+            if (!stage2 || !m || (token !== m.base && token !== m.quote)) return [];
+            const lendable = token === m.base ? m.X : m.Y;
+            return rates(market, token, interval, Math.min(last, 500) + 1).filter((r) => before === null || r.time < before).slice(0, Math.min(last, 500)).map((r) => ({ start: r.time, token, rate_ppm: r.rate, borrowed: (lendable * BigInt(r.utilisation)) / 1_000_000n, lendable }));
+        }), // prettier-ignore
         stamp: open<Stamp>(["STAMP"], () => ({ block, live })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
         stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
@@ -700,13 +750,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
             return open<Entry[]>(["HISTORY", "SESSION"], () =>
-                user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.block <= finalBlock() })) : [],
+                user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.time <= finalTime() })) : [],
             ); // prettier-ignore
         },
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
         quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => plan(order, atLeast).q),
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
-            const m = markets.get(market), e = poolEntry(m ? { base: m.X, quote: m.Y, shares: m.T } : { base: 0n, quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0); // prettier-ignore
+            const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0); // prettier-ignore
             const refused = !m ? "no market" : base <= 0n && quote <= 0n ? "zero amount" : user && (get(spot, m.base) < base || get(spot, m.quote) < quote) ? "insufficient funds" : e.shares <= 0n ? "too few shares" : null;
             return { ...e, refused };
         }), // prettier-ignore
@@ -721,16 +771,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
         // ---------------------------------------------- plugin.schema: intents
         request_read: () => send(0, () => undefined, "SESSION"),
-        deposit: (token, amount, target, market) => send(delay, () => {
-            if (amount <= 0n) return "zero amount";
-            if (target === "MARGIN" && marginOf(market ?? 0)) return "margin not open";
-            if (!tokens.some((t) => t.id === token)) return "no token";
-            if (get(wallet, token) < amount) return "insufficient funds";
-            add(wallet, token, -amount);
-            if (target === "MARGIN") marginGets(token, amount);
-            else add(spot, token, amount);
-            log("DEPOSIT", { token, amount, incoming: true });
-        }, "BALANCES", "POSITIONS"), // prettier-ignore
+        deposit: (token, amount, target, market) => {
+            // the wallet has not been asked about this token yet: its page is named, and the intent is sent again after
+            if (options.needsUser && user && !approved.has(token)) {
+                approved.add(token);
+                return Promise.resolve<Receipt>({ state: "NEEDS_USER", id: null, refused: null, ask: `https://wallet.mock.invalid/approve?app=ex&token=${token}` });
+            }
+            return deposit(token, amount, target, market);
+        },
         withdraw: (token, amount) => send(delay, () => {
             if (amount <= 0n) return "zero amount";
             if (get(spot, token) < amount) return "insufficient funds";
@@ -798,14 +846,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!m) return "no market";
             if (base <= 0n && quote <= 0n) return "zero amount";
             if (get(spot, m.base) < base || get(spot, m.quote) < quote) return "insufficient funds";
-            const e = poolEntry({ base: m.X, quote: m.Y, shares: m.T }, base, quote, m.fee);
+            // (the conversion's fee, and the entrant's part of the fees already kept, go BESIDE the reserves: the fee pot)
+            const { entry: e, after } = enter(poolOf_(m), base, quote, m.fee);
             if (e.shares <= 0n || e.shares < atLeast) return "too few shares";
             add(spot, m.base, -(base - e.returned.base));
             add(spot, m.quote, -(quote - e.returned.quote));
             add(spot, m.share, e.shares);
-            m.X = e.price_after.base;
-            m.Y = e.price_after.quote;
-            m.T += e.shares;
+            Object.assign(m, { X: after.base, Y: after.quote, FX: after.fee_base, FY: after.fee_quote, T: after.shares });
+            if (e.sold.base > 0n) m.taken.base += e.fee;
+            else m.taken.quote += e.fee;
             log("ENTER", { market, token: m.share, amount: e.shares, incoming: true, base: base - e.returned.base, quote: quote - e.returned.quote, fee: e.fee });
         }, "MARKETS", "POOL", "BALANCES"), // prettier-ignore
         exit_pool: (market, shares, atLeastBase, atLeastQuote) => send(delay, () => {
@@ -858,7 +907,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
         features: open<Features>([], () => ({ stage2 })),
-        pool_history: (market, interval, last) => open<PoolPoint[]>(["POOL", "CANDLES"], () => (markets.has(market) ? poolRows(M_(market), interval).slice(0, last) : [])),
         now,
         sign_in() {
             // Home signs somebody in; here, the sample person.
@@ -867,8 +915,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             changed("SESSION", "BALANCES", "ORDERS", "HISTORY", "POSITIONS", "STOPS", "EXITS");
         },
         refresh() {
-            live = true;
-            changed("STAMP", ...ALL);
+            // (whether the picture is live is the node's to say; a press reads it again, once)
+            changed("STAMP", ...ALL, ...again());
         },
 
         // ------------------------------------------------------------- stage 2
@@ -876,7 +924,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const m = markets.get(id);
             return stage2 && m ? { id, creation_margin: 1250, maintenance_margin: 1250, borrowed: m.borrowed, utilisation: m.utilisation, utilisation_target: UTILISATION_TARGET, rate: m.rate, rate_rule: RATE_RULE, edge: m.edge, notice: NOTICE } : null;
         }), // prettier-ignore
-        rate_history: (market, token, interval, last) => open<RatePoint[]>(["RATE"], () => (stage2 && markets.has(market) ? rates(market, token, interval, last) : [])),
         order_extras: open<OrderExtra[]>(["ORDERS", "BOOK", "SESSION"], () => (user && stage2 ? orders.map((o) => ({ id: o.id, mode: o.mode, earning: o.earning, interest: o.interest, notice_ends: o.notice_ends, after_notice: o.after_notice })) : [])),
         margin_balances: (market) => open<MarginBalance[]>(["BALANCES", "POSITIONS", "POOL", "ORDERS", "SESSION"], () => (user && stage2 && market === MARGIN_MARKET ? [...margin.keys()].map((id) => ({ token: tok(id), amount: get(margin, id), movable: movableOf(id) })) : [])),
         open_positions: open<Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], positionRows),

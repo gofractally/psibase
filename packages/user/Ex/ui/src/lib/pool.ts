@@ -2,7 +2,7 @@
 // (exchange-design.md section 1.10, its integer procedure), what shares are
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
-import type { Level, Pair, PoolEntry, Ppm, Price, Quantity, Ratio } from "../hooks";
+import type { Level, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio } from "../hooks";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
 const M = 1_000_000n;
@@ -22,23 +22,35 @@ export function isqrt(n: bigint): bigint {
 
 export const fee = (amount: Quantity, ppm: Ppm): Quantity => ceilDiv(amount * BigInt(ppm), M);
 
-/** The largest d in [0, top] with ok(d), where ok holds up to some point and not after it. */
+/**
+ * The largest d in [0, top] with ok(d), where ok holds up to some point and not after it (ok(0) is taken to hold).
+ * `from` is a guess: the search strides away from it, doubling, then halves; never a step at a time.
+ */
 export function largest(top: bigint, ok: (d: bigint) => boolean, from = 0n): bigint {
-    let d = min(from, top);
-    while (d > 0n && !ok(d)) d -= 1n;
-    if (d < top && ok(d + 1n)) {
-        // not there yet: widen, then halve
-        let lo = d + 1n, stride = 1n; // prettier-ignore
-        while (lo + stride <= top && ok(lo + stride)) { lo += stride; stride *= 2n; } // prettier-ignore
-        let hi = min(top, lo + stride);
-        while (lo < hi) {
-            const mid = (lo + hi + 1n) / 2n;
-            if (ok(mid)) lo = mid;
-            else hi = mid - 1n;
+    if (top <= 0n) return 0n;
+    let lo = min(from > 0n ? from : 0n, top), hi: bigint, stride = 1n; // prettier-ignore
+    if (ok(lo)) {
+        // lo holds: stride up to the first that does not (or the top)
+        for (hi = lo; hi < top; stride *= 2n) {
+            const next = min(top, hi + stride);
+            if (!ok(next)) { hi = next - 1n; break; } // prettier-ignore
+            lo = hi = next;
         }
-        d = lo;
+        if (lo === top) return top;
+    } else {
+        // lo does not hold: stride down to one that does (0 does)
+        for (hi = lo - 1n; ; stride *= 2n) {
+            lo = hi > stride ? hi - stride : 0n;
+            if (lo === 0n || ok(lo)) break;
+            hi = lo - 1n;
+        }
     }
-    return d;
+    while (lo < hi) {
+        const mid = (lo + hi + 1n) / 2n;
+        if (ok(mid)) lo = mid;
+        else hi = mid - 1n;
+    }
+    return lo;
 }
 
 const NOTHING: Pair = { base: 0n, quote: 0n };
@@ -49,47 +61,86 @@ export type Reserves = { base: Quantity; quote: Quantity; shares: Quantity };
 export type DepthPoint = { price: Price; pool: Quantity; orders: Quantity };
 
 /**
- * What entering the pool with `a` of base and `b` of quote would do, against the pool alone.
- * The side in excess is sold on the curve (the fee on top, into the pool) until what is left is in the pool's
- * proportion; shares are minted for that; a few atoms can be left over. Every rounding is in the pool's favour:
- * the fee up, what the conversion buys down, shares down, what is paid in up.
+ * ENTERING THE POOL with `a` of base and `b` of quote, against the pool alone (build/actions.md rule 4; the worked
+ * example is vectors/enter-worked-example). The pool's PROPORTION is that of all it holds: the reserves X, Y and the
+ * fees kept beside them FX, FY. The side in excess is sold on the curve X * Y, the fee on top and INTO THE FEE POT,
+ * until what is left is in that proportion; then the most shares are minted that what is left pays for, of the
+ * reserves and of the pot alike. Every rounding is in the pool's favour: the fee up, what the conversion buys down,
+ * shares down, what is paid in up. Returns the entry and the pool after it.
  */
-export function poolEntry(pool: Reserves, a: Quantity, b: Quantity, feePpm: Ppm): PoolEntry {
+export function enter(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): { entry: PoolEntry; after: Pool } {
     const before: Ratio = { quote: pool.quote, base: pool.base };
     const none: PoolEntry = { shares: 0n, sold: NOTHING, bought: NOTHING, fee: 0n, paid_in: NOTHING, returned: { base: a, quote: b }, price_before: before, price_after: before, levels: 0, whole: true, refused: null };
-    if (pool.base <= 0n || pool.quote <= 0n || pool.shares <= 0n || (a <= 0n && b <= 0n)) return none;
-    // X is the side in excess; the other case is the mirror.
-    const baseOver = a * pool.quote >= b * pool.base;
-    const [X, Y, have, other] = baseOver ? [pool.base, pool.quote, a, b] : [pool.quote, pool.base, b, a];
-    const F = BigInt(feePpm), T = pool.shares; // prettier-ignore
-    const after = (d: bigint) => ({ s: d + fee(d, feePpm), out: (Y * d) / (X + d) });
-    const ok = (d: bigint): boolean => {
-        const { s, out } = after(d);
-        return s <= have && (have - s) * (Y - out) >= (other + out) * (X + s);
-    };
-    // One token: the short form's root is the start; then the exact test, a step or two.
-    const d0 = other === 0n ? (isqrt((2n * M + F) ** 2n * X * X + 4n * (M + F) * M * have * X) - (2n * M + F) * X) / (2n * (M + F)) : 0n;
-    const d = largest(have, ok, d0 > 0n ? d0 : 0n);
-    const { s, out } = after(d);
-    const X1 = X + s, Y1 = Y - out; // prettier-ignore
-    // shares down, what is paid in for them up: never more than is held, since the shares were rounded down from it
-    const minted = min(((have - s) * T) / X1, ((other + out) * T) / Y1);
-    const xIn = ceilDiv(minted * X1, T), yIn = ceilDiv(minted * Y1, T); // prettier-ignore
-    const pair = (x: bigint, y: bigint): Pair => (baseOver ? { base: x, quote: y } : { base: y, quote: x });
-    const end = pair(X1 + xIn, Y1 + yIn);
+    if (pool.base <= 0n || pool.quote <= 0n || pool.shares <= 0n || (a <= 0n && b <= 0n)) return { entry: none, after: pool };
+    // The side in excess is sold. Selling base, the leg is so much base IN; buying base (quote in excess), the leg is
+    // so much base OUT and what it costs, rounded up: either way the leg is counted in base, as a take's is.
+    const sells = a * (pool.quote + pool.fee_quote) > b * (pool.base + pool.fee_base), buys = a * (pool.quote + pool.fee_quote) < b * (pool.base + pool.fee_base); // prettier-ignore
+    const F = BigInt(feePpm), T = pool.shares, X = pool.base, Y = pool.quote, RX = X + pool.fee_base, RY = Y + pool.fee_quote; // prettier-ignore
+    let p: Pool = pool, left: Pair = { base: a, quote: b }, sold = NOTHING, bought = NOTHING, charged = 0n; // prettier-ignore
+    if (sells) {
+        const leg = (d: bigint) => ({ s: d + fee(d, feePpm), out: (Y * d) / (X + d) });
+        // One token: the short form's root is the guess; then the exact test.
+        const guess = b === 0n ? (isqrt((2n * M + F) ** 2n * X * X + 4n * (M + F) * M * a * X) - (2n * M + F) * X) / (2n * (M + F)) : 0n;
+        const d = largest(a, (d) => { const { s, out } = leg(d); return s <= a && (a - s) * (RY - out) >= (b + out) * (RX + s); }, guess); // prettier-ignore
+        const { s, out } = leg(d);
+        [sold, bought, charged] = [{ base: d, quote: 0n }, { base: 0n, quote: out }, s - d];
+        left = { base: a - s, quote: b + out };
+        p = { ...pool, base: X + d, quote: Y - out, fee_base: pool.fee_base + charged };
+    } else if (buys) {
+        const leg = (d: bigint) => { const pay = ceilDiv(Y * d, X - d); return { s: pay + fee(pay, feePpm), pay }; }; // prettier-ignore
+        const d = largest(X - 1n, (d) => { const { s } = leg(d); return s <= b && (b - s) * (RX - d) >= (a + d) * (RY + s); }); // prettier-ignore
+        const { s, pay } = d > 0n ? leg(d) : { s: 0n, pay: 0n };
+        [sold, bought, charged] = [{ base: 0n, quote: pay }, { base: d, quote: 0n }, s - pay];
+        left = { base: a + d, quote: b - s };
+        p = { ...pool, base: X - d, quote: Y + pay, fee_quote: pool.fee_quote + charged };
+    }
+    // the most shares that what is left pays for: its part of the reserves and of the pot, each rounded up
+    const costs = (sh: bigint) => ({ x: ceilDiv(p.base * sh, T), fx: ceilDiv(p.fee_base * sh, T), y: ceilDiv(p.quote * sh, T), fy: ceilDiv(p.fee_quote * sh, T) });
+    const top = min((left.base * T) / (p.base + p.fee_base), (left.quote * T) / (p.quote + p.fee_quote));
+    const minted = largest(top, (sh) => { const c = costs(sh); return c.x + c.fx <= left.base && c.y + c.fy <= left.quote; }, top); // prettier-ignore
+    const c = costs(minted);
+    const after: Pool = { base: p.base + c.x, quote: p.quote + c.y, fee_base: p.fee_base + c.fx, fee_quote: p.fee_quote + c.fy, shares: T + minted };
     return {
-        shares: minted,
-        sold: pair(s, 0n),
-        bought: pair(0n, out),
-        fee: s - d,
-        paid_in: pair(xIn, yIn),
-        returned: pair(have - s - xIn, other + out - yIn),
-        price_before: before,
-        price_after: { quote: end.quote, base: end.base },
-        levels: 0,
-        whole: true,
-        refused: null,
+        entry: {
+            shares: minted,
+            sold,
+            bought,
+            fee: charged,
+            paid_in: { base: c.x + c.fx, quote: c.y + c.fy },
+            returned: { base: left.base - c.x - c.fx, quote: left.quote - c.y - c.fy },
+            price_before: before,
+            price_after: { quote: after.quote, base: after.base },
+            levels: 0,
+            whole: true,
+            refused: null,
+        },
+        after,
     };
+}
+export const poolEntry = (pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): PoolEntry => enter(pool, a, b, feePpm).entry;
+
+/** One interval of the pool charts: a point of the history, or the one before it carried forward (nothing changed, no fees). */
+export type PoolRow = PoolPoint & { carried: boolean };
+/**
+ * THE POOL CHARTS' ROWS, oldest first, one for EVERY interval from the oldest point given to `until` (the interval that
+ * holds it). The history has a point only for an interval in which the pool changed: where there is none, the pool is
+ * as the point before left it and no fee was taken. At most the newest `most` rows.
+ */
+export function carried(points: PoolPoint[], interval: number, until: number, most: number): PoolRow[] {
+    if (!points.length || interval <= 0 || most <= 0) return [];
+    const byStart = new Map(points.map((p) => [p.start, p]));
+    const oldest = points.reduce((t, p) => (p.start < t ? p.start : t), points[0].start);
+    const end = Math.max(until - (until % interval), points.reduce((t, p) => (p.start > t ? p.start : t), oldest));
+    const from = Math.max(oldest, end - (most - 1) * interval);
+    // the state at `from`: the newest point at or before it
+    let last = points.filter((p) => p.start <= from).reduce((a, p) => (p.start > a.start ? p : a), byStart.get(oldest)!);
+    const rows: PoolRow[] = [];
+    for (let t = from; t <= end; t += interval) {
+        const p = byStart.get(t);
+        if (p) last = p;
+        rows.push(p ? { ...p, carried: false } : { ...last, start: t, fee_base: 0n, fee_quote: 0n, carried: true });
+    }
+    return rows;
 }
 
 /** What `shares` of the pool are, in both tokens (rounded down). */

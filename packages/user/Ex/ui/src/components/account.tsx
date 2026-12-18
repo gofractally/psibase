@@ -154,7 +154,10 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                     {pairName(m, page.markets)}
                                     {x?.mode === "MARGIN" ? <> <span className="tag">Margin</span></> : o.kind === "LEND" ? <> <span className="tag">Lend</span></> : o.kind === "POST_ONLY" ? <> <span className="tag">Post only</span></> : null}
                                     <span className="show-n l2">{sideTag(sell)}</span>
-                                    {o.expires !== null && <span className="show-n l2 when-n"><span className={due ? "tag wait" : "dim"}>{ends}</span></span>}
+                                    {/* narrow: the order's time is under the market's name, and is pressed there to change it */}
+                                    <button className={"mini when-n show-n" + (o.expires === null ? " dim" : "")} data-expires-n={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
+                                        {due ? <span className="tag wait">{ends}</span> : o.expires === null ? "Until cancelled" : ends}
+                                    </button>
                                 </td>
                                 <td className="hide-n">{sideTag(sell)}</td>
                                 <td>{px.grid(o.price)}</td>
@@ -254,8 +257,8 @@ function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] 
                                 <td className="act">
                                     <button className="mini" data-fund="deposit" onClick={() => page.open({ kind: "fund", what: "deposit", token: t.id })}>Deposit</button>
                                     {(has || mg > 0n) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id })}>Withdraw</button>}
-                                    {on && <button className="mini hide-n" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
-                                    {features.stage2 && !of && (has || mg > 0n) && <button className="mini hide-n" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
+                                    {on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
+                                    {features.stage2 && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
                                 </td>
                             </tr>
                         ); // prettier-ignore
@@ -397,14 +400,15 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
     const page = usePage(), { hooks, features } = page, m = props.market, px = prices(m); // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
     const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets), inBase = !!props.punit, unit = inBase ? b : q; // prettier-ignore
-    const points = useLive(`poolh:${m.id}`, () => hooks.pool_history(m.id, 3600, 300));
+    const points = useLive(`poolh:${m.id}`, () => hooks.pool_history(m.id, 3600, 300, null));
     const exit = useLive(`exit:${m.id}`, features.stage2 ? () => hooks.exit(m.id) : null);
     const share = props.balances.find((x) => x.token.id === m.share_token), mine = share?.spot ?? 0n; // prettier-ignore
     const part = m.pool.shares > 0n ? Number(mine) / Number(m.pool.shares) : 0;
     const size = units(poolSize(m.pool, inBase), inBase ? px.bp : px.qp);
     const mineWorth = sharesWorth(m.pool, mine);
     const now = hooks.now();
-    const day = (points ?? []).filter((r) => r.time > now - 86400).reduce((t, r) => t + units(r.fees, px.qp), 0) / (inBase && px.pool ? px.pool : 1);
+    // fees are taken in both tokens: the last 24 h of them, said in one at the pool's price now
+    const day = (points ?? []).filter((r) => r.start > now - 86400).reduce((t, r) => t + (inBase ? units(r.fee_base, px.bp) + units(r.fee_quote, px.qp) / (px.pool || 1) : units(r.fee_quote, px.qp) + units(r.fee_base, px.bp) * px.pool), 0);
     const fd = inBase ? 6 : 2;
     const on = page.markets.find((x) => x.base.id === m.share_token);
     return (
@@ -416,7 +420,7 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
                 </div>
                 <div id="poolread" ref={setRead} />
             </div>
-            <div id="poolchart">{points && <PoolChart market={m} points={points} interval={3600} inBase={inBase} readInto={read} />}</div>
+            <div id="poolchart">{points && <PoolChart market={m} points={points} interval={3600} now={now} inBase={inBase} readInto={read} />}</div>
             <div className="pool">
                 <div className="stat"><small>Pool size</small><b>{trim(size, inBase ? 2 : 0)} {unit}</b></div>
                 <div className="stat"><small>Your shares</small><b id="myshares">{amount(mine, m.base.precision, 4)} · {(part * 100).toFixed(2)}%</b></div>

@@ -12,10 +12,15 @@
 // refresh. Nothing is signed here: an intent ends in the hooks, which ask
 // Home's frame.
 //
-// PART 1 is `mocks/trade/build/plugin.schema` (stage 1, with its change (3)
-// of 2026-12-18: expiration and stops are the CLIENT's; `auto`, `stops`,
-// `auto_permission`, `set_expiry`, `place_stop`, `cancel_stop`, `tick`),
-// type for type and field for field, with the schema's own names. PART 2 is what the confirmed
+// PART 1 is `mocks/trade/build/plugin.schema` (stage 1, with its changes up
+// to (9) of 2026-12-18: expiration and stops are the CLIENT's; `markets` by
+// id and paged; `prev_close` and `day`; `pool_history`, `rate_history`),
+// type for type and field for field, with the schema's own names. WHAT
+// KEEPS EACH FIELD CURRENT is build/live.md: the plugin folds the service's
+// events into its picture and answers every open query again; nothing here
+// is asked for on a timer. When `Stamp.live` is false the view says "Not
+// live" and the picture is read again only on the person's own action or a
+// navigation. PART 2 is what the confirmed
 // mock shows that plugin.schema does not answer yet; each line says what it
 // is for. PART 3 is stage 2 (margin, lending): shapes of the design
 // (exchange-design.md section 5), answered by the dummy only when its
@@ -77,15 +82,33 @@ export type Market = {
     pool: Pool;
     best_bid: Price | null;
     best_ask: Price | null;
-    /** The last trade's price and the change over 24 h in ppm, from the candles; null: no trade yet. */
+    /**
+     * The last trade's price; the last price before today 00:00 UTC; today's candle. The view shows the change since
+     * 00:00 UTC. (`best_bid`, `best_ask` are live only for the market whose book is open: in a list row they are the
+     * values of the load, so the page reads the best prices from the book it holds open.)
+     */
     last: Ratio | null;
-    change_24h_ppm: number | null;
+    prev_close: Ratio | null;
+    day: Candle | null;
 };
 /** `remaining`: in the token the side offers (a bid: quote; an ask: base). */
 export type Level = { side: Side; price: Price; remaining: Quantity };
 export type Trade = { seq: TradeSeq; side: Side; base: Quantity; quote: Quantity; time: Time };
 /** `base`, `quote`: the volume. */
 export type Candle = { start: Time; open: Ratio; high: Ratio; low: Ratio; close: Ratio; base: Quantity; quote: Quantity };
+/**
+ * One interval of a market's pool, with what the charts draw worked out: `size_quote` = 2 * quote; a share's value as
+ * exact ratios (`share_quote` = quote / shares, `share_base` = base / shares, each as { quote: the amount, base: the shares }).
+ * `base`, `quote`: the pool at the interval's close, fees beside the reserves included. `fee_*`: taken in the interval.
+ * A point exists ONLY for an interval in which the pool changed: the one before is carried forward when drawing
+ * (lib/pool.ts `carried`). Closed intervals never change; the open one is live.
+ */
+export type PoolPoint = {
+    start: Time; base: Quantity; quote: Quantity; shares: Quantity; fee_base: Quantity; fee_quote: Quantity;
+    size_quote: bigint; share_quote: Ratio; share_base: Ratio;
+}; // prettier-ignore
+/** STAGE 2 (always empty in stage 1): the borrow rate of one token at an interval's close, and what it follows. */
+export type RatePoint = { start: Time; token: TokenId; rate_ppm: Ppm; borrowed: Quantity; lendable: Quantity };
 export type Order = {
     id: OrderId;
     market: MarketId;
@@ -136,7 +159,6 @@ export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantit
 export type Entry = {
     seq: Seq;
     time: Time;
-    block: number;
     what: What;
     market: MarketId | null;
     side: Side | null;
@@ -149,7 +171,7 @@ export type Entry = {
     quote: Quantity | null;
     fee: Quantity | null;
     memo: string;
-    /** False while its block is not final: shown, not yet kept. */
+    /** False while it is not final: shown, not yet kept. */
     final: boolean;
 };
 
@@ -210,16 +232,20 @@ export type Live<T> = (handler: (value: T) => void) => Stop_;
 
 export interface PluginQueries {
     // ---- live, public picture ----
-    /** At most 100, by 24 h volume then id. */
-    markets: Live<Market[]>;
+    /** By id, at most 100 a page (`after`: the cursor of the page before; null: the first); the view may sort what it holds. */
+    markets(first: number, after: string | null): Live<Market[]>;
     market(id: MarketId): Live<Market | null>;
-    side_pools_of(market: MarketId): Live<Market[]>;
+    side_pools_of(market: MarketId, first: number, after: string | null): Live<Market[]>;
     /** At most 100 a side, best first. */
     book(market: MarketId): Live<Level[]>;
     /** Newest first, at most 100. */
     trades(market: MarketId, last: number, before: TradeSeq | null): Live<Trade[]>;
     /** Newest first, at most 500. `interval` in seconds: 60, 300, 900, 3600, 14400, 86400. */
     candles(market: MarketId, interval: number, last: number, before: Time | null): Live<Candle[]>;
+    /** Newest first, at most 500; the pool charts (size, fees over time, a share's value). */
+    pool_history(market: MarketId, interval: number, last: number, before: Time | null): Live<PoolPoint[]>;
+    /** STAGE 2: always empty in stage 1. */
+    rate_history(market: MarketId, token: TokenId, interval: number, last: number, before: Time | null): Live<RatePoint[]>;
     stamp: Live<Stamp>;
     // ---- live, personal picture ----
     orders(market: MarketId | null): Live<Order[]>;
@@ -285,8 +311,6 @@ export type Settings = {
 };
 /** What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the Stop order type with them. */
 export type Features = { stage2: boolean };
-/** The pool at the start of an interval, and the fees taken in it (quote atoms). The newest point is the pool now. */
-export type PoolPoint = { time: Time; base: Quantity; quote: Quantity; shares: Quantity; fees: Quantity };
 
 export interface PageHooks {
     /** Who is signed in: Home says. */
@@ -294,13 +318,11 @@ export interface PageHooks {
     /** Dark, light or the device's, and the form's defaults: the person's settings. */
     settings: Live<Settings>;
     features: Live<Features>;
-    /** The Pool chart (pool size, fees per interval, the value of one share): the schema has no history of the pool. */
-    pool_history(market: MarketId, interval: number, last: number): Live<PoolPoint[]>;
     /** The time the picture is at, in seconds: for "in 3 d" beside an order. Not a refresh. */
     now(): Time;
     /** Home is asked to sign somebody in. */
     sign_in(): void;
-    /** The Refresh button of a view that is not live: the picture is read again. */
+    /** The Refresh button of a view that is not live: the person asks for the picture to be read again. It stays not live. */
     refresh(): void;
 }
 
@@ -324,7 +346,6 @@ export type MarginMarket = {
     edge: { bid: Price | null; ask: Price | null };
     notice: number;
 };
-export type RatePoint = { time: Time; rate: Ppm; utilisation: Ppm };
 /** What stage 2 adds to an open order. */
 export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
 /** One token in the Margin account, and what of it may leave now (to the exchange balance or the wallet) without breaking the margin limit. */
@@ -337,7 +358,6 @@ export type MarginQuote = { earning: boolean | null; borrowed: Quantity | null; 
 
 export interface Stage2Hooks {
     margin_market(id: MarketId): Live<MarginMarket | null>;
-    rate_history(market: MarketId, token: TokenId, interval: number, last: number): Live<RatePoint[]>;
     order_extras: Live<OrderExtra[]>;
     margin_balances(market: MarketId): Live<MarginBalance[]>;
     open_positions: Live<Position[]>;

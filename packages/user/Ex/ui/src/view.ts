@@ -18,6 +18,8 @@ export type Page = {
     toast(text: string, href?: string): void;
     /** Sends an intent; says `done` when it is applied, or the refusal's words. Resolves to the words of refusal, or null. */
     act(intent: Promise<Receipt>, done: string): Promise<string | null>;
+    /** The same, and with the words the wallet's page to open when the wallet must ask first (`ask`); the intent is then sent again. */
+    send(intent: Promise<Receipt>, done: string): Promise<{ refused: string | null; ask: string | null }>;
     /** The market shown is changed. */
     go(market: MarketId): void;
     /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */

@@ -28,7 +28,7 @@ export function App() {
     const session = useLive("session", () => hooks.session);
     const settings = useLive("settings", () => hooks.settings) ?? DEFAULTS;
     const features = useLive("features", () => hooks.features) ?? NO_FEATURES;
-    const markets = useLive("markets", () => hooks.markets);
+    const markets = useLive("markets", () => hooks.markets(100, null));
     const stamp = useLive("stamp", () => hooks.stamp);
     const user = session?.user ?? null;
     const narrow = useNarrow();
@@ -53,7 +53,6 @@ export function App() {
     const id = market?.id ?? null;
     const stage2 = features.stage2;
     const book = useLive(`book:${id}`, id !== null ? () => hooks.book(id) : null) ?? [];
-    const day = useLive(`day:${id}`, id !== null ? () => hooks.candles(id, 3600, 24, null) : null) ?? [];
     const orders = useLive(`orders:${user}`, user ? () => hooks.orders(null) : null) ?? [];
     const stops = useLive(`stops:${user}`, user ? () => hooks.stops(null) : null) ?? [];
     const balances = useLive(`balances:${user}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
@@ -104,13 +103,16 @@ export function App() {
             user,
             markets: markets ?? [],
             toast: say,
-            async act(intent: Promise<Receipt>, done: string) {
+            async send(intent: Promise<Receipt>, done: string) {
                 const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e), ask: null }));
-                if (r.state === "APPLIED") return say(done), null;
+                if (r.state === "APPLIED") return say(done), { refused: null, ask: null };
                 // the wallet must ask first: its page is offered, and the person presses again after
-                const text = r.state === "NEEDS_USER" ? "Approve in your wallet" : words(r.refused ?? "refused");
-                say(text, r.state === "NEEDS_USER" ? (r.ask ?? undefined) : undefined);
-                return text;
+                const refused = r.state === "NEEDS_USER" ? "Approve in your wallet" : words(r.refused ?? "refused");
+                say(refused, r.state === "NEEDS_USER" ? (r.ask ?? undefined) : undefined);
+                return { refused, ask: r.state === "NEEDS_USER" ? r.ask : null };
+            },
+            async act(intent: Promise<Receipt>, done: string) {
+                return (await this.send(intent, done)).refused;
             },
             go(m: MarketId) {
                 setMarketId(m);
@@ -145,7 +147,7 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} day={day} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} />
+                <Strip market={market} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
@@ -166,7 +168,7 @@ export function App() {
                     pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages}
                 />
-                <Details market={market} stamp={stamp} margin={margin} orders={orders} extras={extras} />
+                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} />
             </main>
             <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} marginBalances={marginBalances} orders={orders} extras={extras} />
             {toast && (

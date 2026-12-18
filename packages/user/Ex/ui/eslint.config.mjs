@@ -1,3 +1,3 @@
 import rootConfig from "../../../eslint.config.mjs";
 
-export default [{ ignores: ["mock-dist", "e2e"] }, ...rootConfig];
+export default [{ ignores: ["mock-dist", "mock-build", "e2e"] }, ...rootConfig];
