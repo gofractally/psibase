@@ -3,16 +3,23 @@
 // when it asks again (the plugin's event; another account), and what the person's presses come back as.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
+import type { LiveItem } from "./carry";
 import type { Door, HomeHooks, Live, Watch } from "./hooks";
-import { BALANCES_READ, FIGURES_AFTER_MS, STORE_PAGE, hooksLive } from "./hooks-live";
-import { COULD_NOT_ASK } from "./roles-core";
+import { BALANCES_READ, FIGURES_AFTER_MS, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
+import { PREPARED } from "./prepared";
+import providerQuery from "./queries/profiles/provider.graphql";
+import { COULD_NOT_ASK, SESSION_ENDED } from "./roles-core";
 import { NO_LONGER_ASKED, asked as firstOf } from "./watch";
 
 type Asked = [app: string, method: string, args: unknown];
-/** The dock's way to the plugins, as the test answers it: what was asked, what is listened for, and the hand that tells a plugin's event. */
+/** A live query the hooks opened: of which app, its bytes, the hands that answer and end it, and whether the hooks let go of it. */
+type Opened = { app: string; query: Uint8Array; onItem: (item: LiveItem) => void; onEnd: (reason?: string) => void; stopped: boolean };
+/** The dock's way to the plugins, as the test answers it: what was asked, what is listened for, the live queries opened, and the hand that tells a plugin's event. */
 const door = () => {
     const asked: Asked[] = [];
     const listened: string[] = [];
+    const lives: Opened[] = [];
     const heard = new Map<string, ((block: number | undefined, record: unknown) => void)[]>();
     let answer: (...asked: Asked) => unknown = () => null;
     const way: Door = {
@@ -22,21 +29,26 @@ const door = () => {
         },
         on: (app, event, handler) => void heard.set(`${app} ${event}`, [...(heard.get(`${app} ${event}`) ?? []), handler]),
         listen: (app) => void listened.push(app),
-        live: () => () => undefined,
+        live: (app, query, onItem, onEnd) => {
+            const one: Opened = { app, query, onItem, onEnd, stopped: false };
+            lives.push(one);
+            return () => void (one.stopped = true);
+        },
     };
     return {
         way,
         asked,
         listened,
+        lives,
         heard,
         answers: (with_: typeof answer) => void (answer = with_),
         tells: (app: string, event: string, block?: number) => (heard.get(`${app} ${event}`) ?? []).forEach((handler) => handler(block, undefined)),
     };
 };
-/** Live hooks on such a door, for "alice1". */
-const made = () => {
+/** Live hooks on such a door, for "alice1", their live queries there as soon as they are fetched (`queries`: with a test's own reading of a live query's answers). */
+const made = (queries: Queries = PREPARED) => {
     const plugins = door();
-    const hooks = hooksLive();
+    const hooks = hooksLive(() => Promise.resolve(queries));
     hooks.connect(plugins.way);
     hooks.began("alice1");
     return { hooks, ...plugins };
@@ -440,42 +452,200 @@ describe("what the person does comes back as a receipt, never as a failure throw
     });
 });
 
-describe("where an account is reached (its provider), as read today: from this node, through the dock's own host, for the account signed in", () => {
-    const node = (reply: () => Response) => {
-        const fetched: [string, string][] = [];
-        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => (fetched.push([at, init.body]), reply()));
-        return fetched;
+describe("where an account is reached (its provider): ANSWERED LIVE by the profiles plugin, as that app's own view", () => {
+    type Provider = { provider: string | null };
+    /** The query as the build prepared it (queries/profiles/provider.graphql against the plugin's published schema). */
+    const real = loadPrepared<{ account: string }, Provider>(providerQuery);
+    const daves = () => real.request({ account: "dave4" });
+    /** Live hooks whose reading of an answer is the test's (`reads`); the request is the prepared query's own. `read`: the bytes the reader was handed. */
+    const reading = (reads: (answer: Uint8Array) => PqlResponse<Provider>) => {
+        const read: Uint8Array[] = [];
+        return { ...made({ provider: { request: (values) => real.request(values), read: (answer) => (read.push(answer), reads(answer)) } }), read };
     };
-    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-    it("asked of the profiles service by the account's name; the answer is the node its profile names, or that it names none", async () => {
-        const fetched = node(() => json({ data: { provider: "https://other.example" } }));
-        const { hooks, asked } = made();
+    const names = (provider: string | null) => () => ({ data: { provider } });
+    const item = (answer: Uint8Array, marks = { pending: false, followed: true }) => ({ block: 41, ...marks, answer });
+    const said = <T>(now: Live<T>) => [now.pending, now.followed, now.data, now.error?.reason];
+    const GONE = { pending: false, followed: false };
+
+    it("opened as ONE LIVE QUERY of the profiles plugin: the query the build prepared (`provider` of an `account`), with the account as its value, in the bytes psio makes of it; nothing is asked by a call, and nothing is fetched", async () => {
+        const fetched = vi.fn();
+        vi.stubGlobal("fetch", fetched);
+        const { hooks, asked, lives } = made();
+        watching(hooks.provider("dave4"));
+        await turn();
+        expect([providerQuery.keys, providerQuery.parameters.map((parameter) => parameter.name)]).toEqual([["provider"], ["account"]]);
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["profiles", daves()]]);
+        // (The account is in the bytes: another account's question is other bytes.)
+        expect(lives[0].query).not.toEqual(real.request({ account: "bob22" }));
+        expect([asked, fetched.mock.calls]).toEqual([[], []]);
+    });
+    it("EACH ANSWER'S BYTES GO TO THE QUERY'S OWN READER AS THEY CAME, and what it reads is handed on with the plugin's two marks: the node the profile names, or that it names none", async () => {
+        const answers = [new Uint8Array([1, 2, 3]), new Uint8Array([4])];
+        let named = "https://other.example";
+        const { hooks, lives, read } = reading(() => ({ data: { provider: named } }));
         const dave = watching(hooks.provider("dave4"));
         await turn();
-        expect(fetched).toEqual([["/proxy/profiles/graphql", '{ provider(account: "dave4") }']]);
-        expect(dave.items).toEqual([answered("https://other.example")]);
-        expect(asked).toEqual([]);
-        for (const none of [{ data: { provider: "" } }, { data: { provider: null } }, { data: null }, {}]) {
-            node(() => json(none));
-            const items = watching(hooks.provider("dave4")).items;
-            await turn();
-            expect(items, JSON.stringify(none)).toEqual([answered("")]);
-        }
+        // (Nothing is handed before the plugin answers.)
+        expect(dave.items).toEqual([]);
+        lives[0].onItem(item(answers[0], { pending: true, followed: true }));
+        named = "";
+        lives[0].onItem(item(answers[1], { pending: false, followed: false }));
+        expect(dave.items).toEqual([{ pending: true, followed: true, data: "https://other.example" }, { pending: false, followed: false, data: "" }]);
+        expect([read.length, read[0] === answers[0], read[1] === answers[1]]).toEqual([2, true, true]);
     });
-    it("what is no account's name is put into no question, nothing is asked for a visitor, and a node that refuses is a failure (never 'it names none')", async () => {
-        const fetched = node(() => json({ data: { provider: "https://other.example" } }));
-        const { hooks } = made();
-        const odd = watching(hooks.provider('x") { provider(account: "alice1'));
+    it("WHAT CANNOT BE READ IS A FAILURE, never 'it names none': a field that failed (in the plugin's words), an answer without the field, bytes the reader refuses. The query stays open, and the next answer is handed on", async () => {
+        let reads: () => PqlResponse<Provider> = () => ({ data: null, errors: [{ message: "Not An Account is not an account" }] });
+        const { hooks, lives } = reading(() => reads());
+        const dave = watching(hooks.provider("dave4"));
         await turn();
-        odd.stop();
+        lives[0].onItem(item(BYTES));
+        reads = names(null);
+        lives[0].onItem(item(BYTES));
+        reads = () => {
+            throw new Error("the answer is not one of this query");
+        };
+        lives[0].onItem(item(BYTES, { pending: false, followed: false }));
+        expect(dave.items.map(said)).toEqual([
+            [false, true, undefined, "Not An Account is not an account"],
+            [false, true, undefined, "it could not be read"],
+            [false, false, undefined, "the answer is not one of this query"],
+        ]);
+        reads = names("https://other.example");
+        lives[0].onItem(item(BYTES));
+        expect([dave.items.slice(3).map(said), lives.map((one) => one.stopped)]).toEqual([[[false, true, "https://other.example", undefined]], [false]]);
+        // ("Try again" on one of the failures: the query that is open is let go, and one is opened in its place.)
+        dave.items[0].error?.retry();
+        expect(lives.map((one) => one.stopped)).toEqual([true, false]);
+    });
+    it("with THE READER THE BUILD PREPARED: bytes that are no answer of this query, and the plugin's one byte for 'prepared for other definitions', are failures", async () => {
+        const { hooks, lives } = made();
+        const dave = watching(hooks.provider("dave4"));
+        await turn();
+        lives[0].onItem(item(new Uint8Array([9, 9, 9])));
+        lives[0].onItem(item(new Uint8Array([2])));
+        expect(dave.items.map((now) => [now.data, typeof now.error?.reason, now.error?.reason === ""])).toEqual([[undefined, "string", false], [undefined, "string", false]]);
+    });
+    it("OVER (the plugin or the supervisor ended it, or it could not be opened): a failure in their words, and NOTHING OPENS IT AGAIN BY ITSELF; `retry` opens it again, for the same watch", async () => {
+        vi.useFakeTimers();
+        const { hooks, lives } = reading(names("https://other.example"));
+        const dave = watching(hooks.provider("dave4"));
+        await turn();
+        lives[0].onItem(item(BYTES));
+        lives[0].onEnd("too many live queries");
+        expect(dave.items.slice(1).map(said)).toEqual([[false, false, undefined, "too many live queries"]]);
+        vi.advanceTimersByTime(24 * 3600_000);
+        await turn();
+        expect(lives.map((one) => one.app)).toEqual(["profiles"]);
+        dave.items[1].error?.retry();
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["profiles", daves()], ["profiles", daves()]]);
+        lives[1].onItem(item(BYTES));
+        // (Ended with no words.)
+        lives[1].onEnd();
+        expect(dave.items.slice(2).map(said)).toEqual([[false, true, "https://other.example", undefined], [false, false, undefined, "it ended"]]);
+    });
+    it("THE HOST BECAME ANOTHER SESSION'S (a role entered or left): what was handed holds no longer, and it is opened again AT ONCE, on the host there is now; one that ends so BEFORE IT EVER ANSWERED is a failure and is not opened again", async () => {
+        const { hooks, lives } = reading(names("https://other.example"));
+        const dave = watching(hooks.provider("dave4"));
+        await turn();
+        lives[0].onItem(item(BYTES));
+        lives[0].onEnd(SESSION_ENDED);
+        expect([dave.items.slice(1), lives.map((one) => [one.app, one.query])]).toEqual([[GONE], [["profiles", daves()], ["profiles", daves()]]]);
+        // (The host there is now ends whatever it is asked: not asked in a circle.)
+        lives[1].onEnd(SESSION_ENDED);
+        expect([dave.items.slice(2).map(said), lives.length]).toEqual([[[false, false, undefined, SESSION_ENDED]], 2]);
+        // (Opened again by the person, and answered: the next session's end opens it again.)
+        dave.items[2].error?.retry();
+        lives[2].onItem(item(BYTES));
+        lives[2].onEnd(SESSION_ENDED);
+        expect([dave.items.slice(3).map(said), lives.length]).toEqual([[[false, true, "https://other.example", undefined], [false, false, undefined, undefined]], 4]);
+    });
+    it("ANOTHER ACCOUNT: told at once that what it was handed holds no longer, the query of the account before is let go, and it is opened again for the account now signed in; for nobody it is not opened", async () => {
+        const { hooks, lives } = reading(names(""));
+        const dave = watching(hooks.provider("dave4"));
+        await turn();
+        lives[0].onItem(item(BYTES));
+        hooks.began("bob22");
+        expect([dave.items.slice(1), lives.map((one) => one.stopped)]).toEqual([[GONE], [true, false]]);
         hooks.began(null);
-        const nobody = watching(hooks.provider("dave4"));
+        expect([dave.items.slice(2), lives.map((one) => one.stopped)]).toEqual([[GONE], [true, true]]);
+        hooks.began("carol3");
+        expect(lives.map((one) => [one.query, one.stopped])).toEqual([[daves(), true], [daves(), true], [daves(), false]]);
+    });
+    it("STOPPED: the supervisor is told nobody waits, and nothing opens it again (not `retry`, not another account)", async () => {
+        const { hooks, lives } = reading(names(""));
+        const dave = watching(hooks.provider("dave4"));
         await turn();
-        expect([odd.items, nobody.items, fetched]).toEqual([[answered("")], [answered("")], []]);
+        lives[0].onEnd("too many live queries");
+        dave.items[0].error?.retry();
+        expect(lives.map((one) => one.stopped)).toEqual([false, false]);
+        dave.stop();
+        expect(lives.map((one) => one.stopped)).toEqual([false, true]);
+        dave.items[0].error?.retry();
+        hooks.began("bob22");
+        expect([lives.length, dave.items.length]).toEqual([2, 1]);
+    });
+    it("a watch that is stopped when it is told its query ended with the session is not opened again", async () => {
+        const { hooks, lives } = reading(names(""));
+        const stop: (() => void)[] = [];
+        stop.push(hooks.provider("dave4")((now) => void (now.data === undefined && !now.error && stop[0]())));
+        await turn();
+        lives[0].onItem(item(BYTES));
+        lives[0].onEnd(SESSION_ENDED);
+        expect(lives.length).toBe(1);
+    });
+    it("before the dock has its supervisor it cannot be opened, and that is what the watch says; it is opened once there is one", async () => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        const dave = watching(hooks.provider("dave4"));
+        await turn();
+        expect(dave.items.map(said)).toEqual([[false, false, undefined, "no supervisor yet"]]);
+        const plugins = door();
+        hooks.connect(plugins.way);
         hooks.began("alice1");
-        node(() => json({ error: "busy" }, 503));
-        const refused = watching(hooks.provider("dave4"));
+        expect(plugins.lives.map((one) => [one.app, one.query])).toEqual([["profiles", daves()]]);
+    });
+
+    /** Live hooks whose queries are fetched when the test says so (`waits`: each fetching, to be given them or to fail). */
+    const fetching = () => {
+        const waits: { give(queries: Queries): void; fail(why: unknown): void }[] = [];
+        const plugins = door();
+        const hooks = hooksLive(() => new Promise((give, fail) => waits.push({ give, fail })));
+        hooks.connect(plugins.way);
+        hooks.began("alice1");
+        return { hooks, ...plugins, waits };
+    };
+    it("THE DOCK'S QUERIES ARE FETCHED WHEN THE FIRST IS OPENED, and with none given they are the ones the build prepared (prepared.ts)", async () => {
+        const plugins = door();
+        const hooks = hooksLive();
+        hooks.connect(plugins.way);
+        hooks.began("alice1");
+        watching(hooks.provider("dave4"));
+        await vi.dynamicImportSettled();
         await turn();
-        expect(refused.items.map((item) => [item.data, item.error?.reason])).toEqual([[undefined, "profiles answered 503"]]);
+        expect(plugins.lives.map((one) => [one.app, one.query])).toEqual([["profiles", daves()]]);
+    });
+    it("a watch stopped while they are fetched is not opened, and is told nothing where they could not be fetched", async () => {
+        const { hooks, lives, waits } = fetching();
+        const dave = watching(hooks.provider("dave4"));
+        watching(hooks.provider("carol3"));
+        const erin = watching(hooks.provider("erin5"));
+        dave.stop();
+        erin.stop();
+        waits[0].give(PREPARED);
+        waits[1].give(PREPARED);
+        waits[2].fail(new Error("the part could not be fetched"));
+        await turn();
+        expect([lives.map((one) => one.query), erin.items]).toEqual([[real.request({ account: "carol3" })], []]);
+    });
+    it("THEY COULD NOT BE FETCHED: a failure in the words it came with, and nothing is opened; `retry` fetches them again, and pressed twice it opens the query once", async () => {
+        const { hooks, lives, waits } = fetching();
+        const dave = watching(hooks.provider("dave4"));
+        waits[0].fail(new Error("the part could not be fetched"));
+        await turn();
+        expect([dave.items.map(said), lives]).toEqual([[[false, false, undefined, "the part could not be fetched"]], []]);
+        dave.items[0].error?.retry();
+        dave.items[0].error?.retry();
+        waits.slice(1).forEach((wait) => wait.give(PREPARED));
+        await turn();
+        expect(lives.map((one) => [one.query, one.stopped])).toEqual([[daves(), false]]);
     });
 });

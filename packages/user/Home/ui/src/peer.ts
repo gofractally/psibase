@@ -67,10 +67,9 @@ export const ANSWER_MS = 120_000;
 export const ASK_MS = 3000;
 /** "Are you there?" answered to one contact, a minute. */
 export const ASKS_PER_MINUTE = 12;
-/** How long a contact's being one, and an account's provider, are remembered before they are asked for anew. */
+/** How long a contact's being one is remembered before it is asked for anew. (Where an account is reached has no clock: its watch says when it changes.) */
 export const CONTACT_MS = 30_000;
-export const PROVIDER_MS = 300_000;
-/** For how many accounts each of the two is kept at once (a watch held open for each): past it, the one unused longest goes. */
+/** For how many accounts a contact's being one, and where an account is reached, are each kept at once (a watch held open for each): past it, the one unused longest goes. */
 export const WATCHED_ACCOUNTS = 32;
 
 /** What is held for an app that is not open, as the dock's bar says it: who, which app, how many. Nothing of the blobs. */
@@ -136,9 +135,11 @@ export const peerRouter = (deps: {
      * WHAT IS WATCHED OF AN ACCOUNT, kept while it is used: `of(account)` is its answer now (the first to come is waited
      * for; `none` where it could not be read), and what the watch hands after that takes its place as it comes. WHAT
      * WAS HANDED HOLDS NO LONGER (an item with neither answer nor failure): nothing is kept of it, and whoever asks
-     * next asks anew. So does whoever asks `ms` or longer after it was asked for.
+     * next asks anew. `ms`, for a value whose watch does not say when it changes: whoever asks that long or longer
+     * after it was asked for asks anew, and a failure is remembered as `none` for as long. WITH NO `ms` NOTHING IS
+     * ASKED ANEW BY A CLOCK, and a failure is not kept: `none` for whoever waits, and whoever asks next asks anew.
      */
-    const watched = <T>(open: (account: string) => Watch<T>, none: T, ms: number) => {
+    const watched = <T>(open: (account: string) => Watch<T>, none: T, ms?: number) => {
         type Kept = { now: Promise<T>; at: number; stop(): void };
         const kept = new Map<string, Kept>();
         const drop = (account: string, one: Kept) => {
@@ -148,7 +149,7 @@ export const peerRouter = (deps: {
         return {
             of(account: string): Promise<T> {
                 const had = kept.get(account);
-                if (had && deps.now() - had.at < ms) {
+                if (had && (ms === undefined || deps.now() - had.at < ms)) {
                     // (Used now: the last to go where there are too many.)
                     kept.delete(account);
                     kept.set(account, had);
@@ -176,6 +177,8 @@ export const peerRouter = (deps: {
                 const stop = open(account)((item) => {
                     // (What was handed holds no longer. Still waited for: the answer that follows is the first.)
                     if (item.data === undefined && !item.error) return void (first || drop(account, one));
+                    // (A failure of what has no clock is not kept. Whoever waits is answered `none`: `stop`.)
+                    if (item.error && ms === undefined) return void drop(account, one);
                     const said = item.data === undefined ? none : item.data;
                     if (first) {
                         first(said);
@@ -193,7 +196,7 @@ export const peerRouter = (deps: {
         };
     };
     const contacts = watched(deps.isContact, false, CONTACT_MS);
-    const providers = watched(deps.providerOf, null, PROVIDER_MS);
+    const providers = watched(deps.providerOf, null);
     /** Each account's things are its own: what was begun for the last one is dropped when it comes back. */
     let era = 0;
     const calls = peerCalls({ later: deps.later });

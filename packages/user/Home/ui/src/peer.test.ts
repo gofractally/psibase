@@ -10,7 +10,7 @@ import { CALL_MS } from "./peer-calls";
 import { type Published, type SchemaCheck, schemaCheck } from "./peer-schema";
 import { MessageEnvelope, MessageSchema, schemaCodec } from "./peer-schema-codec";
 import type { Live } from "./hooks";
-import { ANSWER_MS, ASK_MS, CONTACT_MS, HOLD_MAX, HOLD_MS, PROVIDER_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, WATCHED_ACCOUNTS, peerRouter } from "./peer";
+import { ANSWER_MS, ASK_MS, CONTACT_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, WATCHED_ACCOUNTS, peerRouter } from "./peer";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: unknown) => new TextDecoder().decode(data as Uint8Array);
@@ -95,6 +95,8 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     });
     hooks.began(account);
     const contactsChanged = () => contactsHeard.forEach((tell) => tell());
+    /** Whether an account is a contact, as watched: which accounts' watches were opened and stopped, in order. */
+    const contactsWatched = { opened: [] as string[], stopped: [] as string[] };
     /** Where each account is reached, as watched: which accounts' watches were opened and stopped, in order, and the hand that says an account's provider anew. */
     const provided = { opened: [] as string[], stopped: [] as string[], open: new Map<string, (now: Live<string | null>) => void>() };
     const provider = (other: string, named: string | null) => provided.open.get(other)?.({ pending: false, followed: true, data: named });
@@ -103,13 +105,23 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
         tell: (page, message) => told.push({ page, message }),
         serves: (app) => state.apps.includes(app),
         reachClosed: () => state.reach.filter((app) => state.apps.includes(app)),
-        isContact: hooks.isContact,
+        isContact: (other) => (onItem) => {
+            contactsWatched.opened.push(other);
+            const stop = hooks.isContact(other)(onItem);
+            return () => {
+                contactsWatched.stopped.push(other);
+                stop();
+            };
+        },
         providerOf: (other) => (onItem) => {
             provided.opened.push(other);
             provided.open.set(other, onItem);
             // (As a watch is: once it is stopped it hands nothing, not even the answer that was on its way.)
             let stopped = false;
-            void Promise.resolve().then(() => stopped || onItem(more.providers?.[other] === "unread" ? { pending: false, followed: false, error: { reason: "no answer", retry: () => undefined } } : { pending: false, followed: false, data: more.providers?.[other] ?? null }));
+            const failure = { pending: false, followed: false, error: { reason: "no answer", retry: () => undefined } };
+            // ("refused": it cannot even be opened, and says so inside the call that opens it.)
+            if (more.providers?.[other] === "refused") onItem(failure);
+            else void Promise.resolve().then(() => stopped || onItem(more.providers?.[other] === "unread" ? failure : { pending: false, followed: true, data: more.providers?.[other] ?? null }));
             return () => {
                 stopped = true;
                 provided.stopped.push(other);
@@ -133,7 +145,7 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     const say = (page: number, app: string, message: object) => router.from(page, app, { dock: 1, type: "peer", ...message });
     const replies = (page: number) => told.filter((t) => t.page === page && t.message.type === "peer-reply").map((t) => t.message);
     const got = (page: number) => told.filter((t) => t.page === page && t.message.type === "peer-message").map((t) => ({ from: t.message.from, text: text(t.message.data) }));
-    return { router, told, woke, state, say, replies, got, contactsChanged, plugin, provided, provider };
+    return { router, told, woke, state, say, replies, got, contactsChanged, plugin, contactsWatched, provided, provider };
 };
 
 const pair = (more: { alice?: Parameters<typeof dockOf>[3]; bob?: Parameters<typeof dockOf>[3] } = {}) => {
@@ -417,18 +429,26 @@ describe("what is remembered of an account: its being a contact, and its provide
         made.bob.say(1, "chat", { op: "present", id: 1 });
         return made;
     };
-    it("a contact's being one is asked of the Contacts plugin once for all that comes from them within 30 s, and anew after that", async () => {
+    it("a contact's being one is asked of the Contacts plugin once for all that comes from them within 30 s, and anew FROM THE 30 s ON (the watch of the old answer is let go)", async () => {
         const { time, alice, bob } = both();
+        /** Alice asks whether bob is here, and no time passes: bob's dock has looked at whether she is a contact. */
+        const asks = async (id: number) => {
+            alice.say(1, "chat", { op: "is-present", id, account: "bob" });
+            await settle();
+        };
         expect([await isHere(alice, time, 2), await isHere(alice, time, 3)]).toEqual([true, true]);
         expect(bob.plugin.asked).toEqual(["alice"]);
+        // (One millisecond short of 30 s after it was asked: still the answer of then.)
         time.pass(CONTACT_MS - 2 * ASK_MS - 1);
-        expect(await isHere(alice, time, 4)).toBe(true);
-        expect(bob.plugin.asked).toEqual(["alice"]);
+        await asks(4);
+        expect([bob.plugin.asked, bob.contactsWatched.stopped]).toEqual([["alice"], []]);
+        // (At 30 s. Gone from the list meanwhile, with no word of it from the plugin: found out now.)
         time.pass(1);
-        // (Gone from the list meanwhile, with no word of it from the plugin: found out now.)
         bob.state.contacts = [];
-        expect(await isHere(alice, time, 5)).toBe(false);
-        expect(bob.plugin.asked).toEqual(["alice", "alice"]);
+        await asks(5);
+        expect([bob.plugin.asked, bob.contactsWatched.opened, bob.contactsWatched.stopped]).toEqual([["alice", "alice"], ["alice", "alice"], ["alice"]]);
+        time.pass(ASK_MS);
+        expect([4, 5].map((id) => alice.replies(1).find((reply) => reply.id === id)?.value)).toEqual([true, false]);
     });
     it("THE CONTACTS CHANGED: what was remembered is let go AT ONCE (not when the new answer comes), and the plugin is asked only when somebody next needs it", async () => {
         const { time, alice, bob } = both();
@@ -473,19 +493,17 @@ describe("what is remembered of an account: its being a contact, and its provide
         for (let id = 10; id < 10 + REQUESTS_PER_SENDER + 1; ++id) alice.say(1, "chat", { op: "send", id, account: "bob", data: bytes(`r${id}`) });
         await settle();
         expect(bob.got(1).map((got) => got.text)).toEqual(["r10", "r11", "r12"]);
+        // (That it could not be asked is remembered as a contact's being one is: the plugin is not asked for each thing sent.)
+        expect(bob.plugin.asked).toEqual(["alice"]);
     });
-    it("an account's provider is watched once for all that is sent to it within 5 minutes, and asked for anew after that", async () => {
+    it("WHERE AN ACCOUNT IS REACHED IS WATCHED ONCE for all that is sent to it, however long after: NO CLOCK has it asked for anew", async () => {
         const { time, alice } = both();
         for (let id = 2; id < 5; ++id) alice.say(1, "chat", { op: "send", id, account: "bob", data: bytes("x") });
         await settle();
-        time.pass(PROVIDER_MS - 1);
+        time.pass(7 * 24 * 3_600_000);
         alice.say(1, "chat", { op: "send", id: 5, account: "bob", data: bytes("x") });
         await settle();
         expect([alice.provided.opened, alice.provided.stopped]).toEqual([["bob"], []]);
-        time.pass(1);
-        alice.say(1, "chat", { op: "send", id: 6, account: "bob", data: bytes("x") });
-        await settle();
-        expect([alice.provided.opened, alice.provided.stopped]).toEqual([["bob", "bob"], ["bob"]]);
     });
     it("WHAT THE WATCH SAYS LATER TAKES THE PLACE of what it said: the next thing sent goes where the account is reached now", async () => {
         const { alice } = both();
@@ -499,11 +517,33 @@ describe("what is remembered of an account: its being a contact, and its provide
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 3, ok: false, code: "unreachable" });
         expect(alice.provided.opened).toEqual(["bob"]);
     });
-    it("a provider that could not be read is none: the account is asked for at this node", async () => {
-        const { alice, bob } = both({ alice: { contacts: ["bob"], providers: { bob: "unread" } } });
+    it("a provider that could not be read is none (the account is asked for at this node), AND THE FAILURE IS NOT KEPT: its watch is let go, and the next thing sent asks anew", async () => {
+        const providers: Record<string, string> = { bob: "unread" };
+        const { alice, bob } = both({ alice: { contacts: ["bob"], providers } });
         alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: bytes("x") });
         await settle();
         expect([alice.state.foreign, bob.got(1).map((got) => got.text)]).toEqual([[undefined], ["x"]]);
+        expect([alice.provided.opened, alice.provided.stopped]).toEqual([["bob"], ["bob"]]);
+        providers.bob = "https://other.example";
+        alice.say(1, "chat", { op: "send", id: 3, account: "bob", data: bytes("y") });
+        await settle();
+        expect([alice.provided.opened, alice.state.foreign]).toEqual([["bob", "bob"], [undefined, "https://other.example"]]);
+        // (And one that cannot even be opened, which says so inside the call that opens it: none, and let go once.)
+        providers.carol = "refused";
+        alice.say(1, "chat", { op: "send", id: 4, account: "carol", data: bytes("z") });
+        await settle();
+        // (Sent on at this node, over the connection there is; and the app's page is answered.)
+        expect([alice.provided.stopped, alice.state.foreign, alice.replies(1).some((reply) => reply.id === 4)]).toEqual([["bob", "carol"], [undefined, "https://other.example"], true]);
+    });
+    it("where it was read and FAILS LATER (the plugin ended its answer): not kept either", async () => {
+        const { alice } = both();
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: bytes("x") });
+        await settle();
+        alice.provided.open.get("bob")?.({ pending: false, followed: false, error: { reason: "it ended", retry: () => undefined } });
+        expect(alice.provided.stopped).toEqual(["bob"]);
+        alice.say(1, "chat", { op: "send", id: 3, account: "bob", data: bytes("y") });
+        await settle();
+        expect(alice.provided.opened).toEqual(["bob", "bob"]);
     });
     it("no more accounts are watched at once than the dock keeps: the one unused longest is let go, and watched anew when it is needed again", async () => {
         const { alice } = both();

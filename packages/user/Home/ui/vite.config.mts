@@ -8,6 +8,7 @@ import {
     createSharedViteConfig,
     verifyViteCache,
 } from "../../../vite.shared";
+import { pqlPrepared } from "./pql-prepared.vite";
 
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
@@ -65,13 +66,15 @@ const homeWorker = (): Plugin => ({
 // module is the node's own /common/account.js.
 //
 // THE HOOKS ARE THE BUILD'S CHOICE: `#hooks` is src/hooks-live.ts here (the apps' client plugins, through the dock's
-// one supervisor). Nothing in the page asks which (src/hooks.ts).
+// one supervisor). Nothing in the page asks which (src/hooks.ts). THE LIVE QUERIES ARE PREPARED HERE
+// (pql-prepared.vite.ts): a `*.graphql` file is imported as the prepared query.
 export default defineConfig((config) => ({
     define: { __HOME_WORKER__: JSON.stringify(!WORKER_OFF) },
     resolve: {
         alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-live.ts") }],
     },
     plugins: [
+        pqlPrepared(),
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
         homeWorker(),

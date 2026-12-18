@@ -531,8 +531,8 @@ const peer = peerRouter({
     // THE ACCOUNT'S CONTACTS are on its device, kept by the Contacts app's plugin: asked as that app's view, through
     // the one supervisor, as the bar's figures are (the dock's hooks). An account without the app has no contacts here.
     isContact: (other) => (carry && isListed(CONTACTS_APP) ? hooks.isContact(other) : always(false)),
-    // WHERE AN ACCOUNT IS ASKED FOR: the node its public profile names (Profiles `provider`), read from this node.
-    // None named, or this node: here.
+    // WHERE AN ACCOUNT IS ASKED FOR: the node its public profile names (Profiles `provider`), as the profiles plugin
+    // answers it live to the dock (the dock's hooks). None named, or this node: here.
     providerOf: (other) => (isAccount(other) && mayAskApps(who) ? mapped(hooks.provider(other), (named) => (named && named !== ownProvider() ? named : null)) : always(null)),
     // WHAT AN APP MAY SEND IS WHAT ITS PUBLISHED MESSAGE SCHEMA NAMES (peer-schema.ts): the schema is the file
     // `/message-schema` of the app's own site, read once an app a session.
@@ -4593,7 +4593,9 @@ const start = (account_: string | null) => {
             apart === undefined &&
             // (An auth service on the stack in use: listened to for a change of members, `hearMembers`.)
             // (And the role registry's, for the Roles section: it is the network's, listed or not. roles-hooks.ts.)
-            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || (rolePath.length > 0 && roleAuth.includes(app))),
+            // (And the profiles app's, for where an account that is sent to is reached, the peer introducer's `providerOf`:
+            // read through this node's own host until now, whether or not the store listed the app.)
+            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || app === PROFILE_APP || (rolePath.length > 0 && roleAuth.includes(app))),
         device: onDevice,
     });
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its

@@ -1,21 +1,22 @@
 // THE LIVE HOOKS (hooks.ts): each value answered by the client plugin of the app that owns it, through the dock's one
 // supervisor (carry.ts), as that app's own view.
 //
-// AS IT IS ANSWERED TODAY, behind a watch. But for the one value a plugin answers live already, each value here is a
-// question put when the watch is opened and put again when the plugin's event says so (or, where it has none, when
-// whoever watches opens it again): the same questions, events and waits the dock's page had, moved here unchanged.
-// The line marked LIVE over each says which live query of the app's own view takes its place; a value then goes over
-// to it here and nowhere else. A value answered this way hands `followed: false`.
+// AS IT IS ANSWERED TODAY, behind a watch. But for the one value a plugin answers live already (where an account is
+// reached: `lively`, below), each value here is a question put when the watch is opened and put again when the
+// plugin's event says so (or, where it has none, when whoever watches opens it again): the same questions, events
+// and waits the dock's page had, moved here unchanged. The line marked LIVE over each says which live query of the
+// app's own view takes its place; a value then goes over to it here and nowhere else. A value answered by a question
+// hands `followed: false`.
 //
 // WHEN THE ACCOUNT CHANGES (`began`) the dock has closed its channels: every watch that is open is told that what it
 // was handed holds no longer and asks again for the account now signed in; an answer on its way for the one before
 // is dropped.
-import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, throughHome } from "./asks";
+import type { PqlPrepared } from "../../../../../external/psio/js/src/pql-prepared";
+import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
-import { isApp } from "./desk";
 import type { ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
-import { MEMBERS_CHANGED } from "./roles-core";
+import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
 import { STORE_APP, cardOf, cardsOf, categoriesOf, pageOf } from "./store";
 
@@ -25,6 +26,19 @@ export const FIGURES_AFTER_MS = 600;
 export const STORE_PAGE = 24;
 /** How many of the account's balances are read to find the one of the billing token. */
 export const BALANCES_READ = 50;
+
+/** A live query as the build prepared it: the bytes of a request with its values, and the reader of its answers' bytes (psio's `loadPrepared`). */
+export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Data>, "request" | "read">;
+/**
+ * THE DOCK'S LIVE QUERIES, each prepared when the page is built against the schema the client plugin of the app it
+ * is asked of publishes (queries/<app>/*.graphql, pql-prepared.vite.ts). Nothing is compiled here.
+ */
+export type Queries = { provider: Prepared<{ account: string }, { provider: string | null }> };
+/**
+ * THEY ARE FETCHED WHEN THE FIRST OF THEM IS OPENED (prepared.ts, a part of the page by itself): psio's reader of
+ * their answers comes with them, and the page a person waits for does not carry it.
+ */
+const PREPARED = (): Promise<Queries> => import("./prepared").then((part) => part.PREPARED);
 
 /** Why something could not be asked or was refused, in the words it came with. */
 const wordsOf = (why: unknown): string => String((why as Error | null)?.message ?? why);
@@ -80,7 +94,7 @@ const fromHex = (text: string) => {
     return out;
 };
 
-export const hooksLive = (): HomeHooks => {
+export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHooks => {
     let door: Door | undefined;
     let account: string | null = null;
     /** Every open watch's way to ask again for the account now signed in. */
@@ -146,6 +160,95 @@ export const hooksLive = (): HomeHooks => {
                 stopped = true;
                 opened.delete(anew);
                 unheard?.();
+            };
+        };
+
+    /**
+     * A WATCH OF A LIVE QUERY IS OPENED ONCE THE DOCK'S QUERIES HAVE BEEN FETCHED (`prepared`): nothing is handed
+     * before. They could not be fetched: a failure in the words it came with, whose `retry` fetches them again.
+     */
+    const fetched =
+        <T>(watch: (queries: Queries) => Watch<T>): Watch<T> =>
+        (onItem) => {
+            let stopped = false;
+            let stop: (() => void) | undefined;
+            const fetchThem = (): void =>
+                void prepared().then(
+                    // (Stopped meanwhile, or open already, where `retry` was pressed twice: not opened.)
+                    (queries) => void (stopped || stop || (stop = watch(queries)(onItem))),
+                    (why: unknown) => void (stopped || onItem({ pending: false, followed: false, error: { reason: wordsOf(why), retry: fetchThem } })),
+                );
+            fetchThem();
+            return () => {
+                stopped = true;
+                stop?.();
+            };
+        };
+
+    /**
+     * A VALUE ITS APP'S PLUGIN ANSWERS LIVE (carry.ts `live`, as that app's own view): the prepared query, with its
+     * values, is opened when the watch is, and the plugin answers it now and again whenever what it selects changes.
+     * Each answer's bytes go to the query's own reader as they came, and what it reads is handed on with the plugin's
+     * two marks. WHAT CANNOT BE READ (a field that failed, bytes that are no answer of this query) is a failure in
+     * the words it came with, and the query stays open. NOTHING HERE RUNS ON A CLOCK.
+     *   OVER (the plugin or the supervisor ended it, or it could not be opened): a failure in their words. Nothing
+     *   opens it again by itself; its `retry` does.
+     *   THE HOST BECAME ANOTHER SESSION'S (a role was entered or left): what was handed holds no longer, and the
+     *   query is opened again at once, on the host there is now. One that ends so before it ever answered is a
+     *   failure like any other: a host that ends whatever it is asked is not asked in a circle.
+     *   ANOTHER ACCOUNT (`began`): what was handed holds no longer; opened again where somebody is signed in.
+     */
+    const lively =
+        <Values extends object, Data, T>(app: string, query: Prepared<Values, Data>, values: Values, pick: (data: Data) => T | undefined): Watch<T> =>
+        (onItem) => {
+            let stopped = false;
+            /** The way to let go of the query that is open, while one is. */
+            let close: (() => void) | undefined;
+            const failed = (reason: string, marks = { pending: false, followed: false }) => onItem({ ...marks, error: { reason, retry: open } });
+            const open = (): void => {
+                if (stopped) return;
+                close?.();
+                close = undefined;
+                if (!door) return failed("no supervisor yet");
+                let answered = false;
+                close = door.live(
+                    app,
+                    query.request(values),
+                    (item) => {
+                        const marks = { pending: item.pending, followed: item.followed };
+                        let answer;
+                        try {
+                            answer = query.read(item.answer);
+                        } catch (why) {
+                            return failed(wordsOf(why), marks);
+                        }
+                        // (A field that failed is null in the data, and its reason is the answer's first error.)
+                        const data = answer.data ? pick(answer.data) : undefined;
+                        if (data === undefined) return failed(answer.errors?.[0]?.message ?? "it could not be read", marks);
+                        answered = true;
+                        onItem({ ...marks, data });
+                    },
+                    (why) => {
+                        close = undefined;
+                        if (why !== SESSION_ENDED || !answered) return failed(why ?? "it ended");
+                        onItem({ pending: false, followed: false });
+                        open();
+                    },
+                );
+            };
+            const anew = () => {
+                close?.();
+                close = undefined;
+                onItem({ pending: false, followed: false });
+                if (account !== null) open();
+            };
+            opened.add(anew);
+            open();
+            return () => {
+                stopped = true;
+                opened.delete(anew);
+                close?.();
+                close = undefined;
             };
         };
 
@@ -247,17 +350,9 @@ export const hooksLive = (): HomeHooks => {
                         again();
                     }),
             ),
-        // LIVE: profiles' own view, `provider(account)` (the service's `Changed` event carries it).
-        // (Today read from this node through the dock's own host, for the account signed in.)
-        provider: (other) =>
-            read(async () => {
-                const address = throughHome(account, PROFILE_APP, "/graphql");
-                if (!isApp(other) || !address) return "";
-                const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ provider(account: "${other}") }`, cache: "no-store" });
-                if (!reply.ok) throw new Error(`${PROFILE_APP} answered ${reply.status}`);
-                const named = ((await reply.json()) as { data?: { provider?: unknown } }).data?.provider;
-                return typeof named === "string" ? named : "";
-            }),
+        // LIVE, AND IT IS: profiles' own view, `provider(account)` (queries/profiles/provider.graphql). The plugin
+        // follows the service's event of a profile's change and answers again when the account names another node.
+        provider: (other) => fetched((queries) => lively(PROFILE_APP, queries.provider, { account: other }, (data) => (typeof data.provider === "string" ? data.provider : undefined))),
 
         // (Read at the moment the app asks about a host: no live query is needed.)
         claimants: (domain) => ask(HOSTS_APP, "claimants", { domain }).then(claimantsOf),
