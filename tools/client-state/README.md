@@ -44,8 +44,8 @@ size are `-`: not run, never passed.
 
     <service> <action|result|event|row> <item> <member>
 
-for example `tokens action transfer memo`. A line allows that one member, in that package. There is none
-yet: every text member fails S1 until a reviewer says it is text.
+for example `tokens action transfer memo`. A line allows that one member, in that package (a line
+that starts with `#` is a comment). Every other text member fails S1 until a reviewer says it is text.
 
 ## The result rule
 

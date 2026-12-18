@@ -181,3 +181,148 @@ add_page_build(Symbol_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui
     BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/dist/index.html
     COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
 )
+
+# PSIO's JavaScript (the pinned external/psio/js), built once for the build
+# directory: what prepares a page's queries (tools/pql-prepare.mjs and the
+# compiler it imports, dist/pql-prepare.js) and what a page ships to send
+# and read them (dist/pql-runtime.js and the error classes it imports).
+#
+# external/psio is a clean FetchContent clone and stays one: its js/ is
+# copied into the build directory and built there (`npm ci`, `npm run
+# build`, as PSIO's own instructions say). The step runs again when a file
+# of external/psio/js changes, which is when the pin moves, and at no other
+# time.
+#
+# The run time alone is then copied (when it differs) to
+# packages/psio-pql-runtime/dist: the yarn workspace `psio`, whose one
+# export is `psio/pql-runtime`. A page reaches nothing else of PSIO's
+# JavaScript, so no page can bundle the compiler.
+find_program(PSIBASE_NPM npm)
+set(PSIO_JS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/external/psio/js)
+set(PSIO_JS_DIR ${CMAKE_CURRENT_BINARY_DIR}/psio-js)
+set(PSIO_PQL_PREPARE ${PSIO_JS_DIR}/tools/pql-prepare.mjs)
+set(PSIO_PQL_RUNTIME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/psio-pql-runtime)
+file(GLOB_RECURSE psio-js-inputs LIST_DIRECTORIES false ${PSIO_JS_SOURCE}/src/*.ts ${PSIO_JS_SOURCE}/tools/*.mjs)
+list(APPEND psio-js-inputs
+    ${PSIO_JS_SOURCE}/package.json
+    ${PSIO_JS_SOURCE}/package-lock.json
+    ${PSIO_JS_SOURCE}/tsconfig.json
+)
+set(PSIO_JS_OUTPUTS
+    ${PSIO_JS_DIR}/dist/pql-runtime.js
+    ${PSIO_JS_DIR}/dist/pql-errors.js
+    ${PSIO_JS_DIR}/dist/pql-prepare.js
+    ${PSIO_PQL_PREPARE}
+)
+# (The .js.map files: each .js names its own, and a test runner that finds none says so at every run.)
+set(psio-pql-runtime-files pql-runtime.js pql-runtime.js.map pql-runtime.d.ts pql-errors.js pql-errors.js.map pql-errors.d.ts)
+set(psio-pql-runtime-copies "")
+set(psio-pql-runtime-dist "")
+foreach(file ${psio-pql-runtime-files})
+    list(APPEND psio-pql-runtime-copies
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PSIO_JS_DIR}/dist/${file} ${PSIO_PQL_RUNTIME_DIR}/dist/${file})
+    list(APPEND psio-pql-runtime-dist ${PSIO_PQL_RUNTIME_DIR}/dist/${file})
+endforeach()
+add_custom_command(
+    OUTPUT ${PSIO_JS_OUTPUTS}
+    BYPRODUCTS ${psio-pql-runtime-dist}
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${PSIO_JS_DIR}/src ${PSIO_JS_DIR}/tools ${PSIO_JS_DIR}/dist
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${PSIO_JS_SOURCE}/src ${PSIO_JS_DIR}/src
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${PSIO_JS_SOURCE}/tools ${PSIO_JS_DIR}/tools
+    COMMAND ${CMAKE_COMMAND} -E copy
+        ${PSIO_JS_SOURCE}/package.json ${PSIO_JS_SOURCE}/package-lock.json ${PSIO_JS_SOURCE}/tsconfig.json
+        ${PSIO_JS_DIR}
+    COMMAND ${PSIBASE_NPM} ci --no-audit --no-fund
+    COMMAND ${PSIBASE_NPM} run build
+    # (A copied file can keep its source's time: the tool is an output of
+    # this step and is as new as the rest.)
+    COMMAND ${CMAKE_COMMAND} -E touch ${PSIO_PQL_PREPARE}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PSIO_PQL_RUNTIME_DIR}/dist
+    ${psio-pql-runtime-copies}
+    WORKING_DIRECTORY ${PSIO_JS_DIR}
+    DEPENDS ${psio-js-inputs}
+    COMMENT "Building PSIO's JavaScript (the query compiler and the pages' run time)"
+    VERBATIM
+)
+add_custom_target(psio_js DEPENDS ${PSIO_JS_OUTPUTS})
+
+# Prepares the queries of the page <target> (a target of add_page_build)
+# before the page is built.
+#
+#   psibase_page_queries(<target>
+#       SCHEMA <schema.bin>         the schema the app's client plugin (or service) publishes
+#       [SDL <schema.graphql>]      the same schema as text: its descriptions become the types' comments
+#       QUERIES <dir>               the page's query files: every <name>.graphql of it
+#       OUT <dir>                   where <name>.pql.ts is written
+#       [SCALARS <Id>=<type>...]    the TypeScript type of a scalar the page reads with a function of its own
+#       [DEPENDS <dep>...])         what makes the schema file, when a build step does
+#
+# The page imports `./<OUT>/<name>.pql` (the query as `<name>Query`, the
+# types `<Name>Variables` and `<Name>Data`) and depends on the workspace
+# `psio` ("psio": "workspace:*") for the run time the module imports. The
+# generated files are build outputs (ignored by name: *.pql.ts).
+#
+# What runs when: this step when the schema, the SDL, the compiler, or a
+# query file changes (a file added to or removed from QUERIES included:
+# the step lists the directory itself, in its depfile). It writes a file
+# only when its content differs, and the page is built again when a file
+# under its directory differs (packages/if-build-needed.mjs), so a schema
+# change rebuilds exactly the pages whose queries it changes; a page left
+# stale would be answered "other definitions". A no-change build runs
+# neither step.
+function(psibase_page_queries TARGET_NAME)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SCHEMA;SDL;QUERIES;OUT" "SCALARS;DEPENDS")
+    foreach(needed SCHEMA QUERIES OUT)
+        if(NOT ARG_${needed})
+            message(FATAL_ERROR "psibase_page_queries(${TARGET_NAME}): ${needed} is not given")
+        endif()
+    endforeach()
+    if(NOT TARGET ${TARGET_NAME})
+        message(FATAL_ERROR "psibase_page_queries(${TARGET_NAME}): no such page (add_page_build comes first)")
+    endif()
+    set(stamp ${WEB_APPS_DIR}/${TARGET_NAME}.queries.stamp)
+    file(RELATIVE_PATH depfile-target ${CMAKE_BINARY_DIR} ${stamp})
+    set(optional "")
+    if(ARG_SDL)
+        list(APPEND optional --sdl ${ARG_SDL})
+    endif()
+    foreach(scalar ${ARG_SCALARS})
+        list(APPEND optional --scalar ${scalar})
+    endforeach()
+    set(prepare ${CMAKE_SOURCE_DIR}/packages/prepare-page-queries.mjs)
+    add_custom_command(
+        OUTPUT ${stamp}
+        COMMAND ${PSIBASE_NODE} ${prepare}
+            --tool ${PSIO_PQL_PREPARE}
+            --schema ${ARG_SCHEMA}
+            --queries ${ARG_QUERIES}
+            --out ${ARG_OUT}
+            --stamp ${stamp}
+            --depfile ${stamp}.d
+            --depfile-target ${depfile-target}
+            ${optional}
+        DEPFILE ${stamp}.d
+        DEPENDS ${ARG_SCHEMA} ${ARG_SDL} ${prepare} ${PSIO_JS_OUTPUTS} ${ARG_DEPENDS}
+        COMMENT "Preparing the queries of the page ${TARGET_NAME}"
+        VERBATIM
+    )
+    # The page's own step waits for it.
+    add_custom_command(OUTPUT ${WEB_APPS_DIR}/${TARGET_NAME}.stamp APPEND DEPENDS ${stamp})
+endfunction()
+
+# The example and test of the step above (tools/page-queries-example): a
+# page built as every yarn page is, with one prepared query. It is in no
+# package. Its tests are t-page-queries-example-test and
+# rs-test-page-queries-example (rust/CMakeLists.txt).
+set(PAGE_QUERIES_EXAMPLE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tools/page-queries-example)
+add_page_build(PageQueriesExample_js ${PAGE_QUERIES_EXAMPLE_DIR}/ui
+    BYPRODUCTS ${PAGE_QUERIES_EXAMPLE_DIR}/ui/dist/index.html
+    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+    COMMAND yarn build
+)
+psibase_page_queries(PageQueriesExample_js
+    SCHEMA ${PAGE_QUERIES_EXAMPLE_DIR}/schema.bin
+    SDL ${PAGE_QUERIES_EXAMPLE_DIR}/schema.graphql
+    QUERIES ${PAGE_QUERIES_EXAMPLE_DIR}/queries
+    OUT ${PAGE_QUERIES_EXAMPLE_DIR}/ui/src/generated
+)
