@@ -35,6 +35,11 @@ pub struct Planted {
     pub max_age: i32,
 }
 
+/// Said when the token just minted cannot be used. The node gives a token
+/// with life left by its own clock, so this device's clock is the likely cause.
+pub const UNUSABLE: &str =
+    "The session the node gave has already expired. Check this device's clock.";
+
 #[derive(Debug, PartialEq)]
 pub enum SignInError<E> {
     /// No token could be minted.
@@ -168,5 +173,9 @@ mod tests {
             let unusable = for_sign_in(None, NOW, || (), || Ok::<_, ()>(dead.clone()));
             assert_eq!(unusable, Err(SignInError::Unusable), "{dead}");
         }
+        assert_eq!(
+            UNUSABLE,
+            "The session the node gave has already expired. Check this device's clock."
+        );
     }
 }

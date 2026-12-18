@@ -148,9 +148,7 @@ impl Api for HostAuth {
         )
         .map_err(|e| match e {
             session::SignInError::Mint(e) => e,
-            session::SignInError::Unusable => {
-                make_error("The session the node gave has already expired")
-            }
+            session::SignInError::Unusable => make_error(session::UNUSABLE),
         })?;
 
         set_active_query_token(&planted, &app, &user);
