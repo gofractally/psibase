@@ -83,8 +83,10 @@ fn peek(file: &Path) -> ConsensusRecordStore {
 
 const PEER: psinode_net::PeerId = 0;
 
+/// A script's producer letter is a role in the order of the account
+/// numbers, not the account of that name: see `common::script_account`.
 fn account(name: &str) -> AccountNumber {
-    name.parse().unwrap()
+    common::script_account(name)
 }
 
 fn id_of(block: &SignedBlock) -> Checksum256 {
@@ -467,8 +469,8 @@ fn cft_a_vote_is_kept_across_a_restart() {
     assert_eq!(
         granted,
         [
-            "term=5 candidate=a granted=true",
-            "term=6 candidate=c granted=true"
+            format!("term=5 candidate={} granted=true", account("a")),
+            format!("term=6 candidate={} granted=true", account("c")),
         ]
     );
 }
@@ -910,7 +912,7 @@ fn a_producer_whose_record_is_lost_signs_nothing_at_first() {
     assert!(common::logged()
         .iter()
         .any(|(level, _, text)| *level == log::Level::Warn
-            && text == "The wait is over: starting a consensus record for b, which signs as b from now on"));
+            && *text == format!("The wait is over: starting a consensus record for {b}, which signs as {b} from now on", b = account("b"))));
     assert_eq!(script.my_view_change().term, 2);
     assert!(peek(&script.record_file()).find(account("b")).is_some());
     let b3 = block(&id2, 4, 2, "c", 0);
@@ -1281,7 +1283,12 @@ fn the_wait_of_a_producer_without_a_record() {
     let warned = warnings();
     let text = warned
         .iter()
-        .find(|text| text.starts_with("No consensus record for b on this chain: "))
+        .find(|text| {
+            text.starts_with(&format!(
+                "No consensus record for {} on this chain: ",
+                account("b")
+            ))
+        })
         .unwrap();
     assert!(
         text.contains("It signs nothing for another 6 s, until about 20"),
@@ -1315,7 +1322,7 @@ fn the_wait_of_a_producer_without_a_record() {
     assert!(common::logged()
         .iter()
         .any(|(level, _, text)| *level == log::Level::Warn
-            && text == "The wait is over: starting a consensus record for b, which signs as b from now on"));
+            && *text == format!("The wait is over: starting a consensus record for {b}, which signs as {b} from now on", b = account("b"))));
     // The timer then does what follows the wait: the view is announced
     assert!(script.node().cft.record.wait_over_pending);
     script.deadline();
@@ -1362,8 +1369,7 @@ fn the_wait_of_a_producer_without_a_record_can_be_skipped() {
     assert!(!script.waiting());
     assert!(script.node().cft.record.saved.is_some());
     assert!(warnings().contains(
-        &"No consensus record for b on this chain. --skip-consensus-record-wait was given: it signs without waiting, on its operator's word that it has signed nothing that is still undecided"
-            .to_string()
+        &format!("No consensus record for {} on this chain. --skip-consensus-record-wait was given: it signs without waiting, on its operator's word that it has signed nothing that is still undecided", account("b"))
     ));
     let (b1, b2) = siblings(&root);
     script.enter_view(2);
@@ -1375,8 +1381,7 @@ fn the_wait_of_a_producer_without_a_record_can_be_skipped() {
     script.restart();
     assert!(script.node().cft.record.skip_wait);
     assert!(warnings().contains(
-        &"--skip-consensus-record-wait was given, but b has a consensus record: there is no wait to skip, and the record holds"
-            .to_string()
+        &format!("--skip-consensus-record-wait was given, but {} has a consensus record: there is no wait to skip, and the record holds", account("b"))
     ));
     assert_eq!(script.node().bft.best_confirm.2, id1);
     script.enter_view(2);
@@ -1422,8 +1427,7 @@ fn a_name_taken_while_the_node_runs_waits_from_then() {
     );
     assert!(script.node().cft.record.saved.is_none());
     assert!(warnings().contains(
-        &"--skip-consensus-record-wait is about the producer this node was started as. It does not end the wait of c, a name it was given later"
-            .to_string()
+        &format!("--skip-consensus-record-wait is about the producer this node was started as. It does not end the wait of {}, a name it was given later", account("c"))
     ));
     // It signs nothing as "c" (`a`, `b` and `d` are in view 3, whose
     // leader is `d`)
@@ -3247,7 +3251,7 @@ fn the_wait_of_a_producer_without_a_record_is_told_to_its_operator() {
     let told = notices();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
-        told[0].starts_with("No consensus record for b on this chain: what it signed before, if anything, is not known. It signs nothing for another 200 s, until about "),
+        told[0].starts_with(&format!("No consensus record for {} on this chain: what it signed before, if anything, is not known. It signs nothing for another 200 s, until about ", account("b"))),
         "{}",
         told[0]
     );
@@ -3269,7 +3273,7 @@ fn the_wait_of_a_producer_without_a_record_is_told_to_its_operator() {
     script.deadline();
     assert_eq!(
         reminders(),
-        ["Still waiting to start the consensus record of b: it signs nothing for another 139 s. Restarting the node with --skip-consensus-record-wait ends the wait (only if this producer has signed nothing that is still undecided)"]
+        [format!("Still waiting to start the consensus record of {}: it signs nothing for another 139 s. Restarting the node with --skip-consensus-record-wait ends the wait (only if this producer has signed nothing that is still undecided)", account("b"))]
     );
     // (a timer that runs more often says it no more often)
     script.deadline();
@@ -3298,7 +3302,7 @@ fn the_wait_of_a_producer_without_a_record_is_told_to_its_operator() {
         logged
             .iter()
             .filter(|(level, _, text)| {
-                *level == log::Level::Warn && text == "The wait is over: starting a consensus record for b, which signs as b from now on"
+                *level == log::Level::Warn && *text == format!("The wait is over: starting a consensus record for {b}, which signs as {b} from now on", b = account("b"))
             })
             .count()
     };
@@ -3313,7 +3317,10 @@ fn the_wait_of_a_producer_without_a_record_is_told_to_its_operator() {
     script.node().set_producer_id(account("c")).unwrap();
     assert!(script.waiting());
     assert_eq!(notices().len(), 2);
-    assert!(notices()[1].starts_with("No consensus record for c on this chain"));
+    assert!(notices()[1].starts_with(&format!(
+        "No consensus record for {} on this chain",
+        account("c")
+    )));
     pass(secs(61));
     script.deadline();
     assert_eq!(reminders().len(), 4);
