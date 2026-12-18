@@ -375,14 +375,9 @@ fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> 
         .into_iter()
         .map(|(id, info)| (id, info.precision))
         .collect();
-    let mut page = raw.page(me, &precisions)?;
-    // A waiting transfer that ended on this page and was sent before
-    // it: what its sender said is in the sending event, one query for
-    // all of them.
-    let unpaired = page.unpaired();
-    if !unpaired.is_empty() {
-        page.supply_sent_memos(&sent_memos(me, &unpaired));
-    }
+    // (What the sender of a waiting transfer that ended on this page
+    // said comes with the entry that ended it: `waited`.)
+    let page = raw.page(me, &precisions)?;
     Ok(types::ActivityPage {
         items: page
             .items

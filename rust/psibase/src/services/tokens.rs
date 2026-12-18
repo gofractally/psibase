@@ -212,6 +212,94 @@ impl From<Tag> for u64 {
     }
 }
 
+/// A TRANSFER'S NUMBER (and every other log entry's): one value of the
+/// chain's sequence (`psibase::get_sequence`), given to the transfer by
+/// the token service. Unique for the life of the chain; a later entry has
+/// a larger one. Its high 32 bits are the time of its block in whole
+/// seconds since 1970 ([`Seq::seconds`]); give the low half no meaning.
+/// Never 0 ([`Seq::NONE`] is "no number": what a transfer action answers
+/// where the token's issuer's service did the transfer in the built-in's
+/// place).
+///
+/// It is the transfer's id (`transfer`, `transfers`, `transfersOf` read a
+/// transfer by it), the order of history and the cursor of every list of
+/// history (`history`, `tokenHistory`, `transfersIn`). A transfer that
+/// waits is kept at the address whose tag is its number ([`Seq::tag`]).
+///
+/// ITS FORMS. Binary (PSSZ, pql): 8 bytes, little-endian. In a key: 8
+/// bytes, big-endian, so that keys are in the order things happened. As
+/// text (JSON, a GraphQL query or answer written as text): its DECIMAL
+/// DIGITS IN A STRING, always (every number is above 2^53), read from
+/// such a string (digits only, no sign, no leading zero but `"0"`).
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Seq")]
+pub struct Seq(pub u64);
+
+impl psio::json::TextForm for Seq {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Seq)
+    }
+}
+psio::json_text_form!(Seq);
+psio::async_graphql_scalar!(Seq, "Seq", pql);
+
+impl Seq {
+    /// No number.
+    pub const NONE: Seq = Seq(0);
+
+    /// The number.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+    /// Whether this is "no number" (0).
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+    /// The time of the block the entry was made in, in whole seconds
+    /// since 1970: the number's high half.
+    pub const fn seconds(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+    /// The tag of the address a transfer of this number waits at
+    /// (`{sender, receiver, Kind::WAITING, tag}`): the number itself.
+    pub const fn tag(self) -> Tag {
+        Tag(self.0)
+    }
+}
+
+impl From<u64> for Seq {
+    fn from(value: u64) -> Seq {
+        Seq(value)
+    }
+}
+impl From<Seq> for u64 {
+    fn from(seq: Seq) -> u64 {
+        seq.0
+    }
+}
+
 /// A token, as `getToken` returns it.
 #[derive(
     Debug,
@@ -640,11 +728,16 @@ named_bits! {
     /// - 2 [`TokenSettings::UNFREEZABLE`]: it gave up freezing.
     /// - 4 [`TokenSettings::UNCANCELLABLE`]: it gave up cancelling the
     ///   issuance.
+    /// - 8 [`TokenSettings::KEEPS_HISTORY`]: the issuer keeps a list of
+    ///   every transfer of the token (the query `tokenHistory`). Only on a
+    ///   token whose issuer sees all (16). The one setting that goes on
+    ///   AND off: by `setHistory`, or given at creation; `setTokenConf`
+    ///   refuses it.
     /// - 16 [`TokenSettings::ISSUER_SEES_ALL`]: the issuer may read every
     ///   balance and transfer of the token. Given when the token is
     ///   created (`createWith`) or never; never taken off.
     ///
-    /// Any other bit is refused ("no such setting"). (Bit 8 is unused.)
+    /// Any other bit is refused ("no such setting").
     TokenSettings, "TokenSettings"
 }
 
@@ -655,6 +748,9 @@ impl TokenSettings {
     pub const UNFREEZABLE: TokenSettings = TokenSettings(1 << 1);
     /// The issuer gave up cancelling the issuance.
     pub const UNCANCELLABLE: TokenSettings = TokenSettings(1 << 2);
+    /// The issuer keeps a list of every transfer of the token, from the
+    /// moment this is on (`setHistory`).
+    pub const KEEPS_HISTORY: TokenSettings = TokenSettings(1 << 3);
     /// The issuer may read every balance and transfer of the token.
     pub const ISSUER_SEES_ALL: TokenSettings = TokenSettings(1 << 4);
 }
@@ -782,7 +878,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Vec<u8> {
 #[allow(unused_variables)]
 pub mod Service {
     use super::{
-        Address, Escrow, IssuerName, Kind, OfferKey, Proxies, Tag, Terms, TokenName, TokenRow,
+        Address, Escrow, IssuerName, Kind, OfferKey, Proxies, Seq, Tag, Terms, TokenName, TokenRow,
         TokenSettings, TransferFlags,
     };
     use crate::services::token_types::{Precision, Quantity};
@@ -833,14 +929,14 @@ pub mod Service {
     /// The same as `transfer` from `{sender, sender, unissued}` to the
     /// sender's own balance: only the token's issuer can.
     #[action]
-    fn mint(token_id: u32, amount: Quantity, memo: Memo) {
+    fn mint(token_id: u32, amount: Quantity, memo: Memo) -> Seq {
         unimplemented!()
     }
 
     /// The same as `transfer` from the sender's own balance to `{issuer,
     /// issuer, retired}`, which nothing leaves.
     #[action]
-    fn burn(token_id: u32, amount: Quantity, memo: Memo) {
+    fn burn(token_id: u32, amount: Quantity, memo: Memo) -> Seq {
         unimplemented!()
     }
 
@@ -880,7 +976,7 @@ pub mod Service {
         data: Vec<u8>,
         flags: TransferFlags,
         terms: Terms,
-    ) {
+    ) -> Seq {
         unimplemented!()
     }
 
@@ -894,7 +990,7 @@ pub mod Service {
         data: Vec<u8>,
         flags: TransferFlags,
         terms: Terms,
-    ) {
+    ) -> Seq {
         unimplemented!()
     }
 
@@ -921,7 +1017,7 @@ pub mod Service {
         amount: Quantity,
         memo: Memo,
         data: Vec<u8>,
-    ) {
+    ) -> Seq {
         unimplemented!()
     }
 
@@ -1025,6 +1121,25 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// Turns the issuer's list of every transfer of its token on or off
+    /// ([`TokenSettings::KEEPS_HISTORY`]; the query `tokenHistory`).
+    /// Issuer only, and only for a token created to let its issuer see
+    /// all. Entries are listed from the moment it is on, never the ones
+    /// before; turning it off removes none.
+    #[action]
+    fn setHistory(token_id: u32, on: bool) {
+        unimplemented!()
+    }
+
+    /// Removes up to `n` (at most 64) expired entries of the history log
+    /// (older than 18 months), oldest first, each with its index entries;
+    /// answers how many it removed. Anyone may call it. The caller's
+    /// transaction is credited the bytes it frees.
+    #[action]
+    fn cleanLog(n: u32) -> u32 {
+        unimplemented!()
+    }
+
     /// Sets the token's icon, or puts another in its place: `handle` is
     /// the 36 bytes of the content id of an image file in the content
     /// store (the Files app, `ipfs`; [`PackageHandle`](crate::PackageHandle)).
@@ -1107,59 +1222,6 @@ pub mod Service {
     /// token that proxies transfers is not asked.
     #[action]
     fn canReceive(token_id: u32, from: Address, to: Address) -> u8 {
-        unimplemented!()
-    }
-
-    // The stored history, until the node's own history index is fed from
-    // the events it is given.
-
-    /// One movement of funds, with its memo and data. `a` and `b` are the
-    /// trustee and the beneficiary of the address the funds left, `c` and
-    /// `d` of the address they are at now, with the kind and the tag of
-    /// each. The two tags are written as SIGNED 64-bit numbers with the
-    /// tag's bits (see the service's own declaration for why): a reader
-    /// takes the tag back with `as u64`.
-    #[event(history)]
-    pub fn transferred(
-        token_id: u32,
-        a: AccountNumber,
-        b: AccountNumber,
-        c: AccountNumber,
-        d: AccountNumber,
-        from_kind: u8,
-        to_kind: u8,
-        from_tag: i64,
-        to_tag: i64,
-        amount: u64,
-        flags: u8,
-        memo: String,
-        data: Vec<u8>,
-        by: AccountNumber,
-    ) {
-        unimplemented!()
-    }
-
-    /// One change to a token itself: created, settings.
-    #[event(history)]
-    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {
-        unimplemented!()
-    }
-
-    /// A token's totals at the close of a day on which it moved
-    /// (cumulative; the volumes as digits).
-    #[event(history)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn dayclosed(
-        token_id: u32,
-        day: u32,
-        transfers: u64,
-        volume: String,
-        moves: u64,
-        moved: String,
-        holders: u32,
-        issued: u64,
-        retired: u64,
-    ) {
         unimplemented!()
     }
 

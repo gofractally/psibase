@@ -21,6 +21,7 @@ pub mod actions;
 pub mod decimal;
 pub mod events;
 pub mod ledger;
+pub mod log;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 pub mod name;
@@ -233,9 +234,17 @@ pub mod token_flag {
     /// never taken off (holders accepted the token under what they were
     /// shown). Clear, the issuer is answered only as a party.
     pub const ISSUER_SEES_ALL: u8 = 1 << 4;
+    /// THE ISSUER KEEPS A LIST OF EVERY TRANSFER OF THE TOKEN (the query
+    /// `tokenHistory`). Only on a token created to let its issuer see
+    /// all. The issuer turns it on and off (`SetHistory`); entries are
+    /// listed from the moment it is on, never the ones before.
+    pub const KEEPS_HISTORY: u8 = 1 << 3;
     /// Every setting there is; any other bit is refused ("no such
-    /// setting"). (Bit 3, value 8, is unused.)
-    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | ISSUER_SEES_ALL;
+    /// setting").
+    pub const ALL: u8 =
+        UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | KEEPS_HISTORY | ISSUER_SEES_ALL;
+    /// What makes a token's entries listed for its issuer: both bits.
+    pub const LISTED_FOR_ISSUER: u8 = ISSUER_SEES_ALL | KEEPS_HISTORY;
     /// The settings `SetTokenConf` turns on: each a right the issuer
     /// gives up. No action turns one off.
     pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
@@ -400,6 +409,8 @@ errors! {
     BadName => "not a token name",
     NameTaken => "the issuer has used this name before",
     Named => "the token is named already",
+    HistoryBySetHistory => "this setting is turned on and off with setHistory",
+    HistoryNeedsSeesAll => "only a token created to let its issuer see all keeps a history for its issuer",
 }
 
 impl Error {

@@ -203,48 +203,27 @@ pub const fn stored(number: u64) -> i64 {
     number as i64
 }
 
-/// A tag column of the token service's stored transfer: the tag's 64
-/// bits as a signed number (0 for no tag), as a number or as its digits.
-fn tag(row: &Json, name: &str) -> Result<u64, String> {
-    let v = &row[name];
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-        .map(|stored| stored as u64)
-        .ok_or_else(|| format!("{name}: not a tag"))
-}
-
-fn address(
-    row: &Json,
-    trustee: &str,
-    beneficiary: &str,
-    kind: &str,
-    tag_column: &str,
-) -> Result<Addr, String> {
-    Ok(Addr {
-        trustee: account(row, trustee)?,
-        beneficiary: account(row, beneficiary)?,
-        kind: number(row, kind)? as u8,
-        tag: tag(row, tag_column)?,
-    })
-}
-
-/// The rows of the token service's `eventsOf`: a JSON array.
-pub fn transfers_from_json(json: &str) -> Result<Vec<Transfer>, String> {
-    let rows: Vec<Json> = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    rows.iter()
-        .map(|row| {
-            Ok(Transfer {
-                rowid: rowid(row)?,
-                token: number(row, "token_id")? as u32,
-                from: address(row, "a", "b", "from_kind", "from_tag")?,
-                to: address(row, "c", "d", "to_kind", "to_tag")?,
-                amount: number(row, "amount")?,
-                memo: text(row, "memo")?.to_string(),
-                data: bytes(row, "data")?,
-                by: account(row, "by")?,
-            })
-        })
-        .collect()
+impl Transfer {
+    /// A transfer as the token service's `transfersIn` answers it. Its
+    /// place in history (`rowid`) is its number.
+    pub fn of(t: &r_tokens::TransferRecord) -> Transfer {
+        let addr = |a: &psibase::services::tokens::Address| Addr {
+            trustee: a.trustee.value,
+            beneficiary: a.beneficiary.value,
+            kind: a.kind.0,
+            tag: a.tag.0,
+        };
+        Transfer {
+            rowid: t.seq.0,
+            token: t.token_id,
+            from: addr(&t.from),
+            to: addr(&t.to),
+            amount: t.amount,
+            memo: t.memo.clone(),
+            data: t.data.clone(),
+            by: t.by.value,
+        }
+    }
 }
 
 /// The rows of the escrow's stored `stepped` events: a JSON array.

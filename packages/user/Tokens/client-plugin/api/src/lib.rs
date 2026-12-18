@@ -824,7 +824,8 @@ pub struct Activity {
     /// What whoever made this movement said. A transfer that waited is
     /// two movements, each with its own memo.
     pub memo: String,
-    /// The time of the block the movement is in, as the node wrote it.
+    /// The time of the block the movement is in (RFC 3339, UTC, whole
+    /// seconds: the high half of `seq`).
     pub time: String,
     /// The type of the address the funds left (2: unissued, 3: retired).
     pub from_kind: u8,
@@ -840,6 +841,12 @@ pub struct Activity {
     /// Whose act it was: a party of the address the funds left, or the
     /// token's issuer taking by its right.
     pub by: String,
+    /// THE TRANSFER'S NUMBER (the service's `Seq`): its id and its place
+    /// in history; a later movement has a larger one. Its high 32 bits
+    /// are the time of its block in seconds. It is also the cursor of
+    /// its edge (there as decimal digits), and where the movement sent a
+    /// transfer that waits, that transfer's tag.
+    pub seq: u64,
 }
 
 /// Where a command is.
