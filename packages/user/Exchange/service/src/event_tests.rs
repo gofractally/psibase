@@ -35,6 +35,20 @@ pub(super) fn sent(chain: &Chain) -> Vec<Sent> {
             .iter()
             .find(|(_, n)| *n == number)
             .map(|(name, _)| name.to_string())
+            .or_else(|| {
+                // The stored events, which the shared crate does not know.
+                [
+                    "candle5s",
+                    "candle15s",
+                    "candle1m",
+                    "candle1h",
+                    "candle1d",
+                    "auctionwork",
+                ]
+                .into_iter()
+                .find(|name| MethodNumber::from(*name).value == number)
+                .map(str::to_string)
+            })
             .unwrap_or_else(|| MethodNumber::new(number).to_string());
         let args = &data[8..];
         let Some(event) = Event::unpack(&name, args) else {
