@@ -261,7 +261,7 @@ fn method_number_pssz_is_the_value_little_endian() {
     );
     assert_eq!(
         hex(&psio::to_pssz(&method("someVeryLongMethodNameThatHashes"))),
-        "32cd86a95440a2d1"
+        "760b8601df7724aa"
     );
     assert_eq!(psio::pssz_size(&method("transfer")), 8);
     assert!(psio::validate_pssz::<MethodNumber>(&[0; 7]).is_err());
@@ -278,7 +278,7 @@ fn method_number_key_is_the_value_big_endian_and_sorts_like_it() {
     assert_eq!(psio::to_key(&method("transfer")), TRANSFER.to_be_bytes());
     assert_eq!(
         hex(&psio::to_key(&method("someVeryLongMethodNameThatHashes"))),
-        "d1a24054a986cd32"
+        "aa2477df01860b76"
     );
     assert_eq!(
         hex(&psio::to_key(&MethodNumber::default())),
@@ -320,7 +320,7 @@ fn method_number_ijson_is_the_name() {
     // A name that does not compress is written as its hash...
     assert_eq!(
         psio::to_ijson(&method("someVeryLongMethodNameThatHashes")),
-        r##""#ndisaksuyntjs""##
+        r##""#kujdx34aymc3w""##
     );
     // ...and read from either spelling.
     assert_eq!(
@@ -328,7 +328,7 @@ fn method_number_ijson_is_the_name() {
         method("someVeryLongMethodNameThatHashes")
     );
     assert_eq!(
-        psio::from_ijson::<MethodNumber>(r##""#ndisaksuyntjs""##).unwrap(),
+        psio::from_ijson::<MethodNumber>(r##""#kujdx34aymc3w""##).unwrap(),
         method("someVeryLongMethodNameThatHashes")
     );
     // An identifier as written in source names the same method.
@@ -425,7 +425,7 @@ fn method_numbers_are_psios() {
     check_method!("setCode");
     check_method!("a1");
     check_method!("someVeryLongMethodNameThatHashes");
-    check_method!("#ndisaksuyntjs");
+    check_method!("#kujdx34aymc3w");
 }
 
 // ── The serde forms ─────────────────────────────────────────────────────────

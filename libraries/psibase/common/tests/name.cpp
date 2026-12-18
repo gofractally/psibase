@@ -347,7 +347,7 @@ TEST_CASE("method names round trip through direct codes and canonical hash liter
       REQUIRE(MethodNumber{id.str()} == id);
    }
    auto fallback = MethodNumber{"someVeryLongMethodNameThatHashes"};
-   REQUIRE(fallback.str() == "#ndisaksuyntjs");
+   REQUIRE(fallback.str() == "#kujdx34aymc3w");
    REQUIRE(MethodNumber{fallback.str()} == fallback);
    REQUIRE(MethodNumber{0}.str().empty());
 }

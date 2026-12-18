@@ -280,7 +280,7 @@ TEST_CASE("MethodNumber: PSSZ is the 64-bit value, little-endian")
    static_assert(psio::is_dwnc_v<MethodNumber>);
    CHECK(pssz(MethodNumber{"transfer"}) == "000000000000e077");
    CHECK(pssz(MethodNumber{}) == "0000000000000000");
-   CHECK(pssz(MethodNumber{"someVeryLongMethodNameThatHashes"}) == "32cd86a95440a2d1");
+   CHECK(pssz(MethodNumber{"someVeryLongMethodNameThatHashes"}) == "760b8601df7724aa");
    CHECK(psio::size_of(psio::pssz{}, MethodNumber{"transfer"}) == 8);
    CHECK_FALSE(psszValid<MethodNumber>("41b6aa42ce0000"));
    CHECK_FALSE(psszValid<MethodNumber>("000000000000e07700"));
@@ -310,11 +310,11 @@ TEST_CASE("MethodNumber: I-JSON is the name")
    CHECK(ijson(MethodNumber{}) == R"("")");
    CHECK(ijson(MethodNumber{"setcode"}) == R"("setcode")");
    // A name that does not compress is written as its hash...
-   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#ndisaksuyntjs")");
+   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#kujdx34aymc3w")");
    // ...and read from either spelling.
    CHECK(fromIjson<MethodNumber>(R"("someVeryLongMethodNameThatHashes")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
-   CHECK(fromIjson<MethodNumber>(R"("#ndisaksuyntjs")") ==
+   CHECK(fromIjson<MethodNumber>(R"("#kujdx34aymc3w")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
    // An identifier as written in source names the same method.
    CHECK(fromIjson<MethodNumber>(R"("setCode")") == MethodNumber{"setcode"});
