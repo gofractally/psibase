@@ -7,7 +7,8 @@
 //      Home's address `/@accounts/<account>/profile`, as the account the person is. No tab or window is opened, the
 //      tab never leaves Home, the page shows no sign-in of its own, and THE PASSKEY IS NOT ASKED FOR (in WebKit too:
 //      the page is in Home's frame and acts through Home's session; counted);
-//   3. the page draws the person's account: where they are, the name, its initial;
+//   3. the page draws the person's account, its name and its initial; WHERE THE PERSON IS is said once, by Home's
+//      bar (it names Accounts): inside Home the page draws no path of its own;
 //   4. Profile says why the person may act as the account;
 //   5. each tab the page offers shows content of its own, in a person's words (the walk says which tabs there are:
 //      a tab the page can say nothing of is not offered, ../SPEC.md);
@@ -17,9 +18,8 @@
 //   9. Services: the page says in one plain sentence where a service's program is replaced, and draws no button for
 //      it. WITH A FILE (the file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and
 //      the walk says so in a line of its own: it is done in the terminal (../SPEC.md, `services.replace`);
-//  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of Home at the page's place;
-//  11. the page's own address, typed at the top of a tab, ends in Home at the same place (the page hands the tab
-//      over as it starts; a node that sends such a visit to Home itself gives the same end), with no passkey prompt.
+//  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of Home at the page's place.
+// (No step 11: the page's own address typed in a tab ending in Home needs the node's server half, which follows this branch.)
 //
 // NOT WALKED, and said so in a line of its own: another app asking to replace the program (no app of the network
 // asks today), and "Remove" of a trusted app (there is none without such a request).
@@ -315,13 +315,19 @@ await step(`2. Home's account menu, "Account settings": the page is shown in Hom
 }, true);
 
 // ------------------------------------------------------------------ 3: the account
-await step(`3. the page draws ${NAME}'s account: where the person is, the name, its initial`, async () => {
+await step(`3. the page draws ${NAME}'s account, its name and its initial; Home's bar says where the person is, and the page draws no path of its own`, async () => {
     const d = await drawn();
     check(d.title === "Accounts", `the tab is titled "${d.title}"`);
-    check(d.path.length === 3 && d.path[1] === "Accounts" && d.path[2] === NAME && d.path[0].length > 0, `where the person is: "${d.path.join(" / ")}"`);
+    // (Where the person is: said by Home's bar, drawn in the window. The app's name there is the listing's, or the account's.)
+    const here = page.locator("#here");
+    const bar = words(await here.innerText().catch(() => ""));
+    check(bar.toLowerCase() === "accounts", `Home's bar says the person is at "${bar}"`);
+    check(inWindow(await here.boundingBox(), page.viewportSize()), "Home's bar does not draw where the person is in the window");
+    // (Said once: inside Home the page's own path is not drawn.)
+    check(d.path.length === 0, `the page draws a path of its own inside Home: "${d.path.join(" / ")}"`);
     check(d.name === `@${NAME}`, `the name drawn is "${d.name}", not @${NAME}`);
     check(d.initial === NAME[0].toUpperCase(), `the initial drawn is "${d.initial}"`);
-    return `"${d.path.join(" / ")}", ${d.name}, initial ${d.initial}`;
+    return `Home's bar: "${bar}"; no path in the page; ${d.name}, initial ${d.initial}`;
 });
 
 // ------------------------------------------------------------------ 4: why
@@ -344,7 +350,9 @@ await step("5. each tab the page offers shows content of its own, in a person's 
         // (The place is in the address: the page's own path, and Home's address over it.)
         check(d.place === `/${NAME}/${t.id}`, `the tab ${t.name} is at ${d.place} in the page`);
         await until(`Home's address for the tab ${t.name}`, async () => homeAt() === `/@${APP}/${NAME}/${t.id}`, 10000);
-        check(d.panel.length >= 40, `the tab ${t.name} shows "${d.panel}"`);
+        // (Labels, not sentences: a tab shows something, and Profile the one label for the person's own account.)
+        check(d.panel.length > 0, `the tab ${t.name} shows nothing`);
+        if (t.id === "profile") check(d.access === "Signed in", `the tab ${t.name} says "${d.access}" of ${NAME}'s own account`);
         check(!seen.has(d.panel), `the tab ${t.name} shows what another tab shows`);
         seen.add(d.panel);
         const built = BUILT.exec(d.panel);
@@ -484,17 +492,6 @@ await step("10. Home's Appearance is the page's: Dark, then Light, each after a 
     return `Dark: ${dark.colours}; Light: ${light.colours}`;
 });
 
-// ------------------------------------------------------------------ 11: the page's own address
-await step("11. the page's own address, typed at the top of a tab, ends in Home at the same place; the passkey is not asked for", async () => {
-    const before = asked().length;
-    await page.goto(`https://${APP}.${root}/${NAME}/services`);
-    await page.waitForURL((u) => u.host === `home.${root}` && u.pathname === `/@${APP}/${NAME}/services`, { timeout: T });
-    tab = await until("Home's frame of the Accounts page", async () => ((await homeState()).active === APP ? frameOfPage() : undefined));
-    const d = await pageUp();
-    check(d.tabs.find((t) => t.id === "services")?.selected, `the tab shown is ${d.tabs.find((t) => t.selected)?.name}`);
-    const more = asked().slice(before);
-    check(more.length === 0, `the passkey was asked for: ${more.join(", ")}`);
-    return `Home at ${homeAt()}; passkey prompts: 0`;
-});
+// (No step 11 here: the page's own address typed in a tab ending in Home is walked with the node's server half, which follows this branch.)
 
 await finish();
