@@ -11,7 +11,9 @@ namespace psibase
    {
       inline constexpr std::string_view subaccountSeparator = "+";
       inline constexpr std::string_view accountAlphabet = "-0123456789abcdefghijklmnopqrstuvwxyz";
-      inline constexpr std::string_view accountHex      = "0123456789abcdef";
+      // The text of an ID with no spelling: "#" and 13 of these, the number big-endian, the
+      // first its top 4 bits (lower-case RFC 4648 base32; PSIO writes method numbers the same way).
+      inline constexpr std::string_view accountBase32   = "abcdefghijklmnopqrstuvwxyz234567";
    }  // namespace detail
 
    /// A canonical primary spelling. The empty sentinel, a debug ID and a
@@ -113,16 +115,18 @@ namespace psibase
             // stays clear even when the caller supplies a suffix. An ID has
             // one text form: the literal of a primary that has a spelling
             // is refused, and so is the null account's without a suffix.
-            if (s.size() != 17)
+            if (s.size() != 14)
                return {};
             std::uint64_t value = 0;
             for (char c : s.substr(1))
             {
-               auto digit = accountHex.find(c);
-               if (digit == accountHex.npos)
+               auto digit = accountBase32.find(c);
+               if (digit == accountBase32.npos)
                   return {};
-               value = (value << 4) | digit;
+               value = (value << 5) | digit;
             }
+            if (accountBase32.find(s[1]) > 15)
+               return {};
             if ((value & 255) || !(value | sub))
                return {};
             if (!(value & accountHashFlag) && isAccountCode(value))
@@ -136,7 +140,7 @@ namespace psibase
       }
    }  // namespace detail
 
-   /// Validate an AccountNumber's text. Only the hex form of an ID with a
+   /// Validate an AccountNumber's text. Only the # form of an ID with a
    /// clear hash flag runs the arithmetic coder.
    constexpr bool isAccountNumberText(std::string_view text)
    {
@@ -160,7 +164,7 @@ namespace psibase
 
    /// Render an account number without a database. Only a registered
    /// account's full row can supply the spelling behind a hash. A primary
-   /// with a clear hash flag that is no spelling's code is written in hex
+   /// with a clear hash flag that is no spelling's code is written with #
    /// too: only the null account is the empty string.
    inline std::string number_to_name(std::uint64_t    input,
                                      std::string_view sep = detail::subaccountSeparator)
@@ -180,8 +184,9 @@ namespace psibase
       if (result.empty())
       {
          result = '#';
-         for (int i = 60; i >= 0; i -= 4)
-            result += detail::accountHex[(base >> i) & 15];
+         result += detail::accountBase32[base >> 60];
+         for (int i = 55; i >= 0; i -= 5)
+            result += detail::accountBase32[(base >> i) & 31];
       }
       if (auto sub = input & 255)
       {

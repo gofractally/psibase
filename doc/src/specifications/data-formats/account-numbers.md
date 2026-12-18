@@ -22,9 +22,9 @@ The C++, Rust, JavaScript and Python implementations share a 798-byte first-orde
 
 The arithmetic encoder uses an inclusive 32-bit interval. It emits the final decision and deferred bits, then zero-pads on the right to 55 bits. The decoder accepts a direct payload only if its decoded name is canonical and re-encodes to the same payload. If a complete code does not fit, take the low 55 bits of PSIO's SeaHash of the primary spelling, set bit 63 and append the subaccount byte. The calculation also works in compile-time constants.
 
-Without a database, the diagnostic form of a hashed ID is `#` and 16 lowercase hex digits of the primary ID, followed by the optional suffix. For example, `abcdefghijk+7` prints as `#a1be8b7143eea400+7`. This form round trips through the numeric parser. It is never a spelling for registration.
+Without a database, the diagnostic form of a hashed ID is `#` and 13 characters of lower-case base32 (`a-z`, `2-7`; the 64-bit primary ID big-endian, the first character its top 4 bits, each other character 5 bits), followed by the optional suffix. For example, `abcdefghijk+7` prints as `#kdpulofb65jaa+7`. This form round trips through the numeric parser. It is never a spelling for registration.
 
-A direct ID whose payload is no spelling's code has the same form: `#09178f0000000100` is `alice` with a nonzero padding bit, and `#0000000000000000+5` is subaccount 5 of the null account. So every ID but 0 has text, and that text parses back to it. The parser refuses the hex form of a direct ID that has a spelling, and `#0000000000000000` without a suffix: an ID has one context-free text form.
+A direct ID whose payload is no spelling's code has the same form: `#asf4paaaaaaia` is `alice` with a nonzero padding bit, and `#aaaaaaaaaaaaa+5` is subaccount 5 of the null account. So every ID but 0 has text, and that text parses back to it. The parser refuses the hex form of a direct ID that has a spelling, and `#aaaaaaaaaaaaa` without a suffix: an ID has one context-free text form.
 
 ## Registration and lookup
 

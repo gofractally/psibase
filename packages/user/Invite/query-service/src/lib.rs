@@ -1119,7 +1119,7 @@ mod tests {
         assert!(name_shape_problem("abcdefghijklmnopqrstuvwxy")
             .unwrap()
             .contains("24"));
-        for invalid in ["abc--defgh", "abcdefghijk+1", "#a1be8b7143eea400"] {
+        for invalid in ["abc--defgh", "abcdefghijk+1", "#kdpulofb65jaa"] {
             assert!(name_shape_problem(invalid).is_some(), "{invalid}");
         }
     }

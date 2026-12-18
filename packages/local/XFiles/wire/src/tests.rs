@@ -56,7 +56,7 @@ fn session_names_are_primary_spellings() {
         "",
         "abc--def",
         "alice+1",
-        "#866c01c5bde3a700",
+        "#im3abyw66hjya",
         "abcdefghijklmnopqrstuvwxy",
     ] {
         assert_eq!(number_of(bad), None);

@@ -165,7 +165,7 @@ fn account_number_ijson_is_the_name() {
         LONG
     );
     let literal = psio::to_ijson(&LONG);
-    assert_eq!(literal, r##""#866c01c5bde3a700+255""##);
+    assert_eq!(literal, r##""#im3abyw66hjya+255""##);
     assert_eq!(psio::from_ijson::<AccountNumber>(&literal).unwrap(), LONG);
     // The same text in plain Json.
     assert_eq!(psio::to_json(&account("alice")), r#""alice""#);

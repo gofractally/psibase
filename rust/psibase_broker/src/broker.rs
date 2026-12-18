@@ -4895,7 +4895,7 @@ mod tests {
             "1a",
             "a.b",
             "abcdefghijklmnopqrstuvwxy",
-            "#866c01c5bde3a700",
+            "#im3abyw66hjya",
             "a--b",
             "a+1",
             "x-events",

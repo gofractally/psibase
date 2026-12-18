@@ -107,22 +107,30 @@ const fn seahash(bytes: &[u8], len: usize) -> u64 {
 }
 
 // The diagnostic form spells the entire primary (including the low zero
-// byte). The numbered suffix always remains outside the hex. An ID has one
-// text form: a primary that has a spelling is never written in hex, so the
-// literal of an arithmetic code that decodes is refused.
+// byte) as "#" and 13 characters of lower-case RFC 4648 base32 (a-z, 2-7):
+// the u64 big-endian, the first character its top 4 bits, each of the other
+// twelve 5 bits. It is the form PSIO writes for a method number that has no
+// readable name. The numbered suffix always remains outside it. An ID has
+// one text form: a primary that has a spelling is never written this way,
+// so the literal of an arithmetic code that decodes is refused.
+const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
 const fn hash_literal(bytes: &[u8], len: usize) -> Option<u64> {
-    if len != 17 {
+    if len != 14 {
         return None;
     }
     let mut i = 1;
     let mut value = 0u64;
     while i < len {
         let d = match bytes[i] {
-            b'0'..=b'9' => bytes[i] - b'0',
-            b'a'..=b'f' => bytes[i] - b'a' + 10,
+            b'a'..=b'z' => bytes[i] - b'a',
+            b'2'..=b'7' => bytes[i] - b'2' + 26,
             _ => return None,
         };
-        value = (value << 4) | d as u64;
+        if i == 1 && d > 15 {
+            return None;
+        }
+        value = (value << 5) | d as u64;
         i += 1;
     }
     if value & 255 != 0 {
@@ -181,8 +189,20 @@ pub const fn account_number_from_str(s: &str) -> u64 {
     base | sub
 }
 
+fn hash_text(base: u64) -> String {
+    let mut text = String::with_capacity(18);
+    text.push('#');
+    text.push(BASE32[(base >> 60) as usize] as char);
+    let mut shift = 60;
+    while shift > 0 {
+        shift -= 5;
+        text.push(BASE32[((base >> shift) & 31) as usize] as char);
+    }
+    text
+}
+
 /// Render an ID without consulting the account table. Return its canonical
-/// spelling when reversible and the hex form otherwise: for hashed IDs and
+/// spelling when reversible and the "#" base32 form otherwise: for hashed IDs and
 /// for an arithmetic payload that is no spelling's code. Only the null
 /// sentinel is the empty string, so every other ID has text that parses back.
 pub fn account_number_to_string(value: u64) -> String {
@@ -192,7 +212,7 @@ pub fn account_number_to_string(value: u64) -> String {
     let base = value & !255;
     let mut name = match name_encoder::decode(base >> 8) {
         Some(decoded) if base & HASH_FLAG == 0 => decoded,
-        _ => format!("#{base:016x}"),
+        _ => hash_text(base),
     };
     let sub = value & 255;
     if sub != 0 {

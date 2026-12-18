@@ -111,15 +111,29 @@ export function accountNumber(name: string): bigint {
     return payload === undefined ? tag | ((seaHash(name) & mask) << 8n) : payload << 8n;
 }
 
+// The text of an ID with no spelling: "#" and 13 characters of lower-case RFC 4648 base32, the number
+// big-endian, the first character its top 4 bits. PSIO writes a method number with no readable name the same way.
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+function toBase32(id: bigint): string {
+    let text = "#" + BASE32[Number(id >> 60n)];
+    for (let shift = 55n; shift >= 0n; shift -= 5n) text += BASE32[Number((id >> shift) & 31n)];
+    return text;
+}
+function fromBase32(text: string): bigint {
+    let id = 0n;
+    for (const c of text.slice(1)) id = (id << 5n) | BigInt(BASE32.indexOf(c));
+    return id;
+}
+
 /** Wire/debug syntax also permits a subaccount and an opaque tagged ID. */
 export function accountNumberFromString(text: string): bigint {
     if (text.length > MAX_ACCOUNT_NAME_LENGTH + 4) return 0n;
     const sep = text.indexOf("+");
     const base = sep === -1 ? text : text.slice(0, sep);
-    // An ID has one text form: the hex form of a primary that has a spelling
-    // is refused. The null primary has none, so its subaccounts are in hex.
-    const literal = /^#[0-9a-f]{14}00$/.test(base);
-    const id = literal ? BigInt("0x" + base.slice(1)) : accountNumber(base);
+    // An ID has one text form: the # form of a primary that has a spelling
+    // is refused. The null primary has none, so its subaccounts are in that form.
+    const literal = /^#[a-p][a-z2-7]{10}[aiqy]a$/.test(base);
+    const id = literal ? fromBase32(base) : accountNumber(base);
     if (literal && !(id & tag) && decompress(id >> 8n)) return 0n;
     if (sep === -1) return id;
     if (!id && !literal) return 0n;
@@ -131,9 +145,9 @@ export function accountNumberFromString(text: string): bigint {
 export function accountName(id: bigint): string {
     if (id <= 0n || id >= 1n << 64n) return "";
     const base = id & ~255n;
-    // A primary with a clear tag that is no spelling's code is written in hex
+    // A primary with a clear tag that is no spelling's code is written with #
     // too: only the null account is the empty string.
-    const name = (base & tag ? "" : decompress(base >> 8n)) || "#" + base.toString(16).padStart(16, "0");
+    const name = (base & tag ? "" : decompress(base >> 8n)) || toBase32(base);
     const sub = id & 255n;
     return sub ? name + "+" + sub : name;
 }

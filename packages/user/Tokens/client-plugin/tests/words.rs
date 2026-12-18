@@ -259,7 +259,7 @@ fn names_a_token_by_its_issuers_name_and_knows_what_may_be_typed_for_one() {
         "a--b",
         "abcdefghijklmnopqrstuvwxy",
         "alice+1",
-        "#866c01c5bde3a700",
+        "#im3abyw66hjya",
     ] {
         assert!(!show::is_account(bad), "{bad}");
     }

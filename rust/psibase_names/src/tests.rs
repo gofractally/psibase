@@ -19,10 +19,10 @@ fn constant_vectors() {
         ("exchange", 0x02be_d3d2_1000_0000),
         ("auth-rcovr", 0x0b3c_8403_31ff_7600),
         ("0ff1cia1", DIRECT),
-        ("#b196094bd0f1eb00", HASHED),
-        ("#866c01c5bde3a700+255", MAX_SUB),
-        ("#8000000000000000", 1 << 63),
-        ("#ffffffffffffff00+255", u64::MAX),
+        ("#ldfqjjpipd2ya", HASHED),
+        ("#im3abyw66hjya+255", MAX_SUB),
+        ("#iaaaaaaaaaaaa", 1 << 63),
+        ("#p7777777777ya+255", u64::MAX),
     ] {
         assert_eq!(account_number_from_str(s), expected, "{s}");
         assert_eq!(account_number_to_string(expected), s);
@@ -56,14 +56,18 @@ fn numbers_must_be_canonical() {
         "a+\u{0661}",
         "#",
         "#8",
-        "#0000000000000000",
-        "#ffffffffffffffff",
-        "#f0000000000000000",
-        "#FFFFFFFFFFFFFF00",
-        "#8000000000000001",
-        "#ffffffffffffff00+0",
-        "#ffffffffffffff00+01",
-        "#ffffffffffffff00+256",
+        "#aaaaaaaaaaaaa",
+        "#p777777777777",
+        "#iaaaaaaaaaaaaa",
+        "#P7777777777YA",
+        "#b196094bd0f1eb00",
+        "#q7777777777ya",
+        "#iaaaaaaaaaa1a",
+        "#iaaaaaaaaaaa",
+        "#iaaaaaaaaaaab",
+        "#p7777777777ya+0",
+        "#p7777777777ya+01",
+        "#p7777777777ya+256",
     ] {
         assert!(!is_account_name(s), "{s}");
         assert_eq!(account_number_from_str(s), 0, "{s}");
@@ -77,22 +81,22 @@ fn numbers_must_be_canonical() {
 #[test]
 fn malformed_numbers_have_text() {
     for (n, text) in [
-        (1, "#0000000000000000+1"),
-        (255, "#0000000000000000+255"),
-        (256, "#0000000000000100"),
-        (0x0917_8f00_0000_0100, "#09178f0000000100"),
-        (0x0917_8f00_0000_0107, "#09178f0000000100+7"),
-        ((1 << 63) - 1, "#7fffffffffffff00+255"),
+        (1, "#aaaaaaaaaaaaa+1"),
+        (255, "#aaaaaaaaaaaaa+255"),
+        (256, "#aaaaaaaaaaaia"),
+        (0x0917_8f00_0000_0100, "#asf4paaaaaaia"),
+        (0x0917_8f00_0000_0107, "#asf4paaaaaaia+7"),
+        ((1 << 63) - 1, "#h7777777777ya+255"),
     ] {
         assert_eq!(account_number_to_string(n), text);
         assert_eq!(account_number_from_str(text), n, "{text}");
     }
-    const MALFORMED: u64 = account_number_from_str("#09178f0000000100+7");
+    const MALFORMED: u64 = account_number_from_str("#asf4paaaaaaia+7");
     assert_eq!(MALFORMED, 0x0917_8f00_0000_0107);
     for s in [
-        "#09178f0000000000",
-        "#09178f0000000000+7",
-        "#0300000000000000",
+        "#asf4paaaaaaaa",
+        "#asf4paaaaaaaa+7",
+        "#agaaaaaaaaaaa",
     ] {
         assert_eq!(account_number_from_str(s), 0, "{s}");
     }
@@ -232,7 +236,7 @@ fn shared_vectors() -> String {
         }
     }
     let mut out = String::from("{\n \"version\": 1,\n");
-    out.push_str(" \"_\": \"Account names and their numbers. Written by rust/psibase_names (PSIBASE_WRITE_ACCOUNT_NAME_VECTORS=1 cargo test -p psibase_names). names: reading `name` gives `number`; writing `number` gives `text` (the name, or #hex when the name is hashed: the spelling of a hashed name is not in its number); reading `text` gives `number`. A row with `sub` is the same for name+sub. numbers: writing `number` gives `text` and reading `text` gives `number`, for numbers that are no name's code as well. refused: reading gives 0 (no account). Numbers are decimal strings.\",\n");
+    out.push_str(" \"_\": \"Account names and their numbers. Written by rust/psibase_names (PSIBASE_WRITE_ACCOUNT_NAME_VECTORS=1 cargo test -p psibase_names). names: reading `name` gives `number`; writing `number` gives `text` (the name, or # and 13 base32 characters when the name is hashed: the spelling of a hashed name is not in its number); reading `text` gives `number`. A row with `sub` is the same for name+sub. numbers: writing `number` gives `text` and reading `text` gives `number`, for numbers that are no name's code as well. refused: reading gives 0 (no account). Numbers are decimal strings.\",\n");
     out.push_str(" \"names\": [\n");
     let mut rows = Vec::new();
     for (i, name) in names.iter().enumerate() {
@@ -305,10 +309,11 @@ fn shared_vectors() -> String {
     let refused = [
         "A", "Z9", "A-bc", "a--b", "a-", "-a", "0x_", "a\n", "あ", "😄", "a\0b", "a b", " a", "a ",
         "abcdefghijklmnopqrstuvwxy", "-", "+1", "a+0", "a+01", "a+256", "a+-2", "a++1", "a+1+1",
-        "a+999999999999999999999999", "a+\u{0661}", "a+", "#", "#8", "#0000000000000000",
-        "#ffffffffffffffff", "#f0000000000000000", "#FFFFFFFFFFFFFF00", "#8000000000000001",
-        "#ffffffffffffff00+0", "#ffffffffffffff00+01", "#ffffffffffffff00+256",
-        "#09178f0000000000", "#09178f0000000000+7", "#0300000000000000", "a.b", "a_b", "alice/1",
+        "a+999999999999999999999999", "a+\u{0661}", "a+", "#", "#8", "#aaaaaaaaaaaaa",
+        "#p777777777777", "#iaaaaaaaaaaaaa", "#P7777777777YA", "#b196094bd0f1eb00",
+        "#q7777777777ya", "#iaaaaaaaaaa1a", "#iaaaaaaaaaaa", "#iaaaaaaaaaaab",
+        "#p7777777777ya+0", "#p7777777777ya+01", "#p7777777777ya+256",
+        "#asf4paaaaaaaa", "#asf4paaaaaaaa+7", "#agaaaaaaaaaaa", "a.b", "a_b", "alice/1",
     ];
     let mut rows = Vec::new();
     for s in refused {

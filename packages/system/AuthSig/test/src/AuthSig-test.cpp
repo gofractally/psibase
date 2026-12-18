@@ -210,7 +210,7 @@ SCENARIO("AuthSig::newAccount does not overwrite an existing account key")
       auto key    = KeySpec::of(alice_keys.first);
       auto other  = KeySpec::of(bob_keys.first);
       auto create = attacker.to<AuthSig::AuthSig>();
-      for (auto bad : {"newuser00", "abcdefghijklmnopqrstuvwx+1", "#866c01c5bde3a700"})
+      for (auto bad : {"newuser00", "abcdefghijklmnopqrstuvwx+1", "#im3abyw66hjya"})
          REQUIRE(create.newNamed(bad, key, key, std::nullopt).failed("expected a hashed account name"));
       REQUIRE(create.newAccount(hashed, key, key, std::nullopt).failed("invalid account name"));
       REQUIRE(create.newNamed("abcdefghijklmnopqrstuvwx", key, key, victim.id).succeeded());

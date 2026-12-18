@@ -25,7 +25,7 @@ function viewAccounts(app: string, json: string, resolve: ReturnType<typeof acco
     // Consume whole JSON string tokens, including escapes, so a string
     // containing e.g. '"issuer":"#..."' stays text. Preserve bytes outside
     // the selected values, including u64s above Number.MAX_SAFE_INTEGER.
-    const token = /"((?:[^"\\]|\\.)*)"(?:\s*:\s*"(#[89a-f][0-9a-f]{13}00(?:\+[1-9][0-9]{0,2})?)")?/g;
+    const token = /"((?:[^"\\]|\\.)*)"(?:\s*:\s*"(#[i-p][a-z2-7]{10}[aiqy]a(?:\+[1-9][0-9]{0,2})?)")?/g;
     return resolve((nameOf) => json.replace(token, (whole, field, value) => {
         if (!value || !names.has(field)) return whole;
         const id = accountNumberFromString(value);

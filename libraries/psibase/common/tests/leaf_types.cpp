@@ -220,8 +220,8 @@ TEST_CASE("AccountNumber: I-JSON is the name")
 {
    CHECK(ijson(AccountNumber{"alice"}) == R"("alice")");
    CHECK(ijson(AccountNumber{}) == R"("")");
-   CHECK(ijson(AccountNumber{"abcdefghijk"}) == R"("#a1be8b7143eea400")");
-   CHECK(fromIjson<AccountNumber>(R"("abcdefghijk+255")") == AccountNumber{"#a1be8b7143eea400+255"});
+   CHECK(ijson(AccountNumber{"abcdefghijk"}) == R"("#kdpulofb65jaa")");
+   CHECK(fromIjson<AccountNumber>(R"("abcdefghijk+255")") == AccountNumber{"#kdpulofb65jaa+255"});
    CHECK(ijson(AccountNumber{"a-b-c"}) == R"("a-b-c")");
    CHECK(ijson(AccountNumber{"0"}) == R"("0")");
    CHECK(ijson(AccountNumber{"zzzzzzzzzz"}) == R"("zzzzzzzzzz")");
@@ -239,8 +239,8 @@ TEST_CASE("AccountNumber: text that is not exactly an account's name is rejected
             R"("alice-")",       // trailing separator
             R"("a--b")",         // doubled separator
             R"("abcdefghijklmnopqrstuvwxy")",  // 25 characters
-            R"("#8000000000000001")", // subaccount bits in the base
-            R"("#09178f0000000000")", // the hex of an ID that has a spelling
+            R"("#iaaaaaaaaaaab")", // subaccount bits in the base
+            R"("#asf4paaaaaaaa")", // the hex of an ID that has a spelling
             R"("al ice")",       // outside the alphabet
             R"("al_ice")",
             R"("alice+0")",      // subaccount 0 is the account itself
