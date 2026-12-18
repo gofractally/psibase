@@ -2,8 +2,16 @@
 #include <psibase/AccountNumber.hpp>
 #include <psibase/MethodNumber.hpp>
 
+#include <rapidjson/document.h>
+
 #include <array>
+#include <charconv>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <string_view>
+#include <system_error>
 
 using namespace psibase;
 
@@ -169,6 +177,136 @@ TEST_CASE("full base-38 names are lossless and reject malformed padding")
    for (auto name : {"a", "0", "a-0", "1234567890abcdefghijklmn", "abcdefghijklmnopqrstuvwx"})
    {
       CHECK(unpackAccountName(packAccountName(name)) == name);
+   }
+}
+
+// doc/consensus/vectors/account-names.json: the names, numbers and texts
+// that the Rust coder writes (rust/psibase_names, test
+// the_shared_vector_file_is_what_this_coder_gives) and the browser coder
+// reads. A row where this coder gives something else is an account that the
+// C++ node and the Rust node number differently.
+namespace
+{
+   rapidjson::Document loadAccountNameVectors()
+   {
+      std::ifstream in{PSIBASE_ACCOUNT_NAME_VECTORS, std::ios::binary};
+      REQUIRE(in.good());
+      std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      rapidjson::Document doc;
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+      return doc;
+   }
+
+   // A string of the file as it is, with a NUL if it holds one
+   std::string_view textOf(const rapidjson::Value& v)
+   {
+      REQUIRE(v.IsString());
+      return {v.GetString(), v.GetStringLength()};
+   }
+
+   // A number of the file: a decimal string, the whole of it a u64
+   std::uint64_t numberOf(const rapidjson::Value& row)
+   {
+      REQUIRE(row.IsObject());
+      REQUIRE(row.HasMember("number"));
+      auto          text  = textOf(row["number"]);
+      std::uint64_t value = 0;
+      auto [end, ec]      = std::from_chars(text.data(), text.data() + text.size(), value);
+      REQUIRE(ec == std::errc{});
+      REQUIRE(end == text.data() + text.size());
+      return value;
+   }
+
+   // A text for a failure's message: what is not a printable ASCII
+   // character is written as \xNN
+   std::string shown(std::string_view text)
+   {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           result{'"'};
+      for (unsigned char c : text)
+      {
+         if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\')
+            result += static_cast<char>(c);
+         else
+         {
+            result += "\\x";
+            result += digits[c >> 4];
+            result += digits[c & 15];
+         }
+      }
+      result += '"';
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("the shared account name vectors are what this coder gives")
+{
+   // (A text that is no account's is 0 for the compiler as well: it is not
+   // a compile error.)
+   static_assert(AccountNumber{"Alice"}.value == 0);
+   static_assert(AccountNumber{"a+0"}.value == 0);
+
+   const auto doc = loadAccountNameVectors();
+   REQUIRE(doc.IsObject());
+   REQUIRE(doc.HasMember("version"));
+   REQUIRE(doc["version"].GetInt() == 1);
+
+   // names: reading `name` gives `number`; writing `number` gives `text`;
+   // reading `text` gives `number`. A hashed name has bit 63 set, and its
+   // text is not the name: the spelling is not in the number.
+   REQUIRE(doc.HasMember("names"));
+   const auto& names = doc["names"];
+   REQUIRE(names.IsArray());
+   REQUIRE(names.Size() > 0);
+   for (const auto& row : names.GetArray())
+   {
+      const auto number = numberOf(row);
+      const auto name   = textOf(row["name"]);
+      const auto text   = textOf(row["text"]);
+      REQUIRE(row["hashed"].IsBool());
+      const bool hashed = row["hashed"].GetBool();
+      INFO("names: " << shown(name) << " number " << number << " text " << shown(text)
+                     << (hashed ? " hashed" : ""));
+      CHECK(AccountNumber{name}.value == number);
+      CHECK(AccountNumber{number}.str() == text);
+      CHECK(AccountNumber{text}.value == number);
+      CHECK(AccountNumber{number}.isHashed() == hashed);
+      CHECK(((number >> 63) != 0) == hashed);
+      CHECK((text == name) == !hashed);
+      CHECK(isAccountNumberText(name));
+      CHECK(isAccountNumberText(text));
+   }
+
+   // numbers: writing `number` gives `text` and reading `text` gives
+   // `number`, also for a number that is no name's code.
+   REQUIRE(doc.HasMember("numbers"));
+   const auto& numbers = doc["numbers"];
+   REQUIRE(numbers.IsArray());
+   REQUIRE(numbers.Size() > 0);
+   for (const auto& row : numbers.GetArray())
+   {
+      const auto number = numberOf(row);
+      const auto text   = textOf(row["text"]);
+      INFO("numbers: " << number << " text " << shown(text));
+      CHECK(number != 0);
+      CHECK(AccountNumber{number}.str() == text);
+      CHECK(AccountNumber{text}.value == number);
+      CHECK(isAccountNumberText(text));
+   }
+
+   // refused: reading gives 0, no account.
+   REQUIRE(doc.HasMember("refused"));
+   const auto& refused = doc["refused"];
+   REQUIRE(refused.IsArray());
+   REQUIRE(refused.Size() > 0);
+   for (const auto& entry : refused.GetArray())
+   {
+      const auto text = textOf(entry);
+      INFO("refused: " << shown(text));
+      CHECK(!text.empty());
+      CHECK(AccountNumber{text}.value == 0);
+      CHECK_FALSE(isAccountNumberText(text));
    }
 }
 
