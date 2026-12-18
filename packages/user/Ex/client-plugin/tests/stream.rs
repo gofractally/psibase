@@ -235,3 +235,64 @@ fn a_reset_is_exactly_one_re_read_of_each_part() {
     agrees(&held, &fresh(&host, held.chain_time())).unwrap();
     assert!(host.subscribed_taken().is_empty());
 }
+
+/// live.md 2.4, the list: the trades of the block in which the one
+/// handover read is made are in no row of that read (the index is a block
+/// behind) and are counted from the events, once.
+#[test]
+fn the_trades_heard_while_the_list_waits_for_its_handover_are_counted_once() {
+    let (mut host, _queries) = opened();
+    for step in 0..4 {
+        host.act("bob", take(1, 0, 3_000 + step, 1_000, 1)).unwrap();
+        host.act("carol", take(2, 1, 2_000 + step, 1, 1_000)).unwrap();
+        host.block();
+        let held = ex_client_plugin::held();
+        if let Err(why) = agrees(&held, &fresh(&host, held.chain_time())) {
+            panic!("step {step}: {why}");
+        }
+        assert_eq!(held.base.as_ref().unwrap().behind, step == 0, "step {step}");
+    }
+    // What the day's volume must be is the model's own events, not another read.
+    let traded: u64 = host.chain.blocks.iter().flat_map(|b| b.events.iter()).filter_map(|e| match e {
+        ex_model::Event::Traded { market: 1, base, .. } => Some(*base),
+        _ => None,
+    }).sum();
+    let held = ex_client_plugin::held();
+    assert_eq!(held.base.unwrap().markets[&1].day.unwrap().base, traded);
+    assert_eq!(host.reads_taken().len(), 2, "the handover, once");
+}
+
+/// Contract list 12: a trade under the minimum order at its own price is
+/// on the tape and in the day's volume, and sets neither the last price
+/// nor the candle's. The model says what the last price is.
+#[test]
+fn a_trade_under_the_minimum_order_is_in_the_volume_and_sets_no_price() {
+    let (mut host, queries) = opened();
+    host.block();
+    host.act("bob", take(1, 0, 5_000, 1_000, 1)).unwrap();
+    host.block();
+    let before = ex_client_plugin::held();
+    let (last, day) = (before.open[&1].market.last.unwrap(), before.open[&1].market.day.unwrap());
+    let model_last = host.chain.model.markets[&1].last.unwrap();
+    assert_eq!(last, (model_last.quote, model_last.base));
+    // One atom: the service takes it, and its rounded price is no price.
+    let out = host.act("bob", take(1, 0, 1, 1_000, 1)).unwrap();
+    let (base, quote) = out.events.iter().find_map(|e| match e {
+        ex_model::Event::Traded { base, quote, .. } => Some((*base, *quote)),
+        _ => None,
+    }).expect("the dust trade is a trade");
+    assert!(!ex_model::math::trade_counts(base, quote, 4), "the stream needs a trade under the minimum: {base} for {quote}");
+    assert_ne!((quote as u128) * (last.1 as u128), (last.0 as u128) * (base as u128), "its own price is another");
+    let model_last = host.chain.model.markets[&1].last.unwrap();
+    assert_eq!((model_last.quote, model_last.base), last, "the model: the last price stays");
+    host.block();
+    let held = ex_client_plugin::held();
+    for (part, m) in [("the open market", &held.open[&1].market), ("the list", &held.base.as_ref().unwrap().markets[&1])] {
+        assert_eq!(m.last, Some(last), "{part}: last");
+        let now = m.day.unwrap();
+        assert_eq!((now.open, now.high, now.low, now.close), (day.open, day.high, day.low, day.close), "{part}: the candle's prices");
+        assert_eq!((now.base, now.quote), (day.base + base, day.quote + quote), "{part}: the volume");
+    }
+    assert_eq!(held.open[&1].tape.values().next_back().map(|t| (t.base, t.quote)), Some((base, quote)), "on the tape");
+    let _ = queries;
+}

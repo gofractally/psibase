@@ -409,7 +409,7 @@ impl Root {
                         claimable: o.claimable(),
                         open: o.open,
                         expires: record.map(|r| r.expires),
-                        auto: auto::order_state(record, self.now, auto::PERMISSION).to_string(),
+                        auto: auto::order_state(record, self.now, auto::permission()).to_string(),
                     }
                 })
                 .collect()
@@ -448,7 +448,7 @@ impl Root {
     /// True: this build sends an order's cancel at its time, and a stop's
     /// take at its price, by itself. False: the view asks at the time.
     fn auto_permission(&self) -> bool {
-        auto::PERMISSION
+        auto::permission()
     }
 
     /// The person's funds per token, at most 100; `tokens` null: the
@@ -501,9 +501,14 @@ impl Root {
         self.touched.borrow_mut().history = true;
         let w = self.world.borrow();
         // What is newer than the device holds is asked for when a view opens the history, and then on the person's own events.
-        if !w.history_ready || (w.history.due && w.history.asked.is_none()) {
+        if !w.history_ready || ((w.history.due || w.history.saved.resume != 0) && w.history.asked.is_none()) {
+            let ready = w.history_ready && !w.history.rows.is_empty();
             drop(w);
-            self.want(Want::History)?;
+            // (Records the device holds are shown though the node could not be asked for newer ones.)
+            match self.want(Want::History) {
+                Err(why) if !ready => return Err(why),
+                _ => {}
+            }
             return Ok(self.world.borrow().history.select(market, what.as_deref(), order, last, before));
         }
         let rows = w.history.select(market, what.as_deref(), order, last, before);

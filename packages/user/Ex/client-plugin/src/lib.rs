@@ -132,6 +132,21 @@ fn world() -> Rc<RefCell<World>> {
     WORLD.with(Rc::clone)
 }
 
+/// The module as it is when it starts: nothing held. For this crate's
+/// tests, which start it again over the same device (a real module starts
+/// with new memory).
+#[doc(hidden)]
+pub fn start_again_for_tests() {
+    *world().borrow_mut() = World::default();
+    SUBS.with(|s| *s.borrow_mut() = Subs::default());
+    INTEREST.with(|i| i.borrow_mut().clear());
+    HISTORY_VIEWS.with(|h| h.set(0));
+    READING.with(|r| r.borrow_mut().clear());
+    RESTORED.with(|r| r.set(false));
+    WAKE.with(|w| w.set((0, 0)));
+    auto::grant_for_tests(auto::PERMISSION);
+}
+
 /// What is held now. For this crate's tests, which compare it with a
 /// fresh read; no view and no app can ask for it (it is in no interface).
 #[doc(hidden)]
@@ -1015,7 +1030,7 @@ async fn due() -> Result<bool> {
     let mut any = false;
     for record in records {
         let resting = w.borrow().picture.mine.as_ref().map(|m| m.orders.contains_key(&record.order));
-        match auto::expiry_due(&record, now, resting, auto::PERMISSION) {
+        match auto::expiry_due(&record, now, resting, auto::permission()) {
             auto::Due::Wait => any |= now >= record.expires,
             auto::Due::Drop => {
                 w.borrow_mut().expiries.remove(&record.order);
@@ -1105,6 +1120,18 @@ fn refusal(error: &Error) -> Receipt {
 async fn applied() {
     let _ = read_again().await;
     wallet_again().await;
+    // The person's own transaction moved something: newer history exists.
+    // It is walked now if a view shows it, else when one next does.
+    let ready = {
+        let w = world();
+        let mut w = w.borrow_mut();
+        w.history.due = true;
+        w.failed.remove(&Want::History);
+        w.history_ready
+    };
+    if ready && HISTORY_VIEWS.with(Cell::get) > 0 {
+        let _ = walk(&host::user()).await;
+    }
     announce();
 }
 
@@ -1213,6 +1240,8 @@ impl ApiHandler for Ex {
 
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         own_view_only()?;
+        // A view opens a query (a navigation): what could not be read before is asked for again.
+        world().borrow_mut().failed.retain(|_, why| why == "no market");
         let changed = CHANGED.with(Signal::clone);
         let selects = Rc::new(RefCell::new(Selects::default()));
         pcp::live::serve(&changed, || {
@@ -1380,7 +1409,7 @@ impl ApiHandler for Ex {
             worst_quote: stop.worst_price.quote,
             worst_base: stop.worst_price.base,
             at_least: stop.at_least,
-            state: auto::armed_state(stop.auto, auto::PERMISSION).into(),
+            state: auto::armed_state(stop.auto, auto::permission()).into(),
             made: now,
             device: w.borrow().device.clone(),
             tx: None,

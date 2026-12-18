@@ -7,7 +7,7 @@
 use crate::gql::{self, Arg, Field};
 use crate::tokens::MockTokens;
 use event_wire::Audience;
-use ex_model::math::{min_base, ASK, BID};
+use ex_model::math::{min_base, trade_counts, ASK, BID};
 use ex_model::{Action, Address, Event, Ledger, Model, Outcome, Price};
 use psibase::AccountNumber;
 use psio::PsszPack;
@@ -187,27 +187,37 @@ pub struct MarketIndex {
     pub points: BTreeMap<u32, BTreeMap<u32, PointRow>>,
     /// Trades that left the ring.
     pub dropped: u64,
+    /// The price of the newest trade that says one (list 12).
+    pub last: Option<(u64, u64)>,
 }
 
 impl MarketIndex {
-    fn trade(&mut self, t: TradeRow) {
+    /// `priced`: not under the minimum order at its own price (list 12).
+    fn trade(&mut self, t: TradeRow, priced: bool) {
         self.tape.push_back(t);
         while self.tape.len() > TAPE_KEPT {
             self.tape.pop_front();
             self.dropped += 1;
         }
-        let p = (t.quote, t.base);
+        if priced {
+            self.last = Some((t.quote, t.base));
+        }
         for (_, interval) in INTERVALS {
             let start = t.time - t.time % interval;
             let series = self.candles.entry(interval).or_default();
+            // A trade that says no price opens a candle at the last price
+            // there is; with none, its volume is in no candle.
+            let Some(p) = (if priced { Some((t.quote, t.base)) } else { self.last }) else { continue };
             let c = series.entry(start).or_insert(CandleRow { start, open: p, high: p, low: p, close: p, base: 0, quote: 0, trades: 0 });
-            if higher(p, c.high) {
-                c.high = p;
+            if priced {
+                if higher(p, c.high) {
+                    c.high = p;
+                }
+                if higher(c.low, p) {
+                    c.low = p;
+                }
+                c.close = p;
             }
-            if higher(c.low, p) {
-                c.low = p;
-            }
-            c.close = p;
             c.base += t.base;
             c.quote += t.quote;
             c.trades += 1;
@@ -336,7 +346,8 @@ impl MockEx {
             for e in &b.events {
                 match *e {
                     Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => {
-                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, pool_base, levels, time });
+                        let priced = self.model.markets.get(&market).is_some_and(|m| trade_counts(base, quote, m.bp));
+                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, pool_base, levels, time }, priced);
                     }
                     Event::PoolChanged { market, x, y, t, fx, fy, time } => self.index.entry(market).or_default().pool(time, x, y, t, fx, fy),
                     _ => {}
@@ -422,7 +433,7 @@ impl MockEx {
                 "base": m.x, "quote": m.y, "feeBase": m.fx, "feeQuote": m.fy, "shares": m.t,
                 "perShareBase": ratio((m.x + m.fx, m.t)), "perShareQuote": ratio((m.y + m.fy, m.t)),
             },
-            "last": kept.and_then(|k| k.tape.back()).map(|t| ratio((t.quote, t.base))),
+            "last": kept.and_then(|k| k.last).map(ratio),
             "prevClose": days.and_then(|d| d.range(..today).next_back()).map(|(_, c)| ratio(c.close)),
             "day": days.and_then(|d| d.get(&today)).map(candle),
             "bestBid": best(BID).map(price),

@@ -15,6 +15,23 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 /// build. HELD until the owner confirms it.
 pub const PERMISSION: bool = false;
 
+thread_local! {
+    static GRANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(PERMISSION) };
+}
+
+/// Whether the plugin sends by itself: [`PERMISSION`], unless a test of
+/// this crate handed the permission in ([`grant_for_tests`]).
+pub fn permission() -> bool {
+    GRANTED.with(std::cell::Cell::get)
+}
+
+/// For this crate's tests of the paths that send: no interface reaches it,
+/// so no view, app or person can turn it on.
+#[doc(hidden)]
+pub fn grant_for_tests(granted: bool) {
+    GRANTED.with(|g| g.set(granted));
+}
+
 /// DONE, FAILED and CANCELLED stops are kept this long.
 pub const STOP_KEPT_S: u32 = 30 * 86_400;
 

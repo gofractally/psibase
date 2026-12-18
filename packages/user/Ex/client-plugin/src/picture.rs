@@ -58,21 +58,36 @@ fn higher(a: (u64, u64), b: (u64, u64)) -> bool {
 }
 
 impl Candle {
-    fn of(start: u32, t: &Trade) -> Candle {
-        let p = (t.quote, t.base);
-        Candle { start, open: p, high: p, low: p, close: p, base: t.base, quote: t.quote }
+    /// A candle opened by `t`. A trade that says no price (list 12) opens
+    /// it at the last price there is, for its volume; with none, no candle.
+    fn of(start: u32, t: &Trade, priced: bool, last: Option<(u64, u64)>) -> Option<Candle> {
+        let p = if priced { (t.quote, t.base) } else { last? };
+        Some(Candle { start, open: p, high: p, low: p, close: p, base: t.base, quote: t.quote })
     }
-    fn add(&mut self, t: &Trade) {
-        let p = (t.quote, t.base);
-        if higher(p, self.high) {
-            self.high = p;
+    fn add(&mut self, t: &Trade, priced: bool) {
+        if priced {
+            let p = (t.quote, t.base);
+            if higher(p, self.high) {
+                self.high = p;
+            }
+            if higher(self.low, p) {
+                self.low = p;
+            }
+            self.close = p;
         }
-        if higher(self.low, p) {
-            self.low = p;
-        }
-        self.close = p;
         self.base = self.base.saturating_add(t.base);
         self.quote = self.quote.saturating_add(t.quote);
+    }
+    /// `t` into the candle of its interval in `series`.
+    fn put(series: &mut BTreeMap<u32, Candle>, start: u32, t: &Trade, priced: bool, last: Option<(u64, u64)>) {
+        match series.get_mut(&start) {
+            Some(candle) => candle.add(t, priced),
+            None => {
+                if let Some(candle) = Candle::of(start, t, priced, last) {
+                    series.insert(start, candle);
+                }
+            }
+        }
     }
 }
 
@@ -161,12 +176,21 @@ impl MarketP {
         }
         self.roll(t.time);
         self.last_seq = t.seq;
-        self.last = Some((t.quote, t.base));
+        // List 12: a trade under the minimum order at its own price is in
+        // the volume, and sets no price.
+        let priced = ex_model::math::trade_counts(t.base, t.quote, self.bp);
+        if priced {
+            self.last = Some((t.quote, t.base));
+        }
         let start = t.time - t.time % DAY;
         match &mut self.day {
-            Some(day) if day.start == start => day.add(t),
-            _ => self.day = Some(Candle::of(start, t)),
+            Some(day) if day.start == start => day.add(t, priced),
+            _ => self.day = Candle::of(start, t, priced, self.last),
         }
+    }
+
+    pub fn priced(&self, t: &Trade) -> bool {
+        ex_model::math::trade_counts(t.base, t.quote, self.bp)
     }
 }
 
@@ -438,14 +462,10 @@ impl Open {
         let fresh: Vec<Trade> = self.tape.range(self.folded + 1..).map(|(_, t)| *t).collect();
         for t in fresh {
             self.market.trade(&t);
+            let (priced, last) = (self.market.priced(&t), self.market.last);
             for (interval, series) in &mut self.candles {
                 let start = t.time - t.time % interval;
-                match series.get_mut(&start) {
-                    Some(candle) => candle.add(&t),
-                    None => {
-                        series.insert(start, Candle::of(start, &t));
-                    }
-                }
+                Candle::put(series, start, &t, priced, last);
                 keep(series);
             }
             for (interval, series) in &mut self.points {
@@ -488,12 +508,8 @@ impl Open {
         let mut series: BTreeMap<u32, Candle> = rows.into_iter().map(|c| (c.start, c)).collect();
         for t in self.tape.values().filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded) {
             let start = t.time - t.time % interval;
-            match series.get_mut(&start) {
-                Some(candle) => candle.add(t),
-                None => {
-                    series.insert(start, Candle::of(start, t));
-                }
-            }
+            let last = series.range(..start).next_back().map(|(_, c)| c.close).or(self.market.last);
+            Candle::put(&mut series, start, t, self.market.priced(t), last);
         }
         keep(&mut series);
         self.candles.insert(interval, series);

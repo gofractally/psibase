@@ -118,7 +118,8 @@ impl Reader {
     /// The page that was asked for did not come (the host failed it): the
     /// walk is interrupted where it stood, to go on next time.
     pub fn failed(&mut self) {
-        if let Some(Ask::Newer(_)) = self.asked.take() {
+        // (A page below the newest: `resume` still says where to go on.)
+        if let Some(Ask::Newer(None)) = self.asked.take() {
             self.due = true;
         }
     }
@@ -198,6 +199,7 @@ impl Reader {
             .range(..before.unwrap_or(u64::MAX))
             .rev()
             .map(|(_, e)| e)
+            .filter(|e| e.seq >= self.saved.resume)
             .filter(|e| market.is_none_or(|m| e.market == Some(m)))
             .filter(|e| what.is_none_or(|w| w.iter().any(|w| *w == e.what)))
             .filter(|e| order.is_none_or(|o| e.order == Some(o)))

@@ -58,7 +58,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
     model.ledger = ledger;
     model.max_levels = open.max_levels;
     model.next_market = m.id + 1;
-    model.markets.insert(m.id, Market { base: m.base, quote: m.quote, bp: m.bp, fee_ppm: m.fee_ppm, share_token: m.share_token, x: m.x, y: m.y, fx: m.fx, fy: m.fy, t: m.t, unclaimed: [0, 0] });
+    model.markets.insert(m.id, Market { base: m.base, quote: m.quote, bp: m.bp, fee_ppm: m.fee_ppm, share_token: m.share_token, x: m.x, y: m.y, fx: m.fx, fy: m.fy, t: m.t, unclaimed: [0, 0], last: None });
     model
 }
 

@@ -93,6 +93,8 @@ pub struct Host {
     pub reads: Vec<String>,
     /// The node does not answer reads (the connection is gone).
     pub fail_reads: bool,
+    /// This many more reads are answered; then the connection is gone (`fail_reads`).
+    pub fail_after: Option<usize>,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -159,6 +161,7 @@ impl Host {
             subscribed: Vec::new(),
             reads: Vec::new(),
             fail_reads: false,
+            fail_after: None,
             applied: Vec::new(),
             refused: Vec::new(),
             hold_submit: false,
@@ -187,6 +190,7 @@ impl Host {
     /// The module as new, for `user`, over the same device and chain.
     pub fn sign_in(&mut self, user: &str) {
         broker::reset();
+        ex_client_plugin::start_again_for_tests();
         broker::set_now(self.chain.time as u64 * 1000);
         self.subs.clear();
         self.held_subs.clear();
@@ -368,6 +372,8 @@ impl Host {
                         } else if self.subscribed.iter().filter(|t| **t == text).count() == 1 {
                             self.answer_subscription(id, text);
                         } else {
+                            // (Held by the host: the plugin's wait for it is not timed.)
+                            broker::reply(plugin, id, psibase_client_plugin::envelope::HELD, Vec::new());
                             self.held_subs.push((id, text));
                         }
                         continue;
@@ -382,6 +388,14 @@ impl Host {
                             }
                         };
                         self.reads.push(text.clone());
+                        match self.fail_after {
+                            Some(0) => {
+                                self.fail_reads = true;
+                                self.fail_after = None;
+                            }
+                            Some(left) => self.fail_after = Some(left - 1),
+                            None => {}
+                        }
                         if self.fail_reads {
                             (ERROR, failure("lost", "the connection to the node was lost"))
                         } else {
