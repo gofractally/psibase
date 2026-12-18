@@ -18,6 +18,16 @@ pub(super) const ISSUER: AccountNumber = account!("issuer");
 /// the token, so it has a balance record for it.
 pub(super) const FEES: AccountNumber = account!("fees");
 
+/// A transfer's outcome without its number (a transfer answers its
+/// number, `Seq`; these tests look only at whether it went through).
+pub(super) fn moved(
+    result: psibase::ChainResult<psibase::services::tokens::Seq>,
+) -> ChainEmptyResult {
+    ChainEmptyResult {
+        trace: result.trace,
+    }
+}
+
 pub(super) fn assert_error(result: ChainEmptyResult, message: &str) {
     let err = result.trace.error_text().unwrap();
     let contains_error = err.contains(message);
@@ -60,7 +70,7 @@ pub(super) fn send(
     to: AccountNumber,
     amount: u64,
 ) -> ChainEmptyResult {
-    Tokens::push_from(chain, from).transfer(
+    moved(Tokens::push_from(chain, from).transfer(
         token,
         Address::own(from),
         Address::own(to),
@@ -69,7 +79,7 @@ pub(super) fn send(
         vec![],
         psibase::services::tokens::TransferFlags::NONE,
         psibase::services::tokens::Terms::NONE,
-    )
+    ))
 }
 
 /// Buying fuel: `buyer` transfers `amount` into the fuel of `user`. The
@@ -81,7 +91,7 @@ pub(super) fn buy_fuel(
     user: AccountNumber,
     amount: u64,
 ) -> ChainEmptyResult {
-    Tokens::push_from(chain, buyer).transfer(
+    moved(Tokens::push_from(chain, buyer).transfer(
         token,
         Address::own(buyer),
         fuel_address(user, None),
@@ -90,7 +100,7 @@ pub(super) fn buy_fuel(
         vec![],
         psibase::services::tokens::TransferFlags::NONE,
         psibase::services::tokens::Terms::NONE,
-    )
+    ))
 }
 
 pub(super) fn accept(chain: &psibase::Chain, token: TID, account: AccountNumber) {

@@ -6388,13 +6388,14 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
     );
     assert_eq!(tag_of(&moved["fromTag"]), Tag::NONE);
     // A TRANSFER'S NUMBER (`Seq`): its decimal digits in a string in
-    // text, always (every number is above 2^53); its 8 bytes on the wire.
+    // text, always; its 8 bytes on the wire.
     let seq: u64 = moved["seq"]
         .as_str()
         .unwrap_or_else(|| panic!("a number is its digits in a string: {seen}"))
         .parse()
         .unwrap();
-    assert!(seq > 1 << 53, "{seq}");
+    // (Its high half is its block's time; a test chain's clock starts near 1970.)
+    assert!(Seq(seq).seconds() > 0, "{seq}");
     let (as_pql, wire) = pql_answer(
         &chain,
         alice,

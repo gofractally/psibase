@@ -303,7 +303,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // Fuel cannot be taken back out by its owner, nor by whoever paid it in.
     assert_error(
-        Tokens::push_from(&chain, PRODUCER_ACCOUNT).transfer(
+        super::helpers::moved(Tokens::push_from(&chain, PRODUCER_ACCOUNT).transfer(
             token,
             fuel_address(PRODUCER_ACCOUNT, None),
             Address::own(PRODUCER_ACCOUNT),
@@ -312,7 +312,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
             vec![],
             psibase::services::tokens::TransferFlags::NONE,
             psibase::services::tokens::Terms::NONE,
-        ),
+        )),
         "",
     );
 
@@ -588,7 +588,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
 
     // The receiver takes part of what was paid, then the rest. Nobody else can.
     let withdraw = |who: AccountNumber, amount: u64| {
-        Tokens::push_from(&chain, who).transfer(
+        super::helpers::moved(Tokens::push_from(&chain, who).transfer(
             token,
             fees_address(FEES),
             Address::own(who),
@@ -597,7 +597,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
             vec![],
             psibase::services::tokens::TransferFlags::NONE,
             psibase::services::tokens::Terms::NONE,
-        )
+        ))
     };
     assert_error(withdraw(alice, 1), "");
     withdraw(FEES, 1).get()?;
@@ -665,12 +665,17 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     };
     // (What the token service's rows are billed as, in all: the escrow's
     // row is the one that goes when a reserve's escrow is taken whole.)
-    let tokens_rows_bytes = || {
+    // (The address rows are the token service's table 3. A TRANSFER ALSO
+    // WRITES ITS ENTRY IN THE TOKEN SERVICE'S HISTORY LOG, tables 100 to
+    // 104, in the same state: counted apart.)
+    let tokens_table_bytes = |table: u16| {
         super::helpers::rows_bytes(&super::helpers::rows_under(
             &chain,
-            &psio::to_key(&Tokens::SERVICE),
+            &psio::to_key(&(Tokens::SERVICE, table)),
         ))
     };
+    let tokens_rows_bytes = || tokens_table_bytes(3);
+    let tokens_log_bytes = || (100u16..=104).map(tokens_table_bytes).sum::<i64>();
     let mut guess = quote(super::helpers::TRANSACTION_RECORD as u64)?;
     let mut emptied = None;
     for _ in 0..30 {
@@ -679,7 +684,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             .get()?;
         assert!(reserve_row(&chain, alice, "games").is_none());
         top_up(guess)?;
-        let tokens_rows = tokens_rows_bytes();
+        let (tokens_rows, tokens_log) = (tokens_rows_bytes(), tokens_log_bytes());
         let before = super::helpers::records(&chain);
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
@@ -697,12 +702,13 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
                 system_writes(&before, &chain, &billed.trace),
                 super::helpers::stored_after(&billed.trace),
                 tokens_rows - tokens_rows_bytes(),
+                tokens_log_bytes() - tokens_log,
             ));
             break;
         }
         guess -= left;
     }
-    let (writes, after, escrow_row) =
+    let (writes, after, escrow_row, log_rows) =
         emptied.expect("no transaction took exactly what the reserve held");
     // What the reserve's row of fuel is billed as (it is not there now).
     let credit_row = super::helpers::table_row_bytes::<_, crate::tables::tables::CreditTable>(
@@ -713,8 +719,8 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             credit: 0,
         },
     );
-    println!("system writes, reserve used up: {writes:?}, after settlement {after}; the reserve's row is {credit_row} billed bytes, its escrow's row in tokens {escrow_row}");
-    assert!(credit_row > 0 && escrow_row > 0);
+    println!("system writes, reserve used up: {writes:?}, after settlement {after}; the reserve's row is {credit_row} billed bytes, its escrow's row in tokens {escrow_row}, the log rows of the transfer that took it {log_rows}");
+    assert!(credit_row > 0 && escrow_row > 0 && log_rows > 0);
     // Its credit row written and its escrow's row freed by the transfer
     // that took it, both on the system's account while the transaction
     // ran: the net is the difference of the two rows' figures (they were
@@ -723,7 +729,9 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     // settlement, which `Transact` tells for the capacity curve after it
     // (gofractally/psibase#2437: it was three notices of a write, +, -
     // and -).
-    assert_eq!(writes, vec![credit_row - escrow_row]);
+    // (And the log rows of that transfer, which the token service writes
+    // in its own state: the system's too, here.)
+    assert_eq!(writes, vec![credit_row - escrow_row + log_rows]);
     assert_eq!(after, -credit_row);
     assert!(
         reserve_row(&chain, alice, "games").is_none(),
@@ -1498,7 +1506,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
             "token is unfreezable",
         );
         assert_error(
-            issuer_as.transfer(
+            super::helpers::moved(issuer_as.transfer(
                 token,
                 address,
                 Address::own(issuer),
@@ -1507,7 +1515,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
                 vec![],
                 psibase::services::tokens::TransferFlags::NONE,
                 psibase::services::tokens::Terms::NONE,
-            ),
+            )),
             "not authorized",
         );
     }
