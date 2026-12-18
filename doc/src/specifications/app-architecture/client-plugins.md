@@ -2164,3 +2164,9 @@ every legacy plugin call.
   expected to finish the transfer in the other network's own window, which is not a real
   solution. Research and design a browser-native carry flow so cross-network transfers work
   seamlessly in web views without opening a separate network window.
+- **Define legacy migration rules.** Apps migrate one at a time by shipping both the legacy
+  `/plugin.wasm` and the new `/client/client-plugin.wasm` side by side. The one-way rule is
+  that legacy plugins may call new client plugins, but a new client plugin must never call a
+  legacy plugin because legacy plugins block. New work must not copy legacy anti-patterns,
+  including synchronous XHR, raw events relayed to pages, cookie sessions, and redirects for
+  prompts.
