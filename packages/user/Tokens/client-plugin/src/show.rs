@@ -661,23 +661,6 @@ pub fn effect_words(effect: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// Whether a movement touches an account (either of its two places is it).
-pub fn touches(
-    activity: &api::Activity,
-    address: &api::Address,
-    kinds: (u8, u8),
-    tags: (u64, u64),
-) -> bool {
-    let is = |holder: &str, owner: &str, kind: u8, tag: u64| {
-        holder == address.trustee
-            && owner == address.beneficiary
-            && kind == address.kind
-            && tag == address.tag
-    };
-    is(&activity.from_holder, &activity.from_owner, kinds.0, tags.0)
-        || is(&activity.to_holder, &activity.to_owner, kinds.1, tags.1)
-}
-
 /// An activity as its row.
 pub fn activity_row(activity: api::Activity, token: &api::TokenInfo, me: &str) -> api::ActivityRow {
     let name = name_of(token);

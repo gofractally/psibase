@@ -1620,10 +1620,11 @@ for those members to see them. Checked against the chain tests of
 (`history_of_one_token_is_only_that_token_and_pages_by_number_newest_first`,
 `every_party_of_a_move_between_two_escrows_finds_it_in_its_history_in_order`).
 
-To read only bob's own balance in token 3, add the address: `history(user: "bob",
-tokenId: 3, address: {trustee: "bob", beneficiary: "bob", kind: 0, tag: "0"}, last: 2)`.
-With a filter one request reads at most 512 entries, so a page may be short or empty with
-`hasPreviousPage` true: go on from `endCursor`.
+`history` takes no filter. To show only the movements of bob's own balance in token 3,
+read `history(user: "bob", tokenId: 3, ...)` and keep the entries whose `from` or `to` is
+`{bob, bob, 0, 0}`: the page may then show fewer rows than it has; go on from `endCursor`
+while `hasPreviousPage` is true. The wallet's Details view of a row and its Activity view
+do exactly this.
 
 **4. One transfer by its number.** A transfer action returns its number. Its entry, with
 the memo and the data, is read back by it:
@@ -3646,11 +3647,13 @@ left out by a filter: give it as the next `before` (or `after`).
 
 - A page has at most 100 entries, and each list form takes at most 100 keys
   (`MAX_IDS`, `lib.rs:43`).
-- A page of `history` with a filter (`address`, or `withoutTrustee` with `withoutKind`)
-  reads at most 512 entries of the account's list in one request (`SCAN_BUDGET`,
-  `lib.rs`). The entries that do not pass are left out, so such a page may be short, or
-  empty, with "more" true: the next request goes on from `endCursor`. Nothing is refused
-  for size. Without a filter a page costs exactly its rows.
+- `history` and `tokenHistory` take no filter: a page is one range of an index and costs
+  exactly its rows. A view that shows less (one address's movements, the Activity without
+  the billing service's use of the account's fuel) leaves the rest out of the pages it
+  reads, and may show fewer rows than a page has.
+- One call of `transfersIn` reads at most 512 entries of the party's list
+  (`SCAN_BUDGET`, `lib.rs`) while it leaves out the entries that are no transfers, so its
+  page may be short with `more` true.
 - The pql door applies the default limits of the query engine to each query (query size
   and response size; `rust/psibase/src/serve_http.rs:308`). Their values: not established
   (see *Not established*).
@@ -4278,9 +4281,8 @@ Source: `packages/user/Tokens/query-service/src/lib.rs` (`transfers`)
 
 ##### history (query)
 
-`history(user: AccountNumber!, tokenId: TokenId, address: Address, withoutTrustee:
-AccountNumber, withoutKind: Kind, last: Int, before: Seq, first: Int, after: Seq):
-ActivityConnectionBySeq`
+`history(user: AccountNumber!, tokenId: TokenId, last: Int, before: Seq, first: Int,
+after: Seq): ActivityConnectionBySeq`
 
 The history of `user`: the entries of the log that name the account.
 
@@ -4296,54 +4298,38 @@ balance row.) The log keeps an entry 18 months.
 |---|---|
 | `user` | The account. It has to be the asker |
 | `tokenId` | Absent: every token. Given: that token only (read from the list by account and token) |
-| `address` | Only the movements in and out of this one address of `tokenId`, and its sweep. An `Address`: in text `{trustee: "alice", beneficiary: "bob", kind: 16, tag: "0"}`, all four members. `user` has to be its trustee or its beneficiary, and `tokenId` is required |
-| `withoutTrustee`, `withoutKind` | Both given: leave out that trustee's own use. See below |
 | `last`, `before` | The newest entries, before a cursor. With neither `first` nor `last`: the newest 50 |
 | `first`, `after` | The oldest entries first, after a cursor |
 
-`withoutTrustee` and `withoutKind` exist for networks that bill. There, every
-transaction an account sends takes its price out of what the account prepaid with the
-billing service: one more movement for each thing the account does. With the billing
-service as `withoutTrustee` and its kind as `withoutKind`, those movements are left out.
-What `user` paid in itself and took out itself is always there. Left out exactly: a
-movement out of `{withoutTrustee, user, withoutKind}` that did not go to `user`'s own
-balance; and a movement into it out of the trustee's own balance (`is_held_use`,
-`lib.rs`). Given only one of the two arguments, nothing is left out.
+**No filter.** The field has no argument that names an address, a trustee or a kind: a
+page is one range of the account's list (or of its list of one token) and costs exactly
+its rows. What a view shows less of, it leaves out of the pages it reads:
 
-To read one address:
+| View | What it reads | What it keeps of a page |
+|---|---|---|
+| A row's Details (one address) | `history(user, tokenId, ...)` | The entries whose `from` or `to` is that address |
+| Activity, without fuel use | `history(user, ...)` | Everything but what the billing service did by itself with the user's fuel: a movement out of `{vserver, user, 31}` that did not go to the user's own balance, and one into it out of the billing service's own balance |
+| The first fuel | `history(user, tokenId, first: 100)` | The first entry into `{vserver, user, 31}` |
 
-| To read | `address` |
-|---|---|
-| The user's own balance | `{user, user, 0, 0}` |
-| A pocket the user named | `{user, user, kind, tag}` |
-| What an app holds for the user | `{app, user, kind, tag}` |
-| What a trustee holds for one account (the trustee asks) | `{user, account, kind, tag}` |
-
-(The two entries of a transfer that waited need no address: the entry that ended it has
-the one that sent it as `waited`, and a waiting row has it as `AddressRow.transfer`.)
-
-**A filter has a budget.** `address` and `withoutTrustee` have no index of their own: the
-account's entries (of the token, where one is given) are read in order and those that do
-not pass are left out. One request reads at most 512 entries. A page may therefore be
-short, or empty, with "more" true; the next request goes on from `endCursor`. Nothing is
-refused for size.
+Such a view can show fewer rows than the page has, or none, and goes on from `endCursor`.
+(The two entries of a transfer that waited need no reading by address: the entry that
+ended it has the one that sent it as `waited`, and a waiting row has it as
+`AddressRow.transfer`.)
 
 **Answered:** `user` itself. **Refused:**
 
 - anybody else, and a request with no asker: "permission denied: '<user>' must authorize
   your app to make this query. Send it through `tokens:plugin/authorized::graphql`."
 - both `first` and `last`: "give `first` or `last`, not both"
-- an address `user` is no party of: "permission denied: an account's activity is told to
-  its trustee and to its beneficiary; `user` has to be one of the two"
-- an address with no `tokenId`: "an account's activity is of one token: give `tokenId`"
-- a cursor, a `tag` or a `kind` that is not a value of its type (text that is no number,
-  hex, a name, a sign, a leading zero): the query does not compile, and is refused before
-  anything is read
+- an argument the field does not have (`address`, `withoutTrustee`, `withoutKind`): the
+  query does not compile
+- a cursor that is not a value of its type (text that is no number, hex, a name, a sign,
+  a leading zero): the query does not compile, and is refused before anything is read
 
 **Order and paging:** edges are in the order read: newest first for `last` (and with
 neither), oldest first for `first`. At most 100 a page. A cursor is the entry's number
 (`Seq`). `hasPreviousPage` is told for `last`, `hasNextPage` for `first`. `endCursor` is
-the number of the last entry read, whether it is in the page or was left out by a filter.
+the number of the last entry of the page.
 
 **Result:** each node is an [Activity](#activity-query-type).
 
@@ -4352,7 +4338,7 @@ See also: `transfer`, `tokenHistory`, the actions `transfersOf` and `transfersIn
 Source: `packages/user/Tokens/query-service/src/lib.rs` (`history`, `page_of`,
 `activity_connection`, `SCAN_BUDGET`); tests `service/src/history_tests.rs`
 (`history_of_one_token_is_only_that_token_and_pages_by_number_newest_first`,
-`a_filtered_history_says_where_it_stopped`)
+`history_takes_no_filter`)
 
 #### Actions of the query service
 
@@ -4367,7 +4353,7 @@ whose base account is the account asked about asks as that account.
 |---|---|---|
 | `heldBy` | The display index of what a trustee holds (written for queries) | While a query is being served; not in a transaction |
 | `transfersOf` | Log entries by their numbers | The token service's main state: the source's comment says while a query is served or in a transaction (no test calls it from a transaction) |
-| `transfersIn` | A range of a party's log entries | The same |
+| `transfersIn` | A range of a party's log entries, newest first | The same |
 
 **Who may call `heldBy`:** the account `trustee` itself, or one of its sub-accounts. A
 `trustee` that is itself a sub-account is refused whoever asks. Everybody else is
@@ -4473,44 +4459,48 @@ Source: `packages/user/Tokens/query-service/src/lib.rs` (`transfersOf`, `Transfe
 ##### transfersIn (query service)
 
 `transfersIn(party: AccountNumber, token_id: Option<u32>, counterparty:
-Option<AccountNumber>, kind: Option<Kind>, tag_prefix: Option<u32>, after: Seq,
-limit: u32) -> TransferPage`
+Option<AccountNumber>, before: Seq, limit: u32) -> TransferPage`
 
-A range of a party's own transfers, ascending by number.
+A range of a party's own transfers, newest first.
 
-The transfers `party` is a party of whose numbers are after `after`, read from the party's
-own list in the history log, which reaches back 18 months. A service keeps no list of its
-transfers' numbers. A number's high half is its block's time in seconds, so "since a time"
-is `after = seconds << 32`.
+The transfers `party` is a party of whose numbers are before `before`, descending by
+number, read backwards from the party's own list in the history log, which reaches back 18
+months. A service keeps no list of its transfers' numbers. A number's high half is its
+block's time in seconds, so "before a time" is `before = seconds << 32`.
 
 | Argument | Meaning |
 |---|---|
 | `party` | The account whose transfers are read. The caller must be it or a sub-account of it |
-| `token_id` | Absent: every token. Given: that token only |
-| `counterparty` | Only the transfers between an address of `party` and an address of this account (one address names the party, the other the counterparty) |
-| `kind`, `tag_prefix` | Only the transfers in or out of an address of `party` of this kind and, with `tag_prefix`, whose tag's upper 32 bits are these. `tag_prefix` does nothing without `kind` |
-| `after` | Only transfers with a greater number. `Seq::NONE` (0) for the start |
+| `token_id` | Absent: every token. Given: that token only (its own index: no scan) |
+| `counterparty` | Only the transfers between `party` and this account. NOT ANSWERED YET: see below |
+| `before` | Only transfers with a smaller number. `Seq::NONE` (0) for the newest |
 | `limit` | The most transfers wanted. Above 100 it is 100 |
 
 **Result:** a `TransferPage`.
 
 | Member | Meaning |
 |---|---|
-| `transfers` | The transfers that pass, ascending, at most `limit`, each a `TransferRecord` with both full addresses |
-| `last` | The number of the last entry READ, answered or left out: the `after` of the next call. 0 where nothing was read |
-| `more` | `true` where the party has entries after `last` |
+| `transfers` | The transfers, newest first, at most `limit`, each a `TransferRecord` with both full addresses (`from` and `to`, with kind and tag), its memo and its data |
+| `last` | The number of the last entry READ, answered or left out: the `before` of the next call. 0 where nothing was read |
+| `more` | `true` where the party has entries before `last` |
 
-**Cost.** `token_id` is read from the index by account and token: no scan. `counterparty`,
-`kind` and `tag_prefix` have no index: the party's entries are read in order and those
-that do not pass are left out, at most 512 entries a call. A page may therefore be short,
-or empty, with `more` true: the next call goes on from `last`. The party's list also holds
-entries that are no transfers (changes of tokens it issues, sweeps), left out the same
-way.
+**A counterparty is refused, not scanned.** Reading one account's transfers out of all of
+a party's needs the party's counterparty index, which the party would turn on for itself.
+That opt-in is not built. Until it is, every call that names a counterparty aborts with
+"<party> has not turned on its counterparty index", whoever the party is; nothing is read
+in its place. There is no filter by an address's kind or tag.
 
-**Refusals** (the action aborts): the words above.
+**Cost.** A page is one range of the party's list, or of its list of one token. The
+party's list also holds entries that are no transfers (changes of tokens it issues,
+sweeps): they are read and left out, at most 512 entries a call (`SCAN_BUDGET`), so a page
+may be short with `more` true; the next call goes on from `last`.
 
-Source: `packages/user/Tokens/query-service/src/lib.rs` (`transfersIn`, `range_filter`,
-`TransferPage`)
+**Refusals** (the action aborts): the caller is not `party` or one of its sub-accounts
+("permission denied: a party's transfers are read by the party and its own sub-accounts");
+a counterparty is named ("<party> has not turned on its counterparty index").
+
+Source: `packages/user/Tokens/query-service/src/lib.rs` (`transfersIn`, `page_of`,
+`TransferPage`, `NO_COUNTERPARTY_INDEX`)
 
 ##### HTTP routes (query service)
 
@@ -4896,7 +4886,7 @@ form* (a query sent as pql is answered in PSSZ).
 | `Day` | The number (`20804`): days since 1 January 1970 | 4 bytes | `TokenStats.day` |
 | `Precision` | The number, 0 to 8 | 1 byte | `Token.precision` |
 | `Tag` | Decimal digits in a string, always (`"0"` for none, `"17293822569102704647"`): no sign, no leading zero; never hex, never a name | 8 bytes | `AddressRow.tag`; the `tag` argument of `address`; in an `Address` |
-| `Kind` | A number, 0 to 255 | 1 byte | `AddressRow.kind`; the `kind` arguments; `withoutKind`; in an `Address` |
+| `Kind` | A number, 0 to 255 | 1 byte | `AddressRow.kind`; the `kind` arguments; in an `Address` |
 | `KindName` | `"none"`, `"waiting"`, `"unissued"`, `"retired"` | Its number, 0 to 3 | `AddressRow.kindName` |
 | `Terms` | A number (bits) | 1 byte | `AddressRow.terms`, the answer of `offer` |
 | `Orders` | A number (bits) | 1 byte | `AddressRow.orders` |
@@ -4907,7 +4897,7 @@ form* (a query sent as pql is answered in PSSZ).
 | `TransferData` | The bytes as JSON writes bytes: a list of numbers from the node's text door, hex digits in psio's interoperable JSON | The bytes | `Transfer.data` |
 | `TokenName` | The name's text (`"usd-savings"`); a text that is no name is refused | 8 bytes | `Token.name`, the argument of `tokenByName`; in an `IssuerName` |
 | `ContentId` | The content id's text, 59 characters | 36 bytes | `Token.icon` |
-| `Address` | The object `{trustee, beneficiary, kind, tag}` | 25 bytes | The `keys` of `addresses`; the `address` of `history`; `Transfer.from`, `Transfer.to`, `Swept.address` |
+| `Address` | The object `{trustee, beneficiary, kind, tag}` | 25 bytes | The `keys` of `addresses`; `Transfer.from`, `Transfer.to`, `Swept.address` |
 | `IssuerName` | The object `{issuer, name}` | 16 bytes | The `names` of `tokensByName` |
 | a time (its name begins with `DateTime`) | RFC 3339 text ending in `Z` | Whole seconds since 1970, 4 bytes, for `Token.cancelled` and for a block's time | `Token.cancelled`; `Transfer.time`, `TokenChange.time`, `Swept.time` |
 
@@ -5725,10 +5715,12 @@ Connection<ActivityRow>`
 
 The user's movements as sentences, newest first.
 
-Each row has a title ("Sent to @bob"), the memo, the figure with its sign, and the time. With
-`address`, or with the fuel's own use left out, the service reads the account's entries and
-leaves out those that do not pass, at most 512 a request, so a page may be short or empty
-and still have a next page.
+Each row has a title ("Sent to @bob"), the memo, the figure with its sign, and the time. The
+service is asked for the user's history with no filter (of the token, where one is named).
+With `address`, the plugin keeps the movements in and out of that address; with the fuel's
+own use left out, it drops what the billing service did by itself with the user's fuel. So
+a page can show fewer rows than were asked for, or none, and still have a next page: it
+goes on from the last entry the service read.
 
 - Arguments: `token` one token, or 0 for all; `address` one address, or none for everything;
   `fuel_use` true includes what the user's own fuel was used for; `page` with `first` and `after`.
@@ -7663,9 +7655,11 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2978`;
 The first fuel the signed-in account was given, for the network's resource app.
 
 It is the oldest movement into what the resource service holds for the account, read from the
-history log (`history` with that `address` and `first: 1`). The answer is the amount in the
-token's smallest unit, as digits; empty where none is found: the log keeps an entry 18
-months, and one request reads at most 512 of the account's oldest entries of the token. The address is the resource app's own (it is its trustee), so
+history log: the account's history of the token is asked oldest first, one page
+(`history(user, tokenId, first: 100)`), and the first entry of it that is into the fuel
+address is taken. The answer is the amount in the token's smallest unit, as digits; empty
+where none is found: the log keeps an entry 18 months, and an account whose first fuel is
+not among its first 100 entries of the token is answered none. The address is the resource app's own (it is its trustee), so
 its plugin is answered whichever page began the chain of calls, with no grant: the read is made
 with the calling app as the trustee.
 
@@ -8509,7 +8503,7 @@ The limits of the service and of the wallet's plugin, as constants of the source
 | `LOG_RETENTION_SECONDS` | 47,347,200 | How long the history log keeps an entry: 548 days (18 months), in seconds |
 | `PRUNE_PER_ENTRY` | 2 | How many expired entries each new log entry removes |
 | `MAX_CLEAN` | 64 | Most entries one `cleanLog` removes |
-| `SCAN_BUDGET` | 512 | Most log entries one request of a filtered history (or one `transfersIn`) reads (query service) |
+| `SCAN_BUDGET` | 512 | Most log entries one call of `transfersIn` reads while it leaves out a party's entries that are no transfers (query service) |
 
 Source: `core/src/lib.rs:59`, `core/src/lib.rs:272`, `service/src/lib.rs:258`,
 `core/src/name.rs:32`
@@ -11492,6 +11486,7 @@ the query service gained with the history log:
 | "permission denied: a transfer is read by the accounts of its two addresses, and by the issuer of a token created to let its issuer see all" | The asker is no party of the transfer of that number | `transfer`, `transfers` |
 | "this token keeps no history for its issuer: its issuer turns that on with setHistory" | The token's setting 8 is off | `tokenHistory` |
 | "permission denied: a party's transfers are read by the party and its own sub-accounts" | The caller is not `party` or one of its sub-accounts | `transfersOf`, `transfersIn` |
+| "<party> has not turned on its counterparty index" | A counterparty was named. Refused for every party today: the opt-in is not built, and nothing is scanned in its place | `transfersIn` |
 | "at most 100 transfers per query" | More than 100 numbers | `transfers`, `transfersOf` |
 
 Source: `core/src/lib.rs:341`; test `core/src/lib.rs:416`
@@ -11594,9 +11589,13 @@ above; where a chapter says "not established", the point is listed here.
 23. **`transfersOf` and `transfersIn` inside a transaction.** The source's comment says
     they may be called "while a query is served or in a transaction" (they read rows of
     the main state). No test calls them from a transaction.
-24. **The filters of `transfersIn` have no index.** `counterparty`, `kind` and
-    `tag_prefix` are applied to the entries read, 512 a call. An index for either would
-    add billed bytes to every transfer and is not built.
+24. **`transfersIn` with a counterparty is refused for everybody.** No query is answered
+    by going through a party's entries, so a counterparty needs an index the party turns
+    on for itself. Neither the opt-in nor the index is built; the call aborts with
+    "<party> has not turned on its counterparty index".
+25. **`history` has no filter.** One address's movements (a row's Details) and the
+    Activity without fuel use are kept by the view from the pages it reads; such a view
+    can show fewer rows per page. Nothing is added per transfer for them.
 
 ### 7.2 The query service
 
@@ -11792,7 +11791,7 @@ describe these as they are.
 | The log's rows and its indexes written by an index service (a sub-account of `tokens`, gofractally/psibase#2405) in place of the transfer itself, which moves the work to a background thread and the rows out of the main state. Today (phase 1) they are in the main state and are billed to the transfer's payer | Decided; not built |
 | The UI events declared and bounded: a `tokens-events` crate under `#[psibase::ui_events]`, each event's size bounded (the largest, `Transferred`, at 425 bytes), in place of the hand packing of `core/src/events.rs` | Designed; not built in step 3 |
 | `headBlock` removed from the query schema, once the wallet's snapshot queries no longer ask for it | Stated in the source's comment; not built |
-| An index for the filters of `transfersIn` (by counterparty; by the party's own kind and tag), which would add billed bytes to every transfer | Not decided |
+| The counterparty read of `transfersIn`: a party's opt-in and what it reads (an index, or links from each record to the pair's previous one) | Not decided; refused until built |
 
 **Types and storage:**
 

@@ -89,7 +89,7 @@ Under its number each transfer has one entry in the history log (`core/src/log.r
 
 The rows are in the service's main state, written by the transfer (phase 1 of gofractally/psibase#2582; phase 2 moves them to an index service). A transfer between two own balances with no memo and no data writes 5 rows of 211 bytes, billed to the transaction's payer as 316. An entry is kept 18 months (548 days): each new entry removes up to two expired ones, and `cleanLog(n)`, which anyone may call, up to 64 more; the bytes freed are credited to the transaction that removes them. A waiting transfer older than that keeps its row and its funds and loses its memo.
 
-The query service reads the log: `transfer(user, seq)`, `transfers(user, seqs)`, `history`, `tokenHistory`, and for a party's own services the actions `transfersOf(party, seqs)` and `transfersIn(party, ...)`. A transfer is read by its parties, and by the issuer of a token that lets its issuer see all; nobody else.
+The query service reads the log: `transfer(user, seq)`, `transfers(user, seqs)`, `history`, `tokenHistory`, and for a party's own services the actions `transfersOf(party, seqs)` and `transfersIn(party, token_id, counterparty, before, limit)` (newest first; a counterparty is refused until the party's counterparty index exists). `history` takes no filter: a row's Details and the Activity view keep what they show from the pages they read, and can show fewer rows per page. A transfer is read by its parties, and by the issuer of a token that lets its issuer see all; nobody else.
 
 ## Layout
 

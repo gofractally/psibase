@@ -173,7 +173,7 @@ four tests of the view (`a_view_*`).
   `history_is_the_only_writer_of_the_log` (a source test),
   `every_party_of_a_move_between_two_escrows_finds_it_in_its_history_in_order`,
   `history_of_one_token_is_only_that_token_and_pages_by_number_newest_first`,
-  `a_filtered_history_says_where_it_stopped`,
+  `history_takes_no_filter`,
   `the_issuer_reads_token_history_only_while_opted_in_and_only_from_then`,
   `a_non_party_is_refused_a_transfer_by_its_number_and_a_sees_all_issuer_is_not`,
   `a_waiting_rows_memo_is_read_by_its_tag_and_a_claim_names_the_transfer_that_waited`,

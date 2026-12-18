@@ -1425,9 +1425,10 @@ const cliAccount = (name) => cli.account(name);
         if (await held(page).getByRole("button", { name: /Withdraw|Take back|Claim/ }).count()) throw new Error("there is a button for what B may not take");
         // Memo and data are in no row of an address: the transfer that
         // opened the escrow carries them in its entry of the history log,
-        // which the service gives B, the bytes as they were sent, by the
-        // escrow's address.
-        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, address: {trustee: "${custodian}", beneficiary: "${B}", kind: ${LOCKED}, tag: "0"}) { edges { node { transfer { to data } } } } }`, await b.context.cookies(`${APP}/`));
+        // which the service gives B, the bytes as they were sent, in B's
+        // history of the token (the service takes no filter: every
+        // entry of the page is looked at here).
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}) { edges { node { transfer { to data } } } } }`, await b.context.cookies(`${APP}/`));
         // (A transfer's data in an answer written as text: the list of its bytes' numbers.)
         const carried = JSON.stringify(ORDER_PJSON.match(/../g).map((pair) => parseInt(pair, 16)));
         let stored = [];

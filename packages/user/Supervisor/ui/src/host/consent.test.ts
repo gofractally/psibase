@@ -896,7 +896,7 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         expect(await readAutoFill("alice", ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
         expect(asked).toEqual([
             "vserver query { getBillingConfig { enabled token } }",
-            'tokens query { history(address: {trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0"}, user: "alice", first: 1, tokenId: 1) { edges { node { transfer { tokenId to amount } } } } }',
+            'tokens query { history(user: "alice", tokenId: 1, first: 100) { edges { node { transfer { tokenId to amount } } } } }',
         ]);
         expect(wholeUnits("0")).toBe(0n);
         expect(wholeUnits("18446744073709551615")).toBe(2n ** 64n - 1n);
@@ -929,6 +929,13 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
             const read = await readAutoFill("alice", node({ first: first({ amount: written }) }).ask, kept(null));
             expect(!read.ok && read.why, String(written)).toMatch(/not a whole number of the billing token's smallest unit/);
         }
+    });
+    it("THE FIRST FUEL IS THE FIRST ENTRY OF THE PAGE THAT IS INTO THE FUEL: other movements of the token before it, and a later purchase after it, are not it", async () => {
+        const into = (amount: string, to: Record<string, unknown> = {}) => ({ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0", ...to }, amount } } });
+        const page = {
+            data: { history: { edges: [into("5", { trustee: "alice", kind: 0 }), { node: { transfer: null } }, into("1000000"), into("77")] } },
+        };
+        expect(await readAutoFill("alice", node({ first: page }).ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
     });
     it("a history with no movement into THIS account's fuel is no first fuel: there is nothing to fill to", async () => {
         // (And an entry that is no transfer at all: a change of a token, a sweep.)

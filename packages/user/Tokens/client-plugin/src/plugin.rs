@@ -1429,22 +1429,16 @@ async fn readers_app() -> Result<String> {
     }
 }
 
-/// The two places of a movement beyond their accounts: their types and tags.
-type Places = BTreeMap<String, ((u8, u8), (u64, u64))>;
-
 /// A page of the user's history, newest first, with the tokens it
-/// mentions and each row's places (by cursor). `fuel_use`: with what the
-/// user's own fuel was used for.
+/// mentions. `fuel_use`: with what the user's own fuel was used for.
+/// `of`: only the movements in and out of this one address (kept from
+/// the page read: the page may show fewer rows than it has).
 async fn history_page(
     token: u32,
     page: Page,
     fuel_use: bool,
     of: Option<&api::Address>,
-) -> Result<(
-    Connection<api::Activity>,
-    BTreeMap<u32, api::TokenInfo>,
-    Places,
-)> {
+) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)> {
     history_page_of(token, page, fuel_use, of, false).await
 }
 
@@ -1456,11 +1450,7 @@ async fn history_page_of(
     fuel_use: bool,
     of: Option<&api::Address>,
     whole_token: bool,
-) -> Result<(
-    Connection<api::Activity>,
-    BTreeMap<u32, api::TokenInfo>,
-    Places,
-)> {
+) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>)> {
     {
         let (size, forward) = page.size()?;
         if !forward {
@@ -1512,29 +1502,6 @@ async fn history_page_of(
             // (A client without that service: the plain read.)
             Err(_) => (host::query(query).await?, None),
         };
-        // Each row's types and tags, by its cursor (`logic` reads the rest).
-        let mut places = Places::new();
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&answer) {
-            let root = if whole_token {
-                "tokenHistory"
-            } else {
-                "history"
-            };
-            for edge in json["data"][root]["edges"].as_array().into_iter().flatten() {
-                let cursor = match &edge["cursor"] {
-                    serde_json::Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                };
-                // (An entry that is no movement of funds is no line.)
-                let node = &edge["node"]["transfer"];
-                let tag = |side: &str| logic::number_64_of(&node[side]["tag"]);
-                let kind = |side: &str| node[side]["kind"].as_u64().unwrap_or(0) as u8;
-                places.insert(
-                    cursor,
-                    ((kind("from"), kind("to")), (tag("from"), tag("to"))),
-                );
-            }
-        }
         let raw = logic::history_from_json(&answer)?;
         // WHAT THIS VIEW SHOWS OF THE PAGE: one address's movements (all
         // of them, the fuel's own included), or everything but what the
@@ -1596,7 +1563,7 @@ async fn history_page_of(
             edges,
             block: data.block,
         };
-        Ok((rows, tokens, places))
+        Ok((rows, tokens))
     }
 }
 
@@ -2309,30 +2276,17 @@ impl ApiHandler for Tokens {
     ) -> Result<Connection<api::ActivityRow>> {
         own_view_only()?;
         let user = host::user();
-        // One account's, of one token: the service answers the movements
-        // in and out of that address (`history(address: ..)`); what it
-        // refuses is refused here. Of all tokens at once (the service's
-        // filter is of one token): a page of the whole history, of which
-        // the rows that touch the account are kept, so that a page may be
-        // short or empty with more to follow.
-        let (rows, tokens, places) = match (&address, token) {
-            (Some(address), 1..) => history_page(token, page, fuel_use, Some(address)).await?,
-            _ => history_page(token, page, fuel_use, None).await?,
-        };
+        // The user's history (of the token, where one is named), of which
+        // one account's view keeps the movements in and out of that
+        // address: a page may show fewer rows than it has, or none, with
+        // more to follow.
+        let (rows, tokens) = history_page(token, page, fuel_use, address.as_ref()).await?;
         let mut out = Connection {
             edges: Vec::new(),
             page_info: rows.page_info,
             block: rows.block,
         };
         for edge in rows.edges {
-            // One account's: the rows of this page that touch it, so a
-            // page may be short.
-            if let Some(address) = &address {
-                let (kinds, tags) = places.get(&edge.cursor).cloned().unwrap_or_default();
-                if !show::touches(&edge.node, address, kinds, tags) {
-                    continue;
-                }
-            }
             let info = tokens
                 .get(&edge.node.token_id)
                 .cloned()
