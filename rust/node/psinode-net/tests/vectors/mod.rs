@@ -11,54 +11,14 @@ pub mod bls;
 use psibase::{sha256, AccountNumber, Checksum256, Claim, SignedBlock};
 use psinode_net::*;
 
-// These five numbers are part of the signed December 9 capture. Never
-// re-encode a captured signer using today's model. Only the fixture readers
-// use this table, which can go away when the capture is replaced.
-const CAPTURED_ACCOUNTS: [(&str, u64); 5] = [
-    ("a", 0x0498_1ee2_fdb9_5b00),
-    ("b", 0x050d_bb93_4a4b_e400),
-    ("c", 0x0583_5843_96de_6d00),
-    ("d", 0x05f8_f4f3_e370_f600),
-    ("verify-k1", 0x0e70_0e81_4705_fc00),
-];
-
+/// The account of a name the vector file gives as text
 pub fn captured_account(label: &str) -> AccountNumber {
-    let (_, id) = CAPTURED_ACCOUNTS
-        .iter()
-        .find(|(name, _)| *name == label)
-        .expect("unknown account in the peer capture");
-    AccountNumber::new(*id)
+    label.parse().expect("an account name in the peer vectors")
 }
 
+/// The text the vector file gives for an account
 pub fn captured_label(id: AccountNumber) -> String {
-    CAPTURED_ACCOUNTS
-        .iter()
-        .find(|(_, n)| *n == id.value)
-        .map_or_else(|| id.to_string(), |(label, _)| (*label).to_owned())
-}
-
-// Only the labels in the old diagnostic text have changed. Compare the
-// full log using today's rendering. The separate field comparison still
-// distinguishes every captured producer, even for unprintable numbers.
-pub fn rendered_capture_log(log: &str) -> String {
-    let mut result = log.to_owned();
-    for (prefix, label) in [
-        ("leader=", "a"),
-        ("producer=", "a"),
-        ("producer=", "b"),
-        ("follower=", "b"),
-        ("candidate=", "a"),
-        ("voter=", "c"),
-        ("seqno request: ", "d"),
-        ("route update: ", "a"),
-        ("to ", "a"),
-    ] {
-        result = result.replace(
-            &format!("{prefix}{label}"),
-            &format!("{prefix}{}", captured_account(label)),
-        );
-    }
-    result
+    id.to_string()
 }
 
 pub fn path() -> std::path::PathBuf {

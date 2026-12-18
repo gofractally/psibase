@@ -87,7 +87,7 @@ fn frames() -> Vec<FrameVector> {
             enveloped: v["enveloped"].as_bool().unwrap(),
             signed: v["signed"].as_bool().unwrap(),
             frame: bytes(v, "frame"),
-            log: vectors::rendered_capture_log(text(v, "log")),
+            log: text(v, "log").to_owned(),
             fields: v["fields"].clone(),
             signature: v.get("signature").map(|_| bytes(v, "signature")),
         })

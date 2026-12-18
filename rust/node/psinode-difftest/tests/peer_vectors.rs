@@ -5,8 +5,8 @@
 //! What the file holds comes from two places:
 //!
 //! * the `frame` entries marked `captured`: frames a node sent (the Rust
-//!   node, 2026-12-09; a C++ psinode 0.29.0 before the block header
-//!   changed). Their `message`, `enveloped`, `frame` and `log` members are the
+//!   node, 2026-12-18, with the long names coding of account numbers).
+//!   Their `message`, `enveloped`, `frame` and `log` members are the
 //!   input and are never rewritten; everything else of the file is derived
 //!   from them here;
 //! * the stored cluster capture of this crate (`fixtures/cluster`), for the
@@ -106,7 +106,7 @@ fn frame_vectors(seeds: &[serde_json::Value], out: &mut Vec<J>) {
             "{}",
             name
         );
-        assert_eq!(decoded.log, vectors::rendered_capture_log(log), "{}", name);
+        assert_eq!(decoded.log, log, "{}", name);
         assert_eq!(decoded.encoded, frame, "{}", name);
         let mut entry = vec![
             ("name", J::str(name.clone())),

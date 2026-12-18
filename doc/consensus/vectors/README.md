@@ -39,8 +39,7 @@ implementations.
 ## `peer-messages.json`
 
 One JSON array of objects. Every object has a `name` (its own), a `kind` and
-a `source`: `captured` (bytes a node sent: the Rust node on 2026-12-09, since the
-block header has `trxHash` and `previousDelta`; a C++ psinode 0.29.0 before; possibly followed by
+a `source`: `captured` (bytes a node sent: the Rust node on 2026-12-18; possibly followed by
 where in the stored capture) or `constructed` (built by the generator from
 fixed values; none today). Bytes and checksums are lower-case hex, account
 names are text, 64-bit integers are decimal text, smaller integers are JSON
@@ -284,13 +283,15 @@ cd rust/node
 PSIBASE_WRITE_PEER_VECTORS=1 cargo test --offline --locked --release -p psinode-difftest --test peer_vectors
 ```
 
-The December 9 capture predates the account number change. Its signed bytes
-pin the original numbers of `a`, `b`, `c`, `d` and `verify-k1`. The C++ and
-Rust test readers keep those five label-to-number pairs locally. They check
-the captured IDs and signatures and render the expected account tokens in
-the log with the current formatter. Newly generated examples use the current
-codec. Retire the two test tables when replacing this capture. Never rewrite
-the signed frames to make their diagnostic text match.
+The captured frames are of the Rust node on 2026-12-18, with the long
+names coding of account numbers: the smallest frame of each message type of
+a cluster capture (`p2p-dump samples <capture>/cluster/*.p2pcap`; the plain
+`BlockMessage` is of the single scenario, where a tap asks for no
+compression), put in as `frame` and `log`. The cluster's producers are the
+accounts `e`, `a`, `d`, `c`: the roles a, b, c, d of the capture's script in
+the order of their numbers (`rust/node/psinode-difftest/capture/capture_chain.py`).
+The readers need no table of account numbers. Never rewrite the signed
+frames to make their diagnostic text match.
 
 Without the variable the same test fails when the file is not what it would
 write. Then run both readers:
