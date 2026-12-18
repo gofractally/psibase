@@ -16,8 +16,9 @@
 
 use crate::events::{Audience, Event};
 use crate::ledger::{claimable, Addr, Ask, Ledger, Reply, Row, Token, Totals};
+use crate::log::{self, Change, Entry, Seq};
 use crate::name::TokenName;
-use crate::stats::{self, Stats};
+use crate::stats::{self, DayTotals, Stats};
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Handle, Holder, Result,
     State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
@@ -35,6 +36,38 @@ pub enum SweepItem {
     /// The token's record, its totals and its icon: when no funds of the
     /// token are left.
     Record,
+}
+
+/// WHAT AN ACTION ANSWERS ([`execute`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Done {
+    /// Nothing to say: also a proxied transfer the issuer's service did in
+    /// the built-in's place (nothing moved here, so it has no number).
+    Nothing,
+    /// The number of the token created.
+    Token(Tid),
+    /// THE NUMBER OF THE TRANSFER (`log::Seq`): its id, the key of its log
+    /// entry and, where it waits, the tag of the address it waits at.
+    Transfer(Seq),
+    /// How many expired log entries `CleanLog` removed.
+    Cleaned(u32),
+}
+
+impl Done {
+    /// The token's number, of an action that created one.
+    pub const fn token(self) -> Option<Tid> {
+        match self {
+            Done::Token(id) => Some(id),
+            _ => None,
+        }
+    }
+    /// The transfer's number, of an action that moved funds here.
+    pub const fn transfer(self) -> Option<Seq> {
+        match self {
+            Done::Transfer(seq) => Some(seq),
+            _ => None,
+        }
+    }
 }
 
 /// HOW AN ACTION THAT CAN BE PROXIED IS RUN.
@@ -229,6 +262,14 @@ pub enum Action {
         memo: String,
         data: Vec<u8>,
     },
+    /// THE ISSUER'S LIST OF EVERY TRANSFER OF ITS TOKEN, turned on or off
+    /// (`token_flag::KEEPS_HISTORY`). Issuer only, and only for a token
+    /// created to let its issuer see all. Entries are listed from the
+    /// moment it is on; turning it off removes none.
+    SetHistory { token: Tid, on: bool },
+    /// Removes up to `n` (at most `log::MAX_CLEAN`) expired entries of the
+    /// history log, oldest first. Anyone.
+    CleanLog { n: u32 },
     /// CANCELLING THE ISSUANCE, for good: from now on every action of
     /// the token is refused, for everybody, and what is stored of it is
     /// swept: by the issuer at once, by anyone after `days` (0 to 30).
@@ -245,7 +286,7 @@ pub fn execute<L: Ledger>(
     _service: Account,
     sender: Account,
     action: &Action,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     let m = Mode::Ask;
     match action {
         Action::Create {
@@ -253,7 +294,7 @@ pub fn execute<L: Ledger>(
             max_issued,
             flags,
             may_proxy,
-        } => create(l, sender, *precision, *max_issued, *flags, *may_proxy).map(Some),
+        } => create(l, sender, *precision, *max_issued, *flags, *may_proxy).map(Done::Token),
         // (A mint is the issuer's own act: never proxied.)
         Action::Mint {
             token,
@@ -363,18 +404,13 @@ pub fn execute<L: Ledger>(
             may_proxy,
             name,
         } => {
-            // (Before anything is written: the name must be free.)
+            // (Before anything is written: the number must be a name's
+            // code, and the name must be free.)
+            require(name.is_code(), Error::BadName)?;
             require(l.named(sender, name).is_none(), Error::NameTaken)?;
             let id = create(l, sender, *precision, *max_issued, *flags, *may_proxy)?;
-            l.set_name(id, sender, name);
-            l.emit(
-                Audience::Public,
-                Event::NameSet {
-                    token: id,
-                    name: *name,
-                },
-            );
-            Ok(Some(id))
+            name_it(l, id, sender, name, *flags);
+            Ok(Done::Token(id))
         }
         Action::SetProxies { token, proxies } => set_proxies(l, sender, *token, *proxies, 0),
         Action::GiveUpProxy { token, bits } => set_proxies(l, sender, *token, 0, *bits),
@@ -386,6 +422,11 @@ pub fn execute<L: Ledger>(
             memo,
             data,
         } => issuer_event(l, sender, *token, from, to, *amount, memo, data),
+        Action::SetHistory { token, on } => set_history(l, sender, *token, *on),
+        Action::CleanLog { n } => {
+            let now = log::seconds(l.sequence());
+            Ok(Done::Cleaned(l.clean_log(now, *n)))
+        }
         Action::Cancel { token, days } => cancel(l, sender, *token, *days),
         Action::Sweep { token, items } => sweep(l, sender, *token, items),
     }
@@ -473,7 +514,7 @@ struct Slot {
 
 /// The slot at an index `Work::slot` gave. (The one place the rows are
 /// indexed: each place that can stop the service has a record in its
-/// data, which is limited: `footprint` in the service's tests.)
+/// data.)
 fn slot_at(rows: &mut [Slot], i: usize) -> &mut Slot {
     &mut rows[i]
 }
@@ -603,6 +644,7 @@ fn count<L: Ledger>(
     to: &Addr,
     amount: Amount,
     holders: i32,
+    seq: Seq,
 ) {
     let what = stats::counted(from, to);
     // (Issued or retired by this movement: the supply's two totals are
@@ -613,23 +655,36 @@ fn count<L: Ledger>(
     }
     let mut t = *record;
     if what != stats::Counted::No || issues || retires {
-        let today = l.day();
+        // (The day is the day of the movement's own number: its block's.)
+        let today = stats::day_of(log::seconds(seq));
         if let Some((day, closed)) = t.stats.add(what, amount, today, issues || retires) {
             // What was issued and retired by the close of that day: the
             // token's totals, less this movement's own part.
             let now = l.totals(t.id);
+            let totals = DayTotals {
+                transfers: closed.transfers,
+                volume: closed.volume,
+                moves: closed.moves,
+                moved: closed.moved,
+                holders: closed.holders,
+                issued: now.issued - if issues { amount } else { 0 },
+                retired: now.retired - if retires { amount } else { 0 },
+            };
+            // THE DAY'S ROW, written once, by this first counted movement
+            // of a later day (whose sender pays for it).
+            l.close_day(t.id, day, &totals, log::seconds(seq));
             l.emit(
                 Audience::Public,
                 Event::DayClosed {
                     token: t.id,
                     day,
-                    transfers: closed.transfers,
-                    volume: closed.volume,
-                    moves: closed.moves,
-                    moved: closed.moved,
-                    holders: closed.holders,
-                    issued: now.issued - if issues { amount } else { 0 },
-                    retired: now.retired - if retires { amount } else { 0 },
+                    transfers: totals.transfers,
+                    volume: totals.volume,
+                    moves: totals.moves,
+                    moved: totals.moved,
+                    holders: totals.holders,
+                    issued: totals.issued,
+                    retired: totals.retired,
                 },
             );
         }
@@ -680,6 +735,7 @@ fn create<L: Ledger>(
     require(precision <= MAX_PRECISION, Error::BadPrecision)?;
     require(max_issued > 0, Error::ZeroAmount)?;
     require(flags & !token_flag::ALL == 0, Error::BadFlag)?;
+    history_needs_sees_all(flags)?;
     require(may_proxy & !proxy::ALL == 0, Error::BadProxy)?;
     proxied_keeps_rights(flags, may_proxy)?;
     let mut config = l.config();
@@ -702,6 +758,7 @@ fn create<L: Ledger>(
     });
     l.set_totals(id, Some(&Totals::default()));
     l.list_issued(sender, id);
+    change(l, id, Change::Created, max_issued, sender, flags);
     l.emit(
         Audience::Public,
         Event::TokenCreated {
@@ -738,6 +795,38 @@ fn proxied_keeps_rights(flags: u8, may_proxy: u8) -> Result<()> {
                 && flags & token_flag::ISSUER_SEES_ALL != 0),
         Error::ProxyNeedsRights,
     )
+}
+
+/// ONLY A TOKEN CREATED TO LET ITS ISSUER SEE ALL KEEPS A HISTORY FOR ITS
+/// ISSUER: `KEEPS_HISTORY` needs `ISSUER_SEES_ALL`.
+fn history_needs_sees_all(flags: u8) -> Result<()> {
+    require(
+        flags & token_flag::KEEPS_HISTORY == 0 || flags & token_flag::ISSUER_SEES_ALL != 0,
+        Error::HistoryNeedsSeesAll,
+    )
+}
+
+/// Whether the entries of a token with these settings are listed for its
+/// issuer: it sees all AND keeps a history now.
+pub(crate) const fn listed(flags: u8) -> bool {
+    flags & token_flag::LISTED_FOR_ISSUER == token_flag::LISTED_FOR_ISSUER
+}
+
+/// LOGS ONE CHANGE TO A TOKEN, under a number of its own. `flags`: the
+/// token's settings as they are after the change (whether it is listed
+/// for the issuer too).
+fn change<L: Ledger>(l: &mut L, token: Tid, what: Change, value: u64, by: Account, flags: u8) {
+    let seq = l.sequence();
+    l.log(
+        seq,
+        &Entry::Change {
+            token,
+            what,
+            value,
+            by,
+        },
+        listed(flags),
+    );
 }
 
 // ---- moving funds: the rule ----
@@ -815,49 +904,27 @@ fn leave<L: Ledger>(
 /// `Ok` is where they come to rest (they land, or they wait in a
 /// temporary escrow); `Err` is the transfer refused. The table is in
 /// `ONE-TRANSFER-DESIGN.md`, section (b); each arm below is one line of it.
-#[allow(clippy::too_many_arguments)]
+///
+/// A TRANSFER THAT WAITS is kept at `{sender, receiver, WAITING, seq}`:
+/// the tag of its temporary escrow is the transfer's own number, so two
+/// transfers alike in everything wait as two rows.
 fn arrive<L: Ledger>(
     w: &mut Work<L>,
     sender: Account,
     from: &Addr,
     to: &Addr,
-    amount: Amount,
-    memo: &str,
-    data: &[u8],
     flags: u8,
     expect: u8,
+    seq: Seq,
 ) -> Result<Dest> {
     if let Some(dest) = arrive_at(w, sender, from, to, flags & flag::WAIT != 0, expect)? {
         return Ok(dest);
     }
     // It waits: the sender holds it for the receiver, in a temporary
     // escrow of its own.
-    let account = to.trustee;
-    let mut about = Vec::with_capacity(96 + memo.len() + data.len());
-    for a in [from, to] {
-        about.extend_from_slice(&a.trustee.to_le_bytes());
-        about.extend_from_slice(&a.beneficiary.to_le_bytes());
-        about.push(a.kind);
-        about.extend_from_slice(&a.tag.to_le_bytes());
-    }
-    about.extend_from_slice(&w.token.to_le_bytes());
-    // The amount too: two transfers in one transaction that differ
-    // only in it are two transfers, each to be taken or sent back by
-    // itself.
-    about.extend_from_slice(&amount.to_le_bytes());
-    about.push(memo.len() as u8);
-    about.extend_from_slice(memo.as_bytes());
-    about.extend_from_slice(data);
-    let tag = w.l.pending_tag(&about);
-    let waiting = Addr::tagged(sender, account, kind::WAITING, tag);
+    // (A new number has no row: nothing is there to be frozen.)
+    let waiting = Addr::tagged(sender, to.trustee, kind::WAITING, seq);
     let j = w.slot(&waiting);
-    // (One alike in everything in this transaction, frozen since.)
-    if slot_at(&mut w.rows, j)
-        .now
-        .is_some_and(|r| r.orders & orders::FROZEN != 0)
-    {
-        require(!w.freeze_binds(sender), Error::Frozen)?;
-    }
     Ok(Dest::Row(j, waiting, terms::WAITING))
 }
 
@@ -1037,7 +1104,7 @@ fn transfer<L: Ledger>(
     flags: u8,
     expect: u8,
     mode: Mode,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     // The shape of the call, which reads nothing: the same for every
     // token, proxied or not.
     require(amount > 0, Error::ZeroAmount)?;
@@ -1078,7 +1145,9 @@ fn transfer<L: Ledger>(
         }
     })?;
     match asked {
-        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+        // (THE ISSUER'S SERVICE DID IT: nothing moved here, and the
+        // transfer takes no number.)
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(Done::Nothing),
         // FROM THE FIRST READ: the issuer may have changed anything.
         // (The addresses are carried: an issuer is for good.)
         Some(Reply::Continue) => {
@@ -1098,9 +1167,12 @@ fn transfer<L: Ledger>(
         }
         None => {}
     }
+    // THE TRANSFER'S NUMBER: one, taken once the built-in is known to
+    // run and before any row is read.
+    let seq = l.sequence();
     let mut w = Work::new(l, token, Some(record));
     let source = leave(&mut w, sender, from, amount)?;
-    let dest = arrive(&mut w, sender, from, to, amount, memo, data, flags, expect)?;
+    let dest = arrive(&mut w, sender, from, to, flags, expect, seq)?;
 
     // ---- move them ----
     let (from_terms, from_orders) = match source {
@@ -1138,7 +1210,23 @@ fn transfer<L: Ledger>(
     };
     let supply = if w.totals_changed { w.totals } else { None };
     let holders = w.finish();
-    count(l, &record, from, &now_at, amount, holders);
+    count(l, &record, from, &now_at, amount, holders, seq);
+    // THE LOG ENTRY, under the transfer's number: the one row that keeps
+    // the memo and the data.
+    l.log(
+        seq,
+        &Entry::Transfer {
+            token,
+            from: *from,
+            to: now_at,
+            amount,
+            flags,
+            by: sender,
+            memo: memo.into(),
+            data: data.into(),
+        },
+        listed(record.flags),
+    );
     // For the accounts of the two addresses; and for the issuer of a
     // token that was created letting its issuer see all.
     let seen = Addr::own(record.issuer);
@@ -1151,6 +1239,7 @@ fn transfer<L: Ledger>(
         audience,
         Event::Transferred {
             token,
+            seq,
             from: *from,
             from_terms,
             to: now_at,
@@ -1168,7 +1257,7 @@ fn transfer<L: Ledger>(
     if flags & flag::PROVE != 0 || from_orders & orders::PROVES != 0 {
         l.prove(token, from, &now_at, amount, memo, data);
     }
-    Ok(None)
+    Ok(Done::Transfer(seq))
 }
 
 // ---- what is not a transfer: an address's settings ----
@@ -1187,10 +1276,10 @@ fn transfer<L: Ledger>(
 /// accepted. THE ROW IS WRITTEN AFTER THE CALL RETURNS: whatever the
 /// issuer's service does while it is asked, the account holds nothing
 /// yet.
-fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Result<Option<Tid>> {
+fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Result<Done> {
     let t = get_token(l, token)?;
     if l.row(token, &Addr::own(sender)).is_some() {
-        return Ok(None);
+        return Ok(Done::Nothing);
     }
     // THE ISSUER'S SAY, while it has not given it up (`ACCEPT` in what
     // the token may proxy): what it recorded in advance binds; with
@@ -1203,7 +1292,7 @@ fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Resu
                 account: sender,
             })? {
                 // (The issuer keeps its own record of who holds.)
-                Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+                Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(Done::Nothing),
                 // From the first read: the issuer may have recorded
                 // something for the account while it was asked.
                 Some(Reply::Continue) => return accept(l, sender, token, Mode::Plain),
@@ -1212,7 +1301,7 @@ fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Resu
         }
     }
     open_balance(l, token, sender, t.issuer, t.flags);
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 /// Opens the balance of an account that accepts a token (which its
@@ -1260,7 +1349,7 @@ fn set_holder<L: Ledger>(
     token: Tid,
     account: Account,
     holder: Option<Holder>,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     if holder.is_some() {
@@ -1282,15 +1371,10 @@ fn set_holder<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
-fn set_state<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    state: State,
-) -> Result<Option<Tid>> {
+fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) -> Result<Done> {
     let own = Addr::own(sender);
     // (Read for one thing: a cancelled token takes no action.)
     let t = get_token(l, token)?;
@@ -1312,7 +1396,7 @@ fn set_state<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 fn set_offer<L: Ledger>(
@@ -1322,14 +1406,14 @@ fn set_offer<L: Ledger>(
     kind_: u8,
     offered: Option<u8>,
     mode: Mode,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     let t = get_token(l, token)?;
     match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOffer {
         sender,
         kind: kind_,
         terms: offered,
     })? {
-        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(Done::Nothing),
         Some(Reply::Continue) => return set_offer(l, sender, token, kind_, offered, Mode::Plain),
         None => {}
     }
@@ -1357,7 +1441,7 @@ fn set_offer<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 /// What a trustee may offer, or open an escrow with.
@@ -1399,7 +1483,7 @@ fn set_order<L: Ledger>(
     on: bool,
     given: Option<u8>,
     mode: Mode,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     check_addr(addr)?;
     require(!addr.is_of_token(), Error::BadAddress)?;
     let t = get_token(l, token)?;
@@ -1409,7 +1493,7 @@ fn set_order<L: Ledger>(
         on,
         terms: given,
     })? {
-        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(Done::Nothing),
         Some(Reply::Continue) => return set_order(l, sender, token, addr, on, given, Mode::Plain),
         None => {}
     }
@@ -1434,7 +1518,7 @@ fn set_order<L: Ledger>(
             row
         }
         // Clearing where there is no row is nothing.
-        None if !on => return Ok(None),
+        None if !on => return Ok(Done::Nothing),
         None => {
             require(!addr.is_pending(), Error::ReservedType)?;
             // (An own balance is opened by accepting the token, and by
@@ -1491,7 +1575,7 @@ fn set_order<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 /// THE FREEZE BIT is the issuer's: only the token's issuer sets and
@@ -1505,7 +1589,7 @@ fn freeze<L: Ledger>(
     token: Tid,
     addr: &Addr,
     frozen: bool,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     check_addr(addr)?;
@@ -1518,7 +1602,7 @@ fn freeze<L: Ledger>(
     let i = w.slot(addr);
     let mut row = match slot_at(&mut w.rows, i).now {
         Some(row) => row,
-        None if !frozen => return Ok(None),
+        None if !frozen => return Ok(Done::Nothing),
         // Nothing is frozen where there is no row: an escrow that is not
         // open has no terms, and a balance that is not there is that of
         // an account that has not accepted the token, where nothing can
@@ -1549,7 +1633,7 @@ fn freeze<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 // ---- a token's settings ----
@@ -1562,12 +1646,7 @@ fn freeze<L: Ledger>(
 /// promises none of these: the issuer gives up every proxy right first).
 /// The record is written, and `TokenFlagsSet` emitted, only where the
 /// byte changed.
-fn set_token_conf<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    setting: u8,
-) -> Result<Option<Tid>> {
+fn set_token_conf<L: Ledger>(l: &mut L, sender: Account, token: Tid, setting: u8) -> Result<Done> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(
@@ -1579,6 +1658,11 @@ fn set_token_conf<L: Ledger>(
         setting & token_flag::AT_CREATION == 0,
         Error::FixedAtCreation,
     )?;
+    // (Not a right given up: it goes on and off, with `SetHistory`.)
+    require(
+        setting & token_flag::KEEPS_HISTORY == 0,
+        Error::HistoryBySetHistory,
+    )?;
     // A token that may still be proxied keeps its issuer's rights: the
     // issuer first gives up every proxy right, then these.
     require(t.may_proxy == 0, Error::GiveUpProxyFirst)?;
@@ -1586,9 +1670,45 @@ fn set_token_conf<L: Ledger>(
     if flags != t.flags {
         t.flags = flags;
         l.set_token(&t);
+        change(l, token, Change::Settings, u64::from(flags), sender, flags);
         l.emit(Audience::Public, Event::TokenFlagsSet { token, flags });
     }
-    Ok(None)
+    Ok(Done::Nothing)
+}
+
+/// THE ISSUER'S LIST OF EVERY TRANSFER OF ITS TOKEN, on or off: the
+/// issuer only; a live token; one created to let its issuer see all.
+/// While the token is proxied or not: it gives no right up. Where it
+/// changed, the record is written, `TokenFlagsSet` is emitted and the
+/// change is logged (listed for the issuer when it is turned ON, and
+/// when it is turned off the entry that says so is the last one listed);
+/// where it did not, nothing.
+fn set_history<L: Ledger>(l: &mut L, sender: Account, token: Tid, on: bool) -> Result<Done> {
+    let mut t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    require(
+        t.flags & token_flag::ISSUER_SEES_ALL != 0,
+        Error::HistoryNeedsSeesAll,
+    )?;
+    let flags = if on {
+        t.flags | token_flag::KEEPS_HISTORY
+    } else {
+        t.flags & !token_flag::KEEPS_HISTORY
+    };
+    if flags != t.flags {
+        let was = t.flags;
+        t.flags = flags;
+        l.set_token(&t);
+        let what = if on {
+            Change::HistoryOn
+        } else {
+            Change::HistoryOff
+        };
+        // (Listed for the issuer either way: `was | flags` has the bit.)
+        change(l, token, what, 0, sender, was | flags);
+        l.emit(Audience::Public, Event::TokenFlagsSet { token, flags });
+    }
+    Ok(Done::Nothing)
 }
 
 /// THE ICON is the issuer's: only the token's issuer sets, replaces and
@@ -1600,12 +1720,7 @@ fn set_token_conf<L: Ledger>(
 /// of image the bytes are is not known here (whoever stores it checks
 /// that), and the file may be taken out of the store later: a reader
 /// that finds no image shows none.
-fn set_icon<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    handle: &Handle,
-) -> Result<Option<Tid>> {
+fn set_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid, handle: &Handle) -> Result<Done> {
     require(crate::is_content_id(handle), Error::NotContentId)?;
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
@@ -1613,6 +1728,7 @@ fn set_icon<L: Ledger>(
         let size = l.file_size(handle).ok_or(Error::IconNotStored)?;
         require(size <= crate::MAX_ICON_BYTES, Error::IconTooLarge)?;
         l.set_icon(token, Some(*handle));
+        change(l, token, Change::IconSet, 0, sender, t.flags);
         l.emit(
             Audience::Public,
             Event::IconSet {
@@ -1621,31 +1737,36 @@ fn set_icon<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
-fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Option<Tid>> {
+fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Done> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(l.icon(token).is_some(), Error::NoIcon)?;
     l.set_icon(token, None);
+    change(l, token, Change::IconRemoved, 0, sender, t.flags);
     l.emit(Audience::Public, Event::IconRemoved { token });
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
-fn set_name<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    name: &TokenName,
-) -> Result<Option<Tid>> {
+fn set_name<L: Ledger>(l: &mut L, sender: Account, token: Tid, name: &TokenName) -> Result<Done> {
+    // A NAME IS THE EXACT CODE OF ITS TEXT: a number that is no name's
+    // code is refused here, on chain, before anything is read.
+    require(name.is_code(), Error::BadName)?;
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(l.name(token).is_none(), Error::Named)?;
     require(l.named(sender, name).is_none(), Error::NameTaken)?;
-    l.set_name(token, sender, name);
+    name_it(l, token, sender, name, t.flags);
+    Ok(Done::Nothing)
+}
+
+/// Writes a token's name, logs the change and says so.
+fn name_it<L: Ledger>(l: &mut L, token: Tid, issuer: Account, name: &TokenName, flags: u8) {
+    l.set_name(token, issuer, name);
+    change(l, token, Change::Named, name.number(), issuer, flags);
     l.emit(Audience::Public, Event::NameSet { token, name: *name });
-    Ok(None)
 }
 
 // ---- issuer overrides ----
@@ -1660,7 +1781,7 @@ fn set_proxies<L: Ledger>(
     token: Tid,
     proxies: u8,
     give_up: u8,
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require((proxies | give_up) & !proxy::ALL == 0, Error::BadProxy)?;
@@ -1674,6 +1795,14 @@ fn set_proxies<L: Ledger>(
     }
     if was != (t.proxies, t.may_proxy) {
         l.set_token(&t);
+        change(
+            l,
+            token,
+            Change::Proxies,
+            u64::from(t.proxies) | u64::from(t.may_proxy) << 8,
+            sender,
+            t.flags,
+        );
         l.emit(
             Audience::Public,
             Event::ProxiesSet {
@@ -1683,7 +1812,7 @@ fn set_proxies<L: Ledger>(
             },
         );
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 /// THE ISSUER'S OWN ACCOUNT OF A MOVEMENT, for a token whose transfers
@@ -1701,7 +1830,7 @@ fn issuer_event<L: Ledger>(
     amount: Amount,
     memo: &str,
     data: &[u8],
-) -> Result<Option<Tid>> {
+) -> Result<Done> {
     require(amount > 0, Error::ZeroAmount)?;
     check_memo(memo)?;
     require(data.len() <= MAX_DATA, Error::DataTooLong)?;
@@ -1711,10 +1840,27 @@ fn issuer_event<L: Ledger>(
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(t.proxies & proxy::TRANSFER != 0, Error::NotProxied)?;
+    // ONE NUMBER, AND ONE LOG ENTRY marked as the issuer's own account.
+    let seq = l.sequence();
+    l.log(
+        seq,
+        &Entry::Transfer {
+            token,
+            from: *from,
+            to: *to,
+            amount,
+            flags: flag::BY_ISSUER,
+            by: sender,
+            memo: memo.into(),
+            data: data.into(),
+        },
+        listed(t.flags),
+    );
     l.emit(
         readers(&[from, to, &Addr::own(t.issuer)]),
         Event::Transferred {
             token,
+            seq,
             from: *from,
             from_terms: 0,
             to: *to,
@@ -1726,7 +1872,7 @@ fn issuer_event<L: Ledger>(
             by: sender,
         },
     );
-    Ok(None)
+    Ok(Done::Transfer(seq))
 }
 
 /// WHAT IS AT AN ADDRESS, for whoever may know: its trustee, its
@@ -1804,7 +1950,7 @@ fn read_as<L: Ledger>(
 /// CANCELLING THE ISSUANCE. The issuer's, unless it gave the right up
 /// (`UNCANCELLABLE`); for good. The record keeps the time from which
 /// anyone may sweep; until then only the issuer does.
-fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result<Option<Tid>> {
+fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result<Done> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(
@@ -1812,8 +1958,22 @@ fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result
         Error::Uncancellable,
     )?;
     require(days <= MAX_CANCEL_DAYS, Error::BadDays)?;
-    t.cancelled = l.now().saturating_add(u32::from(days) * 86_400).max(1);
+    // (The time is the time of the change's own number: its block's.)
+    let seq = l.sequence();
+    t.cancelled = log::seconds(seq)
+        .saturating_add(u32::from(days) * 86_400)
+        .max(1);
     l.set_token(&t);
+    l.log(
+        seq,
+        &Entry::Change {
+            token,
+            what: Change::Cancelled,
+            value: u64::from(t.cancelled),
+            by: sender,
+        },
+        listed(t.flags),
+    );
     l.emit(
         Audience::Public,
         Event::Cancelled {
@@ -1821,7 +1981,7 @@ fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result
             deadline: t.cancelled,
         },
     );
-    Ok(None)
+    Ok(Done::Nothing)
 }
 
 /// SWEEPING A CANCELLED TOKEN: removes the items named, at most
@@ -1838,18 +1998,19 @@ fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result
 /// under it (rows that hold nothing, offers, holder records) is swept by
 /// anyone. Numbers come from a counter that only grows, so none is ever
 /// a token again.
-fn sweep<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    items: &[SweepItem],
-) -> Result<Option<Tid>> {
+fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem]) -> Result<Done> {
     require(items.len() <= MAX_SWEEP, Error::TooManyRows)?;
+    // (For the time: the deadline is compared with this number's block.)
+    let at = l.sequence();
     let mut record = l.token(token);
+    let for_issuer = record.is_some_and(|t| listed(t.flags));
     match &record {
         Some(t) => {
             require(!t.live(), Error::NotCancelled)?;
-            require(sender == t.issuer || l.now() >= t.cancelled, Error::NotYet)?;
+            require(
+                sender == t.issuer || log::seconds(at) >= t.cancelled,
+                Error::NotYet,
+            )?;
         }
         None => require(
             token != 0 && token <= l.config().last_token,
@@ -1871,6 +2032,22 @@ fn sweep<L: Ledger>(
                     if let (Some(totals), true) = (totals.as_mut(), row.amount > 0) {
                         totals.issued = totals.issued.saturating_sub(row.amount);
                         lowered = true;
+                    }
+                    // A ROW THAT HELD FUNDS IS LOGGED, under a number of
+                    // its own: the funds are gone. One that held nothing
+                    // gets no entry.
+                    if row.amount > 0 {
+                        let seq = l.sequence();
+                        l.log(
+                            seq,
+                            &Entry::Swept {
+                                token,
+                                addr,
+                                amount: row.amount,
+                                by: sender,
+                            },
+                            for_issuer,
+                        );
                     }
                     l.emit(readers(&[&addr]), Event::Swept { token, addr });
                 }
@@ -1923,6 +2100,10 @@ fn sweep<L: Ledger>(
                 l.remove_token(token);
                 l.set_totals(token, None);
                 l.unlist_issued(t.issuer, token);
+                // (Its day rows go with it; and the last entry of its
+                // log, listed under its issuer.)
+                l.remove_days(token);
+                change(l, token, Change::Removed, 0, t.issuer, t.flags);
                 l.emit(Audience::Public, Event::TokenRemoved { token });
             }
         }
@@ -1931,5 +2112,5 @@ fn sweep<L: Ledger>(
         l.set_totals(token, Some(totals));
         emit_supply(l, token, totals);
     }
-    Ok(None)
+    Ok(Done::Nothing)
 }

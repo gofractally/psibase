@@ -841,8 +841,8 @@ pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> R
         args.push_str(&format!(", before: \"{after}\""));
     }
     Ok(format!(
-        "query {{ tokenHistory({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        "query {{ tokenHistory({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
+         pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
 }
 
@@ -930,7 +930,11 @@ pub fn page_size(first: u32) -> u32 {
     }
 }
 
-const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amount flags memo by";
+/// What is asked of each entry of a history: its number, and where it is
+/// a movement of funds the transfer, with (where it ended a transfer that
+/// waited) what the sender of that transfer said.
+const HISTORY_FIELDS: &str =
+    "seq transfer { time tokenId from to amount flags memo by waited { memo } }";
 
 /// The user's history, newest first: the service pages back from the
 /// newest with `last` and `before`. `token` 0 is every token; `after` is
@@ -982,8 +986,8 @@ pub fn first_fuel_query(holder: &str, user: &str, token: u32) -> Result<String> 
     let holder = account(holder)?;
     let user = account(user)?;
     Ok(format!(
-        "query {{ history(trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\", user: \"{user}\", first: 1, tokenId: {token}) \
-         {{ edges {{ cursor node {{ block {{ blockTime }} {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        "query {{ history(address: {{trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\"}}, user: \"{user}\", first: 1, tokenId: {token}) \
+         {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
 }
 
@@ -1003,12 +1007,14 @@ pub fn first_fuel_from_json(
     let Some(edge) = data.history.edges.into_iter().next() else {
         return Ok(None);
     };
-    let node = edge.node;
+    let Some(node) = edge.node.transfer else {
+        return Ok(None);
+    };
     if node.token_id != token
-        || node.c != holder
-        || node.d != user
-        || node.to_kind != FUEL_KIND
-        || node.to_tag != 0
+        || node.to.trustee != holder
+        || node.to.beneficiary != user
+        || node.to.kind != FUEL_KIND
+        || node.to.tag != 0
     {
         return Ok(None);
     }
@@ -1027,7 +1033,7 @@ fn history_of_query(
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
     if let Some(at) = at {
         args = format!(
-            "trustee: \"{}\", beneficiary: \"{}\", kind: {}, tag: \"{}\", {args}",
+            "address: {{trustee: \"{}\", beneficiary: \"{}\", kind: {}, tag: \"{}\"}}, {args}",
             AccountNumber::new(at.trustee),
             AccountNumber::new(at.beneficiary),
             at.kind,
@@ -1043,7 +1049,7 @@ fn history_of_query(
         ));
     }
     if !after.is_empty() {
-        // A cursor is a row number. Anything else is not put in a query.
+        // A cursor is an entry's number. Anything else is not put in a query.
         if after.len() > 20 || !after.bytes().all(|b| b.is_ascii_digit()) {
             return Err(ErrorType::BadCursor(after.to_string()));
         }
@@ -1051,8 +1057,8 @@ fn history_of_query(
     }
     // `headBlock` beside it: the block both were read at.
     Ok(format!(
-        "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        "query {{ history({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
+         pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
 }
 
@@ -1267,10 +1273,9 @@ pub fn address_page(view: &View, block: u32, precision: u8, memos: &Memos) -> Ad
 // ---------------------------------------------------------------------
 // The memo of a transfer that waits
 //
-// Memo and data are in no row: a waiting transfer's row is an amount. What
-// its sender said it is for is in the history event that sent it, which is
-// found by the temporary escrow's address: the token, the sender, the
-// receiver and the tag.
+// Memo and data are in no row of an address: a waiting transfer's row is
+// an amount. What its sender said it is for is in the transfer's entry in
+// the history log, whose number is the tag of the temporary escrow.
 
 /// A transfer that waits, or waited: the token and its temporary escrow.
 pub type Waiting = (u32, Addr);
@@ -1278,65 +1283,57 @@ pub type Waiting = (u32, Addr);
 /// The most waiting transfers one query asks the sending memo of.
 pub const MAX_MEMOS: usize = 100;
 
-/// ONE query for the sending events of up to [`MAX_MEMOS`] waiting
-/// transfers the user is a party of: for each, the first event of its
-/// temporary escrow's address, which is the one that sent it. Each is a
-/// read of the history's index of addresses. `None`: none were asked for.
-/// Read the answer with [`sent_memos_from_json`], given the same list.
+/// ONE query for the transfers that made up to [`MAX_MEMOS`] waiting
+/// transfers wait, by their numbers (each waiting transfer's tag is its
+/// transfer's number): the service's `transfers`, the list form of a read
+/// by key. `None`: none were asked for. Read the answer with
+/// [`sent_memos_from_json`], given the same list.
 pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String>> {
     let user = account(user)?;
     if waiting.is_empty() {
         return Ok(None);
     }
-    let name = |account: u64| AccountNumber::new(account).to_string();
-    let parts: Vec<String> = waiting
+    let seqs: Vec<String> = waiting
         .iter()
         .take(MAX_MEMOS)
-        .enumerate()
-        .map(|(i, (token, addr))| {
-            format!(
-                "m{i}: history(user: \"{user}\", tokenId: {token}, trustee: \"{}\", beneficiary: \"{}\", \
-                 kind: {}, tag: \"{}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }}",
-                name(addr.trustee),
-                name(addr.beneficiary),
-                kind::WAITING,
-                addr.tag
-            )
-        })
+        .map(|(_, addr)| format!("\"{}\"", addr.tag))
         .collect();
-    Ok(Some(format!("query {{ {} }}", parts.join(" "))))
+    Ok(Some(format!(
+        "query {{ transfers(user: \"{user}\", seqs: [{}]) {{ seq tokenId to memo }} }}",
+        seqs.join(", ")
+    )))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SentJson {
-    to_kind: u8,
     #[serde(deserialize_with = "number_64")]
-    to_tag: u64,
+    seq: u64,
+    token_id: u32,
+    to: PlaceJson,
     memo: String,
 }
 
 #[derive(Deserialize)]
 struct SentListJson {
-    edges: Vec<RowJson<SentJson>>,
+    transfers: Vec<Option<SentJson>>,
 }
 
-/// What each sender said, by waiting transfer. A transfer whose sending
-/// event the answer does not have (the history does not reach back to it)
-/// is not in the map.
+/// What each sender said, by waiting transfer. A transfer whose entry the
+/// answer does not have (the log keeps an entry 18 months) is not in the
+/// map.
 pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
-    let answer: BTreeMap<String, SentListJson> = data(json)?;
+    let answer: SentListJson = data(json)?;
     let mut memos = Memos::new();
-    for (i, key) in waiting.iter().take(MAX_MEMOS).enumerate() {
-        let sent = answer
-            .get(&format!("m{i}"))
-            .and_then(|list| list.edges.first())
-            .map(|edge| &edge.node);
-        // The first event of the address is the one that made it.
-        if let Some(sent) =
-            sent.filter(|sent| sent.to_kind == kind::WAITING && sent.to_tag == key.1.tag)
-        {
-            memos.insert(*key, sent.memo.clone());
+    for (key, sent) in waiting.iter().take(MAX_MEMOS).zip(answer.transfers) {
+        // (The entry of that number is the transfer that made THIS row.)
+        if let Some(sent) = sent.filter(|sent| {
+            sent.seq == key.1.tag
+                && sent.token_id == key.0
+                && sent.to.kind == kind::WAITING
+                && sent.to.tag == key.1.tag
+        }) {
+            memos.insert(*key, sent.memo);
         }
     }
     Ok(memos)
@@ -2434,35 +2431,47 @@ pub fn effect_on(me: &str, from: (&str, &str, u8), to: (&str, &str, u8)) -> &'st
     }
 }
 
+/// An address as an answer written as text has it (the scalar `Address`).
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BlockJson {
-    block_time: Option<String>,
+struct PlaceJson {
+    trustee: String,
+    beneficiary: String,
+    kind: u8,
+    #[serde(deserialize_with = "number_64")]
+    tag: u64,
+}
+
+/// The transfer that made a transfer wait: what its sender said.
+#[derive(Deserialize)]
+struct WaitedJson {
+    memo: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ActivityJson {
-    block: Option<BlockJson>,
+struct TransferJson {
+    /// The time of the transfer's block (RFC 3339).
+    time: String,
     token_id: u32,
-    a: String,
-    b: String,
-    c: String,
-    d: String,
-    from_kind: u8,
-    to_kind: u8,
-    #[serde(deserialize_with = "number_64")]
-    from_tag: u64,
-    #[serde(deserialize_with = "number_64")]
-    to_tag: u64,
+    from: PlaceJson,
+    to: PlaceJson,
     #[serde(deserialize_with = "digits")]
     amount: String,
-    /// The transfer's flags as stored: 128 marks the issuer's own account
-    /// of a movement (`issuerEvent`).
+    /// The transfer's flags: 128 marks the issuer's own account of a
+    /// movement (`issuerEvent`).
     #[serde(default)]
     flags: u8,
     memo: String,
     by: String,
+    waited: Option<WaitedJson>,
+}
+
+/// One entry of a history: a movement of funds where `transfer` is there
+/// (a token's change and a sweep are entries too, and no lines of a
+/// wallet's activity).
+#[derive(Deserialize)]
+struct ActivityJson {
+    transfer: Option<TransferJson>,
 }
 
 #[derive(Deserialize)]
@@ -2475,6 +2484,10 @@ struct EdgeJson {
 #[serde(rename_all = "camelCase")]
 struct PageInfoJson {
     has_previous_page: bool,
+    /// The number of the last entry the service read: where the page
+    /// before this one ends.
+    #[serde(default)]
+    end_cursor: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -2493,7 +2506,7 @@ struct HistoryData {
     head_block: u32,
 }
 
-/// A page of history as the service answered: oldest first, and the
+/// A page of history as the service answered: newest first, and the
 /// block it was read at.
 pub struct RawHistory(HistoryJson, u32);
 
@@ -2514,9 +2527,8 @@ pub struct ActivityLine {
     pub to_owner: String,
     pub to_kind: u8,
     /// The tag of the waiting transfer this entry sent (credited) or
-    /// ended (debited, returned, and whatever else left one): the two
-    /// entries of one waiting transfer have the same token, sender,
-    /// receiver and tag. 0 for an entry of neither.
+    /// ended (debited, returned, and whatever else left one): the number
+    /// of the transfer that sent it. 0 for an entry of neither.
     pub waiting_tag: u64,
     /// For an entry that ended a waiting transfer: what its SENDER said
     /// when it was sent, where that is known. `memo` is then what whoever
@@ -2550,7 +2562,12 @@ impl RawHistory {
     /// The tokens the page mentions, each once: their decimal places
     /// are needed to write the amounts.
     pub fn token_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.0.edges.iter().map(|edge| edge.node.token_id).collect();
+        let mut ids: Vec<u32> = self
+            .0
+            .edges
+            .iter()
+            .filter_map(|edge| Some(edge.node.transfer.as_ref()?.token_id))
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -2561,15 +2578,26 @@ impl RawHistory {
     /// written whole.
     pub fn page(self, me: &str, precisions: &BTreeMap<u32, u8>) -> Result<ActivityPageData> {
         let mut items = Vec::with_capacity(self.0.edges.len());
-        for edge in self.0.edges.into_iter().rev() {
-            let node = edge.node;
+        // (The service answers newest first.)
+        for edge in self.0.edges {
+            let Some(node) = edge.node.transfer else {
+                continue;
+            };
             let precision = precisions.get(&node.token_id).copied().unwrap_or(0);
             let cursor = match edge.cursor {
                 serde_json::Value::String(text) => text,
                 other => other.to_string(),
             };
-            let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
-            let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
+            let from = (
+                node.from.trustee.as_str(),
+                node.from.beneficiary.as_str(),
+                node.from.kind,
+            );
+            let to = (
+                node.to.trustee.as_str(),
+                node.to.beneficiary.as_str(),
+                node.to.kind,
+            );
             // What the issuer's contract reported of a movement in its own
             // books is not a movement this service made: it is said so.
             let kind = if node.flags & tokens_core::flag::BY_ISSUER != 0 {
@@ -2578,10 +2606,10 @@ impl RawHistory {
                 describe(from, to, &node.by)
             };
             let effect = effect_on(me, from, to);
-            let waiting_tag = if node.to_kind == kind::WAITING {
-                node.to_tag
-            } else if node.from_kind == kind::WAITING {
-                node.from_tag
+            let waiting_tag = if node.to.kind == kind::WAITING {
+                node.to.tag
+            } else if node.from.kind == kind::WAITING {
+                node.from.tag
             } else {
                 0
             };
@@ -2589,37 +2617,38 @@ impl RawHistory {
                 cursor,
                 kind: kind.to_string(),
                 token_id: node.token_id,
-                from_holder: node.a.clone(),
-                from_owner: node.b.clone(),
-                from_kind: node.from_kind,
-                to_holder: node.c.clone(),
-                to_owner: node.d.clone(),
-                to_kind: node.to_kind,
+                from_holder: node.from.trustee.clone(),
+                from_owner: node.from.beneficiary.clone(),
+                from_kind: node.from.kind,
+                to_holder: node.to.trustee.clone(),
+                to_owner: node.to.beneficiary.clone(),
+                to_kind: node.to.kind,
                 waiting_tag,
-                sent_memo: String::new(),
+                // (What the sender of the transfer that waited said: the
+                // service gives it with the entry that ended it.)
+                sent_memo: node.waited.map(|sent| sent.memo).unwrap_or_default(),
                 by: node.by.clone(),
                 effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
-                time: node
-                    .block
-                    .and_then(|block| block.block_time)
-                    .unwrap_or_default(),
+                time: node.time,
             });
         }
         // Older entries remain exactly when the service says a page
-        // comes before this one; it continues from the oldest shown.
-        let next = match items.last() {
-            Some(oldest) if self.0.page_info.has_previous_page => oldest.cursor.clone(),
+        // comes before this one; it continues from the last entry the
+        // service READ (a page may leave entries out).
+        let next = match self.0.page_info.end_cursor {
+            Some(serde_json::Value::String(text)) if self.0.page_info.has_previous_page => text,
+            Some(serde_json::Value::Number(n)) if self.0.page_info.has_previous_page => {
+                n.to_string()
+            }
             _ => String::new(),
         };
-        let mut page = ActivityPageData {
+        Ok(ActivityPageData {
             items,
             next,
             block: self.1,
-        };
-        page.pair_memos();
-        Ok(page)
+        })
     }
 }
 
@@ -2639,60 +2668,6 @@ impl ActivityLine {
                 self.waiting_tag,
             ),
         ))
-    }
-
-    /// The waiting transfer this entry sent, if it sent one.
-    fn sent(&self) -> Option<Waiting> {
-        if self.to_kind != kind::WAITING {
-            return None;
-        }
-        Some((
-            self.token_id,
-            Addr::tagged(
-                account_value(&self.to_holder).ok()?,
-                account_value(&self.to_owner).ok()?,
-                kind::WAITING,
-                self.waiting_tag,
-            ),
-        ))
-    }
-}
-
-impl ActivityPageData {
-    /// A COMPLETED WAITING TRANSFER IS TWO ENTRIES, each with its own
-    /// memo: the one that sent it (the sender's) and the one that ended it
-    /// (the receiver's, or the refuser's). Gives each ending entry the
-    /// sender's memo from the sending entry where the page has both.
-    fn pair_memos(&mut self) {
-        let sent: Memos = self
-            .items
-            .iter()
-            .filter_map(|line| Some((line.sent()?, line.memo.clone())))
-            .collect();
-        self.supply_sent_memos(&sent);
-    }
-
-    /// The waiting transfers that ended on this page and were sent before
-    /// it: their sending memos are asked for with [`sent_memos_query`].
-    pub fn unpaired(&self) -> Vec<Waiting> {
-        let sent: Vec<Waiting> = self.items.iter().filter_map(|line| line.sent()).collect();
-        let mut ended: Vec<Waiting> = self
-            .items
-            .iter()
-            .filter_map(|line| line.ended())
-            .filter(|key| !sent.contains(key))
-            .collect();
-        ended.sort_unstable();
-        ended.dedup();
-        ended
-    }
-
-    pub fn supply_sent_memos(&mut self, sent: &Memos) {
-        for line in &mut self.items {
-            if let Some(memo) = line.ended().and_then(|key| sent.get(&key)) {
-                line.sent_memo = memo.clone();
-            }
-        }
     }
 }
 

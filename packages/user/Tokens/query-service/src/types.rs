@@ -5,45 +5,15 @@
 
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{
-    Amount, Day, Kind, KindName, Orders, Proxies, Tag, Terms, TokenId, TokenSettings, TransferData,
-    TransferFlags, Volume,
+    Address, Amount, Day, Kind, KindName, Orders, Proxies, Seq, Tag, Terms, TokenId, TokenSettings,
+    TransferData, TransferFlags, Volume,
 };
 use psibase::{AccountNumber, BlockTime};
-use serde::Deserialize;
-use serde_aux::field_attributes::deserialize_number_from_string;
 use tokens::chain::Chain;
+use tokens::history::Reader;
 use tokens_core::ledger::{Addr, Row};
+use tokens_core::log::Entry;
 use tokens_core::view::{self, TokenInfo};
-
-/// A named byte (`Kind`, `TransferFlags`) from a stored event's column,
-/// which the events reader gives as a number or as its digits.
-fn named_byte<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: From<u8>,
-{
-    deserialize_number_from_string::<u8, D>(deserializer).map(T::from)
-}
-
-/// A tag from a stored event's column: the tag's bits as a signed number
-/// (`crate::stored_tag`), which the events reader gives bare or, beyond
-/// 2^53, as its digits.
-fn stored_tag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tag, D::Error> {
-    deserialize_number_from_string::<i64, D>(deserializer)
-        .map(|stored| Tag(crate::tag_of_stored(stored)))
-}
-
-/// A token's number from a stored event's column (a number, or its
-/// digits).
-fn stored_token<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TokenId, D::Error> {
-    deserialize_number_from_string::<u32, D>(deserializer).map(TokenId)
-}
-
-/// An amount from a stored event's column: a 64-bit number, which the
-/// events reader gives bare or as its digits.
-fn stored_amount<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Amount, D::Error> {
-    deserialize_number_from_string::<u64, D>(deserializer).map(Amount::new)
-}
 
 /// A token's public details.
 #[derive(psio::GraphqlObject)]
@@ -181,9 +151,9 @@ pub struct AddressRow {
     /// THE TAG (`Tag`): 0 for none.
     ///
     /// A tag tells apart addresses of the same two accounts and kind.
-    /// For a transfer that waits, the token service makes it from the
-    /// transaction and the transfer's particulars. An address of kind 0
-    /// has none.
+    /// For a transfer that waits it is the transfer's own number (`Seq`):
+    /// `transfer` of this row is that transfer. An address of kind 0 has
+    /// none.
     pub tag: Tag,
     /// What is at the address (`Amount`: a whole number of the token's
     /// smallest unit; the token's `precision` says where the decimal
@@ -232,100 +202,259 @@ impl AddressRow {
     fn token(&self) -> Option<Token> {
         token_details(self.token_id.0)
     }
+
+    /// THE TRANSFER THAT WAITS HERE, with its sender's memo and data: for
+    /// a row of kind 1 (waiting), the log entry whose number is the row's
+    /// tag. Null for a row of any other kind (whose tag is its trustee's
+    /// own choice and names no transfer, whatever number it is), and
+    /// where the entry has expired (the log keeps an entry 18 months; the
+    /// row and its funds stay).
+    ///
+    /// Whoever may read the row may read this: the row's two accounts
+    /// are the accounts of the transfer's destination.
+    fn transfer(&self) -> Option<Transfer> {
+        if self.kind.0 != tokens_core::kind::WAITING {
+            return None;
+        }
+        let seq = self.tag.0;
+        let entry = Reader::of(tokens::SERVICE).entry(seq)?;
+        // (The entry must be the transfer that made THIS row wait.)
+        match &entry {
+            Entry::Transfer { token, to, .. }
+                if *token == self.token_id.0
+                    && to.trustee == self.trustee.value
+                    && to.beneficiary == self.beneficiary.value
+                    && to.kind == self.kind.0
+                    && to.tag == seq =>
+            {
+                Transfer::of(seq, &entry)
+            }
+            _ => None,
+        }
+    }
 }
 
-/// A stored `transferred` event of the token service: one movement, with
-/// the memo and data of that transfer. `a` and `b` are the trustee and
-/// beneficiary of the address the funds left, `c` and `d` of the address
-/// they are at, with the two addresses' kinds and tags (a tag 0 for
-/// none). A mint has `from_kind` 2, a burn `to_kind` 3. A transfer that
-/// waited is two entries: the one that sent it has the temporary escrow
-/// as its destination (`to_kind` 1, `to_tag`), the one that ended it has
-/// the same address as its source.
-#[derive(Deserialize, psio::GraphqlObject)]
-pub struct Activity {
+/// The time of the block an entry was made in: its number's high half.
+fn time_of(seq: u64) -> BlockTime {
+    BlockTime::from_ticks(tokens_core::log::seconds(seq))
+}
+
+/// ONE MOVEMENT OF FUNDS: a transfer's entry in the history log, with the
+/// memo and the data of that transfer. Answered only to a party of it
+/// (the accounts of its two addresses) and to the issuer of a token
+/// created to let its issuer see all. A mint has `from.kind` 2
+/// (unissued), a burn `to.kind` 3 (retired). A transfer that waited is
+/// two entries: the one that sent it has the temporary escrow as its
+/// `to` (kind 1, the tag its own number), the one that ended it has that
+/// address as its `from` (and `waited` is the first).
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+#[graphql(complex)]
+pub struct Transfer {
+    /// THE TRANSFER'S NUMBER (`Seq`): its id, its place in history and
+    /// its cursor. Larger for a later transfer.
+    pub seq: Seq,
+    /// The time of the block it was made in (`DateTime`: in text an RFC
+    /// 3339 time, in binary the whole seconds since 1970, 4 bytes): the
+    /// number's high half.
+    pub time: BlockTime,
     /// The number of the token that moved.
-    #[serde(deserialize_with = "stored_token")]
     pub token_id: TokenId,
-    /// The TRUSTEE of the address the funds LEFT.
-    pub a: AccountNumber,
-    /// The BENEFICIARY of the address the funds LEFT. (`a` and `b` are
-    /// the same account where the funds left an own balance.)
-    pub b: AccountNumber,
-    /// The TRUSTEE of the address the funds are AT after the movement.
-    pub c: AccountNumber,
-    /// The BENEFICIARY of the address the funds are AT after the
-    /// movement. For a transfer that waits this is the receiver, and
-    /// `c` is the sender, who holds the funds until they are taken.
-    pub d: AccountNumber,
-    /// The kind of the address the funds left (`{a, b, from_kind,
-    /// from_tag}`): 0 none, 1 a transfer that waited, 2 unissued (the
-    /// movement is a mint); from 16 up, the trustee's own.
-    #[serde(deserialize_with = "named_byte")]
-    pub from_kind: Kind,
-    /// The kind of the address the funds are at (`{c, d, to_kind,
-    /// to_tag}`): 0 none, 1 a transfer that waits, 3 retired (the
-    /// movement is a burn); from 16 up, the trustee's own.
-    #[serde(deserialize_with = "named_byte")]
-    pub to_kind: Kind,
-    /// The tag of the address the funds left: 0 for none.
-    #[serde(deserialize_with = "stored_tag")]
-    pub from_tag: Tag,
-    /// The tag of the address the funds are at: 0 for none. The two
-    /// events of one transfer that waited have the same tag: the first
-    /// as its `to_tag`, the second as its `from_tag`.
-    #[serde(deserialize_with = "stored_tag")]
-    pub to_tag: Tag,
+    /// The address the funds left (`Address`). Kind 2 (unissued): a mint.
+    pub from: Address,
+    /// The address the funds are at after the movement. Kind 1: the
+    /// transfer waits there (its trustee is the sender, its beneficiary
+    /// the receiver, its tag this transfer's number). Kind 3 (retired): a
+    /// burn.
+    pub to: Address,
     /// What moved (`Amount`: a whole number of the token's smallest
     /// unit). Never a balance.
-    #[serde(deserialize_with = "stored_amount")]
     pub amount: Amount,
-    /// The transfer's flags (`TransferFlags`, one byte).
-    ///
-    /// 1: the sender asked for a merkle event for this transfer. 2: the
-    /// sender asked that it wait for the receiver's acknowledgement.
-    /// 128: the movement is the token's issuer's own account of it
-    /// (`issuerEvent`, for a token whose transfers are routed to its
-    /// issuer's service), not one the token service made.
-    #[serde(deserialize_with = "named_byte")]
+    /// The transfer's flags (`TransferFlags`, one byte). 1: the sender
+    /// asked for a merkle event for this transfer. 2: the sender asked
+    /// that it wait for the receiver's acknowledgement. 128: the movement
+    /// is the token's issuer's own account of it (`issuerEvent`), not one
+    /// the token service made.
     pub flags: TransferFlags,
+    /// The account whose act it was: a party of the address the funds
+    /// left, or the token's issuer acting by its own right.
+    pub by: AccountNumber,
     /// The memo of this transfer: text for people, at most 80 bytes;
-    /// empty for none. It is kept here and in no row.
+    /// empty for none. Kept in this entry and in no other row.
     pub memo: String,
-    /// The pjson the transfer carried (`TransferData`: its bytes; in an
-    /// answer written as text the list of their numbers); empty for
-    /// none.
-    ///
-    /// At most 256 bytes. It is for the services and pages involved; the
-    /// token service checks only that it is well formed.
-    #[serde(deserialize_with = "stored_bytes")]
+    /// The pjson the transfer carried (`TransferData`: its bytes), at
+    /// most 256 bytes; empty for none.
     pub data: TransferData,
-    /// The account whose act it was.
-    ///
-    /// A party of the address the funds left, or the token's issuer
-    /// acting by its own right (which is how a holder tells that the
-    /// issuer took funds from it).
+}
+
+impl Transfer {
+    /// The transfer an entry is. `None`: the entry is a token's change or
+    /// a sweep.
+    pub fn of(seq: u64, entry: &Entry) -> Option<Transfer> {
+        let Entry::Transfer {
+            token,
+            from,
+            to,
+            amount,
+            flags,
+            by,
+            memo,
+            data,
+        } = entry
+        else {
+            return None;
+        };
+        Some(Transfer {
+            seq: Seq(seq),
+            time: time_of(seq),
+            token_id: TokenId(*token),
+            from: tokens::Address::of(from).into(),
+            to: tokens::Address::of(to).into(),
+            amount: Amount::new(*amount),
+            flags: TransferFlags(*flags),
+            by: AccountNumber::new(*by),
+            memo: memo.clone(),
+            data: TransferData(data.clone()),
+        })
+    }
+}
+
+#[psio::graphql_object(complex)]
+impl Transfer {
+    /// The token's public details, looked up by its number. Null only
+    /// where the token's record is gone.
+    fn token(&self) -> Option<Token> {
+        token_details(self.token_id.0)
+    }
+
+    /// Where `from` is a waiting transfer's address (kind 1): THE
+    /// TRANSFER THAT MADE IT WAIT, the entry whose number is `from.tag`,
+    /// with its sender's memo. Null otherwise, and when that entry has
+    /// expired. (Its reader is a party of it: the address is in both.)
+    fn waited(&self) -> Option<Transfer> {
+        if self.from.kind.0 != tokens_core::kind::WAITING {
+            return None;
+        }
+        let seq = self.from.tag.0;
+        let entry = Reader::of(tokens::SERVICE).entry(seq)?;
+        let sent = Transfer::of(seq, &entry)?;
+        (sent.to == self.from && sent.token_id == self.token_id).then_some(sent)
+    }
+}
+
+/// A CHANGE TO A TOKEN, by its issuer: an entry of the history log.
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct TokenChange {
+    /// The entry's number (`Seq`).
+    pub seq: Seq,
+    /// The time of the block it was made in.
+    pub time: BlockTime,
+    /// The token that changed.
+    pub token_id: TokenId,
+    /// WHAT CHANGED, as a number: 0 created, 1 a setting turned on, 2
+    /// what it proxies, 3 cancelled, 4 named, 5 icon set, 6 icon removed,
+    /// 7 the issuer's history turned on, 8 turned off, 9 the record of
+    /// the cancelled token removed.
+    pub what: u8,
+    /// `what`, as a word: "created", "settings", "proxies", "cancelled",
+    /// "named", "iconSet", "iconRemoved", "historyOn", "historyOff",
+    /// "removed".
+    pub what_name: String,
+    /// The change's value: created, `max_issued`; settings, the whole
+    /// settings byte; proxies, `proxies | may_proxy << 8`; cancelled, the
+    /// deadline in seconds; named, the name's code; otherwise 0.
+    pub value: Amount,
+    /// The token's issuer.
     pub by: AccountNumber,
 }
 
-/// A column of bytes as the events reader gives it: nothing for none, a
-/// string of hex digits, or the bytes as numbers.
-fn stored_bytes<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<TransferData, D::Error> {
-    use serde::de::Error;
-    match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::Null => Ok(TransferData::default()),
-        serde_json::Value::String(hex) => psio::hex::from_hex(&hex)
-            .map(TransferData)
-            .map_err(|_| D::Error::custom("not bytes: not hex digits")),
-        serde_json::Value::Array(bytes) => bytes
-            .iter()
-            .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
-            .collect::<Option<Vec<u8>>>()
-            .map(TransferData)
-            .ok_or_else(|| D::Error::custom("not bytes")),
-        other => Err(D::Error::custom(format!("not bytes: {other}"))),
+/// A ROW OF A CANCELLED TOKEN THAT HELD FUNDS WAS SWEPT: an entry of the
+/// history log. The funds are gone.
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct Swept {
+    /// The entry's number (`Seq`).
+    pub seq: Seq,
+    /// The time of the block it was made in.
+    pub time: BlockTime,
+    /// The cancelled token.
+    pub token_id: TokenId,
+    /// The address whose row was removed.
+    pub address: Address,
+    /// What the row held (`Amount`).
+    pub amount: Amount,
+    /// The account that swept it.
+    pub by: AccountNumber,
+}
+
+/// ONE ENTRY OF A HISTORY (`history`, `tokenHistory`): exactly one of
+/// `transfer`, `change` and `swept` is not null.
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct Activity {
+    /// The entry's number (`Seq`): the list's order and its cursor.
+    pub seq: Seq,
+    /// The entry, where it is a movement of funds.
+    pub transfer: Option<Transfer>,
+    /// The entry, where it is a change to a token.
+    pub change: Option<TokenChange>,
+    /// The entry, where it is a swept row.
+    pub swept: Option<Swept>,
+}
+
+impl Activity {
+    pub fn of(seq: u64, entry: &Entry) -> Activity {
+        let mut activity = Activity {
+            seq: Seq(seq),
+            transfer: Transfer::of(seq, entry),
+            change: None,
+            swept: None,
+        };
+        match entry {
+            Entry::Transfer { .. } => {}
+            Entry::Change {
+                token,
+                what,
+                value,
+                by,
+            } => {
+                use tokens_core::log::Change;
+                activity.change = Some(TokenChange {
+                    seq: Seq(seq),
+                    time: time_of(seq),
+                    token_id: TokenId(*token),
+                    what: *what as u8,
+                    what_name: match what {
+                        Change::Created => "created",
+                        Change::Settings => "settings",
+                        Change::Proxies => "proxies",
+                        Change::Cancelled => "cancelled",
+                        Change::Named => "named",
+                        Change::IconSet => "iconSet",
+                        Change::IconRemoved => "iconRemoved",
+                        Change::HistoryOn => "historyOn",
+                        Change::HistoryOff => "historyOff",
+                        Change::Removed => "removed",
+                    }
+                    .to_string(),
+                    value: Amount::new(*value),
+                    by: AccountNumber::new(*by),
+                });
+            }
+            Entry::Swept {
+                token,
+                addr,
+                amount,
+                by,
+            } => {
+                activity.swept = Some(Swept {
+                    seq: Seq(seq),
+                    time: time_of(seq),
+                    token_id: TokenId(*token),
+                    address: tokens::Address::of(addr).into(),
+                    amount: Amount::new(*amount),
+                    by: AccountNumber::new(*by),
+                });
+            }
+        }
+        activity
     }
 }
 
@@ -391,39 +520,20 @@ impl TokenStats {
 /// difference between two consecutive points.
 pub type TokenDay = TokenStats;
 
-/// The points of a series from the rows the stored history answered
-/// (each a day's event, newest first), oldest first. A row that is not
-/// a day's event is left out.
-pub fn days_from_rows(json: &str) -> Vec<TokenDay> {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
-    let text = |row: &serde_json::Value, name: &str| match &row[name] {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    };
-    // (A stored number: its digits, bare or in a string.)
-    fn number<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
-        text.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?
-            .parse()
-            .ok()
+impl TokenStats {
+    /// One point of a series: a token's totals at the close of `day`.
+    pub fn at_close(day: u16, totals: &tokens_core::stats::DayTotals) -> TokenDay {
+        TokenStats {
+            transfers: totals.transfers,
+            volume: Volume(totals.volume),
+            custody_moves: totals.moves,
+            custody_volume: Volume(totals.moved),
+            holders: totals.holders,
+            issued: Amount::new(totals.issued),
+            retired: Amount::new(totals.retired),
+            day: Day(u32::from(day)),
+        }
     }
-    let mut points: Vec<TokenDay> = rows
-        .iter()
-        .filter_map(|row| {
-            Some(TokenStats {
-                transfers: number(text(row, "transfers"))?,
-                volume: Volume(number(text(row, "volume"))?),
-                custody_moves: number(text(row, "moves"))?,
-                custody_volume: Volume(number(text(row, "moved"))?),
-                holders: number(text(row, "holders"))?,
-                issued: Amount::new(number(text(row, "issued"))?),
-                retired: Amount::new(number(text(row, "retired"))?),
-                day: Day(number(text(row, "day"))?),
-            })
-        })
-        .collect();
-    points.sort_by_key(|p| p.day);
-    points
 }
 
 #[cfg(test)]
@@ -458,41 +568,5 @@ mod token_tests {
         let last = Token::new(7, &info(u32::MAX)).cancelled.unwrap();
         assert_eq!(psio::to_pssz(&last), u32::MAX.to_le_bytes());
         assert_eq!(last.to_string(), "2106-02-07T06:28:15Z");
-    }
-}
-
-#[cfg(test)]
-mod stats_tests {
-    use super::*;
-
-    #[test]
-    fn a_series_is_read_from_the_stored_rows_oldest_first_and_only_what_is_a_days_event() {
-        let rows = r#"[
-            {"token_id":"3","day":"20002","transfers":"5","volume":"340282366920938463463374607431768211455","moves":1,"moved":"40","holders":2,"issued":"1000","retired":"5"},
-            {"token_id":"3","day":20000,"transfers":"3","volume":"170","moves":"1","moved":"40","holders":"2","issued":"1000","retired":"0"},
-            {"token_id":"3","day":"x"},
-            {"something":"else"}
-        ]"#;
-        let points = days_from_rows(rows);
-        assert_eq!(
-            points.iter().map(|p| p.day).collect::<Vec<_>>(),
-            [Day(20000), Day(20002)]
-        );
-        // A volume keeps every digit: it is one 128-bit number.
-        assert_eq!(points[1].volume, Volume(u128::MAX));
-        assert_eq!(
-            (
-                points[0].transfers,
-                points[0].custody_moves,
-                points[0].holders,
-                points[0].retired
-            ),
-            (3, 1, 2, Amount::new(0))
-        );
-        assert_eq!(
-            (points[0].volume, points[0].custody_volume),
-            (Volume(170), Volume(40))
-        );
-        assert!(days_from_rows("not json").is_empty());
     }
 }

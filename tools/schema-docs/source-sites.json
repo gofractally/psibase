@@ -3,7 +3,7 @@
   "service": "tokens",
   "what": "the emit site: every UI event of the service leaves here; the audience is the caller's argument",
   "path": "packages/user/Tokens/service/src/chain.rs",
-  "line": 454,
+  "line": 456,
   "symbol": "fn emit(&mut self, audience: Audience, event: Event)",
   "calls": "self\\.emit\\("
  },
@@ -19,7 +19,7 @@
   "service": "tokens",
   "what": "the number of each event",
   "path": "packages/user/Tokens/core/src/events.rs",
-  "line": 305,
+  "line": 306,
   "symbol": "pub fn index(&self) -> u8"
  },
  {

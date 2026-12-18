@@ -1491,7 +1491,7 @@ async fn history_page_of(
             let tag = address.tag;
             query = query.replacen(
                 "history(",
-                &format!("history(trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\", ", address.kind),
+                &format!("history(address: {{trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\"}}, ", address.kind),
                 1,
             );
         }
@@ -1527,15 +1527,13 @@ async fn history_page_of(
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
-                let node = &edge["node"];
-                let tag = |name: &str| logic::number_64_of(&node[name]);
-                let kind = |name: &str| node[name].as_u64().unwrap_or(0) as u8;
+                // (An entry that is no movement of funds is no line.)
+                let node = &edge["node"]["transfer"];
+                let tag = |side: &str| logic::number_64_of(&node[side]["tag"]);
+                let kind = |side: &str| node[side]["kind"].as_u64().unwrap_or(0) as u8;
                 places.insert(
                     cursor,
-                    (
-                        (kind("fromKind"), kind("toKind")),
-                        (tag("fromTag"), tag("toTag")),
-                    ),
+                    ((kind("from"), kind("to")), (tag("from"), tag("to"))),
                 );
             }
         }
@@ -1543,13 +1541,9 @@ async fn history_page_of(
         let tokens = tokens_of(raw.token_ids().into_iter()).await?;
         let precisions: BTreeMap<u32, u8> =
             tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
+        // (What the sender of a waiting transfer that ended on this page
+        // said comes with the entry that ended it: `waited`.)
         let mut data = raw.page(&user, &precisions)?;
-        // A waiting transfer that ended on this page and was sent before
-        // it: what its sender said, one query for all of them.
-        let unpaired = data.unpaired();
-        if !unpaired.is_empty() {
-            data.supply_sent_memos(&state::sent_memos(&user, &unpaired).await);
-        }
         if let Some(stamp) = stamp {
             data.block = stamp.number;
         }
@@ -1557,7 +1551,7 @@ async fn history_page_of(
             .items
             .into_iter()
             .map(|line| psibase_client_plugin::Edge {
-                cursor: line.cursor,
+                cursor: line.cursor.clone(),
                 node: api::Activity {
                     kind: line.kind,
                     token: label(&tokens, line.token_id),
@@ -1575,6 +1569,8 @@ async fn history_page_of(
                     waiting_tag: line.waiting_tag,
                     sent_memo: line.sent_memo,
                     by: line.by,
+                    // (A history's cursor is the entry's number.)
+                    seq: line.cursor.parse().unwrap_or(0),
                 },
             })
             .collect();
