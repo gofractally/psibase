@@ -1,0 +1,8 @@
+{
+  user
+  liveness { state }
+  balances(first: 100) { edges { node { token { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll uncancellable proxies mayProxy cancelled } amount heldForMe heldForOthers state frozen accepted } } pageInfo { hasNextPage } }
+  waiting(first: 100) { edges { node { tokenId creditor debitor amount memo tag frozen settling } } pageInfo { hasNextPage } }
+  heldForMe(first: 100) { edges { node { tokenId custodian amount kind tag withdrawable wholeOnly frozen } } pageInfo { hasNextPage } }
+  mentioned { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll uncancellable proxies mayProxy cancelled }
+}

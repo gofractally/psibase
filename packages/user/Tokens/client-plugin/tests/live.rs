@@ -201,6 +201,49 @@ fn a_read_of_the_node_is_made_again_when_something_changed_and_not_when_only_the
     );
 }
 
+/// The fault this catches: a page that shows something no event tells
+/// this account of (a balance its user froze as the token's issuer, a
+/// holder it recorded) keeping the old answer after the user's own command
+/// was applied; and the node asked when the command is only GIVEN, before
+/// anything can have changed.
+#[test]
+fn what_was_read_of_the_node_is_read_again_once_the_users_own_command_is_applied() {
+    let subscription = start();
+    answer(subscription, 40);
+    let stats = Prepared::new("{ tokenStats(id: 1) { transfers } }");
+    let page = open(7, stats.request("{}"));
+    reply(queries()[0].0, OK, token_answer(STATS_3));
+    assert_eq!(
+        stats.read(&item(page).answer)["data"]["tokenStats"]["transfers"],
+        "3"
+    );
+
+    // alice sends 5 psi to bob: given, not applied yet.
+    let send = (
+        1u32,
+        "bob".to_string(),
+        "5".to_string(),
+        "lunch".to_string(),
+        false,
+    );
+    request(11, "send", psio::to_pssz(&send));
+    let submit = submitted();
+    assert!(
+        queries().is_empty(),
+        "nothing is read for a command that is only given"
+    );
+
+    // Applied, and no event has come: read again, and answered.
+    reply(submit, OK, applied_in(41));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    reply(asked[0].0, OK, token_answer(STATS_4));
+    assert_eq!(
+        stats.read(&item(page).answer)["data"]["tokenStats"]["transfers"],
+        "4"
+    );
+}
+
 /// The fault this catches: a field that fails ending the whole query (the
 /// page would lose every other field and have nothing to retry), or a
 /// failure that is kept (the page would show it for good).

@@ -1,0 +1,194 @@
+// The page's live queries against WHAT THE PLUGIN SAYS: the request bytes
+// the page's prepared queries make are the very bytes the plugin's own
+// tests make for the same text, and the answers read here are bytes the
+// plugin wrote in those tests (src/fixtures, kept by
+// client-plugin/tests/page_queries.rs). The wallet's plugin is played here.
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Item = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
+type Opened = { query: Uint8Array; onItem: (item: Item) => void; onEnd?: (error?: string) => void; stopped: boolean };
+const lib = vi.hoisted(() => ({
+    opened: [] as { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[],
+    sessions: new Set<() => void>(),
+    unreachable: undefined as string | undefined,
+}));
+vi.mock("./plugin", () => ({
+    walletPlugin: () => {
+        if (lib.unreachable) throw new Error(lib.unreachable);
+        return {
+            live: (query: Uint8Array, onItem: (item: Item) => void, onEnd?: (error?: string) => void) => {
+                const one: Opened = { query, onItem, onEnd, stopped: false };
+                lib.opened.push(one);
+                return () => void (one.stopped = true);
+            },
+            onSession: (handler: () => void) => {
+                lib.sessions.add(handler);
+                return () => void lib.sessions.delete(handler);
+            },
+        };
+    },
+}));
+
+import { tokensQuery } from "../generated/tokens.pql";
+import { walletQuery } from "../generated/wallet.pql";
+import { tokenOfAnswer, walletOfAnswer } from "../hooks/use-live-wallet";
+import { watchLive, written } from "./live";
+
+const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../fixtures", `${name}.bin`)));
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const item = (name: string, block = 41): Item => ({ block, pending: false, followed: true, answer: fixture(name) });
+
+/** The wallet's query, watched as `user`; `told` counts what the watcher was told. */
+const watchWallet = (user: string) => {
+    const seen = { told: 0 };
+    const watch = watchLive("wallet", walletQuery, {}, user, () => void seen.told++);
+    stops.push(watch.stop);
+    return { ...watch, seen };
+};
+/** Whatever a test left watched is let go of after it (a test that fails says so of itself alone). */
+const stops: (() => void)[] = [];
+afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+});
+
+beforeEach(() => {
+    lib.opened.length = 0;
+    lib.sessions.clear();
+    lib.unreachable = undefined;
+});
+
+describe("the wallet's live query", () => {
+    it("asks with the bytes the plugin's own test made for the page's query file", () => {
+        const watch = watchWallet("alice");
+        expect(lib.opened).toHaveLength(1);
+        expect(hex(lib.opened[0].query)).toBe(hex(fixture("wallet.request")));
+        watch.stop();
+    });
+
+    // The fault this catches: a page that shows nothing until the wallet's
+    // lists have come (it could not say "Connecting"), or that keeps the
+    // first answer when the next one comes.
+    it("shows each answer as it comes: connecting first, then the wallet", () => {
+        const watch = watchWallet("alice");
+        expect(watch.read().data).toBeUndefined();
+        lib.opened[0].onItem({ ...item("wallet.starting.answer", 0), followed: false });
+        const starting = walletOfAnswer("alice", watch.read().data!, 0);
+        expect(starting).toEqual({ state: "starting", wallet: null });
+
+        lib.opened[0].onItem(item("wallet.answer"));
+        expect(watch.seen.told).toBe(2);
+        const { state, wallet } = walletOfAnswer("alice", watch.read().data!, watch.read().block);
+        expect(state).toBe("live");
+        expect(wallet!.block).toBe(41);
+        expect(wallet!.balances).toEqual([
+            { tokenId: 1, amount: "100.0000", heldForMe: "2.5000", heldForOthers: "0.0000", state: "ask", frozen: false, accepted: true },
+        ]);
+        // (A tag past 2^53, exact: never through a float.)
+        expect(wallet!.pending).toEqual([
+            { tokenId: 1, creditor: "bob", debitor: "alice", amount: "2.5000", memo: "for you", tag: "18000000000000000001", frozen: false, settling: false },
+        ]);
+        expect(wallet!.tokens.map((token) => [token.id, token.label, token.precision, token.icon])).toEqual([[1, "psi", 4, ""]]);
+        expect(watch.read().followed).toBe(true);
+        watch.stop();
+    });
+
+    // The fault this catches: a page drawn for one account showing what the
+    // plugin answered as another (the account was changed in another tab).
+    it("shows nobody an answer that names another account", () => {
+        const watch = watchWallet("bob");
+        lib.opened[0].onItem(item("wallet.answer"));
+        expect(watch.read().data).toBeUndefined();
+        expect(watch.read().error).toBeUndefined();
+        watch.stop();
+    });
+
+    // The fault this catches: a query that ended (the plugin stopped, the
+    // supervisor could not carry it) leaving the page with nothing to show
+    // and nothing to press.
+    it("says why a query ended, and retry opens it anew", () => {
+        const watch = watchWallet("alice");
+        lib.opened[0].onEnd!("the plugin stopped");
+        expect(watch.read()).toMatchObject({ data: undefined, error: "the plugin stopped" });
+        watch.retry();
+        expect(lib.opened).toHaveLength(2);
+        expect(watch.read().error).toBeUndefined();
+        lib.opened[1].onItem(item("wallet.answer"));
+        expect(watch.read().data?.user).toBe("alice");
+        watch.stop();
+    });
+
+    it("says why when the plugin cannot be reached at all, and retry asks again", () => {
+        lib.unreachable = "the supervisor could not be reached";
+        const watch = watchWallet("alice");
+        expect(lib.opened).toHaveLength(0);
+        expect(watch.read().error).toBe("the supervisor could not be reached");
+        lib.unreachable = undefined;
+        watch.retry();
+        expect(lib.opened).toHaveLength(1);
+        expect(watch.read().error).toBeUndefined();
+        watch.stop();
+    });
+
+    // The fault this catches: after the plugin was started again (or the
+    // account changed) the page keeping a query nobody answers any more.
+    it("is opened anew by itself when the session it was asked of is over", () => {
+        const watch = watchWallet("alice");
+        lib.opened[0].onItem(item("wallet.answer"));
+        lib.opened[0].onEnd!("the session ended (another account, or the plugin was started again)");
+        for (const session of [...lib.sessions]) session();
+        expect(lib.opened).toHaveLength(2);
+        expect(watch.read()).toMatchObject({ data: undefined, error: undefined });
+        lib.opened[1].onItem(item("wallet.answer", 50));
+        expect(watch.read().block).toBe(50);
+        watch.stop();
+        expect(lib.sessions.size).toBe(0);
+    });
+
+    // The fault this catches: every component that shows the wallet opening
+    // a query of its own, or the query staying open after the last left.
+    it("is one open query for all who watch it, let go of with the last", () => {
+        const [a, b] = [watchWallet("alice"), watchWallet("alice")];
+        expect(lib.opened).toHaveLength(1);
+        lib.opened[0].onItem(item("wallet.answer"));
+        expect([a.seen.told, b.seen.told]).toEqual([1, 1]);
+        a.stop();
+        expect(lib.opened[0].stopped).toBe(false);
+        b.stop();
+        expect(lib.opened[0].stopped).toBe(true);
+        // (Watched again: asked again.)
+        const c = watchWallet("alice");
+        expect(lib.opened).toHaveLength(2);
+        c.stop();
+    });
+
+    it("says that an answer is not one, in words", () => {
+        const watch = watchWallet("alice");
+        lib.opened[0].onItem({ block: 1, pending: false, followed: true, answer: fixture("wallet.answer").subarray(0, 40) });
+        expect(watch.read().data).toBeUndefined();
+        expect(watch.read().error).toBeTruthy();
+        watch.stop();
+    });
+});
+
+describe("several tokens in one query", () => {
+    // The fault this catches: a miss dropped from the list, so that every
+    // later token is taken for another's.
+    it("answers in the order asked, null where there is no such token", () => {
+        expect(hex(tokensQuery.request({ ids: [9, 1, 8] }))).toBe(hex(fixture("tokens.request")));
+        const read = tokensQuery.read(fixture("tokens.answer"));
+        if (read.kind !== "data" || !read.data?.tokens) throw new Error("not data");
+        expect(read.data.tokens.map((token) => (token === null ? null : tokenOfAnswer(token).label))).toEqual([null, "psi", "carol.gold"]);
+    });
+});
+
+describe("a record of an answer as the plugin writes one", () => {
+    it("names members in snake case and writes a 64-bit number exactly", () => {
+        expect(written({ tokenName: "psi", heldForYou: [{ waitingTag: 18000000000000000001n, kind: 16n }], icon: new Uint8Array([1]) })).toEqual({
+            token_name: "psi",
+            held_for_you: [{ waiting_tag: "18000000000000000001", kind: 16 }],
+            icon: new Uint8Array([1]),
+        });
+    });
+});

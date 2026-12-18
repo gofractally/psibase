@@ -20,7 +20,10 @@
 //! something changed ([`announce`]: every event of `api::events`). A read
 //! is made again only if something of the chain or of the user's own
 //! settings was said to have changed since it was made (`data`): a change
-//! of the liveness alone (live, silent, live) makes no read.
+//! of the liveness alone (live, silent, live) makes no read. A page of
+//! HISTORY is read again only when the wallet took a movement that names
+//! the user ([`announce_moves`]), and a page after a cursor never: what
+//! is older than an entry does not change.
 //!
 //! WHO MAY OPEN ONE. The wallet's own view and nobody else: `live` is of
 //! the class `OwnView` (`callers::CALLERS`), held before the query is
@@ -50,6 +53,18 @@ thread_local! {
     /// How many times something of the chain, or of what the user keeps,
     /// was said to have changed.
     static DATA: Cell<u64> = const { Cell::new(0) };
+    /// How many times the wallet took a movement that names the user (or
+    /// read its view anew): when the newest page of a history may be
+    /// another.
+    static MOVES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Says that history may have moved: a movement that names the user was
+/// taken, or the wallet's view was read anew. The newest page of each
+/// history an open query selects is read again.
+pub fn announce_moves() {
+    let _ = MOVES.try_with(|m| m.set(m.get() + 1));
+    let _ = CHANGED.try_with(Signal::notify_all);
 }
 
 /// Says that what a live query selects may have changed: every open query
@@ -65,6 +80,10 @@ pub fn announce(data: bool) {
 
 fn data() -> u64 {
     DATA.with(Cell::get)
+}
+
+fn moves() -> u64 {
+    MOVES.with(Cell::get)
 }
 
 /// The count of changes no read was made at: what is kept under it is
@@ -102,18 +121,32 @@ pub enum Need {
     },
     Permissions(u32),
     Readers(u32),
-    Holders {
+    /// `after`: empty for the newest page.
+    History {
         token: u32,
         first: u32,
         after: String,
     },
-    Holder {
+    AddressHistory {
         token: u32,
-        account: String,
+        address: Address,
+        first: u32,
     },
 }
 
 impl Need {
+    /// The count of changes the read is as of: what it was made at, while
+    /// nothing it says can have changed.
+    fn count(&self) -> u64 {
+        match self {
+            // A page of history after an entry: what is older than an
+            // entry stays as it is.
+            Need::History { after, .. } if !after.is_empty() => 0,
+            Need::History { .. } | Need::AddressHistory { .. } => moves(),
+            _ => data(),
+        }
+    }
+
     /// Whether the read is of the user's own lists, which the wallet's one
     /// subscription fills: before its first answer there is nothing to say.
     fn of_the_wallet(&self) -> bool {
@@ -156,6 +189,14 @@ fn address(a: &Address) -> api::Address {
         kind: a.2,
         tag: a.3,
         name: String::new(),
+    }
+}
+
+fn page(first: u32, after: &str) -> Page {
+    if after.is_empty() {
+        Page::first(first)
+    } else {
+        Page::after(first, after)
     }
 }
 
@@ -210,12 +251,22 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
             kept(connection(wallet.permissions(Page::first(*first)).await?))
         }
         Need::Readers(first) => kept(connection(wallet.readers(Page::first(*first)).await?)),
-        Need::Holders {
+        Need::History {
             token,
             first,
             after,
-        } => kept(wallet.holders(*token, *first, after.clone()).await?),
-        Need::Holder { token, account } => kept(wallet.holder(*token, account.clone()).await?),
+        } => kept(connection(
+            wallet.history(*token, page(*first, after)).await?,
+        )),
+        Need::AddressHistory {
+            token,
+            address: a,
+            first,
+        } => kept(connection(
+            wallet
+                .address_history(*token, address(a), Page::first(*first))
+                .await?,
+        )),
     }
 }
 
@@ -432,27 +483,41 @@ impl Root<'_> {
         self.get(Need::Readers(size(first)))
     }
 
-    /// A page of a token's holders, for its issuer where the token lets
-    /// its issuer see all: `first` of them after the account `after`
-    /// (empty: from the start). For anybody else it fails with the node's
-    /// refusal.
-    fn holders(
+    /// The user's history, newest first: `first` entries (at most 100)
+    /// after the entry whose cursor is `after` (not given: from the
+    /// newest). `token` 0 is every token. The newest page is answered
+    /// again when a movement that names the user was taken; a page after
+    /// a cursor stays as it was read.
+    fn history(
         &self,
         token: u32,
         first: u32,
-        after: String,
-    ) -> std::result::Result<Option<api::HolderPage>, String> {
-        self.get(Need::Holders {
+        after: Option<String>,
+    ) -> std::result::Result<Option<Connection<api::Activity>>, String> {
+        self.get(Need::History {
             token,
             first: size(first),
-            after,
+            after: after.unwrap_or_default(),
         })
     }
 
-    /// What a token's issuer recorded for an account before it accepts the
-    /// token: `none`, `approved` or `rejected`.
-    fn holder(&self, token: u32, account: String) -> std::result::Result<Option<String>, String> {
-        self.get(Need::Holder { token, account })
+    /// The history of one address of a token the user is a party of: the
+    /// movements in and out of it, newest first; the first `first` (at
+    /// most 100).
+    fn address_history(
+        &self,
+        token: u32,
+        trustee: String,
+        beneficiary: String,
+        kind: u8,
+        tag: u64,
+        first: u32,
+    ) -> std::result::Result<Option<Connection<api::Activity>>, String> {
+        self.get(Need::AddressHistory {
+            token,
+            address: (trustee, beneficiary, kind, tag),
+            first: size(first),
+        })
     }
 }
 
@@ -460,10 +525,10 @@ impl Root<'_> {
 /// each made when it was first selected and again when something was said
 /// to have changed since.
 pub async fn evaluate(query: &[u8], held: &mut Held) -> Result<Live> {
-    let now = data();
     // What was read before the last change is read again if this run
     // selects it; a read that failed is tried again with every run.
-    held.0.retain(|_, (at, read)| *at == now && read.is_ok());
+    held.0
+        .retain(|need, (at, read)| *at == need.count() && read.is_ok());
     // (Each round makes the reads the round before noted; a query selects
     // a fixed set of them, so the second round has them all.)
     for _ in 0..3 {
@@ -487,6 +552,9 @@ pub async fn evaluate(query: &[u8], held: &mut Held) -> Result<Live> {
             if held.0.contains_key(&need) {
                 continue;
             }
+            // (The count as it was before the read was asked: a change
+            // announced while it is on its way makes it be read again.)
+            let now = need.count();
             let read = match read(&need).await {
                 Ok(Some(value)) => (now, Ok(value)),
                 // (Not yet: null for this answer, and not held: it is

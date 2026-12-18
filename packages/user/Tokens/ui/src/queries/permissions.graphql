@@ -1,0 +1,4 @@
+{
+  user
+  permissions(first: 100) { edges { node { app tokenId token each total days taken left since payments { at amount memo } to { trustee beneficiary kind tag name } } } }
+}

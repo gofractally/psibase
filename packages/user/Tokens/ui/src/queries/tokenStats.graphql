@@ -1,0 +1,1 @@
+query($id: Int!) { tokenStats(id: $id) { transfers volume custodyMoves custodyVolume holders issued retired day } }

@@ -109,17 +109,19 @@ type Query {
   """
   readers(first: Int!): BalanceReaderConnection
   """
-  A page of a token's holders, for its issuer where the token lets
-  its issuer see all: `first` of them after the account `after`
-  (empty: from the start). For anybody else it fails with the node's
-  refusal.
+  The user's history, newest first: `first` entries (at most 100)
+  after the entry whose cursor is `after` (not given: from the
+  newest). `token` 0 is every token. The newest page is answered
+  again when a movement that names the user was taken; a page after
+  a cursor stays as it was read.
   """
-  holders(token: Int!, first: Int!, after: String!): HolderPage
+  history(token: Int!, first: Int!, after: String): ActivityConnection
   """
-  What a token's issuer recorded for an account before it accepts the
-  token: `none`, `approved` or `rejected`.
+  The history of one address of a token the user is a party of: the
+  movements in and out of it, newest first; the first `first` (at
+  most 100).
   """
-  holder(token: Int!, account: String!): String
+  addressHistory(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!, first: Int!): ActivityConnection
 }
 
 """
@@ -1031,26 +1033,86 @@ type BalanceReader {
   allowed: Boolean!
 }
 
-"""
-A page of them; `next` is the `after` of the page that follows, empty
-at the end.
-"""
-type HolderPage {
-  "The page's rows, in the service's order."
-  holders: [HolderRow!]!
-  """
-  The cursor to pass as `after` for the page that follows; empty at
-  the end of the list.
-  """
-  next: String!
+type ActivityConnection {
+  edges: [ActivityEdge!]!
+  pageInfo: PageInfo!
+  nodes: [Activity!]!
 }
 
-"One account that accepted a token, as its issuer reads it."
-type HolderRow {
-  "The account that accepted the token."
-  account: String!
-  "Its own balance of the token, as decimal text."
+type ActivityEdge {
+  node: Activity!
+  cursor: String!
+}
+
+"""
+A movement in the user's history: one stored transfer of the token
+service, from one address to another.
+"""
+type Activity {
+  """
+  What the movement was, worked out from the two addresses it moved
+  between (`logic::describe` of the legacy plugin): `minted`,
+  `burned`, `taken` (by the issuer's right), `transferred` (balance
+  to balance), `credited` (into a transfer that waits), `debited`
+  (out of one, to its receiver), `returned` (out of one, back to its
+  sender), `fueled`, `fuel-used`, `fuel-returned`, `held` (a balance
+  to an escrow), `released` (an escrow to a balance), `moved`
+  (escrow to escrow), `reported` (the issuer's own account of a
+  movement in books it keeps).
+  """
+  kind: String!
+  "The token's number."
+  tokenId: Int!
+  """
+  The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
+  for a token the plugin has no record of).
+  """
+  token: String!
+  "The trustee of the address the funds left."
+  fromHolder: String!
+  "The beneficiary of the address the funds left."
+  fromOwner: String!
+  """
+  The trustee of the address the funds arrived at. For a transfer
+  that waits this is its sender: the funds are in the temporary
+  escrow, not in the receiver's balance.
+  """
+  toHolder: String!
+  "The beneficiary of the address the funds arrived at."
+  toOwner: String!
+  """
+  "incoming", "outgoing" or "neither": what it did to the user's balance.
+  """
+  effect: String!
+  "How much moved, as decimal text with the token's places."
   amount: String!
-  "The token's issuer has frozen that balance."
-  frozen: Boolean!
+  """
+  What whoever made this movement said. A transfer that waited is
+  two movements, each with its own memo.
+  """
+  memo: String!
+  "The time of the block the movement is in, as the node wrote it."
+  time: String!
+  "The type of the address the funds left (2: unissued, 3: retired)."
+  fromKind: Int!
+  """
+  The type of the address the funds arrived at (1: a transfer that
+  waits, 3: retired).
+  """
+  toKind: Int!
+  """
+  The tag of the waiting transfer this movement sent or ended; 0
+  for a movement of neither.
+  """
+  waitingTag: UInt64!
+  """
+  For a movement that ended a waiting transfer: what its sender said
+  when it was sent. Empty otherwise, or where not known.
+  """
+  sentMemo: String!
+  """
+  Whose act it was: a party of the address the funds left, or the
+  token's issuer taking by its right.
+  """
+  by: String!
 }

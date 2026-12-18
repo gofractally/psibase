@@ -2536,6 +2536,7 @@ __metadata:
     dayjs: "npm:^1.11.13"
     eslint: "npm:^9.15.0"
     lucide-react: "npm:^0.475.0"
+    psio: "workspace:*"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
     react-router-dom: "npm:^6.26.1"

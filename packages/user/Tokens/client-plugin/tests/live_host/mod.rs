@@ -179,6 +179,28 @@ pub fn token_answer(members: &str) -> Vec<u8> {
     psio::to_pssz(&format!(r#"{{"data":{{{members}}}}}"#).into_bytes())
 }
 
+/// The wallet's own view calls a method, as request `request`.
+pub fn request(request: u64, method: &str, body: Vec<u8>) {
+    broker::request(plugin, VIEW, request, method, body);
+    settle();
+}
+
+/// The one transaction the plugin submitted and nobody answered yet: its request's number.
+pub fn submitted() -> u64 {
+    one("submit").request
+}
+
+/// The host's word that a submitted transaction was applied in `block`.
+pub fn applied_in(block: u32) -> Vec<u8> {
+    psio::to_pssz(&host::Applied {
+        id: "ab".repeat(32),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: block,
+            id: String::new(),
+        }),
+    })
+}
+
 /// The wallet's own view opens a live query, numbered `request`.
 pub fn open(request: u64, query: Vec<u8>) -> u64 {
     open_as(request, VIEW, "tokens", query)

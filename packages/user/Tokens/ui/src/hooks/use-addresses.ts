@@ -1,11 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
-
+import { addressHistoryQuery } from "@/generated/addressHistory.pql";
 import { type AddressArg } from "@/lib/commands";
-import QueryKey from "@/lib/query-keys";
 
-import { callWalletAs, pluginAddress } from "@/lib/plugin";
-
-import { activityPageOf, historyFrom } from "./use-history";
+import { addressVariables } from "./use-address-state";
+import { activityPageOfAnswer } from "./use-history";
+import { useLiveQuery } from "./use-live-query";
 
 // (The rows of one token that the user is a party of were read here, for
 // the addresses page. They are the wallet's client plugin's answer now,
@@ -14,7 +12,9 @@ import { activityPageOf, historyFrom } from "./use-history";
 /**
  * The history of one address: the movements in and out of it, newest
  * first. For a payment that waits these are the event that sent it and,
- * once it ended, the one that ended it, each with its own memo.
+ * once it ended, the one that ended it, each with its own memo. A live
+ * query, open while the row's history is shown: the plugin answers it
+ * again when a movement that names the user was taken.
  */
 export const useAddressHistory = (
     user: string,
@@ -22,16 +22,10 @@ export const useAddressHistory = (
     address: AddressArg,
     enabled: boolean,
 ) =>
-    useQuery({
-        queryKey: QueryKey.addressHistory(user, tokenId, address),
-        enabled,
-        staleTime: 0,
-        queryFn: async () =>
-            activityPageOf(
-                await callWalletAs(user, "address_history", {
-                    token: tokenId,
-                    address: pluginAddress(address),
-                    page: historyFrom(25, ""),
-                }),
-            ),
-    });
+    useLiveQuery(
+        "addressHistory",
+        addressHistoryQuery,
+        enabled && user !== "" ? { ...addressVariables(tokenId, address), first: 25 } : undefined,
+        user,
+        (data, block) => (data.addressHistory ? activityPageOfAnswer(data.addressHistory, block) : undefined),
+    );

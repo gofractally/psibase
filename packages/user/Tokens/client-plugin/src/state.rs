@@ -446,6 +446,11 @@ pub fn applied(block: Option<u32>) {
             .unwrap_or_else(|| s.head.saturating_add(1));
         s.floor = s.floor.max(at);
     });
+    // What the command changed may be something no event tells this
+    // account (another account's balance the issuer froze, a holder it
+    // recorded): what an open live query read of the node is read again,
+    // once, now that the command is applied.
+    crate::live::announce(true);
 }
 
 /// Tells the views the liveness if its state is not the one they were
@@ -724,7 +729,10 @@ async fn publish(block: u32) -> Result<()> {
     }
     let _ = moved;
     if moved && old.block != 0 {
-        emit().history_changed(new.since, new.moves);
+        // (An open live query's newest page of history is read again;
+        // nothing else a query selects changed by this alone.)
+        crate::live::announce_moves();
+        tell().history_changed(new.since, new.moves);
     }
     for token in tokens_changed {
         emit().token_changed(token.info);
@@ -1292,7 +1300,8 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
     Table::<RequestRow>::new()
         .put(&RequestRow::of(request.clone()))
         .await?;
-    emit().request_changed(request.clone());
+    // (A command was given: nothing a live query selects changed yet.)
+    tell().request_changed(request.clone());
     Ok(request)
 }
 
@@ -1319,7 +1328,7 @@ pub async fn request_done(
     Table::<RequestRow>::new()
         .put(&RequestRow::of(request.clone()))
         .await?;
-    emit().request_changed(request);
+    tell().request_changed(request);
     Ok(())
 }
 
