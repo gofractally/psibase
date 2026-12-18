@@ -298,6 +298,120 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
     });
 });
 
+describe("A WRITE INTO THE APP'S FOLDER WITH THE APP'S OWN ACTIONS: the file store's plugin joined the app's own transaction", () => {
+    const ID = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
+    const put = (app = "shop", path = "settings.dat", id = ID) => act("ipfs", "setAppPath", packSetAppPath({ app: n(app), path, id }));
+    const chunk = act("ipfs", "putChunks", Uint8Array.of(9, 9, 9));
+    const mine = act("shop", "save");
+    const files = { joined: [{ service: "ipfs", how: "standing" }] };
+    const SHAPE = "app-folder-own";
+    it("is signed: the file's bytes, setAppPath, then the app's own action or several; without bytes; a removal", async () => {
+        expect(await check([chunk, put(), mine], files)).toBe(SHAPE);
+        expect(await check([chunk, put(), mine, act("shop", "index")], files)).toBe(SHAPE);
+        expect(await check([put(), mine], files)).toBe(SHAPE);
+        expect(await check([put("shop", "drafts/one", ""), mine], files)).toBe(SHAPE);
+    });
+    it("answers exactly the actions that may be signed, and no evidence", async () => {
+        const { stores } = await world();
+        const actions = [chunk, put(), mine];
+        const result = await checkHostTransaction(packed(actions), claims(actions, files), stores);
+        expect(result.ok && result.checked).toEqual({ branch: SHAPE, actions: actionsOf(packed(actions)), evidence: [] });
+    });
+    it("needs nothing of the file store on this device: only the page's session is asked, and who Files is entered as is no part of it", async () => {
+        const { stores, asked } = await world({ entered: { shop: "alice" } });
+        expect((await checkHostTransaction(packed([chunk, put(), mine]), claims([], files), stores)).ok).toBe(true);
+        expect(asked).toEqual(["entered shop"]);
+        expect(await check([put(), mine], files, { entered: { shop: "alice", ipfs: "bob" } })).toBe(SHAPE);
+        expect(await check([put(), mine], files, { entered: { shop: "bob", ipfs: "alice" } })).toMatch(/^not-signed-in: shop/);
+    });
+    it("refused: TWO WRITES, or more bytes than one write stores", async () => {
+        const rx = /^app-folder: a write into an app's folder is at most 1 putChunks and one setAppPath$/;
+        expect(await check([put(), put("shop", "other.dat"), mine], files)).toBe("app-folder: before setAppPath a write into an app's folder only stores the file's bytes");
+        expect(await check([chunk, put(), chunk, put("shop", "other.dat"), mine], files)).toMatch(rx);
+        expect(await check([chunk, chunk, put(), mine], files)).toMatch(rx);
+    });
+    it("refused: THE FOLDER OF ANOTHER APP", async () => {
+        const rx = /^app-folder: a page of shop writes shop's own folder, not another app's$/;
+        expect(await check([chunk, put("home"), mine], files)).toMatch(rx);
+        expect(await check([put("ipfs"), mine], files)).toMatch(rx);
+    });
+    it("refused: AN ACTION OF A THIRD SERVICE after the write, among the app's own or in their place", async () => {
+        const rx = /^app-folder: after the write only shop's own actions follow$/;
+        expect(await check([chunk, put(), mine, act("tokens", "transfer")], files)).toMatch(rx);
+        expect(await check([put(), act("tokens", "transfer"), mine], files)).toMatch(rx);
+        expect(await check([put(), act("tokens", "transfer")], files)).toMatch(rx);
+        // Not by naming the third service as joined too: the file store's write rides the app's own actions only.
+        expect(await check([put(), mine, act("tokens", "transfer")], { joined: [...files.joined, { service: "tokens", how: "once" }] })).toBe(
+            "app-folder: a write into an app's folder rides the page's own app's actions, and no other app's",
+        );
+        expect(await check([put(), mine, act("tokens", "transfer")], { joined: [{ service: "tokens", how: "once" }, ...files.joined] })).toMatch(/^app-folder: a write into an app's folder rides/);
+    });
+    it("refused: THE WRITE AFTER THE APP'S ACTIONS, or between them", async () => {
+        expect(await check([mine, chunk, put()], files)).toBe("app-folder: the write into the app's folder comes first");
+        expect(await check([mine, put(), mine], files)).toBe("app-folder: the write into the app's folder comes first");
+        expect(await check([put(), mine, put("shop", "other.dat")], files)).toMatch(/^app-folder: the write into the app's folder comes first, once/);
+    });
+    it("refused: FROM ANOTHER APP'S PAGE (the folder and the actions are the page's own app's)", async () => {
+        const at = { ...files, page: "chat", opener: "chat" };
+        expect(await check([put(), mine], at)).toMatch(/^app-folder: a page of chat writes chat's own folder, not another app's$/);
+        expect(await check([put("chat"), mine], at)).toMatch(/^app-folder: after the write only chat's own actions follow$/);
+        expect(await check([put("chat"), act("chat", "post")], at)).toBe(SHAPE);
+        // The file store's own page: it is not a joined service there.
+        expect(await check([put("ipfs"), act("ipfs", "setPath")], { ...files, page: "ipfs", opener: "ipfs" })).toMatch(/ipfs's own actions are its own page's/);
+    });
+    it("refused: ANY OTHER ACTION OF THE FILE STORE beside setAppPath, in any place", async () => {
+        const rx = /^app-folder: /;
+        for (const method of ["setPath", "unpin", "grant", "revoke", "mkdir", "mv", "cp", "putFolder", "setDefault", "mkNode", "unhold"]) {
+            expect(await check([act("ipfs", method), put(), mine], files), method).toMatch(rx);
+            expect(await check([put(), act("ipfs", method), mine], files), method).toMatch(rx);
+            expect(await check([put(), mine, act("ipfs", method)], files), method).toMatch(rx);
+            expect(await check([act("ipfs", method), mine], files), method).toMatch(rx);
+        }
+        expect(await check([chunk, mine], files)).toMatch(/^app-folder: a write into an app's folder ends in setAppPath$/);
+        expect(await check([act("ipfs", "setAppPath", Uint8Array.of(1, 2, 3)), mine], files)).toMatch(/^app-folder: setAppPath's arguments/);
+    });
+    it("THE SHAPE IS ALL THAT THE FILE STORE'S `standing` SIGNS, also where Files is entered as the user; the write alone is the other shape's", async () => {
+        const entered = { shop: "alice", ipfs: "alice" };
+        expect(await check([act("ipfs", "grant"), mine], files, { entered })).toMatch(/^app-folder: /);
+        expect(await check([put(), put("shop", "other.dat"), mine], files, { entered })).toMatch(/^app-folder: /);
+        expect(await check([chunk, put()], files, { entered })).toBe("app-folder: the write is followed by an action of shop's own");
+    });
+    it("a joined `once` of the file store is JOINED as it was: its plugin's word and its session", async () => {
+        const once = { joined: [{ service: "ipfs", how: "once" }] };
+        expect(await check([put(), mine], once)).toBe("joined");
+        expect(await check([put(), mine], once, { entered: { shop: "alice" } })).toMatch(/^not-signed-in: ipfs, whose plugin allowed its action/);
+    });
+    it("the app's own actions are judged as OWN judges them: a service whose front is the page's app is its own", async () => {
+        const at = { ...files, page: "accounts", opener: "accounts" };
+        expect(await check([put("accounts"), act("accounts", "setAuthServ"), act("setcode", "setCode")], at)).toBe(SHAPE);
+        expect(await check([put(), mine, act("setcode", "setCode")], files)).toMatch(/^app-folder: after the write only shop's own actions follow$/);
+    });
+    it("refused, not resolved: with `under`, to be confirmed, or without the file store's word", async () => {
+        expect(await check([put(), mine], { ...files, under: "ipfs" })).toMatch(/one of them/);
+        expect(await check([put(), mine], { ...files, confirm: true })).toMatch(/one of them/);
+        expect(await check([put(), mine], {})).toMatch(/an action of another service is not signed for a page of shop unasked/);
+        expect(await check([put(), mine], { under: "ipfs", opener: "ipfs" })).toMatch(/an action of another service is not signed under a standing permission of ipfs/);
+    });
+    it("never from the terminal page; in the dock it is the app's page's, under the dock's session", async () => {
+        const rx = /sent from the app's own page, not from the terminal page/;
+        expect(await check([put(), mine], { ...files, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(rx);
+        expect(await check([put(), mine], { ...files, shell: "home", terminal: true }, { entered: { home: "alice" } })).toMatch(rx);
+        expect(await check([chunk, put(), mine], { ...files, shell: "home" }, { entered: { home: "alice" } })).toBe(SHAPE);
+        expect(await check([chunk, put("home"), mine], { ...files, shell: "home" }, { entered: { home: "alice" } })).toMatch(/^app-folder: a page of shop writes shop's own folder/);
+    });
+    it("fuel leads it and a publication ends it as for any transaction, each held to its shape; no evidence rides on it", async () => {
+        expect(await check([...fuel(), chunk, put(), mine], { ...files, fuel: 2 })).toBe(SHAPE);
+        expect(await check([...fuel({ amount: 5000n }), chunk, put(), mine], { ...files, fuel: 2 })).toMatch(/^fuel: /);
+        expect(await check([chunk, put(), mine, pubAccount(), pubKey()], files)).toBe(SHAPE);
+        expect(await check([chunk, put(), mine, pubKey("home")], files)).toMatch(/^publication: /);
+        // (A publication is not the app's own action: the write alone before it is still not this shape.)
+        expect(await check([chunk, put(), pubKey()], files)).toBe("app-folder: the write is followed by an action of shop's own");
+        expect(await check([put(), mine], { ...files, evidence: [{ verifyService: "verify-eth", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "shop" }] })).toBe(
+            "evidence: a transaction with evidence does not carry a write into an app's folder",
+        );
+    });
+});
+
 describe("JOINED: a transaction several apps' plugins built, each other app's plugin saying the user allowed its action", () => {
     // The bridge's page: the bridge's own action, and the wallet's transfer that the wallet's plugin added and allowed.
     const both = [act("shop", "order"), act("tokens", "transfer")];
