@@ -1,0 +1,104 @@
+# Ex: the exchange
+
+One pool and one pooled limit book a market; custody in the token service's
+rows. Stage 1: spot, the pool and its shares. The rules are
+`mocks/trade/build` (actions.md, service.schema, plugin.schema, live.md,
+tokens-contract.md); what was read where they are short is in
+`client-plugin/CONTRACT-NOTES.md`.
+
+## What is in the package
+
+`Ex.psi` (`Cargo.toml`, package `Ex`; needs Accounts, HttpServer, Ipfs,
+Tokens, Transact):
+
+| Account | Crate | What |
+|---|---|---|
+| `ex` | `service` | the actions and the events (rules: `model`, the same code) |
+| `r-ex` (ex+1) | `query-service` | the queries of `ex`, and the app's site served from Files |
+| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 194 trades a market), candles, pool points |
+
+The site is the folder `site` of the `ex` account's files (`site-store =
+"files"`):
+
+| Path | From | What |
+|---|---|---|
+| `/` | `ui/dist` | the page (React) |
+| `/client/client-plugin.wasm` | `client-plugin` (wasm32-wasip1) | the client plugin: the picture, the live queries, the intents |
+| `/cli/cli.wasm` | `cli-view` (wasm32-unknown-unknown) | the terminal view (clpsi) |
+| `_csp` | `site-settings` | the page's content policy |
+
+Not in the package: `mock-backends` (the mock of `ex`, its queries and
+Tokens that the plugin's and the views' tests run on), `stress`, `vectors`.
+
+## Build and run
+
+The three site parts are built BEFORE the package is packed; a folder that
+is not there stops the packing.
+
+- With the tools of `build/env.sh` only (no cmake build): `bash site.sh`
+  builds the site, `bash tests/run.sh [filter]` calls it, packs `Ex.psi`
+  and runs the chain tests in psitest.
+- With cmake: the targets `Ex_js` (the page) and `ExClientPlugin` (the two
+  modules) are dependencies of the package `Ex` (the block of `Ex` in the
+  root `CMakeLists.txt`). These lines were written and never run here.
+
+| Suite | Command | What it runs on |
+|---|---|---|
+| ex service | `bash tests/run.sh` | psitest: the real `ex`, `r-ex`, `ex-index`, the real token service |
+| ex join | `bash tests/run.sh join::` | the same chain, with the client plugin and the terminal view's model linked in (`tests/src/join`) |
+| ex plugin | `cargo test --target <host> -p ex-client-plugin -p ex-mock-backends` (in `packages/user`) | the mock, a played host |
+| ex cli | `cargo test --target <host> -p ex-cli-view` | the plugin over the mock, key by key |
+| ex ui | in `ui`: `yarn tsc -b --noEmit && yarn lint && yarn vitest run` (Node 22) | the dummy hooks, and the plugin's recorded answers |
+
+The page with the dummy hooks, in one file: `yarn mock` in `ui`
+(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
+
+The join holds the mock to the real services: every query text the plugin
+sends and every event's bytes are equal on both along a seeded stream. The
+one place they part is listed in `tests/src/join/wire.rs` (`EXPECTED`):
+`me.transfers`, below.
+
+## Not built
+
+- STAGE 2: margin and lending. The service refuses them (`margin not
+  open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
+  switch, which is off.
+- THE PERSON'S HISTORY ON A CHAIN (`me.transfers`). It waits for Tokens'
+  range read (step 3): `transfersIn(party, token_id?, counterparty?,
+  before, limit)`, without `kind` and `tag_prefix`; `counterparty:
+  Some(..)` is refused today and `setCounterpartyIndex` is not built. Until
+  then `r-ex` answers "not built" and the plugin's `history` fails in those
+  words. The history (one line an action, at its average) is tested on the
+  mock's token log only.
+- THE `heldBy` SEAM. Balances come from `ex`'s own `balanceChanged` and
+  `ex.report` today. The wallet's live `heldBy` is draft PR 2658; what is
+  deleted and added at the switch is CONTRACT-NOTES 5.
+- THE C++ TWIN of the services.
+- A BROWSER WALK, and any run on a node, in clpsi or with a key. The
+  furthest walk is the terminal view's model, key by key, on a psitest
+  chain (`tests/src/join/walk.rs`), where nothing is signed.
+- The terminal view has no typed date for an order's time (five choices),
+  no stops and no screen to create a market.
+- The device-shared bucket: an order's time and a stop are known on the
+  device that made them.
+
+## Open
+
+- ONE SUBSCRIPTION A SERVICE. Both real hosts keep one subscription per
+  service and end the older one; the plugin opens up to three on `r-ex`.
+  Not met: on a node only the newest part would stay live. First thing
+  before a walk on a node (CONTRACT-NOTES 2 and 8).
+- NO TIMER ASKS AGAIN. A subscription that ended is asked for again only
+  by the person's press, action or navigation; the view says "Not live".
+  This departs from live.md 2.2 (CONTRACT-NOTES 2).
+- AN ORDER'S TIME. The hosts' longest sleep is a minute and there is no
+  wake-up at a time: the plugin waits a minute at a time, reading nothing.
+  The browser's host signs nothing a plugin starts by itself, so there the
+  cancel leaves in the page's own call and a stop's take needs a press;
+  clpsi signs it under the permission (CONTRACT-NOTES 3).
+- HISTORY, a market with no fee: two takes equal in every figure in one
+  second, the first wholly from levels and the second wholly from the
+  pool, read as one line (CONTRACT-NOTES 4).
+- STRESS F3 (`stress/FINDINGS.md`): at a pool that stands at its base
+  floor, one's own far level prints a last price far from the pool's for a
+  few atoms. Open; the rules were not changed.
