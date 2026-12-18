@@ -6,7 +6,7 @@ endfunction(add)
 
 if(DEFINED IS_WASM)
     conditional_add()
-    add_system_test(Transact Transact-test.cpp OwnerManager-test.cpp)
+    add_system_test(Transact Transact-test.cpp OwnerManager-test.cpp AccountEvents-test.cpp)
 endif()
 
 # A callback of r-transact that fails (runs out of memory, traps) leaves

@@ -3,7 +3,7 @@
 
 use roles_client_plugin::{read_roles, roles_query};
 
-const ANSWER: &str = r#"{"data":{"rolesOf":[{"account":"larimerllc","authService":"auth-multi","level":"approve","public":false,"owned":false,"via":null,"deeper":true,"waiting":2,"ready":1},{"account":"tradeunion","authService":"union-vote","level":"propose","public":true,"owned":false,"via":"larimerllc","deeper":false,"waiting":0,"ready":0}]}}"#;
+const ANSWER: &str = r#"{"data":{"rolesOf":[{"account":"larimerllc","authService":"auth-multi","level":"approve","slot":"both","public":false,"owned":false,"via":null,"deeper":true,"waiting":2,"ready":1},{"account":"tradeunion","authService":"union-vote","level":"propose","public":true,"owned":false,"via":"larimerllc","deeper":false,"waiting":0,"ready":0}]}}"#;
 
 #[test]
 fn rows_are_read_as_the_registry_wrote_them() {
@@ -18,6 +18,10 @@ fn rows_are_read_as_the_registry_wrote_them() {
         ),
         ("larimerllc", "auth-multi", "approve")
     );
+    // Which of the account's slots that service holds; a row that does
+    // not say reads as not said.
+    assert_eq!(llc.slot.as_str(), "both");
+    assert_eq!(roles[1].slot.as_str(), "");
     assert_eq!(
         (
             llc.public,

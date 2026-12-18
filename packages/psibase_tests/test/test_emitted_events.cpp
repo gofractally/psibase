@@ -228,3 +228,64 @@ TEST_CASE("a chain is destroyed with a block open while another goes on")
       CHECK(applied);
    }
 }
+
+// psibase/emitUi.hpp (gofractally/psibase#2593): an event declared as a
+// record. An event names at most 64 accounts: more than that is one event
+// for each 64 of them, in order, with the same data, as the Rust SDK's
+// `UiEvents::emit` makes it.
+TEST_CASE("emitUi: an audience above 64 is one event for each 64 readers")
+{
+   DefaultTestChain t;
+   t.addService(UiEmitter::service, "UiEmitter.wasm");
+   auto emitter = t.from(t.addAccount("alice"_a)).to<UiEmitter>();
+   auto names   = [](std::size_t from, std::size_t count)
+   {
+      std::vector<AccountNumber> result;
+      for (std::size_t i = from; i < from + count; ++i)
+         result.push_back(AccountNumber{"reader" + std::to_string(1000 + i)});
+      return result;
+   };
+   auto data = psio::to_pssz(UiEmitter::Note{"for many"});
+   auto text = std::string(data.begin(), data.end());
+   auto seen = [&]
+   {
+      t.startBlock();
+      return read(t.takeEvents());
+   };
+   seen();
+
+   // 64: one event. 65: two. 130: three, the readers in the order given.
+   REQUIRE(emitter.typed(names(0, 64), "for many").succeeded());
+   auto one = seen();
+   REQUIRE(one.size() == 1);
+   CHECK(one[0].bit == (1u << 5));
+   CHECK(one[0].data == text);
+   CHECK(!one[0].isPublic);
+   CHECK(one[0].readers == names(0, 64));
+
+   REQUIRE(emitter.typed(names(0, 65), "for many").succeeded());
+   auto two = seen();
+   REQUIRE(two.size() == 2);
+   CHECK(two[0].readers == names(0, 64));
+   CHECK(two[1].readers == names(64, 1));
+   CHECK(two[1].data == text);
+
+   REQUIRE(emitter.typed(names(0, 130), "for many").succeeded());
+   auto three = seen();
+   REQUIRE(three.size() == 3);
+   CHECK(three[0].readers == names(0, 64));
+   CHECK(three[1].readers == names(64, 64));
+   CHECK(three[2].readers == names(128, 2));
+   for (const auto& event : three)
+   {
+      CHECK(event.bit == (1u << 5));
+      CHECK(event.data == text);
+   }
+
+   // To anybody: one event, with no readers
+   REQUIRE(emitter.typed(std::vector<AccountNumber>{}, "for all").succeeded());
+   auto all = seen();
+   REQUIRE(all.size() == 1);
+   CHECK(all[0].isPublic);
+   CHECK(all[0].readers.empty());
+}

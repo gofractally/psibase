@@ -46,4 +46,12 @@ void UiEmitter::mixed()
    emitPublicEvent(EventKind::history, 2, "d"sv);
 }
 
+void UiEmitter::typed(std::vector<AccountNumber> audience, std::string text)
+{
+   if (audience.empty())
+      emitPublicUi(Note{std::move(text)});
+   else
+      emitUi(Note{std::move(text)}, audience);
+}
+
 PSIBASE_DISPATCH(UiEmitter)

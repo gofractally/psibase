@@ -4,20 +4,22 @@
 //! One GraphQL schema, served as pql and nothing else
 //! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`).
 //!
-//! A ROW IS ANSWERED ONLY WHILE IT IS TRUE: its auth service is the
-//! account's auth service NOW, read from `accounts` for each answer.
-//! Rows of a former auth service are never answered, cleared or not.
+//! A ROW IS ANSWERED ONLY WHILE IT IS TRUE: its auth service holds a slot
+//! of the account NOW (its manager, its owner, or both), read from
+//! `accounts` for each answer, and `slot` says which. Rows of a service
+//! that left the account, or that the account never chose, are never
+//! answered, cleared or not. If two services hold the two slots of an
+//! account and both name the same person, that person is answered ONE
+//! row of the account in `rolesOf` (the first in the table's order; the
+//! account is one role), and `actorsOf` answers both.
 //!
-//! ACCOUNTS OWNED THROUGH `auth-delg` are answered without a row here:
-//! OWNERSHIP IS READ, NOT COPIED. A query service reads no other
-//! service's table, so `auth-delg` is asked (`ownedBy`, a read) for each
-//! account on the way, and each account it names is answered only while
-//! `auth-delg` is its auth service now, like any row. Marked `owned`,
-//! level approve. Nobody asks the owner before an account names it
-//! (`auth-delg::newAccount`, `setOwner`), so for each account the rows of
-//! the registry come first and what it owns after, in auth-delg's order: an
+//! ACCOUNTS OWNED THROUGH `auth-delg` are rows like any other: that
+//! service publishes them (`setOwner`, `newAccount`). Nobody asks the
+//! owner before an account names it, so for each account the roles a
+//! person holds by membership come first and what it owns after: an
 //! account that only names a person its owner never takes the place of a
-//! role an auth service told.
+//! role an auth service told, however many such accounts there are (the
+//! two kinds are apart in the table's key). Marked `owned`.
 //!
 //! `rolesOf(who)` gives the roles of `who` and, under each, the roles
 //! that role has in turn (`via` names the account they are reached
@@ -26,15 +28,25 @@
 //! When rows were left out (the bound on rows, or on what is read of one
 //! account) the last row answered carries `more: true`.
 //!
-//! Default deny: it answers the signed-in account about itself, and
-//! about an account it can reach (the role in use). Anybody else is
-//! refused. A request another app's page passes on is answered as
+//! `rolesOf` is default deny: it answers the signed-in account about
+//! itself, and about an account it can reach (the role in use). Anybody
+//! else is refused. A request another app's page passes on is answered as
 //! nobody.
+//!
+//! `actorsOf(account)` and `actorsOfEach(accounts)` answer ANYBODY who may
+//! act as an account, one layer: the rows of the services in its two
+//! slots, read through the table's index by account. (Who controls an
+//! account is public, as its slots are.)
+//!
+//! `waiting` and `ready` are the auth service's own counts (`roleInfo`).
+//! TO BE TAKEN FROM THE AUTH SERVICE'S OWN PLUGIN AS LIVE FIELDS: the
+//! registry tells nobody when they change, and nothing new is to be
+//! built on `roleInfo`.
 #![allow(non_snake_case)]
 
 #[psibase::service(name = "roles+1")]
 mod service {
-    use psibase::services::{accounts, auth_delegate, http_server};
+    use psibase::services::{accounts, http_server};
     use psibase::*;
     use roles::tables::{InformsTable, RoleTable};
     use roles::RoleInfo;
@@ -55,6 +67,9 @@ mod service {
         authService: AccountNumber,
         /// `view`, `propose` or `approve`: the lowest along the way.
         level: String,
+        /// Which of the account's slots `authService` holds: `both`,
+        /// `owner` or `manager`.
+        slot: String,
         /// Anyone may view the account.
         public: bool,
         /// Owned outright (`auth-delg`): full control.
@@ -74,28 +89,38 @@ mod service {
         more: Option<bool>,
     }
 
-    fn auth_of(account: AccountNumber) -> Option<AccountNumber> {
-        accounts::Wrapper::call()
-            .exists(account)
-            .then(|| accounts::Wrapper::call().getAuthOf(account))
-    }
-
     /// One account `user` itself may act as: (account, auth service,
-    /// level, owned).
-    type Direct = (AccountNumber, AccountNumber, u8, bool);
+    /// level, owned, slot).
+    type Direct = (AccountNumber, AccountNumber, u8, bool, u8);
 
     /// What was read of one account, kept for the length of one answer.
     struct Read {
         of: AccountNumber,
-        /// What the registry was told (`None`: not read yet), and whether
-        /// rows were left out.
+        /// The roles it holds by membership (`None`: not read yet), and
+        /// whether rows were left out.
         told: Option<(Vec<Direct>, bool)>,
-        /// What it owns through `auth-delg`, in that service's order.
+        /// The accounts that name it their owner.
         owned: Option<(Vec<Direct>, bool)>,
     }
 
     #[derive(Default)]
     struct Reads(Vec<Read>);
+
+    /// The rows of one kind that name `user`, while each is true: at most
+    /// `MAX_ROLES` are read.
+    fn rows_of(user: AccountNumber, kind: u8) -> (Vec<Direct>, bool) {
+        let index = RoleTable::with_service(roles::SERVICE).get_index_pk();
+        let mut rows = index.range((user, kind, MIN, MIN)..=(user, kind, MAX, MAX));
+        let found = rows
+            .by_ref()
+            .take(MAX_ROLES)
+            .filter_map(|row| {
+                let slot = roles::slots_of(row.account, row.authService);
+                (slot != 0).then_some((row.account, row.authService, row.level, kind == 1, slot))
+            })
+            .collect();
+        (found, rows.next().is_some())
+    }
 
     impl Reads {
         fn of(&mut self, user: AccountNumber) -> &mut Read {
@@ -113,49 +138,19 @@ mod service {
             &mut self.0[at]
         }
 
-        /// The rows of the registry that name `user`, while each is true.
+        /// The roles `user` holds by membership.
         fn told(&mut self, user: AccountNumber) -> (Vec<Direct>, bool) {
             self.of(user)
                 .told
-                .get_or_insert_with(|| {
-                    let index = RoleTable::with_service(roles::SERVICE).get_index_pk();
-                    let mut rows = index.range((user, MIN, MIN)..=(user, MAX, MAX));
-                    let found = rows
-                        .by_ref()
-                        .take(MAX_ROLES)
-                        .filter(|row| auth_of(row.account) == Some(row.authService))
-                        .map(|row| {
-                            (
-                                row.account,
-                                row.authService,
-                                row.level,
-                                row.authService == auth_delegate::SERVICE,
-                            )
-                        })
-                        .collect();
-                    (found, rows.next().is_some())
-                })
+                .get_or_insert_with(|| rows_of(user, 0))
                 .clone()
         }
 
-        /// The accounts `user` owns: `auth-delg` is asked, and each is
-        /// answered only while `auth-delg` is its auth service now.
+        /// The accounts that name `user` their owner.
         fn owned(&mut self, user: AccountNumber) -> (Vec<Direct>, bool) {
             self.of(user)
                 .owned
-                .get_or_insert_with(|| {
-                    // One more than is answered: whether there are more.
-                    let named =
-                        auth_delegate::Wrapper::call().ownedBy(user, MIN, MAX_ROLES as u16 + 1);
-                    let cut = named.len() > MAX_ROLES;
-                    let found = named
-                        .into_iter()
-                        .take(MAX_ROLES)
-                        .filter(|account| auth_of(*account) == Some(auth_delegate::SERVICE))
-                        .map(|account| (account, auth_delegate::SERVICE, roles::APPROVE, true))
-                        .collect();
-                    (found, cut)
-                })
+                .get_or_insert_with(|| rows_of(user, 1))
                 .clone()
         }
     }
@@ -232,7 +227,7 @@ mod service {
                 more |= more_owned;
             }
             cut |= more;
-            for (account, authService, level, owned) in rows {
+            for (account, authService, level, owned, slot) in rows {
                 if account == who || frontier.iter().any(|(seen, ..)| *seen == account) {
                     continue;
                 }
@@ -248,6 +243,7 @@ mod service {
                         account,
                         authService,
                         level: level_word(level).to_string(),
+                        slot: roles::slot_word(slot).to_string(),
                         public: info.public,
                         owned,
                         via: (from != who).then_some(from),
@@ -267,10 +263,10 @@ mod service {
 
     /// The roles of `who`, then theirs; and whether rows were left out.
     ///
-    /// WHAT AUTH SERVICES TOLD THE REGISTRY COMES FIRST, whole (the first
-    /// walk); what is reached by owning an account comes after it (the
-    /// second). Anybody can name a person the owner of an account, so the
-    /// bound on rows cuts those and never a role an auth service told.
+    /// THE ROLES HELD BY MEMBERSHIP COME FIRST, whole (the first walk);
+    /// what is reached by owning an account comes after it (the second).
+    /// Anybody can name a person the owner of an account, so the bound on
+    /// rows cuts those and never a role held by membership.
     fn roles_of(who: AccountNumber) -> (Vec<Role>, bool) {
         let mut result: Vec<Role> = Vec::new();
         let mut reads = Reads::default();
@@ -282,6 +278,53 @@ mod service {
                 !reads.told(role.account).0.is_empty() || !reads.owned(role.account).0.is_empty();
         }
         (result, cut)
+    }
+
+    /// One that may act as an account: a row of a service in one of the
+    /// account's slots.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct Actor {
+        user: AccountNumber,
+        /// The service that says so, and which of the account's slots it
+        /// holds: `both`, `owner` or `manager`.
+        authService: AccountNumber,
+        slot: String,
+        /// `view`, `propose` or `approve`.
+        level: String,
+        /// A row of ownership.
+        owned: bool,
+    }
+
+    /// Who may act as `account`, one layer: the rows of its manager
+    /// service, then those of its owner service where that is another;
+    /// at most `roles::MAX_SET` of each. `None`: no such account.
+    fn actors_of(account: AccountNumber) -> Option<Vec<Actor>> {
+        let row = accounts::Wrapper::call().getAccount(account)?;
+        let owner = accounts::Wrapper::call().getOwnerRow(account);
+        let mut services = vec![row.authService];
+        if let Some(owner) = owner {
+            if owner != row.authService {
+                services.push(owner);
+            }
+        }
+        let index = RoleTable::with_service(roles::SERVICE).get_index_by_account();
+        let mut result = Vec::new();
+        for service in services {
+            let slot = roles::slots_held(row.authService, owner, service);
+            for told in index
+                .range((account, service, MIN)..=(account, service, MAX))
+                .take(roles::MAX_SET)
+            {
+                result.push(Actor {
+                    user: told.user,
+                    authService: service,
+                    slot: roles::slot_word(slot).to_string(),
+                    level: level_word(told.level).to_string(),
+                    owned: service == roles::OWNED_BY,
+                });
+            }
+        }
+        Some(result)
     }
 
     struct Query {
@@ -312,6 +355,24 @@ mod service {
                 last.more = Some(true);
             }
             Ok(roles)
+        }
+
+        /// Who may act as `account`, one layer (not those who may act as
+        /// them in turn). Answered to anybody. None: no such account.
+        fn actorsOf(&self, account: AccountNumber) -> Option<Vec<Actor>> {
+            actors_of(account)
+        }
+
+        /// `actorsOf` of each of `accounts` (at most 64), in the order
+        /// asked, none at the place of an account that does not exist.
+        fn actorsOfEach(
+            &self,
+            accounts: Vec<AccountNumber>,
+        ) -> Result<Vec<Option<Vec<Actor>>>, String> {
+            if accounts.len() > 64 {
+                return Err("at most 64 accounts in one query".into());
+            }
+            Ok(accounts.into_iter().map(actors_of).collect())
         }
     }
 

@@ -95,7 +95,7 @@ pub trait UiEvents: Sized {
     fn emit(self, audience: &[AccountNumber]) {
         let type_bit = 1u64 << self.ui_event_bit();
         let data = self.into_data();
-        for readers in audience.chunks(64) {
+        for readers in split_audience(audience) {
             crate::emit_ui_event(type_bit, readers, &data);
         }
     }
@@ -105,6 +105,29 @@ pub trait UiEvents: Sized {
         let type_bit = 1u64 << self.ui_event_bit();
         crate::emit_public_ui_event(type_bit, &self.into_data());
     }
+}
+
+/// The most accounts one UI event names (C++ `maxUiEventAudience`).
+pub const MAX_UI_EVENT_AUDIENCE: usize = 64;
+
+/// The readers of each event that an `emit` to `audience` makes: 64 to an
+/// event, in order (C++ `emitUi`, psibase/emitUi.hpp, which splits the
+/// same way). An event that named more would be delivered to nobody.
+pub fn split_audience(audience: &[AccountNumber]) -> std::slice::Chunks<'_, AccountNumber> {
+    audience.chunks(MAX_UI_EVENT_AUDIENCE)
+}
+
+/// `accounts` in the order given, each once, without the null account:
+/// the audience of an event that concerns several accounts, some of which
+/// may be one account or nobody (C++ `psibase::eachOnce`).
+pub fn each_once(accounts: &[AccountNumber]) -> Vec<AccountNumber> {
+    let mut result: Vec<AccountNumber> = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        if account.value != 0 && !result.contains(account) {
+            result.push(*account);
+        }
+    }
+    result
 }
 
 /// The events of a service's `UiEventsSchema`.
@@ -194,6 +217,44 @@ pub fn unpack_event(event: &[u8]) -> Option<UnpackedEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The same cases as packages/psibase_tests/test/test_emitted_events.cpp,
+    // "emitUi: an audience above 64 is one event for each 64 readers",
+    // which reads what the C++ form emitted: 64 -> 64; 65 -> 64, 1;
+    // 130 -> 64, 64, 2; in the order given.
+    #[test]
+    fn an_audience_above_64_is_one_event_for_each_64_readers() {
+        let readers: Vec<AccountNumber> = (1..=130).map(AccountNumber::new).collect();
+        let parts = |count: usize| -> Vec<Vec<AccountNumber>> {
+            split_audience(&readers[..count])
+                .map(|part| part.to_vec())
+                .collect()
+        };
+        assert_eq!(parts(0), Vec::<Vec<AccountNumber>>::new());
+        assert_eq!(parts(64), vec![readers[..64].to_vec()]);
+        assert_eq!(
+            parts(65),
+            vec![readers[..64].to_vec(), readers[64..65].to_vec()]
+        );
+        assert_eq!(
+            parts(130),
+            vec![
+                readers[..64].to_vec(),
+                readers[64..128].to_vec(),
+                readers[128..].to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_audience_names_each_account_once_and_never_the_null_account() {
+        let a = AccountNumber::new(0x04dfae831b2ab800);
+        let b = AccountNumber::new(0x055e340b1ba42900);
+        let none = AccountNumber::new(0);
+        assert_eq!(each_once(&[a, b, a, none, b]), vec![a, b]);
+        assert_eq!(each_once(&[none]), vec![]);
+        assert_eq!(each_once(&[b, a]), vec![b, a]);
+    }
 
     #[test]
     fn a_packed_event_is_taken_apart() {

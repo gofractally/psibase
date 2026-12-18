@@ -392,6 +392,160 @@ pub struct RecoveryRequest {
     pub time: crate::TimePointSec,
 }
 
+/// What an action changed in an account's record (C++
+/// `SystemService::AuthSig::Change`): its number in PSSZ. It says which
+/// action happened, never a key: a reader asks the `account` query for
+/// what the record holds now.
+#[repr(u8)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[serde(rename_all = "camelCase")]
+#[psio(custom = "Change")]
+pub enum Change {
+    /// The record was written whole: `newAccount`, `setKeys`
+    Keys,
+    /// `setActive`: the active key was replaced
+    Active,
+    /// `requestOwnerChange`: paused, new keys pending
+    OwnerChangeRequested,
+    /// `requestPartnerChange`: paused, a new partner pending
+    PartnerChangeRequested,
+    /// `requestDelays`: paused, new delays pending
+    DelaysRequested,
+    /// `pause`
+    Paused,
+    /// `freeze`: frozen, whatever was pending dropped
+    Frozen,
+    /// `proposeRecovery`: a recovery request was added
+    RecoveryProposed,
+    /// `confirm`: the pending change took effect, the pause ended
+    ChangeConfirmed,
+    /// `reject`: the pending change was dropped, the pause ended
+    ChangeRejected,
+    /// `endPause`
+    PauseEnded,
+    /// `unfreeze`, `unfreezeWith`: new keys installed, normal again
+    Unfrozen,
+    /// `rejectRecovery`: a recovery request was dropped
+    RecoveryRejected,
+}
+
+/// The change that is pending, without the keys of an owner-key change
+/// (C++ `SystemService::AuthSig::Ui::PendingNote`)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct PendingNote {
+    pub kind: ChangeKind,
+    /// When it was requested
+    pub requested: crate::TimePointSec,
+    /// partner: the partner to be, or nothing for none
+    pub partner: Option<crate::AccountNumber>,
+    /// delays: the delays to be
+    pub pauseSeconds: Option<u32>,
+    pub freezeSeconds: Option<u32>,
+}
+
+/// The recovery request an event is about, without its keys (C++
+/// `Ui::RequestNote`)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct RequestNote {
+    pub id: u32,
+    pub time: crate::TimePointSec,
+}
+
+/// A record as of `time`, without its keys (C++ `Ui::Snapshot`)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct Snapshot {
+    /// The time of the block the action ran in: what `stateUntil` is
+    /// compared with
+    pub time: crate::TimePointSec,
+    pub state: AccountState,
+    pub pauseSeconds: u32,
+    pub freezeSeconds: u32,
+    pub partner: Option<crate::AccountNumber>,
+    pub stateSince: Option<crate::TimePointSec>,
+    pub stateUntil: Option<crate::TimePointSec>,
+    pub pending: Option<PendingNote>,
+    /// `RecoveryProposed`: the request made; `RecoveryRejected`: the one
+    /// dropped
+    pub request: Option<RequestNote>,
+}
+
+/// THE SERVICE'S UI EVENTS (gofractally/psibase#2593): declarations only
+/// (C++ `SystemService::AuthSig::Ui`, `services/system/AuthSigUi.hpp`: the
+/// same numbers and bytes).
+#[crate::ui_events(psibase_mod = "crate")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthSigUi {
+    /// An action changed the record of `account`; `what` says which. Sent
+    /// to the account, to its recovery partner and to the partner a
+    /// pending change names, each as it is after the action and as it was
+    /// before it: the accounts the `accountsByPartner` and
+    /// `requestsForPartner` queries answer the partner with, and the
+    /// partner to be, which no later event tells when the change takes
+    /// effect by time. An action that sets what is there already
+    /// (`setActive` with the active key) emits nothing.
+    ///
+    /// What time alone does (a pause that runs out, the change that takes
+    /// effect with it, a replaced key's window ending) is no action and
+    /// has no event: the record a query answers says when (`stateUntil`,
+    /// `expires`). `refresh` changes nothing a query reports and emits
+    /// nothing.
+    ///
+    /// `now` is the record after the action, without its keys: a page
+    /// shows the account's state from it and asks nothing. The keys are
+    /// read with the `account` query (after `Keys`, `Active`, `Unfrozen`,
+    /// and a `ChangeConfirmed` of an owner-key change).
+    #[bit(0)]
+    Changed {
+        account: crate::AccountNumber,
+        what: Change,
+        now: Option<Snapshot>,
+    },
+}
+
 /// The `auth-sig` service authenticates the actions of accounts that are
 /// controlled by keys: an active key for ordinary actions and an owner key
 /// for everything, with changes of control that are pending, pausable and

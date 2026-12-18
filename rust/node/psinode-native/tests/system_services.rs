@@ -58,6 +58,8 @@ struct Chain {
     system_context: Rc<SystemContext>,
     writer: WriterPtr,
     revision: ConstRevisionPtr,
+    /// What the last action that [`Self::act`] ran emitted, if it succeeded
+    emitted: Vec<psinode_native::block_context::EmittedEvent>,
 }
 
 impl Chain {
@@ -91,10 +93,11 @@ impl Chain {
             OpenMode::CreateNew,
         )
         .unwrap();
-        let system_context = Rc::new(SystemContext::new(
-            shared.clone(),
-            WasmCache::new(16, None).unwrap(),
-        ));
+        let mut system_context =
+            SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap());
+        // (a block keeps what its actions emit, for the tests that read it)
+        system_context.keep_events = true;
+        let system_context = Rc::new(system_context);
         let writer = shared.create_writer();
         let revision = shared.get_head();
         let mut chain = Chain {
@@ -102,6 +105,7 @@ impl Chain {
             system_context,
             writer,
             revision,
+            emitted: Vec::new(),
         };
         let service = |name: AccountNumber, flags: u64, code: Vec<u8>| GenesisService {
             service: name,
@@ -246,9 +250,11 @@ impl Chain {
         let session = bc.db.start_write(self.writer.clone()).unwrap();
         let result = tc.exec_non_trx_action(0, action);
         let trace = tc.take_trace();
+        self.emitted.clear();
         let answer = match result {
             Ok(()) => {
                 session.commit().unwrap();
+                self.emitted = bc.events.borrow().clone();
                 Ok(trace.action_traces[0].raw_retval.clone().into())
             }
             Err(e) => {
@@ -5519,4 +5525,208 @@ fn the_sdks_agree() {
     } else {
         println!("(no tests/data/sdkconform-cpp.wasm: the Rust service alone)");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The UI events of `accounts`, `auth-delg` and `auth-sig`
+// (gofractally/psibase#2593): the Rust services emit what the C++ services
+// emit (packages/system/Transact/test/AccountEvents-test.cpp,
+// AuthDelegate-test.cpp, AuthSig-control-test.cpp hold the same cases for
+// them): the same events, in the same order, to the same accounts in the
+// same order. The bytes of each event are pinned for both by
+// rust/psibase/tests/account_ui_events.rs and the "numbers and bytes"
+// cases of the C++ tests.
+
+/// The UI events `service` emitted in the last action: each as its type
+/// bit, its readers in the order named, and its data.
+fn ui_events_of(chain: &Chain, service: &str) -> Vec<(u64, Vec<AccountNumber>, Vec<u8>)> {
+    chain
+        .emitted
+        .iter()
+        .filter(|e| e.service == account(service) && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a packed event");
+            (
+                event.r#type & psibase::UI_EVENT_TYPE_BITS,
+                event.readers.expect("readers, never the public"),
+                event.data,
+            )
+        })
+        .collect()
+}
+
+/// What `event.emit(readers)` is seen as by [`ui_events_of`]
+fn ui_event<E: psibase::UiEvents>(
+    event: E,
+    readers: &[&str],
+) -> (u64, Vec<AccountNumber>, Vec<u8>) {
+    (
+        1 << event.ui_event_bit(),
+        readers.iter().map(|name| account(name)).collect(),
+        event.into_data(),
+    )
+}
+
+#[test]
+fn the_account_services_tell_the_ui() {
+    use psibase::services::accounts::AccountsUi;
+    use psibase::services::auth_delegate::AuthDelegateUi;
+    use psibase::services::auth_sig::{AuthSigUi, Change};
+    use psibase::UiEvents;
+    use NewAccountMode::*;
+    let mut chain = Chain::with_transact(
+        "account-ui-events",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
+    let a = account;
+    let one = |name: &str| psio::to_pssz(&(account(name),));
+    let no_memo: Option<String> = None;
+    acc(&mut chain, "alice", "init", Vec::new()).unwrap();
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
+
+    // accounts: a new account is told to it and to who made it
+    new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew).unwrap();
+    assert_eq!(
+        ui_events_of(&chain, "accounts"),
+        vec![ui_event(
+            AccountsUi::Created {
+                account: a("alice"),
+                manager: a("auth-any")
+            },
+            &["alice", "accounts"]
+        )]
+    );
+    // (it exists: nothing was made, nobody is told)
+    new_account(&mut chain, "accounts", "alice", "auth-any", KeepExisting).unwrap();
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
+    for name in ["bob", "carol"] {
+        new_account(&mut chain, "accounts", name, "auth-any", RequireNew).unwrap();
+    }
+
+    // (`setManager` and `setOwner` ask the transaction service whether
+    // the owner authorized them, which this chain's stand-in for it cannot
+    // answer: who is told of a slot that was set, and that one set again
+    // to the same tells nobody, is the C++ service's test; the two forms
+    // are one text.)
+
+    // accounts: freeze and unfreeze tell the manager they change, in the
+    // order of the accounts (neither has an owner row here)
+    let both = psio::to_pssz(&(vec![a("alice"), a("bob")], no_memo.clone()));
+    acc(&mut chain, "accounts", "freeze", both.clone()).unwrap();
+    let manager_set = |name: &str, manager: &str| {
+        ui_event(
+            AccountsUi::ManagerSet {
+                account: a(name),
+                manager: a(manager),
+            },
+            &[name],
+        )
+    };
+    assert_eq!(
+        ui_events_of(&chain, "accounts"),
+        vec![
+            manager_set("alice", "auth-none"),
+            manager_set("bob", "auth-none"),
+        ]
+    );
+    acc(&mut chain, "accounts", "freeze", both.clone()).unwrap();
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
+    acc(&mut chain, "accounts", "unfreeze", both.clone()).unwrap();
+    assert_eq!(
+        ui_events_of(&chain, "accounts"),
+        vec![
+            manager_set("alice", "auth-any"),
+            manager_set("bob", "auth-any"),
+        ]
+    );
+    acc(&mut chain, "accounts", "unfreeze", both).unwrap();
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
+
+    // auth-delg: an owner that was set is told to the account, the owner
+    // and the owner before
+    let delegated = |name: &str, owner: &str, readers: &[&str]| {
+        ui_event(
+            AuthDelegateUi::OwnerSet {
+                account: a(name),
+                owner: a(owner),
+            },
+            readers,
+        )
+    };
+    // (`setOwner` asks the transaction service whether the owner
+    // authorized it, which this chain's stand-in for it cannot answer: the
+    // C++ service's test holds who is told of an owner that was set, set
+    // again, and set to the same; the two forms are one text.)
+    // An account made with its owner: told by this service, and by
+    // accounts that it was made
+    let made = |mode: NewAccountMode| psio::to_pssz(&(a("shop0000"), a("bob"), mode));
+    chain
+        .call("bob", "auth-delg", "newAccount", made(RequireNew))
+        .unwrap();
+    assert_eq!(
+        ui_events_of(&chain, "auth-delg"),
+        vec![delegated("shop0000", "bob", &["shop0000", "bob"])]
+    );
+    assert_eq!(
+        ui_events_of(&chain, "accounts"),
+        vec![ui_event(
+            AccountsUi::Created {
+                account: a("shop0000"),
+                manager: a("auth-delg")
+            },
+            &["shop0000", "auth-delg"]
+        )]
+    );
+    chain
+        .call("bob", "auth-delg", "newAccount", made(KeepExisting))
+        .unwrap();
+    assert_eq!(ui_events_of(&chain, "auth-delg"), vec![]);
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
+
+    // auth-sig: the record written whole is told to the account and to
+    // its recovery partner; with no partner, to the account alone. (The
+    // changes that need a key are the C++ test's and
+    // `auth_sig_keys_and_the_states_of_an_account`'s to drive: this chain's
+    // transact carries no claims.)
+    let key = k1_key(7);
+    // The one event of the last action: its readers, and the record it
+    // carries (without keys)
+    let changed = |chain: &Chain, name: &str, readers: &[&str]| {
+        let events = ui_events_of(chain, "auth-sig");
+        assert_eq!(events.len(), 1);
+        let (bit, to, data) = &events[0];
+        assert_eq!(
+            to,
+            &readers.iter().map(|name| account(name)).collect::<Vec<_>>()
+        );
+        let Some(AuthSigUi::Changed {
+            account: about,
+            what,
+            now: Some(now),
+        }) = AuthSigUi::decode(*bit, data)
+        else {
+            panic!("not a Changed event with the record")
+        };
+        assert_eq!(about, a(name));
+        assert_eq!(what, Change::Keys);
+        assert_eq!(now.state, AccountState::Normal);
+        assert_eq!((now.pauseSeconds, now.freezeSeconds), (86400, 604800));
+        assert_eq!((now.stateSince, now.stateUntil), (None, None));
+        assert!(now.pending.is_none() && now.request.is_none());
+        now.partner
+    };
+    chain
+        .call(
+            "alice",
+            "auth-sig",
+            "newAccount",
+            psio::to_pssz(&(a("keyholder"), key.spec(), key.spec(), Some(a("alice")))),
+        )
+        .unwrap();
+    assert_eq!(
+        changed(&chain, "keyholder", &["keyholder", "alice"]),
+        Some(a("alice"))
+    );
 }

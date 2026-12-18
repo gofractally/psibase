@@ -1,4 +1,5 @@
 #include <services/system/Accounts.hpp>
+#include <services/system/AccountsUi.hpp>
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Table.hpp>
@@ -48,7 +49,7 @@ namespace SystemService
    namespace
    {
       std::vector<psibase::AccountNumber> preapprovedAccounts = {};
-   }
+   }  // namespace
 
    void Accounts::preapproveAcc(AccountNumber name)
    {
@@ -139,6 +140,9 @@ namespace SystemService
 
       ++status->totalAccounts;
       statusTable.put(*status);
+      // To the account and to whoever sent this (once, if they are one)
+      emitUi(AccountsUi::Created{.account = name, .manager = authService},
+             eachOnce({name, getSender()}));
       return true;
    }
 
@@ -150,9 +154,13 @@ namespace SystemService
 
       to<AuthInterface>(authService).canAuthUserSys(name);
 
+      // (the manager it has already: counted, nobody told)
+      bool same            = account->authService == authService;
       account->authService = authService;
       ++account->authSequence;
       accountTable.put(*account);
+      if (!same)
+         emitUi(AccountsUi::ManagerSet{.account = name, .manager = authService}, eachOnce({name}));
    }
 
    void Accounts::setManager(psibase::AccountNumber authService)
@@ -175,9 +183,14 @@ namespace SystemService
 
       to<AuthInterface>(authService).canAuthUserSys(name);
 
-      open<OwnerTable>().put(AccountOwner{.account = name, .authService = authService});
+      // (read for the event: the owner it has already is told to nobody)
+      auto owners = open<OwnerTable>();
+      auto before = owners.get(name);
+      owners.put(AccountOwner{.account = name, .authService = authService});
       ++account->authSequence;
       accountTable.put(*account);
+      if (!before || before->authService != authService)
+         emitUi(AccountsUi::OwnerSet{.account = name, .owner = authService}, eachOnce({name}));
    }
 
    std::optional<Account> Accounts::getAccount(AccountNumber name)
@@ -271,6 +284,8 @@ namespace SystemService
                frozenOwners.put(
                    FrozenOwner{.account = account, .authService = owner->authService});
                owners.remove(*owner);
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = std::nullopt},
+                      eachOnce({account}));
             }
             assignAuth(account, authNoneService);
             emit().history().froze(account, memo);
@@ -293,6 +308,8 @@ namespace SystemService
             {
                owners.put(AccountOwner{.account = account, .authService = owner->authService});
                frozenOwners.remove(*owner);
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = owner->authService},
+                      eachOnce({account}));
             }
             frozen.remove(*saved);
             emit().history().unfroze(account, memo);

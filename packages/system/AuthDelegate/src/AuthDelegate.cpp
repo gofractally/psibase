@@ -1,8 +1,10 @@
 #include <services/system/AuthDelegate.hpp>
+#include <services/system/AuthDelegateUi.hpp>
 
 #include <algorithm>
 #include <format>
 #include <psibase/dispatch.hpp>
+#include <psibase/nativeTables.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/StagedTx.hpp>
@@ -12,6 +14,45 @@ using namespace psibase;
 
 namespace SystemService
 {
+   // WHAT THIS SERVICE PUBLISHES (gofractally/psibase#2536, #2593): the
+   // roles registry (`roles`, packages/system/Roles) is where every auth
+   // service says who may act as an account, one layer. Here that is the
+   // owner, at the registry's highest level (3, approve: the owner's
+   // authority is the account's). The registry answers a row only while
+   // this service holds a slot of the account.
+   struct RolesRegistry
+   {
+      void tell(psibase::AccountNumber user, psibase::AccountNumber account, std::uint8_t level);
+   };
+   PSIO_REFLECT(RolesRegistry, method(tell, user, account, level))
+
+   namespace
+   {
+      constexpr auto         rolesService = psibase::AccountNumber("roles");
+      constexpr std::uint8_t mayApprove   = 3;
+
+      // `account` names `owner` its owner now, and named `before` (the
+      // null account: nobody) until now. Nothing is told on a chain that
+      // has no registry.
+      //
+      // TO MOVE: an account names its owner without any act of the owner.
+      // Ownership is to take effect only when the new owner accepts it
+      // (ruled, not built): the telling of the new owner then goes to
+      // that action, and stays here only for the one that is replaced.
+      void publishOwner(AccountNumber account, AccountNumber owner, AccountNumber before)
+      {
+         if (before == owner)
+            return;
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(rolesService);
+         if (!code || code->codeHash == Checksum256{})
+            return;
+         Actor<RolesRegistry> registry{AuthDelegate::service, rolesService};
+         if (before != AccountNumber{})
+            registry.tell(before, account, 0);
+         registry.tell(owner, account, mayApprove);
+      }
+   }  // namespace
+
    bool AuthDelegate::checkAuthSys(std::uint32_t      flags,
                                    AccountNumber      sender,
                                    ServiceMethod      action,
@@ -80,7 +121,14 @@ namespace SystemService
 
       to<Accounts>().incAuthSeq(sender);
 
-      table.put(AuthDelegateRecord{.account = getSender(), .owner = owner});
+      // (read for the event: the owner that sees the account go)
+      auto before = table.getIndex<0>().get(sender);
+      table.put(AuthDelegateRecord{.account = sender, .owner = owner});
+      // (the owner it has already: counted, nobody told)
+      if (!before || before->owner != owner)
+         emitUi(AuthDelegateUi::OwnerSet{.account = sender, .owner = owner},
+                eachOnce({sender, owner, before ? before->owner : AccountNumber{}}));
+      publishOwner(sender, owner, before ? before->owner : AccountNumber{});
    }
 
    std::optional<psibase::AccountNumber> AuthDelegate::getOwner(psibase::AccountNumber owner)
@@ -125,7 +173,13 @@ namespace SystemService
 
       bool created = to<Accounts>().newAccount(name, AuthDelegate::service, mode);
       if (created)
+      {
          table.put(AuthDelegateRecord{.account = name, .owner = owner});
+         // (an account that did not exist had no row)
+         emitUi(AuthDelegateUi::OwnerSet{.account = name, .owner = owner},
+                eachOnce({name, owner}));
+         publishOwner(name, owner, AccountNumber{});
+      }
       return created;
    }
 

@@ -20,6 +20,9 @@ pub struct Role {
     pub auth_service: String,
     /// `view`, `propose` or `approve`: the lowest along the way.
     pub level: String,
+    /// Which of the account's slots that service holds: `both`, `owner`
+    /// or `manager` (what the person can do as the account differs).
+    pub slot: String,
     /// Anyone may view the account.
     pub public: bool,
     /// Owned outright: full control.

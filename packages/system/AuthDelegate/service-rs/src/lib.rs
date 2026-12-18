@@ -41,6 +41,7 @@ pub mod tables {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
+    use psibase::services::auth_delegate::AuthDelegateUi;
     use psibase::services::transact::auth_interface::{AuthWrapper, OWNER_FLAG};
     use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
@@ -77,6 +78,54 @@ pub mod service {
             Some(owner) => owner,
             None => abort_message("account does not have an owning account"),
         }
+    }
+
+    /// The roles registry (`roles`, packages/system/Roles), where every
+    /// auth service says who may act as an account, one layer
+    /// (gofractally/psibase#2536, #2593). Here that is the owner, at the
+    /// registry's highest level (3, approve).
+    const ROLES: AccountNumber = account!("roles");
+    const MAY_APPROVE: u8 = 3;
+
+    /// `account` names `owner` its owner now, and named `before` until
+    /// now. Nothing is told on a chain that has no registry.
+    ///
+    /// TO MOVE: an account names its owner without any act of the owner.
+    /// Ownership is to take effect only when the new owner accepts it
+    /// (ruled, not built): the telling of the new owner then goes to that
+    /// action, and stays here only for the one that is replaced.
+    fn publish_owner(account: AccountNumber, owner: AccountNumber, before: Option<AccountNumber>) {
+        if before == Some(owner) {
+            return;
+        }
+        let code = kv_get::<CodeRow, _>(
+            &KvHandle::new(DbId::Native, &[], KvMode::Read),
+            &code_key(ROLES),
+        )
+        .unwrap();
+        if !code.is_some_and(|code| code.codeHash != Checksum256::default()) {
+            return;
+        }
+        let tell = |user: AccountNumber, level: u8| {
+            psibase::call_or_abort(
+                get_service(),
+                ROLES,
+                MethodNumber::from("tell"),
+                &psio::to_pssz(&(user, account, level)),
+                0,
+            );
+        };
+        if let Some(before) = before {
+            tell(before, 0);
+        }
+        tell(owner, MAY_APPROVE);
+    }
+
+    /// The row of `account` now names `owner`: told to the account, to the
+    /// owner, and to the owner the row named before (each once).
+    fn owner_set(account: AccountNumber, owner: AccountNumber, before: Option<AccountNumber>) {
+        let before = before.unwrap_or(AccountNumber::new(0));
+        AuthDelegateUi::OwnerSet { account, owner }.emit(&each_once(&[account, owner, before]));
     }
 
     #[action]
@@ -153,12 +202,19 @@ pub mod service {
             abort_message("circular ownership");
         }
         accounts::Wrapper::call().incAuthSeq(sender);
+        // (read for the event: the owner that sees the account go)
+        let before = table.get_index_pk().get(&sender).map(|row| row.owner);
         table
             .put(&AuthDelegateRecord {
                 account: sender,
                 owner,
             })
             .unwrap();
+        // (the owner it has already: counted, nobody told)
+        if before != Some(owner) {
+            owner_set(sender, owner, before);
+        }
+        publish_owner(sender, owner, before);
     }
 
     // cases to consider:
@@ -189,6 +245,9 @@ pub mod service {
                     owner,
                 })
                 .unwrap();
+            // (an account that did not exist had no row)
+            owner_set(name, owner, None);
+            publish_owner(name, owner, None);
         }
         created
     }

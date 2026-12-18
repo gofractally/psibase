@@ -1,3 +1,20 @@
+/// THE SERVICE'S UI EVENTS (gofractally/psibase#2593): declarations only
+/// (C++ `SystemService::AuthDelegateUi`,
+/// `services/system/AuthDelegateUi.hpp`: the same numbers and bytes).
+#[crate::ui_events(psibase_mod = "crate")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthDelegateUi {
+    /// The row of `account` now names `owner` (`setOwner`; `newAccount`
+    /// that made the account). Sent to the account, to `owner`, and to the
+    /// owner its row named before, if it had one: the accounts an owner
+    /// holds change for both.
+    #[bit(0)]
+    OwnerSet {
+        account: crate::AccountNumber,
+        owner: crate::AccountNumber,
+    },
+}
+
 #[crate::service(name = "auth-delg", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {

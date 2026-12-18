@@ -208,7 +208,8 @@ pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::auth_sig::{
-        AccountState, AuthKey, ChangeKind, KeySpec, PendingChange, SubjectPublicKeyInfo,
+        AccountState, AuthKey, AuthSigUi, Change, ChangeKind, KeySpec, PendingChange, PendingNote,
+        RequestNote, Snapshot, SubjectPublicKeyInfo,
     };
     use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
@@ -361,10 +362,38 @@ pub mod service {
         transact::Wrapper::call().getTransaction().claims
     }
 
+    /// Who is told of a record's changes besides its account: its
+    /// recovery partner and the partner a pending change names (the null
+    /// account: none)
+    #[derive(Clone, Copy)]
+    struct Told {
+        partner: AccountNumber,
+        pending: AccountNumber,
+    }
+
+    const NOBODY: Told = Told {
+        partner: AccountNumber::new(0),
+        pending: AccountNumber::new(0),
+    };
+
+    fn told_of(r: &AuthRecord) -> Told {
+        let none = AccountNumber::new(0);
+        Told {
+            partner: r.partner.unwrap_or(none),
+            pending: match &r.pending {
+                Some(change) if change.kind == ChangeKind::Partner => {
+                    change.partner.unwrap_or(none)
+                }
+                _ => none,
+            },
+        }
+    }
+
     struct Loaded {
         table: AuthTable,
         record: AuthRecord, // as of now
         now: TimePointSec,
+        before: Told, // of the record as it was loaded
     }
 
     fn load(account: AccountNumber) -> Loaded {
@@ -373,9 +402,11 @@ pub mod service {
             abort_message("account has no keys")
         };
         let now = current_time();
+        let record = effective(row, now);
         Loaded {
             table,
-            record: effective(row, now),
+            before: told_of(&record),
+            record,
             now,
         }
     }
@@ -421,14 +452,67 @@ pub mod service {
         }
     }
 
+    /// The UI event (gofractally/psibase#2593): an action changed the
+    /// record of `account`. Told to the account and to its recovery
+    /// partner, the one before the action and the one after it (each
+    /// once). Called after the rows were written.
+    fn changed(
+        r: &AuthRecord,
+        now: TimePointSec,
+        before: Told,
+        what: Change,
+        request: Option<RequestNote>,
+    ) {
+        let after = told_of(r);
+        AuthSigUi::Changed {
+            account: r.account,
+            what,
+            now: Some(Snapshot {
+                time: now,
+                state: r.state,
+                pauseSeconds: r.pauseSeconds,
+                freezeSeconds: r.freezeSeconds,
+                partner: r.partner,
+                stateSince: r.stateSince,
+                stateUntil: r.stateUntil,
+                pending: r.pending.as_ref().map(|change| PendingNote {
+                    kind: change.kind,
+                    requested: change.requested,
+                    partner: change.partner,
+                    pauseSeconds: change.pauseSeconds,
+                    freezeSeconds: change.freezeSeconds,
+                }),
+                request,
+            }),
+        }
+        .emit(&each_once(&[
+            r.account,
+            after.partner,
+            after.pending,
+            before.partner,
+            before.pending,
+        ]));
+    }
+
+    /// [`changed`] for a record that was loaded
+    fn record_changed(a: &Loaded, what: Change) {
+        changed(&a.record, a.now, a.before, what, None);
+    }
+
     // A pending change pauses the account.
     fn request(own: &mut Loaded, role: Role, mut change: PendingChange) {
         require_owner(role);
         require_normal(&own.record);
         change.requested = own.now;
+        let what = match change.kind {
+            ChangeKind::OwnerKeys => Change::OwnerChangeRequested,
+            ChangeKind::Partner => Change::PartnerChangeRequested,
+            ChangeKind::Delays => Change::DelaysRequested,
+        };
         own.record.pending = Some(change);
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        record_changed(own, what);
     }
 
     fn change(kind: ChangeKind) -> PendingChange {
@@ -454,6 +538,7 @@ pub mod service {
         r.stateUntil = None;
         account.table.put(r).unwrap();
         erase_recovery_requests(r.account);
+        record_changed(account, Change::Unfrozen);
     }
 
     #[action]
@@ -515,12 +600,12 @@ pub mod service {
         let table = AuthTable::read_write();
         let owner = resolve(owner);
         let active = resolve(active);
-        table
-            .put(&AuthRecord::new(name, owner, active, partner))
-            .unwrap();
+        let record = AuthRecord::new(name, owner, active, partner);
+        table.put(&record).unwrap();
         // Aborts, and with it the record above, if the account exists.
         accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
         erase_recovery_requests(name);
+        changed(&record, current_time(), NOBODY, Change::Keys, None);
     }
 
     #[action]
@@ -537,12 +622,19 @@ pub mod service {
             "account already uses auth-sig: use setActive or requestOwnerChange",
         );
         let table = AuthTable::read_write();
+        // (read for the event: a record that is replaced had a partner,
+        // who sees the account go)
+        let now = current_time();
+        let before = match table.get_index_pk().get(&sender) {
+            Some(old) => told_of(&effective(old, now)),
+            None => NOBODY,
+        };
         let owner = resolve(owner);
         let active = resolve(active);
-        table
-            .put(&AuthRecord::new(sender, owner, active, None))
-            .unwrap();
+        let record = AuthRecord::new(sender, owner, active, None);
+        table.put(&record).unwrap();
         erase_recovery_requests(sender);
+        changed(&record, now, before, Change::Keys, None);
     }
 
     #[action]
@@ -550,8 +642,14 @@ pub mod service {
         let (mut own, role) = load_own();
         require_owner(role);
         require_normal(&own.record);
-        own.record.active = resolve(active);
+        let next = resolve(active);
+        // (the key that is there already: written, nobody told)
+        let same = next == own.record.active;
+        own.record.active = next;
         own.table.put(&own.record).unwrap();
+        if !same {
+            record_changed(&own, Change::Active);
+        }
     }
 
     #[action]
@@ -619,6 +717,7 @@ pub mod service {
         }
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        record_changed(&own, Change::Paused);
     }
 
     #[action]
@@ -637,6 +736,7 @@ pub mod service {
         r.stateSince = Some(own.now);
         r.stateUntil = None;
         own.table.put(r).unwrap();
+        record_changed(&own, Change::Frozen);
     }
 
     #[action]
@@ -682,6 +782,13 @@ pub mod service {
             })
             .unwrap();
         own.table.put(r).unwrap();
+        changed(
+            &own.record,
+            own.now,
+            own.before,
+            Change::RecoveryProposed,
+            Some(RequestNote { id, time: own.now }),
+        );
         id
     }
 
@@ -696,6 +803,7 @@ pub mod service {
         apply_pending(&mut a.record, a.now, true);
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        record_changed(&a, Change::ChangeConfirmed);
     }
 
     #[action]
@@ -709,6 +817,7 @@ pub mod service {
         a.record.pending = None;
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        record_changed(&a, Change::ChangeRejected);
     }
 
     #[action]
@@ -725,6 +834,7 @@ pub mod service {
         );
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        record_changed(&a, Change::PauseEnded);
     }
 
     #[action]
@@ -753,6 +863,16 @@ pub mod service {
             abort_message("recovery request not found")
         };
         requests.remove(&request);
+        changed(
+            &a.record,
+            a.now,
+            a.before,
+            Change::RecoveryRejected,
+            Some(RequestNote {
+                id: request.id,
+                time: request.time,
+            }),
+        );
     }
 
     #[action]
