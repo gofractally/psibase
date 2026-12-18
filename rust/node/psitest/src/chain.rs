@@ -401,7 +401,7 @@ impl Socket for HttpSocket {
 
 fn timestamp(time: Option<BlockTime>) -> TimeStamp {
     match time {
-        Some(time) => TimeStamp(time.ticks()),
+        Some(time) => TimeStamp(psinode_native::block_context::block_micros(time)),
         None => TimeStamp::now(),
     }
 }

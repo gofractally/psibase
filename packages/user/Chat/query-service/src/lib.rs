@@ -729,7 +729,7 @@ mod service {
         let status = status();
         let now = status
             .as_ref()
-            .map_or(0, |status| (status.current.time.ticks() / 1_000_000) as u32);
+            .map_or(0, |status| status.current.time.ticks());
         let head_block = status
             .and_then(|status| status.head)
             .map_or(0, |head| head.header.blockNum);

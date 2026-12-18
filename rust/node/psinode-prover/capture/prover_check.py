@@ -485,14 +485,43 @@ class Check:
         producer_keys = []   # (label, claim)
 
         # Keys the node generates; it writes them to its config file.
+        #
+        # Except, on the Rust node, the key of the kind its vault makes
+        # (P-256, claimed under verify-r1, the first verifier allowed for
+        # it): since 2026-12-13 that key is the vault's block-signing key
+        # (psinode/src/producer.rs, install_native_endpoints, `new_key`;
+        # psinode-prover/src/vault.rs: "Never in the config file"). The
+        # node answers its claim, lists it and signs with it; there is no
+        # config line to read, and its public key is as the vault gives it
+        # (not compressed). A key of any other kind still gets its line.
+        vault_kinds = ('verify-r1',) if self.args.psinode_rs else ()
         for service in ('verify-k1', 'verify-r1', 'verify-br1'):
+            lines_before = self.config_keys(a)
             ok, claims = self.new_key(a, {'service': service})
             if not self.record('node generates a key for %s' % service, ok, error=None if ok else claims):
                 continue
             claim = claims[0]
             self.keys.append({'service': claim['service'], 'rawData': claim['rawData'].lower(), 'origin': 'node generated'})
             producer_keys.append(('node-generated ' + service, claim))
-            line = self.config_keys(a)[-1]
+            lines_after = self.config_keys(a)
+            if service in vault_kinds and lines_after == lines_before:
+                self.info('node-generated %s key is the key of the node\'s vault: it has no config line, so the two '
+                          'config line checks and the compressed-point check are not made for it' % service,
+                          claim=claim, public_key_bytes=len(bytes.fromhex(claim['rawData'])))
+                self.same('node-generated %s key (the vault\'s): the claim names the service asked for' % service,
+                          claim['service'], service)
+                self.record('node-generated %s key (the vault\'s) is listed by GET /native/admin/keys' % service,
+                            claim in self.admin_keys(a))
+                ok2, again = self.new_key(a, {'service': service})
+                self.record('node-generated %s key (the vault\'s): asked again, the same key and still no config line'
+                            % service, ok2 and again == claims and self.config_keys(a) == lines_before,
+                            again=again)
+                continue
+            if not self.record('node-generated %s key: the node wrote one more config line' % service,
+                               len(lines_after) == len(lines_before) + 1 and lines_after[:-1] == lines_before,
+                               before=len(lines_before), after=len(lines_after)):
+                continue
+            line = lines_after[-1]
             self.vectors.append({'line': line, 'claim': claim, 'origin': 'node generated'})
             self.same('node-generated %s key: Rust reads the config line, same claim' % service,
                       json.dumps(claim, separators=(',', ':')), self.rust('key-option', line))

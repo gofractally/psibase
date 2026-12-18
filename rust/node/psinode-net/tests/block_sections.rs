@@ -165,7 +165,7 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
             id
         },
         blockNum: if first { 2 } else { 5 },
-        time: BlockTime::from_ticks(1_800_000_000_000_000),
+        time: BlockTime::from_ticks(1_800_000_000),
         producer: account("prod"),
         term: if first { 0 } else { 3 },
         commitNum: if first { 0 } else { 4 },

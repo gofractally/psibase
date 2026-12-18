@@ -66,7 +66,7 @@ struct Script {
     body: String,
     data: String,
     next: usize,
-    time: i64,
+    time: u32,
     kinds: Vec<Kind>,
 }
 
@@ -79,7 +79,7 @@ impl Script {
             body: String::new(),
             data: String::new(),
             next: DATA,
-            time: 1_700_000_000_000_000,
+            time: 1_700_000_000,
             kinds: Vec::new(),
         }
     }
@@ -94,9 +94,9 @@ impl Script {
 
     /// `startBlock`, a second after the block before.
     fn start(&mut self) {
-        self.time += 1_000_000;
+        self.time += 1;
         self.body += &format!(
-            "    (call $startBlock (local.get $c) (i64.const {}) (i64.const 0) (i32.const 0) (i32.const 0))\n",
+            "    (call $startBlock (local.get $c) (i32.const {}) (i64.const 0) (i32.const 0) (i32.const 0))\n",
             self.time
         );
     }
@@ -163,7 +163,7 @@ impl Script {
         format!(
             r#"(module
   (import "psibase" "createChain" (func $createChain (param i64 i64 i64 i64) (result i32)))
-  (import "psibase" "startBlock" (func $startBlock (param i32 i64 i64 i32 i32)))
+  (import "psibase" "startBlock" (func $startBlock (param i32 i32 i64 i32 i32)))
   (import "psibase" "finishBlock" (func $finishBlock (param i32)))
   (import "psibase" "commitState" (func $commitState (param i32)))
   (import "psibase" "pushTransaction" (func $pushTransaction (param i32 i32 i32) (result i32)))

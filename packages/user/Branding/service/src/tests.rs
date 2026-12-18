@@ -238,12 +238,12 @@ mod tests {
         };
         refused(&chain);
         // Ten seconds short of seven days; then seven days.
-        chain.start_block_at(psibase::TimePointUSec::from_ticks(
-            (events[1].time + crate::REPUBLISH_AFTER - 10) * 1_000_000,
+        chain.start_block_at(psibase::BlockTime::from_ticks(
+            u32::try_from(events[1].time + crate::REPUBLISH_AFTER - 10).unwrap(),
         ));
         refused(&chain);
-        chain.start_block_at(psibase::TimePointUSec::from_ticks(
-            (events[1].time + crate::REPUBLISH_AFTER) * 1_000_000,
+        chain.start_block_at(psibase::BlockTime::from_ticks(
+            u32::try_from(events[1].time + crate::REPUBLISH_AFTER).unwrap(),
         ));
         publish(&chain)?;
         chain.finish_block();

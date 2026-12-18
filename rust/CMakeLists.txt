@@ -82,6 +82,21 @@ add_test(
 )
 set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEOUT 300)
 
+# No PSIBASE_SUBJECTIVE_TX body sends on a socket: a body runs again when
+# its socket changes cannot be applied, and a send is not undone
+# (gofractally/psibase#2276, #2560). It reads the sources, so it needs no
+# build; it does not see a send made by something the body calls.
+# -unit is the reader's own cases.
+add_test(
+    NAME section-bodies-do-not-send
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-section-sends.py ${CMAKE_SOURCE_DIR}/packages ${CMAKE_SOURCE_DIR}/libraries
+)
+add_test(
+    NAME section-bodies-do-not-send-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-section-sends.py --self-test
+)
+set_tests_properties(section-bodies-do-not-send section-bodies-do-not-send-unit PROPERTIES TIMEOUT 300)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the

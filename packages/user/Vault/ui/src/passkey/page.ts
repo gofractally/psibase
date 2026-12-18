@@ -59,7 +59,6 @@ import { here } from "../place";
 import * as store from "../store";
 import { idOf } from "../session";
 import { bytesToHex, signText } from "./account-keys";
-import { looksLikeWif, wifDecode } from "./common-lib";
 import { fromB64Url, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
@@ -177,8 +176,8 @@ const say = (message: string) => {
 //
 // Some passkey providers sign but derive no secret (fallback.ts). The vault
 // then makes a password that the password manager keeps, and asks for it at
-// each use. These are the two screens for that. The password is half of
-// what the keys are made from: it is typed here and nowhere else.
+// each use. These are the two screens for that. The password is what the
+// keys are made from: it is typed here and nowhere else.
 
 let passwordUsed = false;
 
@@ -192,14 +191,14 @@ const submittedToPasswordManager = (field: HTMLInputElement) => {
 };
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf } = await import("./fallback");
+    const { secretWithoutPrf, looksLikePassword } = await import("./fallback");
     passwordUsed = true;
     return secretWithoutPrf(evidence, {
-        keep: ({ wif, account: name }) =>
+        keep: ({ password, account: name }) =>
             new Promise<void>((resolve) => {
                 screen(
                     "Save your passkey's password",
-                    "Your passkey works together with this password: you need both to sign in. Make sure your password manager saves it.",
+                    "Your passkey works together with this password. Make sure your password manager saves it: anyone who has it can use your account.",
                 );
                 const form = $<HTMLFormElement>("fb-keep");
                 const key = $<HTMLInputElement>("fb-key");
@@ -207,10 +206,10 @@ onPasskeyWithoutSecret(async (evidence) => {
                 const copy = $<HTMLButtonElement>("fb-copy");
                 $<HTMLInputElement>("fb-keep-name").value = name;
                 key.type = "password";
-                key.value = wif;
+                key.value = password;
                 // Not read-only (some password managers skip read-only
                 // fields), but not editable either.
-                key.oninput = () => (key.value = wif);
+                key.oninput = () => (key.value = password);
                 show.textContent = "Show";
                 show.onclick = () => {
                     const hidden = key.type === "password";
@@ -219,7 +218,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                 };
                 copy.textContent = "Copy";
                 copy.onclick = () =>
-                    void navigator.clipboard.writeText(wif).then(
+                    void navigator.clipboard.writeText(password).then(
                         () => (copy.textContent = "Copied"),
                         () => (copy.textContent = "Could not copy"),
                     );
@@ -234,7 +233,7 @@ onPasskeyWithoutSecret(async (evidence) => {
             }),
         ask: () =>
             new Promise<string>((resolve, reject) => {
-                const lede = `This passkey works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${location.hostname} under your name. It is 52 characters and starts with K or L.`;
+                const lede = `This passkey works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${location.hostname} under your name.`;
                 screen("Enter your passkey's password", lede);
                 const form = $<HTMLFormElement>("fb-form");
                 const input = $<HTMLInputElement>("fb-input");
@@ -246,19 +245,13 @@ onPasskeyWithoutSecret(async (evidence) => {
                 form.onsubmit = (e) => {
                     e.preventDefault();
                     const text = input.value;
-                    // The password is one that was made here: 52 characters
-                    // that check themselves. Anything else is a slip (a
-                    // wrong entry filled in, a character lost in a copy),
-                    // said here, where it can be put right.
-                    let wellFormed = looksLikeWif(text.trim());
-                    try {
-                        if (wellFormed) wifDecode(text.trim());
-                    } catch {
-                        wellFormed = false;
-                    }
-                    if (!wellFormed) {
+                    // The password is one that was made here. Anything
+                    // else is a slip (a wrong entry filled in, part of it
+                    // lost in a copy), said here, where another entry can
+                    // be chosen.
+                    if (!looksLikePassword(text)) {
                         say(
-                            `That is not the password this site made for ${name.value || "this passkey"}. It is 52 characters and starts with K or L. Check the entry for ${name.value || location.hostname} in your password manager.`,
+                            `That is not the password this site made for ${name.value || "this passkey"}. Check the entry for ${name.value || location.hostname} in your password manager.`,
                         );
                         input.focus();
                         input.select();

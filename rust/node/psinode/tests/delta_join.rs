@@ -163,7 +163,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
 }
 
 fn time(n: u32) -> BlockTime {
-    BlockTime::from_ticks(1_800_000_000_000_000 + 1_000_000 * n as i64)
+    BlockTime::from_ticks(1_800_000_000 + n)
 }
 
 type State = BTreeMap<(u32, Vec<u8>), Vec<u8>>;

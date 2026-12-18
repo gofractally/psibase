@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <functional>
 #include <map>
 #include <optional>
@@ -275,6 +276,18 @@ namespace psibase
                       AccountNumber            producer = {},
                       TermNum                  term     = {},
                       BlockNum                 irr      = {});
+      // A time of another width or unit is not taken: std::chrono would
+      // cut a 64-bit count of seconds to a block's 32 bits without a word
+      // (time.hpp). It becomes a block's time by blockTimeFrom or
+      // blockTimeFromSeconds (block.hpp), which refuse what does not fit.
+      // (This is the one way a block made here gets its time; ForkDb's
+      // start_block hands its arguments on to it.)
+      template <typename Duration>
+         requires(!std::same_as<Duration, BlockTime::duration>)
+      StatusRow start(std::chrono::time_point<std::chrono::system_clock, Duration>,
+                      AccountNumber = {},
+                      TermNum       = {},
+                      BlockNum      = {}) = delete;
       void      start(Block&& src);
       void      callStartBlock();
       void      callOnBlock();

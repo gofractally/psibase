@@ -38,7 +38,9 @@ fn claim(v: &serde_json::Value) -> Claim {
 fn config_lines_written_by_the_node() {
     let keys = json("keys.json");
     let vectors = keys["config_vectors"].as_array().unwrap();
-    assert!(vectors.len() >= 15);
+    // 12 keys the node was given and the 2 it generated and wrote: the key
+    // it answers a verify-r1 request with is the vault's, which has no line.
+    assert!(vectors.len() >= 14);
     let mut compressed = 0;
     for v in vectors {
         let line = v["line"].as_str().unwrap();
@@ -67,7 +69,10 @@ fn config_lines_written_by_the_node() {
             compressed += 1;
         }
     }
-    assert_eq!(compressed, 3, "one generated key for each verifier");
+    assert_eq!(
+        compressed, 2,
+        "one generated key for verify-k1 and one for verify-br1 (verify-r1: the vault's key, never in the config file)"
+    );
 }
 
 /// The unusual and malformed encodings: this crate takes what the node

@@ -378,13 +378,14 @@ pub mod service {
     /// which a message is accepted, voided or neither.
     fn now() -> i64 {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<StatusRow, _>(&native, &status_key())
-            .unwrap()
-            .unwrap()
-            .current
-            .time
-            .floor::<psio::time::Seconds>()
-            .ticks()
+        psibase::seconds_of(
+            kv_get::<StatusRow, _>(&native, &status_key())
+                .unwrap()
+                .unwrap()
+                .current
+                .time,
+        )
+        .ticks()
     }
 
     /// THIS CHAIN'S ID: the id of its first block, which the node keeps in

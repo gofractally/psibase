@@ -260,8 +260,8 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
         let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
         let grown = 4 * more;
         let mut longer = ((fixed + grown) as u32).to_le_bytes().to_vec();
-        longer.extend_from_slice(&header[4..4 + 156]);
-        for at in (4 + 156..4 + fixed).step_by(4) {
+        longer.extend_from_slice(&header[4..4 + 152]);
+        for at in (4 + 152..4 + fixed).step_by(4) {
             let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + grown as u32;
             longer.extend_from_slice(&n.to_le_bytes());
         }

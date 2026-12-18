@@ -82,7 +82,7 @@ pub fn call_action(action: &Action) -> Vec<u8> {
 
 /// A time in microseconds since the epoch
 pub fn micros(time: BlockTime) -> i64 {
-    time.since_epoch().ticks()
+    psibase::micros_of(time).since_epoch().ticks()
 }
 
 fn seconds_as_micros(seconds: i64) -> i64 {
