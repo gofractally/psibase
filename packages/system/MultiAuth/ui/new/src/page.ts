@@ -33,7 +33,7 @@
 //
 // Words: a person reads "shared account", "people", "approvals needed".
 // What a thing is made of is said only inside Details.
-import { type Draft, type Group, type NameRule, type Offer, type Session, type SharedHooks, type Waiting, why } from "./hooks";
+import { type Draft, type Group, type NameRule, type Invite, type Session, type SharedHooks, type Waiting, why } from "./hooks";
 
 /** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
 export const cleanName = (rule: NameRule, typed: string): string => {
@@ -133,12 +133,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** Why an approval was not taken, by proposal: said at its row until the next answer. */
     const approveProblem = new Map<number, string>();
     const approving = new Set<number>();
-    let offers: Offer[] = [];
+    let invites: Invite[] = [];
     /** Why an answer to an invitation was not taken, by account; and the ones on their way. */
     const answerProblem = new Map<string, string>();
     const answering = new Set<string>();
     const card = el("div", { id: "card" });
-    const invitations = el("div", { id: "offers" });
+    const invitations = el("div", { id: "invites" });
     const list = el("div", { id: "shared" });
     root.replaceChildren(card, invitations, list);
 
@@ -228,19 +228,19 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     };
 
     const answer = (account: string, accept: boolean) => {
-        if (!hooks.offers || answering.has(account)) return;
+        if (!hooks.invites || answering.has(account)) return;
         answering.add(account);
         answerProblem.delete(account);
-        drawOffers();
-        (accept ? hooks.offers.accept(account) : hooks.offers.decline(account)).then(
+        drawInvites();
+        (accept ? hooks.invites.accept(account) : hooks.invites.decline(account)).then(
             () => {
                 answering.delete(account);
-                drawOffers();
+                drawInvites();
             },
             (e) => {
                 answering.delete(account);
                 answerProblem.set(account, why(e));
-                drawOffers();
+                drawInvites();
             },
         );
     };
@@ -331,7 +331,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                     el("dt", {}, "You"),
                     el("dd", {}, "the only member at first, at level approve"),
                     el("dt", {}, "Each other person"),
-                    el("dd", {}, "offered membership at level approve; a member once they accept"),
+                    el("dd", {}, "invited at level approve; a member once they accept"),
                     el("dt", {}, "Record"),
                     el("dd", {}, `needed ${at.needed}, control ${at.needed}, as far as accepted members allow; not public`),
                     el("dt", {}, "Sends"),
@@ -471,33 +471,33 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     };
 
     /** The shared accounts the person is invited to. Each row: the account, who is in it, [Accept] and Decline. */
-    const drawOffers = () => {
-        if (!session.user || !offers.length) return invitations.replaceChildren();
+    const drawInvites = () => {
+        if (!session.user || !invites.length) return invitations.replaceChildren();
         invitations.replaceChildren(
             el(
                 "section",
-                { class: "shared", "aria-labelledby": "offers-title" },
-                el("h2", { id: "offers-title" }, "Invitations"),
-                ...offers.map((offer) => {
-                    const busy = offer.pending !== "" || answering.has(offer.account);
+                { class: "shared", "aria-labelledby": "invites-title" },
+                el("h2", { id: "invites-title" }, "Invitations"),
+                ...invites.map((invite) => {
+                    const busy = invite.pending !== "" || answering.has(invite.account);
                     return el(
                         "div",
-                        { class: `group offer${busy ? " pending" : ""}`, "data-offer": offer.account, "data-pending": offer.pending },
+                        { class: `group invite${busy ? " pending" : ""}`, "data-invite": invite.account, "data-pending": invite.pending },
                         el(
                             "div",
                             { class: "line" },
-                            avatar(offer.account, "large"),
-                            el("div", { class: "grow" }, el("div", { class: "line" }, handle(offer.account), offer.approvers ? ruleOf(offer.needed, offer.approvers) : null), el("small", {}, handle(offer.by))),
+                            avatar(invite.account, "large"),
+                            el("div", { class: "grow" }, el("div", { class: "line" }, handle(invite.account), invite.approvers ? ruleOf(invite.needed, invite.approvers) : null), el("small", {}, handle(invite.by))),
                         ),
-                        offer.people.length ? faces(offer.people) : null,
-                        answerProblem.has(offer.account) ? el("p", { class: "bad", role: "alert" }, answerProblem.get(offer.account)) : null,
+                        invite.people.length ? faces(invite.people) : null,
+                        answerProblem.has(invite.account) ? el("p", { class: "bad", role: "alert" }, answerProblem.get(invite.account)) : null,
                         busy
-                            ? el("small", { class: "state" }, offer.pending === "declining" ? "Declining…" : "Joining…")
+                            ? el("small", { class: "state" }, invite.pending === "declining" ? "Declining…" : "Joining…")
                             : el(
                                   "div",
                                   { class: "line answers" },
-                                  button("Accept", "", () => answer(offer.account, true), "small accept grow", false, `Accept @${offer.account}`),
-                                  button("Decline", "", () => answer(offer.account, false), "small quiet", false, `Decline @${offer.account}`),
+                                  button("Accept", "", () => answer(invite.account, true), "small accept grow", false, `Accept @${invite.account}`),
+                                  button("Decline", "", () => answer(invite.account, false), "small quiet", false, `Decline @${invite.account}`),
                               ),
                     );
                 }),
@@ -513,12 +513,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             if (next.user !== before) {
                 screen = fresh();
                 groups = [];
-                offers = [];
+                invites = [];
                 approveProblem.clear();
                 answerProblem.clear();
             }
             draw();
-            drawOffers();
+            drawInvites();
             drawShared();
         }),
         hooks.making?.watchRule((item) => {
@@ -534,13 +534,13 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             // (The account just made is shown as the list now has it.)
             if (screen.at === "done" && !screen.busy) draw();
         }),
-        hooks.offers?.watch((item) => {
-            if (item.data) offers = item.data;
-            drawOffers();
+        hooks.invites?.watch((item) => {
+            if (item.data) invites = item.data;
+            drawInvites();
         }),
     ];
     draw();
-    drawOffers();
+    drawInvites();
     drawShared();
     return { stop: () => stops.forEach((end) => end?.()) };
 };

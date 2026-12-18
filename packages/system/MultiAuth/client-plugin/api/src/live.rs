@@ -9,7 +9,7 @@
 //! ```graphql
 //! type Query {
 //!   shared: [Group!]      # the signed-in person's shared accounts
-//!   offers: [Offer!]      # membership offered to them, not accepted yet
+//!   invites: [Invite!]      # invites to them, not accepted yet
 //!   creating: [String!]   # accounts they are making that the chain has not said
 //!   followed: Boolean!    # changes made elsewhere arrive by themselves
 //! }
@@ -17,7 +17,7 @@
 //!
 //! Only the app's own view opens a live query. Each item says the block
 //! it is as of, and `pending`: it includes something the person did here
-//! (an approval, an answer to an offer, an account being made) that the
+//! (an approval, an answer to an invite, an account being made) that the
 //! chain has not yet said. The next item replaces it.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
@@ -91,29 +91,29 @@ pub struct Waiting {
     pub sends: Vec<Sends>,
 }
 
-/// Somebody a shared account has offered membership, who has not
+/// Somebody a shared account has invited, who has not
 /// accepted: no member yet.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Invited {
-    /// The account name of who was offered membership.
+    /// The account name of who was invited.
     pub account: String,
     /// What they may do once they accept: 1 view, 2 propose, 3 approve.
     pub level: u32,
-    /// Who offered.
+    /// Who invited.
     pub by: String,
 }
 
-/// Membership of a shared account offered to the signed-in person, who is
+/// An invite of a shared account to the signed-in person, who is
 /// no member until they accept.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
-pub struct Offer {
+pub struct Invite {
     /// The shared account's name: what `accept` and `decline` name.
     pub account: String,
-    /// Who offered.
+    /// Who invited.
     pub by: String,
     /// What the person may do once they accept: 1 view, 2 propose, 3 approve.
     pub level: u32,
@@ -148,6 +148,6 @@ pub struct Group {
     pub public: bool,
     /// Its open proposals, oldest first.
     pub waiting: Vec<Waiting>,
-    /// Who it has offered membership and has not accepted, by name.
+    /// Who it has invited and has not accepted, by name.
     pub invited: Vec<Invited>,
 }

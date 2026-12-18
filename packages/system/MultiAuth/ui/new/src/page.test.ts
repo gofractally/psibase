@@ -249,7 +249,7 @@ describe("the person's shared accounts", () => {
         expect(approve()).toBeUndefined();
         expect(page.hooks.calls).toEqual(["approve 7"]);
     });
-    it("says a refused approval at its row, and offers it again", async () => {
+    it("says a refused approval at its row, and invites it again", async () => {
         const page = await open({ groups: [TREASURY], sendFails: () => "The network did not take it." });
         const approve = () => [...page.q('[data-waiting="7"]')!.querySelectorAll("button")].find((b) => b.textContent === "Approve");
         approve()!.click();
@@ -271,52 +271,52 @@ describe("the person's shared accounts", () => {
 
 describe("an invitation", () => {
     const BOOKCLUB: SampleGroup = { account: "bookclub", people: ["bob", "carol"], invited: ["alice"], needed: 2, approvers: 2, wanted: 2 };
-    const answers = (page: Awaited<ReturnType<typeof open>>) => [...page.q('[data-offer="bookclub"]')!.querySelectorAll("button")].map((b) => b.textContent);
+    const answers = (page: Awaited<ReturnType<typeof open>>) => [...page.q('[data-invite="bookclub"]')!.querySelectorAll("button")].map((b) => b.textContent);
     it("is listed apart, with who is in it; the account is not among the person's until they accept", async () => {
         const page = await open({ groups: [TREASURY, BOOKCLUB] });
-        const offer = page.q('[data-offer="bookclub"]')!;
-        expect(offer.textContent).toContain("@bookclub");
-        expect(offer.textContent).toContain("2 of 2");
-        expect([...offer.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["bob", "carol"]);
+        const invite = page.q('[data-invite="bookclub"]')!;
+        expect(invite.textContent).toContain("@bookclub");
+        expect(invite.textContent).toContain("2 of 2");
+        expect([...invite.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["bob", "carol"]);
         expect(answers(page)).toEqual(["Accept", "Decline"]);
         expect(page.q('[data-group="bookclub"]')).toBeNull();
         expect(page.q('[data-group="treasury"]')).not.toBeNull();
-        expect(page.root.querySelectorAll("#offers button.primary").length).toBe(0);
+        expect(page.root.querySelectorAll("#invites button.primary").length).toBe(0);
     });
     it("Accept asks once, shows it on its way, and then the account is the person's", async () => {
         const page = await open({ groups: [BOOKCLUB], hold: true });
-        const accept = () => [...page.root.querySelectorAll<HTMLButtonElement>("[data-offer] button")].find((b) => b.textContent === "Accept");
+        const accept = () => [...page.root.querySelectorAll<HTMLButtonElement>("[data-invite] button")].find((b) => b.textContent === "Accept");
         accept()!.click();
         await settle();
         expect(page.hooks.calls).toEqual(["accept bookclub"]);
-        expect(page.q('[data-offer="bookclub"]')!.dataset.pending).toBe("accepting");
-        expect(page.q('[data-offer="bookclub"]')!.querySelectorAll("button").length).toBe(0);
+        expect(page.q('[data-invite="bookclub"]')!.dataset.pending).toBe("accepting");
+        expect(page.q('[data-invite="bookclub"]')!.querySelectorAll("button").length).toBe(0);
         expect(page.q('[data-group="bookclub"]')).toBeNull();
         page.hooks.confirm();
         await settle();
-        expect(page.q("[data-offer]")).toBeNull();
+        expect(page.q("[data-invite]")).toBeNull();
         const group = page.q('[data-group="bookclub"]')!;
         expect(group.textContent).toContain("2 of 3");
         expect(page.hooks.calls).toEqual(["accept bookclub"]);
     });
     it("Decline asks once and the invitation is gone; the account never was the person's", async () => {
         const page = await open({ groups: [BOOKCLUB] });
-        [...page.root.querySelectorAll<HTMLButtonElement>("[data-offer] button")].find((b) => b.textContent === "Decline")!.click();
+        [...page.root.querySelectorAll<HTMLButtonElement>("[data-invite] button")].find((b) => b.textContent === "Decline")!.click();
         await settle();
         expect(page.hooks.calls).toEqual(["decline bookclub"]);
-        expect(page.q("[data-offer]")).toBeNull();
+        expect(page.q("[data-invite]")).toBeNull();
         expect(page.q('[data-group="bookclub"]')).toBeNull();
     });
-    it("says a refused answer at its row, and offers both again", async () => {
+    it("says a refused answer at its row, and invites both again", async () => {
         const page = await open({ groups: [BOOKCLUB], sendFails: () => "The network did not take it." });
-        [...page.root.querySelectorAll<HTMLButtonElement>("[data-offer] button")].find((b) => b.textContent === "Accept")!.click();
+        [...page.root.querySelectorAll<HTMLButtonElement>("[data-invite] button")].find((b) => b.textContent === "Accept")!.click();
         await settle();
-        expect(page.q('[data-offer="bookclub"] .bad')!.textContent).toBe("The network did not take it.");
+        expect(page.q('[data-invite="bookclub"] .bad')!.textContent).toBe("The network did not take it.");
         expect(answers(page)).toEqual(["Accept", "Decline"]);
     });
     it("is not shown where the hooks watch none", async () => {
-        const page = await open({ groups: [BOOKCLUB], listsOffers: false });
-        expect(page.q("[data-offer]")).toBeNull();
+        const page = await open({ groups: [BOOKCLUB], listsInvites: false });
+        expect(page.q("[data-invite]")).toBeNull();
         expect(page.hooks.watching()).toBe(2);
     });
 });
@@ -334,7 +334,7 @@ describe("when changes no longer arrive by themselves", () => {
 });
 
 describe("where the hooks can say less", () => {
-    it("lists the person's shared accounts and offers Approve where none can be made: as the plugin answers today", async () => {
+    it("lists the person's shared accounts and invites Approve where none can be made: as the plugin answers today", async () => {
         const page = await open({ canMake: false, canSwitch: false, groups: [TREASURY] });
         expect(page.q("#name")).toBeNull();
         expect(page.q("#create")).toBeNull();
@@ -343,7 +343,7 @@ describe("where the hooks can say less", () => {
         expect(page.hooks.watching()).toBe(2);
     });
     it("has no form where none can be made, and lists none where none is watched", async () => {
-        const page = await open({ canMake: false, listsShared: false, listsOffers: false, groups: [TREASURY] });
+        const page = await open({ canMake: false, listsShared: false, listsInvites: false, groups: [TREASURY] });
         expect(page.q("#name")).toBeNull();
         expect(page.q("#create")).toBeNull();
         expect(page.q("[data-group]")).toBeNull();

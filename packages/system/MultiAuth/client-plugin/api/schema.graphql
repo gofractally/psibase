@@ -9,13 +9,13 @@ type Query {
   """
   shared: [Group!]
   """
-  The membership of shared accounts offered to the signed-in person
-  and not accepted yet, by the account's name: who offered, the
+  The invites of shared accounts to the signed-in person
+  and not accepted yet, by the account's name: who invited, the
   members that have accepted and the approvals it needs. The person
   is a member of none of them. It fails with `not-signed-in` if
   nobody is signed in.
   """
-  offers: [Offer!]
+  invites: [Invite!]
   """
   The names of the shared accounts the signed-in person is making
   here that the chain has not yet said. Empty if nobody is signed in.
@@ -45,7 +45,7 @@ type Group {
   public: Boolean!
   "Its open proposals, oldest first."
   waiting: [Waiting!]!
-  "Who it has offered membership and has not accepted, by name."
+  "Who it has invited and has not accepted, by name."
   invited: [Invited!]!
 }
 
@@ -95,26 +95,26 @@ type Sends {
 }
 
 """
-Somebody a shared account has offered membership, who has not
+Somebody a shared account has invited, who has not
 accepted: no member yet.
 """
 type Invited {
-  "The account name of who was offered membership."
+  "The account name of who was invited."
   account: String!
   "What they may do once they accept: 1 view, 2 propose, 3 approve."
   level: Int!
-  "Who offered."
+  "Who invited."
   by: String!
 }
 
 """
-Membership of a shared account offered to the signed-in person, who is
+An invite of a shared account to the signed-in person, who is
 no member until they accept.
 """
-type Offer {
+type Invite {
   "The shared account's name: what `accept` and `decline` name."
   account: String!
-  "Who offered."
+  "Who invited."
   by: String!
   "What the person may do once they accept: 1 view, 2 propose, 3 approve."
   level: Int!

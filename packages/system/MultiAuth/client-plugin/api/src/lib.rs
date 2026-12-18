@@ -7,10 +7,11 @@
 //!   to whoever is signed in under that service's own rules;
 //! - COMMANDS, each one action of `auth-multi` sent by the signed-in
 //!   person: `approve`, `reject`, `withdraw`, `propose_set_record`,
-//!   `create`, `accept`, `decline`;
+//!   `propose_invite_members`, `create`, `accept_invite`,
+//!   `decline_invite`;
 //!   (the account's own unsigned send of an approved proposal is the
 //!   legacy plugin's, `auth-multi:plugin/api.send-pre-approved`: the host
-//!   call for it is offered to that kind of plugin);
+//!   call for it is invited to that kind of plugin);
 //! - THE AUTH PLUGIN CONTRACT (notes/roles/auth-plugin-contract.md):
 //!   `wrap`, `render`, `working_on`, `page`, `level`.
 //!
@@ -38,7 +39,8 @@ pub struct Member {
     pub label: String,
 }
 
-/// One person a new shared account offers membership to (`create`).
+/// One person a shared account invites: when it is made (`create`), or
+/// later (`propose_invite_members`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Invite {
     pub person: String,
@@ -298,18 +300,23 @@ interface! {
         /// `propose(account, [account -> setRecord(account, …)], reason, none)`. Answers the proposal's number.
         fn propose_set_record(account: String, members: Vec<Member>, needed: u8, control: u8, public: bool, lifetime: u32, reason: String) -> u64;
 
+        /// `propose(account, [account -> inviteMembers(account, invites)], reason, none)`:
+        /// each of `invites` is a member only once they accept. (`setRecord` adds no
+        /// account.) Answers the proposal's number.
+        fn propose_invite_members(account: String, invites: Vec<Invite>, reason: String) -> u64;
+
         /// The facts of the rule a new shared account's name follows.
         fn name_rule() -> NameRule;
         /// `newAccount(name, needed, control, invited)`: a shared account
         /// with the signed-in person as its only member, and membership
-        /// offered to each of `invited`. `needed` and `control`: the
+        /// invited to each of `invited`. `needed` and `control`: the
         /// approvals it is asked to need once enough have accepted.
         /// Answers the transaction's id.
         fn create(name: String, needed: u8, control: u8, invited: Vec<Invite>) -> String;
-        /// The signed-in person accepts the membership `account` offered them.
-        fn accept(account: String);
+        /// The signed-in person accepts the invite of `account`.
+        fn accept_invite(account: String);
         /// The signed-in person declines it.
-        fn decline(account: String);
+        fn decline_invite(account: String);
 
         // ---- the auth plugin contract ----
         /// `account` (under this service) is to send `actions`; `parent`

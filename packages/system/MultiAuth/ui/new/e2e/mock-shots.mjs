@@ -70,9 +70,9 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         await shot("approved");
         // (Invited to one: Accept is the row's press; accepted, the account is among the person's.)
         await page.goto(`${pathToFileURL(mock).href}?show=invited`);
-        await page.waitForSelector('[data-offer="bookclub"]');
+        await page.waitForSelector('[data-invite="bookclub"]');
         await shot("invited");
-        await page.locator('[data-offer="bookclub"] button.accept').click();
+        await page.locator('[data-invite="bookclub"] button.accept').click();
         await page.waitForSelector('[data-group="bookclub"]');
         await shot("accepted");
         // (As the network answers today: none can be made; the person's are listed, with Approve.)

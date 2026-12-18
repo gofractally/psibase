@@ -3,7 +3,7 @@
 //! waits and asks nobody. (Whoever runs the query has the picture read
 //! first: `evaluate` in the crate's root.)
 
-use crate::api::live::{self, Group, Offer};
+use crate::api::live::{self, Group, Invite};
 use crate::picture;
 use std::cell::Cell;
 
@@ -42,20 +42,20 @@ impl Root {
         Ok(groups)
     }
 
-    /// The membership of shared accounts offered to the signed-in person
-    /// and not accepted yet, by the account's name: who offered, the
+    /// The invites of shared accounts to the signed-in person
+    /// and not accepted yet, by the account's name: who invited, the
     /// members that have accepted and the approvals it needs. The person
     /// is a member of none of them. It fails with `not-signed-in` if
     /// nobody is signed in.
-    fn offers(&self) -> Result<Vec<Offer>, String> {
+    fn invites(&self) -> Result<Vec<Invite>, String> {
         if self.user.is_empty() {
             return Err(live::NOT_SIGNED_IN.to_string());
         }
-        let (offers, pending) = picture::offers(&self.user);
+        let (invites, pending) = picture::invites(&self.user);
         if pending {
             self.pending.set(true);
         }
-        Ok(offers)
+        Ok(invites)
     }
 
     /// The names of the shared accounts the signed-in person is making

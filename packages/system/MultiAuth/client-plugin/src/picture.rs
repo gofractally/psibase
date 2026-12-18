@@ -15,8 +15,8 @@
 //! HOW IT IS KEPT. Each of the service's events is put into it ([`fold`]):
 //! a proposal made (whole), an approval, a rejection, a proposal sent,
 //! withdrawn or expired, an account's record changed (whole), the person
-//! removed from an account, membership offered (to the person, or by an
-//! account that is held to somebody else) and an offer ended. Nothing is
+//! removed from an account, an invite made (to the person, or by an
+//! account that is held to somebody else) and an invite ended. Nothing is
 //! read for any of them, with one exception: the person became a member of
 //! an account of which nothing is held, whose open proposals no event
 //! says; then the whole is read once more.
@@ -34,13 +34,13 @@
 //! says the transaction was applied (the approval is then held as of that
 //! block), or when the chain refuses it.
 //!
-//! THE PERSON'S OWN ANSWER TO AN OFFER (accept, decline) and AN ACCOUNT
+//! THE PERSON'S OWN ANSWER TO AN INVITE (accept, decline) and AN ACCOUNT
 //! THEY ARE MAKING show at once in the same way. When the chain applied
-//! one, the offer is held no more; having accepted, and having made an
+//! one, the invite is held no more; having accepted, and having made an
 //! account, the whole is read once (the new account's open proposals are
 //! in no event), when it is next asked about.
 
-use crate::api::live::{Group, Invited, Offer, Person, Sends, Waiting, APPROVE};
+use crate::api::live::{Group, Invited, Invite, Person, Sends, Waiting, APPROVE};
 use auth_multi_core::ui::AuthMultiUi;
 use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{self as pcp, host, kind, Error, Result, Signal};
@@ -73,13 +73,13 @@ pub struct Account {
     pub public: bool,
     /// By number.
     pub proposals: Vec<Proposal>,
-    /// Membership it offered that is not accepted: (person, level, by), by person.
-    pub offers: Vec<(String, u32, String)>,
+    /// Its invites that are not accepted: (person, level, by), by person.
+    pub invites: Vec<(String, u32, String)>,
 }
 
-/// Membership offered to the person and not accepted.
+/// Invites to the person and not accepted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OfferTo {
+pub struct InviteTo {
     pub by: String,
     pub level: u32,
     /// (account, level), each once: who has accepted.
@@ -93,7 +93,7 @@ pub struct OfferTo {
 pub struct Read {
     pub accounts: BTreeMap<String, Account>,
     /// By the account's name.
-    pub offers: BTreeMap<String, OfferTo>,
+    pub invites: BTreeMap<String, InviteTo>,
 }
 
 /// What the person did here that the chain has not yet said.
@@ -101,7 +101,7 @@ pub struct Read {
 pub struct Pending {
     /// Approvals: (handle, proposal).
     approvals: Vec<(u64, u64)>,
-    /// Answers to offers: (handle, account, accepted).
+    /// Answers to invites: (handle, account, accepted).
     answers: Vec<(u64, String, bool)>,
     /// Accounts being made: (handle, name).
     making: Vec<(u64, String)>,
@@ -118,7 +118,7 @@ impl Account {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Held {
     accounts: BTreeMap<String, Account>,
-    offers: BTreeMap<String, OfferTo>,
+    invites: BTreeMap<String, InviteTo>,
     /// The block this is as of.
     block: u32,
     /// The block it was read at: the events of every later block are put
@@ -269,7 +269,7 @@ pub fn groups(user: &str) -> (Vec<Group>, bool) {
                     })
                     .collect(),
                 invited: account
-                    .offers
+                    .invites
                     .iter()
                     .map(|(person, level, by)| Invited {
                         account: person.clone(),
@@ -283,18 +283,18 @@ pub fn groups(user: &str) -> (Vec<Group>, bool) {
     })
 }
 
-/// The membership offered to the person as it is held, with their answers
+/// The invites to the person as it is held, with their answers
 /// given here laid over it, and whether any such answer shows.
-pub fn offers(user: &str) -> (Vec<Offer>, bool) {
+pub fn invites(user: &str) -> (Vec<Invite>, bool) {
     with(|s| {
         let mut any = false;
         let Some(held) = s.held.as_ref().filter(|_| s.user == user) else {
             return (Vec::new(), false);
         };
-        let offers = held
-            .offers
+        let invites = held
+            .invites
             .iter()
-            .map(|(account, offer)| {
+            .map(|(account, invite)| {
                 let said = |accepted: bool| {
                     s.pending
                         .answers
@@ -303,11 +303,11 @@ pub fn offers(user: &str) -> (Vec<Offer>, bool) {
                 };
                 let (accepting, declining) = (said(true), said(false));
                 any |= accepting | declining;
-                Offer {
+                Invite {
                     account: account.clone(),
-                    by: offer.by.clone(),
-                    level: offer.level,
-                    people: offer
+                    by: invite.by.clone(),
+                    level: invite.level,
+                    people: invite
                         .members
                         .iter()
                         .map(|(account, level)| Person {
@@ -315,14 +315,14 @@ pub fn offers(user: &str) -> (Vec<Offer>, bool) {
                             level: *level,
                         })
                         .collect(),
-                    needed: offer.needed,
-                    wanted: offer.wanted,
+                    needed: invite.needed,
+                    wanted: invite.wanted,
                     accepting,
                     declining,
                 }
             })
             .collect();
-        (offers, any)
+        (invites, any)
     })
 }
 
@@ -360,7 +360,7 @@ pub fn drop_pending(handle: u64) {
     announce();
 }
 
-/// The person answers the offer of `account` now (`accepted`, or
+/// The person answers the invite of `account` now (`accepted`, or
 /// declined): it shows at once, as not yet confirmed. The handle is given
 /// to [`confirm_answer`] or [`drop_pending`].
 pub fn begin_answer(account: &str, accepted: bool) -> u64 {
@@ -373,7 +373,7 @@ pub fn begin_answer(account: &str, accepted: bool) -> u64 {
     handle
 }
 
-/// The chain applied the person's answer, in `block`: the offer is held
+/// The chain applied the person's answer, in `block`: the invite is held
 /// no more. Having accepted, the person is a member of an account of
 /// which nothing is held: the whole is read when it is next asked about.
 /// (If the service's event of it came first, this changes nothing.)
@@ -390,7 +390,7 @@ pub fn confirm_answer(handle: u64, account: &str, accepted: bool, user: &str, bl
         if block.is_some_and(|block| block <= held.read_at) {
             return;
         }
-        if held.offers.remove(account).is_some() {
+        if held.invites.remove(account).is_some() {
             held.block = held.block.max(block.unwrap_or(0));
         }
         s.stale |= accepted;
@@ -454,7 +454,7 @@ pub fn confirm(handle: u64, id: u64, user: &str, block: Option<u32>) {
 /// The query that fills the picture: the subscription's, and a read's.
 pub fn text(user: &str) -> String {
     format!(
-        r#"query {{ sharedOf(person: "{user}") {{ account members {{ account level }} keys needed control public proposals {{ id proposer reason expires control approved rejected methods {{ service method }} }} offers {{ person level by }} }} offersTo(person: "{user}") {{ account by level members {{ account level }} needed wanted }} }}"#
+        r#"query {{ sharedOf(person: "{user}") {{ account members {{ account level }} keys needed control public proposals {{ id proposer reason expires control approved rejected methods {{ service method }} }} invites {{ person level by }} }} invitesTo(person: "{user}") {{ account by level members {{ account level }} needed wanted }} }}"#
     )
 }
 
@@ -513,27 +513,27 @@ pub fn parse(answer: &[u8]) -> Result<Read> {
                 control: number(row, "control") as u32,
                 public: row["public"].as_bool().unwrap_or(false),
                 proposals,
-                offers: {
-                    let mut offers: Vec<(String, u32, String)> = list(row, "offers")
+                invites: {
+                    let mut invites: Vec<(String, u32, String)> = list(row, "invites")
                         .iter()
                         .map(|o| (word(o, "person"), number(o, "level") as u32, word(o, "by")))
                         .collect();
-                    offers.sort();
-                    offers
+                    invites.sort();
+                    invites
                 },
             },
         );
     }
-    let Some(rows) = data["offersTo"].as_array() else {
+    let Some(rows) = data["invitesTo"].as_array() else {
         return Err(Error::new(
-            "the auth-multi service did not say the membership offered to the person",
+            "the auth-multi service did not say the invites to the person",
         ));
     };
-    let mut offers = BTreeMap::new();
+    let mut invites = BTreeMap::new();
     for row in rows {
-        offers.insert(
+        invites.insert(
             word(row, "account"),
-            OfferTo {
+            InviteTo {
                 by: word(row, "by"),
                 level: number(row, "level") as u32,
                 members: list(row, "members")
@@ -545,7 +545,7 @@ pub fn parse(answer: &[u8]) -> Result<Read> {
             },
         );
     }
-    Ok(Read { accounts, offers })
+    Ok(Read { accounts, invites })
 }
 
 /// The node's answer of `block` (none: it did not say) becomes what is
@@ -566,11 +566,11 @@ fn adopt(read: Read, block: Option<u32>, replay: bool, user: &str) -> bool {
         let before = s
             .held
             .as_ref()
-            .map(|held| (held.accounts.clone(), held.offers.clone()));
+            .map(|held| (held.accounts.clone(), held.invites.clone()));
         let at = block.unwrap_or_else(|| s.held.as_ref().map_or(0, |held| held.block));
         let mut held = Held {
             accounts: read.accounts,
-            offers: read.offers,
+            invites: read.invites,
             block: at,
             read_at: at,
         };
@@ -582,7 +582,7 @@ fn adopt(read: Read, block: Option<u32>, replay: bool, user: &str) -> bool {
                 }
             }
         }
-        let changed = before != Some((held.accounts.clone(), held.offers.clone()));
+        let changed = before != Some((held.accounts.clone(), held.invites.clone()));
         s.held = Some(held);
         changed
     })
@@ -767,10 +767,10 @@ fn put(
         }
         // The two that carry what changed, whole (`auth_multi_core`).
         7..=11 => match AuthMultiUi::decode(1u64 << index, data) {
-            // Membership offered: to the person (held among their offers,
+            // An invite made: to the person (held among their invites,
             // whole, replacing one of the same account), or by an account
             // that is held to somebody else (held of the account).
-            Some(AuthMultiUi::Offered {
+            Some(AuthMultiUi::Invited {
                 account,
                 person,
                 by,
@@ -781,7 +781,7 @@ fn put(
             }) => {
                 let (account, person, by) = (account.to_string(), person.to_string(), by.to_string());
                 if person == user {
-                    let offer = OfferTo {
+                    let invite = InviteTo {
                         by,
                         level: level as u32,
                         members: members
@@ -792,33 +792,33 @@ fn put(
                         needed: needed as u32,
                         wanted: wanted as u32,
                     };
-                    out.changed = held.offers.get(&account) != Some(&offer);
-                    held.offers.insert(account, offer);
+                    out.changed = held.invites.get(&account) != Some(&invite);
+                    held.invites.insert(account, invite);
                 } else if let Some(record) = held.accounts.get_mut(&account) {
-                    let before = record.offers.clone();
-                    record.offers.retain(|(other, _, _)| *other != person);
-                    record.offers.push((person, level as u32, by));
-                    record.offers.sort();
-                    out.changed = record.offers != before;
+                    let before = record.invites.clone();
+                    record.invites.retain(|(other, _, _)| *other != person);
+                    record.invites.push((person, level as u32, by));
+                    record.invites.sort();
+                    out.changed = record.invites != before;
                 }
             }
-            // An offer ended. The person's own: held no more, and nothing
+            // An invite ended. The person's own: held no more, and nothing
             // of their answer given here shows any more (accepted, the
             // record that names them follows). Another's: no more held of
             // the account.
-            Some(AuthMultiUi::OfferClosed {
+            Some(AuthMultiUi::InviteClosed {
                 account, person, ..
             }) => {
                 let (account, person) = (account.to_string(), person.to_string());
                 if person == user {
-                    out.changed = held.offers.remove(&account).is_some();
+                    out.changed = held.invites.remove(&account).is_some();
                     let before = pending.answers.len();
                     pending.answers.retain(|(_, of, _)| *of != account);
                     out.changed |= pending.answers.len() != before;
                 } else if let Some(record) = held.accounts.get_mut(&account) {
-                    let before = record.offers.len();
-                    record.offers.retain(|(other, _, _)| *other != person);
-                    out.changed = record.offers.len() != before;
+                    let before = record.invites.len();
+                    record.invites.retain(|(other, _, _)| *other != person);
+                    out.changed = record.invites.len() != before;
                 }
             }
             // The person is no member of it any more.
@@ -906,7 +906,7 @@ fn put(
             None => {}
         },
         // (0, a proposal was made, and 6, who was added and removed: what
-        // 8, 7 and 9 say; 10 and 11 are the offers.)
+        // 8, 7 and 9 say; 10 and 11 are the invites.)
         _ => {}
     }
     if out.changed {

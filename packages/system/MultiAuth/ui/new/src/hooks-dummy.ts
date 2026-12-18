@@ -8,9 +8,9 @@
 //
 // AS THE SERVICE DOES IT: whoever makes a shared account is in it at once and
 // alone; the others are invited and are in it once they accept (`accepts`,
-// or the person's own `offers.accept`). It needs what was asked only as far
+// or the person's own `invites.accept`). It needs what was asked only as far
 // as those who are in it allow.
-import type { Draft, Group, Live, NameRule, Offer, Session, SharedHooks, Waiting } from "./hooks";
+import type { Draft, Group, Live, NameRule, Invite, Session, SharedHooks, Waiting } from "./hooks";
 
 export const SAMPLE_RULE: NameRule = {
     min: 8,
@@ -46,8 +46,8 @@ export type DummyOptions = {
     canSwitch?: boolean;
     /** True: what is sent stays pending until `confirm` or `refuse`. */
     hold?: boolean;
-    /** False: the hooks have no `offers`. */
-    listsOffers?: boolean;
+    /** False: the hooks have no `invites`. */
+    listsInvites?: boolean;
 };
 
 export type Dummy = SharedHooks & {
@@ -84,7 +84,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         group.approvers = group.people.length;
         group.needed = Math.max(1, Math.min(group.wanted ?? group.needed, group.approvers));
     };
-    const offerWatchers = new Set<(item: Live<Offer[]>) => void>();
+    const inviteWatchers = new Set<(item: Live<Invite[]>) => void>();
     /** Who has approved what, by proposal. */
     const approved = new Map<number, Set<string>>();
     const unconfirmed: Sent[] = [];
@@ -119,7 +119,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         };
     };
     /** What the person is invited to: every account that names them among its invited. */
-    const offered = (): Live<Offer[]> => {
+    const invited = (): Live<Invite[]> => {
         const me = session.user;
         const mine = unconfirmed.filter((sent) => sent.owner === me);
         const answer = (account: string) => mine.find((sent) => (sent.kind === "accept" || sent.kind === "decline") && sent.account === account)?.kind;
@@ -141,7 +141,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const tell = () => {
         if (!session.user) return;
         for (const watcher of [...sharedWatchers]) watcher(shared());
-        for (const watcher of [...offerWatchers]) watcher(offered());
+        for (const watcher of [...inviteWatchers]) watcher(invited());
     };
     const become = (user: string) => {
         session = { ready: true, user };
@@ -207,7 +207,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             join(group, person);
             tell();
         },
-        watching: () => ruleWatchers.size + sharedWatchers.size + offerWatchers.size,
+        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size,
         session: () => session,
         onSession: (handler) => {
             heard.add(handler);
@@ -246,14 +246,14 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                       return () => void sharedWatchers.delete(onItem);
                   },
               }),
-        ...(options.listsOffers === false
+        ...(options.listsInvites === false
             ? {}
             : {
-                  offers: {
-                      watch: (onItem: (item: Live<Offer[]>) => void) => {
-                          offerWatchers.add(onItem);
-                          if (session.user) onItem(offered());
-                          return () => void offerWatchers.delete(onItem);
+                  invites: {
+                      watch: (onItem: (item: Live<Invite[]>) => void) => {
+                          inviteWatchers.add(onItem);
+                          if (session.user) onItem(invited());
+                          return () => void inviteWatchers.delete(onItem);
                       },
                       accept: (account: string) => {
                           calls.push(`accept ${account}`);

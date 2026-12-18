@@ -6,7 +6,7 @@
 //   watchShared  The plugin's live query (plugin-live.ts): the person's shared accounts, each with its people, who
 //                is invited, its N of M and what waits in it. The plugin holds it and keeps it by the service's
 //                events; the page is handed each answer and reads nothing.
-//   offers       The same query's other part: the shared accounts the person is invited to. `accept` and `decline`
+//   invites       The same query's other part: the shared accounts the person is invited to. `accept_invite` and `decline_invite`
 //                are the plugin's own calls, one transaction of the person's each.
 //   approve      The plugin's own call, one transaction of the person's. It returns nothing to draw: the row shows
 //                `pending` and then approved because the watched answer says so.
@@ -19,7 +19,7 @@
 import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { Session, SharedHooks } from "./hooks";
-import { createArgs, plugin, watchOffers, watchShared } from "./plugin-live";
+import { createArgs, plugin, watchInvites, watchShared } from "./plugin-live";
 import { askSwitch, madeHere, noteMade } from "./switch-ask";
 
 const sessionOf = (state: ClientPluginState): Session => ({ ready: state.status !== "starting", user: state.user });
@@ -58,10 +58,10 @@ export const hooks: SharedHooks = {
     switchTo: (name) => askSwitch(name),
     switchable: madeHere,
     watchShared,
-    offers: {
-        watch: watchOffers,
-        accept: async (name) => void (await plugin.callAs(me(), "accept", { account: name })),
-        decline: async (name) => void (await plugin.callAs(me(), "decline", { account: name })),
+    invites: {
+        watch: watchInvites,
+        accept: async (name) => void (await plugin.callAs(me(), "accept_invite", { account: name })),
+        decline: async (name) => void (await plugin.callAs(me(), "decline_invite", { account: name })),
     },
     approve: async (id) => void (await plugin.callAs(me(), "approve", { id })),
 };

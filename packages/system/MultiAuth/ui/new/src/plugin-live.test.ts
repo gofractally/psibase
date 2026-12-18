@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Group, Live, Offer } from "./hooks";
+import type { Group, Live, Invite } from "./hooks";
 
 type LiveItem = { block: number; pending: boolean; answer: Uint8Array };
 type State = { status: string; user: string; reason: string };
@@ -168,8 +168,8 @@ describe("the live hooks", () => {
     });
 
     it("read what the person is invited to from the same answer: an account they are not in, with who is", () => {
-        const items: Live<Offer[]>[] = [];
-        hooks.offers!.watch((item) => void items.push(item));
+        const items: Live<Invite[]>[] = [];
+        hooks.invites!.watch((item) => void items.push(item));
         expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("shared.request")]]);
         lib.opened[0].onItem({ block: 43, pending: false, answer: fixture("shared.answer") });
         expect(items).toEqual([{ pending: false, followed: true, data: [{ account: "bookclub", by: "carol", people: ["bob", "carol"], needed: 2, approvers: 2, pending: "" }] }]);
@@ -181,11 +181,11 @@ describe("the live hooks", () => {
     });
 
     it("accept and decline as one call of the plugin's each, as the signed-in account", async () => {
-        await hooks.offers!.accept("bookclub");
-        await hooks.offers!.decline("bookclub");
+        await hooks.invites!.accept("bookclub");
+        await hooks.invites!.decline("bookclub");
         expect(lib.calls).toEqual([
-            ["alice", "accept", { account: "bookclub" }],
-            ["alice", "decline", { account: "bookclub" }],
+            ["alice", "accept_invite", { account: "bookclub" }],
+            ["alice", "decline_invite", { account: "bookclub" }],
         ]);
     });
 

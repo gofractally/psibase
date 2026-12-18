@@ -16,7 +16,7 @@
 //
 // TO JOIN A SHARED ACCOUNT A PERSON ACCEPTS IT. Whoever makes one is in it
 // at once and alone; everybody else they name is INVITED (`Group.invited`)
-// and is in it only once they accept (`offers`). One who is invited is not
+// and is in it only once they accept (`invites`). One who is invited is not
 // among its people, does not count toward its "N of M", and does not have
 // it among their shared accounts.
 //
@@ -96,7 +96,7 @@ export type Group = {
 };
 
 /** A shared account the person is invited to, and is not in. */
-export type Offer = {
+export type Invite = {
     account: string;
     /** Who invited them. */
     by: string;
@@ -143,8 +143,8 @@ export type SharedHooks = {
      * `accept` and `decline` are one press, one transaction of the person's; the row shows it on its way and is
      * gone when the network has it (accepted, the account is then among `watchShared`'s).
      */
-    offers?: {
-        watch(onItem: (item: Live<Offer[]>) => void): () => void;
+    invites?: {
+        watch(onItem: (item: Live<Invite[]>) => void): () => void;
         accept(account: string): Promise<void>;
         decline(account: string): Promise<void>;
     };

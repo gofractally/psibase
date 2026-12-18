@@ -16,7 +16,8 @@
 //! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
 //! | `ready_of` `ready_count` `send_outcome`                  |                     |
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
-//! | `create` `accept` `decline`                              | the app's own view  |
+//! | `propose_invite_members`                                 | the app's own view  |
+//! | `create` `accept_invite` `decline_invite`                | the app's own view  |
 //! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
 //! | `wrap` `render` `working_on` `page` `level`              | the host            |
 //!
@@ -340,7 +341,7 @@ pub fn name_fits(rule: &NameRule, name: &str) -> bool {
         && (!rule.digit || name.contains(|c: char| c.is_ascii_digit()))
 }
 
-/// One person a new account offers membership to, as `newAccount` takes it.
+/// One person a new account invites, as `newAccount` takes it.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct PackedInvited {
     pub person: AccountNumber,
@@ -379,6 +380,35 @@ pub fn new_account_args(
         ));
     }
     Ok(psio::to_pssz(&(account(name)?, needed, control, packed)))
+}
+
+/// One person an account invites, as `inviteMembers` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PackedInvite {
+    pub person: AccountNumber,
+    pub level: u8,
+    pub label: String,
+}
+
+/// The arguments of `inviteMembers(account, invites)`. Checked here as
+/// the service checks them: somebody, nobody twice, not the account.
+pub fn invite_members_args(account_name: &str, invites: &[Invite]) -> Result<Vec<u8>> {
+    if invites.is_empty() {
+        return Err(Error::new("nobody is invited"));
+    }
+    let mut packed: Vec<PackedInvite> = Vec::new();
+    for one in invites {
+        let person = account(&one.person)?;
+        if one.person == account_name || packed.iter().any(|p| p.person == person) {
+            return Err(Error::new(format!("{} is named twice", one.person)));
+        }
+        packed.push(PackedInvite {
+            person,
+            level: level_number(&one.level)?,
+            label: String::new(),
+        });
+    }
+    Ok(psio::to_pssz(&(account(account_name)?, packed)))
 }
 
 /// An action as the chain keeps one.
@@ -451,10 +481,10 @@ pub fn action_hash(act: &Act) -> Result<String> {
 pub fn method_name(method: &str) -> String {
     const KNOWN: [&str; 15] = [
         "newAccount",
-        "offer",
-        "accept",
-        "decline",
-        "withdrawOffer",
+        "inviteMembers",
+        "acceptInvite",
+        "declineInvite",
+        "withdrawInvite",
         "propose",
         "approve",
         "reject",
@@ -537,19 +567,22 @@ pub fn headline(act: &Act) -> String {
             ),
             Err(_) => "Make a shared account".to_string(),
         },
-        "offer" => match psio::from_pssz::<(AccountNumber, AccountNumber, u8, String)>(&act.data) {
-            Ok((role, person, _, _)) => format!("Invite {person} to {role}"),
+        "inviteMembers" => match psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data) {
+            Ok((role, invites)) => match &invites[..] {
+                [one] => format!("Invite {} to {role}", one.person),
+                many => format!("Invite {} people to {role}", many.len()),
+            },
             Err(_) => "Invite somebody to a shared account".to_string(),
         },
-        "accept" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+        "acceptInvite" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
             Ok((role,)) => format!("Join {role}"),
             Err(_) => "Join a shared account".to_string(),
         },
-        "decline" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+        "declineInvite" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
             Ok((role,)) => format!("Decline to join {role}"),
             Err(_) => "Decline to join a shared account".to_string(),
         },
-        "withdrawOffer" => match psio::from_pssz::<(AccountNumber, AccountNumber)>(&act.data) {
+        "withdrawInvite" => match psio::from_pssz::<(AccountNumber, AccountNumber)>(&act.data) {
             Ok((role, person)) => format!("Take back the invitation of {person} to {role}"),
             Err(_) => "Take back an invitation".to_string(),
         },
@@ -702,12 +735,12 @@ async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
     transaction.submit().await
 }
 
-/// The person's answer to the offer of `account`: one action, theirs.
-async fn answer_offer(account_name: &str, accepted: bool) -> Result<()> {
+/// The person's answer to the invite of `account`: one action, theirs.
+async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
     let user = signed_in()?;
     let data = psio::to_pssz(&(account(account_name)?,));
     let change = picture::begin_answer(account_name, accepted);
-    match one(if accepted { "accept" } else { "decline" }, data).await {
+    match one(if accepted { "acceptInvite" } else { "declineInvite" }, data).await {
         Ok(applied) => picture::confirm_answer(
             change,
             account_name,
@@ -966,6 +999,36 @@ impl ApiHandler for AuthMulti {
             .ok_or_else(|| Error::new("the change was sent, but its proposal is not listed"))
     }
 
+    async fn propose_invite_members(
+        &self,
+        account: String,
+        invites: Vec<Invite>,
+        reason: String,
+    ) -> Result<u64> {
+        own_view_only()?;
+        let person = signed_in()?;
+        let change = Act {
+            sender: account.clone(),
+            service: api::SERVICE.to_string(),
+            method: "inviteMembers".to_string(),
+            data: invite_members_args(&account, &invites)?,
+        };
+        one(
+            "propose",
+            propose_args(&account, std::slice::from_ref(&change), &reason, None)?,
+        )
+        .await?;
+        // The proposal's number: the newest of this person's that holds exactly this change.
+        let mine = self.proposed_by(person).await?;
+        mine.iter()
+            .filter(|p| {
+                p.account == account && p.actions.len() == 1 && p.actions[0].data == change.data
+            })
+            .map(|p| p.id)
+            .max()
+            .ok_or_else(|| Error::new("the change was sent, but its proposal is not listed"))
+    }
+
     async fn name_rule(&self) -> Result<NameRule> {
         own_view_only()?;
         Ok(name_rule())
@@ -1002,14 +1065,14 @@ impl ApiHandler for AuthMulti {
         }
     }
 
-    async fn accept(&self, account: String) -> Result<()> {
+    async fn accept_invite(&self, account: String) -> Result<()> {
         own_view_only()?;
-        answer_offer(&account, true).await
+        answer_invite(&account, true).await
     }
 
-    async fn decline(&self, account: String) -> Result<()> {
+    async fn decline_invite(&self, account: String) -> Result<()> {
         own_view_only()?;
-        answer_offer(&account, false).await
+        answer_invite(&account, false).await
     }
 
     // ---- the auth plugin contract ----

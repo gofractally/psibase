@@ -3,7 +3,7 @@
 //! `PROPOSAL_FIELDS`, `CLOSED_FIELDS`) and to the arguments the service's
 //! actions take.
 
-use auth_multi_client_plugin::api::{Act, Member, WrapAsk};
+use auth_multi_client_plugin::api::{Act, Invite, Member, WrapAsk};
 use auth_multi_client_plugin::*;
 use psibase::{AccountNumber, Action, MethodNumber};
 use serde_json::json;
@@ -269,6 +269,38 @@ fn names_are_checked_before_they_go_into_a_query_or_an_action() {
     for bad in ["", "Larimer LLC", "a\"b"] {
         assert!(account(bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn people_to_invite_are_packed_as_invite_members_takes_them() {
+    let invite = |person: &str, level: &str| Invite {
+        person: person.to_string(),
+        level: level.to_string(),
+    };
+    let args = invite_members_args("larimerllc", &[invite("erin", "approve"), invite("frank", "view")]).unwrap();
+    // (account, [(person, level, label)]) as the service's `inviteMembers(account, invites)` reads it.
+    let (role, invites) =
+        psio::from_pssz::<(AccountNumber, Vec<(AccountNumber, u8, String)>)>(&args).unwrap();
+    assert_eq!(role, name("larimerllc"));
+    assert_eq!(
+        invites,
+        [(name("erin"), 3, String::new()), (name("frank"), 1, String::new())]
+    );
+    // What it says where an approver reads it.
+    assert_eq!(
+        headline(&act("larimerllc", "auth-multi", "inviteMembers", &args)),
+        "Invite 2 people to larimerllc"
+    );
+    let one = invite_members_args("larimerllc", &[invite("erin", "approve")]).unwrap();
+    assert_eq!(
+        headline(&act("larimerllc", "auth-multi", "inviteMembers", &one)),
+        "Invite erin to larimerllc"
+    );
+    // Nobody; somebody twice; the account itself; no level.
+    assert!(invite_members_args("larimerllc", &[]).is_err());
+    assert!(invite_members_args("larimerllc", &[invite("erin", "approve"), invite("erin", "view")]).is_err());
+    assert!(invite_members_args("larimerllc", &[invite("larimerllc", "approve")]).is_err());
+    assert!(invite_members_args("larimerllc", &[invite("erin", "owner")]).is_err());
 }
 
 #[test]

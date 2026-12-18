@@ -10,7 +10,7 @@
 import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
 import { PqlPrepared, loadPrepared } from "../../../../../../external/psio/js/src/pql-prepared";
-import type { Draft, Group, Live, NameRule, Offer } from "./hooks";
+import type { Draft, Group, Live, NameRule, Invite } from "./hooks";
 import sharedQuery from "./queries/shared.graphql";
 
 export type Methods = {
@@ -18,8 +18,8 @@ export type Methods = {
     name_rule: { args: Record<string, never>; result: NameRule };
     /** `invited`: everybody but the person, each at a level in the service's word. */
     create: { args: CreateArgs; result: string };
-    accept: { args: { account: string }; result: null };
-    decline: { args: { account: string }; result: null };
+    accept_invite: { args: { account: string }; result: null };
+    decline_invite: { args: { account: string }; result: null };
 };
 
 export type CreateArgs = { name: string; needed: number; control: number; invited: { person: string; level: string }[] };
@@ -39,7 +39,7 @@ export type SharedData = {
     followed: boolean;
     /** The accounts the person is making that the network has not said yet. */
     creating: string[];
-    offers:
+    invites:
         | {
               account: string;
               by: string;
@@ -105,10 +105,10 @@ export const groupsOf = (data: SharedData): Group[] | undefined => {
 };
 
 /** The shared accounts the person is invited to, out of the plugin's answer; undefined: the answer does not have it. */
-export const offersOf = (data: SharedData): Offer[] | undefined =>
-    data.offers?.map((offer) => {
-        const people = approvers(offer.people);
-        return { account: offer.account, by: offer.by, people, needed: offer.needed, approvers: people.length, pending: offer.accepting ? "accepting" : offer.declining ? "declining" : "" };
+export const invitesOf = (data: SharedData): Invite[] | undefined =>
+    data.invites?.map((invite) => {
+        const people = approvers(invite.people);
+        return { account: invite.account, by: invite.by, people, needed: invite.needed, approvers: people.length, pending: invite.accepting ? "accepting" : invite.declining ? "declining" : "" };
     });
 
 const UPDATED = "Shared accounts was updated. Reload this page.";
@@ -120,7 +120,7 @@ const said = (message: string | undefined) =>
 /** The person's shared accounts: now, and whenever any of it changes. Open for as long as somebody is signed in. */
 export const watchShared = (onItem: (item: Live<Group[]>) => void): (() => void) => watch(groupsOf, onItem);
 /** The shared accounts the person is invited to: the same query's other part, watched the same way. */
-export const watchOffers = (onItem: (item: Live<Offer[]>) => void): (() => void) => watch(offersOf, onItem);
+export const watchInvites = (onItem: (item: Live<Invite[]>) => void): (() => void) => watch(invitesOf, onItem);
 
 const watch = <T>(pick: (data: SharedData) => T | undefined, onItem: (item: Live<T>) => void): (() => void) => {
     const prepared = loadPrepared<Record<string, never>, SharedData>(sharedQuery);
