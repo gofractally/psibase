@@ -1,12 +1,13 @@
-//! The roles registry's UI events. Declarations only: the service (`roles`)
-//! emits by them and names them `roles::RolesUi`.
+//! What the roles registry (`roles`) and its client plugin both say: the
+//! registry's UI events. Declarations only: the service emits a value
+//! (it names the type `roles::RolesUi`), the plugin decodes the same type
+//! (packages/system/Roles/client-plugin, `picture::event`), and what each
+//! does with it is its own code.
 //!
-//! The registry's client plugin has no chain crate in it (it is built for
-//! wasm32-unknown-unknown), so it reads an event by records of its own
-//! (packages/system/Roles/client-plugin/src/events.rs). Its test
-//! `tests/shape.rs` holds those records, and the bytes of each event, to
-//! what is declared here: change a member or a number here and that test
-//! fails until the plugin is changed with it.
+//! Deployed plugins know an event by its number and its record: the
+//! plugin's test `tests/shape.rs` holds both to the bytes the service
+//! wrote before this crate was made. Change a member or a number here and
+//! that test fails.
 #![allow(non_snake_case)]
 
 /// THE REGISTRY'S UI EVENTS (gofractally/psibase#2593): declarations only.

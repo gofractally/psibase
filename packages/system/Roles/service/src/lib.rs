@@ -103,9 +103,9 @@ pub fn slot_word(slot: u8) -> &'static str {
 }
 
 /// THE REGISTRY'S UI EVENTS (gofractally/psibase#2593): declared in
-/// `roles-core` (../core), which the registry's client plugin is held to
-/// (its tests/shape.rs). The service emits them; this is the name every
-/// other crate knows them by.
+/// `roles-core` (../core), which the registry's client plugin decodes them
+/// by. The service emits them; this is the name every other crate knows
+/// them by.
 pub use roles_core::RolesUi;
 
 /// The registry's query service: the one account, besides the person

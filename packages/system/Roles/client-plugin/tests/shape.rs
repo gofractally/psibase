@@ -1,24 +1,24 @@
 //! THE REGISTRY'S UI EVENTS ARE THE BYTES THEY WERE, and the plugin reads
 //! them to the fields the service packed.
 //!
-//! The enum `RolesUi` is declared in `roles-core`; the service names it
-//! `roles::RolesUi` and emits by it. The plugin has no chain crate in it
-//! and reads an event's data by records of its own (`src/events.rs`).
+//! The enum `RolesUi` is declared once, in `roles-core`; the service names
+//! it `roles::RolesUi` and emits by it, and the plugin decodes a
+//! subscriber's body by it (`picture::event`).
 //!
 //! The bytes below were written by the service's type BEFORE the
 //! declaration was moved out of the service's crate (2026-12-18, at
 //! 3caffdd8b4): a `Set` and a `Removed` packed by the service's type today
 //! are those bytes, and the plugin's reader of a subscriber's body gives
-//! back the same fields. Move, add, remove or retype a member in
-//! `roles-core` or in the plugin's records, or change an event's number in
-//! either, and this fails: deployed plugins know an event by its number
-//! and its record.
+//! back the same case with the same fields. Move, add, remove or retype a
+//! member in `roles-core`, change an event's number there, or have the
+//! plugin take one event's number for another's, and this fails: deployed
+//! plugins know an event by its number and its record.
 
 mod common;
 
 use common::{account, body};
 use psibase::UiEvents;
-use roles_client_plugin::events::{self, event, Event, Removed, Set};
+use roles_client_plugin::picture::{self, event};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -41,21 +41,31 @@ fn the_services_events_are_the_bytes_they_were_and_the_plugin_reads_the_same_fie
         level: 2,
         owned: true,
     };
-    // Its number and its bytes, as they were; the plugin knows it by that number.
+    // Its number and its bytes, as they were.
     assert_eq!((set.ui_event_bit(), roles::RolesUi::MASK), (0, 0b11));
-    assert_eq!(events::SET, set.ui_event_bit());
     assert_eq!(hex(&set.clone().into_data()), SET);
-    assert_eq!(
-        event(&body("roles", set), registry),
-        Some(Event::Set(Set {
-            user: account("alice").value,
-            account: account("larimerllc").value,
-            auth_service: account("auth-multi").value,
-            slot: 3,
-            level: 2,
-            owned: true,
-        }))
-    );
+    // The plugin reads the body a subscriber is sent to the same case and fields.
+    match event(&body("roles", set), registry) {
+        Some(roles_core::RolesUi::Set {
+            user,
+            account,
+            authService,
+            slot,
+            level,
+            owned,
+        }) => assert_eq!(
+            (
+                user.to_string().as_str(),
+                account.to_string().as_str(),
+                authService.to_string().as_str(),
+                slot,
+                level,
+                owned
+            ),
+            ("alice", "larimerllc", "auth-multi", 3, 2, true)
+        ),
+        other => panic!("not read as a Set: {other:?}"),
+    }
 
     let removed = roles::RolesUi::Removed {
         user: account("alice"),
@@ -63,22 +73,32 @@ fn the_services_events_are_the_bytes_they_were_and_the_plugin_reads_the_same_fie
         authService: account("auth-delg"),
     };
     assert_eq!(removed.ui_event_bit(), 1);
-    assert_eq!(events::REMOVED, removed.ui_event_bit());
     assert_eq!(hex(&removed.clone().into_data()), REMOVED);
-    assert_eq!(
-        event(&body("roles", removed.clone()), registry),
-        Some(Event::Removed(Removed {
-            user: account("alice").value,
-            account: account("larimerllc").value,
-            auth_service: account("auth-delg").value,
-        }))
-    );
+    match event(&body("roles", removed.clone()), registry) {
+        Some(roles_core::RolesUi::Removed {
+            user,
+            account,
+            authService,
+        }) => assert_eq!(
+            (
+                user.to_string().as_str(),
+                account.to_string().as_str(),
+                authService.to_string().as_str()
+            ),
+            ("alice", "larimerllc", "auth-delg")
+        ),
+        other => panic!("not read as a Removed: {other:?}"),
+    }
 
     // What another service emits is not the registry's, whatever it looks like.
     assert_eq!(event(&body("tokens", removed), registry), None);
-    // An account's number is the chain's, a sub-account's too; no name, no number.
+}
+
+#[test]
+fn only_a_name_as_the_chain_writes_one_is_an_account() {
+    // A sub-account's name is one.
     for name in ["alice", "roles", "roles+1", "auth-multi"] {
-        assert_eq!(events::account(name), Some(account(name).value));
+        assert_eq!(picture::account(name), Some(account(name)));
     }
     // (`roles+0` and `roles+01` have a number, and it is not their name's.)
     for name in [
@@ -91,6 +111,6 @@ fn the_services_events_are_the_bytes_they_were_and_the_plugin_reads_the_same_fie
         "roles+01",
         "abcdefghijklmnopqrstuvwxyz",
     ] {
-        assert_eq!(events::account(name), None, "{name:?}");
+        assert_eq!(picture::account(name), None, "{name:?}");
     }
 }

@@ -8,10 +8,11 @@
 //! - THE FIRST QUERY: while a live query is open the plugin keeps ONE
 //!   subscription to its service, and the subscription's query is
 //!   `rolesOf` of the signed-in person: its answer is the first read.
-//! - AN EVENT (the registry's `RolesUi`, `Set` or `Removed`: read by
-//!   [`crate::events`]) that names the signed-in person: `rolesOf` is asked
-//!   again, once, at the block of the event or later. (An event says the
-//!   row; `via`, `deeper`, `public`, `waiting` and `ready` are the query's.)
+//! - AN EVENT ([`roles_core::RolesUi`], `Set` or `Removed`: read by the
+//!   registry's own declaration, [`event`]) that names the signed-in
+//!   person: `rolesOf` is asked again, once, at the block of the event or
+//!   later. (An event says the row; `via`, `deeper`, `public`, `waiting`
+//!   and `ready` are the query's.)
 //! - [`refresh`]: once, now.
 //! - A QUERY THAT IS OPENED while the registry's events are not followed,
 //!   or while the last read is a failure: once, now.
@@ -35,13 +36,14 @@
 //! only then.
 
 use crate::api::live::Role;
-use crate::events::{account, event};
 use crate::query::Held;
+use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{
     self as pcp, host,
     stamp::{self, Stamp},
     Error, Result, Signal,
 };
+use roles_core::RolesUi;
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -127,6 +129,14 @@ pub fn followed() -> bool {
 }
 
 // ------------------------------------------------- the registry's answer
+
+/// The account `name`, if it is an account's name as the chain writes one
+/// (a service's sub-account, `roles+1`, is one; the empty name is none).
+pub fn account(name: &str) -> Option<AccountNumber> {
+    AccountNumber::from_exact(name)
+        .ok()
+        .filter(|account| account.value != 0)
+}
 
 /// The query the registry is asked: every field of a row.
 fn asked(user: &str) -> Result<String> {
@@ -384,11 +394,22 @@ impl Drop for Reader {
 
 // ------------------------------------------------- the registry's events
 
-/// Whether what a subscriber was sent (`body`) is an event of `service`
-/// (the registry) that says a row of `user` changed: a `Set` or a
-/// `Removed` whose user it is.
-fn names(body: &[u8], service: u64, user: u64) -> bool {
-    event(body, service).is_some_and(|event| event.user() == user)
+/// The registry's event in what a subscriber is sent (a packed body: the
+/// emitting service, which of its events, the data), read by the
+/// registry's own declaration, if it is one of `service`'s.
+pub fn event(body: &[u8], service: u64) -> Option<RolesUi> {
+    let (emitter, index, data) = event_wire::unpack_body(body)?;
+    if emitter != service {
+        return None;
+    }
+    RolesUi::decode(1u64 << index, data)
+}
+
+/// Whether the event says that a row of `user` changed.
+fn names(event: &RolesUi, user: AccountNumber) -> bool {
+    match event {
+        RolesUi::Set { user: named, .. } | RolesUi::Removed { user: named, .. } => *named == user,
+    }
 }
 
 /// No live query is open any more: the subscription is let go of, and what
@@ -473,7 +494,10 @@ async fn follow(user: String) -> Result<()> {
                 announce();
             }
             let mine = service.zip(me).is_some_and(|(service, me)| {
-                update.events.iter().any(|body| names(body, service, me))
+                update
+                    .events
+                    .iter()
+                    .any(|body| event(body, service.value).is_some_and(|event| names(&event, me)))
             });
             if mine {
                 // (A failure is held, and is what the open queries say.)

@@ -22,7 +22,6 @@
 
 pub use roles_client_api as api;
 
-pub mod events;
 pub mod picture;
 pub mod query;
 
