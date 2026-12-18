@@ -1100,6 +1100,11 @@ TEST_CASE("owner-manager: an account's code is its owner's to set", "[owner-mana
       CHECK(c.refused(trace, noAuth + "alice -> setcode::"));
       CHECK(asked(trace) == Order{{probeO, true}});
    }
+   // With her owner's authority the code is set.
+   c.answer(probeO, c.alice, false, true);
+   auto trace = c.push(setcode.setCode(c.alice, 0, 0, std::vector<char>{}));
+   CHECK(c.ok(trace));
+   CHECK(asked(trace) == Order{{probeO, true}});
 }
 
 TEST_CASE("owner-manager: what an account's code sends as the account changes neither slot",
@@ -1181,13 +1186,99 @@ TEST_CASE("owner-manager: while an action's authority is being checked nobody is
           "[owner-manager][escalation]")
 {
    Chain c;
-   // probeM is alice's one authority, and answers what the transaction
-   // service says to authorizedAsOwner(alice) while it is asked.
+   // probeM is alice's one authority and says yes to everything; asked
+   // about its own `settings` it answers instead what the transaction
+   // service says to authorizedAsOwner(alice) at that moment.
    c.managerOnly(c.alice, probeM);
+   c.answer(probeM, c.alice, true, true, true);
    REQUIRE(c.ok(c.push(transactor<AuthProbe>{c.bob, probeM}.setEcho(c.alice))));
-   // An action sent to the manager: owner-level, asked of probeM.
-   auto trace = c.push(transactor<AuthProbe>{c.alice, probeM}.touch());
-   CHECK(c.refused(trace, noAuth + "alice -> auth-prb-m::touch failed"));
+   auto touch    = transactor<AuthProbe>{c.alice, probeM}.touch();
+   auto settings = transactor<AuthProbe>{c.alice, probeM}.settings();
+   const auto refusal = noAuth + "alice -> auth-prb-m::settings failed";
+
+   // (Another action of the same service is approved: the probe answers.)
+   REQUIRE(c.ok(c.push(touch)));
+
+   SECTION("the first action of a transaction")
+   {
+      CHECK(c.refused(c.push(settings), refusal));
+   }
+   SECTION("an action after one that ran under the owner's authority")
+   {
+      // `touch`, sent to the manager, is approved and runs as the owner's.
+      // The authority it ran under is over when `settings` is asked about.
+      c.t.startBlock();
+      auto trace = c.t.pushTransaction(c.t.makeTransaction({touch, settings}));
+      CHECK(c.refused(trace, refusal));
+      CHECK(ran(trace, touch));
+   }
+}
+
+TEST_CASE("owner-manager: an account's code, whoever sent the running action, is not the "
+          "account's owner",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   c.t.addService(probeY, "AuthProbe.wasm");
+   // probeY has code and ONE authority, which says yes to everything: its
+   // manager is its owner.
+   c.managerOnly(probeY, probeM);
+   c.answer(probeM, probeY, true, true, true);
+   const std::string needOwnerOfY =
+       "this action needs the authority of the owner of " + probeY.str();
+   auto setOwner = transactor<Accounts>{probeY, Accounts::service}.setOwner(AuthAny::service);
+   auto viaRunAs = transactor<Transact>{probeY, Transact::service}.runAs(
+       setOwner, std::vector<ServiceMethod>{});
+   // The running action is one probeY SENT, to itself, approved by its
+   // manager as a routine action; its code then sends setOwner.
+   auto bySelf = [&](Action inner)
+   { return c.push(transactor<AuthProbe>{probeY, probeY}.script(std::vector<Action>{inner})); };
+
+   SECTION("directly")
+   {
+      CHECK(c.refused(bySelf(setOwner), needOwnerOfY));
+      CHECK(!c.hasOwnerRow(probeY));
+   }
+   SECTION("through a runAs it requests for itself")
+   {
+      CHECK(c.refused(bySelf(viaRunAs), needOwnerOfY));
+      CHECK(!c.hasOwnerRow(probeY));
+   }
+   SECTION("the account's own runAs, sent as a transaction's action, is its owner's")
+   {
+      auto trace = c.push(viaRunAs);
+      CHECK(c.ok(trace));
+      CHECK(asked(trace) == Order{{probeM, true}});
+      CHECK(c.ownerOf(probeY) == AuthAny::service);
+   }
+}
+
+TEST_CASE("owner-manager: a primary account's code stands as the owner of its sub-accounts; "
+          "nobody else's does",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   // A probe with a short name, so that it has a sub-account.
+   auto primary = AccountNumber{"prb-p"};
+   auto sub     = AccountNumber{"prb-p+1"};
+   c.t.addService(primary, "AuthProbe.wasm");
+   REQUIRE(c.ok(c.push(transactor<Accounts>{primary, Accounts::service}.newAccount(
+       sub, AuthNone::service, NewAccountMode::requireNew))));
+   auto take = [&](AccountNumber requester)
+   {
+      return transactor<Transact>{requester, Transact::service}.runAs(
+          transactor<Accounts>{sub, Accounts::service}.setManager(AuthAny::service),
+          std::vector<ServiceMethod>{});
+   };
+   // Another service's code: refused.
+   CHECK(c.refused(c.push(transactor<AuthProbe>{c.bob, probeX}.script(
+                       std::vector<Action>{take(probeX)})),
+                   notAuthorized));
+   CHECK(c.row(sub).authService == AuthNone::service);
+   // The primary's code, in an action anybody sent: the sub-account is its.
+   CHECK(c.ok(c.push(
+       transactor<AuthProbe>{c.bob, primary}.script(std::vector<Action>{take(primary)}))));
+   CHECK(c.row(sub).authService == AuthAny::service);
 }
 
 TEST_CASE("owner-manager: runAsAuthorized is a privileged service's to call",

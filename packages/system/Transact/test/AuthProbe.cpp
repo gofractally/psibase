@@ -58,7 +58,8 @@ bool AuthProbe::checkAuthSys(std::uint32_t      flags,
                              ServiceMethod      action,
                              std::vector<Claim> claims)
 {
-   if (Tables{getReceiver(), KvMode::read}.open<ProbeEchoTable>().get(sender))
+   if (action.method == MethodNumber{"settings"} &&
+       Tables{getReceiver(), KvMode::read}.open<ProbeEchoTable>().get(sender))
       return to<SystemService::Transact>().authorizedAsOwner(sender);
    auto row = Tables{getReceiver(), KvMode::read}.open<ProbeAnswerTable>().get(sender);
    if (!row)

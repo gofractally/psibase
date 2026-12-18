@@ -8,6 +8,7 @@
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/SetCode.hpp>
@@ -360,6 +361,8 @@ TEST_CASE("auth-sig: the active key cannot perform a control action")
    // The replaced active key is of no use at once; the new one is.
    CHECK(!f.works(f.active));
    CHECK(f.works(k1));
+   // The owner key sets the account's code.
+   CHECK(f.push(setcode.setCode(f.alice, 0, 0, std::vector<char>{}), f.owner).succeeded());
    CHECK(f.push(accounts.setManager(AuthAny::service), f.owner).succeeded());
    CHECK(f.t.from(f.other).to<Accounts>().getAuthOf(f.alice).returnVal() == AuthAny::service);
 }
@@ -1227,6 +1230,53 @@ TEST_CASE("auth-sig: an account is its record and three index rows")
    for (auto query : {"accountsByPartner", "requestsForPartner"})
       CHECK(text.find(std::string("\"") + query + "\"") != std::string::npos);
    CHECK(text.find("\"accWithOwnerKey\"") == std::string::npos);
+}
+
+// alice ("dev") owns `app` through auth-delg, as the deploy tool and a
+// package make every service account. What alice's owner key alone may do
+// as alice, it alone may do as app, by whichever road
+// (gofractally/psibase#2593).
+TEST_CASE("auth-sig: the active key cannot reach a control action of an account it owns "
+          "through auth-delg")
+{
+   Fixture f;
+   auto    app = AccountNumber{"ownedapp"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<Accounts>        asApp{app, Accounts::service};
+   transactor<SetCode>         code{app, SetCode::service};
+   transactor<StagedTxService> staged{f.alice, StagedTxService::service};
+   auto managerOfApp = [&]
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(app).returnVal(); };
+   auto leave   = asApp.setManager(AuthAny::service);
+   auto setCode = code.setCode(app, 0, 0, std::vector<char>{});
+
+   SECTION("sent as the owned account: the owner key, not the active key")
+   {
+      CHECK(f.push(leave, f.active).failed(denied));
+      CHECK(f.push(setCode, f.active).failed(denied));
+      CHECK(managerOfApp() == AuthDelegate::service);
+      CHECK(f.push(setCode, f.owner).succeeded());
+      CHECK(f.push(leave, f.owner).succeeded());
+      CHECK(managerOfApp() == AuthAny::service);
+   }
+   SECTION("staged by the owning account: not run, whichever key staged it")
+   {
+      for (auto action : {leave, setCode})
+      {
+         for (const Key* key : {&f.active, &f.owner})
+         {
+            INFO(action.service.str() << "::" << action.method.str());
+            auto proposed = f.push(staged.propose(std::vector<Action>{action}, true), *key);
+            CHECK(proposed.failed("do not stand behind"));
+            CHECK(managerOfApp() == AuthDelegate::service);
+         }
+      }
+      // An ordinary action of the owned account, staged with the active key, runs.
+      REQUIRE(f.push(staged.propose(std::vector<Action>{f.nop(app)}, true), f.active).succeeded());
+   }
 }
 
 TEST_CASE("auth-sig: the active key cannot reach a control action through another route")

@@ -423,6 +423,92 @@ fn a_pattern_that_covers_a_change_of_control_needs_the_control_approvals(
     Ok(())
 }
 
+// FAULT: a shared account that owns another through auth-delg is asked
+// about the owned account's action with no action named, and counts it at
+// `needed`: one member does to the owned account what the team's record
+// says takes `control` approvals (gofractally/psibase#2593).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn an_owned_accounts_control_action_needs_the_owning_teams_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, c, _d] = four_keyed(&chain);
+    let team = account!("ownsteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let app = account!("teamsapp");
+    auth_delegate::Wrapper::push_from(&chain, ASKER)
+        .newAccount(app, team, accounts::NewAccountMode::RequireNew)
+        .get()?;
+    chain.start_block();
+    let manager_of_app = || {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(app)
+            .get()
+            .unwrap()
+    };
+    let leave = || accounts::Wrapper::pack_from(app).setManager(account!("auth-any"));
+    let set_code =
+        || psibase::services::setcode::Wrapper::pack_from(app).setCode(app, 0, 0, Vec::new());
+
+    // Sent as the owned account, with one member's key: refused.
+    refused(push(&chain, vec![leave()], &[&a]), &no_authority(app));
+    refused(push(&chain, vec![set_code()], &[&a]), &no_authority(app));
+    // Run as the owned account by one member (alice's own runAs is her
+    // owner key's to send, and it is): the team does not stand behind it.
+    for action in [leave(), set_code()] {
+        refused(
+            push(
+                &chain,
+                vec![transact::Wrapper::pack_from(ALICE).runAs(action, Vec::new())],
+                &[&a],
+            ),
+            "runAs: caller is not authorized",
+        );
+    }
+    assert_eq!(manager_of_app(), auth_delegate::SERVICE);
+    // A routine action of the owned account is one member's to run.
+    ok(push(
+        &chain,
+        vec![transact::Wrapper::pack_from(ALICE).runAs(mint(app, 701), Vec::new())],
+        &[&a],
+    ));
+    assert_eq!(issuer_of(&chain, 701), Some(app));
+    // With the control approvals, sent as the owned account: done.
+    ok(push(&chain, vec![leave()], &[&a, &b, &c]));
+    assert_eq!(manager_of_app(), account!("auth-any"));
+    Ok(())
+}
+
+// FAULT: where this service is an account's owner beside another manager,
+// an action the account sends to that manager, which the transaction
+// service asks the owner about, is counted at `needed`
+// (gofractally/psibase#2593).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn an_action_sent_to_another_manager_needs_the_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, b) = (key(51), key(52));
+    keyed_account(&chain, ALICE, &a);
+    keyed_account(&chain, BOB, &b);
+    open_account(&chain, ASKER);
+    // Its manager is auth-any; its owner is this service, 1 of 2 to send
+    // and 2 of 2 for control.
+    let held = account!("heldbyteam");
+    open_account(&chain, held);
+    ok(push(
+        &chain,
+        vec![
+            set_record(held, approvers(&[ALICE, BOB]), 1, 2, false),
+            accounts::Wrapper::pack_from(held).setOwner(Wrapper::SERVICE),
+        ],
+        &[],
+    ));
+    // An action of the manager's service, sent by the account.
+    let to_manager = || psibase::services::auth_any::Wrapper::pack_from(held).canAuthUserSys(held);
+    refused(push(&chain, vec![to_manager()], &[&a]), &no_authority(held));
+    ok(push(&chain, vec![to_manager()], &[&a, &b]));
+    Ok(())
+}
+
 // FAULT: the account's code, which speaks for the account, is set at
 // `needed`; or the record is changed with the manager's authority where
 // this service is the account's owner (gofractally/psibase#2593).

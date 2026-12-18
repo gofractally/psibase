@@ -22,8 +22,9 @@ PSIO_REFLECT(ProbeAnswer, account, asManager, asOwner, isAuth)
 using ProbeAnswerTable = psibase::Table<ProbeAnswer, &ProbeAnswer::account>;
 PSIO_REFLECT_TYPENAME(ProbeAnswerTable)
 
-// An account for which `checkAuthSys` answers what the transaction service
-// says, at that moment, to `authorizedAsOwner(account)`
+// An account for which `checkAuthSys`, asked about this service's
+// `settings`, answers what the transaction service says, at that moment, to
+// `authorizedAsOwner(account)`; about anything else it answers as set
 struct ProbeEcho
 {
    psibase::AccountNumber account;
@@ -54,8 +55,9 @@ struct AuthProbe : psibase::Service
    // Sends each action as this service: what an account's own code does.
    // Every action names this service as its sender.
    void script(std::vector<psibase::Action> actions);
-   // From now on `checkAuthSys` for `account` answers what the transaction
-   // service says to `authorizedAsOwner(account)` while it asks
+   // From now on `checkAuthSys` for `account`, asked about `settings`,
+   // answers what the transaction service says to
+   // `authorizedAsOwner(account)` while it asks
    void setEcho(psibase::AccountNumber account);
    // `accounts::incAuthSeq(account)`, sent by this service
    void bump(psibase::AccountNumber account);
