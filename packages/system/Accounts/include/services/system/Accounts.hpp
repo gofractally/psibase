@@ -215,6 +215,11 @@ namespace SystemService
       /// Aborts if the account does not exist
       psibase::AccountNumber getOwnerOf(psibase::AccountNumber account);
 
+      /// Returns the owner the specified account set: the auth service of
+      /// its owner row; none if it has no owner row (its manager is then
+      /// its owner). One read. Does not look at whether the account exists.
+      std::optional<psibase::AccountNumber> getOwnerRow(psibase::AccountNumber account);
+
       /// Records `sequence` as the last sequence of `account` and returns
       /// the account's auth service: what [Transact] calls, in place of
       /// `getAuthOf`, for the sender of the first action of a sequenced
@@ -268,6 +273,7 @@ namespace SystemService
                 method(getAccount, name),
                 method(getAuthOf, account),
                 method(getOwnerOf, account),
+                method(getOwnerRow, account),
                 method(useTxSeq, account, sequence),
                 method(exists, name),
                 method(incAuthSeq, name),

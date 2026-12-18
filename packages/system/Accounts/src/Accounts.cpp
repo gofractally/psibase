@@ -196,6 +196,14 @@ namespace SystemService
       return owner ? owner->authService : manager;
    }
 
+   std::optional<psibase::AccountNumber> Accounts::getOwnerRow(psibase::AccountNumber account)
+   {
+      auto owner = Tables{getReceiver(), KvMode::read}.open<OwnerTable>().get(account);
+      if (owner)
+         return owner->authService;
+      return {};
+   }
+
    psibase::AccountNumber Accounts::useTxSeq(psibase::AccountNumber account,
                                              std::uint32_t          sequence)
    {

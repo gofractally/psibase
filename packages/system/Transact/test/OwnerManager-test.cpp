@@ -8,6 +8,7 @@
 #include <psibase/nativeTables.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Nop.hpp>
@@ -52,6 +53,27 @@ namespace
       for (const auto& inner : trace.innerTraces)
          if (auto* action = std::get_if<ActionTrace>(&inner.inner))
             collect(*action, out);
+   }
+   void collectAll(const ActionTrace& trace, std::vector<Asked>& out)
+   {
+      if (trace.action.method == MethodNumber{"checkAuthSys"})
+      {
+         auto args = psio::from_pssz<
+             std::tuple<std::uint32_t, AccountNumber, ServiceMethod, std::vector<Claim>>>(
+             trace.action.rawData);
+         out.push_back({trace.action.service, (std::get<0>(args) & ownerFlag) != 0});
+      }
+      for (const auto& inner : trace.innerTraces)
+         if (auto* action = std::get_if<ActionTrace>(&inner.inner))
+            collectAll(*action, out);
+   }
+   // Every `checkAuthSys` anyone sent while the transaction ran, in order
+   std::vector<Asked> askedByAnyone(const TransactionTrace& trace)
+   {
+      std::vector<Asked> out;
+      for (const auto& action : trace.actionTraces)
+         collectAll(action, out);
+      return out;
    }
    // Every `checkAuthSys` transact sent while the transaction ran, in order
    std::vector<Asked> asked(const TransactionTrace& trace)
@@ -571,4 +593,61 @@ TEST_CASE("owner-manager: a frozen account has neither authority until it is unf
    auto trace = c.push(transactor<AuthProbe>{c.alice, probeM}.touch());
    CHECK(c.ok(trace));
    CHECK(asked(trace) == Order{{probeO, true}});
+}
+
+TEST_CASE("owner-manager: auth-delg forwards a question at the level it was asked",
+          "[owner-manager]")
+{
+   Chain c;
+   // shop is alice's: its manager is auth-delg and it set no owner.
+   auto shop = c.t.addAccount("shop");
+   REQUIRE(c.ok(c.push(transactor<AuthDelegate>{shop, AuthDelegate::service}.setOwner(c.alice))));
+   c.managerOnly(shop, AuthDelegate::service);
+   c.slots(c.alice, probeM, probeO);
+   const auto delg = AuthDelegate::service;
+   auto leave      = transactor<Accounts>{shop, Accounts::service}.setManager(AuthAny::service);
+
+   SECTION("an owner-level action of the delegated account: the owning account's owner alone")
+   {
+      c.answer(probeM, c.alice, true, true);
+      auto trace = c.push(leave);
+      CHECK(c.refused(trace, noAuth + "shop -> accounts::setmanager failed"));
+      CHECK(askedByAnyone(trace) == Order{{delg, true}, {probeO, true}});
+
+      c.answer(probeM, c.alice, false, false);
+      c.answer(probeO, c.alice, false, true);
+      trace = c.push(leave);
+      CHECK(c.ok(trace));
+      CHECK(askedByAnyone(trace) == Order{{delg, true}, {probeO, true}});
+   }
+   SECTION("a routine action: the owning account's manager")
+   {
+      c.answer(probeM, c.alice, true, false);
+      auto trace = c.push(c.nop(shop));
+      CHECK(c.ok(trace));
+      CHECK(askedByAnyone(trace) == Order{{delg, false}, {probeM, false}});
+   }
+   SECTION("a routine action: the owning account's owner after its manager's no")
+   {
+      c.answer(probeO, c.alice, false, true);
+      auto trace = c.push(c.nop(shop));
+      CHECK(c.ok(trace));
+      CHECK(askedByAnyone(trace) == Order{{delg, false}, {probeM, false}, {probeO, true}});
+   }
+   SECTION("a routine action neither stands behind: refused")
+   {
+      auto trace = c.push(c.nop(shop));
+      CHECK(c.refused(trace, noAuth + "shop -> nop::nop failed"));
+      CHECK(askedByAnyone(trace) == Order{{delg, false}, {probeM, false}, {probeO, true}});
+   }
+   SECTION("an owning account that set no owner is asked once")
+   {
+      auto stall = c.t.addAccount("stall");
+      REQUIRE(c.ok(c.push(transactor<AuthDelegate>{stall, AuthDelegate::service}.setOwner(c.bob))));
+      c.managerOnly(stall, AuthDelegate::service);
+      c.managerOnly(c.bob, probeX);
+      auto trace = c.push(c.nop(stall));
+      CHECK(c.refused(trace, noAuth + "stall -> nop::nop failed"));
+      CHECK(askedByAnyone(trace) == Order{{delg, false}, {probeX, false}});
+   }
 }

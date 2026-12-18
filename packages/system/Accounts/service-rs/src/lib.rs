@@ -340,6 +340,14 @@ pub mod service {
     }
 
     #[action]
+    fn getOwnerRow(account: AccountNumber) -> Option<AccountNumber> {
+        OwnerTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map(|owner| owner.authService)
+    }
+
+    #[action]
     fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
         check(
             get_sender() == TRANSACT,

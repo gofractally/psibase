@@ -26,7 +26,26 @@ namespace SystemService
       auto owner = checkOwner(sender);
 
       auto _ = recurse();
-      return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims));
+      // FORWARDING KEEPS THE LEVEL (gofractally/psibase#2593): the owning
+      // account is asked as the transaction service asks an account.
+      //
+      // Asked as an owner: the owning account's owner, as an owner (its
+      // manager, where it set no owner).
+      if (flags & AuthInterface::ownerFlag)
+      {
+         return Actor<AuthInterface>{service, to<Accounts>().getOwnerOf(owner)}.checkAuthSys(
+             flags, owner, std::move(action), std::move(claims));
+      }
+      // Asked as a manager: the owning account's manager; only after its
+      // no, the owning account's owner, if it set one, as an owner.
+      if (authServiceOf(owner).checkAuthSys(flags, owner, action, claims))
+         return true;
+      if (auto ownersOwner = to<Accounts>().getOwnerRow(owner))
+      {
+         return Actor<AuthInterface>{service, *ownersOwner}.checkAuthSys(
+             flags | AuthInterface::ownerFlag, owner, std::move(action), std::move(claims));
+      }
+      return false;
    }
 
    void AuthDelegate::canAuthUserSys(psibase::AccountNumber user)

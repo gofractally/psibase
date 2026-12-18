@@ -41,7 +41,7 @@ pub mod tables {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
-    use psibase::services::transact::auth_interface::AuthWrapper;
+    use psibase::services::transact::auth_interface::{AuthWrapper, OWNER_FLAG};
     use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
 
@@ -89,8 +89,30 @@ pub mod service {
         let _entered = enter();
         let owner = checked_owner(sender);
         unsafe { RUNNING = false }
+        // FORWARDING KEEPS THE LEVEL (gofractally/psibase#2593): the owning
+        // account is asked as the transaction service asks an account.
+        //
+        // Asked as an owner: the owning account's owner, as an owner (its
+        // manager, where it set no owner).
+        if flags & OWNER_FLAG != 0 {
+            let auth = accounts::Wrapper::call().getOwnerOf(owner);
+            return AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims);
+        }
+        // Asked as a manager: the owning account's manager; only after its
+        // no, the owning account's owner, if it set one, as an owner.
         let auth = accounts::Wrapper::call().getAuthOf(owner);
-        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims)
+        if AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action.clone(), claims.clone()) {
+            return true;
+        }
+        match accounts::Wrapper::call().getOwnerRow(owner) {
+            Some(owners_owner) => AuthWrapper::call_to(owners_owner).checkAuthSys(
+                flags | OWNER_FLAG,
+                owner,
+                action,
+                claims,
+            ),
+            None => false,
+        }
     }
 
     #[action]
