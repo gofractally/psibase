@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LIVE_ITEM_MAX_BYTES, LIVE_QUERY_MAX_BYTES, type LiveItem, MESSAGE, REQUEST, carrier } from "./carry";
 
-const made = (who: string | null = "alice1") => {
+const made = (who: string | null = "alice1", more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     const posted: Record<string, unknown>[] = [];
     const told: unknown[] = [];
     const unasked = new Set<string>();
@@ -21,6 +21,7 @@ const made = (who: string | null = "alice1") => {
         serves: () => true,
         asks: (app) => !unasked.has(app),
         device: () => undefined,
+        ...more,
     });
     return { carry, posted, told, unasked };
 };
@@ -208,6 +209,60 @@ describe("the dock's own live query of an app's plugin", () => {
         expect(other.ends).toEqual([]);
         // (The host that is over let go of them itself: the supervisor is told nothing for them.)
         expect(posted.filter((m) => m.action === "live-stop")).toEqual([]);
+        carry.forgetOwn();
+    });
+
+    it("THE HOST SAYS IT IS NOT LIVE (`stale`, `not live`): every query of THAT channel is over at once, each told once with the host's own reason, and the supervisor is told `live-stop` for each; none waits for an answer nobody gives", () => {
+        for (const [status, reason, told] of [
+            ["stale", "the connection to the node was lost", "the connection to the node was lost"],
+            ["not live", "", "the host is not live"],
+            ["stale", "tokens has no client plugin", "tokens has no client plugin"],
+        ]) {
+            const { carry, posted } = made();
+            const a = heard();
+            const b = heard();
+            const other = heard();
+            carry.live("profiles", QUERY, a.onItem, a.onEnd);
+            carry.live("profiles", QUERY, b.onItem, b.onEnd);
+            carry.live("vserver", QUERY, other.onItem, other.onEnd);
+            const ids = [idOf(posted, 0), idOf(posted, 1)];
+            carry.back(back("dock/profiles", state(4)));
+            expect(a.ends).toEqual([]);
+            carry.back(back("dock/profiles", { kind: "state", state: { user: "alice1", status, reason, session: 4 } }));
+            expect([a.ends, b.ends, other.ends]).toEqual([[told], [told], []]);
+            expect(posted.filter((m) => m.action === "live-stop")).toEqual(ids.map((id) => ({ type: REQUEST, channel: "dock/profiles", action: "live-stop", id })));
+            // Said again, and what the host still had on its way: nobody is told twice, and nothing is handed on.
+            carry.back(back("dock/profiles", { kind: "state", state: { user: "alice1", status, reason, session: 4 } }));
+            carry.back(back("dock/profiles", { kind: "live", id: ids[0], block: 7, pending: false, followed: true, answer: QUERY }));
+            expect([a.ends.length, b.ends.length, a.items.length]).toEqual([1, 1, 0]);
+            // One opened again (the person's "Try again", or the host saying it is live) is a query like any other.
+            const again = heard();
+            carry.live("profiles", QUERY, again.onItem, again.onEnd);
+            carry.back(back("dock/profiles", state(4)));
+            carry.back(back("dock/profiles", { kind: "live", id: idOf(posted, 3), block: 8, pending: false, followed: true, answer: QUERY }));
+            expect([again.items.length, again.ends]).toEqual([1, []]);
+            carry.forgetOwn();
+        }
+    });
+
+    it("THE HOST'S STATE IS HANDED ON AS IT IS SAID, with the app whose channel it was said on: the dock's own channels only, and only what is a state", () => {
+        const states: string[] = [];
+        const { carry, posted } = made("alice1", { hostState: (app, status) => void states.push(`${app} ${status}`) });
+        const a = heard();
+        // (The page's own host says its state on the dock's channel to its OWN plugin: opened by listening, once, with nothing asked and no view named.)
+        carry.listen("home");
+        carry.listen("home");
+        expect(posted).toEqual([{ type: REQUEST, channel: "dock/home", action: "open" }]);
+        carry.live("vserver", QUERY, a.onItem, a.onEnd);
+        carry.back(back("dock/home", state(0)));
+        carry.back(back("dock/home", state(4)));
+        carry.back(back("dock/vserver", { kind: "state", state: { user: "alice1", status: "stale", reason: "vserver's plugin could not start" } }));
+        carry.back(back("dock/home", { kind: "state", state: { user: "alice1", status: "not live", session: 4 } }));
+        // (No state: an answer, a state with no word, and a state on a channel that is not the dock's own.)
+        carry.back(back("dock/home", { kind: "live-end", id: 999, message: "stale" }));
+        carry.back(back("dock/home", { kind: "state", state: { user: "alice1", status: 7 } }));
+        carry.back(back("home:1:c1", { kind: "state", state: { user: "alice1", status: "stale" } }));
+        expect(states).toEqual(["home starting", "home live", "vserver stale", "home not live"]);
         carry.forgetOwn();
     });
 

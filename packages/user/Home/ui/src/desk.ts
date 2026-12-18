@@ -251,6 +251,15 @@ export const welcomeOnStart = (pathname: string, search: string, who: string, ke
  */
 export const ownPagePaints = (known: { welcome: WelcomeKnown; storeSilent: boolean }): "ground" | "landing" => (known.welcome === "undecided" && !known.storeSilent ? "ground" : "landing");
 
+/**
+ * WHETHER THE STAGE STAYS PLAIN FOR AN APP THAT WAITS FOR THE STORE'S WORD (an address named it on a visit after the
+ * first: the store alone says whether it is still the account's). ONLY WHILE THE STORE HAS NEITHER ANSWERED NOR
+ * FAILED: a store that cannot be reached, or whose plugin could not start, never leaves the stage plain. The landing
+ * page is shown then, with the store's reason and "Try again" in the list's own place, and everything else of Home.
+ */
+export const waitsPlain = (known: { pending: boolean; appsRead: boolean; dockRead: boolean; storeFailed: boolean }): boolean =>
+    known.pending && known.appsRead && !known.dockRead && !known.storeFailed;
+
 /** The desk of `account`, made if there was none. */
 export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
 

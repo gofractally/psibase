@@ -81,6 +81,9 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 .fuel { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .fuel i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
 .fuel.low i { background: var(--warn); }
+/* NO NETWORK HAS ONE SIGN, and no new shape: the fuel bar loses its green, on the bar's button and in the account's
+   panel. Nothing else changes: every value stays as last seen. Its tip: "No network". */
+.fuel.off i { background: var(--dim); }
 .who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
 #me .ava { display: none; }
 
@@ -116,6 +119,8 @@ body[data-width="narrow"] #scrim { background: rgba(0, 0, 0, .5); }
 .panel.open { transform: none; opacity: 1; visibility: visible; transition: transform .16s ease-out, opacity .16s ease-out; }
 #panel-net { left: calc(8px + env(safe-area-inset-left, 0px)); }
 #panel-me, #panel-intro { right: calc(8px + env(safe-area-inset-right, 0px)); width: 290px; }
+/* (A role's row holds its account, "as yourself", what waits and its level on one line: ten more pixels.) */
+#panel-me { width: 300px; }
 body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me, body[data-width="narrow"] #panel-intro { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
     border: 0; border-bottom: 1px solid var(--line); border-radius: 0 0 16px 16px; transform: translateY(-105%); opacity: 1; transition: transform .18s ease-out, visibility 0s .18s; }
 body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open, body[data-width="narrow"] #panel-intro.open { transform: none; transition: transform .18s ease-out; }
@@ -127,6 +132,17 @@ button.item:hover, a.item:hover { background: var(--hi); }
 .item.on { background: var(--hi); }
 .item small { display: block; color: var(--dim); font-size: 12px; }
 .item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CANNOT START: the app's own short reason and the one press, in the value's own place. The dot is the dock's notice
+   dot, here on the row, and on the bar's button where the row is in the panel that button opens. */
+.dot.notice { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.item.cant { cursor: pointer; }
+.item.cant .why { flex: 1; min-width: 0; color: var(--dim); }
+.item.cant .again { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
+body[data-width="narrow"] .item.cant .again { font-size: 15px; }
+/* (In a list of the landing page: the first row of the list's own card.) */
+#tiles .item.cant, .rows-card .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
+#stray .dot.notice { margin-right: 8px; vertical-align: 1px; }
+#stray b { color: var(--text); font-weight: 600; }
 .item.dim { color: var(--dim); }
 .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 4px 2px 9px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; min-height: 28px; }
 .link { border: 0; background: none; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 4px 6px; border-radius: 6px; }

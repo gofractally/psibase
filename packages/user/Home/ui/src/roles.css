@@ -24,7 +24,7 @@ body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minm
 /* The Roles section of the account's panel. */
 .item.role-row { gap: 9px; }
 .item.role-row > div { display: grid; min-width: 0; }
-.item.role-row small { color: var(--dim); }
+.item.role-row small { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .lvl { margin-left: auto; }
 .item .waits { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--warn); white-space: nowrap; }
 .item .waits + .lvl { margin-left: 0; }

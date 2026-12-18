@@ -55,7 +55,7 @@ import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type Pa
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
-import type { ChangedKey, Live } from "./hooks";
+import type { ChangedKey } from "./hooks";
 // (`always`: a watch of what is known without asking. Named so here, where `known` is the start's own word.)
 import { asked, known as always, mapped } from "./watch";
 import { introLink } from "./intro-link";
@@ -64,6 +64,7 @@ import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { ownPage } from "./own-page";
+import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
@@ -71,7 +72,7 @@ import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
@@ -208,7 +209,7 @@ const readSessionAuth = (): Promise<boolean> => {
  * WHERE THE PERSON WAS GOING when the dock took them to the store's page of an app they have not installed
  * (arrive.ts). The dock's own record, in this page's memory: no page is told it and none can change it. Said in the
  * dock's line over the store's page (`drawCarried`); gone when the person says "Not now", goes anywhere else, or the
- * account changes; and gone on to when the account's list, read again from the store, has that app (`readDock`).
+ * account changes; and gone on to when the account's list, as the store says it, has that app (`watchDock`).
  */
 let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
@@ -698,33 +699,33 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
                 // (Only if the person is still where they asked from: arrive.ts `stillWhereAsked`.)
                 if (wanted && stillWhereAsked(wanted, active)) show(app, wanted.path, wanted.push, wanted.asker, wanted.how);
             };
-            // THE STORE'S ANSWER, which may be "not listed". WHERE IT COULD NOT BE ASKED (the channel's session ended
-            // under the question; no answer) that is NOT "the store does not list it": it is asked again, a few times
-            // (roles-core.ts `askTillAnswered`), and if there is still no answer NOTHING IS KEPT of the asking (the
-            // next request asks anew) and the dock's line says that the store could not be asked.
-            let asks = 0;
-            return void askTillAnswered(
-                () => (asks++, asked(hooks.app(app))),
-                () => who === as && storeAsking.waits(app) && asks < STORE_ASKS,
-                (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
-            ).then((said) => {
-                if (who !== as) return;
-                if (said) {
-                    if (said.answer) noteCards([said.answer]);
-                    return again();
-                }
-                storeAskedOf.delete(app);
-                const wanted = storeAsking.take(app);
-                if (!wanted || !stillWhereAsked(wanted, active)) return;
-                carried = undefined;
-                stray = { app, path: wanted.path ?? "/", kind: "unasked" };
-                active = undefined;
-                drawDesktop();
-                draw();
-            });
+            // THE STORE'S ANSWER, which may be "not listed". WHERE IT COULD NOT BE ASKED (the store's plugin could not
+            // start, or its answer failed) that is NOT "the store does not list it": NOTHING IS KEPT of the asking
+            // (the next request asks anew), the dock's line says that the store cannot be reached, and its one
+            // press asks again. Nothing asks again by itself.
+            return void asked(hooks.app(app))
+                .then(
+                    (answer) => ({ answer }),
+                    () => undefined,
+                )
+                .then((said) => {
+                    if (who !== as) return;
+                    if (said) {
+                        if (said.answer) noteCards([said.answer]);
+                        return again();
+                    }
+                    storeAskedOf.delete(app);
+                    const wanted = storeAsking.take(app);
+                    if (!wanted || !stillWhereAsked(wanted, active)) return;
+                    carried = undefined;
+                    stray = { app, path: wanted.path ?? "/", kind: "unasked" };
+                    active = undefined;
+                    drawDesktop();
+                    draw();
+                });
         }
         // LISTED, AND NOT INSTALLED: the app's own page IN THE STORE, where the person may add it; the dock keeps
-        // where they were going, says it over that page, and goes on if the app is added (`readDock`).
+        // where they were going, says it over that page, and goes on if the app is added (`watchDock`).
         if (storeKnown.has(app)) {
             // (THE PLACE KEPT IS THE PLACE SHOWN, WHOLE: one too long to show is not kept. arrive.ts `keptPlace`.)
             carried = { app, ...keptPlace(route), who, ...(asker ? { asker } : {}), ...(how && !asker ? { how } : {}) };
@@ -1004,7 +1005,7 @@ const draw = () => {
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
     // (Nor while it is not known whether a welcome's step comes next, a new account's arrival: the plain ground, and
     // then the right page, never the landing page for a moment first. desk.ts `ownPagePaints`.)
-    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockTries > 0 }) === "ground" || settingsPage.up;
+    $("desktop").hidden = !!active || !who || apart !== undefined || waitsPlain({ pending: !!pending, appsRead, dockRead, storeFailed: dockCant !== undefined }) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockCant !== undefined }) === "ground" || settingsPage.up;
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
@@ -1190,13 +1191,16 @@ let category = "";
 let featured: StoreCard[] = [];
 let listed: StoreCard[] | undefined;
 let listedMore = false;
-/** Why the store's list could not be read, in the dock's words; "" when it was. */
-let storeSaid = "";
+/** Why the store's list could not be read, in its watch's words; undefined: it was (or has not answered yet). */
+let storeCant: string | undefined;
 /** The app being added now (its button says so and takes no second press). */
 let adding: string | undefined;
 /** The store's list and its featured apps, as watched since they were last asked for (only the newest asking's answer is shown): the way to stop each. */
 let listWatch: (() => void) | undefined;
 let featuredWatch: (() => void) | undefined;
+/** Where the last thing a watch of the store's handed is a failure, the way to open it again ("Try again", or the host saying it is connected again). */
+let listAgain: (() => void) | undefined;
+let featuredAgain: (() => void) | undefined;
 let listSoon: ReturnType<typeof setTimeout> | undefined;
 
 const noteCards = (cards: readonly StoreCard[]) => {
@@ -1209,7 +1213,7 @@ const noteCards = (cards: readonly StoreCard[]) => {
 };
 
 /**
- * NOTHING OF AN APP THAT LEFT THE ACCOUNT'S LIST STAYS LOADED (the list was just read again: `readDock`). The person
+ * NOTHING OF AN APP THAT LEFT THE ACCOUNT'S LIST STAYS LOADED (the store just said the list: `watchDock`). The person
  * removed it in the store (here, or on another device), or the dock had framed it from this device's stale copy of
  * the list before the store answered. Its frame is taken away at once (the page stops; its channels to the supervisor
  * are closed: `forget`), with what was on top of it or opened for it (an approval page it asked for or was asked
@@ -1244,79 +1248,68 @@ const dropGone = () => {
 };
 
 /**
- * The account's own apps as the store says them, watched from the asking on (what the store's plugin tells of later
- * comes the same way): the way to stop it, and those who wait for its next word (`readDock`).
+ * THE ACCOUNT'S OWN APPS AS THE STORE SAYS THEM, WATCHED (the dock's hooks: a live query of the store's own view,
+ * answered again when the account adds or removes an app, here or on another device). Opened once for an account and
+ * kept: nothing asks a second time, and nothing runs on a clock. `dockWatch`: the way to stop it. `dockAgain`: where
+ * the last thing it handed is a failure, the way to open it again. `dockCant`: that failure, in the watch's words.
+ * `dockThen`: those who wait for the store's first word of this account's apps.
  */
 let dockWatch: (() => void) | undefined;
-const dockWaits: ((read: boolean) => void)[] = [];
-/** The account's own apps, asked of the store. False: the store did not answer. */
-const readDock = (): Promise<boolean> => {
+let dockAgain: (() => void) | undefined;
+let dockCant: string | undefined;
+const dockThen: (() => void)[] = [];
+const watchDock = () => {
     const as = who;
-    if (!as || !carry) return Promise.resolve(false);
-    const waited = new Promise<boolean>((said) => dockWaits.push(said));
-    dockWatch?.();
+    if (!as || !carry || dockWatch) return;
     dockWatch = hooks.myApps((now) => {
-        // (Nobody asked: the store's plugin told of a change by itself. The store's own list shows it too.)
-        const told = dockWaits.length === 0;
-        const read = dockSaid(now, as);
-        for (const said of dockWaits.splice(0)) said(read);
-        if (told) drawStore();
-    });
-    return waited;
-};
-/** What the store said of the account's apps is taken: the dock's list is that. False: it did not say, or the account is another by now. */
-const dockSaid = (now: Live<StoreCard[]>, as: string): boolean => {
-    try {
-        if (now.error) throw new Error(now.error.reason);
-        const cards = now.data;
-        if (!cards || who !== as) return false;
-        noteCards(cards);
-        apps = dockOf(cards, CANDIDATES, as);
-        dockRead = true;
-        dropGone();
-        // (The account's apps are known: the dock is present for those that may reach it while closed.)
-        peer.sync();
-        // (The app an approval was refused for is installed now, or the app that asked is gone: nothing to say.)
-        if (refused && (mayShow(refused.app) || !mayShow(refused.askerApp))) refused = undefined;
-        dropAsks();
-        try {
-            localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), as, apps));
-        } catch {
-            // Not kept.
-        }
-        drawDesktop();
-        draw();
-        // THE APP A PLACE WAS KEPT FOR IS NOW IN THE ACCOUNT'S LIST (the person added it in the store's page): the
-        // dock goes on to where they were going. Its own record against the chain's list; nothing a page said.
-        const on = carried;
-        if (mayGoOn(on, { who, active, inDock })) {
-            carried = undefined;
-            show(on.app, on.path, true);
-        }
-        return true;
-    } catch (e) {
-        console.warn("home: the app store did not say which apps are yours:", e instanceof Error ? e.message : e);
-        return false;
-    }
-};
-/**
- * The same, asked until the store answers: it is loaded with the first question, and nothing else says which apps
- * are the account's, so the dock keeps asking (less and less often) and meanwhile says that it is waiting.
- */
-let dockTries = 0;
-const readDockSoon = (then: () => void) => {
-    const as = who;
-    void readDock().then((read) => {
         if (who !== as) return;
-        if (read) {
-            dockTries = 0;
-            return then();
+        dockAgain = now.error?.retry;
+        if (now.error) {
+            // (Said where somebody looking can read it; the landing page says the short reason and has the press.)
+            console.warn("home: the app store did not say which apps are yours:", now.error.reason);
+            dockCant = now.error.reason;
+            drawDesktop();
+            return draw();
         }
-        setTimeout(() => who === as && readDockSoon(then), Math.min(30_000, 1500 * 2 ** dockTries++));
-        // (After the count: the landing page says it is waiting, also where an app waited with the stage plain.)
-        drawDesktop();
-        draw();
+        if (!now.data) return;
+        dockCant = undefined;
+        dockSaid(now.data);
+        for (const then of dockThen.splice(0)) then();
+        // (The store's own list shows it too: Add becomes Open.)
+        drawStore();
     });
+};
+/** `then` runs once the store has said which apps are the account's (now, if it has). */
+const whenDockRead = (then: () => void) => {
+    if (dockRead) return then();
+    dockThen.push(then);
+    watchDock();
+};
+/** What the store said of the account's apps is taken: the dock's list is that. */
+const dockSaid = (cards: StoreCard[]) => {
+    noteCards(cards);
+    apps = dockOf(cards, CANDIDATES, who ?? "");
+    dockRead = true;
+    dropGone();
+    // (The account's apps are known: the dock is present for those that may reach it while closed.)
+    peer.sync();
+    // (The app an approval was refused for is installed now, or the app that asked is gone: nothing to say.)
+    if (refused && (mayShow(refused.app) || !mayShow(refused.askerApp))) refused = undefined;
+    dropAsks();
+    try {
+        if (who) localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), who, apps));
+    } catch {
+        // Not kept.
+    }
+    drawDesktop();
+    draw();
+    // THE APP A PLACE WAS KEPT FOR IS NOW IN THE ACCOUNT'S LIST (the person added it in the store's page): the
+    // dock goes on to where they were going. Its own record against the chain's list; nothing a page said.
+    const on = carried;
+    if (mayGoOn(on, { who, active, inDock })) {
+        carried = undefined;
+        show(on.app, on.path, true);
+    }
 };
 
 /** The store's list for what is chosen and typed, and (once) its categories and featured apps. */
@@ -1329,8 +1322,9 @@ const readStore = () => {
         searchOf(sought),
     )((now) => {
         if (who !== as) return;
+        listAgain = now.error?.retry;
         if (now.error) {
-            storeSaid = "The App Store could not be read just now.";
+            storeCant = now.error.reason;
             console.warn("home: the app store's list could not be read:", now.error.reason);
             return drawStore();
         }
@@ -1338,13 +1332,15 @@ const readStore = () => {
         noteCards(now.data.cards);
         listed = now.data.cards;
         listedMore = now.data.more;
-        storeSaid = "";
+        storeCant = undefined;
         drawStore();
     });
+    // (The categories are a constant of the store's: read once. The featured apps are watched once for the account.)
     if (!categories.length) void hooks.categories().then((answer) => who === as && ((categories = answer), drawStore()), () => undefined);
-    featuredWatch?.();
-    featuredWatch = hooks.featured((now) => {
-        if (who !== as || !now.data) return;
+    featuredWatch ??= hooks.featured((now) => {
+        if (who !== as) return;
+        featuredAgain = now.error?.retry;
+        if (!now.data) return;
         featured = now.data;
         noteCards(featured);
         drawStore();
@@ -1360,7 +1356,8 @@ const addApp = (app: string) => {
     void hooks
         .addApp(app)
         .then((added) => {
-            if (added.state === "applied") return readDock();
+            // (Applied: nothing is asked. The store answers the account's apps again by itself, `watchDock`.)
+            if (added.state === "applied") return;
             console.warn("home: the app store did not add the app from here:", added.refused);
             if (who === as) show(STORE_APP, storePage(app), true);
         })
@@ -1421,18 +1418,23 @@ const drawStore = () => {
     const rest = (listed ?? []).filter((card) => !first.some((f) => f.account === card.account));
     putList("store-featured", first.map(storeRow));
     $("store-featured-head").hidden = !first.length;
-    putList("store-list", rest.map(storeRow));
+    // (The list could not be read, and the host is connected: its reason and the one press, in the list's own place.)
+    const cant = placeShows(storeCant, link.dark(STORE_APP)) === "cant";
+    putList("store-list", cant ? [cantRow(CANT.store, "store")] : rest.map(storeRow));
     const said = $("store-said");
-    said.textContent = storeSaid || (listed === undefined ? "…" : !rest.length && !first.length ? (nothing ? "" : searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
+    said.textContent = cant ? "" : (listed === undefined ? "…" : !rest.length && !first.length ? (nothing ? "" : searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
     said.hidden = !said.textContent;
 };
 
 const drawApps = () => {
     const text = sought.trim().toLowerCase();
     const found = apps.filter((app) => matches(app, text));
-    putList(
-        "tiles",
-        found.map((app) =>
+    // (The store did not say which apps are the account's, and the host is connected: its reason and the one press,
+    // first in the list's own place; under it the apps of the device's copy, where there is one.)
+    const cant = placeShows(dockCant, link.dark(STORE_APP)) === "cant";
+    putList("tiles", [
+        ...(cant ? [cantRow(CANT.store, "apps")] : []),
+        ...found.map((app) =>
             el(
                 "a",
                 { class: "app-row", href: address(app.app, desk.routes[app.app] ?? "/"), "data-open": app.app },
@@ -1441,8 +1443,8 @@ const drawApps = () => {
                 el("span", { class: "app-open", "aria-hidden": "true" }, "Open"),
             ),
         ),
-    );
-    $("mine-head").hidden = !found.length || !!stray;
+    ]);
+    $("mine-head").hidden = (!found.length && !cant) || !!stray;
     drawStore();
 };
 
@@ -1462,7 +1464,7 @@ const drawNone = (): boolean => {
 
 const drawDesktop = () => {
     $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
-    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : dockTries ? "Waiting for the App Store to say which apps are yours…" : "";
+    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : "";
     $("find-row").hidden = !who || !!stray;
     // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
     // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
@@ -1470,8 +1472,11 @@ const drawDesktop = () => {
     // (arrive.ts `strayWords`).
     if (who && stray) {
         const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.kind, stray.again === true);
+        // (The store could not be asked about the account the address names, and the host is connected: the dock's
+        // notice dot, the account, and the short reason. Not connected: the line as it was, with no mark.)
+        const cant = stray.kind === "unasked" && !stray.again && !link.dark(STORE_APP);
         $("lead").replaceChildren(
-            el("span", { id: "stray" }, words.line),
+            cant ? el("span", { id: "stray" }, el("span", { class: "dot notice", "aria-hidden": "true" }), el("b", {}, stray.app), ` · ${CANT.store} `) : el("span", { id: "stray" }, words.line),
             ...(!words.press
                 ? []
                 : words.opens
@@ -1899,6 +1904,19 @@ let moneyWatch: (() => void) | undefined;
 let moneyToken = 0;
 let fuelAgain: (() => void) | undefined;
 let moneyAgain: (() => void) | undefined;
+/** Why the fuel, and the balance, could not be read, in the watch's own words; undefined: it was (or has not answered yet). THE FIGURE AS LAST SEEN STAYS beside it: which of the two a place shows is `placeOf`. */
+let fuelCant: string | undefined;
+let moneyCant: string | undefined;
+/** Whether the page's host, and the host behind each of the dock's channels, is connected to the network, as that host says it (host-link.ts). */
+const link = hostLink(DOCK_APP);
+/** THE SHORT REASONS, each the answering app's own, as a person would say it. */
+const CANT = { fuel: "Can't reach Resources", money: "Can't reach the wallet", store: "Can't reach the App Store" } as const;
+/** The reason and the one press, as a row in the value's own place. `which`: what its press opens again. */
+const cantRow = (why: string, which: "fuel" | "money" | "apps" | "store", id?: string) =>
+    el("button", { class: "item cant", type: "button", ...(id ? { id } : {}), "data-do": "again", "data-again": which }, el("span", { class: "dot notice", "aria-hidden": "true" }), el("span", { class: "why" }, why), el("span", { class: "again" }, "Try again"));
+/** The first of the account's menu rows that could not start, as its short reason; "": none, or the host is not connected (then nothing is marked but the fuel bar). */
+const menuCant = (): string =>
+    rolePath.length ? "" : fuel !== "none" && isListed(FUEL_APP) && placeShows(fuelCant, link.dark(FUEL_APP)) === "cant" ? CANT.fuel : isListed(WALLET_APP) && placeShows(moneyCant, link.dark(WALLET_APP)) === "cant" ? CANT.money : "";
 /** Whether the figures were shown for this account yet: from then on one that is not watched is opened as soon as the store names its app (`noteCards`). */
 let figuresShown = false;
 /** Neither is watched any longer (a role is in use, or this device's supervisor is not the account's: nothing is asked then). */
@@ -1906,6 +1924,7 @@ const stopFigures = () => {
     fuelWatch?.();
     moneyWatch?.();
     fuelWatch = moneyWatch = fuelAgain = moneyAgain = undefined;
+    fuelCant = moneyCant = undefined;
     moneyToken = 0;
 };
 /** Whether the account's own figures may be watched now. (IN A ROLE NOTHING IS: no bar is shown for a role, and the figures are the person's, not the role's.) */
@@ -1921,12 +1940,16 @@ const openMoney = () => {
     moneyWatch = hooks.money(sysToken)((now) => {
         if (who !== as) return;
         moneyAgain = now.error?.retry;
-        // Not known: nothing is shown, and nothing is made up. (Said where somebody looking can read it.)
+        // Not read: the amount as last seen stays, and which of the two its place shows is `placeShows`. (Said where somebody looking can read it.)
         if (now.error) {
             console.debug(`dock: the balance of ${as} was not read: ${now.error.reason}`);
-            money = undefined;
+            moneyCant = now.error.reason;
         } else if (now.data === undefined) return;
-        else money = now.data ? `${now.data.amount} ${now.data.label}`.slice(0, 48) : undefined;
+        else {
+            moneyCant = undefined;
+            money = now.data ? `${now.data.amount} ${now.data.label}`.slice(0, 48) : undefined;
+        }
+        drawTop();
         drawPanels();
     });
 };
@@ -1938,17 +1961,20 @@ const openFigures = () => {
         fuelWatch = hooks.fuel((now) => {
             if (who !== as) return;
             fuelAgain = now.error?.retry;
-            // Not known: nothing is shown, and nothing is made up. (Said where somebody looking can read it.)
+            // Not read: the figure as last seen stays, and which of the two its place shows is `placeShows`. (Said where somebody looking can read it.)
             if (now.error) {
                 console.debug(`dock: the fuel of ${as} was not read: ${now.error.reason}`);
-                fuel = undefined;
+                fuelCant = now.error.reason;
             } else if (!now.data) return;
-            else if (!now.data.enabled) fuel = "none";
             else {
-                // (The account's own tank. `balance` and `capacity` are whole numbers of the billing token's smallest unit.)
-                const percent = fuelPercent(now.data.balance, now.data.capacity);
-                fuel = percent === undefined ? undefined : { percent };
-                if (now.data.token) sysToken = now.data.token;
+                fuelCant = undefined;
+                if (!now.data.enabled) fuel = "none";
+                else {
+                    // (The account's own tank. `balance` and `capacity` are whole numbers of the billing token's smallest unit.)
+                    const percent = fuelPercent(now.data.balance, now.data.capacity);
+                    fuel = percent === undefined ? undefined : { percent };
+                    if (now.data.token) sysToken = now.data.token;
+                }
             }
             drawTop();
             drawPanels();
@@ -1959,19 +1985,61 @@ const openFigures = () => {
 /**
  * THE FIGURES ARE SHOWN FROM NOW ON, AND WATCHED: when the dock has started as the account, when the person opens
  * their panel, and when they act as themselves again (a role was left, this device's supervisor is the account's
- * again). One that is not watched is opened; ONE WHOSE LAST ANSWER WAS A FAILURE IS OPENED AGAIN (the person's press,
- * or the change of session: never a clock); one that is being answered is left as it is.
+ * again). One that is not watched is opened; one that is being answered, or whose last answer was a failure, is left
+ * as it is: a failure is opened again by the person's "Try again" in its place (`again`), or when the host says it is
+ * connected again (`onHostState`). Never by a clock.
  */
 const watchFigures = () => {
     figuresShown = true;
     if (!figuresMay()) stopFigures();
-    else {
-        fuelAgain?.();
-        moneyAgain?.();
-        openFigures();
+    else openFigures();
+    drawTop();
+    drawPanels();
+};
+/** "Try again", in the place of a value that could not be read: its watch is opened again. */
+const again = (which: string | undefined) => {
+    if (which === "fuel") fuelAgain?.();
+    else if (which === "money") moneyAgain?.();
+    else if (which === "apps") dockAgain?.();
+    else if (which === "store") {
+        listAgain?.();
+        featuredAgain?.();
+    }
+};
+/**
+ * A HOST SAID ITS STATE, on the dock's channel to `app`'s plugin (carry.ts `hostState`). Where whether it is connected
+ * to the network changed, everything that shows it is drawn: the page's own host, and the fuel bar loses its green or
+ * has it back; every value stays as last seen. AN APP'S HOST IS CONNECTED AGAIN: what that app answers and failed
+ * meanwhile is opened again, now and by this word of the host's alone, and the failure is not kept (the answer, or
+ * the next failure, says what its place shows).
+ */
+const onHostState = (app: string, status: string) => {
+    const changed = link.said(app, status);
+    if (!changed) return;
+    if (changed === "back") {
+        if (app === FUEL_APP && fuelAgain) {
+            fuelCant = undefined;
+            fuelAgain();
+        }
+        if (app === WALLET_APP && moneyAgain) {
+            moneyCant = undefined;
+            moneyAgain();
+        }
+        if (app === STORE_APP) {
+            if (dockAgain) {
+                dockCant = undefined;
+                dockAgain();
+            }
+            if (listAgain) {
+                storeCant = undefined;
+                listAgain();
+            }
+            featuredAgain?.();
+        }
     }
     drawTop();
     drawPanels();
+    drawDesktop();
 };
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
@@ -2000,11 +2068,16 @@ brand.onChange(() => {
 });
 
 /** The fuel as a line: under the account's name, under its picture, and across its section of the panel. */
+/**
+ * NO NETWORK HAS ONE SIGN, AND IT IS THIS BAR: while the page's host says it is not connected (`link.down`) the bar loses its
+ * green (`off`) and its tip says "No network"; the figure is the one last seen. Connected, a fuel that could not be
+ * read has no bar (its reason is in the account's panel, and the notice dot on the button).
+ */
 const fuelLine = () => {
-    if (!fuel || fuel === "none") return undefined;
+    if (!fuel || fuel === "none" || placeShows(fuelCant, link.dark(FUEL_APP)) === "cant") return undefined;
     const filled = el("i");
     filled.style.width = `${fuel.percent}%`;
-    return el("span", { class: `fuel${fuel.percent < 10 ? " low" : ""}`, title: `Fuel: ${fuel.percent}%` }, filled);
+    return el("span", { class: `fuel${fuel.percent < 10 ? " low" : ""}${link.down ? " off" : ""}`, title: link.down ? "No network" : `Fuel: ${fuel.percent}%` }, filled);
 };
 const only = <T>(...nodes: (T | undefined | false)[]) => nodes.filter((n): n is T => !!n);
 
@@ -2101,10 +2174,12 @@ const fillTop = () => {
     const wrong = otherRows();
     const notice = wrong.length ? `A published key is not this device's: ${wrong.map((row) => row.app || (row.kind === KIND_ROOTS ? "your account's key roots" : "your account's")).join(", ")}. Open to see.` : "";
     me.dataset.notice = notice ? "keys" : "";
-    me.setAttribute("aria-label", `Your account: ${who}${fuel && fuel !== "none" ? `, fuel ${fuel.percent}%` : ""}${notice ? `. ${notice}` : ""}`);
-    me.title = notice || `Signed in as ${who}`;
+    // (A ROW OF THE PANEL THIS BUTTON OPENS COULD NOT START: the same dot, and the row's short reason as the button's.)
+    const said = notice || menuCant();
+    me.setAttribute("aria-label", `Your account: ${who}${fuelLine() && fuel && fuel !== "none" ? `, fuel ${fuel.percent}%` : ""}${said ? `. ${said}` : ""}`);
+    me.title = said || `Signed in as ${who}`;
     me.replaceChildren(
-        ...(notice ? [el("span", { class: "dot notice", "aria-hidden": "true" })] : []),
+        ...(said ? [el("span", { class: "dot notice", "aria-hidden": "true" })] : []),
         mark(who, who, "avatar"),
         el("span", { class: "who" }, acct(who), ...only(fuelLine())),
         el("span", { class: "ava" }, mark(who, who, "avatar"), ...only(fuelLine())),
@@ -2810,11 +2885,20 @@ const mePanel = (): (Node | string)[] => {
         el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
         el("div", { class: "rule" }),
         // THE FUEL SECTION IS ONE LINK, to the Resources app. (A network that does not bill has no fuel: no section.)
-        ...(fuel === "none" || !isListed(FUEL_APP) ? [] : [el("button", { class: "item fuel-row", type: "button", id: "me-fuel", "data-open": FUEL_APP, "data-path": GET_RESOURCES, title: "Opens Resources" }, words, ...only(line))]),
+        // (It could not be read, and the host is connected: its reason and the one press, in the row's own place.)
+        ...(fuel === "none" || !isListed(FUEL_APP)
+            ? []
+            : placeShows(fuelCant, link.dark(FUEL_APP)) === "cant"
+              ? [cantRow(CANT.fuel, "fuel", "me-fuel")]
+              : [el("button", { class: "item fuel-row", type: "button", id: "me-fuel", "data-open": FUEL_APP, "data-path": GET_RESOURCES, title: "Opens Resources" }, words, ...only(line))]),
         // THE SYSTEM TOKEN, and no other: the amount and the token's own name, as the wallet says them.
         // (THE ROW STANDS FROM THE PANEL'S FIRST PICTURE, its amount filled in when it is read: a row that appeared
         // a moment after the panel opened moved every row under it down by one, under the pointer.)
-        ...(isListed(WALLET_APP) ? [el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, money ?? "\u00a0"), el("span", { class: "grow" }), el("span", { class: "dim" }, "Wallet ›"))] : []),
+        ...(!isListed(WALLET_APP)
+            ? []
+            : placeShows(moneyCant, link.dark(WALLET_APP)) === "cant"
+              ? [cantRow(CANT.money, "money", "me-money")]
+              : [el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, money ?? "\u00a0"), el("span", { class: "grow" }), el("span", { class: "dim" }, "Wallet ›"))]),
         ...(fuel === "none" && !isListed(WALLET_APP) ? [] : [el("div", { class: "rule" })]),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
@@ -3280,6 +3364,9 @@ document.addEventListener("click", (event) => {
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
             return void account.signOut();
+        case "again":
+            // ("Try again", in the place of a value that could not be read: its watch is opened again. The panel stays.)
+            return again(t.dataset.again);
         case "stray-again": {
             // (The store could not be asked about the account an address named: asked again, on the person's press.
             // The line says so meanwhile; the answer is acted on as the first would have been: `show`.)
@@ -4477,8 +4564,10 @@ const stopWatches = () => {
     stopFigures();
     for (const stop of [dockWatch, listWatch, featuredWatch, changedWatch, ...membersHeard.values()]) stop?.();
     dockWatch = listWatch = featuredWatch = changedWatch = undefined;
+    dockAgain = listAgain = featuredAgain = undefined;
+    dockCant = storeCant = undefined;
     membersHeard.clear();
-    for (const said of dockWaits.splice(0)) said(false);
+    dockThen.length = 0;
 };
 let begun = false;
 const start = (account_: string | null) => {
@@ -4522,7 +4611,7 @@ const start = (account_: string | null) => {
     featured = [];
     listed = undefined;
     listedMore = false;
-    storeSaid = "";
+
     category = "";
     adding = undefined;
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
@@ -4553,6 +4642,8 @@ const start = (account_: string | null) => {
     // (The dock's hooks are told before anything is asked: a question still on its way for the account before is over,
     // answered to nobody, as the supervisor's channels of that account are closed above.)
     hooks.began(who);
+    // (The dock's channel to its own plugin is open from here on: the host's state is said on it, `onHostState`.)
+    if (who) carry?.listen(DOCK_APP);
     void readSessionAuth();
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
@@ -4619,6 +4710,7 @@ const start = (account_: string | null) => {
             // read through this node's own host until now, whether or not the store listed the app.)
             (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || app === PROFILE_APP || (rolePath.length > 0 && roleAuth.includes(app))),
         device: onDevice,
+        hostState: onHostState,
     });
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its
     // balance moved, it added or removed an app, its contacts changed - comes with what is watched: hooks-live.ts.)
@@ -4656,13 +4748,13 @@ const start = (account_: string | null) => {
         if (who !== as) return;
         // THE STORE ALONE SAYS WHICH APPS ARE THE ACCOUNT'S. It is asked now. Until it answers, the dock goes by the
         // device's copy of its last answer for this account, so that a visit after the first is not held up; on a
-        // first visit nothing is known yet, and what the address asked for waits for the answer (`readDock` comes
+        // first visit nothing is known yet, and what the address asked for waits for the answer (`whenDockRead` comes
         // back here). Nothing else stands in for the store.
         if (!dockRead) {
             const kept = who ? keptDock(localStorage.getItem(DOCK_KEY), who) : undefined;
             if (!storeAsked) {
                 storeAsked = true;
-                readDockSoon(() => known());
+                whenDockRead(() => known());
                 readStore();
             }
             if (!kept) return void drawDesktop();

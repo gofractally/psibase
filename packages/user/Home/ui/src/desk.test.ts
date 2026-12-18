@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -526,5 +526,18 @@ describe("the first thing painted after a new account arrives is the right one (
     });
     it("an ordinary visit paints the landing page from the first: decided at once", () => {
         expect(ownPagePaints({ welcome: welcomeOnStart("/", "", "bob", undefined), storeSilent: false })).toBe("landing");
+    });
+});
+
+describe("the stage stays plain for an app that waits to be known (waitsPlain)", () => {
+    const waiting = { pending: true, appsRead: true, dockRead: false, storeFailed: false };
+    it("ONLY while the store has neither answered nor failed: the app's place is not painted over with the landing page for a moment", () => {
+        expect(waitsPlain(waiting)).toBe(true);
+        expect(waitsPlain({ ...waiting, dockRead: true })).toBe(false);
+        expect(waitsPlain({ ...waiting, pending: false })).toBe(false);
+        expect(waitsPlain({ ...waiting, appsRead: false })).toBe(false);
+    });
+    it("A STORE THAT FAILED NEVER LEAVES THE STAGE PLAIN: the landing page is shown, with the store's reason in the list's own place", () => {
+        expect(waitsPlain({ ...waiting, storeFailed: true })).toBe(false);
     });
 });

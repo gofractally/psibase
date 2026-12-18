@@ -210,7 +210,7 @@ export interface Carrier {
      * opened the query opens it again when it wants it again.
      */
     live(app: string, query: Uint8Array, onItem: (item: LiveItem) => void, onEnd: (reason?: string) => void): () => void;
-    /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`) is heard. */
+    /** The dock's channel to `app`'s plugin is opened, with nothing asked: so that what the plugin says (`on`), and what its host says of itself (`hostState`), is heard. */
     listen(app: string): void;
     /** The dock's account changed: what was asked for the last one is void, its channels are closed, and every live query open on them is told its end. */
     forgetOwn(): void;
@@ -330,6 +330,12 @@ export const carrier = (deps: {
      * that is not the dock's account the page whose channel said it is not told, and the dock puts it right.
      */
     device(user: string): void;
+    /**
+     * THE STATE OF THE HOST, AS THE SUPERVISOR SAYS IT on the dock's own channel to `app`'s plugin, each time it says
+     * one: "starting", "live", or (the host's connection to the network is lost, or the node is not live) "stale" or
+     * "not live". Its own word; nothing here concludes it from anything else.
+     */
+    hostState?(app: string, status: string): void;
     /**
      * The supervisor says that the account's keys which were due to be published with a transaction made here WERE
      * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
@@ -520,7 +526,8 @@ export const carrier = (deps: {
             });
         },
         listen(app) {
-            if (!APP.test(app) || app === DOCK || !deps.who() || !deps.asks(app)) return;
+            // (The dock's own plugin as well: its channel is the one the page's own host says its state on.)
+            if (!APP.test(app) || !deps.who() || !deps.asks(app)) return;
             ownChannel(app);
         },
         live(app, query, onItem, onEnd) {
@@ -716,6 +723,17 @@ export const carrier = (deps: {
             if (mine) {
                 const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
                 const runsAs = entered(userOfState(m.payload));
+                const status = said.kind === "state" ? (said.state as { status?: unknown } | undefined)?.status : undefined;
+                if (typeof status === "string") deps.hostState?.(mine.app, status);
+                // THE HOST SAYS IT IS NOT LIVE (its connection to the network is lost, the node is not live, or this
+                // app's plugin could not be started): the live queries open on this channel are over, each told once
+                // with the host's own reason. None is left waiting for an answer nobody will give; whoever opened one
+                // opens it again (the person's "Try again", or the host saying it is live).
+                if (status === "stale" || status === "not live") {
+                    const reason = (said.state as { reason?: unknown } | undefined)?.reason;
+                    for (const id of [...mine.lives.keys()]) deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id });
+                    endLives(mine, typeof reason === "string" && reason ? reason.slice(0, 200) : "the host is not live");
+                }
                 if (runsAs !== undefined) {
                     deps.device(runsAs);
                     // (Another session of the host: what was asked of the last one is not answered any more.)
