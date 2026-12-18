@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { headline, sitePath } from "../plugin/roles-host";
-import { actionsOf, answerOf, saidOf, whyNotCounted, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
+import { actingOf } from "./acting";
+import { type Leaving, actionsOf as wireActionsOf, answerOf, saidOf, whyNotCounted, whyNotLeaving, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
+import { accountNumber, actionsOf, methodNumber, packSignedTransaction, packTransaction, transactionOfSigned } from "./transaction";
 
 const propose = { sender: "alice", service: "auth-multi", method: "propose", data: "0a0b" };
 
@@ -12,32 +14,140 @@ describe("the whole is handed to the account's own auth plugin only", () => {
     });
 });
 
-describe("what is sent as the person at the bottom of an unwind", () => {
-    it("the auth service's own action, sent by the person: yes", () => {
-        expect(whyNotSent("alice", "auth-multi", [propose])).toBeUndefined();
+// alice entered shop-2026 (an account she owns: auth-delg) and, from it, the union (auth-multi, whose member is the shop).
+const one = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["approve"]);
+const two = actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "approve"]);
+const save = { sender: "shop-2026", service: "profiles", method: "setProfile", data: "01" };
+
+describe("what is sent as the person: the answer of the layer above, a proposal", () => {
+    it("the auth service's own action, sent by the person: yes, with or without a stack", () => {
+        expect(whyNotSent("alice", undefined, "acme", "auth-multi", [propose])).toBeUndefined();
+        expect(whyNotSent("alice", one, "acme", "auth-multi", [propose])).toBeUndefined();
     });
-    it("an action of any other service: no (an ordinary app's action is not sent through this door)", () => {
-        expect(whyNotSent("alice", "auth-multi", [propose, { ...propose, service: "tokens", method: "credit" }])).toBe("an action of tokens is not what auth-multi answered");
+    it("an action of any other service: no (an ordinary app's action is not sent through this door as the person)", () => {
+        expect(whyNotSent("alice", undefined, "acme", "auth-multi", [propose, { ...propose, service: "tokens", method: "credit" }])).toBe("an action of tokens is not what auth-multi answered");
+        // (THE KEYS CASE, sent the old way: the app's own actions with the person as their sender, naming the owned account.)
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [{ ...save, sender: "alice" }])).toBe("an action of profiles is not what auth-delg answered");
     });
     it("another account's auth service: no", () => {
-        expect(whyNotSent("alice", "union-vote", [propose])).toBe("an action of auth-multi is not what union-vote answered");
+        expect(whyNotSent("alice", undefined, "union", "union-vote", [propose])).toBe("an action of auth-multi is not what union-vote answered");
     });
-    it("an action whose sender is not the person: no", () => {
-        expect(whyNotSent("alice", "auth-multi", [{ ...propose, sender: "larimerllc" }])).toBe("an action sent by another account is not signed as alice");
+    it("the chain does not name the account's auth service, or there is nothing to send: no", () => {
+        expect(whyNotSent("alice", undefined, "acme", undefined, [propose])).toMatch(/could not be read/);
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [])).toBe("nothing to send");
     });
-    it("the chain does not name the account's auth service: no", () => {
-        expect(whyNotSent("alice", undefined, [propose])).toMatch(/could not be read/);
+});
+
+describe("what is sent as an account the person entered: the direct send", () => {
+    it("the account in use sends what its app asked for, as it is: yes", () => {
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [save, { ...save, service: "tokens", method: "credit" }])).toBeUndefined();
+        expect(whyNotSent("alice", two, "union", "auth-multi", [{ ...save, sender: "union" }])).toBeUndefined();
+    });
+    it("NO STACK IS CONFIRMED (no role entered, or one of somebody else): nothing is signed as another account", () => {
+        expect(whyNotSent("alice", undefined, "shop-2026", "auth-delg", [save])).toBe("no account is entered: nothing is signed as shop-2026");
+        expect(whyNotSent("bob", one, "shop-2026", "auth-delg", [save])).toBe("no account is entered: nothing is signed as shop-2026");
+    });
+    it("an account that is not on the stack the person entered: no", () => {
+        expect(whyNotSent("alice", one, "treasury", "auth-delg", [{ ...save, sender: "treasury" }])).toBe("treasury is not an account you entered");
+    });
+    it("NO MIXING: the account's actions with the person's own, or with another account's, in one send", () => {
+        const mixed = "the actions of one send are not all sent by one account";
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [save, { ...save, sender: "alice" }])).toBe(mixed);
+        expect(whyNotSent("alice", two, "union", "auth-multi", [{ ...save, sender: "union" }, save])).toBe(mixed);
+        // (The person first: the person's own rule would have passed an action of the layer's service.)
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [{ ...propose, service: "auth-delg" }, { ...save, service: "auth-delg" }])).toBe(mixed);
+    });
+    it("AN ACCOUNT BELOW THE TOP OF THE STACK does not send an app's action: it is not the account in use", () => {
+        expect(whyNotSent("alice", two, "shop-2026", "auth-delg", [save])).toBe("an action of profiles is not sent as shop-2026: it is not the account in use");
+    });
+    it("a rung below the top sends only the actions of the auth service of the rung above it: that service's page, or its plugin's answer", () => {
+        const vote = { sender: "shop-2026", service: "auth-multi", method: "approve", data: "07" };
+        // (The union's own page is told the shop, the rung below: what it sends as the shop.)
+        expect(whyNotSent("alice", two, "shop-2026", "auth-delg", [vote])).toBeUndefined();
+        // (The union's plugin answered a proposal for its parent on the stack, the shop, whose own service answered keys.)
+        expect(whyNotSent("alice", two, "union", "auth-multi", [{ ...vote, method: "propose" }])).toBeUndefined();
+        expect(whyNotSent("alice", two, "union", "auth-multi", [{ ...vote, service: "tokens" }])).toBe("an action of tokens is not what auth-multi answered");
+        // (A layer names only the rung it was entered from as the sender of its answer.)
+        const three = actingOf("alice", ["shop-2026", "union", "fund"], ["auth-sig", "auth-delg", "auth-multi", "auth-multi"], ["approve", "approve", "approve"]);
+        expect(whyNotSent("alice", three, "fund", "auth-multi", [vote])).toBe("shop-2026 is not the account fund was entered from");
+    });
+    it("A TOP ENTERED AT VIEW is read as, never signed as: the direct send is refused; at Approve it is sent", () => {
+        const viewed = actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["view"]);
+        expect(whyNotSent("alice", viewed, "shop-2026", "auth-delg", [save])).toBe("shop-2026 may be viewed, not acted for");
+        expect(whyNotSent("alice", actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["propose"]), "shop-2026", "auth-delg", [save])).toBe("shop-2026 may be proposed for, not acted for");
+        // (No level kept, a word that is no level, or not one for each rung: nothing is signed as it.)
+        for (const levels of [undefined, ["owner"], ["approve", "approve"], []]) expect(whyNotSent("alice", actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], levels), "shop-2026", "auth-delg", [save]), JSON.stringify(levels)).toBe("shop-2026 was not confirmed at a level that acts for it");
+        expect(whyNotSent("alice", one, "shop-2026", "auth-delg", [save])).toBeUndefined();
+    });
+    it("A VIEW-LEVEL RUNG ON THE WAY refuses every send from it and from above it; a view-level rung ABOVE the sender does not", () => {
+        const vote = { sender: "shop-2026", service: "auth-multi", method: "approve", data: "07" };
+        const auth = ["auth-sig", "auth-delg", "auth-multi", "auth-multi"];
+        const stack = ["shop-2026", "union", "fund"];
+        // (The middle rung was entered at View: the top, reached through it, is not signed as; nor is the middle itself.)
+        const middle = actingOf("alice", stack, auth, ["approve", "view", "approve"]);
+        expect(whyNotSent("alice", middle, "fund", "auth-multi", [{ ...save, sender: "fund" }])).toBe("union may be viewed, not acted for");
+        expect(whyNotSent("alice", middle, "fund", "auth-multi", [{ ...vote, sender: "union" }])).toBe("union may be viewed, not acted for");
+        // (The first rung at View: the layer's action sent by it, the rung below the union, is refused.)
+        const first = actingOf("alice", stack, auth, ["view", "approve", "approve"]);
+        expect(whyNotSent("alice", first, "union", "auth-multi", [vote])).toBe("shop-2026 may be viewed, not acted for");
+        expect(whyNotSent("alice", first, "shop-2026", "auth-delg", [vote])).toBe("shop-2026 may be viewed, not acted for");
+        // (Only the rungs from the person up to the sender count: the shop sends the union's action though the fund above is viewed.)
+        const above = actingOf("alice", stack, auth, ["approve", "approve", "view"]);
+        expect(whyNotSent("alice", above, "union", "auth-multi", [vote])).toBeUndefined();
+        expect(whyNotSent("alice", above, "fund", "auth-multi", [{ ...save, sender: "fund" }])).toBe("fund may be viewed, not acted for");
+    });
+    it("THE PERSON'S OWN SEND (a proposal) asks no level of any rung: as it was", () => {
+        const viewed = actingOf("alice", ["acme"], ["auth-sig", "auth-multi"], ["view"]);
+        expect(whyNotSent("alice", viewed, "acme", "auth-multi", [propose])).toBeUndefined();
+        expect(whyNotSent("alice", viewed, "acme", "auth-multi", [{ ...propose, service: "tokens" }])).toBe("an action of tokens is not what auth-multi answered");
+    });
+    it("the account's sign-in service is not the one read when it was entered: no", () => {
+        const changed = "the sign-in service of shop-2026 is not the one it was entered with";
+        expect(whyNotSent("alice", one, "shop-2026", "auth-any", [save])).toBe(changed);
+        expect(whyNotSent("alice", two, "union", "union-vote", [{ ...save, service: "union-vote" }])).toBe("the sign-in service of union is not the one it was entered with");
+    });
+});
+
+describe("the door where a send of the dock's leaves", () => {
+    const named: Leaving = { sender: "shop-2026", actions: [{ service: "profiles", method: "setProfile", data: Uint8Array.of(1) }, { service: "tokens", method: "credit", data: Uint8Array.of() }] };
+    const number = { account: accountNumber, method: methodNumber };
+    const signed = (actions: { sender: string; service: string; method: string; data: Uint8Array }[]) => packSignedTransaction(packTransaction(actions, undefined, [{ service: accountNumber("verify-sig") as bigint, data: Uint8Array.of(9) }]), [Uint8Array.of(7)]);
+    const leaves = (actions: { sender: string; service: string; method: string; data: Uint8Array }[]) => {
+        const bytes = signed(actions);
+        return whyNotLeaving(named, () => actionsOf(transactionOfSigned(bytes)), number);
+    };
+    const made = named.actions.map((a) => ({ sender: named.sender, ...a }));
+    it("exactly the actions the send named, each sent by its one sender: it leaves", () => {
+        expect(leaves(made)).toBeUndefined();
+    });
+    it("AN ACTION SENT BY ANOTHER ACCOUNT (the person's, where the account's was named; the account's, where the person's was): not sent", () => {
+        expect(leaves(made.map((a) => ({ ...a, sender: "alice" })))).toMatch(/action 0 is not sent by shop-2026/);
+        expect(leaves([made[0], { ...made[1], sender: "alice" }])).toMatch(/action 1 is not sent by shop-2026/);
+        const asPerson: Leaving = { ...named, sender: "alice" };
+        const bytes = signed(made);
+        expect(whyNotLeaving(asPerson, () => actionsOf(transactionOfSigned(bytes)), number)).toMatch(/action 0 is not sent by alice/);
+    });
+    it("an action added, left out, re-addressed or changed on the way: not sent", () => {
+        expect(leaves([...made, { ...made[0], service: "tokens", method: "transfer" }])).toMatch(/3 action\(s\), not 2/);
+        expect(leaves([made[0]])).toMatch(/1 action\(s\), not 2/);
+        expect(leaves([made[1], made[0]])).toMatch(/action 0 is not profiles::setProfile/);
+        expect(leaves([{ ...made[0], method: "setAvatar" }, made[1]])).toMatch(/action 0 is not profiles::setProfile/);
+        expect(leaves([{ ...made[0], data: Uint8Array.of(2) }, made[1]])).toMatch(/action 0 has other contents/);
+        expect(leaves([made[0], { ...made[1], data: Uint8Array.of(0) }])).toMatch(/action 1 has other contents/);
+    });
+    it("bytes that are not one signed transaction: not sent", () => {
+        expect(whyNotLeaving(named, () => actionsOf(transactionOfSigned(Uint8Array.of(1, 2, 3))), number)).toMatch(/could not be read/);
     });
 });
 
 describe("what crosses is read strictly", () => {
     it("actions: names, a method, hex; none, too many, or anything else is not actions", () => {
-        expect(actionsOf([propose])).toEqual([propose]);
-        expect(actionsOf([])).toBeUndefined();
-        expect(actionsOf([{ ...propose, data: "0A" }])).toBeUndefined();
-        expect(actionsOf([{ ...propose, service: "Not A Name" }])).toBeUndefined();
-        expect(actionsOf(Array.from({ length: 17 }, () => propose))).toBeUndefined();
-        expect(actionsOf("x")).toBeUndefined();
+        expect(wireActionsOf([propose])).toEqual([propose]);
+        expect(wireActionsOf([])).toBeUndefined();
+        expect(wireActionsOf([{ ...propose, data: "0A" }])).toBeUndefined();
+        expect(wireActionsOf([{ ...propose, service: "Not A Name" }])).toBeUndefined();
+        expect(wireActionsOf(Array.from({ length: 17 }, () => propose))).toBeUndefined();
+        expect(wireActionsOf("x")).toBeUndefined();
     });
     it("said: hex bytes or none", () => {
         expect(saidOf("0aff")).toEqual(Uint8Array.from([10, 255]));

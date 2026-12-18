@@ -151,6 +151,73 @@ mod tests {
         );
     }
 
+    /// A chain on which each account has its own auth service.
+    #[derive(Default)]
+    struct Chain {
+        claims: Vec<(String, String)>,
+        proofs: Vec<(String, String, Option<String>)>,
+    }
+
+    impl Asks for Chain {
+        type Claim = String;
+        type Proof = String;
+        type Error = String;
+
+        fn auth_service(&mut self, user: &str) -> Result<String, String> {
+            match user {
+                "alice" => Ok("auth-sig".to_string()),
+                "shop-2026" => Ok("auth-delg".to_string()),
+                other => Err(format!("no account {other}")),
+            }
+        }
+
+        fn claim(&mut self, auth_service: &str, user: &str) -> Result<Option<String>, String> {
+            self.claims
+                .push((auth_service.to_string(), user.to_string()));
+            Ok(Some(format!("{auth_service}'s claim for {user}")))
+        }
+
+        fn proof(
+            &mut self,
+            auth_service: &str,
+            user: &str,
+            _tx_hash: &[u8; 32],
+            claim: Option<&String>,
+        ) -> Result<Option<String>, String> {
+            self.proofs
+                .push((auth_service.to_string(), user.to_string(), claim.cloned()));
+            Ok(Some("signed".to_string()))
+        }
+    }
+
+    /// THE FAULT: the claim or the proof of a transaction sent as an owned
+    /// account asked of another service than THE SENDER'S OWN (the
+    /// person's, say): the chain asks the sender's auth service whether
+    /// the transaction's claims are enough, so the claim must be the one
+    /// that service's plugin names for the sender.
+    #[test]
+    fn the_claim_and_the_proof_are_asked_of_the_senders_own_auth_service() {
+        let mut chain = Chain::default();
+        let auth = UserAuth::of(&mut chain, "shop-2026").unwrap();
+        assert_eq!(
+            auth.claim(),
+            Some(&"auth-delg's claim for shop-2026".to_string())
+        );
+        auth.proof(&mut chain, &[7; 32]).unwrap();
+        assert_eq!(
+            chain.claims,
+            [("auth-delg".to_string(), "shop-2026".to_string())]
+        );
+        assert_eq!(
+            chain.proofs,
+            [(
+                "auth-delg".to_string(),
+                "shop-2026".to_string(),
+                Some("auth-delg's claim for shop-2026".to_string())
+            )]
+        );
+    }
+
     /// THE FAULT: a failed read of the account passed over, and a claim or
     /// a proof asked of no service.
     #[test]

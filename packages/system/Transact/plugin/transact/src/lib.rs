@@ -77,6 +77,17 @@ fn validate_action_name(action_name: &str) -> Result<(), HostTypes::Error> {
     Err(InvalidActionName(action_name).into())
 }
 
+// WHO "THE SIGNED-IN USER" IS HERE is the host's answer (`host:accounts`),
+// asked when the transaction is opened and held to at every step
+// (`OpenTx`). It is the person, with one exception that is the host's
+// alone to make: in the dock's own send as an account the person entered
+// in Home (an account they own), the supervisor answers THAT account to
+// this plugin for the one call (Supervisor host/acting.ts `legacySaid`,
+// after host/roles-wire.ts `whyNotSent`). Every action is then that
+// account's, and the claim and proof are asked of that account's own auth
+// service (`make_transaction`). Nothing an app's plugin says here can name
+// a sender: `add-action-to-transaction` takes none.
+// (These old-style plugins are to be replaced; no more is built on this.)
 fn get_action_sender(service: &str, method: &str) -> Result<String, HostTypes::Error> {
     if OpenTx::publication_started() {
         return Err(PrePublishHook("cannot add actions during publication callbacks").into());

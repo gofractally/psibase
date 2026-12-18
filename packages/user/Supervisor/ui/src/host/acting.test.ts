@@ -52,6 +52,14 @@ describe("who an app's plugin is told it runs as, while a role is in use", () =>
         expect(actingOf("alice", [], ["auth-sig"])).toBeUndefined();
         expect(actingOf("alice", undefined, [])).toBeUndefined();
     });
+    it("the level each rung was confirmed at is kept with the role, read strictly: one for each rung, or none at all", () => {
+        expect(actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "view"])?.levels).toEqual(["approve", "view"]);
+        // (A word that is no level is none; a list that is not one for each rung is no list.)
+        expect(actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve", "owner"])?.levels).toEqual(["approve", undefined]);
+        expect(actingOf("alice", ["shop-2026", "union"], ["auth-sig", "auth-delg", "auth-multi"], ["approve"])?.levels).toEqual([undefined, undefined]);
+        expect(actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"], ["approve", "approve"])?.levels).toEqual([undefined]);
+        expect(actingOf("alice", ["shop-2026"], ["auth-sig", "auth-delg"])?.levels).toEqual([undefined]);
+    });
     it("a host for a role is another host than the person's", () => {
         expect(hostKey("alice", undefined)).toBe("alice");
         expect(hostKey("alice", "larimerllc")).not.toBe(hostKey("alice", undefined));
@@ -94,6 +102,18 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
         expect(legacySaid("host", told, "api", "get-current-user")).toEqual({ do: "run" });
         // (The transaction's own machinery asks who signs: the person; a captured transaction is stopped before that.)
         expect(legacySaid("transact", told, "api", "get-current-user")).toEqual({ do: "run" });
+    });
+    it("THE DOCK'S OWN SEND AS AN ACCOUNT THE PERSON ENTERED: the transaction's own plugin, and no other caller, is answered that account", () => {
+        expect(legacySaid("transact", undefined, "api", "get-current-user", "shop-2026")).toEqual({ do: "answer", value: "shop-2026" });
+        // (Whose token a request bears, and the supervisor's own reads, stay the person's in that call too.)
+        expect(legacySaid("host", undefined, "api", "get-current-user", "shop-2026")).toEqual({ do: "run" });
+        expect(legacySaid("supervisor", undefined, "api", "get-current-user", "shop-2026")).toEqual({ do: "run" });
+        // (An auth plugin asked for the claim in that call is not told anybody: it is handed the account by name.)
+        expect(legacySaid("auth-delg", undefined, "api", "get-current-user", "shop-2026")).toEqual({ do: "run" });
+        // (Only who is signed in: nothing of the person's session is changed or listed under the account's name.)
+        expect(legacySaid("transact", undefined, "active-app", "get-connected-accounts", "shop-2026")).toEqual({ do: "run" });
+        // (No such send: the person, as ever, whatever the page of the call is told.)
+        expect(legacySaid("transact", told, "api", "get-current-user", undefined)).toEqual({ do: "run" });
     });
     it("no role for this call: the accounts plugin answers as ever", () => {
         expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });
