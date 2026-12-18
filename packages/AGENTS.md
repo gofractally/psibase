@@ -1,3 +1,7 @@
+# Psibase Dev
+
+These are internal design principles for the Psibase development team. Third-party developers may follow them, but are not required to.
+
 ## Principles
 
 1. **The client plugin's API is the UI.** Everything that is data model, storage, permission,
@@ -25,5 +29,11 @@
    popups or `localStorage` in a client plugin or its interface.
 
 ## Security Concerns
+
+*To be filled in.*
+
+# Third-Party Developers
+
+This section is for external developers cloning the model repo.
 
 *To be filled in.*
