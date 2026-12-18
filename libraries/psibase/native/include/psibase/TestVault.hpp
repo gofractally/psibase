@@ -1,0 +1,135 @@
+#pragma once
+
+// The vault of a C++ test node (`psinode --insecure-test-mode`) and of the
+// C++ tester: what the host function `vault` asks while this node has no
+// vault of its own.
+//
+// It stands in for the Rust node's vault (rust/node/psinode-vault) in the
+// one state a test node's vault is in: unlocked for development, by nobody's
+// passkey. It answers every method with that vault's replies and sentences,
+// and makes every key, MAC and signature by that vault's derivations (the
+// vectors of its tests are held in TestVaultTests.cpp), so that a service
+// sees no difference.
+//
+// What it is NOT:
+//  - It keeps nothing secret. Its master key is made from a value every
+//    build has; the arithmetic is not constant-time. It must never be given
+//    to a node that is not a test node: who constructs one decides that
+//    (psinode: only after the refusals of psibase/testMode.hpp).
+//  - NO FILE STAYS. Keys' epochs, secrets and grants are in memory: a node
+//    that is started again has the same keys at epoch 0 (the master key is
+//    the same) and no secret. The Rust node's test vault keeps a file.
+//  - It has no passkeys: `unlock` is refused, a vault that was locked stays
+//    locked until the node is started again, and keys are neither taken in
+//    nor given out (`import`, `export`).
+
+#include <psibase/vault.hpp>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace psibase
+{
+   namespace test_vault
+   {
+      using Bytes32 = std::array<unsigned char, 32>;
+
+      // What a test node's vault is made from (psinode-vault,
+      // INSECURE_TEST_SECRET): 30 characters and two zero bytes.
+      inline constexpr std::string_view insecureTestSecret{"psinode insecure test mode v1.\0\0",
+                                                           32};
+      // What the tester's vault is made from (psitest-rs, chain.rs)
+      inline constexpr std::string_view testerSecret{"psitest vault unlock secret v1.\0", 32};
+
+      // HKDF-SHA256 (RFC 5869)
+      void    hkdf(std::span<const unsigned char> ikm,
+                   std::span<const unsigned char> salt,
+                   std::span<const unsigned char> info,
+                   std::span<unsigned char>       out);
+      Bytes32 hmac(std::span<const unsigned char> key, std::span<const unsigned char> data);
+
+      // A P-256 private key from `ikm`: HKDF with `info` and one more byte,
+      // a counter from 0, until the 32 bytes are a scalar of the curve
+      // (psinode-vault, derive_key).
+      Bytes32 deriveKey(std::span<const unsigned char> ikm, std::string_view info);
+      // Its public key as DER (SubjectPublicKeyInfo, 91 bytes)
+      std::vector<char> spkiOf(const Bytes32& key);
+      // r and s of a SHA-256 digest, s in the lower half, deterministic
+      // (RFC 6979)
+      std::vector<char> signDigest(const Bytes32& key, std::span<const unsigned char> digest);
+
+      // A name in the vault: `<owner>.<name>`, lower-case letters, digits,
+      // `-` and `.`, at most 64 characters
+      bool validLabel(std::string_view label);
+   }  // namespace test_vault
+
+   class TestVault
+   {
+     public:
+      // The master key: HKDF-SHA256(secret, info = "psibase C++ node
+      // development vault master v1"). (The Rust node's is random for each
+      // vault file; there is no file here to keep one in.)
+      explicit TestVault(std::string_view secret = test_vault::insecureTestSecret);
+      ~TestVault();
+
+      // The host function: `caller` (a node-local service's account) asks.
+      // A service names what is its own: `<caller>.` is put before `name`.
+      // `admin` (the caller is x-admin): the admin methods too, with whole
+      // labels. Never throws for what is asked: the reply says why not.
+      VaultReply handle(std::string_view caller, bool admin, const VaultRequest& request);
+
+      bool unlocked() const { return _unlocked; }
+
+      // A secret set with no admin (the tester's `testerVaultSecret`). An
+      // empty value takes the secret away. Nothing: done; else why not.
+      std::optional<std::string> setSecretForDevelopment(std::string_view      label,
+                                                         std::span<const char> value);
+
+      // For a test of a grant's life: every grant is `by` older
+      void ageGrants(std::chrono::seconds by);
+
+     private:
+      struct KeyEntry
+      {
+         std::uint32_t epoch    = 0;
+         bool          prepared = false;
+      };
+      struct Grant
+      {
+         std::string                           label;
+         std::string                           purpose;
+         test_vault::Bytes32                   binding;
+         std::chrono::steady_clock::time_point made;
+      };
+      struct Refusal
+      {
+         std::string text;
+      };
+
+      VaultReply          step(std::string_view caller, bool admin, const VaultRequest& request);
+      void                needUnlocked() const;
+      void                ensureKey(const std::string& label);
+      const KeyEntry&     entry(const std::string& label) const;
+      std::uint32_t       epochFor(const std::string& label, std::optional<std::uint32_t> e) const;
+      test_vault::Bytes32 derived(const std::string& label, std::uint32_t epoch) const;
+      std::vector<char>   spki(const std::string& label, std::optional<std::uint32_t> epoch) const;
+      std::vector<char>   sign(const std::string&           label,
+                               std::optional<std::uint32_t> epoch,
+                               std::span<const char>        digest) const;
+      void                putSecret(const std::string& label, std::span<const char> value);
+      std::string         state() const;
+
+      test_vault::Bytes32                      _master;
+      bool                                     _unlocked = true;
+      std::map<std::string, KeyEntry>          _keys;
+      std::map<std::string, std::vector<char>> _secrets;
+      std::vector<Grant>                       _grants;
+   };
+}  // namespace psibase
