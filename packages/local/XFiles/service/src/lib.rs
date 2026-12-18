@@ -2190,7 +2190,7 @@ pub mod service {
 
     // ---- statements --------------------------------------------------------
 
-    fn signed(config: &Config, mut statement: wire::Statement) -> Option<HttpReply> {
+    fn signed(mut statement: wire::Statement) -> Option<HttpReply> {
         statement.charge = wire::charge_of(&statement);
         let Some(host_signature) = vault::sign(vault::HOST, &vault::Statement::Month(&statement))
         else {
@@ -2242,44 +2242,8 @@ pub mod service {
             let row = usage(who, now);
             let prices = my_row(config.account).unwrap_or_default();
             let root = stored_ack(who);
-            return signed(
-                &config,
-                wire::Statement {
-                    closed: false,
-                    bytes: row.bytes,
-                    blocks: row.blocks,
-                    byte_ms: row.byte_ms,
-                    bytes_in: row.bytes_in,
-                    bytes_out: row.bytes_out,
-                    public_out: row.public_out,
-                    relay_bytes: row.relay_bytes,
-                    requests: row.requests,
-                    storage_price: prices.storage_price,
-                    net_price: prices.net_price,
-                    cpu_price: prices.cpu_price,
-                    block: head(now).map_or(0, |h| h.block),
-                    root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
-                    root_hash: root.as_ref().map_or(Vec::new(), |a| {
-                        wire::sha256(&psio::to_pssz(&a.root)).to_vec()
-                    }),
-                    grace: owed(&row).grace,
-                    balance: owed(&row).balance,
-                    unlimited: owed(&row).unlimited,
-                    owed: owed(&row).owed,
-                    ..base
-                },
-            );
-        }
-        let Some(row) = PeriodTable::read()
-            .get_index_pk()
-            .get(&(who.account, who.app, period))
-        else {
-            return text(404, "nothing of yours was kept here in that month");
-        };
-        signed(
-            &config,
-            wire::Statement {
-                closed: true,
+            return signed(wire::Statement {
+                closed: false,
                 bytes: row.bytes,
                 blocks: row.blocks,
                 byte_ms: row.byte_ms,
@@ -2288,16 +2252,46 @@ pub mod service {
                 public_out: row.public_out,
                 relay_bytes: row.relay_bytes,
                 requests: row.requests,
-                storage_price: row.storage_price,
-                net_price: row.net_price,
-                cpu_price: row.cpu_price,
-                block: row.block,
-                root_sequence: row.root_sequence,
-                root_hash: row.root_hash,
-                grace: row.grace,
+                storage_price: prices.storage_price,
+                net_price: prices.net_price,
+                cpu_price: prices.cpu_price,
+                block: head(now).map_or(0, |h| h.block),
+                root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
+                root_hash: root.as_ref().map_or(Vec::new(), |a| {
+                    wire::sha256(&psio::to_pssz(&a.root)).to_vec()
+                }),
+                grace: owed(&row).grace,
+                balance: owed(&row).balance,
+                unlimited: owed(&row).unlimited,
+                owed: owed(&row).owed,
                 ..base
-            },
-        )
+            });
+        }
+        let Some(row) = PeriodTable::read()
+            .get_index_pk()
+            .get(&(who.account, who.app, period))
+        else {
+            return text(404, "nothing of yours was kept here in that month");
+        };
+        signed(wire::Statement {
+            closed: true,
+            bytes: row.bytes,
+            blocks: row.blocks,
+            byte_ms: row.byte_ms,
+            bytes_in: row.bytes_in,
+            bytes_out: row.bytes_out,
+            public_out: row.public_out,
+            relay_bytes: row.relay_bytes,
+            requests: row.requests,
+            storage_price: row.storage_price,
+            net_price: row.net_price,
+            cpu_price: row.cpu_price,
+            block: row.block,
+            root_sequence: row.root_sequence,
+            root_hash: row.root_hash,
+            grace: row.grace,
+            ..base
+        })
     }
 
     fn serve_statements(who: &Who, now: u64) -> Option<HttpReply> {
