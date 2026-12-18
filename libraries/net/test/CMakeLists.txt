@@ -144,8 +144,27 @@ add_test(
     COMMAND test_consensus "[snapshot]"
 )
 
+# Every case that no entry above names by its tag: the cases with another
+# tag and the cases with none. A case is run by ctest whatever its tag is;
+# a tag that gets an entry of its own is added to this list. (The hidden
+# cases, [.record-cost] and [.record-full-disk], stay hidden: a filter of
+# exclusions alone does not select them.)
+set(TEST_CONSENSUS_TAGS_WITH_AN_ENTRY
+    combined cft bft parts deltas delta-attest producer-message keyed-change
+    consensus-change snapshot-tools candidate-key relay-line record snapshot)
+set(TEST_CONSENSUS_REST "")
+foreach(tag IN LISTS TEST_CONSENSUS_TAGS_WITH_AN_ENTRY)
+    string(APPEND TEST_CONSENSUS_REST "~[${tag}]")
+endforeach()
+add_test(
+    NAME test_consensus-rest
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "${TEST_CONSENSUS_REST}"
+)
+
 set_tests_properties(
     test_consensus test_consensus-cft test_consensus-bft test_consensus-record
+    test_consensus-rest
     PROPERTIES TIMEOUT 900
 )
 
