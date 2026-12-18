@@ -236,7 +236,9 @@ pub fn check_method_number(
     seen: &mut IndexMap<u64, Ident>,
 ) {
     let name = &f.sig.ident;
-    let number = method_number(&name.to_string());
+    // A raw identifier (`r#type`) is the name without its escape, as in
+    // the schema.
+    let number = method_number(name.to_string().trim_start_matches("r#"));
     if number == 0 {
         abort!(
             name,

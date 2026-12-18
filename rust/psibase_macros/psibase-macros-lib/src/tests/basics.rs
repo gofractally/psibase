@@ -119,6 +119,30 @@ mod tests {
         let _after = service_macro_impl(quote! {}, before, &method_number);
     }
 
+    #[test]
+    #[should_panic]
+    // A raw identifier is numbered by its name without the escape: the
+    // events `r#type` and `kind` are both four letters to the stand-in
+    // coder, which `r#type` with its escape would not be.
+    fn test_a_raw_identifier_is_numbered_without_its_escape() {
+        use quote::quote;
+
+        let before = quote! {
+            mod service {
+                #[action]
+                fn add(a: i32, b: i32) -> i32 {
+                    a + b
+                }
+                #[event(history)]
+                fn r#type(a: i32) {}
+                #[event(history)]
+                fn kind(a: i32) {}
+            }
+        };
+
+        let _after = service_macro_impl(quote! {}, before, &method_number);
+    }
+
     /// A stand-in coder for which `nothing` is no name.
     fn no_number_for_nothing(name: &str) -> u64 {
         if name == "nothing" {
