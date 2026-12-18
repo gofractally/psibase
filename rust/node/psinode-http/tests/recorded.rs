@@ -45,7 +45,26 @@ const KNOWN: &[(&str, &str)] = &[
         "x-packages GET /graphql",
         "the schema: a node-local package is named by the IPFS handle of its file \
          (`handle`); the recording's node named it by the file's `sha256`",
+    ), // The long names coding: `auth-delegate` and `virtual-server` are
+    // account names now (13 and 14 characters), so a request at their host
+    // is answered as for any service of a node without a chain. The
+    // recording is of a C++ node from before, for which they were no
+    // account's host. They go when the file is recorded again
+    // (`live/http_diff.py --record-unbooted`, which needs a C++ node).
+    (
+        "auth-delegate /",
+        "auth-delegate is an account name under the long names coding; \
+         the recording's node took it for no account's host",
     ),
+    ("auth-delegate /nosuchfile.txt", "as above"),
+    ("auth-delegate GET /graphql", "as above"),
+    ("auth-delegate POST /graphql __typename", "as above"),
+    ("auth-delegate /action_templates", "as above"),
+    ("virtual-server /", "as above"),
+    ("virtual-server /nosuchfile.txt", "as above"),
+    ("virtual-server GET /graphql", "as above"),
+    ("virtual-server POST /graphql __typename", "as above"),
+    ("virtual-server /action_templates", "as above"),
 ];
 
 /// Whether a recorded exchange is a file of the build's own x-admin package:
