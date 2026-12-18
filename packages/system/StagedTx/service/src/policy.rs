@@ -64,7 +64,7 @@ fn is_reject_sys(
 
 type CheckFn = fn(&ServiceCaller, AccountNumber, Vec<AccountNumber>, Option<ServiceMethod>) -> bool;
 
-/// A single account in the method-wiped delegation graph that still needs
+/// A single account in the delegation graph that still needs
 /// delegate-based resolution: its auth service and the deduplicated set of
 /// accounts it delegates authority to.
 struct Delegation {
@@ -88,9 +88,10 @@ fn deduped_delegations(
 /// so it ends as `responders ∪ authorized` — the set of accounts that can act as
 /// authorizers for whoever delegates to them.
 ///
-/// Every account here is queried and checked with the method wiped (`None`),
-/// because staged-tx drops the method as authority propagates down the chain;
-/// the originating, method-bearing account is handled separately by the caller.
+/// Every account here is queried and checked WITH THE METHOD of the
+/// originating action (gofractally/psibase#2593): an auth service that has two
+/// thresholds of its own tells them by the action, wherever along the chain it
+/// is asked. The originating account is handled separately by the caller.
 ///
 /// The graph is explored top-down while authority is resolved bottom-up. Several
 /// optimizations keep the number of (cross-service) auth queries small:
@@ -112,6 +113,7 @@ fn deduped_delegations(
 fn resolve_authorizations(
     seeds: &HashSet<AccountNumber>,
     backed: &mut HashSet<AccountNumber>,
+    method: Option<ServiceMethod>,
     check_fn: CheckFn,
 ) {
     enum Frame {
@@ -154,12 +156,12 @@ fn resolve_authorizations(
 
         // Short-circuit: already authorized by the backed accounts, so its
         // delegates can't change that and we never even fetch them.
-        if check_fn(&caller, account, backed.iter().copied().collect(), None) {
+        if check_fn(&caller, account, backed.iter().copied().collect(), method) {
             backed.insert(account);
             continue;
         }
 
-        let delegates = deduped_delegations(&caller, account, None);
+        let delegates = deduped_delegations(&caller, account, method);
         if delegates.is_empty() {
             // A leaf the backed accounts don't satisfy can never be authorized.
             failed.insert(account);
@@ -194,7 +196,7 @@ fn resolve_authorizations(
                 &caller,
                 delegation.account,
                 backed.iter().copied().collect(),
-                None,
+                method,
             ) {
                 backed.insert(delegation.account);
                 changed = true;
@@ -219,13 +221,11 @@ fn resolve_authorizations(
 /// accounts satisfy its auth service. Otherwise authority is derived from the
 /// delegated accounts that are themselves authorized.
 ///
-/// The requested `method` is only applied to the originating `user`; every
-/// account reached through a delegation is checked with the method wiped. Since
-/// nothing delegates *to* the originating invocation (delegate edges always lead
-/// to method-wiped nodes), `user` is the single special node: it is resolved
-/// here directly, while [`resolve_authorizations`] handles the uniform,
-/// method-wiped remainder of the graph. A method-wiped `user` reached through a
-/// delegation cycle is therefore resolved independently of this check.
+/// The requested `method` is put to `user` and to every account reached through
+/// a delegation alike. `user` is resolved here directly, while
+/// [`resolve_authorizations`] handles the remainder of the graph; a `user`
+/// reached again through a delegation cycle is resolved there independently of
+/// this check.
 fn check_delegation_auth(
     user: AccountNumber,
     method: ServiceMethod,
@@ -255,9 +255,9 @@ fn check_delegation_auth(
     }
 
     // Otherwise authority must flow up from `user`'s delegates. Resolve them (and
-    // the rest of the graph) with the method wiped, then re-check `user` against
-    // the requested method with whichever accounts came out backed.
-    resolve_authorizations(&delegates, &mut backed, check_fn);
+    // the rest of the graph) for the same method, then re-check `user` with
+    // whichever accounts came out backed.
+    resolve_authorizations(&delegates, &mut backed, method, check_fn);
     check_fn(&caller, user, backed.iter().copied().collect(), method)
 }
 
