@@ -78,6 +78,13 @@ export function App() {
         const wake = setTimeout(() => void hooks.tick(), Math.max(0, (next - hooks.now()) * 1000) + 200);
         return () => clearTimeout(wake);
     }, [next]);
+    // An order seen past its time (the page opened after it, or its cancel did not leave): one call, in which the
+    // plugin sends what the person permitted. A browser signs what a page's own call accounts for, and nothing a
+    // plugin starts by itself. It follows what is shown; it is no timer.
+    const due = orders.filter((o) => o.auto === "DUE").map((o) => String(o.id)).join(" ");
+    useEffect(() => {
+        if (due) void hooks.tick();
+    }, [due]);
 
     // A market just made is shown as soon as the list has it.
     useEffect(() => {

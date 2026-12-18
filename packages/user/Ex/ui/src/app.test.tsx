@@ -90,6 +90,34 @@ describe("the page", () => {
         await act(async () => when("9102").click());
         expect((doc.querySelector("#e-then") as HTMLSelectElement).value).toBe("ask");
     });
+    it("an order seen past its time is handed to the plugin in the page's own call, once, and on no timer", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            // (the dummy's order 9107 is cancelled 2 s from now; 9101 asks 3 s from now)
+            const doc = await page("show=expiring");
+            const { hooks } = await import("#hooks");
+            const tick = vi.spyOn(hooks, "tick");
+            const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`);
+            // The page's one wake-up, at the earliest time: the order with the permission goes.
+            await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+            expect([tick.mock.calls.length, when("9107"), when("9101")?.textContent?.slice(0, 7)]).toEqual([1, null, "asks at"]);
+            // The next one: the other order is past its time, and the row asks. Seeing it due, the page calls once more.
+            await act(async () => void (await vi.advanceTimersByTimeAsync(1_300)));
+            expect(when("9101")?.textContent).toBe("Expired: cancel?");
+            expect(tick.mock.calls.length).toBe(3);
+            // Once for what it saw: not again when the orders change otherwise, and never by itself.
+            await act(async () => {
+                const cancelled = hooks.cancel(9110n);
+                await vi.advanceTimersByTimeAsync(1_000);
+                await cancelled;
+            });
+            expect([when("9110"), when("9101")?.textContent, tick.mock.calls.length]).toEqual([null, "Expired: cancel?", 3]);
+            await act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
+            expect(tick.mock.calls.length).toBe(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
         const doc = await page("stage2=on");
         expect(doc.querySelector("#exp-does")).toBeNull();
