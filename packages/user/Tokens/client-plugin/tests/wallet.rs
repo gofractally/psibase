@@ -3303,6 +3303,7 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
     let history = r#"{"data":{"history":{"edges":[
       {"cursor":"7669584326409289730","node":{"seq":"7669584326409289730","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"to":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob","waited":null}}},
       {"cursor":"7669584326409289729","node":{"seq":"7669584326409289729","transfer":null}},
+      {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"vserver","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"vserver","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"vserver","waited":null}}},
       {"cursor":"7669584322114322432","node":{"seq":"7669584322114322432","transfer":{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"exchange","beneficiary":"alice","kind":16,"tag":"0"},"amount":"1250000","flags":0,"memo":"to trade","by":"alice","waited":null}}}
     ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"headBlock":40}}"#;
     let read = |request: u64,
@@ -3344,14 +3345,15 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
         );
         (query, psio::from_pssz(&reply.body).unwrap())
     };
-    // Of every token at once, newest first; the user's own fuel use is
-    // left out unless asked for: by naming the billing service and the
-    // kind it holds fuel under, which the token service knows nothing of.
+    // Of every token at once, newest first. THE SERVICE IS ASKED WITH NO
+    // FILTER; what the billing service did by itself with the user's own
+    // fuel (the third entry of the page) is left out of the page read,
+    // unless it is asked for.
     let (query, rows) = read(960, None, false);
     assert!(
-        query.contains(
-            "history(user: \"alice\", last: 10, withoutTrustee: \"vserver\", withoutKind: 31)"
-        ) && !query.contains("tokenId:"),
+        query.contains("history(user: \"alice\", last: 10)")
+            && !query.contains("tokenId:")
+            && !query.contains("without"),
         "{query}"
     );
     let said: Vec<(&str, &str, &str, &str)> = rows
@@ -3407,11 +3409,15 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             (7669584322114322432, "7669584322114322432")
         ]
     );
-    let (query, _) = read(961, None, true);
+    let (query, with_fuel) = read(961, None, true);
     assert!(
         query.contains("history(user: \"alice\", last: 10)") && !query.contains("without"),
         "{query}"
     );
+    assert_eq!(with_fuel.edges.len(), 3, "the fuel's own use is there");
+    // (A page that shows fewer rows than it has goes on from the last
+    // entry the service read; this one is the last.)
+    assert!(!rows.page_info.has_next_page);
     // One account's, of every token: the rows of the page that touch it.
     let (query, rows) = read(
         962,
@@ -3428,8 +3434,8 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
     );
     let (_, rows) = read(963, Some(api::Address::own("alice")), false);
     assert_eq!(rows.edges.len(), 2);
-    // One account's, of ONE token: asked of the service by the account's
-    // address (its index of addresses), with the user's session.
+    // One account's, of ONE token: the user's history of that token is
+    // asked, with the user's session (the view keeps the address's rows).
     broker::request(
         plugin,
         VIEW,
@@ -3450,11 +3456,15 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             .body,
     )
     .unwrap();
-    assert!(query.contains(r#"history(address: {trustee: "exchange", beneficiary: "alice", kind: 16, tag: "0"}, user: "alice", last: 10, tokenId: 1)"#), "{query}");
+    assert!(
+        query.contains(r#"history(user: "alice", last: 10, tokenId: 1)"#)
+            && !query.contains("address"),
+        "{query}"
+    );
     // WHAT THE SERVICE REFUSES IS REFUSED: no other query is made in its
     // place.
     let refusal = psibase_client_plugin::stamp::Stamped {
-        body: br#"{"errors":[{"message":"permission denied: an account's activity is told to its trustee and to its beneficiary; `user` has to be one of the two"}]}"#
+        body: br#"{"errors":[{"message":"permission denied: 'alice' must authorize your app to make this query."}]}"#
             .to_vec(),
         block: None,
     };

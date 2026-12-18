@@ -43,10 +43,10 @@ mod types;
 pub const MAX_IDS: usize = 100;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
-/// THE MOST INDEX ENTRIES ONE REQUEST OF HISTORY READS while it looks for
-/// entries that pass a filter (`address`, `withoutTrustee`): a page may
-/// then be short, or empty, with more to follow from its `endCursor`.
-/// Without a filter a page costs exactly its rows.
+/// THE MOST INDEX ENTRIES ONE CALL OF `transfersIn` READS while it leaves
+/// out a party's entries that are no transfers: a page may then be
+/// short, with more to follow from its `last`. A page of `history` or
+/// `tokenHistory` costs exactly its rows: they take no filter.
 pub const SCAN_BUDGET: usize = 512;
 
 /// The header the node puts on a request it hands on from another app's
@@ -72,37 +72,6 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
         .iter()
         .any(|header| header.matches(VIA_HEADER))
 }
-
-/// WHAT ONE TRUSTEE'S SERVICE DID, BY ITSELF, with what it holds for
-/// `user` under one of its kinds (a billing service taking the price of
-/// each transaction out of what the account prepaid, and giving part
-/// back): a movement out of `{trustee, user, kind}`, unless it went to
-/// the user's own balance (the user taking it out); and a movement into
-/// it out of the trustee's own balance. `history` leaves such entries
-/// out where it is asked to (`withoutTrustee`, `withoutKind`). Which
-/// trustee and kind is the asker's to say: this service knows none.
-pub fn is_held_use(entry: &tokens_core::log::Entry, user: u64, trustee: u64, kind: u8) -> bool {
-    use tokens_core::ledger::Addr;
-    let tokens_core::log::Entry::Transfer { from, to, .. } = entry else {
-        return false;
-    };
-    let held = |a: &Addr| a.kind == kind && a.trustee == trustee && a.beneficiary == user;
-    (held(from) && *to != Addr::own(user))
-        || (held(to) && from.kind == 0 && from.trustee == trustee && from.beneficiary == trustee)
-}
-
-/// Whether an entry is a movement in or out of ONE address (or the sweep
-/// of it).
-pub fn touches(entry: &tokens_core::log::Entry, addr: &tokens_core::ledger::Addr) -> bool {
-    match entry {
-        tokens_core::log::Entry::Transfer { from, to, .. } => from == addr || to == addr,
-        tokens_core::log::Entry::Swept { addr: swept, .. } => swept == addr,
-        tokens_core::log::Entry::Change { .. } => false,
-    }
-}
-
-/// The refusal of `history` for an address `user` is no party of.
-pub const NOT_ITS_ADDRESS: &str = "permission denied: an account's activity is told to its trustee and to its beneficiary; `user` has to be one of the two";
 
 /// The refusal of `transfer` and `transfers` to an asker that is no party
 /// of the transfer.
@@ -1301,18 +1270,8 @@ mod service {
         ///
         /// - `user`: the account whose history this is; it has to be the
         ///   account that is asking.
-        /// - `tokenId`: absent, the entries of every token. Required where
-        ///   `address` is given.
-        /// - `address`: only the movements in and out of this one address
-        ///   of the token `tokenId` (`Address`: `{trustee, beneficiary,
-        ///   kind, tag}`). `user` has to be its trustee or its
-        ///   beneficiary.
-        /// - `withoutTrustee`, `withoutKind`: with both, what that trustee
-        ///   did by itself with what it holds for `user` under that kind
-        ///   is left out (on a network that bills, every transaction an
-        ///   account sends takes its price out of what the account
-        ///   prepaid: one more movement for each thing the account does).
-        ///   What the account pays in and takes out itself stays.
+        /// - `tokenId`: absent, the entries of every token; else the
+        ///   entries of that token only.
         /// - `last`: how many of the newest entries to return, from before
         ///   `before`; at most 100. With neither `first` nor `last`, the
         ///   newest 50.
@@ -1332,28 +1291,20 @@ mod service {
         /// is the number of the last entry READ: give it as the next
         /// `before` (or `after`).
         ///
-        /// A FILTER HAS A BUDGET. With `address` or `withoutTrustee`, the
-        /// entries are read from the account's list and those that do
-        /// not pass are left out; one request reads at most 512 entries.
-        /// A page may therefore be short, or empty, with "more" true:
-        /// the next request goes on from `endCursor`. Nothing is refused
-        /// for size. Without a filter a page costs exactly its rows.
+        /// NO FILTER. A page costs exactly its rows: it is one range of the
+        /// account's list (or of its list of one token). A view that
+        /// shows less (one address's movements, the Activity without what
+        /// a billing service did with the account's fuel) leaves the
+        /// rest out of the pages it reads, and may show fewer rows than a
+        /// page has.
         ///
         /// Refusals: anybody but `user` ("permission denied: '<user>' must
         /// authorize your app to make this query. ..."); "give `first` or
-        /// `last`, not both"; an address `user` is no party of
-        /// ("permission denied: an account's activity is told to its
-        /// trustee and to its beneficiary; `user` has to be one of the
-        /// two"); an address with no token ("an account's activity is of
-        /// one token: give `tokenId`").
-        #[allow(clippy::too_many_arguments)]
+        /// `last`, not both".
         fn history(
             &self,
             user: AccountNumber,
             tokenId: Option<TokenId>,
-            address: Option<Address>,
-            withoutTrustee: Option<AccountNumber>,
-            withoutKind: Option<Kind>,
             last: Option<i32>,
             before: Option<Seq>,
             first: Option<i32>,
@@ -1362,37 +1313,13 @@ mod service {
             self.check_user_auth(user)?;
             let (newest_first, limit) = direction(first, last)?;
             let token = tokenId.map(|id| id.0);
-            let one = match address {
-                Some(address) => {
-                    if address.trustee != user && address.beneficiary != user {
-                        return Err(crate::NOT_ITS_ADDRESS.into());
-                    }
-                    if token.is_none() {
-                        return Err("an account's activity is of one token: give `tokenId`".into());
-                    }
-                    Some(Addr::tagged(
-                        address.trustee.value,
-                        address.beneficiary.value,
-                        address.kind.0,
-                        address.tag.0,
-                    ))
-                }
-                None => None,
-            };
-            let without = withoutTrustee.zip(withoutKind);
-            let keep = |entry: &Entry| {
-                one.as_ref().is_none_or(|addr| crate::touches(entry, addr))
-                    && without.is_none_or(|(trustee, kind)| {
-                        !crate::is_held_use(entry, user.value, trustee.value, kind.0)
-                    })
-            };
             let reader = log();
             let page = page_of(
                 &reader,
                 |after, before, n| {
                     reader.of_account(user.value, token, after, before, newest_first, n)
                 },
-                keep,
+                |_| true,
                 (after.map(|seq| seq.0), before.map(|seq| seq.0)),
                 newest_first,
                 limit,
@@ -1664,41 +1591,6 @@ mod tests {
         assert!(came_through_another_app(&request(vec![
             psibase::HttpHeader::new("x-psibase-via", "storeapp")
         ])));
-    }
-
-    /// WHAT A BILLING TRUSTEE DID BY ITSELF with what it holds for the
-    /// user is told apart from what the user did.
-    #[test]
-    fn a_trustees_own_use_of_what_it_holds_is_told_apart() {
-        use tokens_core::ledger::Addr;
-        use tokens_core::log::Entry;
-        let (user, vs, other) = (10u64, 20u64, 30u64);
-        let fuel = Addr::escrow(vs, user, 31);
-        let entry = |from: Addr, to: Addr| Entry::Transfer {
-            token: 1,
-            from,
-            to,
-            amount: 5,
-            flags: 0,
-            by: vs,
-            memo: String::new(),
-            data: Vec::new(),
-        };
-        // The trustee takes the price out of the user's fuel; and gives
-        // part back out of its own balance.
-        assert!(is_held_use(&entry(fuel, Addr::own(vs)), user, vs, 31));
-        assert!(is_held_use(&entry(Addr::own(vs), fuel), user, vs, 31));
-        // The user pays in and takes out: not the trustee's own use.
-        assert!(!is_held_use(&entry(Addr::own(user), fuel), user, vs, 31));
-        assert!(!is_held_use(&entry(fuel, Addr::own(user)), user, vs, 31));
-        // Another kind, another trustee, another user's: not it.
-        assert!(!is_held_use(&entry(fuel, Addr::own(vs)), user, vs, 32));
-        assert!(!is_held_use(&entry(fuel, Addr::own(vs)), user, other, 31));
-        assert!(!is_held_use(&entry(fuel, Addr::own(vs)), other, vs, 31));
-        // One address's movements are those in and out of it.
-        assert!(touches(&entry(fuel, Addr::own(vs)), &fuel));
-        assert!(touches(&entry(Addr::own(user), fuel), &fuel));
-        assert!(!touches(&entry(Addr::own(user), Addr::own(vs)), &fuel));
     }
 
     #[test]

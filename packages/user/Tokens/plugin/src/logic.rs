@@ -938,115 +938,15 @@ const HISTORY_FIELDS: &str =
 
 /// The user's history, newest first: the service pages back from the
 /// newest with `last` and `before`. `token` 0 is every token; `after` is
-/// a cursor an earlier page gave, or empty. `fuel_use`: with what the
-/// billing service did by itself with the user's fuel (the price of each
-/// transaction taken, part of one given back); without it those are left
-/// out, by naming the billing service and its fuel kind to the query.
-pub fn history_query(
-    user: &str,
-    token: u32,
-    first: u32,
-    after: &str,
-    fuel_use: bool,
-) -> Result<String> {
-    history_of_query(user, token, None, first, after, fuel_use)
-}
-
-/// The same of ONE address of one token (`token` is then required): the
-/// movements in and out of it, which the service reads from its index of
-/// addresses. `user` is one of the address's two accounts. For a transfer
-/// that waits these are its two events: the one that sent it and, once it
-/// ended, the one that ended it.
-pub fn address_history_query(
-    user: &str,
-    token: u32,
-    at: &Addr,
-    first: u32,
-    after: &str,
-) -> Result<String> {
-    if token == 0 {
-        return Err(query_error("an address's history is of one token"));
-    }
-    history_of_query(user, token, Some(at), first, after, true)
-}
-
-/// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the OLDEST movement of the one
-/// address `holder` holds the user's fuel at (`<holder>/<user>`, the fuel
-/// kind), of the billing token `token`. `holder` is the app that asks,
-/// which is the billing service ([`BILLING_SERVICE`]): the address read
-/// is the asker's own. It is what the account was created with: an
-/// invite's fuel, a sign-up's standard buffer, whatever its creator moved
-/// there. The chain keeps it as the transfer's stored event, and this
-/// reads that one row from the index of addresses (`first: 1`). Nothing
-/// else on the chain records it.
-pub fn first_fuel_query(holder: &str, user: &str, token: u32) -> Result<String> {
-    if token == 0 {
-        return Err(query_error("an account's fuel is of one token"));
-    }
-    let holder = account(holder)?;
-    let user = account(user)?;
-    Ok(format!(
-        "query {{ history(address: {{trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\"}}, user: \"{user}\", first: 1, tokenId: {token}) \
-         {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
-    ))
-}
-
-/// The amount of that first movement, in the token's smallest unit (as
-/// the stored event has it), where the row is what it must be: INTO the
-/// user's fuel (to `holder`, for `user`, of the fuel kind) and of
-/// `token`. None: the address has no movement the node still keeps, or
-/// its oldest is not one into it. Nothing is guessed in its place, and a
-/// row of an address `holder` is not the trustee of is never told.
-pub fn first_fuel_from_json(
-    json: &str,
-    holder: &str,
-    user: &str,
-    token: u32,
-) -> Result<Option<u64>> {
-    let data: HistoryData = data(json)?;
-    let Some(edge) = data.history.edges.into_iter().next() else {
-        return Ok(None);
-    };
-    let Some(node) = edge.node.transfer else {
-        return Ok(None);
-    };
-    if node.token_id != token
-        || node.to.trustee != holder
-        || node.to.beneficiary != user
-        || node.to.kind != FUEL_KIND
-        || node.to.tag != 0
-    {
-        return Ok(None);
-    }
-    Ok(Some(raw_amount(&node.amount)?))
-}
-
-fn history_of_query(
-    user: &str,
-    token: u32,
-    at: Option<&Addr>,
-    first: u32,
-    after: &str,
-    fuel_use: bool,
-) -> Result<String> {
+/// a cursor an earlier page gave, or empty. THE SERVICE TAKES NO FILTER:
+/// a view that shows less leaves the rest out of the page it read
+/// ([`RawHistory::without_fuel_use`], [`RawHistory::of_address`]), and
+/// may then show fewer rows than the page has.
+pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
-    if let Some(at) = at {
-        args = format!(
-            "address: {{trustee: \"{}\", beneficiary: \"{}\", kind: {}, tag: \"{}\"}}, {args}",
-            AccountNumber::new(at.trustee),
-            AccountNumber::new(at.beneficiary),
-            at.kind,
-            at.tag
-        );
-    }
     if token != 0 {
         args.push_str(&format!(", tokenId: {token}"));
-    }
-    if !fuel_use {
-        args.push_str(&format!(
-            ", withoutTrustee: \"{BILLING_SERVICE}\", withoutKind: {FUEL_KIND}"
-        ));
     }
     if !after.is_empty() {
         // A cursor is an entry's number. Anything else is not put in a query.
@@ -1060,6 +960,75 @@ fn history_of_query(
         "query {{ history({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
          pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
+}
+
+/// The page a view of ONE address of one token reads (`token` is then
+/// required): the user's history of that token, of which the view keeps
+/// the movements in and out of the address ([`RawHistory::of_address`]).
+/// `user` is one of the address's two accounts. A page may show fewer
+/// rows than it was asked, or none, with more to follow.
+pub fn address_history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+    if token == 0 {
+        return Err(query_error("an address's history is of one token"));
+    }
+    history_query(user, token, first, after)
+}
+
+/// How many of an account's oldest entries of the billing token are read
+/// to find its first fuel ([`first_fuel_query`]): one page.
+pub const FIRST_FUEL_PAGE: u32 = 100;
+
+/// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the oldest movement INTO the one
+/// address `holder` holds the user's fuel at (`<holder>/<user>`, the fuel
+/// kind), of the billing token `token`. `holder` is the app that asks,
+/// which is the billing service ([`BILLING_SERVICE`]). It is what the
+/// account was created with: an invite's fuel, a sign-up's standard
+/// buffer, whatever its creator moved there. The chain keeps it as the
+/// transfer's log entry, for 18 months, and nothing else records it.
+///
+/// THE READ: the account's history of that token, OLDEST first, one page
+/// of [`FIRST_FUEL_PAGE`] entries, of which [`first_fuel_from_json`]
+/// takes the first that is into the fuel address. An account whose first
+/// fuel is not among its first 100 entries of the token is answered
+/// "none": nothing more is read.
+pub fn first_fuel_query(user: &str, token: u32) -> Result<String> {
+    if token == 0 {
+        return Err(query_error("an account's fuel is of one token"));
+    }
+    let user = account(user)?;
+    Ok(format!(
+        "query {{ history(user: \"{user}\", tokenId: {token}, first: {FIRST_FUEL_PAGE}) \
+         {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
+    ))
+}
+
+/// The amount of that first movement, in the token's smallest unit: of
+/// the page's entries, oldest first, the FIRST that is INTO the user's
+/// fuel (to `holder`, for `user`, of the fuel kind, no tag) and of
+/// `token`. None: the page has no such entry. Nothing is guessed in its
+/// place, and a row of an address `holder` is not the trustee of is
+/// never told.
+pub fn first_fuel_from_json(
+    json: &str,
+    holder: &str,
+    user: &str,
+    token: u32,
+) -> Result<Option<u64>> {
+    let data: HistoryData = data(json)?;
+    for edge in data.history.edges {
+        let Some(node) = edge.node.transfer else {
+            continue;
+        };
+        if node.token_id == token
+            && node.to.trustee == holder
+            && node.to.beneficiary == user
+            && node.to.kind == FUEL_KIND
+            && node.to.tag == 0
+        {
+            return Ok(Some(raw_amount(&node.amount)?));
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------
@@ -2558,7 +2527,56 @@ pub fn history_from_json(json: &str) -> Result<RawHistory> {
     Ok(RawHistory(data.history, data.head_block))
 }
 
+impl PlaceJson {
+    fn is(&self, at: &Addr) -> bool {
+        self.kind == at.kind
+            && self.tag == at.tag
+            && account_value(&self.trustee).is_ok_and(|v| v == at.trustee)
+            && account_value(&self.beneficiary).is_ok_and(|v| v == at.beneficiary)
+    }
+}
+
 impl RawHistory {
+    /// THE PAGE, OF ONE ADDRESS: only the movements in and out of `at`
+    /// are kept. (The service answered the user's history of the token;
+    /// what is of another address is left out here, so the page may show
+    /// fewer rows than it has, or none.)
+    pub fn of_address(mut self, at: &Addr) -> RawHistory {
+        self.0.edges.retain(|edge| {
+            edge.node
+                .transfer
+                .as_ref()
+                .is_some_and(|t| t.from.is(at) || t.to.is(at))
+        });
+        self
+    }
+
+    /// THE PAGE, WITHOUT WHAT THE BILLING SERVICE DID BY ITSELF WITH THE
+    /// USER'S FUEL: a movement out of `{BILLING_SERVICE, user, FUEL_KIND}`
+    /// is left out unless it went to the user's own balance (the user
+    /// taking it out), and so is a movement into it out of the billing
+    /// service's own balance (part of a price given back). What the user
+    /// pays in and takes out itself stays. (On a network that bills,
+    /// every transaction an account sends is one such movement.)
+    pub fn without_fuel_use(mut self, user: &str) -> RawHistory {
+        let fuel = |place: &PlaceJson| {
+            place.kind == FUEL_KIND && place.trustee == BILLING_SERVICE && place.beneficiary == user
+        };
+        let own = |place: &PlaceJson, account: &str| {
+            place.kind == kind::NONE
+                && place.tag == 0
+                && place.trustee == account
+                && place.beneficiary == account
+        };
+        self.0.edges.retain(|edge| {
+            edge.node.transfer.as_ref().is_none_or(|t| {
+                !((fuel(&t.from) && !own(&t.to, user))
+                    || (fuel(&t.to) && own(&t.from, BILLING_SERVICE)))
+            })
+        });
+        self
+    }
+
     /// The tokens the page mentions, each once: their decimal places
     /// are needed to write the amounts.
     pub fn token_ids(&self) -> Vec<u32> {

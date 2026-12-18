@@ -1124,7 +1124,7 @@ fn history_names_each_movement_by_where_it_went() {
     );
     // The history's own query asks for it, and no query is built of one
     // aliased read for each waiting transfer.
-    let asked = history_query("bob", 0, 0, "", true).unwrap();
+    let asked = history_query("bob", 0, 0, "").unwrap();
     assert!(asked.contains("waited { memo }"), "{asked}");
     assert!(!asked.contains("m0:"), "{asked}");
     // THE MEMOS OF THE TRANSFERS THAT STILL WAIT (rows, not history) are
@@ -1180,7 +1180,7 @@ fn history_names_each_movement_by_where_it_went() {
     // The block the page was read at, which the query asks for beside it:
     // a reader told of a movement in a later block reads again.
     assert_eq!(page.block, 412);
-    assert!(history_query("alice", 0, 0, "", true)
+    assert!(history_query("alice", 0, 0, "")
         .unwrap()
         .ends_with("headBlock }"));
     // An answer without it is not a page: nothing could be said of how
@@ -1190,26 +1190,21 @@ fn history_names_each_movement_by_where_it_went() {
     )
     .is_err());
 
-    assert!(history_query("alice", 0, 0, "", true)
+    assert!(history_query("alice", 0, 0, "")
         .unwrap()
         .contains("last: 50"));
-    assert!(history_query("alice", 3, 500, "42", true)
+    assert!(history_query("alice", 3, 500, "42")
         .unwrap()
-        .contains(r#"last: 100, tokenId: 3, before: "42""#));
-    assert!(history_query("alice", 0, 0, "4\"2", true).is_err());
-    // The account's own fuel use is left out by naming the billing
-    // service and the kind it holds fuel under: the token service knows
-    // neither. With it, neither is named and everything is there.
-    let quiet = history_query("alice", 3, 10, "", false).unwrap();
+        .contains(r#"history(user: "alice", last: 100, tokenId: 3, before: "42")"#));
+    assert!(history_query("alice", 0, 0, "4\"2").is_err());
+    // THE SERVICE IS ASKED WITH NO FILTER: the query names no address and
+    // no billing service. What a view leaves out it leaves out of the
+    // page it read (`a_view_keeps_of_a_page_what_it_shows`).
+    let asked = history_query("alice", 3, 10, "").unwrap();
     assert!(
-        quiet.contains(&format!(
-            r#"withoutTrustee: "vserver", withoutKind: {FUEL_KIND}"#
-        )),
-        "{quiet}"
+        !asked.contains("without") && !asked.contains("address") && !asked.contains("vserver"),
+        "{asked}"
     );
-    assert!(!history_query("alice", 3, 10, "", true)
-        .unwrap()
-        .contains("without"));
     // The billing service's own declaration says both.
     assert_eq!(
         BILLING_SERVICE,
@@ -1984,22 +1979,16 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
     assert_eq!(page.rows.len(), 2);
     assert!(page.next_mine.is_some() && page.next_held.is_some());
 
-    // One address's history is asked by its address, and never without a token.
-    let query = address_history_query(
-        "bob",
-        t,
-        &Addr::tagged(n("alice"), n("bob"), kind::WAITING, 0xa7),
-        10,
-        "",
-    )
-    .unwrap();
+    // One address's history is read as the user's history of the token
+    // (the view keeps the address's rows of the page), and never without
+    // a token.
+    let query = address_history_query("bob", t, 10, "").unwrap();
     assert!(
-        query.contains(&format!(
-            r#"history(address: {{trustee: "alice", beneficiary: "bob", kind: 1, tag: "167"}}, user: "bob", last: 10, tokenId: {t})"#
-        )),
+        query.contains(&format!(r#"history(user: "bob", last: 10, tokenId: {t})"#)),
         "{query}"
     );
-    assert!(address_history_query("bob", 0, &Addr::own(n("bob")), 10, "").is_err());
+    assert_eq!(query, history_query("bob", t, 10, "").unwrap());
+    assert!(address_history_query("bob", 0, 10, "").is_err());
 }
 
 /// What the query service answers [`acceptance_query`] for `me` and a
@@ -2579,16 +2568,159 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
     );
 }
 
-/// THE FIRST FUEL an account was given is the oldest movement of its fuel
-/// address: asked with `first: 1` of the address the billing service
-/// holds it at, and taken only where that row is a movement INTO it.
+/// A page of history as the service answers it: these transfers, newest
+/// first, each (number, from, to, amount, memo) with an address as
+/// (trustee, beneficiary, kind, tag).
+fn page_json(
+    transfers: &[(u64, (&str, &str, u8, u64), (&str, &str, u8, u64), u64, &str)],
+    more: bool,
+) -> String {
+    let place = |a: &(&str, &str, u8, u64)| serde_json::json!({ "trustee": a.0, "beneficiary": a.1, "kind": a.2, "tag": a.3.to_string() });
+    let edges: Vec<serde_json::Value> = transfers
+        .iter()
+        .map(|(seq, from, to, amount, memo)| {
+            serde_json::json!({ "cursor": seq.to_string(), "node": { "seq": seq.to_string(), "transfer": {
+                "time": "2026-12-05T00:00:00Z", "tokenId": 1, "from": place(from), "to": place(to),
+                "amount": amount.to_string(), "flags": 0, "memo": memo, "by": from.0, "waited": null,
+            }}})
+        })
+        .collect();
+    let end = transfers.last().map(|t| t.0.to_string());
+    serde_json::json!({ "data": {
+        "history": { "edges": edges, "pageInfo": { "hasPreviousPage": more, "endCursor": end } },
+        "headBlock": 9,
+    }})
+    .to_string()
+}
+
+/// A VIEW KEEPS OF A PAGE WHAT IT SHOWS: the service takes no filter, so
+/// one address's Details keeps the movements in and out of that address,
+/// and the Activity leaves out what the billing service did by itself
+/// with the user's fuel. The page may then show fewer rows, and it still
+/// goes on from the last entry the service read.
+#[test]
+fn a_view_keeps_of_a_page_what_it_shows() {
+    let fuel = ("vserver", "bob", FUEL_KIND, 0);
+    let (bob, alice, vserver) = (
+        ("bob", "bob", 0, 0),
+        ("alice", "alice", 0, 0),
+        ("vserver", "vserver", 0, 0),
+    );
+    let pocket = ("bob", "bob", 16, 7);
+    let page = page_json(
+        &[
+            (20, bob, pocket, 5, "into the pocket"),
+            (19, fuel, vserver, 1, "a price taken"),
+            (18, vserver, fuel, 1, "part given back"),
+            (17, fuel, bob, 9, "bob takes fuel out"),
+            (16, bob, fuel, 50, "bob buys fuel"),
+            (15, alice, bob, 100, "from alice"),
+            (14, pocket, bob, 2, "out of the pocket"),
+        ],
+        true,
+    );
+    let precisions = BTreeMap::from([(1, 0)]);
+    let memos = |page: &ActivityPageData| -> Vec<String> {
+        page.items.iter().map(|line| line.memo.clone()).collect()
+    };
+    // Everything, as answered.
+    let all = history_from_json(&page)
+        .unwrap()
+        .page("bob", &precisions)
+        .unwrap();
+    assert_eq!(all.items.len(), 7);
+    // THE ACTIVITY: without the two movements the billing service made by
+    // itself; what bob paid in and took out himself stays.
+    let quiet = history_from_json(&page)
+        .unwrap()
+        .without_fuel_use("bob")
+        .page("bob", &precisions)
+        .unwrap();
+    assert_eq!(
+        memos(&quiet),
+        [
+            "into the pocket",
+            "bob takes fuel out",
+            "bob buys fuel",
+            "from alice",
+            "out of the pocket"
+        ]
+    );
+    // Another account's fuel is not this user's to leave out.
+    let others = history_from_json(&page)
+        .unwrap()
+        .without_fuel_use("carol")
+        .page("bob", &precisions)
+        .unwrap();
+    assert_eq!(others.items.len(), 7);
+    // ONE ADDRESS'S DETAILS: the movements in and out of it, and no
+    // other address's (not the same kind under another tag either).
+    let at = Addr::tagged(n("bob"), n("bob"), 16, 7);
+    let details = history_from_json(&page)
+        .unwrap()
+        .of_address(&at)
+        .page("bob", &precisions)
+        .unwrap();
+    assert_eq!(memos(&details), ["into the pocket", "out of the pocket"]);
+    let other_tag = Addr::tagged(n("bob"), n("bob"), 16, 8);
+    let none = history_from_json(&page)
+        .unwrap()
+        .of_address(&other_tag)
+        .page("bob", &precisions)
+        .unwrap();
+    assert!(none.items.is_empty());
+    // A page that shows fewer rows, or none, still goes on from the last
+    // entry the service READ.
+    for shown in [&quiet, &details, &none] {
+        assert_eq!(shown.next, "14");
+    }
+}
+
+/// THE FIRST FUEL an account was given is the oldest movement INTO its
+/// fuel address: the account's history of the billing token is asked
+/// oldest first, one page, and the first entry of it that is into the
+/// address the billing service holds the fuel at is taken.
 #[test]
 fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
-    let query = first_fuel_query("vserver", "bob", 1).unwrap();
-    assert!(query.contains(r#"history(address: {trustee: "vserver", beneficiary: "bob", kind: 31, tag: "0"}, user: "bob", first: 1, tokenId: 1)"#), "{query}");
-    assert!(!query.contains("last:"), "{query}");
-    assert!(first_fuel_query("vserver", "bob", 0).is_err());
-    assert!(first_fuel_query("vserver", "Not An Account", 1).is_err());
+    let query = first_fuel_query("bob", 1).unwrap();
+    assert!(
+        query.contains(r#"history(user: "bob", tokenId: 1, first: 100)"#),
+        "{query}"
+    );
+    assert!(
+        !query.contains("last:") && !query.contains("address"),
+        "{query}"
+    );
+    assert!(first_fuel_query("bob", 0).is_err());
+    assert!(first_fuel_query("Not An Account", 1).is_err());
+    // The page is oldest first: other movements of the token come before
+    // the first fuel, and a later purchase after it. The FIRST into the
+    // fuel address is taken, not the first entry and not the last.
+    let fuel = ("vserver", "bob", FUEL_KIND, 0);
+    let oldest_first = page_json(
+        &[
+            (
+                3,
+                ("alice", "alice", 0, 0),
+                ("bob", "bob", 0, 0),
+                5,
+                "a payment before any fuel",
+            ),
+            (
+                4,
+                ("invite", "alice", 16, 0),
+                fuel,
+                1_000_000,
+                "the first fuel",
+            ),
+            (5, ("bob", "bob", 0, 0), fuel, 77, "a later purchase"),
+        ],
+        false,
+    );
+    assert_eq!(
+        first_fuel_from_json(&oldest_first, "vserver", "bob", 1).unwrap(),
+        Some(1_000_000)
+    );
     let row = |c: &str, d: &str, to_kind: u8, token: u32| {
         format!(
             r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"seq":"7","transfer":{{"time":"2026-12-05T00:00:00Z","tokenId":{token},"from":{{"trustee":"invite","beneficiary":"alice","kind":16,"tag":"0"}},"to":{{"trustee":"{c}","beneficiary":"{d}","kind":{to_kind},"tag":"0"}},"amount":"1000000","flags":0,"memo":"","by":"invite","waited":null}}}}}}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"7"}}}},"headBlock":9}}}}"#
@@ -2615,20 +2747,13 @@ fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
         first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 3), "vserver", "bob", 1).unwrap(),
         None
     );
-    // The address is the ASKER's own: the query names the asker as the
-    // trustee, and a row another trustee holds is not told to it.
-    let query = first_fuel_query("exchange", "bob", 1).unwrap();
-    assert!(
-        query.contains(
-            r#"history(address: {trustee: "exchange", beneficiary: "bob", kind: 31, tag: "0"}"#
-        ),
-        "{query}"
-    );
+    // The address is the ASKER's own: a row another trustee holds is not
+    // told to it.
     assert_eq!(
         first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 1), "exchange", "bob", 1).unwrap(),
         None
     );
-    // The address's oldest entry is no movement of funds (a sweep of it):
+    // An entry that is no movement of funds (a sweep) is no fuel:
     // nothing.
     let swept = r#"{"data":{"history":{"edges":[{"cursor":"7","node":{"seq":"7","transfer":null}}],"pageInfo":{"hasPreviousPage":false,"endCursor":"7"}},"headBlock":9}}"#;
     assert_eq!(

@@ -1525,27 +1525,25 @@ async fn history_page_of(
         }
         state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
-        // (One address's movements are all of that address's: nothing of
-        // them is left out, the fuel's own included.)
-        let mut query = match whole_token {
-            true => logic::token_history_query(&user, token, size as u32, &after)?,
-            false => {
-                logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?
-            }
+        // THE SERVICE TAKES NO FILTER: the page is the user's history (of
+        // the token, where one is named), and what this view does not
+        // show is left out of the page read, below. A page may then show
+        // fewer rows than it has; its cursor is the last entry the
+        // service read, so the next page goes on from there.
+        let only = match of {
+            // Each part is what it should be before it is compared.
+            Some(address) => Some(logic::address(
+                &address.trustee,
+                &address.beneficiary,
+                address.kind,
+                address.tag,
+            )?),
+            None => None,
         };
-        if let Some(address) = of {
-            // Each part is what it should be before it is written into a query.
-            let (trustee, beneficiary) = (
-                logic::account(&address.trustee)?,
-                logic::account(&address.beneficiary)?,
-            );
-            let tag = address.tag;
-            query = query.replacen(
-                "history(",
-                &format!("history(address: {{trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\"}}, ", address.kind),
-                1,
-            );
-        }
+        let query = match whole_token {
+            true => logic::token_history_query(&user, token, size as u32, &after)?,
+            false => logic::history_query(&user, token, size as u32, &after)?,
+        };
         // The history is the node's index, read by a query of its own
         // (HTTP), which may be answered from a head a moment behind the
         // one the event socket has already brought the tables to. A page
@@ -1589,6 +1587,14 @@ async fn history_page_of(
             }
         }
         let raw = logic::history_from_json(&answer)?;
+        // WHAT THIS VIEW SHOWS OF THE PAGE: one address's movements (all
+        // of them, the fuel's own included), or everything but what the
+        // billing service did by itself with the user's fuel.
+        let raw = match &only {
+            Some(at) => raw.of_address(at),
+            None if !fuel_use && !whole_token => raw.without_fuel_use(&user),
+            None => raw,
+        };
         let tokens = tokens_of(raw.token_ids().into_iter()).await?;
         let precisions: BTreeMap<u32, u8> =
             tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
@@ -1630,7 +1636,13 @@ async fn history_page_of(
                 has_next_page: !data.next.is_empty(),
                 has_previous_page: !after.is_empty(),
                 start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
-                end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+                // (Where older entries remain, the page goes on from the
+                // last entry the service READ, which a view that left
+                // rows out of the page did not show.)
+                end_cursor: match data.next.is_empty() {
+                    true => edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+                    false => data.next.clone(),
+                },
             },
             edges,
             block: data.block,
@@ -5184,7 +5196,7 @@ impl ApiHandler for Tokens {
         }
         signed_in()?;
         let user = host::user();
-        let answer = host::query(logic::first_fuel_query(&app, &user, token)?).await?;
+        let answer = host::query(logic::first_fuel_query(&user, token)?).await?;
         Ok(logic::first_fuel_from_json(&answer, &app, &user, token)?
             .map_or(String::new(), |units| units.to_string()))
     }
