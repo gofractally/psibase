@@ -240,9 +240,9 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
 
 // ----- coverage ---------------------------------------------------------------
 
-/// The rule names of actions-2.md that the sub-stages built (2a, 2b, 2f and
-/// rules 20, 21) hold: each must be in the `rules` of a stage 2 vector.
-pub const RULES2: &[&str] = &["P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19", "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14"];
+/// The rule names of actions-2.md that the sub-stages built (2a, 2b, 2c, 2f
+/// and rules 20, 21) hold: each must be in the `rules` of a stage 2 vector.
+pub const RULES2: &[&str] = &["P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19", "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2", "M3", "M4", "15", "I7", "I8"];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each
 /// must be the refusal of a step of a stage 2 vector. `take(margin)`: a
@@ -278,6 +278,16 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("take(margin)", "filled too little"),
     ("take(margin)", "nothing done"),
     ("take(margin)", "borrowing not open"),
+    ("take(margin)", "over the margin limit"),
+    ("take(margin)", "over the debt limit"),
+    ("take(margin)", "debt too small"),
+    ("toSpot", "over the margin limit"),
+    ("withdrawMargin", "over the margin limit"),
+    ("payBack", "no market"),
+    ("payBack", "margin not open"),
+    ("payBack", "bad price"),
+    ("payBack", "nothing owed"),
+    ("payBack", "nothing done"),
     ("placeLimit", "margin cannot rest"),
     ("placeLimit", "margin not open"),
     ("exitPool", "no market"),
@@ -302,15 +312,15 @@ pub const REFUSALS2: &[(&str, &str)] = &[
 /// Texts of rules these sub-stages hold that NO action can reach until a
 /// later sub-stage is built, and why. Reported, never counted as covered.
 pub const UNREACHABLE2: &[(&str, &str)] = &[
-    ("over the margin limit", "rule 12's test of toSpot and withdrawMargin needs a debt (M3 is 2c)"),
-    ("pool is lent out", "rule 18b: the pool's row cannot run short while nothing is lent (2c)"),
+    ("pool is lent out", "rule 18b: the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it"),
     ("lending not open", "rule 20's text for LEND closed: the only rule that says it is 6L (2e); until then kind 2 is stage 1's `bad kind`"),
 ];
 
-/// The rule names and texts of the sub-stages not built (2c, 2d, 2e, 2g).
+/// The rule names and texts not looked for yet: 2d (built, its families
+/// are written next), 2e and 2g (not built).
 pub const LATER2: &[&str] = &[
-    "C3", "C4", "C6", "W", "M2", "M3", "M4", "L1", "L2", "K1", "K2", "K3", "K4", "K5", "K6", "6L", "7L", "14", "15", "16", "16b", "17", "29", "30", "31", "32", "I7", "I8", "I11", "I15",
-    "over the debt limit", "debt too small", "lender cannot borrow", "borrower cannot lend", "lend too small", "nothing owed", "nothing to cover", "notice needed", "not needed", "notice given", "no notice", "not lendable",
+    "C6", "W", "L1", "L2", "K1", "K2", "K3", "K4", "K5", "K6", "6L", "7L", "14", "16", "16b", "17", "29", "30", "31", "32", "I11", "I15",
+    "lender cannot borrow", "borrower cannot lend", "lend too small", "nothing to cover", "notice needed", "not needed", "notice given", "no notice", "not lendable",
 ];
 
 fn name(v: &Value) -> String {

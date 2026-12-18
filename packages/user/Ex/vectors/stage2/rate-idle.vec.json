@@ -3,7 +3,7 @@
   "name": "rate-idle",
   "rules": ["C3"],
   "note": "C3 with nothing owed (`u = 0`): `dev = 125,000 * (0 - 105,573) / 105,573 = -125,000`, clamped to -50,000: the rate falls 5% a period, each step from the rate the step before left (50,000; 47,500; 45,125; 42,868; ...), a step for every whole period that passed since `stepped` whatever the number of blocks, and it stops at `rate_floor_ppm` (5,000). A second action of the same block steps nothing.",
-  "config": { "max_levels": 32, "open": 47, "built": 47 },
+  "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -236,7 +236,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 47: this vector opens BORROW, which needs COVER; a build that has 2c and 2d plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },

@@ -352,7 +352,7 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 32, "built": 35 } }
+          "public": { "config": { "open": 32, "built": 47 } }
         }
       },
       {

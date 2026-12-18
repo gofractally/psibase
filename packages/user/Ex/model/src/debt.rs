@@ -250,19 +250,19 @@ impl Model {
             return Err(limit);
         }
         // (d) The debt limit.
-        if sd as u128 * PPM as u128 > par.debt_limit_ppm as u128 * r[t] as u128 {
+        if !self.faults.has(Fault::DebtLimitOff) && sd as u128 * PPM as u128 > par.debt_limit_ppm as u128 * r[t] as u128 {
             return Err("over the debt limit");
         }
         // (e) The least debt.
-        if (d as u128) < mul_div_ceil(r[t], par.min_debt_ppm as u64, PPM) {
+        if !self.faults.has(Fault::LeastDebtOff) && (d as u128) < mul_div_ceil(r[t], par.min_debt_ppm as u64, PPM) {
             return Err("debt too small");
         }
         // (f) The cap on one position, when set.
-        if par.position_cap_ppm > 0 && d as u128 * PPM as u128 > par.position_cap_ppm as u128 * r[t] as u128 {
+        if !self.faults.has(Fault::PositionCapOff) && par.position_cap_ppm > 0 && d as u128 * PPM as u128 > par.position_cap_ppm as u128 * r[t] as u128 {
             return Err(limit);
         }
         // (g) With `protect_weakest`: the weakest of another account is inside, or was not before.
-        if par.protect_weakest && weak_before == Some(true) {
+        if !self.faults.has(Fault::ProtectWeakestOff) && par.protect_weakest && weak_before == Some(true) {
             let me = self.s2.positions.iter().find(|(_, q)| *q == p).map(|((a, _), _)| a.clone()).unwrap_or_default();
             if self.weakest_other_inside(mk, t, &me) == Some(false) {
                 return Err(limit);
@@ -460,7 +460,9 @@ impl Run {
         let (rx, ry) = (m.x as u128 + m.fx as u128, m.y as u128 + m.fy as u128);
         let excess = w(base).mul(w(ry)).cmp(&w(quote).mul(w(rx)));
         if excess.is_ne() {
-            self.k1(mk)?;
+            if !self.f().has(Fault::CoversAfterLegs) {
+                self.k1(mk)?;
+            }
             // Too much base: the conversion sells it, into the bids.
             self.k2_start(mk, excess.is_lt());
         }

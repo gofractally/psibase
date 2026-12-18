@@ -1,5 +1,5 @@
 //! Stage 2's scripts (vectors-2.md): the conformance families of the
-//! sub-stages built, 2a, 2b and 2f, and of rules 20 and 21. INPUTS ONLY, as
+//! sub-stages built, 2a to 2d and 2f, and of rules 20 and 21. INPUTS ONLY, as
 //! scenarios.rs: every `expect` and `final` is written by the model; the
 //! pinned and hand-computed figures are held by tests/hand2.rs.
 //!
@@ -19,6 +19,8 @@ const BAND: u32 = 2;
 const QUEUE: u32 = 32;
 /// Every part of 2a to 2d and 2f: MARGIN, BAND, BORROW, COVER, QUEUE.
 const DEBT: u32 = 47;
+/// And LEND (2e).
+const LENDS: u32 = 63;
 
 fn s2(name: &str, rules: &[&str], note: &str, open: u32) -> V {
     let mut v = vec(name, rules, note);
@@ -49,6 +51,75 @@ impl V {
     /// The queue's market: 100,000,000 shares, all alice's.
     fn queue_market(self) -> V {
         self.people().step("alice", create(1, 2, 100_000_000, 10_000_000_000, 1000))
+    }
+    /// The model after the steps so far (no fault, no invariant checked):
+    /// for a script that needs a figure the model alone knows (a debt to
+    /// repay down to a pinned amount).
+    fn model(&self) -> crate::Model {
+        let mut m = crate::vector::setup(&self.v).unwrap_or_else(|t| panic!("{}: {t}", self.v["name"]));
+        let (mut block, mut block_time) = (0u32, None);
+        for step in self.v["steps"].as_array().expect("steps") {
+            let time = step["time"].as_u64().expect("time") as u32;
+            if block_time != Some(time) {
+                block += 1;
+                block_time = Some(time);
+            }
+            m.at_block(block);
+            let act = crate::vector::action(step["action"].as_str().expect("action"), &step["args"]).expect("an action");
+            if let Ok((next, _)) = m.step(time, step["sender"].as_str().expect("sender"), &act) {
+                m = next;
+            }
+        }
+        m
+    }
+    /// Whether the model accepts `s` from `sender` as the next step (asked of a copy).
+    fn accepts(&self, sender: &str, s: &Step) -> bool {
+        let probe = V { v: self.v.clone(), clock: self.clock }.step(sender, s.clone());
+        let out = crate::vector::write_unchecked(&probe.v, crate::Faults::NONE).unwrap_or_else(|t| panic!("{}: {t:?}", self.v["name"]));
+        out["steps"].as_array().and_then(|s| s.last()).expect("a step")["expect"]["refused"].is_null()
+    }
+    /// A BOUNDARY, found by asking the model: the most `n` of `lo..=hi` for
+    /// which `f(n)` from `sender` is accepted as the next step (accepted at
+    /// `lo`, refused at `hi`, one change between them). The script then
+    /// takes steps with `n` and `n + 1`: the file holds both sides, and a
+    /// build or a planted fault that puts the line elsewhere fails it.
+    fn most(&self, sender: &str, lo: u64, hi: u64, f: impl Fn(u64) -> Step) -> u64 {
+        assert!(self.accepts(sender, &f(lo)), "{}: refused at {lo}", self.v["name"]);
+        assert!(!self.accepts(sender, &f(hi)), "{}: accepted at {hi}", self.v["name"]);
+        let (mut lo, mut hi) = (lo, hi);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if self.accepts(sender, &f(mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+    /// The least `n` of `lo..=hi` for which `f(n)` is accepted (refused at `lo`, accepted at `hi`).
+    fn least(&self, sender: &str, lo: u64, hi: u64, f: impl Fn(u64) -> Step) -> u64 {
+        assert!(!self.accepts(sender, &f(lo)), "{}: accepted at {lo}", self.v["name"]);
+        assert!(self.accepts(sender, &f(hi)), "{}: refused at {hi}", self.v["name"]);
+        let (mut lo, mut hi) = (lo, hi);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if self.accepts(sender, &f(mid)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    }
+    /// The script goes on with steps that need what was found, ALL IN THE
+    /// BLOCK the question was asked for (a second later the average has
+    /// moved and the line with it).
+    fn then(self, f: impl FnOnce(&V) -> Vec<(&'static str, Step)>) -> V {
+        let steps = f(&self);
+        let mut v = steps.into_iter().fold(self, |v, (who, s)| v.step(who, s).same());
+        v.clock += 1;
+        v
     }
 }
 
@@ -94,6 +165,18 @@ fn withdraw(market: u32, token: u32, amount: u64) -> Step {
 fn take_m(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Step {
     take_as(market, 1, side, amount, worst, at_least)
 }
+/// Rule 14.
+fn cover(market: u32, max: u32) -> Step {
+    ("cover", json!({ "market": market, "max": max }))
+}
+/// Rule 15.
+fn pay_back(market: u32, amount: u64, worst: (u64, u64)) -> Step {
+    ("payBack", json!({ "market": market, "amount": n(amount), "worstPrice": { "quote": n(worst.0), "base": n(worst.1) } }))
+}
+/// 6L: a lendable order (kind 2).
+fn lend(market: u32, side: u8, amount: u64, at: (u64, u64)) -> Step {
+    order(market, 0, side, amount, at, 2)
+}
 fn set_reject(token: u32, on: bool) -> Step {
     ("tokens.setReject", json!({ "token": token, "on": on }))
 }
@@ -106,13 +189,17 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(queue());
     out.extend(across());
     out.extend(rates());
+    out.extend(debts());
+    out.extend(lines());
+    out.extend(pay_backs());
+    out.extend(covers());
     out
 }
 
-/// What a vector needs while BORROW and COVER are not in the build's `built`.
-fn later_build(v: V) -> V {
-    let mut v = v.model_only("`config.built` is 47: this vector opens BORROW, which needs COVER; a build that has 2c and 2d plays it as it stands.");
-    v.v["config"]["built"] = json!(DEBT);
+/// What a vector needs while LEND is not in the build's `built` (2e).
+fn lend_build(v: V) -> V {
+    let mut v = v.model_only("`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.");
+    v.v["config"]["built"] = json!(LENDS);
     v
 }
 
@@ -121,12 +208,12 @@ fn later_build(v: V) -> V {
 fn rates() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
-        later_build(s2(
+        s2(
             "rate-gate",
             &["C1", "C3", "20"],
             "C3's gate: the rate does not step before borrowing is open. The market is made at 1000 with BORROW closed; five whole periods later a poke runs the clock step and nothing of the rate moves (no event 7). `ex` opens BORROW at 19001: from then on the rate is `rate_initial_ppm` and `stepped` is 19001, which the market learns at its next clock step (20801: event 7 for both tokens, `stepped` 19001, the rate still 50,000). One period after 19001 it steps once: nothing is owed, so 5% down, to 47,500. A market made while BORROW is open starts at its own `createMarket`. BORROW closed again: no step, however long; opened again at 40004: the rate is back at `rate_initial_ppm` and steps from there.",
             35,
-        ))
+        )
         .usual()
         .wait(18_000)
         .step("carol", poke(1))
@@ -149,12 +236,12 @@ fn rates() -> Vec<(String, Value)> {
         .done(),
     );
     out.push(
-        later_build(s2(
+        s2(
             "rate-idle",
             &["C3"],
             "C3 with nothing owed (`u = 0`): `dev = 125,000 * (0 - 105,573) / 105,573 = -125,000`, clamped to -50,000: the rate falls 5% a period, each step from the rate the step before left (50,000; 47,500; 45,125; 42,868; ...), a step for every whole period that passed since `stepped` whatever the number of blocks, and it stops at `rate_floor_ppm` (5,000). A second action of the same block steps nothing.",
             DEBT,
-        ))
+        )
         .usual()
         .wait(3_600)
         .step("carol", poke(1))
@@ -171,12 +258,12 @@ fn rates() -> Vec<(String, Value)> {
         .done(),
     );
     out.push(
-        later_build(s2(
+        s2(
             "rate-catch-up",
             &["C3", "21"],
             "C3's bound: at most `rate_steps_max` steps are caught up in one clock step, and if more periods had passed `stepped` is the time of that clock step (the rest of the gap is not stepped later). With the floor at 1 and 512 steps allowed: 513 periods after `createMarket` one poke steps 512 times and `stepped` is the poke's time. Then with `rate_steps_max` 2 and a higher rate to see it: two periods and 100 s later two steps, `stepped` two periods on (not the poke's time); three periods and 100 s later two steps and `stepped` is the poke's time.",
             DEBT,
-        ))
+        )
         .defaults(&[("rateFloorPpm", 1)])
         .usual()
         .wait(513 * 3_600)
@@ -195,12 +282,15 @@ fn rates() -> Vec<(String, Value)> {
 
 fn bits_and_params() -> Vec<(String, Value)> {
     let mut out = vec![];
-    let mut v = s2("open-bits-each", &["20"], "Rule 20 on a build that has MARGIN (1), BAND (2) and QUEUE (32): only `ex`; each bit the build lacks is `not built`; each bit it has opens, alone and together (event 17 says `open` and `built`); MARGIN, BAND and QUEUE are never cleared once set (`missing part`); the same bits again are accepted.", 0)
+    let mut v = s2("open-bits-each", &["20"], "Rule 20 on a build that has MARGIN (1), BAND (2), BORROW (4), COVER (8) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (LEND 16 and the parts of 2g); each bit it has opens (event 17 says `open`, `built` and `borrowSince`); MARGIN, BAND and QUEUE are never cleared once set (`missing part`); BORROW opens only with BAND, COVER and QUEUE; COVER is never cleared once set; BORROW may be cleared and opened again (`borrowSince` is the time of the last opening); the same bits again are accepted.", 0)
         .step("bob", set_open(1));
-    for part in [4, 8, 16, 64, 128, 256, 512, 1024, 1 | 4, 35 | 8] {
+    for part in [16, 64, 128, 256, 512, 1024, 1 | 16, 47 | 64] {
         v = v.step("ex", set_open(part));
     }
-    out.push(v.step("ex", set_open(1)).step("ex", set_open(3)).step("ex", set_open(35)).step("ex", set_open(34)).step("ex", set_open(33)).step("ex", set_open(3)).step("ex", set_open(0)).step("ex", set_open(35)).done());
+    for bits in [1, 3, 35, 34, 33, 3, 0, 35, 4, 35 | 4, 2 | 4 | 8, 35 | 8, 47, 43, 35, 47, 47] {
+        v = v.step("ex", set_open(bits));
+    }
+    out.push(v.done());
 
     let mut v = s2(
         "open-bits-missing-part",
@@ -225,6 +315,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
             .step("bob", withdraw(1, 1, 5))
             .step("bob", take_m(1, BUY, 1000, ANY_BUY, 0))
             .step("bob", order(1, 1, BUY, 1000, p(790), 0))
+            .step("bob", pay_back(1, 0, ANY_SELL))
             .step("alice", claim_exit(1))
             .step("alice", cancel_exit(1))
             .step("alice", exit(1, 1_000_000, (0, 0)))
@@ -1047,6 +1138,316 @@ fn across() -> Vec<(String, Value)> {
             .step("alice", claim_exit(1))
             .wait(600)
             .step("alice", cancel_exit(1))
+            .done(),
+    );
+    out
+}
+
+// ----- 2c: borrowing, the creation test, repayment, interest (9m, M2, M4, C4) ---------
+
+/// Both margin rows of `who` in market 1.
+fn margins(v: V, who: &str) -> V {
+    v.step(who, open_margin(1, 1)).step(who, open_margin(1, 2))
+}
+
+/// `who` is long in market 1: `collateral` base in the margin account,
+/// `buy` base bought with borrowed quote.
+fn long(v: V, who: &str, collateral: u64, buy: u64) -> V {
+    margins(v, who).step(who, to_margin(1, 1, collateral)).step(who, take_m(1, BUY, buy, ANY_BUY, 0))
+}
+
+/// The mirror: `collateral` quote, `sell` borrowed base sold.
+fn short(v: V, who: &str, collateral: u64, sell: u64) -> V {
+    margins(v, who).step(who, to_margin(1, 2, collateral)).step(who, take_m(1, SELL, sell, ANY_SELL, 0))
+}
+
+fn debts() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        long(
+            long(
+                s2("borrow-shares", &["9m", "M4", "C4", "I7"], "9m steps 3 to 5 for a long. Bob puts 10,000,000 base in his margin account and buys 5,000,000 more: the margin row holds no quote, so the whole price is borrowed (the transfer POOL -> MARGIN `borrow` comes before the legs' own), and the first shares are `b * 2^32`. An hour later (interest: the debt is no longer a whole number of shares' worth) carol borrows: her shares are `b * DS / SD` rounded down, worked out BEFORE `SD` rises. A second borrow of hers and one base atom more for bob add to the shares they have. Event 7 after each says debt, shares and the weakest.", DEBT)
+                    .usual(),
+                "bob",
+                10_000_000,
+                5_000_000,
+            )
+            .wait(3_600),
+            "carol",
+            10_000_000,
+            3_000_000,
+        )
+        .step("carol", take_m(1, BUY, 1_000_000, ANY_BUY, 0))
+        .step("bob", take_m(1, BUY, 1, ANY_BUY, 0))
+        .done(),
+    );
+    out.push(
+        short(
+            short(s2("borrow-short", &["9m", "M4", "C4", "I7"], "The mirror of `borrow-shares`: dave puts 1,000,000,000 quote in his margin account and sells 5,000,000 base he does not hold: the base is borrowed, the quote the legs deliver stays in the margin row as collateral. An hour later carol does the same with 3,000,000: her shares are worked out before `SD[base]` rises.", DEBT).usual(), "dave", 1_000_000_000, 5_000_000)
+                .wait(3_600),
+            "carol",
+            1_000_000_000,
+            3_000_000,
+        )
+        .step("carol", take_m(1, SELL, 1_000_000, ANY_SELL, 0))
+        .done(),
+    );
+    out.push(
+        long(s2("borrow-flip", &["9m", "M2", "M4"], "A long turned short in one trade, and back. Bob holds 15,000,000 base against borrowed quote. He sells 20,000,000: the 5,000,000 he does not hold are borrowed, the quote delivered repays his whole quote debt (M2) and the rest stays as collateral: he owes base now, and the new debt meets the creation test with the pool as the trade left it. Buying 20,000,000 turns him back: the base delivered repays the base debt, the quote he lacks is borrowed.", DEBT).usual(), "bob", 10_000_000, 5_000_000)
+            .step("bob", take_m(1, SELL, 20_000_000, ANY_SELL, 0))
+            .step("bob", take_m(1, BUY, 20_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        margins(s2("creation-margin", &["M4", "9m"], "M4 (a) at its boundary, one atom either side: with 1,000,000 base of collateral, the most base bob can buy on borrowed quote (found by asking the model; the first step asks one atom more and is refused `over the margin limit`, the second is accepted). After it nothing more can be borrowed, and a `toSpot` of one atom of collateral is refused by the line's own test only when the line is met: here it is accepted (the line, M3, is lower than the creation margin).", DEBT).usual(), "bob")
+            .step("bob", to_margin(1, 1, 1_000_000))
+            .then(|v| {
+                let n = v.most("bob", 200_000, 20_000_000, |n| take_m(1, BUY, n, ANY_BUY, n));
+                vec![("bob", take_m(1, BUY, n + 1, ANY_BUY, n + 1)), ("bob", take_m(1, BUY, n, ANY_BUY, n)), ("bob", take_m(1, BUY, 1_000, ANY_BUY, 0)), ("bob", to_spot(1, 1, 1))]
+            })
+            .done(),
+    );
+    out.push(
+        margins(s2("creation-margin-short", &["M4", "9m"], "M4 (a) for a short, one atom either side: with 100,000,000 quote of collateral, the most base dave can sell borrowed.", DEBT).usual(), "dave")
+            .step("dave", to_margin(1, 2, 100_000_000))
+            .then(|v| {
+                let n = v.most("dave", 200_000, 20_000_000, |n| take_m(1, SELL, n, ANY_SELL, 0));
+                vec![("dave", take_m(1, SELL, n + 1, ANY_SELL, 0)), ("dave", take_m(1, SELL, n, ANY_SELL, 0)), ("dave", take_m(1, SELL, 1_000, ANY_SELL, 0))]
+            })
+            .done(),
+    );
+    out.push(
+        margins(
+            long(
+                s2("creation-pool-alone", &["M4", "9m", "M3"], "M4 (b): the pool ALONE, AS IT STANDS after the trade, must hold the new position. Carol owes 9% of the pool's quote (bought from alice's ask, so the pool did not move); dave then sells 20,000,000 base into the pool: its price is 4% under the average, and its quote reserve as it stands is smaller than the reference reserve. With that much owed, (b) asks more than the creation margin (a) and more than the line (c), which reads the reference: the most bob can borrow is (b)'s, one atom either side.", DEBT)
+                    .usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801))),
+                "carol",
+                500_000_000,
+                90_000_000,
+            )
+            .step("dave", take(1, SELL, 20_000_000, ANY_SELL, 0)),
+            "bob",
+        )
+        .step("bob", to_margin(1, 1, 1_000_000))
+        .then(|v| {
+            let n = v.most("bob", 200_000, 10_000_000, |n| take_m(1, BUY, n, ANY_BUY, n));
+            vec![("bob", take_m(1, BUY, n + 1, ANY_BUY, n + 1)), ("bob", take_m(1, BUY, n, ANY_BUY, n))]
+        })
+        .done(),
+    );
+    out.push(
+        margins(
+            margins(
+                margins(
+                    s2("creation-limits", &["M4", "9m", "21"], "M4 (e), (f), (d), each one atom either side. (e) `debt too small`: the least bob can borrow is 100 ppm of the pool's quote. (f) with `position_cap_ppm` 1,000, the most carol can owe is 0.1% of it (`over the margin limit`, her collateral is ample). (d) with `debt_limit_ppm` 2,000, dave's borrow may not take all debt over 0.2% of it (`over the debt limit`).", DEBT).usual(),
+                    "bob",
+                ),
+                "carol",
+            ),
+            "dave",
+        )
+        .step("bob", to_margin(1, 1, 10_000_000))
+        .step("carol", to_margin(1, 1, 10_000_000))
+        .step("dave", to_margin(1, 1, 10_000_000))
+        .then(|v| {
+            let n = v.least("bob", 1_000, 1_000_000, |n| take_m(1, BUY, n, ANY_BUY, 0));
+            vec![("bob", take_m(1, BUY, n - 1, ANY_BUY, 0)), ("bob", take_m(1, BUY, n, ANY_BUY, 0))]
+        })
+        .step("ex", set_params(1, &[("positionCapPpm", 1_000)]))
+        .then(|v| {
+            let n = v.most("carol", 200_000, 5_000_000, |n| take_m(1, BUY, n, ANY_BUY, 0));
+            vec![("carol", take_m(1, BUY, n + 1, ANY_BUY, 0)), ("carol", take_m(1, BUY, n, ANY_BUY, 0))]
+        })
+        .step("ex", set_params(1, &[("debtLimitPpm", 2_000)]))
+        .then(|v| {
+            let n = v.most("dave", 200_000, 5_000_000, |n| take_m(1, BUY, n, ANY_BUY, 0));
+            vec![("dave", take_m(1, BUY, n + 1, ANY_BUY, 0)), ("dave", take_m(1, BUY, n, ANY_BUY, 0))]
+        })
+        .done(),
+    );
+    out.push(
+        margins(
+            long(s2("creation-protect-weakest", &["M4", "9m", "21", "M3"], "M4 (g). Carol takes collateral back to the atom at which she is still inside her line: she is the weakest, and inside. Any new debt raises `SD` and would put her outside. With `protect_weakest` on, bob's borrow is refused `over the margin limit`; with it off (the default) the same borrow is accepted.", DEBT).usual(), "carol", 1_000_000, 2_000_000)
+                .then(|v| {
+                    let n = v.most("carol", 1, 3_000_000, |n| to_spot(1, 1, n));
+                    vec![("carol", to_spot(1, 1, n))]
+                }),
+            "bob",
+        )
+        .step("bob", to_margin(1, 1, 10_000_000))
+        .step("ex", set_params(1, &[("protectWeakest", 1)]))
+        .step("bob", take_m(1, BUY, 1_000_000, ANY_BUY, 0))
+        .step("ex", set_params(1, &[]))
+        .step("bob", take_m(1, BUY, 1_000_000, ANY_BUY, 0))
+        .done(),
+    );
+    out.push(
+        long(long(s2("repay-part-and-whole", &["M2", "12", "C4", "I7"], "M2. Bob and carol owe quote, with an hour's interest between and after their borrows (a share is no longer one atom's worth). A deposit of the owed token repays: bob's 100,000,000 repay a part (`drop` shares' worth leaves `SD`; the atoms of rounding go to the pot); carol's 1,000,000,000 repay all she owes, her shares go, and the rest stays in her margin row; bob, the last borrower, then pays `SD` exactly and nothing is owed. With no debt, collateral moves freely again.", DEBT).usual(), "bob", 10_000_000, 5_000_000).wait(3_600), "carol", 10_000_000, 3_000_000)
+            .wait(3_600)
+            .step("bob", to_margin(1, 2, 100_000_000))
+            .step("carol", to_margin(1, 2, 1_000_000_000))
+            .step("bob", to_margin(1, 2, 1_000_000_000))
+            .step("bob", to_spot(1, 1, 15_000_000))
+            .step("carol", to_spot(1, 1, 13_000_000))
+            .done(),
+    );
+    out.push(
+        long(s2("m-credit-repays", &["23", "M1", "M2", "I9"], "M1 then M2: a stranger's deposit of the owed token. Carol sends 1,000,000 quote into bob's margin row: nothing is counted and bob owes what he owed. Bob's `credit` reads the row, counts the deposit once, and it repays (M2). The mirror for a short: carol's 10,000 base into dave's row.", DEBT).usual().wallet("carol", 2, 1_000_000).wallet("carol", 1, 10_000), "bob", 10_000_000, 5_000_000)
+            .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1_000_000))
+            .step("bob", credit(1))
+            .step("bob", credit(1))
+            .step("dave", open_margin(1, 1))
+            .step("dave", open_margin(1, 2))
+            .step("dave", to_margin(1, 2, 1_000_000_000))
+            .step("dave", take_m(1, SELL, 5_000_000, ANY_SELL, 0))
+            .step("carol", move_tokens(1, "carol.carol.0.0", "ex.dave.17.1", 10_000))
+            .step("dave", credit(1))
+            .done(),
+    );
+    out.push(
+        s2("interest-pin", &["C4", "C3", "C1", "M2"], "C4's pin (actions-2.md section 7): `SD = 1,000,000,000`, `rate = 50,000`, `dt = 3,600`: `I = 5,707`, `icarry = 24,048,000,000,000`. In the block the market is made (time 1000) bob borrows a little more than 1,000,000,000 quote and deposits what is over (the script asks the model for the debt): `SD` is 1,000,000,000 at time 1000. A poke at 4600 charges 5,707 at the rate BEFORE that clock step's C3 (which lowers it to 47,500 in the same step), all of it to the pot (`LIN = 0`). A second poke 7,200 s later charges `accrue_max` (3,600 s) and no more: 5,423 at 47,500.", DEBT)
+            .usual()
+            .same()
+            .step("bob", open_margin(1, 1))
+            .same()
+            .step("bob", open_margin(1, 2))
+            .same()
+            .step("bob", to_margin(1, 1, 100_000_000))
+            .same()
+            .step("bob", take_m(1, BUY, 11_000_000, ANY_BUY, 0))
+            .same()
+            .then(|v| {
+                let d = v.model().s2.markets[&1].debt[1].sd;
+                vec![("bob", to_margin(1, 2, d - 1_000_000_000))]
+            })
+            .at(4_600)
+            .step("carol", poke(1))
+            .wait(7_200)
+            .step("carol", poke(1))
+            .done(),
+    );
+    out.push(
+        long(s2("rate-used", &["C3", "C4", "M2"], "C3 with debt over the target. Carol owes 22% of the pool's quote (bought from alice's ask): `u` is over twice the target, `dev` is clamped to +50,000 and the rate rises 5% a period: one period, then two in one clock step. She repays most of it: `u` falls under the target and the rate falls.", DEBT).usual().step("alice", post(1, SELL, 250_000_000, p(801))), "carol", 800_000_000, 220_000_000)
+            .wait(3_600)
+            .step("dave", poke(1))
+            .wait(7_200)
+            .step("dave", poke(1))
+            .step("carol", to_margin(1, 2, 21_000_000_000))
+            .wait(3_600)
+            .step("dave", poke(1))
+            .done(),
+    );
+    out
+}
+
+// ----- 2c: the line (M3) and rule 12 with debt -------------------------------------------
+
+fn lines() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        long(s2("m-move-line", &["12", "M3", "I8"], "Rule 12 with debt: collateral may leave down to the line (M3) and not an atom further. Bob owes quote against 15,000,000 base. The most he may take back to spot is found by asking the model; one atom more is refused `over the margin limit`, by `toSpot` and by `withdrawMargin`; the amount itself is accepted; then not one atom more. The line is M3's, well under the creation margin: a `toSpot` tested by M4 would refuse the amount.", DEBT).usual(), "bob", 10_000_000, 5_000_000)
+            .then(|v| {
+                let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![("bob", to_spot(1, 1, n + 1)), ("bob", withdraw(1, 1, n + 1)), ("bob", to_spot(1, 1, n)), ("bob", to_spot(1, 1, 1)), ("bob", withdraw(1, 1, 1)), ("bob", to_margin(1, 1, 1)), ("bob", withdraw(1, 1, 1))]
+            })
+            .done(),
+    );
+    out.push(
+        short(s2("m-move-line-short", &["12", "M3", "I8"], "The mirror of `m-move-line`: dave owes base against quote; the most quote he may take back, one atom either side.", DEBT).usual(), "dave", 1_000_000_000, 5_000_000)
+            .then(|v| {
+                let n = v.most("dave", 1, 1_500_000_000, |n| to_spot(1, 2, n));
+                vec![("dave", to_spot(1, 2, n + 1)), ("dave", withdraw(1, 2, n + 1)), ("dave", to_spot(1, 2, n)), ("dave", to_spot(1, 2, 1))]
+            })
+            .done(),
+    );
+    out.push(
+        lend_build(long(
+            long(
+                s2("line-levels", &["M3", "W", "6L", "12", "I8"], "M3 with lend levels: depth counts from a level the position REACHES and from no other. Carol owes 9% of the pool's quote (bought from alice's ask), so the pool alone holds a new position only with much collateral. Dave lends two bids: 50,000,000 base at 99 and 50,000,000 at 80. Bob owes quote; the collateral he must keep is found by asking the model, one atom either side. At that collateral he reaches the bid at 99 (`C * p * PPM >= D * FF`), and its depth is what holds him (the same position without the bid is `m-move-line`'s, which must keep more per unit of debt); he does not reach the bid at 80, and it adds nothing.", LENDS)
+                    .usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801)))
+                    .step("dave", lend(1, BUY, 50_000_000, p(792)))
+                    .step("dave", lend(1, BUY, 50_000_000, p(640))),
+                "carol",
+                500_000_000,
+                90_000_000,
+            ),
+            "bob",
+            10_000_000,
+            5_000_000,
+        ))
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
+        })
+        .done(),
+    );
+    out
+}
+
+// ----- 2c: rule 15 ----------------------------------------------------------------------
+
+fn pay_backs() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        long(s2("payback-part-and-all", &["15", "M2", "9b"], "Rule 15 for a long: `payBack` sells collateral for the token owed and repays, with no penalty and no reward. A part (100,000,000 quote): base is sold until that much is raised. `amount = 0`: all of it; the sale stops at the least base that raises the debt, and the atoms over stay in the margin row. Then `nothing owed`, for bob and for carol who never borrowed; `no market`; `bad price`.", DEBT).usual(), "bob", 10_000_000, 5_000_000)
+            .step("bob", pay_back(1, 100_000_000, ANY_SELL))
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .step("carol", pay_back(1, 0, ANY_SELL))
+            .step("bob", pay_back(9, 0, ANY_SELL))
+            .step("bob", pay_back(1, 0, (0, 0)))
+            .done(),
+    );
+    out.push(
+        short(s2("payback-short", &["15", "M2"], "Rule 15 for a short: dave buys back 1,000,000 of the base he owes with his quote, then all of it (exactly the base owed is bought).", DEBT).usual(), "dave", 1_000_000_000, 5_000_000)
+            .step("dave", pay_back(1, 1_000_000, ANY_BUY))
+            .step("dave", pay_back(1, 0, ANY_BUY))
+            .step("dave", pay_back(1, 0, ANY_BUY))
+            .done(),
+    );
+    out.push(
+        long(s2("payback-outside-and-band", &["15", "9b", "M3", "12"], "Rule 15 is never refused for margin, and the band applies to it. Bob buys from alice's ask and takes collateral back to his line. Carol sells a little into the pool (0.4% down; bob is inside, K1 covers nobody); a day later the average has followed the pool and bob is outside his line: one atom of collateral may not leave (`over the margin limit`). His own `payBack` of a part is accepted all the same (K1 passes over the sender's own position). With a worst price over the market's it does nothing (`nothing done`). Carol then sells into the pool to the band's edge (`stopped = 3`; bob is inside again, so K1 covers nobody); bob's `payBack` of the rest sells only what the band lets the pool take (`stopped = 3`).", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
+            .then(|v| {
+                let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![("bob", to_spot(1, 1, n))]
+            })
+            .step("carol", take(1, SELL, 2_000_000, ANY_SELL, 0))
+            .wait(86_400)
+            .step("bob", to_spot(1, 1, 1))
+            .step("bob", pay_back(1, 100_000_000, ANY_SELL))
+            .step("bob", pay_back(1, 0, p(900)))
+            .step("carol", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .step("bob", pay_back(1, 0, ANY_SELL))
+            .done(),
+    );
+    out
+}
+
+// ----- 2d: K1 to K6, rule 14 ---------------------------------------------------------------
+
+/// Bob is long on borrowed quote (`buy` base bought from alice's ask at
+/// 100.125, so the pool did not move), his collateral taken back to his
+/// line; carol then sells `push` base into the pool and `gap` seconds
+/// pass: the average has followed the pool down and bob is outside his line.
+fn outside(v: V, buy: u64, push: u64, gap: u32) -> V {
+    long(v.usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, buy)
+        .then(|v| {
+            let n = v.most("bob", 1, 10_000_000 + buy, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .step("carol", take(1, SELL, push, ANY_SELL, 0))
+        .wait(gap)
+}
+
+fn covers() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        outside(s2("cover-before-enter", &["4", "K1", "K3", "K4", "K5"], "K1 on `enterPool`: an entry whose amounts are not in the proportion of the pool's rows converts, and a conversion is a trade. Bob is outside his line. Dave enters with base alone: before the conversion's legs bob is covered one step (events 13 and 3 of the cover come before the entry's own), and the reward is dave's. A second entry finds nobody outside and covers nobody, and a `cover` then is `nothing to cover`.", DEBT), 5_000_000, 2_000_000, 86_400)
+            .step("dave", enter(1, 1_000_000, 0, 0))
+            .step("dave", enter(1, 1_000_000, 0, 0))
+            .step("dave", cover(1, 1))
             .done(),
     );
     out

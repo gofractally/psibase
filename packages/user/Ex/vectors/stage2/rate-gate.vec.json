@@ -3,7 +3,7 @@
   "name": "rate-gate",
   "rules": ["C1", "C3", "20"],
   "note": "C3's gate: the rate does not step before borrowing is open. The market is made at 1000 with BORROW closed; five whole periods later a poke runs the clock step and nothing of the rate moves (no event 7). `ex` opens BORROW at 19001: from then on the rate is `rate_initial_ppm` and `stepped` is 19001, which the market learns at its next clock step (20801: event 7 for both tokens, `stepped` 19001, the rate still 50,000). One period after 19001 it steps once: nothing is owed, so 5% down, to 47,500. A market made while BORROW is open starts at its own `createMarket`. BORROW closed again: no step, however long; opened again at 40004: the rate is back at `rate_initial_ppm` and steps from there.",
-  "config": { "max_levels": 32, "open": 35, "built": 47 },
+  "config": { "max_levels": 32, "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -403,7 +403,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 47: this vector opens BORROW, which needs COVER; a build that has 2c and 2d plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },

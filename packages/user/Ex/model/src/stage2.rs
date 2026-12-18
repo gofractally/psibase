@@ -727,7 +727,9 @@ impl Run {
                 d.stepped = since;
             }
             // C4: interest, at the rate before this step's C3.
-            let (i, carry) = crate::debt::interest(d.sd, d.rate, dt, p.accrue_max, d.icarry);
+            // PLANTED (InterestAfterStep): at the rate C3 is about to leave.
+            let charged = if f.has(Fault::InterestAfterStep) && borrow { crate::debt::rate_after(d.rate, d.stepped, now, d.sd, [x, y][t], d.notice_until, &p).0 } else { d.rate };
+            let (i, carry) = crate::debt::interest(d.sd, charged, dt, p.accrue_max, d.icarry);
             d.icarry = carry;
             if i > 0 {
                 if let Some(sd) = d.sd.checked_add(i) {
@@ -1074,6 +1076,12 @@ impl Run {
                 after.held[t] -= amount;
                 if !self.m.inside_position(mk, &after) {
                     return no("over the margin limit");
+                }
+                // PLANTED (ToSpotByCreation): the creation test (M4) instead of the line.
+                if self.f().has(Fault::ToSpotByCreation) {
+                    if let Some(owes) = (0..2).find(|o| after.ds[*o] > 0) {
+                        self.m.creation(mk, owes, &after, None).map_err(String::from)?;
+                    }
                 }
                 let to = if which == Move::ToSpot || self.f().has(Fault::WithdrawToSpot) { spot } else { Address::wallet(&self.sender) };
                 // `withdrawMargin`: Tokens may refuse the person's own balance; the action fails with its text.

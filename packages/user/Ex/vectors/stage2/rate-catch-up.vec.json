@@ -3,7 +3,7 @@
   "name": "rate-catch-up",
   "rules": ["C3", "21"],
   "note": "C3's bound: at most `rate_steps_max` steps are caught up in one clock step, and if more periods had passed `stepped` is the time of that clock step (the rest of the gap is not stepped later). With the floor at 1 and 512 steps allowed: 513 periods after `createMarket` one poke steps 512 times and `stepped` is the poke's time. Then with `rate_steps_max` 2 and a higher rate to see it: two periods and 100 s later two steps, `stepped` two periods on (not the poke's time); three periods and 100 s later two steps and `stepped` is the poke's time.",
-  "config": { "max_levels": 32, "open": 47, "built": 47, "params": { "rateFloorPpm": 1 } },
+  "config": { "max_levels": 32, "open": 47, "params": { "rateFloorPpm": 1 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -285,7 +285,6 @@
       }
     }
   ],
-  "modelOnly": "`config.built` is 47: this vector opens BORROW, which needs COVER; a build that has 2c and 2d plays it as it stands.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },

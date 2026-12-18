@@ -1,4 +1,4 @@
-//! Stage 2 (2a, 2b, 2f): figures worked out by hand against what the MODEL
+//! Stage 2 (2a to 2d, 2f): figures worked out by hand against what the MODEL
 //! answers now. Every number is typed (the arithmetic is in the comment
 //! beside it), none is read from an `expect`. Where a planted fault bends
 //! the figure, the same test shows the typed figure NO LONGER comes out:
@@ -429,13 +429,14 @@ fn check_invariants_of(m: &Model) -> Result<(), String> {
 }
 
 /// Rule 20, typed: BORROW (4) needs BAND (2), COVER (8) and QUEUE (32);
-/// what this build has is MARGIN | BAND | QUEUE = 35.
+/// what this build has is MARGIN | BAND | BORROW | COVER | QUEUE = 47.
 #[test]
 fn the_parts_this_build_has() {
     let mut m = state("clock-average", 1);
     let open = |bits| Action::Two(ex_model::stage2::Action2::SetOpen { bits });
-    assert_eq!(m.s2.built, 35);
-    assert_eq!(m.step(2000, "ex", &open(4)).unwrap_err(), "not built");
+    assert_eq!(m.s2.built, 47);
+    assert_eq!(m.step(2000, "ex", &open(16)).unwrap_err(), "not built");
+    assert_eq!(m.step(2000, "ex", &open(3 | 4)).unwrap_err(), "missing part");
     assert_eq!(m.step(2000, "bob", &open(1)).unwrap_err(), "not owner");
     // With every part built (a later build): BORROW without QUEUE is refused...
     m.s2.built = 1023;
@@ -476,4 +477,120 @@ fn the_rate_starts_when_borrowing_opens() {
     assert_eq!(idle(Faults::NONE), 38_690);
     // ...and not one step a block.
     assert_eq!(idle(Faults::one(Fault::RateOneStepPerBlock)), 42_869);
+}
+
+// ----- 2c -------------------------------------------------------------------------
+
+/// actions-2.md section 7, C4: `SD = 1,000,000,000`, `rate = 50,000`,
+/// `dt = 3,600`, `icarry = 0`. `num = 10^9 * 50,000 * 3,600 = 1.8 * 10^17`;
+/// over `YEAR * PPM = 31,536,000 * 10^6 = 3.1536 * 10^13`: `I = 5,707`
+/// (5,707 * 3.1536 * 10^13 = 179,975,952,000,000,000) and the rest,
+/// `icarry = 24,048,000,000,000`. First the function, then the model: the
+/// vector's poke at 4600, with the 5,707 in the pot and nowhere else.
+#[test]
+fn the_pinned_interest() {
+    assert_eq!(ex_model::debt::interest(1_000_000_000, 50_000, 3_600, 3_600, 0), (5_707, 24_048_000_000_000));
+    // A gap over `accrue_max` charges `accrue_max`.
+    assert_eq!(ex_model::debt::interest(1_000_000_000, 50_000, 86_400, 3_600, 0), (5_707, 24_048_000_000_000));
+    let before = at("interest-pin", 6, Faults::NONE);
+    let after = at("interest-pin", 7, Faults::NONE);
+    let d = |m: &Model| m.s2.markets[&1].debt[1].clone();
+    assert_eq!((d(&before).sd, d(&before).icarry, d(&before).rate), (1_000_000_000, 0, 50_000));
+    assert_eq!((d(&after).sd, d(&after).icarry), (1_000_005_707, 24_048_000_000_000));
+    // The same clock step's C3 came after: u = 1% of the pool's quote, under the target: 5% down.
+    assert_eq!(d(&after).rate, 47_500);
+    assert_eq!(after.markets[&1].fy - before.markets[&1].fy, 5_707);
+    // The fault of the family: charged at the rate after the step, 47,500:
+    // 10^9 * 47,500 * 3,600 / 3.1536 * 10^13 = 5,422.37...
+    let planted = at("interest-pin", 7, Faults::one(Fault::InterestAfterStep));
+    assert_eq!(d(&planted).sd, 1_000_005_422);
+}
+
+/// The carry: 3,600 clock steps of 1 s charge the atoms one step of
+/// 3,600 s charges (no rate step falls inside: the rate's period ends at
+/// the last of them), 5,707, and none of the fractions between is lost.
+/// The carried fraction itself is NOT the same: each second is charged on
+/// the debt as it stands, so the seconds after the first atoms were added
+/// carry interest on that interest: 0.016 of an atom more over this hour
+/// (5,707 atoms at 5% a year for half an hour on average: 5,707 * 50,000 *
+/// 1,800 / 3.1536 * 10^13 = 0.0163).
+#[test]
+fn an_hour_of_seconds_is_an_hour() {
+    let mut m = at("interest-pin", 6, Faults::NONE);
+    let poke = Action::Two(ex_model::stage2::Action2::Poke { market: 1 });
+    for time in 1_001..=4_600 {
+        m.apply(time, "carol", &poke).expect("a poke");
+    }
+    let once = at("interest-pin", 7, Faults::NONE);
+    let d = |m: &Model| (m.s2.markets[&1].debt[1].sd, m.markets[&1].fy);
+    assert_eq!(d(&m), d(&once));
+    assert_eq!(d(&m).0, 1_000_005_707);
+    let (seconds, hour) = (m.s2.markets[&1].debt[1].icarry, once.s2.markets[&1].debt[1].icarry);
+    assert_eq!(hour, 24_048_000_000_000);
+    // 0.0163 of an atom, in units of 1 / (YEAR * PPM) of an atom.
+    assert_eq!(seconds - hour, 513_466_850_000);
+    assert!((seconds - hour) * 1_000 / (31_536_000u64 * 1_000_000) == 16);
+}
+
+/// actions-2.md section 7, M4 (a): a pool of `X = Y`, `C = 1,250` base,
+/// `D = 1,000` quote: holds; `C = 1,249`: fails. (a) asks `C * R[quote] *
+/// PPM >= D * R[base] * 1,250,000`: 1,250 * 10^6 = 1,000 * 1,250,000. The
+/// pool is 1,000,000 of each, so nothing else of M4 is near: the pool
+/// alone holds it ((b): 1,250 * 999,000^2 / 10^12 = 1,247 >= 1,057), the
+/// least debt is 100, the debt limit 500,000.
+#[test]
+fn the_pinned_creation_margin() {
+    let mut m = state("clock-average", 0);
+    let make = Action::CreateMarket { base: 1, quote: 2, base_amount: 1_000_000, quote_amount: 1_000_000, fee_ppm: 1000 };
+    let mk = match m.apply(2_000, "alice", &make).expect("the market").result {
+        Answer::Number(n) => n,
+        other => panic!("{other:?}"),
+    };
+    let debt = &mut m.s2.markets.get_mut(&mk).expect("its stage 2 row").debt[1];
+    (debt.sd, debt.ds) = (1_000, 1_000u128 << 32);
+    let position = |c: u64| ex_model::stage2::Position { held: [c, 0], ds: [0, 1_000u128 << 32], lend_orders: 0 };
+    assert_eq!(m.debt(mk, 1, 1_000u128 << 32), 1_000);
+    assert_eq!(m.creation(mk, 1, &position(1_250), None), Ok(()));
+    assert_eq!(m.creation(mk, 1, &position(1_249), None), Err("over the margin limit"));
+    // The line (M3) is far under it: `C * z^2 * PPM >= D * KR * FF` with
+    // z = 999,000 and FF = 1,057,000: C >= 1,057 * 10^12 / 999,000^2 = 1,059.1.
+    assert!(m.inside_position(mk, &position(1_060)));
+    assert!(!m.inside_position(mk, &position(1_059)));
+}
+
+/// M3 with `z <= 0`: when everything the pool holds of the token is owed,
+/// no collateral is inside the line; one atom of reserve over the debt and
+/// enough collateral is.
+#[test]
+fn nothing_is_inside_a_line_with_no_reserve_left() {
+    let m = at("m-move-line", 5, Faults::NONE);
+    let mut line = m.line(1, 1);
+    line.sd = line.rr;
+    assert!(!line.inside(u64::MAX, 1, 0));
+    line.sd = line.rr + 5;
+    assert!(!line.inside(u64::MAX, 1, 0));
+    // Depth reached brings it back: z = RR + B - SD.
+    assert!(line.inside(u64::MAX, 1, line.rr as u128));
+    line.sd = 0;
+    assert!(line.inside(u64::MAX, 1, 0));
+}
+
+/// Rule 12 with debt is M3's test, not M4's: the amount `m-move-line`
+/// takes back leaves bob under the creation margin (1.25) and over the
+/// line. With the family's fault planted the same `toSpot` is refused.
+#[test]
+fn collateral_leaves_down_to_the_line_not_the_creation_margin() {
+    let v = run("m-move-line");
+    assert_eq!(refused(&v, 5), "over the margin limit");
+    assert_eq!(refused(&v, 6), "over the margin limit");
+    assert!(v["steps"][7]["expect"]["refused"].is_null());
+    let m = at("m-move-line", 8, Faults::NONE);
+    let p = m.s2.positions[&("bob".to_string(), 1)].clone();
+    let (c, d) = (p.held[0] as u128, m.debt(1, 1, p.ds[1]) as u128);
+    let (x, y) = (m.markets[&1].x as u128, m.markets[&1].y as u128);
+    // Collateral at the pool's price over the debt, in ppm: between FF (1,057,000) and 1,250,000.
+    let margin = c * y * 1_000_000 / (d * x);
+    assert!((1_057_000..1_100_000).contains(&margin), "{margin}");
+    let planted = at("m-move-line", 8, Faults::one(Fault::ToSpotByCreation));
+    assert_eq!(planted.s2.positions[&("bob".to_string(), 1)].held[0], 15_000_000, "with the fault nothing left the margin account");
 }

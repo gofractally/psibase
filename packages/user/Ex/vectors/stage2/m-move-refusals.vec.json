@@ -123,7 +123,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1, 35, 0]
+            "fields": [1, 47, 0]
           }
         ]
       }
@@ -213,7 +213,7 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 1, "built": 35 } }
+          "public": { "config": { "open": 1, "built": 47 } }
         }
       },
       {

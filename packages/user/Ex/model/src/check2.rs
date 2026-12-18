@@ -257,8 +257,11 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
     // K1: `k * (Lc + 4)`, and a look's repayment (M2) for each of the two positions a round looks at.
     let k1 = |market: u32| before.s2.markets.get(&market).filter(|_| before.s2.is_open(bit::COVER)).map_or(0, |m2| m2.params.covers_per_action as usize * (m2.params.cover_levels_max as usize + 6) + 2);
     Some(match action {
-        Action::ToMargin { .. } => 2,
-        Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 1,
+        // With debt, M1's count may repay (M2) before the move: a counted
+        // deposit's repayment, the move, and for `toMargin` the moved
+        // amount's own repayment (section 6, the line of run 3).
+        Action::ToMargin { .. } => 3,
+        Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,
         Action::Two(a) => match a {
@@ -496,7 +499,7 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
     // I13: the transfers of an action.
     if let Some(most) = most_transfers(before, action) {
         if out.transfers.len() > most {
-            return fail(format!("I13: {action:?} sent {} transfers; at most {most}", out.transfers.len()));
+            return fail(format!("I13: {action:?} sent {} transfers ({}); at most {most}", out.transfers.len(), out.transfers.iter().map(|t| format!("{} {}", t.data.w, t.amount)).collect::<Vec<_>>().join(", ")));
         }
     }
     // I14: no pool leg ends beyond the band on the side it moved to.
@@ -535,6 +538,16 @@ fn queue_step(before: &Model, sender: &str, action: &Action, after: &Model, out:
     let leavers = matches!(action, Action::ExitPool { .. } | Action::Two(Action2::ClaimExit { .. }) | Action::Two(Action2::CancelExit { .. }));
     for (id, b2) in &before.s2.markets {
         let Some(a2) = after.s2.markets.get(id) else { continue };
+        // C1's order: C4 before C5. The clock step's slice finds the pool as
+        // the block found it, with that step's interest (the pot's part of
+        // it) already in the fee pots.
+        let pot_interest = |tok: usize| {
+            let was = &b2.debt[tok];
+            let started = after.s2.is_open(bit::BORROW) && was.stepped < after.s2.borrow_since;
+            let rate = if started { b2.params.rate_initial_ppm } else { was.rate };
+            let i = if a2.time > b2.time { crate::debt::interest(was.sd, rate, a2.time - b2.time, b2.params.accrue_max, was.icarry).0 } else { 0 };
+            i - crate::debt::lenders_part(i, b2.params.equity_cut_ppm, was.lin, was.sd)
+        };
         // What the slices took out of the fee pots, and what generations that went left to them.
         let (mut pot_out, mut dust) = ([0u64; 2], [0u64; 2]);
         let legs: Vec<&crate::stage2::SliceLeg> = out.more.slices.iter().filter(|l| l.market == *id).collect();
@@ -550,7 +563,7 @@ fn queue_step(before: &Model, sender: &str, action: &Action, after: &Model, out:
             let live: Vec<(u32, u64)> = gens.iter().filter(|(_, g)| g.qr > 0).map(|(g, gen)| (*g, gen.qr)).collect();
             let waiting: u128 = live.iter().map(|(_, qr)| *qr as u128).sum();
             let (x, fx, y, fy, t) = first.pool;
-            if !first.net && (x, fx, y, fy, t) != (before.markets[id].x, before.markets[id].fx, before.markets[id].y, before.markets[id].fy, before.markets[id].t) {
+            if !first.net && (x, fx, y, fy, t) != (before.markets[id].x, before.markets[id].fx + pot_interest(0), before.markets[id].y, before.markets[id].fy + pot_interest(1), before.markets[id].t) {
                 return fail(format!("18s: market {id}: the slice of the clock step was not taken from the pool as the block found it"));
             }
             if waiting != first.waiting || first.of as u128 > waiting {
@@ -640,7 +653,7 @@ fn queue_step(before: &Model, sender: &str, action: &Action, after: &Model, out:
         if leavers && before.s2.is_open(bit::QUEUE) {
             let (b, a) = (&before.markets[id], &after.markets[id]);
             for (t, (was, is)) in [(b.fx, a.fx), (b.fy, a.fy)].into_iter().enumerate() {
-                if is as u128 + pot_out[t] as u128 != was as u128 + dust[t] as u128 {
+                if is as u128 + pot_out[t] as u128 != was as u128 + dust[t] as u128 + pot_interest(t) as u128 {
                     return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}", pot_out[t], dust[t]));
                 }
             }

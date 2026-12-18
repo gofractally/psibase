@@ -91,7 +91,7 @@ faults! {
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
-    // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2a, 2b, 2f).
+    // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2a to 2d, 2f).
     BorrowOpensWithoutQueue = "open-bits", "BORROW opening without QUEUE";
     CushionNotTied = "params", "accepting a maintenance cushion under 1.1 times the speed limit";
     MarginOtherTerms = "m-open", "a margin row opened on 0x21";
@@ -149,19 +149,25 @@ faults! {
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
     K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
     K1CoversOwn = "later:cover-before", "K1 does not pass over the sender's own position";
-    DepthNotReached = "later:line", "depth counted from a level the position does not reach";
-    CreationAtReference = "later:creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";
-    RepayLowersByAmount = "later:repay", "SD lowered by r instead of drop";
-    SharesAfterDebt = "later:borrow", "a borrow's shares worked out after SD was raised";
+    DepthNotReached = "line", "depth counted from a level the position does not reach";
+    CreationAtReference = "creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";
+    DebtLimitOff = "creation", "M4 (d) not tested: a borrow may take SD over the debt limit";
+    LeastDebtOff = "creation", "M4 (e) not tested: a debt under the least debt may be created";
+    PositionCapOff = "creation", "M4 (f) not tested: one position may owe more than the cap";
+    ProtectWeakestOff = "creation", "M4 (g) not tested: a borrow may put another account's weakest outside its line";
+    RepayLowersByAmount = "repay", "SD lowered by r instead of drop";
+    SharesAfterDebt = "borrow", "a borrow's shares worked out after SD was raised";
     CoverOldestFirst = "later:cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
     CoverWithoutCount = "later:cover-order", "a cover does not count the rows first (M1)";
     K1Unbounded = "later:cover-before", "K1 without its limit";
-    CoversAfterLegs = "later:cover-before", "cover steps not made before the action's own legs";
+    CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
     AverageNotCarried = "later:cover-step", "the average not moved by the cover";
     RewardFromPool = "later:cover-penalty", "the reward paid out of the pool's row";
     CoverFromSpot = "later:wall", "a cover step taking from a SPOT row";
     LossFromOwed = "later:loss", "the loss taken from OWED";
-    PayBackPenalty = "later:payback", "a penalty charged on payBack";
+    PayBackPenalty = "payback", "a penalty charged on payBack";
+    InterestAfterStep = "interest", "interest charged at the rate after the step";
+    ToSpotByCreation = "m-move", "toSpot tested by the creation test";
 }
 
 /// A set of planted faults (the enum has more than 128 of them).

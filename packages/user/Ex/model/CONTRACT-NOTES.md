@@ -798,3 +798,74 @@ refusal). Runs fall to at most 2 actions; what sellers get filled does not chang
 
 Seen red: K2a made to act while the weakest is inside (the equality with K2 alone fails);
 K2's first sentence taken out of the implementation (the test's "K2's price" lines fail).
+
+### 2c whole: borrowing, the creation test, repayment, interest, the line, `payBack`
+
+`bit::BUILT` is 47: MARGIN, BAND, BORROW, COVER, QUEUE. Rule 20 opens BORROW only with COVER, so
+no vector reaches 2c in a build without 2d: the two come to a build together. Every stage 2
+file's `config { built }` answer changed (35 to 47); stage 1's files did not change.
+
+Families (vectors-2.md, the run 3 line), each a script of `src/scenarios2.rs`:
+
+| family | vectors | planted fault, seen red by `ex-vec faults` |
+|---|---|---|
+| `borrow` | `borrow-shares`, `borrow-short`, `borrow-flip` | shares worked out after `SD` was raised: 2 of its family |
+| `creation` | `creation-margin`, `creation-margin-short` (a), `creation-pool-alone` (b), `creation-limits` (e, f, d), `creation-protect-weakest` (g) | (b) at the reference reserves: `creation-pool-alone`; (d), (e), (f) not tested, a fault each: `creation-limits`; (g) not tested: `creation-protect-weakest` |
+| `repay` | `repay-part-and-whole` | `SD` lowered by `r` instead of `drop`: 1 of its family (and `m-credit-repays`) |
+| `interest` | `interest-pin` | interest at the rate after the step: `interest-pin` |
+| `rate` | `rate-gate`, `rate-idle`, `rate-catch-up` (no longer `modelOnly`), `rate-used` | one step per block; the rate stepping before BORROW opens |
+| `line` | `line-levels` (`modelOnly`, `config.built` 63: a lend order needs LEND) | depth from a level not reached: `line-levels` |
+| `payback` | `payback-part-and-all`, `payback-short`, `payback-outside-and-band` | a penalty on `payBack`: all 3 |
+| `m-move` | `m-move-line`, `m-move-line-short` | `toSpot` tested by the creation test: 2 of its family |
+| `m-credit` | `m-credit-repays` | (the family's fault is run 1's) |
+| `cover-before` | `cover-before-enter` (K1 on an entry that converts) | cover steps made after the action's own legs (in `legs` and after an entry's conversion): `cover-before-enter`; the family's other two faults are 2d's |
+
+Coverage (`ex-vec coverage`): 0 not covered. Rules added to what is looked for: C3, C4, M2, M3,
+M4, 15, I7, I8; refusals: `over the margin limit` (take, `toSpot`, `withdrawMargin`), `over the
+debt limit`, `debt too small`, and `payBack`'s five. `pool is lent out` stays a text no vector
+reaches (most of the pool lent AND most of its shares paid out by the queue).
+
+**Boundaries are found by asking the model.** `V::most` and `V::least` search the largest (least)
+amount the model accepts as the next step; the script then takes the steps with that amount and
+the one beside it, all in ONE block (`V::then`): a second later the average has moved and the
+line with it (the first form of `m-move-line` had a `withdrawMargin` accepted one second after
+the same `toSpot` was refused, for that reason). The file holds both sides of the line, so a
+build or a fault that puts it elsewhere fails; the figure itself is the model's, not typed.
+Typed by hand (`tests/hand2.rs`): C4's pin (5,707 and 24,048,000,000,000, from the function
+and from `interest-pin`'s poke), M4 (a)'s pin (1,250 holds, 1,249 fails, on a pool of X = Y),
+M3's `z <= 0`, the hour of seconds, rule 12's test being M3's and not M4's. Each was seen red
+from a fault planted in the implementation (the carry dropped; (a)'s comparison; `inside` at
+`z <= 0`) or from the family's fault.
+
+**What the text did not decide, found while writing 2c:**
+
+- Section 6: `toMargin`, `toSpot`, `withdrawMargin` send up to 3, 2, 2 transfers once a position
+  can owe (a counted deposit's repayment comes before the move). Dated line at section 6.
+- C4: 3,600 clock steps of 1 s charge the atoms of one step of 3,600 s (5,707), but carry 0.016
+  of an atom more: each second is charged on the debt as it stands. vectors-2.md's "equal to
+  the atom (the carry)" is true of the atoms charged, not of `icarry`. (Run 1 found the like
+  for rule 18s.) Dated line in vectors-2.md.
+- C1's order as the checks now read it: C4 before C5. A clock step's slice finds the fee pots
+  with that step's interest already in them (`check2::queue_step` and the fuzz's own shadow
+  both assumed "the pool as the block found it"; with nothing owed the two are the same).
+- M4 (b) binds only when much is owed already (over about 8% of the reserve): under that the
+  creation margin (a) asks more.
+- A `payBack` whose target is met raises a little more than the target (the sale stops at the
+  least base that reaches it): all that was raised repays, up to the debt; only what is over
+  the DEBT stays in the margin row.
+
+**The streams** (`tests/fuzz2.rs`): a sixth flavour with BORROW and COVER open, over the old
+actions and `cover`, `payBack`, and a borrower taking back all the collateral its line lets go.
+4,500 actions: 86 takes that borrowed, 310 cover steps, 13 K6 losses, 33 `payBack`s that
+repaid, every invariant of `check`, `check2` and the shadow held. It found the three things
+above that are about transfers, the slice and the pots.
+
+With a fault planted the same streams report (`the_streams_find_each_planted_fault`): `SD`
+lowered by `r` (I1), a cover step from a SPOT row (the model's own `fault: spot`), the reward
+from the pool's row (I10), a cover that does not count the rows first (I9), cover steps after
+the legs (I14), the average not moved by a cover (C2). They report NOTHING for nine faults
+that put one allowed-looking figure in the place of another, 27,000 actions each: shares after
+`SD` was raised, interest at the rate after the step, a penalty on `payBack`, (b) at the
+reference, `toSpot` by the creation test, the loss from OWED, the oldest covered first, K1
+without its limit, K1 covering the sender's own. The vector families (and `tests/k2.rs` for
+the last) hold those; the streams' invariants do not, and the report says so.
