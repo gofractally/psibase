@@ -74,8 +74,9 @@ namespace SystemService
       ///   flag.
       ///
       /// The owner-level actions of an account are `Accounts::setManager`,
-      /// `Accounts::setOwner`, `Transact::runAs`, and any action the
-      /// account sends to the service that is its manager. An action the
+      /// `Accounts::setOwner`, `Transact::runAs`, any action the account
+      /// sends to `setcode` (its code speaks as the account), and any
+      /// action it sends to the service that is its manager. An action the
       /// account sends to its OWNER, where that is another service, is
       /// not told apart by [Transact]: the manager is asked first. A
       /// service that may sit in an owner slot guards its own settings

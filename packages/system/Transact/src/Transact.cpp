@@ -6,6 +6,7 @@
 #include <services/system/AuthAny.hpp>
 #include <services/system/CpuLimit.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
 #include <services/system/VirtualServer.hpp>
 
@@ -580,6 +581,9 @@ namespace SystemService
       //   2. accounts::setOwner
       //   3. transact::runAs
       //   4. any action sent to the account's manager
+      //   5. any action sent to setcode: an account's code speaks as the
+      //      account, so setting it (or consenting to it, or staging it)
+      //      is its owner's
       // (An action sent to the account's OWNER, where that is another
       // service, is not told here: that service asks `authorizedAsOwner`.)
       //
@@ -600,6 +604,10 @@ namespace SystemService
          {
             if (method == MethodNumber{} || method == MethodNumber{"runAs"})
                return true;
+         }
+         else if (service == SetCode::service)
+         {
+            return true;
          }
          return service == manager;
       }
@@ -1715,14 +1723,17 @@ namespace SystemService
 
       for (auto act : trx.actions())
       {
-         // (No check of authority: every action runs as its sender's owner.)
-         runningAuthority = {act.sender(), act.service(), ApprovedBy::owner};
+         // WHILE AN ACTION'S AUTHORITY IS CHECKED, AND BETWEEN ACTIONS,
+         // NOBODY IS ANYBODY'S OWNER: the authority is in force for the
+         // action's own run and no longer. (No check of authority: every
+         // action runs as its sender's owner.)
+         runningAuthority = {};
+         auto by          = ApprovedBy::owner;
          if (enforceAuth)
          {
             auto first = psio::bytes(act).data() == psio::bytes(trx.actions()[0]).data();
-            auto by = checkAuth(act, claims, first, false,
-                                first ? firstAuthService : std::optional<AccountNumber>{});
-            runningAuthority = {act.sender(), act.service(), by};
+            by         = checkAuth(act, claims, first, false,
+                                   first ? firstAuthService : std::optional<AccountNumber>{});
 
             if (first)
             {
@@ -1744,9 +1755,11 @@ namespace SystemService
 
          // An element of the transaction's action list, as it is (the
          // transaction was validated)
-         if (auto result = psibase::call(act.sender(), act.service(), act.method(), act.rawData(),
-                                         CallFlags::none);
-             !result.empty())
+         runningAuthority = {act.sender(), act.service(), by};
+         auto result = psibase::call(act.sender(), act.service(), act.method(), act.rawData(),
+                                     CallFlags::none);
+         runningAuthority = {};
+         if (!result.empty())
          {
             results.resize(actionIndex + 1);
             results[actionIndex] = std::move(result);
