@@ -9,6 +9,7 @@
 #include <services/system/AuthAny.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/StagedTx.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
 
 using namespace psibase;
@@ -124,6 +125,10 @@ namespace SystemService
                       action.method == MethodNumber{"setOwner"};
             if (action.service == Transact::service)
                return action.method == MethodNumber{"runAs"};
+            // The account's code speaks as the account: setting it,
+            // consenting to it and staging it are the owner key's.
+            if (action.service == SetCode::service)
+               return true;
             return false;
          }
 

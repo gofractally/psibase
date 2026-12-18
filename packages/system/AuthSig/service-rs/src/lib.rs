@@ -306,6 +306,11 @@ pub mod service {
         if action.service == TRANSACT {
             return action.method == method("runAs");
         }
+        // The account's code speaks as the account: setting it, consenting
+        // to it and staging it are the owner key's.
+        if action.service == account!("setcode") {
+            return true;
+        }
         false
     }
 
