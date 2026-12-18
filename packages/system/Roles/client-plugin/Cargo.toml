@@ -1,6 +1,6 @@
 [package]
 name = "roles-client-plugin"
-description = "The roles registry's client plugin (/client/client-plugin.wasm): the accounts the signed-in person may act as, read from roles+1"
+description = "The roles registry's client plugin (/client/client-plugin.wasm): the accounts the signed-in person may act as, read from roles+1 and kept as the registry's events say"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -15,4 +15,18 @@ doctest = false
 psio.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 roles-client-api = { path = "api", version = "0.29.0" }
+# The body of an event as a subscriber is sent it.
+event-wire = { path = "../../../user/EventWire", version = "0.29.0" }
+# An account's number from its name. (No chain crate in the plugin: it is
+# built for wasm32-unknown-unknown.)
+psibase_names = { path = "../../../../rust/psibase_names" }
+serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The registry's UI events as they are declared, and as the service names
+# them: what the plugin's own records of them are held to (tests/shape.rs),
+# and what the played node sends (tests/common).
+roles-core = { path = "../core", version = "0.29.0" }
+roles = { path = "../service", version = "0.29.0" }
+psibase.workspace = true

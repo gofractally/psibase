@@ -1,14 +1,66 @@
 //! The roles registry's client plugin: see the interface
-//! (`roles-client-api`). It reads `roles+1` as the signed-in person; the
-//! query text and the parsing of its answer are the two functions below.
+//! (`roles-client-api`). It reads `roles+1` as the signed-in person.
+//!
+//! - `live` and `refresh`: the signed-in person's own roles, answered from
+//!   what the plugin holds of the registry (`picture`) by the schema of
+//!   `query`, and again whenever the registry says a row of theirs
+//!   changed.
+//! - `roles_of(who)`: one read; its query text and the parsing of its
+//!   answer are the two functions below.
+//!
+//! WHO MAY CALL EACH METHOD
+//!
+//! | method            | this app's own view | anybody else                 |
+//! |-------------------|---------------------|------------------------------|
+//! | `live`, `refresh` | yes                 | no                           |
+//! | `roles_of`        | yes                 | whoever the broker lets call |
+//!
+//! "This app's own view": the request began in a view of this app and is
+//! sent by a view. (Home's dock asks as this app's view.) What `roles_of`
+//! answers is the registry's to refuse: it answers the signed-in account
+//! about itself or a role it holds.
 
 pub use roles_client_api as api;
 
+pub mod events;
+pub mod picture;
+pub mod query;
+
 use api::{ApiHandler, Role};
-use psibase_client_plugin::{host, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
 use serde_json::Value;
 
 struct Roles;
+
+fn own_view_only() -> Result<()> {
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+        return Err(Error::new("this is for the Roles app's own view"));
+    }
+    Ok(())
+}
+
+/// One answer of a live query: the query run over what is held of the
+/// registry, once something is held.
+async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
+    let user = host::user();
+    // (Nobody is signed in: nothing is asked, and the field says so.)
+    if !user.is_empty() {
+        picture::current(&user, reader.just_opened()).await;
+    }
+    let root = query::Root {
+        user,
+        held: picture::held(),
+    };
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        block: picture::as_of(),
+        // (The plugin changes nothing of the registry: nothing of the
+        // user's own is ever shown ahead of the chain.)
+        pending: false,
+        followed: picture::followed(),
+        answer,
+    })
+}
 
 /// What an account name may be: checked before it is put into a query.
 pub fn is_account(name: &str) -> bool {
@@ -84,9 +136,27 @@ impl ApiHandler for Roles {
         }
         read_roles(&host::query(roles_query(&who)?).await?)
     }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        own_view_only()?;
+        // (Withdrawn: this task is dropped where it waits, and the reader with it.)
+        let reader = picture::Reader::open();
+        let changed = picture::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query, &reader)).await
+    }
+
+    async fn refresh(&self) -> Result<()> {
+        own_view_only()?;
+        let user = host::user();
+        if user.is_empty() {
+            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        picture::refresh(&user).await
+    }
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&Roles, &m.method, &m.body).await },
