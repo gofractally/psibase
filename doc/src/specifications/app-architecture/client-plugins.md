@@ -2145,3 +2145,9 @@ every legacy plugin call.
   owning plugin on every call, how the broker tags standing transactions, denylist checks,
   and the boundary between interactive grants and standing permissions—before the design can
   be considered settled.
+- **Review app commands for auto-generation.** The `cmd_`-prefixed command methods are
+  currently hand-written, independently declared methods on top of the generically callable
+  typed methods. Review whether these command additions can be made generic and
+  auto-generated from the plugin's schema reflection data instead of requiring hand-written
+  `cmd_`-prefixed methods, to reduce author burden and keep commands consistent with the
+  typed interface.
