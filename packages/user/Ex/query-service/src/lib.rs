@@ -13,10 +13,14 @@
 //! world that reads the chain and writes to memory: there is one
 //! arithmetic, the action's.
 //!
-//! NOT BUILT HERE (they need parts that do not exist yet, and say so
-//! rather than answer something made up): `indexBlock`, `trades`,
-//! `tradesAfter`, `candles`, `poolPoints` and a market's `last`,
-//! `prevClose`, `day` (the index service `ex+2`) and `me.transfers` (the token
+//! `indexBlock`, `trades`, `tradesAfter`, `candles`, `poolPoints` and a
+//! market's `last`, `prevClose`, `day` are read from the index service
+//! `ex+2`, one block late. THE TAPE IS ONE ROW A MARKET (`ex_index::tape`,
+//! actions.md list (16)): `trades` and `tradesAfter` each read that one
+//! row, 8,162 bytes under a 15-byte key, and nothing else.
+//!
+//! NOT BUILT HERE (it needs a part that does not exist yet, and says so
+//! rather than answer something made up): `me.transfers` (the token
 //! service's range read, tokens-contract.md R3).
 
 mod reader;
@@ -90,8 +94,14 @@ mod service {
         }
     }
 
-    fn trade_of(t: &ex_index::tables::TradeRow) -> Trade {
-        Trade { seq: t.seq, market: t.market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, pool_base: t.pool_base, levels: t.levels as i32, px: px(t.px), time: t.time }
+    fn trade_of(market: u32, t: &ex_index::tape::TapeTrade) -> Trade {
+        Trade { seq: t.seq, market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, px: px(t.px.into()), time: t.time }
+    }
+
+    /// A market's tape: the ONE row `ex+2` keeps of it (none before its
+    /// first trade). 8,162 bytes, whatever is asked of it.
+    fn tape_of(market: u32) -> Option<ex_index::tables::TapeRow> {
+        indexed::<_, ex_index::tables::TapeTable>().get_index_pk().get(&market)
     }
 
     /// How many rows of a list of at most `most` were asked for.
@@ -253,6 +263,8 @@ mod service {
         acc: String,
     }
 
+    /// A record of a market's ring (list (16)): event 3 without
+    /// `poolBase` and `levels`, which are in the event only.
     #[derive(SimpleObject)]
     struct Trade {
         seq: u64,
@@ -261,8 +273,6 @@ mod service {
         base: u64,
         quote: u64,
         fee: u64,
-        pool_base: u64,
-        levels: i32,
         px: Px,
         time: u32,
     }
@@ -629,26 +639,25 @@ mod service {
             Vec::new()
         }
 
-        /// The tape, newest first, at most 100 of the 500 kept.
+        /// The tape, newest first, at most 100 of the ring; `before`: a
+        /// seq, for the page of older ones (empty once it is older than
+        /// the ring's oldest). ONE row read: the market's ring.
         async fn trades(&self, market: u32, last: Option<i32>, before: Option<u64>) -> Vec<Trade> {
-            let Some(top) = before.map_or(Some(u64::MAX), |b| b.checked_sub(1)) else { return Vec::new() };
-            indexed::<_, ex_index::tables::TradeTable>().get_index_pk().range((market, 0)..=(market, top)).rev().take(last_of(last, MAX_ROWS)).map(|t| trade_of(&t)).collect()
+            let Some(tape) = tape_of(market) else { return Vec::new() };
+            tape.page(before, last_of(last, MAX_ROWS)).iter().map(|t| trade_of(market, t)).collect()
         }
 
         /// Everything after a seq the asker holds, oldest first, at most
-        /// 500. `known`: that seq is still a record here (if not, the
-        /// asker's tape has a gap and it reads `trades` afresh).
+        /// 500 (the ring holds fewer, so `more` is false). `known`: no
+        /// trade after that seq has left the ring; false when the ring has
+        /// dropped a trade and `after` is older than its oldest record
+        /// (the asker's tape then has a gap and it reads `trades` afresh).
+        /// ONE row read: the market's ring.
         async fn trades_after(&self, market: u32, after: u64) -> TradeTail {
-            let table = indexed::<_, ex_index::tables::TradeTable>();
-            let index = table.get_index_pk();
-            let known = index.get(&(market, after)).is_some();
-            let mut rows: Vec<Trade> = match after.checked_add(1) {
-                Some(from) => index.range((market, from)..=(market, u64::MAX)).take(501).map(|t| trade_of(&t)).collect(),
-                None => Vec::new(),
-            };
-            let more = rows.len() > 500;
-            rows.truncate(500);
-            TradeTail { known, rows, more }
+            let Some(tape) = tape_of(market) else { return TradeTail { known: true, rows: Vec::new(), more: false } };
+            let (known, records) = tape.after(after);
+            let more = records.len() > 500;
+            TradeTail { known, rows: records.iter().take(500).map(|t| trade_of(market, t)).collect(), more }
         }
 
         /// A market's candles of one interval, newest first, at most 500.
