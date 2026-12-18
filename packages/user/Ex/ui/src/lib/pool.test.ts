@@ -61,6 +61,23 @@ describe("entering the pool with one token", () => {
         const X = e.price_after.base, Y = e.price_after.quote, T = pool.shares + e.shares; // prettier-ignore
         expect(X * Y * pool.shares * pool.shares >= pool.base * pool.quote * T * T).toBe(true);
     });
+    it("whatever is brought: never more is paid in than was brought, the rest comes back, and a share is worth no less after", () => {
+        let seed = 7;
+        const rnd = (top: bigint) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (BigInt(seed) * top) / 0x7fffffffn; }; // prettier-ignore
+        for (let i = 0; i < 400; i++) {
+            const pool = { base: 1000n + rnd(10n ** 12n), quote: 1000n + rnd(10n ** 14n), shares: 1000n + rnd(10n ** 12n) };
+            const a = i % 3 === 1 ? 0n : rnd(pool.base), b = i % 3 === 2 ? 0n : rnd(pool.quote), ppm = Number(rnd(100_000n)); // prettier-ignore
+            const e = poolEntry(pool, a, b, ppm);
+            expect(e.returned.base >= 0n && e.returned.quote >= 0n).toBe(true);
+            // what was brought = what the conversion took (and its fee) - what it gave + what was paid in + what comes back
+            expect(e.sold.base - e.bought.base + e.paid_in.base + e.returned.base).toBe(a);
+            expect(e.sold.quote - e.bought.quote + e.paid_in.quote + e.returned.quote).toBe(b);
+            // the pool after, a share: at least what it was
+            const X1 = pool.base + e.sold.base - e.bought.base + e.paid_in.base, Y1 = pool.quote + e.sold.quote - e.bought.quote + e.paid_in.quote, T1 = pool.shares + e.shares; // prettier-ignore
+            expect(X1 * Y1 * pool.shares * pool.shares >= pool.base * pool.quote * T1 * T1).toBe(true);
+            expect(e.price_after).toEqual({ quote: Y1, base: X1 });
+        }
+    });
     it("nothing brought, nothing minted", () => {
         expect(poolEntry(pool, 0n, 0n, 1000).shares).toBe(0n);
     });

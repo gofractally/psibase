@@ -72,13 +72,9 @@ export function poolEntry(pool: Reserves, a: Quantity, b: Quantity, feePpm: Ppm)
     const d = largest(have, ok, d0 > 0n ? d0 : 0n);
     const { s, out } = after(d);
     const X1 = X + s, Y1 = Y - out; // prettier-ignore
-    let minted = min(((have - s) * T) / X1, ((other + out) * T) / Y1);
-    let xIn = ceilDiv(minted * X1, T), yIn = ceilDiv(minted * Y1, T); // prettier-ignore
-    if (minted > 0n && (xIn > have - s || yIn > other + out)) {
-        minted -= 1n;
-        xIn = ceilDiv(minted * X1, T);
-        yIn = ceilDiv(minted * Y1, T);
-    }
+    // shares down, what is paid in for them up: never more than is held, since the shares were rounded down from it
+    const minted = min(((have - s) * T) / X1, ((other + out) * T) / Y1);
+    const xIn = ceilDiv(minted * X1, T), yIn = ceilDiv(minted * Y1, T); // prettier-ignore
     const pair = (x: bigint, y: bigint): Pair => (baseOver ? { base: x, quote: y } : { base: y, quote: x });
     const end = pair(X1 + xIn, Y1 + yIn);
     return {
