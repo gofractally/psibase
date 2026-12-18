@@ -2127,12 +2127,82 @@ impl Node {
         record.next_prepares = self.cft.record.proof_next_prepares.clone();
     }
 
+    /// C++ `proves_prepared`: whether the prepares of a view change are
+    /// those of a quorum of the block's producers, and of the next set's
+    /// too where the block has a BFT next set; what `validate_view_change`
+    /// asks of it at the peers, without the signatures (they were verified
+    /// when the prepares arrived).
+    fn proves_prepared(state: &BlockHeaderState, view_change: &ViewChangeMessage) -> bool {
+        // (sorted by producer: `make_view_change_for`)
+        fn distinct(confirms: &[ProducerConfirm]) -> usize {
+            let mut n = 0;
+            for (i, confirm) in confirms.iter().enumerate() {
+                if i == 0 || confirms[i - 1].producer != confirm.producer {
+                    n += 1;
+                }
+            }
+            n
+        }
+        if distinct(&view_change.prepares) < state.producers.threshold() {
+            return false;
+        }
+        let next_bft = state
+            .next_producers
+            .as_ref()
+            .filter(|next| next.algorithm == ConsensusAlgorithm::Bft);
+        match (next_bft, &view_change.nextPrepares) {
+            (Some(next), Some(next_prepares)) => distinct(next_prepares) >= next.threshold(),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// C++ `make_view_change()`.
     fn make_view_change(&self) -> ViewChangeMessage {
         let id = order_to_xid(&self.bft.best_prepared).id;
         match self.chain.get_state(&id) {
             Some(state) if *state.block_id() != Checksum256::default() => {
-                self.make_view_change_for(state)
+                let view_change = self.make_view_change_for(state);
+                if Self::proves_prepared(state, &view_change) {
+                    view_change
+                } else {
+                    // best_prepared is also raised by a quorum of commits
+                    // (`on_commit`, and the proof a later block carries,
+                    // `validate_aux_consensus_data`), and a node that is
+                    // sent the commits is not always sent the prepares: a
+                    // node that was no producer holds those the peer that
+                    // sent it the block had by then. A view change that
+                    // names a block must carry the prepares of a quorum
+                    // (`validate_view_change` at the peers), so this one
+                    // names no block: a producer signs only what it can
+                    // prove. Nothing is lost by that. The block is
+                    // irreversible, so a quorum has seen it prepared and
+                    // no view becomes ready below it without one of them;
+                    // and every node starts a view from its own
+                    // irreversible block at least. If this producer leads
+                    // the view it takes the prepares from the first view
+                    // change that proves them and announces again
+                    // (`set_root`). (gofractally/psibase#2679)
+                    //
+                    // This is never a block this producer has itself seen
+                    // prepared (and may have signed a commit for): it
+                    // holds those prepares as long as it holds the block,
+                    // in `confirmations` (dropped with the block, `do_gc`)
+                    // or, after a restart, in its record
+                    // (`make_view_change_for` takes them from there). The
+                    // test is made on that list, both halves of it, as
+                    // the peers make it. And only the message is changed:
+                    // best_prepared and the record stay as they are.
+                    ViewChangeMessage {
+                        term: self.current_term,
+                        producer: self.self_,
+                        signer: Claim::default(),
+                        best_prepared: Checksum256::default(),
+                        best_prepared_term: 0,
+                        prepares: Vec::new(),
+                        nextPrepares: None,
+                    }
+                }
             }
             // The absence of a state implies that a better block has been
             // committed (The fact that this block has been prepared
