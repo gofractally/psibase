@@ -48,8 +48,6 @@ namespace psibase
       // INSECURE_TEST_SECRET): 30 characters and two zero bytes.
       inline constexpr std::string_view insecureTestSecret{"psinode insecure test mode v1.\0\0",
                                                            32};
-      // What the tester's vault is made from (psitest-rs, chain.rs)
-      inline constexpr std::string_view testerSecret{"psitest vault unlock secret v1.\0", 32};
 
       // HKDF-SHA256 (RFC 5869)
       void    hkdf(std::span<const unsigned char> ikm,
@@ -82,11 +80,14 @@ namespace psibase
       explicit TestVault(std::string_view secret = test_vault::insecureTestSecret);
       // A vault that nobody has made yet (a tester's chain before
       // `testerVault(chain, 1)`): `made()` is false until
-      // `unlockForDevelopment`, and it is not to be asked before
+      // `unlockForDevelopment`, and it is not to be asked before. Its master
+      // key is 32 random bytes, drawn here: every such vault has keys of
+      // its own, as every vault file of the Rust tester has (psitest-rs,
+      // chain.rs), and no secret that is written down makes them.
       struct NotMade
       {
       };
-      TestVault(NotMade, std::string_view secret);
+      explicit TestVault(NotMade);
       ~TestVault();
 
       bool made() const { return _made; }
@@ -161,9 +162,7 @@ namespace psibase
           : _vault(secret)
       {
       }
-      SharedTestVault(TestVault::NotMade notMade, std::string_view secret) : _vault(notMade, secret)
-      {
-      }
+      explicit SharedTestVault(TestVault::NotMade notMade) : _vault(notMade) {}
       bool made()
       {
          std::lock_guard lock{_mutex};

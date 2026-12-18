@@ -350,8 +350,10 @@ namespace psibase
       test_vault::hkdf(bytes(secret), {}, bytes(masterInfo), _master);
    }
 
-   TestVault::TestVault(NotMade, std::string_view secret) : TestVault(secret)
+   TestVault::TestVault(NotMade)
    {
+      if (RAND_bytes(_master.data(), static_cast<int>(_master.size())) != 1)
+         broken("RAND_bytes");
       _made     = false;
       _unlocked = false;
    }
