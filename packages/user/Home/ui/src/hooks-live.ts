@@ -1,17 +1,17 @@
 // THE LIVE HOOKS (hooks.ts): each value answered by the client plugin of the app that owns it, through the dock's one
 // supervisor (carry.ts), as that app's own view.
 //
-// AS IT IS ANSWERED TODAY, behind a watch. But for the one value a plugin answers live already (where an account is
-// reached: `lively`, below), each value here is a question put when the watch is opened and put again when the
-// plugin's event says so (or, where it has none, when whoever watches opens it again): the same questions, events
-// and waits the dock's page had, moved here unchanged. The line marked LIVE over each says which live query of the
-// app's own view takes its place; a value then goes over to it here and nowhere else. A value answered by a question
-// hands `followed: false`.
+// AS IT IS ANSWERED TODAY, behind a watch. But for the values a plugin answers live already (the account's fuel, its
+// balance, where an account is reached: `lively`, below), each value here is a question put when the watch is opened
+// and put again when the plugin's event says so (or, where it has none, when whoever watches opens it again): the
+// same questions and events the dock's page had, moved here unchanged. The line marked LIVE over each says which
+// live query of the app's own view takes its place; a value then goes over to it here and nowhere else. A value
+// answered by a question hands `followed: false`.
 //
 // WHEN THE ACCOUNT CHANGES (`began`) the dock has closed its channels: every watch that is open is told that what it
 // was handed holds no longer and asks again for the account now signed in; an answer on its way for the one before
 // is dropped.
-import type { PqlPrepared } from "../../../../../external/psio/js/src/pql-prepared";
+import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
 import type { ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, Watch } from "./hooks";
@@ -20,12 +20,8 @@ import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
 import { STORE_APP, cardOf, cardsOf, categoriesOf, pageOf } from "./store";
 
-/** How long after the plugin said the account paid, or its balance moved, the fuel is asked for again (one asking for several said together). */
-export const FIGURES_AFTER_MS = 600;
 /** How many cards of the store's list are asked for. */
 export const STORE_PAGE = 24;
-/** How many of the account's balances are read to find the one of the billing token. */
-export const BALANCES_READ = 50;
 
 /** A live query as the build prepared it: the bytes of a request with its values, and the reader of its answers' bytes (psio's `loadPrepared`). */
 export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Data>, "request" | "read">;
@@ -33,7 +29,15 @@ export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Dat
  * THE DOCK'S LIVE QUERIES, each prepared when the page is built against the schema the client plugin of the app it
  * is asked of publishes (queries/<app>/*.graphql, pql-prepared.vite.ts). Nothing is compiled here.
  */
-export type Queries = { provider: Prepared<{ account: string }, { provider: string | null }> };
+export type Queries = {
+    /** vserver's own view (queries/vserver/fuel.graphql): whose answer it is, and the account's fuel. `fuel` null: on its way, or it failed (the reason is among the answer's errors). */
+    fuel: Prepared<object, FuelAnswer>;
+    /** tokens' own view (queries/tokens/money.graphql): whose answer it is, the account's balance of each token asked for, and each token's name and decimals; a list is null as `fuel` is. */
+    money: Prepared<{ tokens: number[] }, MoneyAnswer>;
+    provider: Prepared<{ account: string }, { provider: string | null }>;
+};
+export type FuelAnswer = { user: string; fuel: { enabled: boolean; token: number; balance: string; capacity: string } | null };
+export type MoneyAnswer = { user: string | null; balancesOf: ({ text: string } | null)[] | null; tokens: ({ id: number; label: string; precision: number } | null)[] | null };
 /**
  * THEY ARE FETCHED WHEN THE FIRST OF THEM IS OPENED (prepared.ts, a part of the page by itself): psio's reader of
  * their answers comes with them, and the page a person waits for does not carry it.
@@ -58,30 +62,38 @@ const changedOf = (said: unknown): ChangedKeys => {
     return { keys, more: answer?.more === true, full };
 };
 
-/** The resource plugin's `fuel()`, held to the four things the dock reads of it. An answer that is none: a network that does not bill. */
-const fuelOf = (said: unknown): Fuel => {
-    const answer = said as { enabled?: unknown; token?: unknown; balance?: unknown; capacity?: unknown } | null;
-    return {
-        enabled: !!answer && answer.enabled === true,
-        token: typeof answer?.token === "number" && Number.isInteger(answer.token) && answer.token > 0 ? answer.token : 0,
-        balance: typeof answer?.balance === "string" ? answer.balance : "",
-        capacity: typeof answer?.capacity === "string" ? answer.capacity : "",
-    };
-};
-
-type TokenSaid = { id?: unknown; precision?: unknown; label?: unknown };
 /**
- * THE AMOUNT AS THE WALLET WRITES IT, with the token's own decimals, from its two answers (the token, and the
- * account's balances). No line among the balances: the account holds none, written as zero with those decimals;
- * unless the list goes on, when it is not known and not said. Null: not known, or the token has no name.
+ * WHAT ONE ANSWER OF A LIVE QUERY SAYS OF THE VALUE WATCHED: the value; why it could not be read (a failure, in the
+ * words it came with); or `ON_ITS_WAY`: this answer says nothing of it yet (the plugin's read is on its way), and
+ * nothing of it is shown.
  */
-const moneyOf = (token: number, said: TokenSaid | null, held: { edges?: { node?: { token?: TokenSaid; amount?: unknown } }[]; page_info?: { has_next_page?: unknown } } | null): Money | null => {
-    const line = held?.edges?.find((edge) => edge.node?.token?.id === token)?.node;
-    const of = line?.token ?? said;
-    const label = typeof of?.label === "string" ? of.label : "";
-    const zero = typeof of?.precision === "number" && of.precision >= 0 && of.precision <= 18 && held?.page_info?.has_next_page !== true ? (of.precision ? `0.${"0".repeat(of.precision)}` : "0") : undefined;
-    const amount = typeof line?.amount === "string" ? line.amount : zero;
-    return amount === undefined || !label ? null : { amount, label };
+type Said<T> = { data: T } | { reason: string };
+const ON_ITS_WAY = "on its way";
+const UNREAD = "it could not be read";
+/** Why an answer that names another account than the one signed in here is not read. */
+export const OF_ANOTHER = "the answer is of another account";
+/** Why the field `key` of an answer failed, in the plugin's words; undefined: it did not fail. */
+const failedAt = (answer: PqlResponse<unknown>, key: string): string | undefined => answer.errors?.find((error) => error.path?.[0] === key)?.message;
+
+/** The resource plugin's `fuel`, held to the four things the dock reads of it. */
+const fuelOf = (said: NonNullable<FuelAnswer["fuel"]>): Fuel => ({
+    enabled: said.enabled === true,
+    token: typeof said.token === "number" && Number.isInteger(said.token) && said.token > 0 ? said.token : 0,
+    balance: typeof said.balance === "string" ? said.balance : "",
+    capacity: typeof said.capacity === "string" ? said.capacity : "",
+});
+
+/**
+ * THE AMOUNT AS THE WALLET WRITES IT, with the token's own decimals, and the token's name. An account with no record
+ * of the token is answered "0": written as zero with the token's decimals, as the wallet writes an amount. Null: not
+ * known (the wallet has no such token, or the token has no name, or no decimals to write a zero with).
+ */
+const moneyOf = (token: number, held: { text?: unknown } | null | undefined, of: { id?: unknown; label?: unknown; precision?: unknown } | null | undefined): Money | null => {
+    const label = of?.id === token && typeof of.label === "string" ? of.label : "";
+    const text = typeof held?.text === "string" ? held.text : "";
+    const decimals = typeof of?.precision === "number" && Number.isInteger(of.precision) && of.precision >= 0 && of.precision <= 18 ? of.precision : undefined;
+    const amount = text !== "0" ? text : decimals === undefined ? "" : decimals ? `0.${"0".repeat(decimals)}` : "0";
+    return !amount || !label ? null : { amount, label };
 };
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -188,9 +200,11 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     /**
      * A VALUE ITS APP'S PLUGIN ANSWERS LIVE (carry.ts `live`, as that app's own view): the prepared query, with its
      * values, is opened when the watch is, and the plugin answers it now and again whenever what it selects changes.
-     * Each answer's bytes go to the query's own reader as they came, and what it reads is handed on with the plugin's
-     * two marks. WHAT CANNOT BE READ (a field that failed, bytes that are no answer of this query) is a failure in
-     * the words it came with, and the query stays open. NOTHING HERE RUNS ON A CLOCK.
+     * Each answer's bytes go to the query's own reader as they came, and what `says` makes of what it reads is handed
+     * on with the plugin's two marks. WHAT CANNOT BE READ (a field that failed, bytes that are no answer of this
+     * query) is a failure in the words it came with, and the query stays open. AN ANSWER THAT SAYS NOTHING OF THE
+     * VALUE YET (`ON_ITS_WAY`) hands nothing, unless something handed before stands: that holds no longer, and is
+     * said so. NOTHING HERE RUNS ON A CLOCK, and nothing is asked a second time: the plugin answers again by itself.
      *   OVER (the plugin or the supervisor ended it, or it could not be opened): a failure in their words. Nothing
      *   opens it again by itself; its `retry` does.
      *   THE HOST BECAME ANOTHER SESSION'S (a role was entered or left): what was handed holds no longer, and the
@@ -199,12 +213,18 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
      *   ANOTHER ACCOUNT (`began`): what was handed holds no longer; opened again where somebody is signed in.
      */
     const lively =
-        <Values extends object, Data, T>(app: string, query: Prepared<Values, Data>, values: Values, pick: (data: Data) => T | undefined): Watch<T> =>
+        <Values extends object, Data, T>(app: string, query: Prepared<Values, Data>, values: Values, says: (answer: PqlResponse<Data>) => Said<T> | typeof ON_ITS_WAY): Watch<T> =>
         (onItem) => {
             let stopped = false;
             /** The way to let go of the query that is open, while one is. */
             let close: (() => void) | undefined;
-            const failed = (reason: string, marks = { pending: false, followed: false }) => onItem({ ...marks, error: { reason, retry: open } });
+            /** Whether the last thing handed stands: a value or a failure, and not "it holds no longer". */
+            let stands = false;
+            const hand = (now: Live<T>) => {
+                stands = now.data !== undefined || !!now.error;
+                onItem(now);
+            };
+            const failed = (reason: string, marks = { pending: false, followed: false }) => hand({ ...marks, error: { reason, retry: open } });
             const open = (): void => {
                 if (stopped) return;
                 close?.();
@@ -216,22 +236,21 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                     query.request(values),
                     (item) => {
                         const marks = { pending: item.pending, followed: item.followed };
-                        let answer;
+                        let said;
                         try {
-                            answer = query.read(item.answer);
+                            said = says(query.read(item.answer));
                         } catch (why) {
                             return failed(wordsOf(why), marks);
                         }
-                        // (A field that failed is null in the data, and its reason is the answer's first error.)
-                        const data = answer.data ? pick(answer.data) : undefined;
-                        if (data === undefined) return failed(answer.errors?.[0]?.message ?? "it could not be read", marks);
+                        if (said === ON_ITS_WAY) return void (stands && hand(marks));
+                        if ("reason" in said) return failed(said.reason, marks);
                         answered = true;
-                        onItem({ ...marks, data });
+                        hand({ ...marks, data: said.data });
                     },
                     (why) => {
                         close = undefined;
                         if (why !== SESSION_ENDED || !answered) return failed(why ?? "it ended");
-                        onItem({ pending: false, followed: false });
+                        hand({ pending: false, followed: false });
                         open();
                     },
                 );
@@ -239,7 +258,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             const anew = () => {
                 close?.();
                 close = undefined;
-                onItem({ pending: false, followed: false });
+                hand({ pending: false, followed: false });
                 if (account !== null) open();
             };
             opened.add(anew);
@@ -252,16 +271,25 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             };
         };
 
-    // THE FUEL IS ASKED FOR AGAIN A MOMENT AFTER the resource plugin says the account paid for a transaction (`billed`)
-    // or the wallet's says its balance moved (`balance_changed`): once for several said together.
-    const fuelAgain = new Set<() => void>();
-    let soon: ReturnType<typeof setTimeout> | undefined;
-    const figuresMoved = () => {
-        clearTimeout(soon);
-        soon = setTimeout(() => {
-            for (const again of [...fuelAgain]) again();
-        }, FIGURES_AFTER_MS);
-    };
+    /**
+     * AN ANSWER OF AN APP'S OWN VIEW THAT SAYS WHOSE IT IS (`user`: who is signed in where the plugin runs), read for
+     * the members `keys` of it. A MEMBER THAT IS NULL IS NEVER A VALUE: it FAILED (a failure in the plugin's words,
+     * whoever the answer is of; nobody signed in there: `not-signed-in`), or the plugin's read of it is on its way.
+     * A figure that could not be read is not shown as none or as zero. And NOTHING OF AN ANSWER THAT NAMES ANOTHER
+     * ACCOUNT than the one signed in here is read: a failure, never that account's figure under this one's name.
+     */
+    const ofMine =
+        <Data extends { user: string | null }, Key extends keyof Data & string, T>(keys: Key[], reads: (data: Data & { [K in Key]: NonNullable<Data[K]> }) => T) =>
+        (answer: PqlResponse<Data>): Said<T> | typeof ON_ITS_WAY => {
+            const data = answer.data;
+            if (!data) return { reason: answer.errors?.[0]?.message ?? UNREAD };
+            const none = keys.filter((key) => data[key] === null || data[key] === undefined);
+            const why = none.map((key) => failedAt(answer, key)).find((words) => words !== undefined);
+            if (why !== undefined) return { reason: why };
+            if (none.length) return ON_ITS_WAY;
+            if (!account || data.user !== account) return { reason: OF_ANOTHER };
+            return { data: reads(data as Data & { [K in Key]: NonNullable<Data[K]> }) };
+        };
 
     /** What the person does: applied, or refused in the plugin's words. Never rejects. */
     const intent = (app: string, method: string, args: object, applied: (said: unknown) => boolean = () => true): Promise<Receipt> =>
@@ -279,26 +307,15 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         },
         began(now) {
             account = now;
-            // (What was said of the account before moved its figures, not this one's.)
-            clearTimeout(soon);
             for (const anew of [...opened]) anew();
         },
 
-        // LIVE: vserver's own view, `{ fuel { enabled token balance capacity } }` (answered again when the account pays, is refilled, or its top-up level is set).
-        fuel: read(
-            () => ask(FUEL_APP, "fuel").then(fuelOf),
-            (again) => {
-                fuelAgain.add(again);
-                const unheard = [hear(FUEL_APP, "billed", figuresMoved), hear(WALLET_APP, "balance_changed", figuresMoved)];
-                return () => {
-                    fuelAgain.delete(again);
-                    for (const end of unheard) end();
-                };
-            },
-        ),
-        // LIVE: tokens' own view, `query($tokens: [Int!]!) { balancesOf(tokens: $tokens) { text } tokens(ids: $tokens) { id label precision } }`.
-        // (Today it has no event of its own here: the dock reads it after the fuel, which hears the wallet's.)
-        money: (token) => read(() => Promise.all([ask(WALLET_APP, "token", { id: token }), ask(WALLET_APP, "balances", { page: { first: BALANCES_READ } })]).then(([said, held]) => moneyOf(token, said as TokenSaid | null, held as Parameters<typeof moneyOf>[2]))),
+        // LIVE, AND IT IS: vserver's own view, `fuel` (queries/vserver/fuel.graphql). The plugin answers again when
+        // the account pays for a transaction, is refilled, or its top-up level is set on this device.
+        fuel: fetched((queries) => lively(FUEL_APP, queries.fuel, {}, ofMine(["fuel"], (data) => fuelOf(data.fuel)))),
+        // LIVE, AND IT IS: tokens' own view, `balancesOf` and `tokens` of the one token (queries/tokens/money.graphql).
+        // The wallet answers again when the balance changes.
+        money: (token) => fetched((queries) => lively(WALLET_APP, queries.money, { tokens: [token] }, ofMine(["balancesOf", "tokens"], (data) => moneyOf(token, data.balancesOf[0], data.tokens[0])))),
         // LIVE: key-roots' own view, `changedKeys { keys { account app was now answer } more full }` (the plugin has no live query and tells of no change yet).
         changedKeys: read(() => ask(KEY_ROOTS_APP, "changed_keys").then(changedOf)),
         // LIVE: roles' own view, `rolesOf(who) { account authService level public owned via deeper waiting ready more }` (the registry has no event yet).
@@ -352,7 +369,14 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             ),
         // LIVE, AND IT IS: profiles' own view, `provider(account)` (queries/profiles/provider.graphql). The plugin
         // follows the service's event of a profile's change and answers again when the account names another node.
-        provider: (other) => fetched((queries) => lively(PROFILE_APP, queries.provider, { account: other }, (data) => (typeof data.provider === "string" ? data.provider : undefined))),
+        provider: (other) =>
+            fetched((queries) =>
+                lively(PROFILE_APP, queries.provider, { account: other }, (answer): Said<string> => {
+                    // (A field that failed is null in the data, and its reason is the answer's first error.)
+                    const named = answer.data?.provider;
+                    return typeof named === "string" ? { data: named } : { reason: answer.errors?.[0]?.message ?? UNREAD };
+                }),
+            ),
 
         // (Read at the moment the app asks about a host: no live query is needed.)
         claimants: (domain) => ask(HOSTS_APP, "claimants", { domain }).then(claimantsOf),

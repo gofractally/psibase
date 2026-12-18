@@ -1204,6 +1204,8 @@ const noteCards = (cards: readonly StoreCard[]) => {
         const named = namedOf(card, who);
         if (named) storeKnown.set(named.app, named);
     }
+    // (The store has named the app a figure is asked of: the figure is watched from now on, where it is shown already.)
+    if (figuresShown) openFigures();
 };
 
 /**
@@ -1884,74 +1886,93 @@ const keyRowsList = (): Node[] => {
 /** The system token: the one the network bills in, as the resource service says. 0: not known. */
 let sysToken = 0;
 /**
- * The fuel and the balance as their apps say them, WATCHED from when they were last asked for (`readFigures`): the way
- * to stop each. The fuel's answer comes again when its app says the account paid or its balance moved; the balance
- * is asked for after each answer of the fuel's (it is in the token the fuel names).
+ * THE FUEL AND THE BALANCE ARE WATCHED (the dock's hooks: each a live query of its app's plugin, which answers again
+ * whenever the figure changes). Nothing here asks a second time, and nothing runs on a clock. `…Watch`: the way to
+ * stop each. `moneyToken`: the token the balance's is open for (the one the fuel names). `…Again`: where the last
+ * thing a watch was handed is a failure, the way to open it again: taken when the person opens their panel, and when
+ * they act as themselves again (`watchFigures`).
+ * WHILE THERE IS NO ANSWER, OR THE ANSWER IS A FAILURE, NO FIGURE IS SHOWN: a figure that is not being followed is
+ * not left standing.
  */
 let fuelWatch: (() => void) | undefined;
 let moneyWatch: (() => void) | undefined;
+let moneyToken = 0;
+let fuelAgain: (() => void) | undefined;
+let moneyAgain: (() => void) | undefined;
+/** Whether the figures were shown for this account yet: from then on one that is not watched is opened as soon as the store names its app (`noteCards`). */
+let figuresShown = false;
 /** Neither is watched any longer (a role is in use, or this device's supervisor is not the account's: nothing is asked then). */
 const stopFigures = () => {
     fuelWatch?.();
     moneyWatch?.();
-    fuelWatch = moneyWatch = undefined;
+    fuelWatch = moneyWatch = fuelAgain = moneyAgain = undefined;
+    moneyToken = 0;
 };
+/** Whether the account's own figures may be watched now. (IN A ROLE NOTHING IS: no bar is shown for a role, and the figures are the person's, not the role's.) */
+const figuresMay = () => !!carry && !!who && apart === undefined && !rolePath.length;
 
-/** Both are asked for now, the fuel first; the bar is drawn with what came. */
-const readFigures = () => {
+/** The balance is watched, once the fuel has named the token it is in: opened where it is not open (or is open for another token). */
+const openMoney = () => {
     const as = who;
-    fuelWatch?.();
-    fuelWatch = undefined;
-    // (IN A ROLE NOTHING IS ASKED: no bar is shown for a role, and the figures are the person's, not the role's.)
-    if (!carry || !as || apart !== undefined || rolePath.length || !isListed(FUEL_APP)) return afterFuel();
-    fuelWatch = hooks.fuel((now) => {
-        if (who !== as) return;
-        // Not known: what was shown stays, and nothing is made up. (Said where somebody looking can read it.)
-        if (now.error) console.debug(`dock: the fuel of ${as} was not read: ${now.error.reason}`);
-        else if (!now.data) return;
-        else if (!now.data.enabled) fuel = "none";
-        else {
-            // (The account's own tank. `balance` and `capacity` are whole numbers of the billing token's smallest unit.)
-            const percent = fuelPercent(now.data.balance, now.data.capacity);
-            fuel = percent === undefined ? undefined : { percent };
-            if (now.data.token) sysToken = now.data.token;
-        }
-        afterFuel();
-    });
-};
-/** The fuel was said (or not asked for, or not read): the bar is drawn with it, and the balance is asked for. */
-const afterFuel = () => {
-    drawTop();
-    drawPanels();
-    const as = who;
+    if (!figuresMay() || !sysToken || !isListed(WALLET_APP) || (moneyWatch && moneyToken === sysToken)) return;
     moneyWatch?.();
-    moneyWatch = undefined;
-    if (!carry || !as || apart !== undefined || rolePath.length || !sysToken || !isListed(WALLET_APP)) return afterMoney();
+    moneyAgain = undefined;
+    moneyToken = sysToken;
     moneyWatch = hooks.money(sysToken)((now) => {
         if (who !== as) return;
-        // Not known.
-        if (now.error) console.debug(`dock: the balance of ${as} was not read: ${now.error.reason}`);
-        else if (now.data === undefined) return;
+        moneyAgain = now.error?.retry;
+        // Not known: nothing is shown, and nothing is made up. (Said where somebody looking can read it.)
+        if (now.error) {
+            console.debug(`dock: the balance of ${as} was not read: ${now.error.reason}`);
+            money = undefined;
+        } else if (now.data === undefined) return;
         else money = now.data ? `${now.data.amount} ${now.data.label}`.slice(0, 48) : undefined;
-        afterMoney();
+        drawPanels();
     });
 };
-/** The balance was said (or not asked for, or not read). */
-const afterMoney = () => {
-    drawPanels();
-    // A FIGURE THAT WAS NOT READ IS ASKED FOR AGAIN, a few times, a little later each: after a switch of account the
-    // first read can come before the supervisor's host has the account's new sign-in (Supervisor host/remote.ts,
-    // "A TOKEN GIVEN UP ELSEWHERE"), and nothing else would ask again until something changed on the chain.
+/** Each of the two that is not watched is opened, where it may be; the bar is drawn with each answer as it comes. */
+const openFigures = () => {
     const as = who;
-    if (!as || apart !== undefined || !carry || (fuel !== undefined && (money !== undefined || fuel === "none" || !sysToken))) return void (figureTries = 0);
-    if (figureAgain !== undefined || figureTries >= 4) return;
-    figureAgain = setTimeout(() => {
-        figureAgain = undefined;
-        if (who === as) readFigures();
-    }, 2500 * 2 ** figureTries++);
+    if (!figuresMay()) return;
+    if (!fuelWatch && isListed(FUEL_APP))
+        fuelWatch = hooks.fuel((now) => {
+            if (who !== as) return;
+            fuelAgain = now.error?.retry;
+            // Not known: nothing is shown, and nothing is made up. (Said where somebody looking can read it.)
+            if (now.error) {
+                console.debug(`dock: the fuel of ${as} was not read: ${now.error.reason}`);
+                fuel = undefined;
+            } else if (!now.data) return;
+            else if (!now.data.enabled) fuel = "none";
+            else {
+                // (The account's own tank. `balance` and `capacity` are whole numbers of the billing token's smallest unit.)
+                const percent = fuelPercent(now.data.balance, now.data.capacity);
+                fuel = percent === undefined ? undefined : { percent };
+                if (now.data.token) sysToken = now.data.token;
+            }
+            drawTop();
+            drawPanels();
+            openMoney();
+        });
+    openMoney();
 };
-let figureTries = 0;
-let figureAgain: ReturnType<typeof setTimeout> | undefined;
+/**
+ * THE FIGURES ARE SHOWN FROM NOW ON, AND WATCHED: when the dock has started as the account, when the person opens
+ * their panel, and when they act as themselves again (a role was left, this device's supervisor is the account's
+ * again). One that is not watched is opened; ONE WHOSE LAST ANSWER WAS A FAILURE IS OPENED AGAIN (the person's press,
+ * or the change of session: never a clock); one that is being answered is left as it is.
+ */
+const watchFigures = () => {
+    figuresShown = true;
+    if (!figuresMay()) stopFigures();
+    else {
+        fuelAgain?.();
+        moneyAgain?.();
+        openFigures();
+    }
+    drawTop();
+    drawPanels();
+};
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
 
@@ -2113,8 +2134,8 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     document.body.dataset.panel = which;
     drawTop();
     drawPanels();
-    // (The account's figures as they are now, each time its panel is opened.)
-    if (which === "me" && of === "main") readFigures();
+    // (The account's figures are watched: one that could not be read is opened again by this press.)
+    if (which === "me" && of === "main") watchFigures();
     // (And the roles of the account in use, with what waits in each.)
     if (which === "me" && of === "main") readRoles();
     // (And its published keys: asked when the panel is opened, never at the dock's start.)
@@ -2464,7 +2485,7 @@ const confirmedRole = () => {
     roleRead();
     roleConfirmed = true;
     // (The person acts as themselves again, and the frame has said so: their figures are watched again. `roleChanged`)
-    if (!rolePath.length) readFigures();
+    if (!rolePath.length) watchFigures();
     hearMembers();
     for (const go of roleWaiters.splice(0)) go();
 };
@@ -2499,7 +2520,7 @@ const leftRoleSeen = () => {
     for (const go of roleWaiters.splice(0)) go();
     takeSettings();
     // (The person acts as themselves again: their figures are watched again. `roleChanged`)
-    readFigures();
+    watchFigures();
     draw();
     drawDesktop();
     if (left.front && who) show(left.front, left.at, false);
@@ -2620,7 +2641,7 @@ const confirmNow = (atLeast?: number): Promise<void> => {
     return (reconfirming = done);
 };
 const roleChanged = () => {
-    // (In a role the person's figures are not asked for, `readFigures`: they are watched again once the person acts as
+    // (In a role the person's figures are not asked for, `watchFigures`: they are watched again once the person acts as
     // themselves and the frame has said so, `confirmedRole`, `leftRoleSeen`.)
     if (rolePath.length) stopFigures();
     // (The dock's small notice was of the role as it was.)
@@ -4471,6 +4492,7 @@ const start = (account_: string | null) => {
     carry?.forgetOwn();
     fuel = undefined;
     money = undefined;
+    figuresShown = false;
     rows = undefined;
     changedKeys = [];
     changedMore = false;
@@ -4710,7 +4732,7 @@ const start = (account_: string | null) => {
         else if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
         // (Nothing more to wait for, unless the invite's record is being read: decided there, above.)
         if (!asked?.inviter) welcomeDecided();
-        readFigures();
+        watchFigures();
     };
     known();
 };
@@ -4741,7 +4763,7 @@ const onDevice = (user: string) => {
         if (apart === undefined) return;
         apart = undefined;
         drawDesktop();
-        readFigures();
+        watchFigures();
         return active ? show(active, undefined, false) : draw();
     }
     // (Said already, or being put right.)
@@ -4766,7 +4788,7 @@ const onDevice = (user: string) => {
         }
         if (parted(who, device) === "agree") return void (at && show(at.app, at.path, false));
         apart = device;
-        // (The two have parted: the figures are not asked for while they are, `readFigures`.)
+        // (The two have parted: the figures are not asked for while they are, `watchFigures`.)
         stopFigures();
         draw();
     });
@@ -4879,7 +4901,7 @@ const onDevice = (user: string) => {
     get settings() {
         return { synced, unwritten: settings?.unwritten ?? false, remote: settings?.remote ?? false, values: settings?.get() ?? null };
     },
-    /** The account's fuel as the Resources plugin says it now (whole numbers of the billing token's smallest unit): for a walk that measures what a write costs. */
+    /** The account's fuel as the Resources plugin answers it now, live (whole numbers of the billing token's smallest unit): for a walk that measures what a write costs. */
     fuelNow: () => (carry ? asked(hooks.fuel) : Promise.resolve(null)),
     /** The introducer: what is held for apps that are not open, which apps may reach the account while closed, and what the account's connection has cost so far. */
     get peer() {

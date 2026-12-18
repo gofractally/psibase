@@ -6,5 +6,7 @@
 import { loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { Queries } from "./hooks-live";
 import providerQuery from "./queries/profiles/provider.graphql";
+import moneyQuery from "./queries/tokens/money.graphql";
+import fuelQuery from "./queries/vserver/fuel.graphql";
 
-export const PREPARED: Queries = { provider: loadPrepared(providerQuery) };
+export const PREPARED: Queries = { fuel: loadPrepared(fuelQuery), money: loadPrepared(moneyQuery), provider: loadPrepared(providerQuery) };

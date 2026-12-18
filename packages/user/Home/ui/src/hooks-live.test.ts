@@ -1,14 +1,20 @@
 // THE LIVE HOOKS (hooks-live.ts), with the supervisor's answers given by the test: what each value asks of which
-// app's plugin (the questions the dock's page asked before it had hooks, word for word), what it makes of the answer,
-// when it asks again (the plugin's event; another account), and what the person's presses come back as.
+// app's plugin (the questions the dock's page asked before it had hooks, word for word; for a value its plugin
+// answers live, the one query that is opened), what it makes of the answer, when it asks again (the plugin's event;
+// another account), and what the person's presses come back as.
+import fs from "fs";
+import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
 import type { Door, HomeHooks, Live, Watch } from "./hooks";
-import { BALANCES_READ, FIGURES_AFTER_MS, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
+import { type FuelAnswer, type MoneyAnswer, OF_ANOTHER, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
 import { PREPARED } from "./prepared";
 import providerQuery from "./queries/profiles/provider.graphql";
+import moneyQuery from "./queries/tokens/money.graphql";
+import fuelQuery from "./queries/vserver/fuel.graphql";
 import { COULD_NOT_ASK, SESSION_ENDED } from "./roles-core";
 import { NO_LONGER_ASKED, asked as firstOf } from "./watch";
 
@@ -65,10 +71,8 @@ const answered = <T>(data: T) => ({ pending: false, followed: false, data });
 const KEY = { account: "bob22", app: "chat", now: "b071 5c2e 9d10 44fa" };
 const BYTES = new Uint8Array([0, 0xff, 0x80]);
 
-/** EVERYTHING WATCHED: how it is opened, and the questions the dock's page put for it before (main.ts, peer.ts, roles-hooks.ts at ab1e3d97a6). */
+/** EVERYTHING WATCHED THAT IS STILL ASKED FOR BY A QUESTION: how it is opened, and the questions the dock's page put for it before (main.ts, peer.ts, roles-hooks.ts at ab1e3d97a6). */
 const WATCHED: [name: string, open: (hooks: HomeHooks) => Watch<unknown>, asks: Asked[]][] = [
-    ["fuel", (h) => h.fuel, [["vserver", "fuel", undefined]]],
-    ["money", (h) => h.money(1), [["tokens", "token", { id: 1 }], ["tokens", "balances", { page: { first: 50 } }]]],
     ["changedKeys", (h) => h.changedKeys, [["key-roots", "changed_keys", undefined]]],
     ["rolesOf", (h) => h.rolesOf("alice1"), [["roles", "roles_of", { who: "alice1" }]]],
     ["myApps", (h) => h.myApps, [["appstore", "my_apps", undefined]]],
@@ -106,8 +110,8 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
         await call(hooks);
         expect(asked).toEqual([asks]);
     });
-    it("the numbers in those questions are the ones the page had: a store page of 24, the first 50 balances, and the fuel asked for again 600 ms after it moved", () => {
-        expect([STORE_PAGE, BALANCES_READ, FIGURES_AFTER_MS]).toEqual([24, 50, 600]);
+    it("the number in those questions is the one the page had: a store page of 24", () => {
+        expect(STORE_PAGE).toBe(24);
     });
     it("a change of members is listened for at the auth service's own plugin: its channel is kept open, and nothing is asked", () => {
         const { hooks, asked, listened, heard } = made();
@@ -116,18 +120,18 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
     });
     it("before the dock has its supervisor nothing can be asked, and that is what the watch says; it is asked once there is one", async () => {
         const hooks = hooksLive();
-        const fuel = watching(hooks.fuel);
+        const apps = watching(hooks.myApps);
         await turn();
-        expect(fuel.items.map((item) => [item.data, item.error?.reason])).toEqual([[undefined, "no supervisor yet"]]);
+        expect(apps.items.map((item) => [item.data, item.error?.reason])).toEqual([[undefined, "no supervisor yet"]]);
         await expect(hooks.madeMe(7)).rejects.toThrow("no supervisor yet");
         expect(await hooks.addApp("chat")).toEqual({ state: "refused", refused: "no supervisor yet" });
         const plugins = door();
-        plugins.answers(() => ({ enabled: true, token: 1, balance: "5", capacity: "10" }));
+        plugins.answers(() => [{ account: "tokens", name: "Wallet" }]);
         hooks.connect(plugins.way);
         hooks.began("alice1");
         await turn();
-        expect(plugins.asked).toEqual([["vserver", "fuel", undefined]]);
-        expect(fuel.items.slice(1)).toEqual([{ pending: false, followed: false }, answered({ enabled: true, token: 1, balance: "5", capacity: "10" })]);
+        expect(plugins.asked).toEqual([["appstore", "my_apps", undefined]]);
+        expect(apps.items.slice(1).map((item) => item.data?.map((card) => card.account))).toEqual([undefined, ["tokens"]]);
     });
 });
 
@@ -140,27 +144,6 @@ describe("what the live hooks make of a plugin's answer", () => {
         await turn();
         return items[0];
     };
-    it("the fuel: whether the network bills, the token, and the two amounts as their digits; nothing else of the answer, and nothing made up", async () => {
-        expect(await first((h) => h.fuel, { enabled: true, token: 1, balance: "7200000", capacity: "10000000", balance_text: "720.0000", threshold: 20 })).toEqual(answered({ enabled: true, token: 1, balance: "7200000", capacity: "10000000" }));
-        // (No answer, or one that does not say it bills: a network that does not.)
-        for (const none of [null, {}, { enabled: "yes", token: 1 }]) expect((await first((h) => h.fuel, none)).data?.enabled, JSON.stringify(none)).toBe(false);
-        // (A token that is no token's number, an amount that is no text: not known.)
-        for (const token of [0, -1, 1.5, "1", null]) expect((await first((h) => h.fuel, { enabled: true, token, balance: 72, capacity: null })).data, String(token)).toEqual({ enabled: true, token: 0, balance: "", capacity: "" });
-    });
-    it("the balance: the amount as the wallet writes it, with the token's own name; zero with the token's decimals where the account holds none; not known where the list goes on", async () => {
-        const token = { id: 1, precision: 4, label: "psi" };
-        const wallet = (held: unknown, of: unknown = token) => (_app: string, method: string) => (method === "token" ? of : held);
-        const line = (id: number, amount: string, label = "psi") => ({ node: { token: { id, precision: 4, label }, amount } });
-        expect(await first((h) => h.money(1), wallet({ edges: [line(2, "9.0000", "other"), line(1, "40.0000")], page_info: { has_next_page: false } }))).toEqual(answered({ amount: "40.0000", label: "psi" }));
-        expect((await first((h) => h.money(1), wallet({ edges: [line(2, "9.0000", "other")], page_info: { has_next_page: false } }))).data).toEqual({ amount: "0.0000", label: "psi" });
-        expect((await first((h) => h.money(1), wallet({ edges: [] }, { id: 1, precision: 0, label: "psi" }))).data).toEqual({ amount: "0", label: "psi" });
-        // (Its line may be past what was read: not known, and not said to be zero.)
-        expect((await first((h) => h.money(1), wallet({ edges: [line(2, "9.0000", "other")], page_info: { has_next_page: true } }))).data).toBeNull();
-        // (A token with no name, decimals that are none: not said.)
-        expect((await first((h) => h.money(1), wallet({ edges: [] }, { id: 1, precision: 4 }))).data).toBeNull();
-        expect((await first((h) => h.money(1), wallet({ edges: [] }, { id: 1, precision: 19, label: "psi" }))).data).toBeNull();
-        expect((await first((h) => h.money(1), wallet(null, null))).data).toBeNull();
-    });
     it("the keys that changed: only what is a key's row (an account, an app or none, two fingerprints), at most 128; `answer` only for an app's key", async () => {
         const good = { account: "bob22", app: "chat", was: "3f9a 11c0 7e52 a8d4", now: "b071 5c2e 9d10 44fa", answer: true };
         const said = {
@@ -247,49 +230,6 @@ describe("what the live hooks make of a plugin's answer", () => {
 });
 
 describe("when the live hooks ask again by themselves: a plugin's event, and nothing else", () => {
-    it("THE FUEL, 600 ms after the resource plugin says the account paid or the wallet's says its balance moved: once for several said together, and not before", async () => {
-        vi.useFakeTimers();
-        const { hooks, asked, answers, tells } = made();
-        let balance = 50;
-        answers(() => ({ enabled: true, token: 1, balance: String(balance), capacity: "100" }));
-        const fuel = watching(hooks.fuel);
-        const money = watching(hooks.money(1));
-        await turn();
-        const before = asked.length;
-        const again: Asked = ["vserver", "fuel", undefined];
-        balance = 40;
-        tells("vserver", "billed", 12);
-        vi.advanceTimersByTime(FIGURES_AFTER_MS - 100);
-        tells("tokens", "balance_changed", 12);
-        vi.advanceTimersByTime(FIGURES_AFTER_MS - 1);
-        await turn();
-        expect(asked.slice(before)).toEqual([]);
-        vi.advanceTimersByTime(1);
-        await turn();
-        // (The fuel alone: the balance is asked for by whoever watches it, after the fuel.)
-        expect(asked.slice(before)).toEqual([again]);
-        expect(fuel.items.map((item) => item.data?.balance)).toEqual(["50", "40"]);
-        expect(money.items.map((item) => item.data)).toEqual([null]);
-        // EACH OF THE TWO ALONE has it asked for.
-        balance = 30;
-        tells("vserver", "billed", 13);
-        vi.advanceTimersByTime(FIGURES_AFTER_MS);
-        await turn();
-        expect(asked.slice(before)).toEqual([again, again]);
-        balance = 20;
-        tells("tokens", "balance_changed", 14);
-        vi.advanceTimersByTime(FIGURES_AFTER_MS);
-        await turn();
-        expect(asked.slice(before)).toEqual([again, again, again]);
-        expect(fuel.items.map((item) => item.data?.balance)).toEqual(["50", "40", "30", "20"]);
-        // No longer watched: not asked for again, and nothing is handed.
-        fuel.stop();
-        tells("vserver", "billed", 15);
-        vi.advanceTimersByTime(FIGURES_AFTER_MS);
-        await turn();
-        expect(asked.slice(before)).toEqual([again, again, again]);
-        expect(fuel.items.map((item) => item.data?.balance)).toEqual(["50", "40", "30", "20"]);
-    });
     it("THE ACCOUNT'S APPS, at once when the store's plugin says they changed; a watch that was stopped is not asked for, and the plugin is listened to once however often it is watched", async () => {
         const { hooks, asked, answers, tells } = made();
         let mine = [{ account: "tokens", name: "Wallet" }];
@@ -405,17 +345,6 @@ describe("another account (the dock closed its channels): every watch that is op
         hooks.began("carol3");
         expect(asked).toEqual([once, once, once, once]);
     });
-    it("what a plugin said of the account before does not have the fuel asked for again", async () => {
-        vi.useFakeTimers();
-        const { hooks, asked, tells } = made();
-        watching(hooks.fuel);
-        tells("vserver", "billed", 7);
-        hooks.began("bob22");
-        vi.advanceTimersByTime(FIGURES_AFTER_MS);
-        await turn();
-        // (Once when it was opened, once for the new account.)
-        expect(asked).toEqual([["vserver", "fuel", undefined], ["vserver", "fuel", undefined]]);
-    });
     it("the same supervisor given again is not listened to twice; another one is listened to anew", async () => {
         const { hooks, way, asked, tells } = made();
         watching(hooks.myApps);
@@ -460,7 +389,7 @@ describe("where an account is reached (its provider): ANSWERED LIVE by the profi
     /** Live hooks whose reading of an answer is the test's (`reads`); the request is the prepared query's own. `read`: the bytes the reader was handed. */
     const reading = (reads: (answer: Uint8Array) => PqlResponse<Provider>) => {
         const read: Uint8Array[] = [];
-        return { ...made({ provider: { request: (values) => real.request(values), read: (answer) => (read.push(answer), reads(answer)) } }), read };
+        return { ...made({ ...PREPARED, provider: { request: (values) => real.request(values), read: (answer) => (read.push(answer), reads(answer)) } }), read };
     };
     const names = (provider: string | null) => () => ({ data: { provider } });
     const item = (answer: Uint8Array, marks = { pending: false, followed: true }) => ({ block: 41, ...marks, answer });
@@ -619,9 +548,15 @@ describe("where an account is reached (its provider): ANSWERED LIVE by the profi
         hooks.connect(plugins.way);
         hooks.began("alice1");
         watching(hooks.provider("dave4"));
+        watching(hooks.fuel);
+        watching(hooks.money(1));
         await vi.dynamicImportSettled();
         await turn();
-        expect(plugins.lives.map((one) => [one.app, one.query])).toEqual([["profiles", daves()]]);
+        expect(plugins.lives.map((one) => [one.app, one.query])).toEqual([
+            ["profiles", daves()],
+            ["vserver", loadPrepared(fuelQuery).request()],
+            ["tokens", loadPrepared(moneyQuery).request({ tokens: [1] })],
+        ]);
     });
     it("a watch stopped while they are fetched is not opened, and is told nothing where they could not be fetched", async () => {
         const { hooks, lives, waits } = fetching();
@@ -647,5 +582,191 @@ describe("where an account is reached (its provider): ANSWERED LIVE by the profi
         waits.slice(1).forEach((wait) => wait.give(PREPARED));
         await turn();
         expect(lives.map((one) => [one.query, one.stopped])).toEqual([[daves(), false]]);
+    });
+});
+
+describe("the account's figures (its fuel, its balance): ANSWERED LIVE by the plugins of the apps that own them, each as that app's own view", () => {
+    const realFuel = loadPrepared<object, FuelAnswer>(fuelQuery);
+    const realMoney = loadPrepared<{ tokens: number[] }, MoneyAnswer>(moneyQuery);
+    /** The schema a plugin publishes, as its file in the plugin's own folder. */
+    const PUBLISHED = { vserver: "../../../../system/VirtualServer/client-plugin/schema.bin", tokens: "../../../Tokens/client-plugin/api/schema.bin" };
+    /** A query text prepared here, by psio's compiler, against the schema `app`'s plugin publishes: what the build's own preparing has to come to. */
+    const preparedHere = (app: keyof typeof PUBLISHED, text: string) => loadPrepared(prepareArtifact(loadSchema(new Uint8Array(fs.readFileSync(path.resolve(__dirname, PUBLISHED[app])))), text));
+    /**
+     * Live hooks whose two figures are answered by the test: `answer` makes one answer of a plugin's (bytes that
+     * stand for what the plugin said, with its marks), and the hooks' reader of those bytes gives back what was said
+     * for THOSE bytes (other bytes are no answer). The requests are the prepared queries' own.
+     */
+    const figures = () => {
+        const saidFor = new Map<Uint8Array, PqlResponse<unknown>>();
+        const reads = <Data>(bytes: Uint8Array): PqlResponse<Data> => {
+            const response = saidFor.get(bytes);
+            if (!response) throw new Error("not the bytes the plugin answered");
+            return response as PqlResponse<Data>;
+        };
+        const answer = (response: PqlResponse<unknown>, marks = { pending: false, followed: true }): LiveItem => {
+            const bytes = new Uint8Array([saidFor.size]);
+            saidFor.set(bytes, response);
+            return { block: 41, ...marks, answer: bytes };
+        };
+        return { ...made({ ...PREPARED, fuel: { request: () => realFuel.request(), read: reads }, money: { request: (values) => realMoney.request(values), read: reads } }), answer };
+    };
+    const tank = (balance: string, user = "alice1") => ({ data: { user, fuel: { enabled: true, token: 1, balance, capacity: "10000000", balanceText: "not selected", thresholdPercent: 20 } } });
+    /** (`units` is the same amount in the token's smallest unit: the wallet says both, and the dock shows the one that is written for a person.) */
+    const purse = (text: string, user = "alice1", units = 1025000) => ({ data: { user, balancesOf: [{ units, text }], tokens: [{ id: 1, label: "psi", precision: 4 }] } });
+    const said = <T>(now: Live<T>) => [now.pending, now.followed, now.data, now.error?.reason];
+    const GONE = { pending: false, followed: false };
+
+    it("THE FUEL is opened as ONE LIVE QUERY of the resource plugin (`vserver`): `{ user fuel { enabled token balance capacity } }` as psio prepares it against the schema that plugin publishes; nothing is asked by a call", async () => {
+        const { hooks, asked, lives } = made();
+        watching(hooks.fuel);
+        await turn();
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["vserver", preparedHere("vserver", "{ user fuel { enabled token balance capacity } }").request()]]);
+        expect(asked).toEqual([]);
+    });
+    it("THE BALANCE is opened as ONE LIVE QUERY of the wallet's plugin (`tokens`): the account's balance of the one token and that token's name and decimals, with the token as the query's value; nothing is asked by a call", async () => {
+        const { hooks, asked, lives } = made();
+        watching(hooks.money(1));
+        watching(hooks.money(7));
+        await turn();
+        const query = preparedHere("tokens", "query($tokens: [Int!]!) { user balancesOf(tokens: $tokens) { text } tokens(ids: $tokens) { id label precision } }");
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["tokens", query.request({ tokens: [1] })], ["tokens", query.request({ tokens: [7] })]]);
+        // (The token is in the bytes: another token's question is other bytes.)
+        expect(lives[0].query).not.toEqual(lives[1].query);
+        expect(asked).toEqual([]);
+    });
+    it("the fuel's FIRST ANSWER HAS NO FUEL YET (the plugin's read is on its way): nothing is handed. Then the record, with the plugin's marks: whether the network bills, the token, and the two amounts as their digits, and nothing else of it", async () => {
+        const { hooks, lives, answer } = figures();
+        const fuel = watching(hooks.fuel);
+        await turn();
+        lives[0].onItem(answer({ data: { user: "alice1", fuel: null } }));
+        expect(fuel.items).toEqual([]);
+        lives[0].onItem(answer(tank("7200000"), { pending: true, followed: true }));
+        expect(fuel.items).toEqual([{ pending: true, followed: true, data: { enabled: true, token: 1, balance: "7200000", capacity: "10000000" } }]);
+        // (A network that does not bill says so in the record.)
+        lives[0].onItem(answer({ data: { user: "alice1", fuel: { enabled: false, token: 0, balance: "0", capacity: "0" } } }));
+        expect(fuel.items[1]).toEqual({ pending: false, followed: true, data: { enabled: false, token: 0, balance: "0", capacity: "0" } });
+        // (No fuel again, with nothing said to have failed: what was handed holds no longer, and that is said.)
+        lives[0].onItem(answer({ data: { user: "alice1", fuel: null } }, { pending: false, followed: false }));
+        expect(fuel.items.slice(2)).toEqual([GONE]);
+    });
+    it("A FUEL THAT FAILED IS A FAILURE in the plugin's words, whoever the answer is of: never 'the network does not bill', never an amount of zero. The query stays open, and the next record is handed on", async () => {
+        const { hooks, lives, answer } = figures();
+        const fuel = watching(hooks.fuel);
+        await turn();
+        lives[0].onItem(answer({ data: { user: "", fuel: null }, errors: [{ message: "not-signed-in", path: ["fuel"] }] }));
+        lives[0].onItem(answer({ data: { user: "alice1", fuel: null }, errors: [{ message: "the node did not answer", path: ["fuel"] }] }));
+        lives[0].onItem(answer({ data: null, errors: [{ message: "the request was refused" }] }));
+        expect(fuel.items.map(said)).toEqual([
+            [false, true, undefined, "not-signed-in"],
+            [false, true, undefined, "the node did not answer"],
+            [false, true, undefined, "the request was refused"],
+        ]);
+        lives[0].onItem(answer(tank("5")));
+        expect([fuel.items[3].data?.balance, fuel.items[3].error, lives.map((one) => one.stopped)]).toEqual(["5", undefined, [false]]);
+    });
+    it("THE BALANCE: the amount AS THE WALLET WRITES IT (its `text`, not its count of smallest units) with the token's own name; zero with the token's decimals where the account has no record of the token", async () => {
+        const { hooks, lives, answer } = figures();
+        const money = watching(hooks.money(1));
+        await turn();
+        lives[0].onItem(answer(purse("102.5000")));
+        expect(money.items).toEqual([{ pending: false, followed: true, data: { amount: "102.5000", label: "psi" } }]);
+        // (No record of the token: the wallet answers "0".)
+        lives[0].onItem(answer(purse("0", "alice1", 0)));
+        lives[0].onItem(answer({ data: { user: "alice1", balancesOf: [{ text: "0" }], tokens: [{ id: 1, label: "psi", precision: 0 }] } }));
+        expect(money.items.slice(1).map((item) => item.data)).toEqual([{ amount: "0.0000", label: "psi" }, { amount: "0", label: "psi" }]);
+    });
+    it("the balance is NOT KNOWN (null), and not said to be zero: no such token, a token with no name, another token's entry, a zero with no decimals to write it with", async () => {
+        const { hooks, lives, answer } = figures();
+        const money = watching(hooks.money(1));
+        await turn();
+        const token = { id: 1, label: "psi", precision: 4 };
+        for (const [balancesOf, tokens] of [
+            [[null], [null]],
+            [[{ text: "40.0000" }], [null]],
+            [[null], [token]],
+            [[{ text: "40.0000" }], [{ ...token, label: "" }]],
+            [[{ text: "40.0000" }], [{ ...token, id: 2 }]],
+            [[{ text: "0" }], [{ ...token, precision: 19 }]],
+            [[], []],
+        ])
+            lives[0].onItem(answer({ data: { user: "alice1", balancesOf, tokens } }));
+        expect(money.items.map((item) => [item.data, item.error])).toEqual(Array.from({ length: 7 }, () => [null, undefined]));
+    });
+    it("THE WALLET'S LISTS ARE NULL UNTIL ITS FIRST ANSWER HAS COME: nothing is handed. One that FAILED is a failure in the wallet's words, whichever of the two it is: never a balance of zero", async () => {
+        const { hooks, lives, answer } = figures();
+        const money = watching(hooks.money(1));
+        await turn();
+        const token = [{ id: 1, label: "psi", precision: 4 }];
+        lives[0].onItem(answer({ data: { user: "alice1", balancesOf: null, tokens: token } }));
+        lives[0].onItem(answer({ data: { user: "alice1", balancesOf: null, tokens: null } }));
+        expect(money.items).toEqual([]);
+        lives[0].onItem(answer({ data: { user: "", balancesOf: null, tokens: token }, errors: [{ message: "not-signed-in", path: ["balancesOf"] }] }));
+        lives[0].onItem(answer({ data: { user: "alice1", balancesOf: null, tokens: null }, errors: [{ message: "at most 100 tokens are read in one query", path: ["tokens"] }] }));
+        lives[0].onItem(answer({ data: { user: "alice1", balancesOf: [{ text: "40.0000" }], tokens: null }, errors: [{ message: "the node refused the query", path: ["tokens", 0] }] }));
+        expect(money.items.map(said)).toEqual([
+            [false, true, undefined, "not-signed-in"],
+            [false, true, undefined, "at most 100 tokens are read in one query"],
+            [false, true, undefined, "the node refused the query"],
+        ]);
+    });
+    it("EACH IS ANSWERED AGAIN BY ITS PLUGIN, and handed on each time. NOTHING IS ASKED A SECOND TIME: not when the resource plugin tells `billed` or the wallet's `balance_changed` (neither is listened for), not by a call, and not on a clock", async () => {
+        vi.useFakeTimers();
+        const { hooks, asked, lives, heard, tells, answer } = figures();
+        const fuel = watching(hooks.fuel);
+        const money = watching(hooks.money(1));
+        await turn();
+        lives[0].onItem(answer(tank("50")));
+        lives[1].onItem(answer(purse("40.0000")));
+        tells("vserver", "billed", 12);
+        tells("tokens", "balance_changed", 12);
+        vi.advanceTimersByTime(24 * 3600_000);
+        await turn();
+        expect([asked, lives.map((one) => [one.app, one.stopped]), [...heard.keys()], vi.getTimerCount()]).toEqual([[], [["vserver", false], ["tokens", false]], [], 0]);
+        lives[0].onItem(answer(tank("40")));
+        lives[1].onItem(answer(purse("42.5000")));
+        expect([fuel.items.map((item) => item.data?.balance), money.items.map((item) => item.data?.amount)]).toEqual([["50", "40"], ["40.0000", "42.5000"]]);
+        // (A failure is not asked about again on a clock either: its `retry` is the only way.)
+        lives[0].onEnd("the host stopped");
+        vi.advanceTimersByTime(24 * 3600_000);
+        await turn();
+        expect([lives.length, vi.getTimerCount(), said(fuel.items[2])]).toEqual([2, 0, [false, false, undefined, "the host stopped"]]);
+        fuel.items[2].error?.retry();
+        expect(lives.map((one) => one.app)).toEqual(["vserver", "tokens", "vserver"]);
+    });
+    it("ANOTHER ACCOUNT: each is told at once that what it was handed holds no longer, the query of the account before is let go, and one is opened for the account now signed in", async () => {
+        const { hooks, lives, answer } = figures();
+        const fuel = watching(hooks.fuel);
+        const money = watching(hooks.money(1));
+        await turn();
+        lives[0].onItem(answer(tank("50")));
+        lives[1].onItem(answer(purse("40.0000")));
+        hooks.began("bob22");
+        expect([fuel.items.slice(1), money.items.slice(1)]).toEqual([[GONE], [GONE]]);
+        expect(lives.map((one) => [one.app, one.stopped])).toEqual([["vserver", true], ["tokens", true], ["vserver", false], ["tokens", false]]);
+        lives[2].onItem(answer(tank("9", "bob22")));
+        lives[3].onItem(answer(purse("3.0000", "bob22")));
+        expect([fuel.items[2].data?.balance, money.items[2].data?.amount]).toEqual(["9", "3.0000"]);
+    });
+    it("AN ANSWER THAT NAMES ANOTHER ACCOUNT than the one signed in here (the plugin's host is still the account before's) is a failure: that account's figure is never handed on as this one's", async () => {
+        const { hooks, lives, answer } = figures();
+        const fuel = watching(hooks.fuel);
+        const money = watching(hooks.money(1));
+        await turn();
+        hooks.began("bob22");
+        lives[2].onItem(answer(tank("50", "alice1")));
+        lives[3].onItem(answer(purse("40.0000", "alice1")));
+        expect([fuel.items.slice(1).map(said), money.items.slice(1).map(said)]).toEqual([[[false, true, undefined, OF_ANOTHER]], [[false, true, undefined, OF_ANOTHER]]]);
+        lives[2].onItem(answer(tank("9", "bob22")));
+        lives[3].onItem(answer(purse("3.0000", "bob22")));
+        expect([fuel.items[2].data?.balance, money.items[2].data?.amount]).toEqual(["9", "3.0000"]);
+    });
+    it("A READ OF ONE MOMENT (the walks' `fuelNow`) is the fuel's first RECORD: an answer with no fuel yet is not taken for it, and the query is let go once it is answered", async () => {
+        const { hooks, lives, answer } = figures();
+        const one = firstOf(hooks.fuel);
+        await turn();
+        lives[0].onItem(answer({ data: { user: "alice1", fuel: null } }));
+        lives[0].onItem(answer(tank("7200000")));
+        expect([await one, lives.map((each) => each.stopped)]).toEqual([{ enabled: true, token: 1, balance: "7200000", capacity: "10000000" }, [true]]);
     });
 });

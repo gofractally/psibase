@@ -74,7 +74,7 @@ export interface HomeHooks {
 
     // ---- the bar and the account's panel ----
     fuel: Watch<Fuel>;
-    /** The account's balance of `token`. Null: not known (the token has no name here, or its line is past what was read). */
+    /** The account's balance of `token`. Null: not known (the wallet has no such token, or the token has no name). */
     money(token: number): Watch<Money | null>;
     changedKeys: Watch<ChangedKeys>;
     /** The accounts `who` (the person, or the role in use) may act as: the rows reached directly from `who`. */
