@@ -1390,3 +1390,69 @@ pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
     act.done()?;
     Ok(n)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A world that only says who sent the action and records transfers.
+    struct Sender {
+        sender: AccountNumber,
+        sent: Vec<(Address, Address, u64)>,
+    }
+
+    fn account(name: &str) -> AccountNumber {
+        name.parse().unwrap()
+    }
+
+    #[rustfmt::skip]
+    impl World for Sender {
+        fn ex(&self) -> AccountNumber { account("ex") }
+        fn sender(&self) -> AccountNumber { self.sender }
+        fn now(&self) -> u32 { 0 }
+        fn config(&mut self) -> ConfigRow { unimplemented!() }
+        fn put_config(&mut self, _: &ConfigRow) { unimplemented!() }
+        fn market(&mut self, _: u32) -> Option<MarketRow> { unimplemented!() }
+        fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
+        fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
+        fn pool(&mut self, _: u32) -> Option<PoolRow> { unimplemented!() }
+        fn put_pool(&mut self, _: &PoolRow) { unimplemented!() }
+        fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
+        fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
+        fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
+        fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
+        fn gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<GenRow> { unimplemented!() }
+        fn put_gen(&mut self, _: &GenRow) { unimplemented!() }
+        fn del_gen(&mut self, _: &GenRow) { unimplemented!() }
+        fn book_add(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
+        fn book_del(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
+        fn best(&mut self, _: u32, _: u8) -> Option<u32> { unimplemented!() }
+        fn order(&mut self, _: u64) -> Option<OrderRow> { unimplemented!() }
+        fn put_order(&mut self, _: &OrderRow) { unimplemented!() }
+        fn del_order(&mut self, _: &OrderRow) { unimplemented!() }
+        fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { unimplemented!() }
+        fn token(&mut self, _: u32) -> Option<TokenInfo> { unimplemented!() }
+        fn accept(&mut self, _: u32) { unimplemented!() }
+        fn look(&mut self, _: u32, _: &Address) -> Look { unimplemented!() }
+        fn transfer(&mut self, _: u32, from: &Address, to: &Address, amount: u64, _: u8, _: &Leg) { self.sent.push((*from, *to, amount)); }
+        fn open_row(&mut self, _: u32, _: &Address, _: u8) { unimplemented!() }
+        fn new_share_token(&mut self, _: u8) -> u32 { unimplemented!() }
+        fn mint(&mut self, _: u32, _: u64) { unimplemented!() }
+        fn burn(&mut self, _: u32, _: u64) { unimplemented!() }
+        fn emit(&mut self, _: Event) { unimplemented!() }
+    }
+
+    /// S1: the one debit of a spot row refuses any owner but the sender,
+    /// and sends nothing then. (No action asks it for another account's
+    /// row, so no chain test can reach the refusal.)
+    #[test]
+    fn a_spot_row_is_debited_only_in_its_owners_action() {
+        let (alice, bob) = (account("alice"), account("bob"));
+        let mut w = Sender { sender: alice, sent: Vec::new() };
+        let to = pool_row(account("ex"), 1);
+        assert_eq!(debit_spot(&mut w, bob, 7, &to, 5, TERMS_POOL, &Leg::default()), Err("fault: spot"));
+        assert!(w.sent.is_empty(), "funds left another account's spot row: {:?}", w.sent);
+        assert_eq!(debit_spot(&mut w, alice, 7, &to, 5, TERMS_POOL, &Leg::default()), Ok(()));
+        assert_eq!(w.sent, vec![(spot(account("ex"), alice), to, 5)]);
+    }
+}

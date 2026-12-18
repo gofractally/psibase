@@ -238,3 +238,22 @@ impl World for OnChain {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The listing rule (C3), both halves. The token service makes no
+    /// token that may proxy and has the three settings, so the half that
+    /// reads `may_proxy` is reached by no token of a chain: only here.
+    #[test]
+    fn the_listing_rule() {
+        assert!(listable(TokenSettings(7), Proxies(0)));
+        assert!(listable(TokenSettings(7 | 16), Proxies(Proxies::SET_UP.0 | Proxies::READ.0)));
+        for missing in [6, 5, 3, 0] {
+            assert!(!listable(TokenSettings(missing), Proxies(0)), "settings {missing}");
+        }
+        assert!(!listable(TokenSettings(7), Proxies::TRANSFER));
+        assert!(!listable(TokenSettings(7), Proxies::ACCEPT));
+    }
+}

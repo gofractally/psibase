@@ -184,8 +184,9 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             // The token service makes no token that may proxy and has given
             // up recalling, freezing and cancelling ("a proxied token keeps
             // take, freeze, cancel and issuer-sees-all"): such a token of a
-            // vector is made with none of the three. Not listable either way.
-            flags = 0;
+            // vector is made with none of the three (and with issuer-sees-all, which
+            // such a token must have). Not listable either way.
+            flags = TokenSettings::ISSUER_SEES_ALL.0;
         }
         let made = b.token_with(arg(t, "precision") as u8, flags, may_proxy)?;
         if frozen {

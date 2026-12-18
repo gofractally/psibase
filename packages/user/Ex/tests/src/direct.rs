@@ -1,6 +1,8 @@
 //! Direct tests: what a vector cannot express.
 
 use super::bench::*;
+use crate::rules::paid_row;
+use crate::OrderInput;
 use psibase::*;
 
 /// A market of two precision-4 tokens made by alice, with bob funded.
@@ -29,5 +31,169 @@ fn the_pinned_pool_leg_moves_the_tokens_it_says(chain: Chain) -> Result<(), Erro
     let p = b.pool(market);
     assert_eq!((p.x, p.y, p.fx, p.fy), (999_375_586, 100_062_480_414, 0, 62_481));
     b.sound();
+    Ok(())
+}
+
+/// A resting ask of bob's above the pool's price, and a bid below it.
+fn with_orders(b: &mut Bench, bob: AccountNumber, market: u32) -> (u64, u64) {
+    let ask = b.post(bob, market, 1, 300_000, ratio(801, 8)).u64("order");
+    let bid = b.post(bob, market, 0, 300_000, ratio(799, 8)).u64("order");
+    b.sound();
+    (ask, bid)
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn only_an_orders_owner_cancels_or_claims_it(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let (ask, _) = with_orders(&mut b, bob, market);
+    let before = b.picture();
+    assert_eq!(b.cancel(alice, ask).refused.as_deref(), Some("not owner"));
+    assert_eq!(b.claim(alice, ask).refused.as_deref(), Some("not owner"));
+    // Another account's cancelAll does not reach bob's orders.
+    assert_eq!(b.cancel_all(alice, market).refused.as_deref(), Some("nothing done"));
+    assert_eq!(b.picture(), before, "a refused action changed something");
+    assert!(b.order(ask).is_some());
+    let had = b.spot(bob, base);
+    b.cancel(bob, ask).ok();
+    assert_eq!(b.spot(bob, base), had + 300_000);
+    assert!(b.order(ask).is_none());
+    b.sound();
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn only_ex_sets_the_level_limit_and_the_margin_actions_are_shut(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    assert_eq!(b.set_max_levels(alice, 5).refused.as_deref(), Some("not owner"));
+    assert_eq!(b.set_max_levels(EX, 0).refused.as_deref(), Some("bad number"));
+    assert_eq!(b.set_max_levels(EX, 1025).refused.as_deref(), Some("bad number"));
+    b.set_max_levels(EX, 1024).ok();
+    b.set_max_levels(EX, 5).ok();
+    let said = super::queries::ask(&b.chain, None, "{ public { config { gridBits maxLevels marginOpen } } }").unwrap();
+    assert_eq!(said, serde_json::json!({ "public": { "config": { "gridBits": 10, "maxLevels": 5, "marginOpen": false } } }));
+    let w = crate::Wrapper::push_from(&b.chain, alice);
+    for refused in [w.toMargin(market, base, 1).trace.error_text(), w.toSpot(market, base, 1).trace.error_text(), w.withdrawMargin(market, base, 1).trace.error_text()] {
+        assert!(refused.is_some_and(|text| text.ends_with("margin not open")));
+    }
+    Ok(())
+}
+
+/// S1 and I4 over a trade that fills a maker: the maker's spot row is
+/// never debited by the taker's action, and what the maker earned waits
+/// in PAID until the maker's own claim.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_fill_never_touches_the_makers_spot_row(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let (ask, _) = with_orders(&mut b, bob, market);
+    let (had_base, had_quote) = (b.spot(bob, base), b.spot(bob, quote));
+    let t = b.take(alice, market, 0, 0, 824_414, ratio(801, 8), 824_414);
+    assert_eq!((t.u64("base"), t.u64("levels")), (824_414, 1));
+    assert_eq!(Bench::s1(alice, &t), Vec::<String>::new());
+    assert!(t.sent.iter().all(|s| s.from.beneficiary != bob && s.to.beneficiary != bob), "the taker's action moved a row of the maker: {:#?}", t.sent);
+    assert_eq!((b.spot(bob, base), b.spot(bob, quote)), (had_base, had_quote));
+    assert_eq!(b.at(quote, paid_row(EX, market)), 20_025_000);
+    b.sound();
+    let c = b.claim(bob, ask);
+    assert_eq!(Bench::s1(bob, c.ok()), Vec::<String>::new());
+    assert_eq!(b.spot(bob, quote), had_quote + 20_025_000);
+    assert_eq!(b.at(quote, paid_row(EX, market)), 0);
+    b.sound();
+    // Nothing more to claim.
+    assert_eq!(b.claim(bob, ask).refused.as_deref(), Some("nothing done"));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let (ask, bid) = with_orders(&mut b, bob, market);
+    let query = "{ me(user: \"bob\") { orders { edges { node { id } } } } }";
+    let said = super::queries::ask(&b.chain, Some(bob), query).unwrap();
+    assert_eq!(said["me"]["orders"]["edges"].as_array().unwrap().iter().map(|e| e["node"]["id"].as_u64().unwrap()).collect::<Vec<_>>(), vec![ask, bid]);
+    for other in [None, Some(alice)] {
+        let refused = super::queries::ask(&b.chain, other, query).unwrap_err();
+        assert!(refused.contains("permission denied"), "{refused}");
+    }
+    // One order, and the spot rows, are the user's own too.
+    let one = format!("{{ me(user: \"alice\") {{ order(id: {ask}) {{ id }} spot(tokens: [{base}, {quote}]) opened(tokens: [{base}, 4000000000]) margin(market: {market}) }} }}");
+    let said = super::queries::ask(&b.chain, Some(alice), &one).unwrap();
+    assert_eq!(said["me"]["order"], serde_json::Value::Null, "another account's order was told");
+    assert_eq!(said["me"]["spot"], serde_json::json!([b.spot(alice, base), b.spot(alice, quote)]));
+    assert_eq!(said["me"]["opened"], serde_json::json!([true, false]));
+    assert_eq!(said["me"]["margin"], serde_json::json!([]));
+    Ok(())
+}
+
+/// `quote` and `entry` run the action's rules: what they say is what the
+/// action then does, and asking changes nothing.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_quote_says_what_the_action_then_does(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    with_orders(&mut b, bob, market);
+    let before = b.picture();
+    let fields = "base quote fee atMost levels restsAt { m x } rests returned minimum refused";
+    let order = format!("{{ market: {market}, side: BUY, amount: 1000000, limit: {{ quote: 801, base: 8 }} }}");
+    let said = super::queries::ask(&b.chain, None, &format!("{{ public {{ quote(order: {order}) {{ {fields} }} entry(market: {market}, base: 50000000, quote: 0) {{ shares fee levels whole refused sold {{ base quote }} bought {{ base quote }} paidIn {{ base quote }} returned {{ base quote }} }} }} }}")).unwrap();
+    assert_eq!(b.picture(), before, "a query changed something");
+    let (q, e) = (&said["public"]["quote"], &said["public"]["entry"]);
+    assert_eq!(q["refused"], serde_json::Value::Null);
+    // The market order's quote, with its refusal.
+    let market_order = super::queries::ask(&b.chain, None, &format!("{{ public {{ quote(order: {order}, atLeast: 1000000) {{ base refused }} }} }}")).unwrap();
+    assert_eq!(market_order["public"]["quote"]["refused"], "filled too little");
+    // The entry first on a copy of the figures: both asked before either acts.
+    let had = b.spot(alice, quote);
+    let p = b.place_limit(alice, OrderInput { market, mode: 0, side: 0, amount: 1_000_000, limit: ratio(801, 8), kind: 0 });
+    assert_eq!((q["base"].as_u64(), q["quote"].as_u64(), q["fee"].as_u64(), q["rests"].as_u64(), q["returned"].as_u64()), (Some(p.u64("base")), Some(p.u64("quote")), Some(p.u64("fee")), Some(p.u64("rested")), Some(p.u64("returned"))));
+    assert_eq!(q["restsAt"], p.result["restsAt"]);
+    assert_eq!(q["atMost"].as_u64(), Some(had - b.spot(alice, quote)), "atMost is what the spot row lost");
+    assert!(p.u64("base") > 0 && p.u64("rested") > 0, "the order was to trade and to rest: {}", p.result);
+    b.sound();
+    // The entry, asked again now that the book moved, then done.
+    let ask = |b: &Bench| super::queries::ask(&b.chain, None, &format!("{{ public {{ entry(market: {market}, base: 50000000, quote: 0) {{ shares fee levels whole sold {{ base quote }} bought {{ base quote }} paidIn {{ base quote }} returned {{ base quote }} }} }} }}")).unwrap()["public"]["entry"].clone();
+    let said = ask(&b);
+    assert_ne!(said["shares"], e["shares"], "the entry's answer did not follow the book");
+    let done = b.enter_pool(bob, market, 50_000_000, 0, 0);
+    for field in ["shares", "fee", "levels"] {
+        assert_eq!(said[field].as_u64(), Some(done.u64(field)), "{field}");
+    }
+    for field in ["sold", "bought", "paidIn", "returned"] {
+        assert_eq!(said[field], done.result[field], "{field}");
+    }
+    b.sound();
+    Ok(())
+}
+
+/// The audit query, a level at a time, adds up to the whole and finds
+/// every level's row as the generations say.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_audit_query_walks_every_level(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    with_orders(&mut b, bob, market);
+    b.post(bob, market, 1, 300_000, ratio(802, 8)).ok();
+    b.take(alice, market, 0, 0, 824_414, ratio(801, 8), 0).ok();
+    let (mut after, mut pages, mut checked, mut summed) = (String::new(), 0, 0, 0);
+    loop {
+        let said = super::queries::ask(&b.chain, None, &format!("{{ public {{ audit(market: {market}, first: 1{after}) {{ summed {{ base quote }} unclaimed {{ base quote }} held {{ base quote }} levelsChecked levelFaults complete next }} }} }}")).unwrap();
+        let a = &said["public"]["audit"];
+        assert_eq!(a["levelFaults"], 0);
+        assert_eq!(a["unclaimed"], a["held"]);
+        assert_eq!(a["held"]["quote"], 20_025_000);
+        checked += a["levelsChecked"].as_u64().unwrap();
+        summed += a["summed"]["quote"].as_u64().unwrap();
+        pages += 1;
+        if a["complete"] == true {
+            assert_eq!(a["next"], serde_json::Value::Null);
+            break;
+        }
+        after = format!(", after: \"{}\"", a["next"].as_str().unwrap());
+        assert!(pages < 10, "the audit never completes");
+    }
+    assert_eq!((pages, checked, summed), (3, 3, 20_025_000));
     Ok(())
 }
