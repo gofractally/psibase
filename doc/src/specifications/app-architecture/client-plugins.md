@@ -2137,8 +2137,15 @@ Known shortcuts and gaps in the prototype:
   passphrase one terminal gave are never used for another terminal's transaction; a
   read's and a push's block (`--at-least-block`) is the asking terminal's. *What is
   nobody's* (a plugin acted of its own accord, on an event or a timer; or the terminal has
-  left) is never put before whoever is attached, and it is not the user's "no" either:
-  a question, a transaction that crosses apps and a locked key's passphrase are refused
+  left) is never put before whoever is attached, and it is not the user's "no" either.
+  *A transaction no view asked for is not signed*, whatever kind it is (one that crosses
+  apps, one under a standing permission, one a plugin sends of its own accord with
+  `--yes` given): it is refused whole before anything is packed or asked, as the browser
+  host refuses one no page asked for, `host: no view asked for this transaction` (the
+  broker's `root` is 0), or, where the view's request it answers has ended since or was
+  another app's view's, with the sentence that says so (`driver.rs` `view_that_asked`).
+  A question (`host.ask`, a chooser), and "Sign this transaction?" or a locked key's
+  passphrase that was open when its terminal left, are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
   `needs-user`; `Error::needed()` is none for it; the word is the ONE constant
   `psibase_client_plugin::NO_TERMINAL`, built by `no_terminal(..)` and read by
