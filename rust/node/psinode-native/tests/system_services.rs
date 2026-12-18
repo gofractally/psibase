@@ -819,6 +819,43 @@ fn register_and_check_name(chain: &mut Chain) -> (&'static str, AccountNumber, S
         acc(chain, "alice", "newNamed", args(name)).unwrap(),
         psio::to_pssz(&true)
     );
+    // TWO REAL SPELLINGS OF ONE NUMBER. A hashed number keeps 55 bits of
+    // XXH64, and a second name with the same 55 bits is found in about a
+    // second (these two pairs were). The first spelling registered holds
+    // the number: the second is refused in every mode, and the row keeps
+    // the first spelling.
+    for (first, second) in [
+        (name, "76igmfir3jka7u8jv522o588"),
+        ("erlf0wfqr4zea2ig5j3dtmg6", "grryhn4d3x0"),
+    ] {
+        assert_ne!(first, second);
+        assert_eq!(account(first), account(second));
+        assert!(account(first).is_hashed());
+        if first != name {
+            assert_eq!(
+                acc(chain, "alice", "newNamed", args(first)).unwrap(),
+                psio::to_pssz(&true)
+            );
+        }
+        for mode in [RequireNew, MatchExisting, KeepExisting] {
+            let data = psio::to_pssz(&(second.to_string(), account("auth-any"), mode));
+            refused_by(
+                "accounts",
+                acc(chain, "alice", "newNamed", data),
+                "account number collision",
+            );
+        }
+        let data = acc(
+            chain,
+            "alice",
+            "getAccount",
+            psio::to_pssz(&(account(second),)),
+        )
+        .unwrap();
+        let row = psio::from_pssz::<Option<Account>>(&data).unwrap().unwrap();
+        assert_eq!(row.display_name(), first);
+        assert_eq!(row.fullName, psibase::pack_account_name(first));
+    }
     let child = format!("{name}+255");
     new_account(chain, name, &child, "auth-any", RequireNew).unwrap();
     for spelling in [name, child.as_str()] {
