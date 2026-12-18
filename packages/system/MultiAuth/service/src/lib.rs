@@ -1341,6 +1341,13 @@ pub mod service {
         method: Option<ServiceMethod>,
     ) -> bool {
         read::record(sender).is_some_and(|record| {
+            // The account itself stands behind the question (it accepted a
+            // staged transaction, by a route that does not say with how
+            // many approvals): that is enough for what `needed` may do, and
+            // for nothing else (gofractally/psibase#2666).
+            if authorizers.contains(&sender) {
+                return !matches!(&method, Some(m) if is_control(m.service, m.method));
+            }
             let set = read::set_of(&record);
             set.count_among(&authorizers) >= needed_for_method(&set, &method)
         })

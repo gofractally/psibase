@@ -40,9 +40,21 @@ namespace SystemService
    }
 
    bool AuthDelegate::isAuthSys(psibase::AccountNumber              sender,
-                                std::vector<psibase::AccountNumber> authorizers)
+                                std::vector<psibase::AccountNumber> authorizers,
+                                std::optional<ServiceMethod>        method)
    {
-      return std::ranges::contains(authorizers, checkOwner(sender));
+      auto owner = checkOwner(sender);
+      if (std::ranges::contains(authorizers, owner))
+         return true;
+      // The account itself stands behind the question (it accepted a
+      // staged transaction): whatever it sends is its owner's, so its
+      // acceptance is its owner's acceptance, and the owner's service says
+      // whether that is enough for this action
+      // (gofractally/psibase#2666).
+      if (!std::ranges::contains(authorizers, sender))
+         return false;
+      auto _ = recurse();
+      return authServiceOf(owner).isAuthSys(owner, std::vector{owner}, std::move(method));
    }
 
    bool AuthDelegate::isRejectSys(psibase::AccountNumber              sender,

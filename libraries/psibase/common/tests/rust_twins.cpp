@@ -646,7 +646,9 @@ namespace
           ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}});
       CALL(AuthDelegate, "auth-delg", canAuthUserSys, alice);
       CALL(AuthDelegate, "auth-delg", getDlgsSys, alice);
-      CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob});
+      CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob},
+                                       std::optional{ServiceMethod{
+                                           AccountNumber{"accounts"}, MethodNumber{"setAuthServ"}}});
       CALL(AuthDelegate, "auth-delg", isRejectSys, alice,
                                          std::vector<AccountNumber>{});
       CALL(AuthDelegate, "auth-delg", setOwner, bob);

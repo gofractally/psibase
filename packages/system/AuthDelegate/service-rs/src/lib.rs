@@ -106,9 +106,27 @@ pub mod service {
     }
 
     #[action]
-    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
+    fn isAuthSys(
+        sender: AccountNumber,
+        authorizers: Vec<AccountNumber>,
+        method: Option<ServiceMethod>,
+    ) -> bool {
         let _entered = enter();
-        authorizers.contains(&checked_owner(sender))
+        let owner = checked_owner(sender);
+        if authorizers.contains(&owner) {
+            return true;
+        }
+        // The account itself stands behind the question (it accepted a
+        // staged transaction): whatever it sends is its owner's, so its
+        // acceptance is its owner's acceptance, and the owner's service
+        // says whether that is enough for this action
+        // (gofractally/psibase#2666).
+        if !authorizers.contains(&sender) {
+            return false;
+        }
+        unsafe { RUNNING = false }
+        let auth = accounts::Wrapper::call().getAuthOf(owner);
+        AuthWrapper::call_to(auth).isAuthSys(owner, vec![owner], method)
     }
 
     #[action]
