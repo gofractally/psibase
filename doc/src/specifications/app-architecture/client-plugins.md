@@ -2140,3 +2140,8 @@ every legacy plugin call.
   signing is not built, there is no roadmap or schedule for replacing `hostSubmit`, and it is
   undecided what the host-only iframe's content security policy should become once the legacy
   runtime is dropped.
+- **Research permission granting.** The "Asking the user" permission-granting flow needs
+  deeper research and raises open questions—including how standing grants interact with the
+  owning plugin on every call, how the broker tags standing transactions, denylist checks,
+  and the boundary between interactive grants and standing permissions—before the design can
+  be considered settled.
