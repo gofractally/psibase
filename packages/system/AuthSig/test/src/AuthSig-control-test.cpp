@@ -1252,6 +1252,15 @@ TEST_CASE("auth-sig: the active key cannot reach a control action of an account 
    { return f.t.from(f.other).to<Accounts>().getAuthOf(app).returnVal(); };
    auto leave   = asApp.setManager(AuthAny::service);
    auto setCode = code.setCode(app, 0, 0, std::vector<char>{});
+   // WHO OWNS app is kept by auth-delg, app's manager, and an action an
+   // account sends to its manager is its owner's: owner-level FOR APP, by
+   // the one kind of the rule that is told against the account the action
+   // belongs to. auth-sig, asked about alice with that action, must not
+   // tell the level again against alice.
+   transactor<AuthDelegate> delg{app, AuthDelegate::service};
+   auto rehome     = delg.setOwner(f.other);
+   auto ownerOfApp = [&]
+   { return f.t.from(f.other).to<AuthDelegate>().getOwner(app).returnVal(); };
 
    SECTION("sent as the owned account: the owner key, not the active key")
    {
@@ -1276,6 +1285,22 @@ TEST_CASE("auth-sig: the active key cannot reach a control action of an account 
       }
       // An ordinary action of the owned account, staged with the active key, runs.
       REQUIRE(f.push(staged.propose(std::vector<Action>{f.nop(app)}, true), f.active).succeeded());
+   }
+   // (Fourth read of gofractally/psibase#2613, finding 1: the two sections
+   // below fail at c08a564fdc.)
+   SECTION("who owns it, sent as the owned account: the owner key, not the active key")
+   {
+      CHECK(f.push(rehome, f.active).failed(denied));
+      CHECK(ownerOfApp() == f.alice);
+      CHECK(f.push(rehome, f.owner).succeeded());
+      CHECK(ownerOfApp() == f.other);
+   }
+   SECTION("who owns it, staged by the owning account with the active key: not run")
+   {
+      auto proposed = f.push(staged.propose(std::vector<Action>{rehome}, true), f.active);
+      // (Today a control action that is staged ends the propose, as above.)
+      CHECK(proposed.failed("do not stand behind"));
+      CHECK(ownerOfApp() == f.alice);
    }
 }
 

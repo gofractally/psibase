@@ -448,13 +448,25 @@ fn an_owned_accounts_control_action_needs_the_owning_teams_control_approvals(
     let leave = || accounts::Wrapper::pack_from(app).setManager(account!("auth-any"));
     let set_code =
         || psibase::services::setcode::Wrapper::pack_from(app).setCode(app, 0, 0, Vec::new());
+    // Who owns the app is kept by auth-delg, the app's manager, and an
+    // action an account sends to its manager is its owner's: owner-level
+    // FOR THE APP, though it is no control action of the team's own.
+    // (Fourth read of gofractally/psibase#2613, finding 1: with this
+    // action the loop below, and the line after it, fail at c08a564fdc.)
+    let rehome = || auth_delegate::Wrapper::pack_from(app).setOwner(ALICE);
+    let owner_of_app = || {
+        auth_delegate::Wrapper::push(&chain)
+            .getOwner(app)
+            .get()
+            .unwrap()
+    };
 
     // Sent as the owned account, with one member's key: refused.
     refused(push(&chain, vec![leave()], &[&a]), &no_authority(app));
     refused(push(&chain, vec![set_code()], &[&a]), &no_authority(app));
     // Run as the owned account by one member (alice's own runAs is her
     // owner key's to send, and it is): the team does not stand behind it.
-    for action in [leave(), set_code()] {
+    for action in [leave(), set_code(), rehome()] {
         refused(
             push(
                 &chain,
@@ -464,7 +476,10 @@ fn an_owned_accounts_control_action_needs_the_owning_teams_control_approvals(
             "runAs: caller is not authorized",
         );
     }
+    // The same action sent as the owned account, with one member's key.
+    refused(push(&chain, vec![rehome()], &[&a]), &no_authority(app));
     assert_eq!(manager_of_app(), auth_delegate::SERVICE);
+    assert_eq!(owner_of_app(), Some(team));
     // A routine action of the owned account is one member's to run.
     ok(push(
         &chain,
