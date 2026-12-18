@@ -821,7 +821,7 @@ class Live(cc.Capture):
         self.say('single: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -1317,7 +1317,7 @@ class Live(cc.Capture):
         self.traces with its step."""
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -2065,7 +2065,7 @@ class Live(cc.Capture):
             node = self.rs_producer(cluster, 'a', extra=extra, listen=listen)
             self.step('boot %s' % self.args.packages, lambda: node.boot(packages=self.args.packages), required=True)
             self.step('root uses auth-any',
-                      lambda: node.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                      lambda: node.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
             # A key and checkpoints, so that the block log can be read at
             # the end (`create-snapshot` ends at a signed checkpoint).
             key = self.new_key(node)
@@ -2783,7 +2783,7 @@ class Live(cc.Capture):
         a = self.rs_producer(cluster, 'a', peers=[b.socketpath])
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         self.step('install Nest',
                   lambda: a.install(sources=[os.path.join(self.build, 'test-packages')], packages=['Nest']), required=True)
         self.wait_blocks(a, 2)
@@ -3119,7 +3119,7 @@ class Live(cc.Capture):
         def boot(a):
             self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
             self.step('root uses auth-any',
-                      lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                      lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
             self.step('install Calls',
                       lambda: a.install(sources=[os.path.join(self.build, 'test-packages')], packages=['Calls']), required=True)
             self.wait_blocks(a, 2)
@@ -3604,7 +3604,7 @@ class Live(cc.Capture):
         self.say('%s: %s boots the chain' % (scenario, boot.hostname))
         self.step('boot', lambda: boot.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any',
-                  lambda: boot.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: boot.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         for n in everyone:
             self.step('%s syncs' % n.hostname, lambda n=n: self.wait_head(n, self.head(boot)['blockNum'], timeout=120), required=True)
         pairings = {}   # 'Rust -> C++' etc.: transactions pushed to a producer that was not the leader, applied
@@ -4317,7 +4317,7 @@ class Live(cc.Capture):
         ca = self.cpp_node(ref, 'ca', listen=['127.0.0.1:%d' % port_c])
         self.step('boot (chain 2)', lambda: ca.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any (chain 2)',
-                  lambda: ca.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: ca.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         tcp_c = 'psibase.localhost:%d' % port_c
         cn = self.cpp_node(ref, extra_args=['--peer', ca.socketpath])    # '1'
         cnt = self.cpp_node(ref, extra_args=['--peer', tcp_c])           # '2'
@@ -4364,7 +4364,7 @@ class Live(cc.Capture):
         self.say('produce-peers: the Rust producer boots the chain; C++ node 1 dialled it before the boot')
         self.step('boot', lambda: ra.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any',
-                  lambda: ra.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: ra.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key_a = self.new_key(ra)
         self.step('producer ra gets a key (cft)',
                   lambda: ra.set_producers([{'name': 'ra', 'auth': key_a}], algorithm='cft'), required=True)
@@ -4715,7 +4715,7 @@ class Live(cc.Capture):
         self.say('http: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -4879,7 +4879,7 @@ class Live(cc.Capture):
         self.say('kill: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -5171,7 +5171,7 @@ class Live(cc.Capture):
         self.say('peers: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -5733,7 +5733,7 @@ class Live(cc.Capture):
         a = self.cpp_node(cluster, 'a')
         self.step('boot', lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -5910,7 +5910,7 @@ class Live(cc.Capture):
         self.say('snapshot: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -6415,7 +6415,7 @@ class Live(cc.Capture):
         self.say('snapshot-cluster: booting')
         self.step('boot', lambda: a.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         for lower, upper in ((a, b), (b, c), (c, d), (a, c), (b, d), (a, d)):
             self.step('%s connects to %s' % (upper.hostname, lower.hostname),
                       lambda upper=upper, lower=lower: upper.connect(lower), required=True)
@@ -6769,7 +6769,7 @@ class Live(cc.Capture):
         self.say('snapshot-make: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -7189,7 +7189,7 @@ class Live(cc.Capture):
         self.say('storage-full: booting the C++ producer')
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         counter = [0]
 
         def activity(seconds):
@@ -7372,7 +7372,7 @@ class Live(cc.Capture):
         self.say('bad: booting the C++ producer')
         self.step('boot', lambda: a.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -7595,7 +7595,7 @@ class Live(cc.Capture):
         self.say('cluster: booting')
         self.step('boot', lambda: a.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         # A line a - b - c - d, and the triangle a - c closed from the start,
         # so that stopping any one producer leaves the others connected.
         for lower, upper in ((a, b), (b, c), (c, d), (a, c), (b, d)):

@@ -171,7 +171,7 @@ is signed with it through `sign-as-accounts`, after an admin's touch each
 time. After boot the person makes the account's passkey in the chain's
 Vault, and ONE transaction sent as the producer's account and signed with
 `node.account.producer` moves the account to the passkey's key
-(auth-sig `setKeys`, then accounts `setAuthServ` to auth-sig). Nothing
+(auth-sig `setKeys`, then accounts `setManager` to auth-sig). Nothing
 waits: the account was never on auth-sig, so no owner change is pending.
 From then on no key of the node can act for the account, `fndrkey` owns
 nothing, and the vault's key may be forgotten. (A recovery partner held by

@@ -411,13 +411,13 @@ class Check:
     # ---- transactions ----------------------------------------------------
 
     def signed(self, node, sender, signer, mutate=None, claim=None):
-        '''A transaction of `sender` (setAuthServ to what it already uses) signed by the Rust prover.
+        '''A transaction of `sender` (setManager to what it already uses) signed by the Rust prover.
 
         signer: (service, keyfile). mutate(signature, packed) changes the proof. claim overrides the claim.'''
         service, keyfile = signer
         rawData = bytes.fromhex(self.rust('public', keyfile))
         the_claim = claim or Claim(service, rawData)
-        trx = Transaction(self.tapos(node), actions=[Action(sender, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})],
+        trx = Transaction(self.tapos(node), actions=[Action(sender, 'accounts', 'setManager', {'authService': 'auth-sig'})],
                           claims=[the_claim])
         packed = node.pack_transaction(trx)
         signature = bytes.fromhex(self.rust('sign', service, keyfile, packed.hex()))
@@ -454,7 +454,7 @@ class Check:
         node.push_action('root', 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 2})
         spec = {'key': spki, 'seq': 0, 'verifier': verifier}
         actions = [Action(name, 'auth-sig', 'setKeys', {'owner': spec, 'active': spec}),
-                   Action(name, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})]
+                   Action(name, 'accounts', 'setManager', {'authService': 'auth-sig'})]
         # The reply of the level block comes when its block is the head, on
         # both nodes, so the next push sees the new account and the key.
         packed = node.pack_signed_transaction(Transaction(self.tapos(node), actions=actions, claims=[]))
@@ -478,7 +478,7 @@ class Check:
         tap_file = os.path.join(out, 'tap-a.p2pcap')
         tap = self.spawn([self.tool('p2p-tap'), '--socket', a.socketpath, '--out', tap_file,
                           '--seconds', str(self.args.time_limit)], os.path.join(out, 'logs', 'tap-a.log'))
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
 
         # ---- the node's keys --------------------------------------------
         print('keys through the node', flush=True)
@@ -875,7 +875,7 @@ class Check:
                     self.record('account with a token key', False, error=str(e)[:300])
                     continue
                 for bad in (False, True):
-                    trx = Transaction(self.tapos(chain), actions=[Action(name, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})],
+                    trx = Transaction(self.tapos(chain), actions=[Action(name, 'accounts', 'setManager', {'authService': 'auth-sig'})],
                                       claims=[Claim(service, spki)])
                     packed = chain.pack_transaction(trx)
                     sig = bytes.fromhex(self.rust('pkcs11', module, 'sign', uri, h.softhsm_pin, c['rawData'], packed.hex(), env=hsm_env))
