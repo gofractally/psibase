@@ -521,41 +521,117 @@ pub struct HttpReplyBuilder {
     /// Whether replies tell the browser to use https for this host from
     /// now on: the connection is TLS and the host is not a localhost name.
     strict_transport: bool,
-    /// Set when the request comes from a page on another host of this
-    /// network (same parent domain). See `fix_sibling_cors`.
+    /// Set when the request comes from a page that the node names as the
+    /// reader of the answer (`sibling_page`). See `fix_sibling_cors`.
     sibling_origin: String,
     requested_headers: String,
 }
 
-/// The page that asked, when it is a page of another host of this network
-/// (same parent domain), and the headers it asked to send: its origin as
-/// it gave it, or "" for any other request.
-fn sibling_page(req: &Request) -> (String, String) {
-    let host_only = |h: &str| h.split(':').next().unwrap_or("").to_string();
+/// A host as a request or an origin names it: the name in lower case, and
+/// the port if one is given. `None`: not a name with at most a port (an
+/// address in brackets, a port that is not a number, a user, a path).
+fn name_and_port(authority: &str) -> Option<(String, Option<u16>)> {
+    let (name, port) = match authority.rsplit_once(':') {
+        Some((name, port)) => (name, Some(port.parse::<u16>().ok()?)),
+        None => (authority, None),
+    };
+    let named = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+    named.then(|| (name.to_ascii_lowercase(), port))
+}
+
+/// `localhost` and the names under it: the names a browser takes as this
+/// machine, where a page over plain HTTP is as good as one over TLS.
+fn is_localhost_name(name: &str) -> bool {
+    name == "localhost" || name.ends_with(".localhost")
+}
+
+/// The label of `name` when `name` is one label under `host`
+/// (`tokens.net.example` under `net.example`: `tokens`). `host` itself
+/// and a name two labels under it have none.
+fn label_under<'a>(name: &'a str, host: &str) -> Option<&'a str> {
+    let label = name.strip_suffix(host)?.strip_suffix('.')?;
+    (!label.is_empty() && !label.contains('.')).then_some(label)
+}
+
+/// The pages that may ask any app's host: the Supervisor's, which acts for
+/// the visitor in every app, and those of the node's own services (their
+/// names begin with "x-", which no account's can). The same set as the
+/// chain's HttpServer (`trustedSource`) and the page library
+/// (`askedDirectly`, common-lib `rpc.ts`).
+fn asks_any_host(label: &str) -> bool {
+    label == "supervisor" || label.starts_with("x-")
+}
+
+/// The page that asked, when the node names it as the reader of the
+/// answer, and the headers it asked to send: its origin as it gave it, or
+/// "" for any other request.
+///
+/// A page is named only when all of this holds:
+///
+/// 1. it is a page of the Supervisor or of a node-local service: its
+///    host is `supervisor.<host>` or `x-<...>.<host>` ([`asks_any_host`]);
+/// 2. `<host>` is one of this node's own names (`hosts`, the node's
+///    `--host`), and the host asked is another name one label under the
+///    same one. The node's name itself is neither a page that is named
+///    nor a host whose answers are rewritten;
+/// 3. its origin is `https`, or `http` where its host is a localhost name
+///    ([`is_localhost_name`]);
+/// 4. its port is the port of the host asked. A port that is not given is
+///    its scheme's (443, 80). For the host asked the scheme is `https`
+///    where the node knows it (`secure`: the connection is TLS; or a
+///    proxy in front says so); where it does not (a UNIX socket and no
+///    word from a proxy), a host asked without a port is taken to be at
+///    the default port of the page's own scheme.
+///
+/// A node-local service (`x-...`) that is asked answers for itself and
+/// its answers are left alone.
+fn sibling_page(req: &Request, secure: bool, hosts: &[String]) -> (String, String) {
+    let nobody = || (String::new(), String::new());
     let origin = req.headers.text("origin");
-    if let Some(pos) = origin.find("://") {
-        let from = host_only(&origin[pos + 3..]);
-        let to = host_only(req.headers.text("host"));
-        let parent = |h: &str| match h.find('.') {
-            Some(dot) => h[dot + 1..].to_string(),
-            None => String::new(),
+    let Some((scheme, from)) = origin.split_once("://") else {
+        return nobody();
+    };
+    let (Some((from, from_port)), Some((to, to_port))) =
+        (name_and_port(from), name_and_port(req.headers.text("host")))
+    else {
+        return nobody();
+    };
+    let default_port = match scheme {
+        "https" => 443,
+        "http" if is_localhost_name(&from) => 80,
+        _ => return nobody(),
+    };
+    let named = hosts.iter().any(|host| {
+        let (Some(page), Some(asked)) = (label_under(&from, host), label_under(&to, host)) else {
+            return false;
         };
-        // Node-local x- services answer for themselves and are left
-        // alone.
-        if from != to
-            && !parent(&from).is_empty()
-            && parent(&from) == parent(&to)
-            && !to.starts_with("x-")
-        {
-            return (
-                origin.to_string(),
-                req.headers
-                    .text("access-control-request-headers")
-                    .to_string(),
-            );
-        }
+        asks_any_host(page) && page != asked && !asked.starts_with("x-")
+    });
+    if !named {
+        return nobody();
     }
-    (String::new(), String::new())
+    let asked_default = if secure || proxy_says_https(req) {
+        443
+    } else {
+        default_port
+    };
+    if from_port.unwrap_or(default_port) != to_port.unwrap_or(asked_default) {
+        return nobody();
+    }
+    (
+        origin.to_string(),
+        req.headers
+            .text("access-control-request-headers")
+            .to_string(),
+    )
+}
+
+/// The node's host names as [`sibling_page`] is given them.
+fn node_hosts() -> &'static [String] {
+    NODE_HOSTS.get().map_or(&[][..], |hosts| &hosts[..])
 }
 
 impl HttpReplyBuilder {
@@ -575,7 +651,8 @@ impl HttpReplyBuilder {
             let host = host_only(host_field);
             builder.strict_transport = host != "localhost" && !host.ends_with(".localhost");
         }
-        (builder.sibling_origin, builder.requested_headers) = sibling_page(req);
+        (builder.sibling_origin, builder.requested_headers) =
+            sibling_page(req, secure, node_hosts());
         builder
     }
 
@@ -601,7 +678,8 @@ impl HttpReplyBuilder {
     /// (`failure_for_sibling`).
     pub fn detached_for(limits: Arc<Limits>, req: &Request, secure: bool) -> HttpReplyBuilder {
         let mut builder = HttpReplyBuilder::detached(limits, req, secure);
-        (builder.sibling_origin, builder.requested_headers) = sibling_page(req);
+        (builder.sibling_origin, builder.requested_headers) =
+            sibling_page(req, secure, node_hosts());
         builder
     }
 
@@ -1802,9 +1880,23 @@ fn plain_http_redirect(req: &Request, peer: &Peer, builder: &HttpReplyBuilder) -
 }
 
 /// The node's host names (`--host`), lower case: what a locked node needs
-/// to tell its own front page from the page of an app. Set once, when the
-/// node starts.
+/// to tell its own front page from the page of an app, and what says
+/// which pages are the Supervisor's and the node-local services' of this
+/// node (`sibling_page`). Set once, when the node starts
+/// ([`set_node_hosts`]); a node that was not told its names names no page.
 pub static NODE_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Sets [`NODE_HOSTS`] from host names as they were given (`--host`). The
+/// first call of a process is the one that counts.
+pub fn set_node_hosts<T: AsRef<str>>(hosts: &[T]) {
+    let _ = NODE_HOSTS.set(
+        hosts
+            .iter()
+            .map(|host| host.as_ref().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|host| !host.is_empty())
+            .collect(),
+    );
+}
 
 /// Where a locked node sends a browser that asked for its front page: a
 /// request for a document (not a script, an image or a query) at one of the
@@ -2209,70 +2301,579 @@ mod sibling_tests {
         );
     }
 
+    /// The names the node of these tests answers to ([`NODE_HOSTS`] is
+    /// one for the process).
+    const HOSTS: [&str; 4] = [
+        "net.example",
+        "psibase.localhost",
+        "example.com",
+        "psibase.example",
+    ];
+
+    fn hosts(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// Whom `sibling_page` names for a request to `host` from a page of
+    /// `origin`, on a node of the one name `net.example`, over TLS.
+    fn page(host: &str, origin: &str) -> String {
+        sibling_page(&request(host, Some(origin)), true, &hosts(&["net.example"])).0
+    }
+
     #[test]
     fn the_page_that_asked_is_a_sibling_or_nobody() {
-        let page = |host, origin| sibling_page(&request(host, origin)).0;
         assert_eq!(
             page(
                 "transact.net.example:8080",
-                Some("https://supervisor.net.example:8080")
+                "https://supervisor.net.example:8080"
             ),
             "https://supervisor.net.example:8080"
         );
         // The same host, another network, no page, a node-local service
         assert_eq!(
-            page("transact.net.example", Some("https://transact.net.example")),
+            page("supervisor.net.example", "https://supervisor.net.example"),
             ""
         );
         assert_eq!(
-            page(
-                "transact.net.example",
-                Some("https://supervisor.other.example")
+            page("transact.net.example", "https://supervisor.other.example"),
+            ""
+        );
+        assert_eq!(
+            sibling_page(
+                &request("transact.net.example", None),
+                true,
+                &hosts(&["net.example"])
+            )
+            .0,
+            ""
+        );
+        assert_eq!(
+            page("x-admin.net.example", "https://supervisor.net.example"),
+            ""
+        );
+        // Not an origin: `null`, a path, a user, an address
+        for origin in [
+            "null",
+            "supervisor.net.example",
+            "https://supervisor.net.example/",
+            "https://a@supervisor.net.example",
+            "https://supervisor.net.example:x",
+            "https://[::1]",
+        ] {
+            assert_eq!(page("transact.net.example", origin), "", "{origin}");
+        }
+    }
+
+    #[test]
+    fn the_supervisor_and_the_node_local_pages_are_named() {
+        for origin in [
+            "https://supervisor.net.example",
+            "https://x-admin.net.example",
+            "https://x-packages.net.example",
+            "https://supervisor.net.example:443",
+        ] {
+            assert_eq!(page("tokens.net.example", origin), origin, "{origin}");
+        }
+        // The headers the page asked to send go with its name
+        let raw = "OPTIONS /q HTTP/1.1\r\nHost: tokens.net.example\r\n\
+                   Origin: https://supervisor.net.example\r\n\
+                   Access-Control-Request-Headers: content-type\r\n\r\n";
+        let req = match parse(raw.as_bytes(), 1024).expect("parses") {
+            Parsed::Request(r, _) => *r,
+            Parsed::NeedMore => panic!("need more"),
+        };
+        assert_eq!(
+            sibling_page(&req, true, &hosts(&["net.example"])),
+            (
+                "https://supervisor.net.example".to_string(),
+                "content-type".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_page_of_an_app_is_not_named() {
+        // Every other condition holds: https, the same port, the node's
+        // own name. An app's page, names that look like the two, the
+        // node's name itself, a name two labels under it.
+        for origin in [
+            "https://homepage.net.example",
+            "https://supervisorx.net.example",
+            "https://asupervisor.net.example",
+            "https://xadmin.net.example",
+            "https://x.net.example",
+            "https://-x-.net.example",
+            "https://net.example",
+            "https://supervisor.tokens.net.example",
+            "https://x-admin.tokens.net.example",
+        ] {
+            assert_eq!(page("tokens.net.example", origin), "", "{origin}");
+        }
+    }
+
+    #[test]
+    fn a_page_over_plain_http_is_named_only_at_a_localhost_name() {
+        let names = hosts(&["net.example", "psibase.localhost", "localhost"]);
+        let page = |host: &str, origin: &str, secure: bool| {
+            sibling_page(&request(host, Some(origin)), secure, &names).0
+        };
+        for origin in [
+            "http://supervisor.net.example",
+            "http://x-admin.net.example",
+            "ftp://supervisor.net.example",
+            "HTTPS://supervisor.net.example",
+        ] {
+            assert_eq!(page("tokens.net.example", origin, false), "", "{origin}");
+        }
+        for (host, origin) in [
+            (
+                "tokens.psibase.localhost",
+                "http://supervisor.psibase.localhost",
             ),
-            ""
-        );
-        assert_eq!(page("transact.net.example", None), "");
+            (
+                "tokens.psibase.localhost:8080",
+                "http://x-admin.psibase.localhost:8080",
+            ),
+            ("tokens.localhost", "http://supervisor.localhost"),
+            (
+                "tokens.psibase.localhost",
+                "https://supervisor.psibase.localhost",
+            ),
+        ] {
+            assert_eq!(page(host, origin, false), origin, "{origin}");
+        }
+        // (no other scheme there either)
         assert_eq!(
             page(
-                "x-admin.net.example",
-                Some("https://supervisor.net.example")
+                "tokens.psibase.localhost",
+                "ftp://supervisor.psibase.localhost",
+                false
             ),
             ""
         );
     }
 
     #[test]
-    fn a_query_cut_off_is_answered_so_that_the_sibling_page_can_read_it() {
-        let limits = Arc::new(Limits {
+    fn a_page_at_another_port_is_not_named() {
+        let names = hosts(&["net.example", "psibase.localhost"]);
+        let page = |host: &str, origin: &str, secure: bool| {
+            sibling_page(&request(host, Some(origin)), secure, &names).0
+        };
+        for (host, origin, secure) in [
+            // a port on one side that is not the other's
+            (
+                "tokens.net.example",
+                "https://supervisor.net.example:8443",
+                true,
+            ),
+            (
+                "tokens.net.example:8443",
+                "https://supervisor.net.example",
+                true,
+            ),
+            (
+                "tokens.net.example:8443",
+                "https://supervisor.net.example:8444",
+                true,
+            ),
+            (
+                "tokens.net.example:8443",
+                "https://x-admin.net.example:443",
+                false,
+            ),
+            (
+                "tokens.psibase.localhost:8080",
+                "http://supervisor.psibase.localhost:8081",
+                false,
+            ),
+            (
+                "tokens.psibase.localhost:8080",
+                "http://supervisor.psibase.localhost",
+                false,
+            ),
+            // no port on either side: 80 is not the port of a host asked
+            // over TLS
+            (
+                "tokens.psibase.localhost",
+                "http://supervisor.psibase.localhost",
+                true,
+            ),
+        ] {
+            assert_eq!(page(host, origin, secure), "", "{origin} of {host}");
+        }
+        // The default port, given or not
+        for (host, origin, secure) in [
+            (
+                "tokens.net.example:443",
+                "https://supervisor.net.example",
+                true,
+            ),
+            (
+                "tokens.net.example",
+                "https://supervisor.net.example:443",
+                false,
+            ),
+            (
+                "tokens.psibase.localhost:80",
+                "http://supervisor.psibase.localhost",
+                false,
+            ),
+        ] {
+            assert_eq!(page(host, origin, secure), origin, "{origin} of {host}");
+        }
+        // Behind a proxy that says the visitor came over TLS, a host asked
+        // without a port is at 443.
+        let ask = |origin: &str, proxy: &str| {
+            let raw = format!(
+                "GET /q HTTP/1.1\r\nHost: tokens.psibase.localhost\r\nOrigin: {origin}\r\n{proxy}\r\n"
+            );
+            match parse(raw.as_bytes(), 1024).expect("parses") {
+                Parsed::Request(r, _) => sibling_page(&r, false, &names).0,
+                Parsed::NeedMore => panic!("need more"),
+            }
+        };
+        let (plain, tls) = (
+            "http://supervisor.psibase.localhost",
+            "https://supervisor.psibase.localhost",
+        );
+        assert_eq!(ask(plain, ""), plain);
+        assert_eq!(ask(plain, "X-Forwarded-Proto: https\r\n"), "");
+        assert_eq!(ask(tls, "X-Forwarded-Proto: https\r\n"), tls);
+    }
+
+    #[test]
+    fn a_page_under_a_name_that_is_not_the_nodes_own_is_not_named() {
+        let ask = |names: &[&str], host: &str, origin: &str| {
+            sibling_page(&request(host, Some(origin)), true, &hosts(names)).0
+        };
+        // Another network; a node that was told no name
+        assert_eq!(
+            ask(
+                &["net.example"],
+                "tokens.other.example",
+                "https://supervisor.other.example"
+            ),
+            ""
+        );
+        assert_eq!(
+            ask(&[], "tokens.net.example", "https://supervisor.net.example"),
+            ""
+        );
+    }
+
+    #[test]
+    fn what_stands_after_the_first_dot_of_the_nodes_name_is_not_the_nodes() {
+        let ask = |names: &[&str], host: &str, origin: &str| {
+            sibling_page(&request(host, Some(origin)), true, &hosts(names)).0
+        };
+        // The node's name asked itself
+        for (names, host, origin) in [
+            (["example.com"], "example.com", "https://supervisor.com"),
+            (["example.com"], "example.com", "https://x-admin.com"),
+            (
+                ["psibase.example"],
+                "psibase.example",
+                "https://supervisor.example",
+            ),
+            (
+                ["psibase.example"],
+                "psibase.example",
+                "https://anything.example",
+            ),
+            // a name that only ends as the node's does
+            (
+                ["example.com"],
+                "app.example.com",
+                "https://supervisor.badexample.com",
+            ),
+            (["example.com"], "app.example.com", "https://x-a.evil.com"),
+            (
+                ["example.com"],
+                "app.badexample.com",
+                "https://supervisor.badexample.com",
+            ),
+            // the page under the node's name, the host asked not
+            (
+                ["psibase.example"],
+                "tokens.example",
+                "https://supervisor.psibase.example",
+            ),
+        ] {
+            assert_eq!(ask(&names, host, origin), "", "{origin} of {host}");
+        }
+    }
+
+    #[test]
+    fn each_of_a_nodes_names_is_one() {
+        let ask = |names: &[&str], host: &str, origin: &str| {
+            sibling_page(&request(host, Some(origin)), true, &hosts(names)).0
+        };
+        let two = ["example.com", "node.example.com"];
+        assert_eq!(
+            ask(
+                &two,
+                "tokens.node.example.com",
+                "https://supervisor.node.example.com"
+            ),
+            "https://supervisor.node.example.com"
+        );
+        assert_eq!(
+            ask(&two, "tokens.example.com", "https://x-admin.example.com"),
+            "https://x-admin.example.com"
+        );
+        assert_eq!(
+            ask(
+                &two,
+                "tokens.example.com",
+                "https://supervisor.node.example.com"
+            ),
+            ""
+        );
+        // (names are compared without regard to case)
+        assert_eq!(
+            ask(
+                &["net.example"],
+                "Tokens.Net.Example",
+                "https://supervisor.net.example"
+            ),
+            "https://supervisor.net.example"
+        );
+    }
+
+    fn limits() -> Arc<Limits> {
+        Arc::new(Limits {
             max_request_size: 1024,
             idle_timeout_us: AtomicI64::new(-1),
             shutdown: std::sync::atomic::AtomicBool::new(false),
-        });
-        let peer = Peer {
+        })
+    }
+
+    fn peer(secure: bool) -> Peer {
+        Peer {
             endpoint: None,
-            secure: false,
+            secure,
             usage: Default::default(),
+        }
+    }
+
+    /// A service's answer that anyone may read, as the node sends it to
+    /// a page of `origin` that asked `host`; and the node's own answer to
+    /// a query of that page that was cut off.
+    fn answers(host: &str, origin: Option<&str>, secure: bool) -> (Response, Response) {
+        set_node_hosts(&HOSTS);
+        let req = request(host, origin);
+        let header = |name: &str, value: &str| psibase::HttpHeader {
+            name: name.to_string(),
+            value: value.to_string().into(),
         };
-        let answer = |origin| {
-            crate::threads::timeout_reply(
-                &limits,
-                &request("transact.net.example", origin),
-                &peer,
-                None,
-            )
+        let reply = HttpReply {
+            status: 200,
+            contentType: "application/json".to_string(),
+            body: b"{}".to_vec(),
+            headers: vec![
+                header("Access-Control-Allow-Origin", "*"),
+                header("Access-Control-Allow-Headers", "*"),
+            ],
         };
-        let named = answer(Some("http://supervisor.net.example"));
-        assert_eq!(named.status, 500);
+        let served =
+            HttpReplyBuilder::detached_for(limits(), &req, secure).service_reply(reply, None);
+        let failed = crate::threads::timeout_reply(&limits(), &req, &peer(secure), None);
+        assert_eq!(failed.status, 500);
+        (served, failed)
+    }
+
+    fn header<'a>(res: &'a Response, name: &str) -> Option<&'a str> {
+        res.headers
+            .get(name)
+            .map(|value| std::str::from_utf8(value).unwrap())
+    }
+
+    /// Nothing of either answer names the page.
+    fn assert_not_named(host: &str, origin: Option<&str>, secure: bool) {
+        let what = format!("{origin:?} of {host}");
+        let (served, failed) = answers(host, origin, secure);
         assert_eq!(
-            named.headers.get("access-control-allow-origin"),
-            Some(&b"http://supervisor.net.example"[..])
+            header(&served, "access-control-allow-origin"),
+            Some("*"),
+            "{what}"
         );
         assert_eq!(
-            named.headers.get("access-control-allow-credentials"),
-            Some(&b"true"[..])
+            header(&served, "access-control-allow-credentials"),
+            None,
+            "{what}"
         );
-        let other = answer(Some("http://elsewhere.example"));
-        assert_eq!(other.status, 500);
-        assert_eq!(other.headers.get("access-control-allow-origin"), None);
+        assert_eq!(header(&served, "vary"), None, "{what}");
+        assert_eq!(
+            header(&failed, "access-control-allow-origin"),
+            None,
+            "{what}"
+        );
+        assert_eq!(
+            header(&failed, "access-control-allow-credentials"),
+            None,
+            "{what}"
+        );
+        assert_eq!(header(&failed, "vary"), None, "{what}");
+    }
+
+    #[test]
+    fn an_answer_names_the_supervisor_and_the_node_local_pages() {
+        for (host, origin, secure) in [
+            ("tokens.net.example", "https://supervisor.net.example", true),
+            ("tokens.net.example", "https://x-admin.net.example", true),
+            // (behind a proxy on the node's socket)
+            (
+                "tokens.net.example",
+                "https://supervisor.net.example",
+                false,
+            ),
+            (
+                "tokens.net.example:8443",
+                "https://x-admin.net.example:8443",
+                true,
+            ),
+            (
+                "tokens.psibase.localhost",
+                "http://supervisor.psibase.localhost",
+                false,
+            ),
+            (
+                "tokens.psibase.localhost:8080",
+                "http://x-admin.psibase.localhost:8080",
+                false,
+            ),
+        ] {
+            let what = format!("{origin} of {host}");
+            let (served, failed) = answers(host, Some(origin), secure);
+            for answer in [&served, &failed] {
+                assert_eq!(
+                    header(answer, "access-control-allow-origin"),
+                    Some(origin),
+                    "{what}"
+                );
+                assert_eq!(
+                    header(answer, "access-control-allow-credentials"),
+                    Some("true"),
+                    "{what}"
+                );
+                assert_eq!(header(answer, "vary"), Some("Origin"), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_does_not_name_a_page_of_an_app() {
+        for origin in [
+            "https://homepage.net.example",
+            "https://supervisorx.net.example",
+            "https://xadmin.net.example",
+            "https://x.net.example",
+            "https://-x-.net.example",
+            "https://net.example",
+        ] {
+            assert_not_named("tokens.net.example", Some(origin), true);
+        }
+    }
+
+    #[test]
+    fn an_answer_does_not_name_a_page_over_plain_http() {
+        for origin in [
+            "http://supervisor.net.example",
+            "http://x-admin.net.example",
+        ] {
+            assert_not_named("tokens.net.example", Some(origin), false);
+        }
+    }
+
+    #[test]
+    fn an_answer_does_not_name_a_page_at_another_port() {
+        for (host, origin, secure) in [
+            (
+                "tokens.net.example",
+                "https://supervisor.net.example:8443",
+                true,
+            ),
+            (
+                "tokens.net.example:8443",
+                "https://x-admin.net.example",
+                true,
+            ),
+            (
+                "tokens.psibase.localhost:8080",
+                "http://supervisor.psibase.localhost:8081",
+                false,
+            ),
+            (
+                "tokens.psibase.localhost",
+                "http://supervisor.psibase.localhost",
+                true,
+            ),
+        ] {
+            assert_not_named(host, Some(origin), secure);
+        }
+    }
+
+    #[test]
+    fn an_answer_does_not_name_a_page_under_a_name_that_is_not_the_nodes() {
+        for (host, origin) in [
+            ("tokens.other.example", "https://supervisor.other.example"),
+            ("example.com", "https://supervisor.com"),
+            ("example.com", "https://x-admin.com"),
+            ("psibase.example", "https://supervisor.example"),
+            ("app.example.com", "https://supervisor.badexample.com"),
+        ] {
+            assert_not_named(host, Some(origin), true);
+        }
+    }
+
+    #[test]
+    fn an_answer_to_no_page_and_to_the_hosts_own_page_is_as_it_was() {
+        assert_not_named("tokens.net.example", None, true);
+        assert_not_named(
+            "tokens.net.example",
+            Some("https://tokens.net.example"),
+            true,
+        );
+        assert_not_named(
+            "tokens.net.example",
+            Some("https://elsewhere.example"),
+            true,
+        );
+        // A node-local service answers for itself
+        assert_not_named(
+            "x-admin.net.example",
+            Some("https://supervisor.net.example"),
+            true,
+        );
+    }
+
+    #[test]
+    fn what_a_service_says_of_another_page_is_left_alone() {
+        set_node_hosts(&HOSTS);
+        let reply = |allow: Option<&str>| HttpReply {
+            status: 200,
+            contentType: "application/json".to_string(),
+            body: Vec::new(),
+            headers: allow
+                .map(|allow| psibase::HttpHeader {
+                    name: "Access-Control-Allow-Origin".to_string(),
+                    value: allow.to_string().into(),
+                })
+                .into_iter()
+                .collect(),
+        };
+        let req = request("tokens.net.example", Some("https://supervisor.net.example"));
+        let builder = HttpReplyBuilder::detached_for(limits(), &req, true);
+        // no word of the service: none of the node
+        let res = builder.service_reply(reply(None), None);
+        assert_eq!(header(&res, "access-control-allow-origin"), None);
+        assert_eq!(header(&res, "access-control-allow-credentials"), None);
+        // another page named by the service
+        let res = builder.service_reply(reply(Some("https://homepage.net.example")), None);
+        assert_eq!(
+            header(&res, "access-control-allow-origin"),
+            Some("https://homepage.net.example")
+        );
+        assert_eq!(header(&res, "access-control-allow-credentials"), None);
     }
 }
