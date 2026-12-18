@@ -121,7 +121,11 @@ function makeHands(first: LauncherProps) {
     /** The click that ends a long-press or a drag is not a press on the icon. */
     let swallow = false;
     let swallowTimer = 0;
-    /** The click a Space bar makes when it is let go, after it picked an icon up or put one down. */
+    /**
+     * The click a Space bar makes when it is let go, after it picked an icon up or put one down: not a press. It is
+     * that key's own click only: the next key or pointer that goes down ends it, whether such a click came or not
+     * (an engine that makes none when the key's press was taken must not have the next Enter taken for it).
+     */
     let noKeyClick = false;
     let tipTimer = 0;
     let tipFor: HTMLElement | null = null;
@@ -355,6 +359,7 @@ function makeHands(first: LauncherProps) {
     const onDown = (event: PointerEvent) => {
         if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
         swallow = false;
+        noKeyClick = false;
         pressed = null;
         endPress();
         hideTip();
@@ -713,6 +718,7 @@ function makeHands(first: LauncherProps) {
         return true;
     };
     const onKey = (event: KeyboardEvent) => {
+        noKeyClick = false;
         if (!props.shown || event.altKey || event.ctrlKey || event.metaKey) return;
         const target = event.target as Element;
         // (A key pressed in the page's own bar or one of its panels is theirs.)

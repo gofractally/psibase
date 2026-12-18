@@ -82,6 +82,8 @@ let listed: StoreCard[] = [];
 let view = "home";
 /** The network can be asked (the mock's own switch). */
 let net = true;
+/** How long the sample's store takes to answer "Remove". */
+const STORE_TAKES_MS = 1000;
 /** A launcher is one account's; "Reset" makes it another. */
 let turn = 0;
 
@@ -155,7 +157,8 @@ const draw = () => {
             draw();
             $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
         },
-        onRemove: (app) => hooks.removeApp(app).then((receipt) => receipt.state === "applied"),
+        // (The store's word takes a moment, as it does on a network: the icon is seen to leave before it comes.)
+        onRemove: (app) => new Promise((moment) => setTimeout(moment, STORE_TAKES_MS)).then(() => hooks.removeApp(app)).then((receipt) => receipt.state === "applied"),
         onKeep: (layout) => {
             kept = layout;
             keeps++;

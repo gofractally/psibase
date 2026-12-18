@@ -301,6 +301,11 @@ export async function wide(t) {
         await t.picture("tooltip");
         await page.mouse.move(at.x, 700);
         check(await until(page, () => document.getElementById("lx-tip").hidden), "the tip goes when the mouse leaves");
+        // (And when it leaves the home screen altogether, in one move: to the bar above it.)
+        await page.mouse.move(at.x, at.y);
+        const again = await tipShown(page);
+        await page.mouse.move(at.x, 8);
+        check(again && (await until(page, () => document.getElementById("lx-tip").hidden)), "and when the mouse goes from the icon straight to the bar above the home screen");
     }
 
     // ---- a click opens; the way back returns ----
@@ -338,11 +343,11 @@ export async function wide(t) {
                 await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
                 const x = getComputedStyle(wig(one));
                 const y = getComputedStyle(wig(other));
-                return { moves: before !== x.transform, apart: x.animationName !== y.animationName || x.animationDelay !== y.animationDelay };
+                return { moves: before !== x.transform && x.animationIterationCount === "infinite" && x.animationPlayState === "running", apart: x.animationName !== y.animationName || x.animationDelay !== y.animationDelay };
             },
             [a, b],
         );
-        check(turns.moves, "the icons wiggle (an icon's turn changes from one moment to the next)");
+        check(turns.moves, "the icons wiggle (an icon's turn changes from one moment to the next, and goes on)");
         check(turns.apart, "neighbours wiggle out of step");
         const badges = await badgesShown(page);
         check(same(badges, first.filter((key) => key !== t.store)), `each app has its badge, and the App Store has none (${badges.length} of ${first.length})`);
@@ -561,6 +566,10 @@ export async function wide(t) {
         await pressOn(t, "#find", "the search field");
         for (let n = 0; n < typed.length; n++) await page.keyboard.press("Backspace");
         check((await page.evaluate(() => document.getElementById("found").hidden)) && Boolean(await seen(t, icon(now[0]), "the first icon, back on its page")), "clearing the field brings the pages back");
+        await page.keyboard.type(typed);
+        const found = await until(page, () => !document.getElementById("found").hidden);
+        await page.keyboard.press("Escape");
+        check(found && (await page.evaluate(() => document.getElementById("find").value === "" && document.getElementById("found").hidden)) && Boolean(await seen(t, icon(now[0]), "the first icon, back on its page")), "Escape clears what was typed, and the pages are back");
     }
 
     // ---- the App Store: an icon like any other; "Add" there puts an app at the end of the last page ----
@@ -583,6 +592,8 @@ export async function wide(t) {
             check(Boolean(await seen(t, "#confirm-go", `"Remove"`)) && same(asked, ["Remove"]) && (await order(page)).includes(t.addable), `the badge asks at the icon, with one press, "Remove"; nothing is removed yet`);
             await t.picture("remove");
             await pressOn(t, "#confirm-go", `"Remove"`);
+            // (Looked at as soon as the press is made: the store has not answered yet, here or on a network.)
+            check(await page.evaluate((key) => !document.querySelector(`#track .slot[data-key="${key}"]`), t.addable), `"Remove" takes ${t.names[t.addable]}'s icon away at once: it does not wait for the store's word`);
             check((await until(page, (key) => !document.querySelector(`#track .slot[data-key="${key}"]`), t.addable)) && same(await screensOf(page), [now, [x, y]]), `"Remove" takes ${t.names[t.addable]} off the screens`);
             check(await t.removed(t.addable), "and out of the person's apps");
             await page.keyboard.press("Escape");
@@ -594,10 +605,13 @@ export async function wide(t) {
         if (down) {
             await page.mouse.up();
             await pressOn(t, `#track .slot[data-key="${x}"] .badge`, `${t.names[x]}'s badge`);
+            const asked = Boolean(await seen(t, "#confirm-go", `"Remove"`));
+            await pressOn(t, icon(y), `${t.names[y]}'s icon, while "Remove" is asked`);
+            check(asked && (await page.evaluate(() => document.getElementById("confirm").hidden)) && (await mode(page)) === "edit" && (await order(page)).includes(x) && !(await t.anyOpen()), `a press elsewhere (on another icon) is "no": nothing is removed, nothing opens, and edit mode stays`);
+            await pressOn(t, `#track .slot[data-key="${x}"] .badge`, `${t.names[x]}'s badge, again`);
             const space = await emptySpace(page);
             await page.mouse.click(space.x, space.y);
-            check((await page.evaluate(() => document.getElementById("confirm").hidden)) && (await order(page)).includes(x), `a press elsewhere is "no": nothing is removed`);
-            await page.keyboard.press("Escape");
+            check((await page.evaluate(() => document.getElementById("confirm").hidden)) && (await mode(page)) === "normal" && (await order(page)).includes(x), `a press on empty space is "no" too, and leaves edit mode: nothing is removed`);
         }
     }
 
@@ -637,6 +651,19 @@ export async function wide(t) {
         check((await focused(page)) === key && !(await t.anyOpen()), "the keyboard is still on the icon, and the Space bar opened nothing");
         await page.keyboard.press("Escape");
         check((await mode(page)) === "normal" && (await keeps()) === 4, `Escape leaves edit mode, and the layout is handed to be kept (${await keeps()})`);
+        // ---- a folder is picked up and put down like an app: the Space bar does not open it ----
+        if (folder) {
+            const from = now.indexOf(key), to = now.indexOf(folder);
+            for (let n = 0; n < Math.abs(to - from); n++) await page.keyboard.press(to > from ? "ArrowRight" : "ArrowLeft");
+            const shut = () => page.evaluate(() => document.getElementById("folder").hidden);
+            const there = (await focused(page)) === folder;
+            await page.keyboard.press("Space");
+            check(there && (await mode(page)) === "edit" && (await page.evaluate((key) => document.querySelector(`#track .slot[data-key="${key}"]`).classList.contains("held"), folder)) && (await shut()), "Space on a folder picks it up as it does an app: the folder does not open");
+            await page.keyboard.press("Space");
+            check((await shut()) && same(await screensOf(page), [now, [x, y]]) && (await focused(page)) === folder, "Space puts it down where it was, and the folder does not open");
+            await page.keyboard.press("Escape");
+            check((await mode(page)) === "normal" && (await keeps()) === 4, "nothing was arranged: nothing is handed to be kept");
+        }
     }
 
     // ---- with no network: the icons stay and can be moved; "Remove" is not offered ----

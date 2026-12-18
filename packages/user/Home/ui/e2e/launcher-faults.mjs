@@ -68,7 +68,11 @@ const FAULTS = [
     { name: "Space on an icon does not pick it up", file: TSX, find: "            noKeyClick = true;\n            hold(icon);", put: "            noKeyClick = true;" },
     { name: "the arrows do not move an icon that is held", file: TSX, find: "                heldMove(event.key);", put: "" },
     { name: "an icon held inside a folder is moved on the screen", file: TSX, find: `where: els.grid.contains(icon) ? "folder" : "screen", preview: layout(), onto: null } });`, put: `where: "screen", preview: layout(), onto: null } });` },
-    { name: "the Space bar that puts an icon down also presses it", file: TSX, find: "                noKeyClick = true;\n                dropHeld();", put: "                dropHeld();" },
+    { name: "the Space bar that picks an icon up also presses it", file: TSX, find: "            event.preventDefault();\n            noKeyClick = true;\n            hold(icon);", put: "            hold(icon);" },
+    { name: "the Space bar that puts an icon down also presses it", file: TSX, find: "                event.preventDefault();\n                noKeyClick = true;\n                dropHeld();", put: "                dropHeld();" },
+    // (NOT SEEN, AS SAID: Chromium and WebKit make no click when the key's press was taken, which the two above undo.
+    // `noKeyClick` alone is for an engine that makes the click all the same when the key is let go; none such is walked.)
+    { name: "the click an engine makes when the Space bar is let go is taken as a press", unseen: "no engine walked here makes that click", file: TSX, find: "        if (noKeyClick && event.detail === 0) return;\n", put: "" },
     { name: "the arrows do not go from icon to icon", file: TSX, find: "            focusMove(icon, event.key);", put: "" },
     { name: "the arrows do not turn the screens", file: TSX, find: `goTo(current() + (event.key === "ArrowLeft" ? -1 : 1));`, put: "" },
     { name: "Escape does not end edit mode", file: TSX, find: `        else if (view.mode === "edit") leaveEdit();\n`, put: "" },
@@ -79,7 +83,9 @@ const FAULTS = [
     { name: "the icons are in the document in the reverse of the layout's order", file: TSX, find: "const onScreens = [...order.filter((key) => places.has(key)),", put: "const onScreens = [...order.filter((key) => places.has(key)).reverse()," },
     { name: "the screens do not snap", file: CSS, find: "scroll-snap-type: x mandatory;", put: "" },
     { name: "a finger on the screens does not page", file: CSS, find: "scrollbar-width: none; touch-action: pan-x;", put: "scrollbar-width: none; touch-action: none;" },
-    { name: "in edit mode a finger on an icon scrolls the page", file: CSS, find: `#launcher[data-mode="edit"] .slot { touch-action: none; }`, put: "" },
+    // (NOT SEEN, AS SAID: the injected finger's drag is also held by the `touchmove` listener, the fault above this one's
+    // neighbour; the rule is the browser's own way to the same, for a real finger, which no walk here has.)
+    { name: "in edit mode a finger on an icon scrolls the page", unseen: "the touchmove listener holds the injected finger's drag as well", file: CSS, find: `#launcher[data-mode="edit"] .slot { touch-action: none; }`, put: "" },
     // ---- the tip, the search ----
     { name: "no tip is shown", file: TSX, find: "        tipTimer = window.setTimeout(() => showTip(icon), T.tip);", put: "" },
     { name: "what is typed is not searched for", file: TSX, find: "        set({ typed });", put: `        set({ typed: "" });` },
@@ -96,13 +102,17 @@ const FAULTS = [
     { name: `"Remove" takes the icon away and asks nobody`, file: TSX, find: "        void props.onRemove(app).then((removed) => (removed ? undefined : back()), back);", put: "        void back;" },
     { name: `"Remove" asks and the icon stays`, file: TSX, find: "        commit(L.removeApp(layout(), app), undefined, { ask: null, removing: [...view.removing, app] });", put: "        set({ ask: null });" },
     // ---- how it looks ----
+    { name: "neighbours wiggle in step", file: CSS, find: `#launcher[data-mode="edit"] .slot:nth-child(2n) .wig { animation-name: lx-wiggle-b; animation-duration: .155s; }\n#launcher[data-mode="edit"] .slot:nth-child(3n) .wig { animation-delay: -.06s; }`, put: "" },
+    { name: "an icon is called by its account, not its name", file: TSX, find: "        const name = folder ? item.name : appOf(item).name;", put: "        const name = folder ? item.name : appOf(item).app;" },
+    { name: "the tip stays when the mouse leaves", file: TSX, find: "        if (icon && !(event.relatedTarget instanceof Node && icon.contains(event.relatedTarget))) hideTip();", put: "        void icon;" },
     { name: "in edit mode nothing wiggles", file: CSS, find: `#launcher[data-mode="edit"] .wig { animation: lx-wiggle-a .14s ease-in-out infinite alternate;`, put: `#launcher[data-mode="edit"] .wig {` },
     { name: "the icons wiggle on a device set to reduce motion", file: CSS, find: "    :is(#launcher, .lx-air) .wig { animation: none !important; }", put: "" },
     { name: "an icon's name has the ground's colour", file: CSS, find: "border: 0; border-radius: 16px; background: none; color: var(--text);", put: "border: 0; border-radius: 16px; background: none; color: var(--bg);" },
     { name: "a name runs over two lines", file: CSS, find: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }", put: "white-space: normal; overflow-wrap: anywhere; width: 40px; }" },
 ];
 
-const chosen = only ? FAULTS.filter((fault) => fault.name.includes(only)) : FAULTS;
+// (Several parts of names: "a|b".)
+const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
 if (!chosen.length) {
     console.error(`no fault is called "${only}"`);
     process.exit(2);
@@ -157,6 +167,11 @@ try {
                 continue;
             }
             const got = walk();
+            if (fault.unseen) {
+                console.log(`${got.red.length ? "RED          " : "NOT SEEN     "} ${fault.name} (said to be unseen here: ${fault.unseen})${got.red.length ? `\n   ${got.red.join("\n   ")}` : ""}`);
+                got.red.forEach((line) => reddened.add(line));
+                continue;
+            }
             if (!got.red.length) {
                 wrong++;
                 console.log(`GREEN         ${fault.name}`);

@@ -536,8 +536,11 @@ await step(`3. ${A} pays for a transaction (adds an app by the store's "Add" on 
     await press(page, page.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
     await page.locator("#desktop:not([hidden])").waitFor({ state: "visible", timeout: T });
     await page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
+    // (The store's list is the screen behind the App Store's icon on the home screen.)
+    await press(page, '#track .slot[data-key="appstore"] .launch', "the home screen, the App Store's icon");
+    await page.locator("#store-screen:not([hidden])").waitFor({ state: "visible", timeout: T });
     // (The first app the store offers that is drawn in the window; a list longer than the window is scrolled to it, as a person does.)
-    const adds = page.locator("#desktop [data-add]:visible");
+    const adds = page.locator("#store-screen [data-add]:visible");
     await adds.first().waitFor({ state: "visible", timeout: T });
     let pick;
     for (let i = 0; i < (await adds.count()) && !pick; i++) if (inWindow(await adds.nth(i).boundingBox(), page.viewportSize())) pick = adds.nth(i);
@@ -547,8 +550,8 @@ await step(`3. ${A} pays for a transaction (adds an app by the store's "Add" on 
     }
     const app = await pick.getAttribute("data-add");
     const from = heard.length;
-    await press(page, pick, `the store's list on Home's front page, ${app}`);
-    await page.locator(`#tiles [data-open="${app}"]`).first().waitFor({ state: "attached", timeout: T });
+    await press(page, pick, `the store's list behind the App Store's icon, ${app}`);
+    await page.locator(`#track .slot[data-key="${app}"]`).first().waitFor({ state: "attached", timeout: T });
     // (Less than before, said the same everywhere: how much less is what the transaction cost, which the tank says below.)
     const after = await until(`the bar's fuel mark under ${start.percent}%, by itself, after ${A} paid for adding ${app}`, async () => {
         const f = await figures();

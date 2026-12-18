@@ -5,15 +5,17 @@
 //
 //   1. a person signs up by the host's invitation and is in Home;
 //   2. ONE APP'S PLUGIN CANNOT START (WALK_BLOCK: the App Store's host is refused from before the browser first asked
-//      for it, so its plugin's file cannot be had): the place of the account's apps and the place of the store's list
-//      each say "Can't reach the App Store" with "Try again", AND THE REST OF HOME SHOWS (Home's own page, the bar,
+//      for it, so its plugin's file cannot be had): the place of the account's apps (there is nothing to show: the
+//      home screen is not drawn, and the store's list is behind an icon of it) says "Can't reach the App Store" with
+//      "Try again", AND THE REST OF HOME SHOWS (Home's own page, the bar,
 //      the account's button and its menu): the page is not blank. The host is let through again, "Try again" is
 //      pressed once, and the account's apps come, and with them the account's figures. (ON A FIRST VISIT the store
 //      alone says that Resources and the Wallet are apps here: until it answers there is no fuel mark and no balance.) (Resources' and the wallet's plugins cannot be the
 //      one: a sign-up does not end without them, and once fetched a plugin is kept.)
-//   3. Home's front page: the store's categories and list ARE WHAT THE STORE'S OWN SERVICE SAYS (asked by the walk,
-//      apart from the browser), the account's apps are listed, and it all came by live queries: none of the old calls;
-//   4. AN APP ADDED IN A SECOND TAB (the store's "Add" there) appears in the first tab's "Your apps" BY ITSELF, and
+//   3. Home's front page: the account's apps are the icons of its home screen, and BEHIND THE APP STORE'S ICON the
+//      store's categories and list ARE WHAT THE STORE'S OWN SERVICE SAYS (asked by the walk, apart from the browser);
+//      it all came by live queries: none of the old calls;
+//   4. AN APP ADDED IN A SECOND TAB (the store's "Add" there) is one of the first tab's icons BY ITSELF, and
 //      its row in the store's list says "Open": the first tab asked nothing and was not loaded again;
 //   5. THE STORE'S LIST FOLLOWS A CATEGORY PRESS AND A SEARCH with no reload: each is the service's own list for
 //      that category, for that search; by a live query each, and no call;
@@ -428,7 +430,13 @@ const front = (p = page) =>
         return {
             account: window.__home?.account ?? null,
             shown: seen(document.getElementById("desktop")),
-            mine: all("#tiles [data-open]", "data-open"),
+            // (The account's apps: the icons of the home screen, launcher.tsx. Drawn, or behind the store's list where that is up. Not the way to the store, and not a folder.)
+            mine:
+                seen(document.getElementById("desktop")) && (!document.getElementById("launcher-root").hidden || !document.getElementById("store-screen").hidden)
+                    ? [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":") && key !== "appstore")
+                    : [],
+            // (The store's list is up: the screen behind the store's icon.)
+            store: seen(document.getElementById("store-screen")),
             cats: all("#store-cats [data-cat]", "data-cat"),
             on: document.querySelector("#store-cats .chip.on")?.getAttribute("data-cat") ?? null,
             featured: all("#store-featured [data-store-app]", "data-store-app"),
@@ -467,6 +475,12 @@ const toFront = async (p = page) => {
     await p.locator("#desktop:not([hidden])").waitFor({ state: "visible", timeout: T });
     await p.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
 };
+/** The store's list, the screen behind the App Store's icon on Home's home screen: up, by a press on that icon where it is not. */
+const toStore = async (p = page) => {
+    await toFront(p);
+    if (!(await p.locator("#store-screen:not([hidden])").isVisible().catch(() => false))) await press(p, '#track .slot[data-key="appstore"] .launch', "the home screen, the App Store's icon");
+    await p.locator("#store-screen:not([hidden])").waitFor({ state: "visible", timeout: T });
+};
 /** A thing of Home's front page that may be below the window's edge is brought into it as a person does (the page is scrolled), then pressed where it is drawn. */
 const pressOnFront = async (p, loc, what) => {
     await loc.waitFor({ state: "visible", timeout: T });
@@ -496,18 +510,17 @@ await step(`1. ${A} signs up by the host's invitation with the App Store's host 
 });
 
 // ------------------------------------------------------------------ 2: one app's plugin cannot start
-await step("2. ONE APP'S PLUGIN CANNOT START (the App Store's host is refused from before the browser first asked for it): its two places say \"Can't reach the App Store\" with \"Try again\", and THE REST OF HOME SHOWS (its own page, the bar, the account's menu); let through again, one press brings the account's apps, and the figures with them", async () => {
-    // THE PAGE IS NOT BLANK: Home's own page, with the store's reason in the place of the account's apps and in the place of the store's list.
-    const f = await until("\"Can't reach the App Store\" with \"Try again\" in the place of the account's apps and of the store's list", async () => {
+await step("2. ONE APP'S PLUGIN CANNOT START (the App Store's host is refused from before the browser first asked for it): the place of the account's apps says \"Can't reach the App Store\" with \"Try again\", and THE REST OF HOME SHOWS (its own page, the bar, the account's menu); let through again, one press brings the account's apps, and the figures with them", async () => {
+    // THE PAGE IS NOT BLANK: Home's own page, with the store's reason in the place of the account's apps. (Nothing is known of them, so no home screen is drawn; the store's list is the screen behind an icon of it, and is not reached.)
+    const f = await until("\"Can't reach the App Store\" with \"Try again\" in the place of the account's apps", async () => {
         const now = await front();
-        return now.shown && now.cant.length === 2 && now.cant.every((says) => says === "Can't reach the App Store | Try again") ? now : undefined;
+        return now.shown && now.cant.length === 1 && now.cant.every((says) => says === "Can't reach the App Store | Try again") ? now : undefined;
     }, MOVES_IN).catch(async (e) => {
         throw new Error(`${e.message}; drawn: ${JSON.stringify(await front())}; the dock said: ${JSON.stringify(consoleSaid.slice(-6))}`);
     });
-    check(f.mine.length === 0 && f.list.length === 0, `apps are listed with the store out of reach: ${JSON.stringify({ mine: f.mine, list: f.list })}`);
+    check(f.mine.length === 0 && f.list.length === 0 && !f.store && !(await page.locator("#launcher-root").isVisible()), `apps are shown with the store out of reach: ${JSON.stringify({ mine: f.mine, list: f.list, store: f.store })}`);
     await inView(page, "#tiles .item.cant", "the reason in the place of the account's apps");
     await inView(page, "#tiles .item.cant .dot.notice", "the notice dot in the place of the account's apps");
-    check(await page.locator("#store-list .item.cant").isVisible(), "the reason is not drawn in the place of the store's list");
     // THE REST OF HOME: the bar, with the network's button and the account's own, which says who is signed in; its menu opens.
     await inView(page, "#net", "the bar's network button");
     await inView(page, "#me", "the bar's account button");
@@ -544,26 +557,27 @@ await step("2. ONE APP'S PLUGIN CANNOT START (the App Store's host is refused fr
     });
     noOldCalls();
     await shot("try-again");
-    return `"Can't reach the App Store" + "Try again" in both places, the bar and the account's menu shown, no dot on the account's button (${why}); before the store answered the dock held fuel ${JSON.stringify(first.fuel)} and balance ${JSON.stringify(first.money)}; after one press: ${got.mine.length} of the account's apps (the store's service lists ${list.length}), fuel ${figs.fuel}%, "${figs.money}"; the dock asked the store: ${said(asked)}`;
+    return `"Can't reach the App Store" + "Try again" in the place of the account's apps, the bar and the account's menu shown, no dot on the account's button (${why}); before the store answered the dock held fuel ${JSON.stringify(first.fuel)} and balance ${JSON.stringify(first.money)}; after one press: ${got.mine.length} of the account's apps (the store's service lists ${list.length}), fuel ${figs.fuel}%, "${figs.money}"; the dock asked the store: ${said(asked)}`;
 });
 
 // ------------------------------------------------------------------ 3: the front page is the store's own word, by live queries
 let all;
-await step("3. Home's front page (by the bar, where the welcome's page came to the front): the store's categories and list are what the store's own service says, the account's apps are listed; by live queries, and none of the old calls", async () => {
+await step("3. Home's front page (by the bar, where the welcome's page came to the front): the account's apps are the icons of its home screen; behind the App Store's icon the store's categories and list are what the store's own service says; by live queries, and none of the old calls", async () => {
     await toFront();
+    await inView(page, "#track .slot .launch", "the first of the account's apps, an icon of the home screen");
+    await toStore();
     const says = await storeSays("{ categories featured { account } }");
     all = await listSays();
     check(all.length > 1, `the store's service lists ${all.length} app(s): the walk needs more than one`);
-    const f = await until("the store's list and categories on Home's front page, as the service says them", async () => {
+    const f = await until("the store's list and categories behind the App Store's icon, as the service says them", async () => {
         const now = await front();
         return same(now.list, all.filter((account) => !now.featured.includes(account))) && same(now.cats, ["", ...says.categories]) ? now : undefined;
     }, MOVES_IN).catch(async (e) => {
         throw new Error(`${e.message}; drawn: ${JSON.stringify(await front())}; the service: ${JSON.stringify({ all, categories: says.categories })}`);
     });
     check(same(f.featured, says.featured.map((card) => card.account)), `the featured apps drawn are ${JSON.stringify(f.featured)}; the service says ${JSON.stringify(says.featured)}`);
-    check(f.mine.length > 0, "no app of the account's is listed under \"Your apps\"");
+    check(f.mine.length > 0, "no app of the account's is an icon of the home screen");
     check(f.cant.length === 0 && f.dot === 0, `a reason is shown with nothing wrong: ${JSON.stringify(f.cant)}, ${f.dot} notice dot(s) on the account's button`);
-    await inView(page, "#tiles [data-open]", "the first of the account's apps");
     // (The account's apps, the list and the featured apps: three queries stay open. The categories' is let go of at its answer.)
     const open = openNow(STORE_APP, page);
     check(open === 3, `the dock has ${open} live queries of ${STORE_APP} open: 3 were expected (heard: ${said(heard.filter((m) => m.tab === page && m.app === STORE_APP))})`);
@@ -576,13 +590,13 @@ await step("3. Home's front page (by the bar, where the welcome's page came to t
 
 // ------------------------------------------------------------------ 4: an app added in a second tab
 let added;
-await step(`4. ${A} adds an app in a SECOND TAB (the store's "Add" on Home's front page there): it appears in the FIRST tab's "Your apps" by itself, and its row in the store's list says Open`, async () => {
+await step(`4. ${A} adds an app in a SECOND TAB (the store's "Add", behind the App Store's icon there): it is one of the FIRST tab's icons by itself, and its row in the store's list says Open`, async () => {
     const before = await front();
     const second = await context.newPage();
     await second.goto(`${HOME}/`);
     await second.waitForFunction((who) => window.__home?.account === who, A, { timeout: T });
-    await toFront(second);
-    const adds = second.locator("#desktop [data-add]:visible");
+    await toStore(second);
+    const adds = second.locator("#store-screen [data-add]:visible");
     await adds.first().waitFor({ state: "visible", timeout: T });
     let pick;
     for (let i = 0; i < (await adds.count()) && !pick; i++) if (inWindow(await adds.nth(i).boundingBox(), second.viewportSize())) pick = adds.nth(i);
@@ -590,9 +604,9 @@ await step(`4. ${A} adds an app in a SECOND TAB (the store's "Add" on Home's fro
     added = await pick.getAttribute("data-add");
     check(!before.mine.includes(added), `${added} is one of the account's apps already`);
     const from = heard.length;
-    await pressOnFront(second, pick, `the second tab: the store's list on Home's front page, ${added}`);
+    await pressOnFront(second, pick, `the second tab: the store's list behind the App Store's icon, ${added}`);
     // (THE FIRST TAB: nothing is pressed in it.)
-    const f = await until(`${added} under "Your apps" in the first tab, by itself, and "Open" in its row of the store's list`, async () => {
+    const f = await until(`${added} among the first tab's icons, by itself, and "Open" in its row of the store's list`, async () => {
         const now = await front();
         return now.mine.includes(added) && now.opens.includes(added) ? now : undefined;
     }, MOVES_IN).catch(async (e) => {
@@ -603,7 +617,7 @@ await step(`4. ${A} adds an app in a SECOND TAB (the store's "Add" on Home's fro
     const again = askedOf(STORE_APP, page, from);
     check(again.length === 0, `the first tab's dock asked the store again meanwhile: ${said(again)}`);
     // (The tab the press was in shows it too, having asked nothing but the adding itself.)
-    await until(`${added} under "Your apps" in the second tab`, async () => (await front(second)).mine.includes(added), MOVES_IN);
+    await until(`${added} among the second tab's icons`, async () => (await front(second)).mine.includes(added), MOVES_IN);
     const there = askedOf(STORE_APP, second, from);
     check(there.length === 1 && there[0].action === "call" && there[0].method === "add", `the second tab's dock asked the store: ${said(there)}; only the adding was expected`);
     noOldCalls();
@@ -647,9 +661,9 @@ await step("5. the store's list follows a category press and a search with no re
     }
     check(search, "no app's name gives a search that finds some of the apps and not all");
     from = heard.length;
-    const field = page.locator("#find");
+    const field = page.locator("#store-find");
     if (!inWindow(await field.boundingBox(), page.viewportSize())) await field.scrollIntoViewIfNeeded();
-    await press(page, field, "Home's search field");
+    await press(page, field, "the search field of the store's list");
     await page.keyboard.type(search, { delay: 30 });
     const sought = await until(`the store's list for "${search}", as the service says it`, async () => {
         const now = await front();

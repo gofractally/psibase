@@ -112,8 +112,6 @@ body[data-width="narrow"] #launcher #dots { height: 44px; }
 
 /* ---- THE LANDING PAGE holds the launcher, which fills the stage; the App Store's list is a screen of its own behind
    the store's icon, with the way back. ---- */
-#desktop { display: flex; flex-direction: column; height: 100%; max-width: none; margin: 0; padding: 0; }
-body[data-width="narrow"] #desktop { padding: 0; }
 #launcher-root { position: relative; flex: 1; min-height: 0; }
 :is(#launcher, .lx-air) img.mark { -webkit-user-drag: none; pointer-events: none; }
 #store-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }

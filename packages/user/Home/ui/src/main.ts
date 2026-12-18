@@ -63,6 +63,7 @@ import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
+import { mountLauncher } from "./launcher-mount";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
@@ -1006,7 +1007,10 @@ const draw = () => {
     // (Nor while it is not known whether a welcome's step comes next, a new account's arrival: the plain ground, and
     // then the right page, never the landing page for a moment first. desk.ts `ownPagePaints`.)
     $("desktop").hidden = !!active || !who || apart !== undefined || waitsPlain({ pending: !!pending, appsRead, dockRead, storeFailed: dockCant !== undefined }) || ownPagePaints({ welcome: welcomeKnown, storeSilent: dockCant !== undefined }) === "ground" || settingsPage.up;
-    $("tiles").hidden = !!stray;
+    // (Of the landing page: the home screen, or the store's list behind its icon. And the launcher is told whether it is what the stage shows.)
+    $("launcher-root").hidden = !launcherUp();
+    $("store-screen").hidden = !who || !!stray || !storeUp;
+    drawLauncher();
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
     $("welcome").hidden = !welcomeShown(knownWho(answered, who), !!active);
@@ -1158,26 +1162,23 @@ const drawCarried = () => pressCarried.draw();
 
 // ---------------------------------------------------------------------
 // THE LANDING PAGE: the dock's own page, not a frame. What the stage shows
-// when no app is in front, and where the welcome ends. The network's name
-// as the bar says it, a search field over the apps, and the apps THIS
-// NETWORK HAS (`apps`: the dock's list, held to what is installed), each
-// with its icon, its name, the one line the list says of it (left out
-// where the list says none) and Open. Nothing is said of an app that the
-// list does not say.
-
-/** What is typed in the search field. */
-let sought = "";
-const matches = (app: App, text: string) => !text || [app.name, app.about, app.app].some((part) => part.toLowerCase().includes(text));
+// when no app is in front, and where the welcome ends: THE ACCOUNT'S APPS
+// AS A HOME SCREEN (`drawLauncher`; launcher.tsx). Icons on screens that
+// are swiped, folders, and a mode in which the icons are moved; each icon
+// is an app of `apps` (the dock's list: what the store says the account
+// has) with its picture, its name, and the one line the list says of it
+// as its tip. Nothing is said of an app that the list does not say.
 
 // ---------------------------------------------------------------------
 // THE STORE (README, decision 36). On a network that has the app store the
 // landing page is two things: THE ACCOUNT'S OWN APPS (its dock, as the
-// store has it on chain), each with Open; and under them THE STORE'S
-// LIST to find more in: the featured apps, the store's categories, and the
-// apps whose name starts with what is typed, each with its picture, its
-// name, its one line and Add (or Open, for one the account has). An app's
-// name there opens ITS PAGE IN THE STORE (the store's own page, in a frame
-// like any app's), where its description, pictures and Remove are.
+// store has it on chain), the home screen; and, BEHIND THE STORE'S ICON
+// there, a screen of its own with the way back: THE STORE'S LIST to find
+// more in. The featured apps, the store's categories, and the apps whose
+// name starts with what is typed, each with its picture, its name, its one
+// line and Add (or Open, for one the account has). An app's name there
+// opens ITS PAGE IN THE STORE (the store's own page, in a frame like any
+// app's), where its description and pictures are.
 //
 // EVERYTHING IS ASKED OF THE STORE'S OWN CLIENT PLUGIN, on a channel the
 // dock opens as that app's view (the dock's hooks, decision 17): the dock holds
@@ -1185,6 +1186,10 @@ const matches = (app: App, text: string) => !text || [app.name, app.about, app.a
 // store itself answers. Add is the store's own action, sent by its plugin
 // as the account; the dock draws no question of its own about it.
 
+/** THE STORE'S LIST IS UP: the screen behind the store's icon on the landing page. This visit's: nothing keeps it. */
+let storeUp = false;
+/** What is typed in the store's search field. */
+let sought = "";
 /** The store's categories (asked once), the one chosen ("": all), the featured apps, and the list as last answered. */
 let categories: string[] = [];
 let category = "";
@@ -1389,9 +1394,12 @@ const storeRow = (card: StoreCard) => {
             mark(card.account, name),
             el("span", { class: "app-words" }, el("b", {}, name), ...(card.line ? [el("small", {}, card.line)] : [])),
         ),
-        mine
-            ? el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")
-            : el("button", { class: "app-open app-add", type: "button", "data-add": card.account, "aria-label": `Add ${name} to your apps`, ...(adding ? { disabled: "" } : {}) }, adding === card.account ? "Adding…" : "Add"),
+        ...(mine
+            ? [el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")]
+            : // (With no network nothing can be added: the press is not offered. The row stays, as last seen.)
+              link.dark(STORE_APP)
+              ? []
+              : [el("button", { class: "app-open app-add", type: "button", "data-add": card.account, "aria-label": `Add ${name} to your apps`, ...(adding ? { disabled: "" } : {}) }, adding === card.account ? "Adding…" : "Add")]),
     );
 };
 
@@ -1411,11 +1419,7 @@ const putList = (id: string, nodes: Node[]) => {
 };
 
 const drawStore = () => {
-    const section = $("store");
-    const on = !!who && !stray;
-    section.hidden = !on;
-    const nothing = drawNone();
-    if (!on) return;
+    if (!who || stray) return;
     const searching = !!searchOf(sought) || !!category;
     putList("store-cats", [
         ...(categories.length
@@ -1431,54 +1435,93 @@ const drawStore = () => {
     const cant = placeShows(storeCant, link.dark(STORE_APP)) === "cant";
     putList("store-list", cant ? [cantRow(CANT.store, "store")] : rest.map(storeRow));
     const said = $("store-said");
-    said.textContent = cant ? "" : (listed === undefined ? "…" : !rest.length && !first.length ? (nothing ? "" : searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
+    said.textContent = cant ? "" : (listed === undefined ? "…" : !rest.length && !first.length ? (searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
     said.hidden = !said.textContent;
 };
 
-const drawApps = () => {
-    const text = sought.trim().toLowerCase();
-    const found = apps.filter((app) => matches(app, text));
-    // (The store did not say which apps are the account's, and the host is connected: its reason and the one press,
-    // first in the list's own place; under it the apps of the device's copy, where there is one.)
-    const cant = placeShows(dockCant, link.dark(STORE_APP)) === "cant";
-    putList("tiles", [
-        ...(cant ? [cantRow(CANT.store, "store")] : []),
-        ...found.map((app) =>
-            el(
-                "a",
-                { class: "app-row", href: address(app.app, desk.routes[app.app] ?? "/"), "data-open": app.app },
-                mark(app.app, app.name),
-                el("span", { class: "app-words" }, el("b", {}, app.name), ...(app.about ? [el("small", {}, app.about)] : [])),
-                el("span", { class: "app-open", "aria-hidden": "true" }, "Open"),
-            ),
-        ),
-    ]);
-    $("mine-head").hidden = (!found.length && !cant) || !!stray;
-    drawStore();
+/**
+ * THE ACCOUNT'S APPS AS A HOME SCREEN (launcher.tsx, in `#launcher-root`). WHAT IT SHOWS is `apps`, the store's own
+ * word, watched (`watchDock`): an app added or removed anywhere comes or goes by itself, at the end of the last page
+ * or out of its place; and THE WAY TO THE STORE, an icon like any other, which has no "Remove".
+ *
+ * THE ORDER IS THE PERSON'S, one of the account's settings (`HomeSettings.launcher`): the launcher hands it back ONCE
+ * when the person is done arranging (never per move, and never for what the store's list changed), and it is kept as
+ * every setting of the dock's is (`putSettings`: on this device at once, then one write of the account's file, from
+ * its fuel; nobody is asked). What another device wrote is taken when the file is read (`takeSettings`).
+ *
+ * "REMOVE" is the store's own action, as the account (the dock's hooks), offered only while the store's word is live.
+ * WITH NO NETWORK the apps as last seen stay and can be arranged.
+ *
+ * WHERE THE STORE COULD NOT SAY THE ACCOUNT'S APPS, its host is connected, and this device knows none of them:
+ * the reason and the one press stand in the launcher's place (`#tiles`).
+ */
+const launcher = mountLauncher($("launcher-root"));
+/** How many times the launcher handed a layout to be kept since this page was loaded (for a walk: `window.__home`). */
+let launcherKept = 0;
+const nothingToShow = () => placeShows(dockCant, link.dark(STORE_APP)) === "cant" && !apps.length;
+/** The launcher is what the landing page shows (not the line of an address that led nowhere, the store's reason, or the store's list). */
+const launcherUp = () => !!who && !stray && !storeUp && !nothingToShow();
+const drawLauncher = () => {
+    putList("tiles", who && !stray && nothingToShow() ? [cantRow(CANT.store, "store")] : []);
+    const as = who;
+    if (!as) {
+        storeUp = false;
+        return launcher.clear();
+    }
+    // (An app's picture: the listing's own, where it has one in the store; else what its page told the dock. As `mark`.)
+    const pictured = (app: App): App => {
+        const icon = app.icon ?? icons[app.app];
+        return icon ? { ...app, icon } : app;
+    };
+    const store = appOf(STORE_APP);
+    launcher.draw(settingsStoreFor(as, rolePath), {
+        apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),
+        kept: settings?.get().launcher,
+        store: STORE_APP,
+        offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),
+        shown: launcherUp() && !$("desktop").hidden,
+        // (A key pressed while one of the bar's panels or another app's question is up is theirs.)
+        hasKeys: () => !panel && !asking,
+        onOpen: (app) => {
+            if (who !== as) return;
+            closePanel();
+            if (app === STORE_APP) {
+                storeUp = true;
+                draw();
+                return $("store-back").focus({ preventScroll: true });
+            }
+            // (The person went somewhere by themselves: a welcome they were in is over. A press on an app whose page
+            // did not come up is the second try. As a press on any row of the dock's that opens an app.)
+            endWelcome();
+            tryAgain(app);
+            show(app, undefined, true, undefined, "pressed");
+        },
+        onRemove: async (app) => {
+            if (who !== as || !carry) return false;
+            const removed = await hooks.removeApp(app);
+            // (Applied: the store answers the account's apps again by itself, `watchDock`. Not applied: the icon comes back.)
+            if (removed.state !== "applied") console.warn("home: the app store did not remove the app:", removed.refused);
+            return removed.state === "applied";
+        },
+        onKeep: (layout) => {
+            if (who !== as) return;
+            launcherKept += 1;
+            putSettings({ launcher: layout });
+        },
+    });
 };
-
-/** ONE SENTENCE WHEN NOTHING MATCHES what is looked for: none of the account's apps and, with the store below,
- *  nothing in the store's list as it is now (the list as last read until the store answers the search, then its
- *  answer). Whether it was said: the store's part then says nothing of its own. */
-const drawNone = (): boolean => {
-    const text = sought.trim().toLowerCase();
-    const mine = apps.some((app) => matches(app, text));
-    const stores = (listed ?? []).some((card) => [card.name, card.account].some((part) => part.toLowerCase().includes(text)));
-    const say = !mine && !stores && !!text;
-    const none = $("none");
-    none.hidden = !say;
-    none.textContent = say ? `No app matches "${sought.trim().slice(0, 40)}".` : "";
-    return say;
+/** The landing page is the home screen again (the store's list is put away). */
+const leaveStore = () => {
+    if (!storeUp) return;
+    storeUp = false;
+    draw();
 };
 
 const drawDesktop = () => {
-    $("hello").textContent = who ? `Welcome to ${networkLabel()}` : "";
-    $("lead").textContent = !who ? "" : apps.length ? "Pick somewhere to start." : dockRead ? "You have no apps yet. Add one from the App Store below." : "";
-    $("find-row").hidden = !who || !!stray;
     // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
     // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
     // is told nothing. Where the store could not be asked, there is no link and the one press asks it again
-    // (arrive.ts `strayWords`).
+    // (arrive.ts `strayWords`). It is all the landing page then shows.
     if (who && stray) {
         const words = strayWords(stray.app, `${stray.app}.${NETWORK}`, stray.kind, stray.again === true);
         // (The store could not be asked about the account the address names, and the host is connected: the dock's
@@ -1493,12 +1536,15 @@ const drawDesktop = () => {
                     [el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)]
                   : [el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press)]),
         );
-    }
-    drawApps();
+    } else $("lead").replaceChildren();
+    drawLauncher();
+    drawStore();
+    $("launcher-root").hidden = !launcherUp();
+    $("store-screen").hidden = !who || !!stray || !storeUp;
 };
-$<HTMLInputElement>("find").addEventListener("input", (event) => {
+$<HTMLInputElement>("store-find").addEventListener("input", (event) => {
     sought = (event.target as HTMLInputElement).value;
-    drawApps();
+    drawStore();
     // (The store is asked once the typing rests.)
     clearTimeout(listSoon);
     listSoon = setTimeout(readStore, 250);
@@ -2114,7 +2160,10 @@ const fillTop = () => {
             ? [mark(active, known?.name ?? active), el("b", {}, known?.name ?? active)]
             : settingsPage.up
               ? [el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("b", {}, "Settings")]
-              : [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")]),
+              : who && storeUp && !stray
+                ? // (The store's list, the screen behind its icon: the dock's own name for the store.)
+                  [mark(STORE_APP, appOf(STORE_APP)?.name ?? STORE_APP), el("b", {}, appOf(STORE_APP)?.name ?? STORE_APP)]
+                : [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")]),
     );
 
     // SOMEBODY IS TRYING TO REACH THE ACCOUNT in an app whose page is not open: how many, said here. The dock's own
@@ -3110,6 +3159,12 @@ pwa.onChange(() => drawPanels());
 
 document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && panel) return closePanel();
+    // (Escape on the store's list, the screen behind its icon: the way back, as its press.)
+    if (event.key === "Escape" && storeUp && !active && !asking && !settingsPage.up && !event.defaultPrevented) {
+        // (In its search field with something typed, the key is the field's own: it empties it.)
+        if (event.target === $("store-find") && sought) return;
+        return leaveStore();
+    }
     // (Escape, with the window of another app's question up: closed, nothing decided. Heard where the dock's own
     // page has the keys: the title bar, which has them when the window comes up. A key pressed inside the owning
     // app's page is that page's.)
@@ -3212,11 +3267,15 @@ document.addEventListener("click", (event) => {
     if (t.dataset.changedKey !== undefined) return adoptChangedKey(t.dataset.changedKey, event.isTrusted === true);
     if (t.dataset.dismissKey !== undefined) return dismissChangedKey(t.dataset.dismissKey, event.isTrusted === true);
     switch (t.dataset.do) {
+        case "store-back":
+            return leaveStore();
         case "desktop":
             closePanel();
             endWelcome();
             if (active) dropWelcomePage(active);
             save();
+            // (Home is the home screen: the store's list, where it was up, is put away.)
+            storeUp = false;
             drawDesktop();
             return showDesktop(true);
         case "account":
@@ -4627,6 +4686,9 @@ const start = (account_: string | null) => {
     listedMore = false;
 
     category = "";
+    storeUp = false;
+    sought = "";
+    $<HTMLInputElement>("store-find").value = "";
     adding = undefined;
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) peer.reset();
@@ -5006,6 +5068,10 @@ const onDevice = (user: string) => {
     /** The account's settings as this page has them, and whether they are the account's file's (`synced`) or have a change the file lacks. */
     get settings() {
         return { synced, unwritten: settings?.unwritten ?? false, remote: settings?.remote ?? false, values: settings?.get() ?? null };
+    },
+    /** The home screen: how many times a layout was handed to be kept since this page was loaded (each is one change of the settings, `settings`). */
+    get launcher() {
+        return { kept: launcherKept };
     },
     /** The account's fuel as the Resources plugin answers it now, live (whole numbers of the billing token's smallest unit): for a walk that measures what a write costs. */
     fuelNow: () => (carry ? asked(hooks.fuel) : Promise.resolve(null)),

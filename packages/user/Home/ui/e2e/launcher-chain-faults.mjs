@@ -1,0 +1,182 @@
+// launcher-chain-faults.mjs: FAULTS PLANTED IN HOW HOME USES ITS HOME SCREEN ON A CHAIN (src/main.ts: the account's
+// apps as the store says them, the App Store's icon, Remove, and the layout as one of the account's settings), each
+// built, put on a chain and walked by launcher.mjs, which must turn red. What the launcher itself does with a hand is
+// launcher-faults.mjs (the dummy hooks, no chain); what its layouts are is src/launcher.faults.mjs.
+//
+// A fault is one change of the sources that leaves every name and signature as it is and that the package's own
+// build takes (it is type-checked and linted like any change). It is planted in A CHECKOUT THAT IS NOT THIS ONE (the
+// tree the chain's packages are built from), and that file is put back as it was: after each fault, and when this
+// script is stopped.
+//
+//   FAULT_TREE=<that checkout's packages/user/Home/ui>
+//   FAULT_PUT=<a command: Home is built from that checkout and put on the chain in place of the one there>
+//   FAULT_WALK=<a command: launcher.mjs is run on that chain, Chromium, 1280x900, and what it printed is printed;
+//               it is handed LAUNCHER_ONLY and WALK_STOP in its environment>
+//       node launcher-chain-faults.mjs [part of a fault's name]
+//
+// `own`: the walk skips the steps it shares with the dummy page (LAUNCHER_ONLY=own: launcher.mjs says what is left),
+// which the fault does not touch. The others are walked whole and stop at the first check that fails (WALK_STOP=1).
+// AT THE END Home is built once more with nothing planted and put on the chain.
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const tree = process.env.FAULT_TREE;
+const lacking = ["FAULT_TREE", "FAULT_PUT", "FAULT_WALK"].filter((name) => !process.env[name]);
+if (lacking.length || !existsSync(path.join(tree, "src", "main.ts"))) {
+    console.error(lacking.length ? `not started: not set: ${lacking.join(", ")} (see the top of this file)` : `not started: ${tree} is not Home's ui folder`);
+    process.exit(2);
+}
+const only = process.argv[2];
+const MAIN = "src/main.ts", TSX = "src/launcher.tsx";
+
+/** `find` stands exactly once in `file`; `more`: further places of the same fault. `own`: see above. */
+const FAULTS = [
+    // ---- what is shown: the account's apps as the store says them, now ----
+    { name: "the App Store's icon comes first", own: true, file: MAIN, find: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),", put: "apps: [...(store && !inDock(STORE_APP) ? [store] : []), ...apps].map(pictured)," },
+    {
+        name: "the home screen shows the apps the store first said, whatever it says later",
+        own: true,
+        file: MAIN,
+        find: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),",
+        put: 'apps: [...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length)), ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),',
+    },
+    { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
+    { name: `"Remove" takes the icon away and the store is not asked`, file: MAIN, find: "            const removed = await hooks.removeApp(app);", put: '            const removed: Awaited<ReturnType<typeof hooks.removeApp>> = app ? { state: "applied" } : await hooks.removeApp(app);' },
+    { name: `"Remove" is offered with no network`, file: MAIN, find: "        offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),", put: "        offer: !!carry && dockRead && dockCant === undefined," },
+    { name: `the store's list offers "Add" with no network`, own: true, file: MAIN, find: "              link.dark(STORE_APP)\n              ? []", put: "              link.dark(STORE_APP) && mine\n              ? []" },
+    // ---- what is kept, and when ----
+    { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings({ launcher: layout });", put: '            console.warn("home: not kept", layout.pages.length);' },
+    { name: "every drop is handed to be kept", own: true, file: TSX, find: "        land(f, air.key, made.into ?? null);", put: "        land(f, air.key, made.into ?? null);\n        dirty = false;\n        props.onKeep(layout());" },
+    { name: "ending edit mode keeps nothing", own: true, file: TSX, find: `        set({ mode: "normal", ask: null });\n        keep();`, put: `        set({ mode: "normal", ask: null });` },
+    { name: "the settings file is written twice", own: true, file: MAIN, find: "                    const wrote = await hooks.writeSettings(bytes);", put: "                    await hooks.writeSettings(bytes);\n                    const wrote = await hooks.writeSettings(bytes);" },
+    {
+        name: "what is written is what was sealed first: the file does not change",
+        own: true,
+        file: MAIN,
+        find: '                    return fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as));',
+        put: '                    return (sealedOnce ??= fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as)));',
+        more: [{ find: "    const inRole = rolePath.length > 0;\n    const key = settingsStoreFor(who, rolePath);", put: "    const inRole = rolePath.length > 0;\n    let sealedOnce: Uint8Array | undefined;\n    const key = settingsStoreFor(who, rolePath);" }],
+    },
+    {
+        name: "the end of edit mode asks the passkey",
+        own: true,
+        file: MAIN,
+        find: "            putSettings({ launcher: layout });",
+        put: '            putSettings({ launcher: layout });\n            void navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname.split(".").slice(1).join(".") } }).catch(() => undefined);',
+    },
+    { name: "with no network the layout is not kept on the device", own: true, file: MAIN, find: "            launcherKept += 1;\n            putSettings({ launcher: layout });", put: "            launcherKept += 1;\n            if (link.dark(STORE_APP)) return;\n            putSettings({ launcher: layout });" },
+    {
+        name: "a write that was not made is tried again at once",
+        own: true,
+        file: MAIN,
+        find: '                    const wrote = await hooks.writeSettings(bytes);\n                    if (wrote.state !== "applied") throw',
+        put: '                    let wrote = await hooks.writeSettings(bytes);\n                    if (wrote.state !== "applied") wrote = await hooks.writeSettings(bytes);\n                    if (wrote.state !== "applied") throw',
+    },
+    { name: "what is unwritten is written as soon as the network is back, with no end of edit mode", own: true, file: MAIN, find: "const drawLauncher = () => {\n", put: "const drawLauncher = () => {\n    if (settings?.unwritten && !link.dark(STORE_APP)) syncSettings();\n" },
+    {
+        name: "after a write that was not made, none is tried again",
+        own: true,
+        file: MAIN,
+        find: "                    carrying();\n                    const wrote = await hooks.writeSettings(bytes);",
+        put: '                    carrying();\n                    if (stuck) throw new Error("not tried");\n                    const wrote = await hooks.writeSettings(bytes);',
+        more: [
+            { find: "    const inRole = rolePath.length > 0;\n    const key = settingsStoreFor(who, rolePath);", put: "    const inRole = rolePath.length > 0;\n    let stuck = false;\n    const key = settingsStoreFor(who, rolePath);" },
+            { find: "                    // the change, the panel says where the settings are kept now, and nobody is asked anything.\n                    notWritten();", put: "                    // the change, the panel says where the settings are kept now, and nobody is asked anything.\n                    stuck = true;\n                    notWritten();" },
+        ],
+    },
+    { name: "the kept layout is not what a page starts from", own: true, file: MAIN, find: "        kept: settings?.get().launcher,", put: "        kept: undefined," },
+    // ---- an app that comes by itself ----
+    {
+        name: "the page is loaded again when an app comes",
+        own: true,
+        file: MAIN,
+        find: '    apps = dockOf(cards, CANDIDATES, who ?? "");\n    dockRead = true;',
+        put: '    const had = dockRead ? apps.length : -1;\n    apps = dockOf(cards, CANDIDATES, who ?? "");\n    if (had >= 12 && apps.length > had) return location.reload();\n    dockRead = true;',
+    },
+    { name: "an app that comes is handed to be kept", own: true, file: TSX, find: "                const now = layout();\n                // (What was in the air", put: "                const now = layout();\n                if (was.apps.length < next.apps.length) next.onKeep(now);\n                // (What was in the air" },
+    { name: "the store's list is asked for again whenever the store says the account's apps", own: true, file: MAIN, find: '    apps = dockOf(cards, CANDIDATES, who ?? "");\n    dockRead = true;', put: '    apps = dockOf(cards, CANDIDATES, who ?? "");\n    if (dockRead) readStore();\n    dockRead = true;' },
+    // ---- whose it is ----
+    { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "        storeUp = false;\n        return launcher.clear();", put: "        storeUp = false;\n        return;" },
+    { name: "signing out removes the device's copy of the settings", own: true, file: MAIN, find: "            return void account.signOut();", put: '            localStorage.removeItem(settingsStoreFor(who ?? "", rolePath));\n            return void account.signOut();' },
+    { name: "the device keeps one copy of the settings for every account", own: true, file: MAIN, find: "    const key = settingsStoreFor(who, rolePath);", put: '    const key = settingsStoreFor("everybody", rolePath);' },
+];
+
+// (Several parts of names: "a|b".)
+const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
+if (!chosen.length) {
+    console.error(`no fault is called "${only}"`);
+    process.exit(2);
+}
+
+/** What is planted now: each file's own text, to be put back. */
+let planted = [];
+const putBack = () => {
+    for (const [file, text] of planted) writeFileSync(file, text);
+    planted = [];
+};
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (putBack(), process.exit(130)));
+
+const run = (command, env = {}) => spawnSync("bash", ["-c", command], { encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
+const put = () => {
+    const made = run(process.env.FAULT_PUT);
+    return made.status === 0 ? null : `${made.stdout}${made.stderr}`.trim().split("\n").slice(-8).join(" | ").slice(0, 1200);
+};
+const walk = (fault) => {
+    const ran = run(process.env.FAULT_WALK, { LAUNCHER_ONLY: fault?.own === false ? "" : fault?.own || !fault ? "own" : "", WALK_STOP: fault && !fault.own ? "1" : "" });
+    const lines = `${ran.stdout}`.split("\n");
+    return { ok: lines.filter((line) => line.startsWith("ok  ")).length, red: lines.filter((line) => line.startsWith("FAIL ")).map((line) => line.slice(5, 420)), ended: lines.some((line) => / \d+ ok, \d+ FAIL; /.test(line)), tail: lines.slice(-4).join(" | ").slice(0, 400) };
+};
+
+let wrong = 0;
+try {
+    // ---- every fault can be planted (before anything is built) ----
+    for (const fault of chosen) {
+        for (const edit of [fault, ...(fault.more ?? [])]) {
+            const times = readFileSync(path.join(tree, fault.file), "utf8").split(edit.find).length - 1;
+            if (times !== 1) throw new Error(`"${fault.name}" cannot be planted: a line of it stands ${times} times in ${fault.file}: ${edit.find.slice(0, 80)}`);
+        }
+    }
+    // ---- no fault planted: the walk is green ----
+    let failed = put();
+    if (failed) throw new Error(`Home could not be built and put on the chain with nothing planted: ${failed}`);
+    const whole = walk();
+    console.log(whole.red.length || !whole.ended ? `no fault planted: NOT GREEN\n   ${whole.red.join("\n   ") || whole.tail}` : `no fault planted: every check green (${whole.ok}; the walk's own steps)`);
+    if (whole.red.length || !whole.ended) throw new Error("the walk is not green with no fault planted: nothing below would say anything");
+    for (const fault of chosen) {
+        const file = path.join(tree, fault.file);
+        const text = readFileSync(file, "utf8");
+        planted = [[file, text]];
+        let next = text;
+        for (const edit of [fault, ...(fault.more ?? [])]) next = next.replace(edit.find, () => edit.put);
+        writeFileSync(file, next);
+        try {
+            failed = put();
+            if (failed) {
+                wrong++;
+                console.log(`NOT BUILT     ${fault.name}: ${failed}`);
+                continue;
+            }
+            const got = walk(fault);
+            if (!got.red.length) {
+                wrong++;
+                console.log(`GREEN         ${fault.name}${got.ended ? "" : ` (the walk did not come to its end: ${got.tail})`}`);
+                continue;
+            }
+            console.log(`RED           ${fault.name}\n   ${got.red.join("\n   ")}`);
+        } finally {
+            putBack();
+        }
+    }
+    console.log(wrong ? `\n${wrong} of ${chosen.length} faults were NOT seen by the walk` : `\nevery planted fault turned the walk red (${chosen.length})`);
+} catch (error) {
+    wrong++;
+    console.log(`\nFAIL ${String(error?.message ?? error)}`);
+} finally {
+    putBack();
+    // ---- as it was: Home with nothing planted is on the chain again ----
+    const failed = put();
+    console.log(failed ? `HOME WITH NOTHING PLANTED COULD NOT BE PUT BACK ON THE CHAIN: ${failed}` : "Home with nothing planted is on the chain again");
+    if (failed) wrong++;
+}
+process.exit(wrong ? 1 : 0);
