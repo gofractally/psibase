@@ -260,6 +260,12 @@ namespace psibase::http
       uint32_t                 max_request_size = {};
       std::atomic<int64_t>     idle_timeout_us  = {};
       std::vector<listen_spec> listen           = {};
+      // The node's own host names (its `--host`): lower case, no dot at the
+      // end. Read by the rule that names the page a reply is for
+      // (psibase/siblingPage.hpp; psinode fills it by nodeHostNamesOf). Empty:
+      // no page is named. Under hosts_mutex.
+      std::vector<std::string> hosts = {};
+      mutable std::mutex       hosts_mutex;
       // UI events (gofractally/psibase#2311): whether this node keeps them
       // and delivers them to WebSockets that subscribe. Off, an emit costs
       // the node nothing but the call.
