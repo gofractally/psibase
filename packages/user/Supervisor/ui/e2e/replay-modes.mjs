@@ -195,7 +195,7 @@ const b = await device("B");
 await step("0", "the node says its head as a signer needs it: the reference block, the head's number and its time, of one block", a, async () => {
     const h = await head(a);
     check(typeof h.refBlockIndex === "number" && typeof h.refBlockSuffix === "number" && typeof h.blockNum === "number", JSON.stringify(h));
-    check(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(h.time), `the head's time is written ${JSON.stringify(h.time)}`);
+    check(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(h.time), `the head's time is written ${JSON.stringify(h.time)}`);
     check(h.refBlockIndex === (h.blockNum & 0x7f), `the reference block is not the head: ${JSON.stringify(h)}`);
     return JSON.stringify(h);
 });
@@ -209,7 +209,7 @@ await step("1a", `${K}, held by a key file, is brought to device A with its key`
 await step("1b", `${K} accepts PSI and claims its welcome in the wallet: a sequenced transaction, and the account's txSequence on the chain is the sequence the plugin signed with`, a, async (page) => {
     check((await txSequence(a, K)) === 0, `a new account's txSequence is ${await txSequence(a, K)}`);
     const before = a.signed.length;
-    const at = Math.floor(Date.parse((await head(a)).time.replace(/\.\d+Z$/, "Z")) / 1000);
+    const at = Date.parse((await head(a)).time) / 1000;
     await claimWelcome(page, { root, psi: PSI });
     check(a.signed.length > before, "the plugin did not say which sequence it signed with");
     const [sequence, account] = a.signed[a.signed.length - 1];
@@ -346,7 +346,7 @@ await step("6", `the owner key's transaction from the sign-in pages (${O}: "Chan
     const page = c.page;
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${O}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
-    const at = Math.floor(Date.parse((await head(c)).time.replace(/\.\d+Z$/, "Z")) / 1000);
+    const at = Date.parse((await head(c)).time) / 1000;
     const before = await txSequence(c, O);
     await page.click("text=Change it to your passkey");
     await page.waitForSelector("#import-key", { timeout: T });

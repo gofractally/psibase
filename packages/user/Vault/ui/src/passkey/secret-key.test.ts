@@ -5,7 +5,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex } from "./account-keys";
+import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex, widened } from "./account-keys";
 import { toB64Url } from "./labels";
 import { type PrfResult, type Unlocked, readPasskey, unlockWith, unlockWithSecretKey } from "./passkey";
 import { WORDS, type Ways, asTyped, inPlaceOfPasskey, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
@@ -26,7 +26,7 @@ const keysOf = (kept: Pick<Unlocked, "chainId" | "root">, account: string) => {
     return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, kept.root, n, 0n, 0n)) };
 };
 
-// What a passkey whose secret (its two answers) is 64 bytes of 0x5a gives on the chain whose id is 32 bytes of 7:
+// What a secret W of 64 bytes of 0x5a gives on the chain whose id is 32 bytes of 7:
 // worked out apart from this code (Python's hashlib and plain big-integer curve arithmetic, by the rules at the head
 // of account-keys.ts and signer-rules.ts).
 const GOLDEN = {
@@ -55,7 +55,7 @@ describe("a passkey's own way", () => {
         expect(Array.from(prf.secret)).toEqual(new Array(64).fill(0));
     });
 
-    it("asks the device for both answers in one use: nothing else is added to the request unless the page gives a way to end it", async () => {
+    it("asks the device for one answer: nothing else is added to the request unless the page gives a way to end it", async () => {
         const asked: Record<string, unknown>[] = [];
         const answer = {
             rawId: Uint8Array.of(9, 9).buffer,
@@ -72,16 +72,15 @@ describe("a passkey's own way", () => {
         });
         const got = await readPasskey();
         expect(Object.keys(asked[0])).toEqual(["publicKey"]);
-        const publicKey = asked[0].publicKey as { challenge: Uint8Array; userVerification: string; allowCredentials: unknown[]; extensions: { prf: { eval: { first: Uint8Array; second: Uint8Array } }; largeBlob: unknown } };
+        const publicKey = asked[0].publicKey as { challenge: Uint8Array; userVerification: string; allowCredentials: unknown[]; extensions: { prf: { eval: { first: Uint8Array } }; largeBlob: unknown } };
         expect(Object.keys(publicKey).sort()).toEqual(["allowCredentials", "challenge", "extensions", "userVerification"]);
         expect(publicKey.userVerification).toBe("required");
         expect(publicKey.allowCredentials).toEqual([]);
-        expect(Object.keys(publicKey.extensions.prf.eval)).toEqual(["first", "second"]);
+        expect(Object.keys(publicKey.extensions.prf.eval)).toEqual(["first"]);
         expect(new TextDecoder().decode(publicKey.extensions.prf.eval.first)).toBe("psibase/prf/application-key/v1");
-        expect(new TextDecoder().decode(publicKey.extensions.prf.eval.second)).toBe("psibase/prf/application-key/v1/2");
         expect(publicKey.extensions.largeBlob).toEqual({ read: true });
-        // (The passkey's secret: the first answer, then the second.)
-        expect(Array.from(got.secret)).toEqual([...new Array(32).fill(0xa1), ...new Array(32).fill(0xb2)]);
+        // (The passkey's secret: the first answer, made 64 bytes. What else the device reports is not in it.)
+        expect(bytesToHex(got.secret)).toBe(bytesToHex(widened(new Uint8Array(32).fill(0xa1))));
         expect(Array.from(got.credentialId)).toEqual([9, 9]);
 
         // The page gives the request a way to be ended (the visitor chose "Other options" while it waited).
@@ -255,6 +254,12 @@ describe("the form the key is typed in", () => {
         expect(field.value).toBe(HEX.slice(0, 62));
         expect(go.disabled).toBe(true);
         type(HEX.slice(0, 63));
+        expect(go.disabled).toBe(true);
+        // (64 characters, which are 32 bytes, and 127: the button stays as it is, and nothing is said.)
+        type(HEX.slice(0, 64));
+        expect(field.value).toBe(HEX.slice(0, 64));
+        expect(go.disabled).toBe(true);
+        type(HEX.slice(0, 127));
         expect(go.disabled).toBe(true);
         type(" " + HEX.toUpperCase().match(/.{8}/g)!.join(" "));
         expect(field.value).toBe(HEX);

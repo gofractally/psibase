@@ -1,13 +1,14 @@
 // A SECRET KEY TYPED IN PLACE OF A PASSKEY (the vault's passkey page, behind "Other options").
 //
-// An account's keys all come from 64 secret bytes that its passkey gives (account-keys.ts: its two answers, the
-// first then the second). Here a person, or a script that tests the network, gives those 64 bytes directly, as 128
+// An account's keys all come from 64 secret bytes, W (account-keys.ts: what a passkey's answer is made into).
+// Here a person, or a script that tests the network, gives those 64 bytes directly, as 128
 // hex characters, and everything below is made
 // exactly as it is from a passkey: the same root, the same owner, active and guest keys, the same vault. Nothing
 // changes for someone who uses a passkey: this is not on their way.
 //
-// WHICH 64 BYTES: they stand where the passkey's two answers stand, the input of `rootFrom` (account-keys.ts
-// `rootFromSecretKey`).
+// WHICH 64 BYTES: W itself, the input of `rootFrom` (account-keys.ts `rootFromSecretKey`): not hashed, not
+// shortened. So the W of a passkey, written out (`exportedSecretKey`) and typed here, is that passkey's accounts;
+// and so is the password of a passkey that works with one (fallback.ts), typed here with no passkey.
 //
 // WHAT A PASSKEY SAYS BESIDES ITS SECRET, and what stands in for it here:
 //   - its id (`credentialId`), by which this browser's vault names the wrapper it made and the sign-in page
@@ -27,7 +28,7 @@
 // ONLY ON THE VAULT'S OWN PAGE, the one place a passkey is presented: the field is made by script, here, and is not
 // made where this code runs in a frame (`secretKeyForm`).
 import { sha256 } from "@noble/hashes/sha256";
-import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
+import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import type { Place } from "../place";
 import { quietField } from "./common-lib";
@@ -65,6 +66,15 @@ export const secretKeyOf = (text: string): Uint8Array | undefined => {
     const hex = asTyped(text);
     if (hex.length !== HEX_LENGTH) return undefined;
     return Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
+};
+
+/**
+ * W AS A SECRET KEY IS WRITTEN: 128 small hex characters, the text `secretKeyOf` reads back to the same 64 bytes.
+ * What "show my secret key" shows, and what a passkey's password is (fallback.ts).
+ */
+export const exportedSecretKey = (secret: Uint8Array): string => {
+    if (!(secret instanceof Uint8Array) || secret.length !== SECRET_KEY_BYTES) throw new Error("a secret key is 64 bytes");
+    return bytesToHex(secret);
 };
 
 const ID_LABEL = utf8ToBytes("psibase/vault/secret-key/stand-in-id/v1\n");
