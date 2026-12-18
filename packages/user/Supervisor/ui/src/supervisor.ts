@@ -1640,6 +1640,9 @@ export class Supervisor implements AppInterface {
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
+            // The person's switch "May send in the background" (host/background-store.ts), read here once more, for a
+            // transaction no page asked for (host/consent.ts BACKGROUND). Loaded only for one.
+            background: async (u, other) => u === user && (await (await import("./host/background-store")).idbBackground(indexedDB).get(chain, u, other))?.on === true,
         }, shell);
     }
 

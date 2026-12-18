@@ -53,7 +53,8 @@ export type ToHost =
           floor?: number;
       }
     /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
-    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean }
+    /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
+    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean; page?: boolean }
     /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
     | { t: "view-module"; ch: string; id: number }
     | { t: "views"; ch: string; id: number; apps: string[] }
@@ -77,6 +78,8 @@ export type ToHost =
     | { t: "undecided"; ch: string; app: string; request: string }
     /** The page asks to go where its refusal pointed (host.ts `proceed`). */
     | { t: "proceed"; ch: string; hop: string }
+    /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
+    | { t: "background-answer"; ch: string; ask: number; answer: string }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     | { t: "submitted"; n: number; ok: false; error: string }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
@@ -539,6 +542,7 @@ export const serveHost = (
                     // (Only the one mark is taken: ./shell.ts.)
                     ...(isShell(message.shell) ? { shell: message.shell } : {}),
                     ...(message.terminal === true ? { terminal: true } : {}),
+                    ...(message.page === true ? { page: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -619,6 +623,11 @@ export const serveHost = (
                 const channel = frame.channels.get(message.ch);
                 if (channel && typeof message.app === "string" && typeof message.request === "string")
                     void host?.then((h) => h.undecided(channel, message.app, message.request), () => undefined);
+            } else if (message.t === "background-answer") {
+                const channel = frame.channels.get(message.ch);
+                const answer = message.answer;
+                if (channel && typeof message.ask === "number" && (answer === "allow" || answer === "not-now" || answer === "undecided"))
+                    void host?.then((h) => h.backgroundAnswered(channel, message.ask, answer), () => undefined);
             } else if (message.t === "network-name") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel) return;
@@ -657,7 +666,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -718,7 +727,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}) });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}), ...(channel.page ? { page: true } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);
@@ -758,6 +767,10 @@ export const remoteHost = (
         undecided(channel, app, request) {
             const ch = names.get(channel);
             if (ch !== undefined) port.post({ t: "undecided", ch, app, request });
+        },
+        backgroundAnswered(channel, ask, answer) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "background-answer", ch, ask, answer });
         },
         viewModule(channel, id) {
             const ch = names.get(channel);

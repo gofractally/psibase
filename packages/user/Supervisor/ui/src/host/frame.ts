@@ -79,6 +79,9 @@ import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
 import { idbOutside } from "./outside-store";
+import { notInBackground } from "./background";
+import { type DockBackgroundRequest, dockBackgroundMessage, dockBackgrounds, isDockBackgroundRequest } from "./background-dock";
+import { type BackgroundStore, idbBackground } from "./background-store";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -241,7 +244,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
             ...(request.channel.terminal ? { terminal: true } : {}),
+            ...(request.background ? { background: request.background } : {}),
         };
+        // SENT IN THE BACKGROUND (host.ts `inBackground`): nobody asked for it, and it is signed through this page.
+        // What only this frame knows of the page is held here: it is a page of the app that this frame made so
+        // (never the dock's own channel to an app's plugin), and no role is in use.
+        if (request.background) {
+            if (request.channel.page !== true) throw new Error(notInBackground(`no page of ${request.channel.app} is open`));
+            if (acting || [...pages.values()].some((p) => p.channel === request.channel && p.told !== undefined)) throw new Error(notInBackground("nothing is sent in the background while a role is in use"));
+        }
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, page, user, await stores(origin, user), shell);
@@ -305,8 +316,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             },
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
+            // The person's switch "May send in the background", read here again from this origin's own record.
+            background: async (u, app) => u === user && (await backgrounds().get(await chainIdPromise, u, app))?.on === true,
         };
     };
+    /** The person's background switches as this document has them (./background-store.ts): one for the frame, so that who watches here hears every write of this origin. */
+    let switches: BackgroundStore | undefined;
+    const backgrounds = () => (switches ??= idbBackground(window.indexedDB));
 
     /**
      * This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks.
@@ -529,11 +545,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 console.error(`client host: a page of ${app} named the app it is a view of: refused (only the network's terminal page does)`);
                 return;
             }
+            // A PAGE OF THE APP (host.ts `Channel.page`): the app's page at its own address; or, under the dock, a
+            // page of the app that the dock carries. Not the dock's own channels to apps' plugins (`dock/<app>`: the
+            // names the dock gives its own and no page's, outside-dock.ts `showsApp`), nor the terminal page.
+            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.terminal !== true && request.channel !== "dock" && !request.channel.startsWith("dock/"));
             const page: Page = {
                 key,
                 // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
                 // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), send: post },
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -811,6 +831,43 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
     };
 
+    /**
+     * THE DOCK'S FOUR ACTIONS ON THE PERSON'S BACKGROUND SWITCHES (./background-dock.ts; ../../../BACKGROUND-SEND.md):
+     * its answer to an app's question, on the channel of the page that asked; and the list (live), a switch turned,
+     * on its own channel. Who sent it is checked there with what only this document has, as for the outside hosts;
+     * the answer goes to the host of the page the question was put on, which alone knows whether it is still up.
+     */
+    const backgroundDock = dockBackgrounds({
+        mine: window.origin,
+        frame: { parent: window.parent, top: window.top },
+        // (Reached only for the dock's own origin: the sign-in taken up for it, then the record, as `who`.)
+        user: async (origin) => {
+            await seeded(origin);
+            return entered(DOCK_APP, await sessionOf(DOCK_APP));
+        },
+        chain: () => chainIdPromise,
+        get store() {
+            return backgrounds();
+        },
+        // (The channel is one THIS window opened from THIS origin, which this frame made as the dock's, a page of an app.)
+        answered: (origin, source, channel, ask, answer) => {
+            const page = pages.get(`${origin} ${channel}`);
+            if (!page || page.closed || page.window !== source || !page.host || page.channel.shell !== DOCK_APP || page.channel.page !== true) return false;
+            page.host.backgroundAnswered(page.channel, ask, answer);
+            return true;
+        },
+    });
+    const dockBackground = async (event: MessageEvent<DockBackgroundRequest>) => {
+        const from = event.source as Window | null;
+        const tell = (answer: Parameters<typeof dockBackgroundMessage>[1]) => {
+            try {
+                from?.postMessage(dockBackgroundMessage(event.data.channel, answer), event.origin);
+            } catch {
+                /* a window with no origin to answer at: it was refused, and is not told */
+            }
+        };
+        tell(await backgroundDock.answer({ origin: event.origin, source: from, data: event.data }, tell));
+    };
 
     // THE STORE CHANGED (a `storage` event: another document of this origin
     // wrote; the writers are the sign-in pages and the legacy frame, never
@@ -895,8 +952,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
-        // hosts, or nothing: an action that is neither is dropped, on every channel.)
-        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) && dockOutsideList(event)),
+        // hosts, or one of its four on the background switches, or nothing: an action that is none of them is
+        // dropped, on every channel.)
+        handle: (event: MessageEvent) =>
+            void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) ? dockOutsideList(event) : isDockBackgroundRequest(event.data) && dockBackground(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

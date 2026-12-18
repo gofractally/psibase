@@ -14,6 +14,7 @@ import { refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbOutside, memoryOutside } from "./outside-store";
+import { idbBackground, memoryBackground } from "./background-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel } from "./host";
@@ -181,6 +182,8 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
         // (No IndexedDB: no host is on the list in this context, and none is contacted.)
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),
+        // (No IndexedDB: no switch is on in this context, and nothing is sent in the background.)
+        backgroundStore: typeof indexedDB !== "undefined" ? idbBackground(indexedDB) : memoryBackground(),
         outside: env.outside,
         appKeys: env.appKeys,
         now: () => Date.now(),

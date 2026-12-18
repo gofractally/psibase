@@ -5,7 +5,9 @@ import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
+import { fakeIndexedDb } from "./host/idb-fake";
 import { KEY_PLAIN, NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
@@ -1556,5 +1558,59 @@ describe("what is left when a call is over", () => {
         expect(vault.signIn).toHaveBeenCalled();
         // A prompt.
         await run((s) => s.requestPrompt());
+    });
+});
+
+// A TRANSACTION SENT IN THE BACKGROUND (host/consent.ts BACKGROUND; ../BACKGROUND-SEND.md), where the key is reached:
+// the check is made here once more, and the person's switch is read from THIS origin's own record
+// (host/background-store.ts), whatever the host and the frame found. (IndexedDB here is host/idb-fake.ts.)
+describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the background)", () => {
+    const kept = fakeIndexedDb();
+    const switches = idbBackground(kept.idb, () => undefined);
+    /** As the frame hands it over: tokens' own plugin sent it with `submit_under`, of its own accord, with words. */
+    const background = () => ({ ...tx([action("tokens", "burn")], { under: "tokens" }), background: { words: "burn what expired" } });
+    beforeEach(() => {
+        node.status = 200;
+        node.headers = [];
+        node.reply = undefined;
+        node.uri = PUSH;
+        node.sentTo = [];
+        vi.clearAllMocks();
+        vault.request.mockReset();
+        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        sealed.users = {};
+        vi.stubGlobal("indexedDB", kept.idb);
+        // (The test's supervisor asks which services each plugin's names map to: answered here, "no map", so that
+        // nothing leaves this process.)
+        vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: { depsFor: null } }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("is refused while the switch is not on for this account and this app in this origin's record (never asked; off; another account's; another app's; another network's)", async () => {
+        const refused = async () => {
+            const { supervisor, pushed } = supervisorWith("alice");
+            await expect(supervisor.hostSubmit(ORIGIN, "alice", background())).rejects.toThrow('host: "May send in the background" is not switched on for tokens as alice on this device');
+            expect(pushed).toEqual([]);
+        };
+        await refused();
+        await switches.set("chain-id", "alice", "tokens", false, "Burn what expired");
+        await switches.set("chain-id", "bob", "tokens", true, "Burn what expired");
+        await switches.set("chain-id", "alice", "symbol", true, "Burn what expired");
+        await switches.set("another-chain", "alice", "tokens", true, "Burn what expired");
+        await refused();
+    });
+
+    it("is signed once the switch is on there; without the mark the same transaction is refused as it always was", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        const { supervisor, calls, pushed } = supervisorWith("alice");
+        await supervisor.hostSubmit(ORIGIN, "alice", background());
+        expect(pushed).toHaveLength(1);
+        expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => [c.caller, c.params[0]])).toEqual([["tokens", "burn"]]);
+        const plain = supervisorWith("alice");
+        await expect(plain.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "burn")], { under: "tokens" }))).rejects.toThrow(/a standing permission is another app's/);
+        expect(plain.pushed).toEqual([]);
     });
 });

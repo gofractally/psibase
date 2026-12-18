@@ -12,6 +12,17 @@ export const TIMER_MAX_MS = 2 ** 31 - 1;
 /** The latest time a wake is taken for, in seconds since 1970 (the year 2286): a number beyond it is not a time. */
 export const WAKE_LATEST_S = 9_999_999_999;
 
+/**
+ * How a transaction NO PAGE ASKED FOR is refused when it is not sent in the background either: in the words it was
+ * always refused in (host.ts `pageThatAsked`, the same text: host-background.test.ts holds them together), and then
+ * WHICH CONDITION FAILED. One kind, `host`, whoever found the condition (the host, the check, the frame that signs):
+ * a refusal that came with `host: ` is said without it.
+ */
+export const notInBackground = (why: string) => `host: no page asked for this transaction: ${why.replace(/^host: /, "")}`;
+
+/** How it is said that the switch is not on: by the check where a transaction is signed (consent.ts) and by the host before it (host.ts), in the same words. */
+export const switchOff = (app: string, user: string) => `"May send in the background" is not switched on for ${app} as ${user} on this device`;
+
 /** What plain words have none of: the control characters, the line separators, and the marks that turn the direction of text around (first and last code point of each run). */
 const NOT_PLAIN: readonly (readonly [number, number])[] = [
     [0x00, 0x1f],

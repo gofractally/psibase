@@ -250,7 +250,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import type { OwnKeys } from "./app-keys";
-import { WORDS_MAX, wordsFault } from "./background";
+import { WORDS_MAX, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
@@ -792,7 +792,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             const words = wordsFault(background.words, WORDS_MAX);
             if (words) return no(`the words a background transaction is sent under: ${words}`);
             if (!stores.background || (await stores.background(user, page)) !== true)
-                return no(`"May send in the background" is not switched on for ${page} as ${user} on this device`);
+                return no(switchOff(page, user));
             return { ok: true, checked: { branch: "background", actions, evidence: [] } };
         }
 
