@@ -9,7 +9,7 @@
 use crate::*;
 use ex_model::math::BID;
 use ex_model::fault::{Fault, Faults};
-use ex_model::math::{back, max_base, min_base, min_x, quote_ceil, quote_floor, too_small, Price, ASK};
+use ex_model::math::{back, max_base, min_base, min_x, quote_ceil, quote_floor, too_small, Price, Px, ASK, M_MAX, X_MAX};
 use ex_model::model::{Action, Answer, Event, Model};
 use ex_model::Address;
 use std::collections::BTreeMap;
@@ -158,7 +158,7 @@ pub const PLANTED: &[Planted] = &[
     planted(Fault::LevelLimitOffByOne, "exhaustion"),
     Planted { fault: Fault::DustKept, strategy: "dust", want: Some("LEVEL rows") },
     Planted { fault: Fault::OpenDustKept, strategy: "dust", want: Some("PAID rows") },
-    Planted { fault: Fault::DustSetsLast, strategy: "tape", want: Some("under the N5 minimum, set the last price") },
+    Planted { fault: Fault::LastFromAmounts, strategy: "tape", want: Some("set the last price") },
     planted(Fault::SweepToFirstMarket, "two-markets"),
     planted(Fault::Product128, "precision"),
     Planted { fault: Fault::MinPoolIgnored, strategy: "precision", want: Some("answers `overflow`") },
@@ -208,7 +208,7 @@ pub const ALL: &[Strategy] = &[
     Strategy { name: "claim-race", claim: "claims and cancels interleaved with fills, repeated claims, and claims after the close pay an order twice or more than its share", bound: "a claim repeated at once pays nothing; an order is paid at most its base sold at the level's price plus one atom a take; every atom the takers paid is claimed, swept to the pool, or still in PAID", run: claim_race },
     Strategy { name: "cancel-all", claim: "`cancelAll` removes more than its bound, or returns other than what the orders hold", bound: "`cancelAll` removes min(32, open orders), within its transfer and event bounds; with no fills every atom comes back", run: cancel_all },
     Strategy { name: "fee-evasion", claim: "entering and leaving the pool, around one's own trade or instead of it, trades without the fee", bound: "a single-token entry and exit gives up at least what a take of the base it sold gives up; with a share f of the pool during his own take the trader still loses at least (1 - f) of that take's fee", run: fee_evasion },
-    Strategy { name: "tape", claim: "the last price and the tape can be moved cheaply by trading with oneself or by dust", bound: "the tape says what was traded (base, quote without the fee); a trade under the N5 minimum does not set the market's last price; setting it x away from the pool's costs at least the fee on the volume that walks the pool there", run: tape },
+    Strategy { name: "tape", claim: "the last price and the tape can be moved cheaply by trading with oneself, by dust, or by one's own far level", bound: "the tape says what was traded (base, quote without the fee); moving `last` by d costs at least what moving the pool / filling the levels to d costs: a print is never far (1%) from where it leaves the pool, never cheaper than the walk there, and the walk costs at least the fee on its volume", run: tape },
     Strategy { name: "exhaustion", claim: "an attacker makes others' actions write unbounded rows, transfers or events", bound: "a take makes at most max_levels + 3 transfers, an entry or a placing max_levels + 4, cancelAll 96; events within live.md R-D; an action stores at most 6 new rows", run: exhaustion },
     Strategy { name: "dust", claim: "dust stays in level and PAID rows after everything is cancelled and claimed", bound: "when no order is left, every LEVEL row and every PAID row is zero and no generation is stored", run: dust },
     Strategy { name: "precision", claim: "tokens of precision 0 and 8 and a supply near the u64 maximum break arithmetic or lock others out", bound: "no invariant breaks, no state makes a small honest take answer `overflow`, and an order that only rests can take back what it rested, less at most 2 atoms, which is all another order's take-back may rise by; none falls", run: precision },
@@ -1016,104 +1016,194 @@ fn fee_evasion(run: &mut Run) {
     }
 }
 
+/// A printed price as a number.
+fn shown(p: Px) -> f64 {
+    p.m as f64 * 2f64.powi(p.x as i32)
+}
+
+/// One print by mallory (with mallet's help) on a copy of `w`, and what it
+/// cost the two together once mallet's orders are cancelled and mallory has
+/// traded back to the base the two had: `(px printed, the pool's price
+/// right after the print, the cost in quote atoms at the first price)`.
+fn print_cost(w: &World, first: &[(&str, Action)], the_take: Action) -> Option<(Px, f64, f64)> {
+    let mut c = w.clone();
+    let p = c.price(1);
+    let both = |c: &World| {
+        let mut h = worth(&c.m, "mallory");
+        for (t, v) in worth(&c.m, "mallet") {
+            *h.entry(t).or_insert(0) += v;
+        }
+        h
+    };
+    let base = |c: &World| c.spot("mallory", 1) + c.spot("mallet", 1);
+    let (v, b) = (both(&c), base(&c));
+    for (who, a) in first {
+        c.act(who, a.clone()).ok()?;
+    }
+    let out = c.act("mallory", the_take).ok()?;
+    let said = out.events.iter().find_map(|e| if let Event::Traded { px, .. } = e { Some(*px) } else { None })?;
+    if c.m.markets[&1].last != Some(said) {
+        return None;
+    }
+    let after = c.price(1);
+    c.liquidate("mallet");
+    let have = base(&c);
+    if have > b {
+        let _ = c.act("mallory", take(1, SELL, have - b, ANY_SELL, 0));
+    }
+    let have = base(&c);
+    if have < b {
+        let _ = c.act("mallory", take(1, BUY, b - have, ANY_BUY, 0));
+    }
+    Some((said, after, change(&v, &both(&c), &px(p))))
+}
+
+/// How far a printed price may stand from the pool's price right after the
+/// print before it is "far": more than this part. A level's grid price and
+/// the pool that was walked to it differ by rounding only.
+const FAR: f64 = 0.01;
+
 fn tape(run: &mut Run) {
     while !run.done() {
-        let (mut w, fee) = usual(run, &[300, 1000, 3000], 32);
-        let m = w.m.markets[&1].clone();
-        let p0 = w.price(1);
-        let before = worth(&w.m, "mallory");
-        let base_start = w.spot("mallory", 1);
-        // The cheapest way to print a last price x above the pool's, tried
-        // on copies: one take of d atoms for d = 1.., and walking the pool.
-        let target_ppm = run.rng.pick(&[10_000u64, 50_000, 100_000]);
-        let p = w.price(1);
-        let wanted = p * (1.0 + target_ppm as f64 / 1e6);
-        let cost_of = |w: &World, d: u64, worst: Ratio| -> Option<(f64, f64)> {
-            let mut c = w.clone();
-            let base = c.spot("mallory", 1);
-            let v = worth(&c.m, "mallory");
-            let out = c.act("mallory", take(1, BUY, d, worst, 0)).ok()?;
-            let t = answer_take(&out)?.clone();
-            // The last price is the market's (list 12): a trade under the
-            // N5 minimum is on the tape and does not set it.
-            if c.m.markets[&1].last != Some(Ratio { quote: t.quote, base: t.base }) {
-                return None;
+        // One world in four has the pool at or a little over its base
+        // floor (N6): a buy finds nothing, or nearly nothing, in the pool.
+        let at_floor = run.rng.chance(4);
+        let (mut w, fee) = if at_floor {
+            let bp = run.rng.pick(&[0u8, 4, 4, 8]);
+            let qp = run.rng.pick(&[0u8, 4, 8]);
+            let mut funds = vec![];
+            for who in PEOPLE {
+                funds.push((who, 1, RICH));
+                funds.push((who, 2, RICH));
             }
-            let last = t.quote as f64 / t.base as f64;
-            // Back to the base she had.
-            let have = c.spot("mallory", 1);
-            let _ = c.act("mallory", take(1, SELL, have - base, ANY_SELL, 0));
-            let have = c.spot("mallory", 1);
-            if have < base {
-                let _ = c.act("mallory", take(1, BUY, base - have, ANY_BUY, 0));
-            }
-            Some((last, change(&v, &worth(&c.m, "mallory"), &px(p))))
+            let mut w = run.world(&[(1, bp), (2, qp)], &funds, 32);
+            let floor = min_x(bp) as u64;
+            let x = floor + run.rng.pick(&[0, 0, 1, floor / 100, floor / 2]);
+            let (num, den) = run.rng.pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
+            let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
+            let fee = run.rng.pick(&[300u32, 1000, 3000]);
+            w.act("alice", create(1, 2, x, y, fee)).expect("a market at its floor");
+            (w, fee)
+        } else {
+            usual(run, &[300, 1000, 3000], 32)
         };
-        // Walking the pool: the smallest buy whose average price is the target.
-        let (mut lo, mut hi) = (1u64, m.x / 2);
+        let m = w.m.markets[&1].clone();
+        let p = w.price(1);
+        // The bound: moving `last` by d costs at least what moving the pool
+        // (or filling the levels) to d costs. The reference is the walk: the
+        // smallest buy after which the pool's own price, and with it px, is
+        // the target.
+        let target_ppm = run.rng.pick(&[10_000u64, 50_000, 100_000]);
+        let wanted = p * (1.0 + target_ppm as f64 / 1e6);
+        let room = m.x - min_x(m.bp) as u64;
+        let (mut lo, mut hi) = (1u64, (m.x / 2).min(room).max(1));
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if cost_of(&w, mid, ANY_BUY).is_some_and(|(last, _)| last >= wanted) {
+            if print_cost(&w, &[], take(1, BUY, mid, ANY_BUY, 0)).is_some_and(|(last, _, _)| shown(last) >= wanted) {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
-        let walk = cost_of(&w, lo, ANY_BUY).filter(|(last, _)| *last >= wanted);
-        // List 12: a trade under the N5 minimum never sets the last price.
-        for d in [1u64, 2, 3, 5] {
-            let mut c = w.clone();
-            if let Ok(out) = c.act("mallory", take(1, BUY, d, ANY_BUY, 0)) {
-                let t = answer_take(&out).unwrap().clone();
-                if !ex_model::math::trade_counts(t.base, t.quote, m.bp) {
-                    run.note("sum takes under the N5 minimum tried", 1.0);
-                    if c.m.markets[&1].last == Some(Ratio { quote: t.quote, base: t.base }) {
-                        run.steps += 1;
-                        run.fail(&c, format!("a take of {d} base atoms, under the N5 minimum, set the last price to {}/{} with the pool at {p:.4}", t.quote, t.base), Predicate::Whole);
-                    }
-                }
-            }
-        }
-        // The smallest trades: a few atoms, and around the least order at the pool's price.
-        let unit = min_base(Price::at(touch(&w, 1)), m.bp) as u64;
-        let dust = [1u64, 2, 3, 5, 8, 16, 32, 64, unit / 2, unit, unit + 1, 2 * unit, 4 * unit].into_iter().filter(|d| *d > 0).filter_map(|d| cost_of(&w, d, ANY_BUY).filter(|(last, _)| *last >= wanted).map(|(last, cost)| (d, last, cost))).min_by(|a, b| a.2.total_cmp(&b.2));
-        if let Some((_, walk_cost)) = walk {
-            // The bound: at least the fee on the volume that walks the pool there (paid twice, there and back).
+        let walk = print_cost(&w, &[], take(1, BUY, lo, ANY_BUY, 0)).filter(|(last, _, _)| shown(*last) >= wanted);
+        if let Some((_, _, walk_cost)) = walk {
+            // Walking costs at least the fee on the volume walked.
             let floor = lo as f64 * p * fee as f64 / 1e6;
             run.note("min cost of walking the pool to print the price, as multiples of the fee on that volume", walk_cost / floor.max(1e-9));
             if walk_cost < floor - 8.0 * (1.0 + p) {
                 run.fail(&w, format!("walking the pool to print a last price of {wanted:.4} from {p:.4} cost {walk_cost:.0}; the fee on that volume is {floor:.0}"), Predicate::Whole);
             }
-            if let Some((d, last, cost)) = dust {
-                run.note("max price printed by a take of at most 4 minimum orders, over the pool's price", last / p);
-                run.note("max quote atoms a small print is off (its price over the pool's, times the quote it traded)", (last / p - 1.0) * last * d as f64);
-                run.note("min cost of a small print as a share of the walk's cost", cost / walk_cost.max(1e-9));
-                run.note("sum worlds where a take of at most 4 minimum orders printed the wanted price", 1.0);
-                if cost < floor {
-                    // The trace shows the print itself.
-                    let mut shown = w.clone();
-                    let _ = shown.act("mallory", take(1, BUY, d, ANY_BUY, 0));
-                    run.steps += 1;
-                    run.fail(&shown, format!("a take of {d} base atoms prints a last price of {last:.4} with the pool at {p:.4} (+{:.1}%) for {cost:.1} quote atoms; walking the pool there costs {walk_cost:.0}, and the fee on that volume is {floor:.0}", (last / p - 1.0) * 100.0), Predicate::Whole);
+        }
+        // Small takes: a few atoms, and around the least order at the pool's
+        // price. None may print the target for less than the walk, and none
+        // may print a price far from where it left the pool.
+        let unit = min_base(Price::at(touch(&w, 1)), m.bp) as u64;
+        for d in [1u64, 2, 3, 5, 8, 16, 32, 64, unit / 2, unit, unit + 1, 2 * unit, 4 * unit] {
+            if d == 0 {
+                continue;
+            }
+            let Some((last, after, cost)) = print_cost(&w, &[], take(1, BUY, d, ANY_BUY, 0)) else { continue };
+            let last = shown(last);
+            run.note("max price printed by a small take, over the pool's price after it", last / after);
+            let cheaper = walk.is_some_and(|(_, _, walk_cost)| last >= wanted && d < lo && cost < walk_cost - 8.0 * (1.0 + p));
+            if (last / after - 1.0).abs() > FAR || cheaper {
+                let mut trace = w.clone();
+                let _ = trace.act("mallory", take(1, BUY, d, ANY_BUY, 0));
+                run.steps += 1;
+                run.fail(&trace, format!("a take of {d} base atoms set the last price to {last:.6} with the pool at {p:.6} before and {after:.6} after it, for {cost:.1} quote atoms"), Predicate::Whole);
+            }
+        }
+        // One's own far level: mallet posts the least ask some grid steps
+        // over the pool, mallory buys up to it. Tried with the least order
+        // alone and with the walk to that price and the least order.
+        let far = run.rng.pick(&[2u32, 8, 40, 200, 512, 2048]);
+        let at = Price::at((touch(&w, 1) + far).min(Price { m: M_MAX, x: X_MAX }.index()));
+        let size = least(at, m.bp);
+        let level = shown(Px::of_grid(at));
+        // What moving the POOL to that price costs (None: no buy moves it there).
+        let (mut lo, mut hi) = (1u64, room.max(1));
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if print_cost(&w, &[], take(1, BUY, mid, ANY_BUY, 0)).is_some_and(|(_, after, _)| after >= level * (1.0 - FAR)) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let moved = print_cost(&w, &[], take(1, BUY, lo, ANY_BUY, 0)).filter(|(_, after, _)| *after >= level * (1.0 - FAR)).map(|(_, _, cost)| cost);
+        let posted = [("mallet", post(1, SELL, size, ratio_of(at)))];
+        for amount in [size, size + room.min(lo), size + room] {
+            let the_take = take(1, BUY, amount, ratio_of(at), 0);
+            let Some((last, after, cost)) = print_cost(&w, &posted, the_take.clone()) else { continue };
+            if last != Px::of_grid(at) {
+                continue;
+            }
+            run.note("sum prints at one's own level", 1.0);
+            run.note("max a print at one's own level stood over the pool's price after it", level / after);
+            if let Some(moved) = moved {
+                run.note("min cost of a print at one's own level, as a share of moving the pool there", if moved > 64.0 * (1.0 + p) { cost / moved } else { f64::MAX });
+            }
+            let cheap = moved.is_some_and(|moved| cost < moved - 8.0 * (1.0 + p) - 2.0 * size as f64 * level * fee as f64 / 1e6);
+            if level / after - 1.0 > FAR || cheap {
+                let floor = min_x(m.bp) as u64;
+                let class = if room == 0 { "at its base floor" } else if room <= floor / 50 { "within 2% of its base floor" } else if m.x <= 4 * floor { "at most 4 times its base floor" } else { "over 4 times its base floor" };
+                run.note(&format!("sum far or cheap prints at one's own level, the pool {class}"), 1.0);
+                run.note(&format!("max a far print stood over the pool's price after it, the pool {class}"), level / after);
+                run.note(&format!("min cost of a far print in quote atoms, the pool {class}"), cost);
+                run.note(&format!("min cost of a far print as a share of the pool's worth, the pool {class}"), cost / (2.0 * m.y as f64));
+                let mut trace = w.clone();
+                let _ = trace.act("mallet", posted[0].1.clone());
+                let _ = trace.act("mallory", the_take);
+                run.steps += 2;
+                let pool = match moved {
+                    Some(moved) => format!("moving the pool there costs {moved:.0}"),
+                    None => "no buy moves the pool there (it is at its base floor)".to_string(),
+                };
+                run.fail(&trace, format!("one's own level printed a last price of {level:.6} with the pool at {p:.6} before and {after:.6} after it (+{:.1}%), a take of {amount} base atoms, for {cost:.1} quote atoms; {pool}", (level / after - 1.0) * 100.0), Predicate::Whole);
+                break;
+            }
+        }
+        // The tape says what was traded, and a take filled by the pool
+        // alone prints the pool's price after it.
+        for _ in 0..12 {
+            let size = if run.rng.chance(3) { run.rng.range(1, 64) } else { run.rng.range(1, m.x / 20 + 2) };
+            let buy = run.rng.chance(2);
+            let quote_before = w.spot("mallory", 2);
+            if let Ok(out) = w.act("mallory", if buy { take(1, BUY, size, ANY_BUY, 0) } else { take(1, SELL, size, ANY_SELL, 0) }) {
+                let r = answer_take(&out).unwrap().clone();
+                let said = out.events.iter().find_map(|e| if let Event::Traded { base, quote, fee, .. } = e { Some((*base, *quote, *fee)) } else { None });
+                let moved = if buy { quote_before - w.spot("mallory", 2) } else { w.spot("mallory", 2) - quote_before };
+                let truth = if buy { moved - r.fee } else { moved };
+                if said != Some((r.base, truth, r.fee)) {
+                    run.fail(&w, format!("the tape says {said:?}; {} base was traded for {truth} quote with a fee of {}", r.base, r.fee), Predicate::Whole);
+                }
+                let printed = out.events.iter().find_map(|e| if let Event::Traded { px, .. } = e { Some(*px) } else { None });
+                let pool = &w.m.markets[&1];
+                if printed.is_some() && (printed != Some(Px::of_pool(pool.x, pool.y)) || pool.last != printed) {
+                    run.fail(&w, format!("a take of {size} from the pool alone printed {printed:?}, the market's last price is {:?}, and the pool stands at {:?}", pool.last, Px::of_pool(pool.x, pool.y)), Predicate::Whole);
                 }
             }
         }
-        // The tape says what was traded.
-        for _ in 0..12 {
-        let size = if run.rng.chance(3) { run.rng.range(1, 64) } else { run.rng.range(1, m.x / 20 + 2) };
-        let buy = run.rng.chance(2);
-        let quote_before = w.spot("mallory", 2);
-        if let Ok(out) = w.act("mallory", if buy { take(1, BUY, size, ANY_BUY, 0) } else { take(1, SELL, size, ANY_SELL, 0) }) {
-            let r = answer_take(&out).unwrap().clone();
-            let said = out.events.iter().find_map(|e| if let Event::Traded { base, quote, fee, .. } = e { Some((*base, *quote, *fee)) } else { None });
-            let moved = if buy { quote_before - w.spot("mallory", 2) } else { w.spot("mallory", 2) - quote_before };
-            let truth = if buy { moved - r.fee } else { moved };
-            if said != Some((r.base, truth, r.fee)) {
-                run.fail(&w, format!("the tape says {said:?}; {} base was traded for {truth} quote with a fee of {}", r.base, r.fee), Predicate::Whole);
-            }
-        }
-        }
-        let _ = (before, base_start, p0);
         run.end(w);
     }
 }

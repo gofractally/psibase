@@ -15,7 +15,7 @@ use ex_stress::{fails, found_vector, shrink};
 
 /// The strategies whose bound the CORRECT model breaks, with the words of
 /// the finding. When the rules change so that one holds, this list changes.
-const OPEN: &[(&str, &str)] = &[("tape", "prints a last price")];
+const OPEN: &[(&str, &str)] = &[("tape", "one's own level printed a last price")];
 
 #[test]
 fn the_correct_model_holds_every_bound_but_the_open_findings() {
