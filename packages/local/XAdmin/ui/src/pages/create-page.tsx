@@ -39,6 +39,7 @@ import { getRequiredPackages } from "@/lib/get-required-packages";
 import { tabBootMark } from "@/lib/boot-mark";
 import { holdReload } from "@/lib/new-build-page";
 
+import { queryClient } from "@shared/lib/query-client";
 import { cn } from "@shared/lib/utils";
 import { zAccount } from "@shared/lib/schemas/account";
 
@@ -73,6 +74,14 @@ interface DependencyState {
 let prom: (value: boolean) => void;
 
 /** What the set-up's screen shows before its first view (the node's configuration is still being read). */
+/**
+ * Where the boot stands changed by this page's own run (it ended, or
+ * stopped at a step): the banner of every admin page reads it again.
+ * Nothing else would, since the shared query client reads nothing again by
+ * itself (gofractally/psibase#2583).
+ */
+const bootMoved = () => void queryClient.invalidateQueries({ queryKey: ["boot-state"] });
+
 const NOT_STARTED = setupView({ startedAt: 0, now: 0, applied: 0, finished: false });
 
 export const CreatePage = () => {
@@ -331,7 +340,7 @@ export const CreatePage = () => {
                 // (For whoever measures a run: the walk prints them, e2e/production-walk.mjs.)
                 onMark: (mark) => void performance.mark(`create:${mark}`),
             });
-            await setup.current.start();
+            await setup.current.start().finally(bootMoved);
         };
 
         if (currentStep === Step.Boot && !installRan.current && config) {
@@ -408,7 +417,7 @@ export const CreatePage = () => {
                             : "The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
                     }
                     cannotFinish={view.failure.cannotFinish}
-                    onTryAgain={() => void setup.current?.tryAgain()}
+                    onTryAgain={() => void setup.current?.tryAgain().finally(bootMoved)}
                 />
             </SetupWrapper>
         );
@@ -424,7 +433,7 @@ export const CreatePage = () => {
                     words={view.late.words}
                     note={view.late.cannotFinish ? CANNOT_FINISH : undefined}
                     steps={view.steps}
-                    onTryAgain={() => void setup.current?.tryAgain()}
+                    onTryAgain={() => void setup.current?.tryAgain().finally(bootMoved)}
                 />
             </SetupWrapper>
         );
