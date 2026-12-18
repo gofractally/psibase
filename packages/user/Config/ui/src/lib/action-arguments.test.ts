@@ -108,6 +108,21 @@ describe("the token ledger's numbers among an action's arguments", () => {
     });
 });
 
+// A transfer's number (`Seq`) is shown with every digit, also above 2^63. NUMBERED is the schema Rust derives
+// for `Numbered { seq: Seq }` (rust/psibase/tests/service_schema.rs,
+// `a_seq_is_its_digits_in_a_string_through_a_schema`, which holds this text and these bytes).
+describe("a transfer's number among an action's arguments", () => {
+    const NUMBERED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}';
+    const numbered: PublishedSchema = { state: "published", text: `{"types":${NUMBERED},"actions":{"show":{"params":{"value":{"Type":{"type":"Numbered"}}}}}}` };
+    it("a Seq above 2^63 is its decimal digits, none lost and no sign", () => {
+        expect(readArguments(numbered, "show", "0807000000000000f0")).toEqual({
+            shown: true,
+            arguments: [{ name: "seq", value: "17293822569102704647" }],
+        });
+    });
+});
+
 describe("what is shown of a value", () => {
     it("a byte string is its length and at most its first 16 bytes; hex is for the eye only", () => {
         expect(bytesWords(new Uint8Array([]))).toBe("0 bytes");
