@@ -163,6 +163,35 @@ await context.addInitScript(() => {
         true,
     );
 });
+// A DIAGNOSTIC, AND NOTHING THE WALK CHECKS: WHICH EVENT TURNS "Switch to" OFF. On the supervisor's switching page
+// (`/switch.html`, the page itself and no frame) every window focus, blur and pageshow, every visibilitychange of the
+// document, and every mousedown, mouseup and click (heard first, at the document) is one line of `window.__switchLog`:
+// ms since the page's load, the event, document.hasFocus(), document.visibilityState, what has the focus (tag#id),
+// the event's target (its id), and whether #ask-switch is `disabled`. Each line is also handed to the walk as it is
+// written (a page that took the press is gone before it could be read). Nothing is waited for, and nothing changed.
+const switchLines = [];
+await context.exposeBinding("__walkSwitch", (source, line) => void switchLines.push({ tab: source.page, line: String(line).slice(0, 300) }));
+await context.addInitScript(() => {
+    if (!window.location.hostname.startsWith("supervisor.") || window.parent !== window || !window.location.pathname.startsWith("/switch")) return;
+    const log = (window.__switchLog = []);
+    const note = (name, event) => {
+        const at = document.activeElement;
+        const line = `${Math.round(performance.now())} ms ${name}: hasFocus ${document.hasFocus()}, ${document.visibilityState}, active ${at ? `${at.tagName.toLowerCase()}#${at.id ?? ""}` : "none"}, target ${event?.target?.id ? `#${event.target.id}` : event?.target === window ? "window" : event?.target === document ? "document" : `(${event?.target?.tagName?.toLowerCase() ?? "?"})`}, #ask-switch disabled ${document.getElementById("ask-switch")?.disabled ?? "not there"}`;
+        log.push(line);
+        window.__walkSwitch?.(line);
+    };
+    for (const name of ["focus", "blur", "pageshow"]) window.addEventListener(name, (event) => note(`window ${name}`, event));
+    document.addEventListener("visibilitychange", (event) => note("visibilitychange", event));
+    for (const name of ["mousedown", "mouseup", "click"]) document.addEventListener(name, (event) => note(name, event), true);
+});
+/** The switching page's log (above), printed as it is: the page's own where the page is still there, else the lines it handed over. */
+const printSwitchLog = async (w, what) => {
+    const own = await w.evaluate(() => window.__switchLog ?? null).catch(() => null);
+    const lines = own ?? switchLines.filter((one) => one.tab === w).map((one) => one.line);
+    console.log(`     SWITCH LOG ${what} (${own ? "read from the page" : "the page is gone: the lines it handed over"}; ${lines.length} line(s))`);
+    for (const line of lines) console.log(`       ${line}`);
+};
+
 /** The calls the dock made for the figures before they were live queries: none is made now, by any tab, ever. */
 const OLD_CALLS = new Set(["fuel", "token", "balances"]);
 const oldCalls = (from = 0) => heard.slice(from).filter((m) => m.action === "call" && (m.app === FUEL_APP || m.app === WALLET_APP) && OLD_CALLS.has(m.method));
@@ -712,6 +741,9 @@ await step(`8. back to ${A} by its row in this tab's menu ("Switch account"): ${
             presses.push(await press(w, go, "the switching page"));
             // (Taken: the question goes, with its page or its window. Not taken: it is still up, its button on again.)
             await until("the switching page takes the press", async () => w.isClosed() || hostOf(w) !== `supervisor.${root}` || !(await w.locator("#view-ask:not([hidden])").isVisible()) || (await go.isVisible()), 5000).catch(() => {});
+            // (The diagnostic: the page's log, read now, before anything else is pressed.)
+            const taken = w.isClosed() || hostOf(w) !== `supervisor.${root}` || !(await w.locator("#view-ask:not([hidden])").isVisible().catch(() => false));
+            await printSwitchLog(w, `after press ${presses.length}, which the page ${taken ? "TOOK" : "DID NOT TAKE"}; the switching page was ${w === page ? "BY A VISIT OF THE TAB" : "IN A WINDOW OF ITS OWN"}`);
         }
         return false;
     }).catch(async (e) => {
