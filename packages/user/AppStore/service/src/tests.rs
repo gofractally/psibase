@@ -28,21 +28,45 @@ macro_rules! error {
     };
 }
 
+/// The chunks of a file: their hashes and sizes. (A file of no bytes is
+/// one chunk of none.)
+fn chunks_of(bytes: &[u8]) -> Vec<([u8; 32], u32)> {
+    if bytes.len() <= CHUNK {
+        return vec![(core::sha256(bytes), bytes.len() as u32)];
+    }
+    bytes
+        .chunks(CHUNK)
+        .map(|chunk| (core::sha256(chunk), chunk.len() as u32))
+        .collect()
+}
+
 fn store(chain: &Chain, who: AccountNumber, bytes: &[u8]) -> Cid {
-    assert!(bytes.len() <= CHUNK);
-    let hash = core::sha256(bytes);
+    let chunks = chunks_of(bytes);
     // (The replicated tier: where pages are kept, and what no transaction reads.)
-    ipfs::Wrapper::push_from(chain, who)
-        .putChunks(
-            vec![ipfs::ChunkIn {
-                hash,
-                data: bytes.to_vec(),
-            }],
-            core::REPLICATED,
-        )
-        .get()
-        .unwrap();
-    core::build_tree(&[(hash, bytes.len() as u32)]).0
+    for ((hash, _), data) in chunks
+        .iter()
+        .zip(bytes.chunks(CHUNK.max(1)).chain([&[][..]]))
+    {
+        ipfs::Wrapper::push_from(chain, who)
+            .putChunks(
+                vec![ipfs::ChunkIn {
+                    hash: *hash,
+                    data: data.to_vec(),
+                }],
+                core::REPLICATED,
+            )
+            .get()
+            .unwrap();
+    }
+    // (A file of more than one chunk has a tree over them.)
+    let (cid, nodes) = core::build_tree(&chunks);
+    for node in nodes {
+        ipfs::Wrapper::push_from(chain, who)
+            .mkNode(node.digest, node.depth, node.children)
+            .get()
+            .unwrap();
+    }
+    cid
 }
 
 /// Stores the tree of `files` and puts it at `path` of `who`'s files.
@@ -50,11 +74,7 @@ fn upload(chain: &Chain, who: AccountNumber, path: &str, files: &[(&str, &[u8])]
     let mut list = Vec::new();
     for (name, bytes) in files {
         let cid = store(chain, who, bytes);
-        list.push((
-            name.to_string(),
-            cid,
-            core::file_link(&[(core::sha256(bytes), bytes.len() as u32)]).1,
-        ));
+        list.push((name.to_string(), cid, core::file_link(&chunks_of(bytes)).1));
     }
     let folders = core::build_folders(&list, &[]).unwrap();
     for folder in &folders {
@@ -905,6 +925,83 @@ fn a_key_types_signer_is_served_from_the_folder_it_listed_and_from_no_other_and_
     chain.finish_block();
     let again = get("/listing/keya/signer", &[]);
     assert_eq!((again.status, &again.body[..]), (200, SIGNER_B));
+    Ok(())
+}
+
+/// THE BOUND OF A SIGNER MODULE is one chunk of the file store, 1 MiB:
+/// as the file is stored, and as the module it is once decompressed. A
+/// module of exactly that is served; one byte more is answered 404, as an
+/// icon over its bound is: whether the file itself is that large (it is
+/// then two chunks) or it is stored small and decompresses to that.
+#[psibase::test_case(packages("AppStore"))]
+fn a_signer_module_is_served_up_to_one_mebibyte_and_not_a_byte_over(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const MOST: usize = 1024 * 1024;
+    assert_eq!(MOST, CHUNK);
+    let at = vec![0x5a_u8; MOST];
+    let over = vec![0x5a_u8; MOST + 1];
+    let packed_at = core::compress::compress(&at, 9);
+    let packed_over = core::compress::compress(&over, 9);
+    assert!(packed_at.len() < MOST && packed_over.len() < MOST);
+
+    let who = apps(&chain, &["exact", "more", "pexact", "pmore"]);
+    let cases: [(AccountNumber, &str, &[u8], Option<&[u8]>); 4] = [
+        (who[0], "signer.wasm", &at, Some(&at)),
+        (who[1], "signer.wasm", &over, None),
+        (who[2], "signer.wasm.br", &packed_at, Some(&at)),
+        (who[3], "signer.wasm.br", &packed_over, None),
+    ];
+    for (app, name, stored, _) in cases {
+        upload(
+            &chain,
+            app,
+            "/rel-1",
+            &[
+                ("site/index.html", b"<p>a key type</p>"),
+                ("profile.json", PROFILE.as_bytes()),
+                ("appstore/img/icon.svg", ICON),
+                (name, stored),
+            ],
+        );
+        ipfs::Wrapper::push_from(&chain, app)
+            .deploy("/rel-1".into(), Vec::new(), true)
+            .get()
+            .unwrap();
+        assert_eq!(list(&chain, app, "/site", "A key type", "network"), "");
+    }
+    chain.finish_block();
+
+    for (app, _, _, served) in cases {
+        let signer = chain.get_auth(STORE, &format!("/listing/{app}/signer"), "")?;
+        match served {
+            Some(bytes) => {
+                assert_eq!(
+                    (signer.status, signer.contentType.as_str()),
+                    (200, "application/wasm"),
+                    "{app}"
+                );
+                assert!(&signer.body[..] == bytes, "{app}: not the module stored");
+            }
+            None => {
+                assert_eq!(
+                    (signer.status, &signer.body[..]),
+                    (404, &b"Not found"[..]),
+                    "{app}"
+                );
+                assert!(!signer.headers.iter().any(|h| h.matches("ETag")), "{app}");
+            }
+        }
+        // (The listing is true and the rest of it is served: only the
+        // module is refused.)
+        assert_eq!(
+            chain
+                .get_auth(STORE, &format!("/listing/{app}/icon"), "")?
+                .status,
+            200,
+            "{app}"
+        );
+    }
     Ok(())
 }
 
