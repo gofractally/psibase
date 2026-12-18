@@ -492,6 +492,9 @@ A three-pane Ratatui layout driven by `psio::pssz::schema_ir::Schema`:
 
 ### Integration with the existing shared terminal module
 
+- **Navigation paradigm:** Terminal navigation is explicitly designated
+  Vim-inspired; whenever an opportunity arises to navigate with a Vim paradigm
+  (modes, keybindings, buffer-style switching, or similar), it should be taken.
 - **Shared UI layer:** Built on `psibase_client_plugin::term` (`Screen`,
   `FrameBackend`, `Key`, `Mouse`, `Hit`, `numbered`) and `ratatui`, so the
   same fallback view renders identically in native `clpsi` and the browser

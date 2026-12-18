@@ -224,6 +224,12 @@ clpsi's sign-in screen, hand-off and vault have no part in the page.
   `clpsi key import`. "Build cross-network carry for the browser" is an open task in
   `client-plugins.md`.
 
+## Navigation paradigm
+
+The terminal navigation paradigm is explicitly designated Vim-inspired. Whenever
+an opportunity arises to navigate with a Vim paradigm—such as modes,
+keybindings, buffer-style switching, or similar conventions—it should be taken.
+
 ## Related documentation
 
 | Path | What it covers |
