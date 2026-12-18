@@ -86,6 +86,7 @@ const FAULTS = [
         ],
     },
     { name: "the kept layout is not what a page starts from", own: true, file: MAIN, find: "        kept: settings?.get().launcher,", put: "        kept: undefined," },
+    { name: "the layout another device kept is not taken here", own: true, file: TSX, find: "                    if (!dirty && next.kept) set({ base: next.kept });", put: "                    void dirty;" },
     // ---- an app that comes by itself ----
     {
         name: "the page is loaded again when an app comes",
@@ -120,7 +121,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (
 const run = (command, env = {}) => spawnSync("bash", ["-c", command], { encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
 const put = () => {
     const made = run(process.env.FAULT_PUT);
-    return made.status === 0 ? null : `${made.stdout}${made.stderr}`.trim().split("\n").slice(-8).join(" | ").slice(0, 1200);
+    return made.status === 0 ? null : `${made.stdout}${made.stderr}`.trim().split("\n").slice(-8).join(" | ").slice(0, 1200) || `it ended with ${made.status ?? made.signal} and said nothing`;
 };
 const walk = (fault) => {
     const ran = run(process.env.FAULT_WALK, { LAUNCHER_ONLY: fault?.own === false ? "" : fault?.own || !fault ? "own" : "", WALK_STOP: fault && !fault.own ? "1" : "" });

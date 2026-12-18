@@ -12,6 +12,8 @@
 //      mode the layout is in the account's settings at once and its file is written ONCE, with no prompt of the
 //      passkey; what the write cost in fuel is said;
 //   4. an app added in a SECOND TAB stands at the end of the last page here by itself, and nothing is kept for it;
+//      and what the second tab arranges (another device, as far as this page can tell) is the layout here once the
+//      account's file is read again: the whole of it;
 //   5. after a reload the layout is as it was left;
 //   6. after signing out and in again it is as it was left;
 //   7. ANOTHER ACCOUNT in the same browser sees nothing of it: its own apps on one page; back as the first, the
@@ -463,6 +465,7 @@ await step(`the account has apps enough to arrange (${WANTED}), and the store li
 const prompts = soft.asked.length;
 const writesBefore = heard.length;
 const t = targetOf(page, { start: mine.includes(STORE_APP) ? mine : [...mine, STORE_APP], addable: spare()[0] });
+const here = t;
 if (!OWN) {
     if (NARROW) await phone(t);
     else await wide(t);
@@ -477,9 +480,10 @@ if (!OWN) {
 const keyOf = (item) => (typeof item === "string" ? item : item.id);
 /** The first two things of the layout the account's settings hold, as the screens key them. */
 const keptFirst = (state) => (state.settings?.values?.launcher?.pages?.[0] ?? []).slice(0, 2).map(keyOf);
-/** THE FIRST TWO ICONS OF THE FIRST SCREEN CHANGE PLACES, as a person does it: a long-press, a drag, a drop. Edit mode is left on. The two, as they stand now. */
-const swapFirstTwo = async () => {
-    const [one, two] = (await screensOf(page))[0];
+/** TWO ICONS OF THE FIRST SCREEN CHANGE PLACES (the first two; or the two from the `from`-th), as a person does it: a long-press, a drag, a drop. Edit mode is left on. The two, as they stand now. */
+const swapFirstTwo = async (t = here, from = 0) => {
+    const page = t.page;
+    const [one, two] = (await screensOf(page))[0].slice(from, from + 2);
     need(await toScreenOf(t, one), "the first screen did not come to the front");
     const at = await seen(t, icon(one), "the first icon");
     need(at, "the first icon is not in sight");
@@ -494,7 +498,7 @@ const swapFirstTwo = async () => {
     need(await untilIn(page, ([key, left]) => Math.abs(document.querySelector(`#track .slot[data-key="${key}"]`).getBoundingClientRect().left - left) < 1, [two, at.x - to.width / 2]), "the second icon did not make room");
     await page.mouse.up();
     need(await untilIn(page, () => !document.querySelector(".lx-air .ghost")), "the icon that was dropped is still in the air");
-    need(same((await order(page)).slice(0, 2), [two, one]), `dropped, the first two icons are ${(await order(page)).slice(0, 2).join(", ")}, not ${two}, ${one}`);
+    need(same((await order(page)).slice(from, from + 2), [two, one]), `dropped, the two icons are ${(await order(page)).slice(from, from + 2).join(", ")}, not ${two}, ${one}`);
     return [two, one];
 };
 
@@ -617,16 +621,38 @@ await step(`4. ${A} adds an app in a SECOND TAB (the App Store's icon there, the
     need(askedOfStore(page, from).length === 0 && writes(page, from).length === 0, `the first tab's dock asked: ${said([...askedOfStore(page, from), ...writes(page, from)])}; nothing was expected`);
     const there = askedOfStore(second, from);
     await shot("second-tab");
-    await second.close();
     mine = [...mine, added];
-    return `${added}: last of the last page in the first tab (same document, it asked nothing, nothing kept); the second tab's dock asked the store: ${said(there)}`;
+
+    // ANOTHER OF THE PERSON'S DEVICES ARRANGES THE APPS (the second tab: its settings are its own page's, and what it
+    // writes is the account's file). HERE, when the account's file is read again (as it is when the person comes back
+    // to this page: `syncSettings`, asked for by the walk), the WHOLE layout is the other's; nothing is kept or
+    // written here for it.
+    const mineWas = await homeState();
+    const wrote = heard.length;
+    need(await t2.storeBack(), `the second tab: the way back ("Home") from the store's list did not bring the home screen`);
+    const order2 = await swapFirstTwo(t2, 2);
+    need(await pressOn(t2, "#done", `the second tab: "Done"`), `"Done" could not be pressed in the second tab`);
+    await until("the second tab's one write of the settings file", async () => {
+        const s = (await homeState(second)).settings;
+        return writes(second, wrote).length === 1 && s?.synced === true && s.unwritten === false;
+    });
+    const theirs = await screensOf(second);
+    need(!same(await screensOf(page), theirs), "the first tab shows the other's layout before the account's file was read again here: nothing was arranged there");
+    await page.evaluate(() => window.__home.syncSettings());
+    await until("the other device's layout here, once the account's file is read again", async () => same(await screensOf(page), theirs)).catch(async (e) => {
+        throw new Error(`${e.message}; here: ${JSON.stringify(await screensOf(page))}; there: ${JSON.stringify(theirs)}`);
+    });
+    const mineNow = await homeState();
+    need(mineNow.doc === mineWas.doc && mineNow.kept === mineWas.kept && writes(page, wrote).length === 0 && mineNow.settings.unwritten === false, `the first tab kept ${mineNow.kept - mineWas.kept} layout(s) and asked ${writes(page, wrote).length} write(s) when it took the other device's layout`);
+    await second.close();
+    return `${added}: last of the last page in the first tab (same document, it asked nothing, nothing kept); the second tab's dock asked the store: ${said(there)}; then the second tab put ${order2.join(" before ")} and ended edit mode (one write): the first tab, its file read again, shows that whole layout, and kept and wrote nothing`;
 });
 
 // ------------------------------------------------------------------ 5: a reload
 let left;
 await step("5. after a reload the layout is as it was left: the pages, the folders and their names", async () => {
     left = { screens: await screensOf(page), folders: await page.evaluate(() => [...document.querySelectorAll('#track .slot[data-key^="f:"] .name')].map((name) => name.textContent)), settings: (await homeState()).settings.values.launcher };
-    need(left.settings && left.screens.flat().length > 3 && !same(left.screens.flat().filter((key) => key !== STORE_APP), (await homeState()).store.apps), `nothing was arranged to look for (the icons stand in the store's order): ${JSON.stringify(left)}`);
+    need(left.settings && left.screens.flat().length > 3 && !same(left.screens.flat(), ((apps) => (apps.includes(STORE_APP) ? apps : [...apps, STORE_APP]))((await homeState()).store.apps)), `nothing was arranged to look for (the icons stand in the store's order): ${JSON.stringify(left)}`);
     const doc = (await homeState()).doc;
     await t.reload();
     need((await homeState()).doc !== doc, "the page was not loaded again");
