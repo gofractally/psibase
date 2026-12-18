@@ -346,7 +346,7 @@ gate in the text: when 2c runs it from `createMarket`, vectors of this run with 
 `rate_period` or more change.
 
 **The port.** `clock.rs` is `dirfee.rs` function for function. `vectors/clock-functions.txt` was
-written by a program that includes the paper model's own source by path (20,000 rounds of its
+written by `tools/paper_outputs.rs`, a program that includes the paper model's own source by path (20,000 rounds of its
 test's stream under three digests, its whole powers, its windows; then our own inputs: 20,000
 rounds past 2^62 and of `ema`, and the edges). `tests/clock.rs` recomputes all 732 lines. Eight
 bends of the port were tried against it: seven turn it red; `m > 2^64` for `m >= 2^64` in
