@@ -746,6 +746,94 @@ async function exitQueue(context, narrow, tag) {
     await done(w, `${tag} exit queue`);
 }
 
+/** 2c + 2d: borrowing open. The position card, the form's Borrow / Margin ratio / Liq. price, Pay back, the Rate chart; then a position at risk. */
+async function borrow(context, narrow, tag) {
+    let w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue,borrow&show=position", narrow);
+    /** Where the bar's filled part ends and where its tick stands, in pixels; and its colour. */
+    const bar = (id) => w.page.evaluate((id) => { const e = document.querySelector(id); return { end: e.querySelector(".hb i").getBoundingClientRect().right, tick: e.querySelector(".hb u").getBoundingClientRect().left, colour: e.className.replace("health", "").trim(), says: e.querySelector("b").textContent }; }, id); // prettier-ignore
+    await w.atab("balances");
+    await closedParts(w, ["margin", "exit_queue", "borrow"], "borrowing open");
+    ok(num(await w.text('#acct tr[data-token="3"] [data-margin]')) === 0.5, "the sample position's 0.5 BTC are not in Margin");
+
+    // ---- the position card
+    await w.atab("positions");
+    const card = async () => Promise.all(["#pos-holding", "#pos-borrowed", "#pos-collateral", "#posratio", "#pos-line"].map((s) => w.text(s)));
+    ok((await card()).join(" | ") === "0.5 BTC | 20,833 USD | 32,000 USD | 65.1% | 44,040.96", `the position card says ${(await card()).join(" | ")}`);
+    let b = await bar("#posbar");
+    ok(b.end < b.tick && b.colour === "" && b.says === "65.1%", `inside the limit the bar is not left of its tick: ${JSON.stringify(b)}`);
+    ok((await w.count("#atrisk")) === 0, "At risk is said of a position that is not");
+    await w.targets("the position card");
+
+    // ---- the form in Margin: what an order borrows, and the account after it
+    await w.section("order");
+    await w.press("#modes button:nth-child(2)");
+    await w.until("the borrow rate is said", async () => /^\d+\.\d\d% USD · \d+\.\d\d% BTC$/.test(await w.text("#ratestat")));
+    ok((await bar("#ratio")).says === "65.1%" && (await w.text("#line")) === "44,040.96", "before an amount is typed the form does not say the account as it is");
+    await w.type("#price", "64400");
+    await w.type("#amount", "0.1");
+    await w.until("what is borrowed is said", async () => /^6,4\d\d(\.\d+)? USD$/.test(await w.text("#borrow")));
+    b = await bar("#ratio");
+    ok(num(b.says) > 65.1 && num(b.says) < 80 && b.end < b.tick, `the ratio after the order: ${JSON.stringify(b)}`);
+    await w.targets("the Margin form with borrowing");
+    await w.press("#go");
+    await w.toast("Bought 0.1 BTC");
+    // more than four fifths of the collateral: refused in the form
+    await w.type("#price", "70000");
+    await w.type("#amount", "3");
+    await w.press("#go");
+    await w.until("over the limit is refused", async () => (await w.text("#msg")) === "Over the margin limit");
+
+    // ---- pay back a part, then all of it
+    await w.atab("positions");
+    await w.until("the card follows the order", async () => /^27,2\d\d(\.\d+)? USD$/.test(await w.text("#pos-borrowed")) && (await w.text("#pos-holding")) === "0.6 BTC");
+    await w.press("#closepos");
+    ok((await w.text("dialog h3")) === "Pay back USD · BTC/USD", "the Pay back sheet does not say what and where");
+    await w.targets("the Pay back sheet");
+    await w.type("#pb-amt", "10,000x");
+    ok((await w.value("#pb-amt")) === "10000", "the amount typed is not made a number");
+    await w.until("what is sold is said", async () => /^≈ 0\.15\d+ BTC$/.test(await w.text("#pb-sell")));
+    const after = await bar("#pb-ratio");
+    await w.press("#ok");
+    await w.toast("Paid back");
+    await w.until("the card says the ratio the sheet said", async () => (await w.text("#posratio")) === after.says && /^17,2\d\d(\.\d+)? USD$/.test(await w.text("#pos-borrowed")));
+    await w.press("#closepos");
+    await w.press("#pb-max");
+    await w.until("nothing would be owed", async () => (await bar("#pb-ratio")).says === "0.0%" && (await w.text("#pb-line")) === "—");
+    await w.press("#ok");
+    await w.toast("Paid back");
+    await w.until("no position is left", async () => (await w.count("#closepos")) === 0 && (await w.text("#acct")).includes("No open position"));
+    await w.atab("history");
+    ok((await w.text("#acct tbody")).includes("Paid back"), "the history does not say Paid back");
+
+    // ---- the rate chart
+    await w.section("chart");
+    await w.press("#mode button:nth-child(3)");
+    await w.until("the rate is drawn", async () => (await w.count("#plot svg path, #plot svg polyline")) > 0);
+    await w.press("#rtok button:nth-child(2)");
+    await w.until("the other token's rate is drawn", async () => (await w.count("#plot svg path, #plot svg polyline")) > 0);
+    await w.press("#details summary");
+    ok((await w.text("#detailtext")).includes("borrowing:"), "Details does not say the borrowing");
+    await done(w, `${tag} borrow`);
+
+    // ---- a position near its line
+    w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue,borrow&show=risk&atab=positions", narrow);
+    await w.section("account");
+    ok(await w.page.locator("#atrisk").isVisible(), "At risk is not shown");
+    b = await bar("#posbar");
+    ok(b.end > b.tick && b.colour === "low" && b.says === "91.3%", `at risk the bar is not past its tick and red: ${JSON.stringify(b)}`);
+    ok((await w.text("#atrisk")).includes("At risk"), "At risk is not said");
+    await w.targets("the position card at risk");
+    // nothing may leave: Max is nothing, and the sheet refuses
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="3"] [data-transfer]');
+    await w.press('#t-dir [data-v="out"]');
+    await w.until("nothing can leave", async () => num(await w.text("#t-max")) < 0.05);
+    await w.type("#t-amt", "0.1");
+    await w.press("#ok");
+    await w.until("over the limit is refused in the sheet", async () => (await w.text("#dmsg")) === "Over the margin limit");
+    await done(w, `${tag} at-risk`);
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -790,6 +878,7 @@ try {
             await run("stage 2: margin", "light", (c) => margin(c, narrow, tag));
             await run("stage 2: a part per market", "dark", (c) => perMarket(c, narrow, tag));
             await run("stage 2: the exit queue", "dark", (c) => exitQueue(c, narrow, tag));
+            await run("stage 2: borrowing", "light", (c) => borrow(c, narrow, tag));
         }
         await browser.close();
     }

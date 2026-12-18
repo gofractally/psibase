@@ -36,8 +36,8 @@ export function App() {
 
     const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
-    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "balances", "history", "pool"], "orders"));
-    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool"], "price"));
+    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "history", "pool"], "orders"));
+    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "rate", "pool"], "price"));
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
@@ -156,14 +156,14 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} />
+                <Strip market={market} stamp={stamp} punit={punit} marketMargin={marketMargin} mode={mode} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
                 <ChartPanel
                     market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
                     punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom}
-                    marked={markedOrder ? { order: markedOrder, lend: false } : null}
+                    marked={markedOrder ? { order: markedOrder, lend: false } : null} marketMargin={marketMargin}
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />

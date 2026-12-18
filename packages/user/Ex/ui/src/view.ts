@@ -31,6 +31,7 @@ export type Page = {
 export type Sheet =
     | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId }
     | { kind: "transfer"; token: TokenId }
+    | { kind: "payback" }
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId } }
     | { kind: "expiry"; order: OrderId };
@@ -101,6 +102,9 @@ const WORDS: Record<string, string> = {
     "not open": "Not open yet",
     "margin cannot rest": "A Margin order does not wait",
     "not this market's token": "Not a token of this market",
+    "over the debt limit": "The pool cannot lend that much",
+    "debt too small": "Too little to borrow",
+    "nothing owed": "Nothing to pay back",
     "no exit": "Nothing is leaving the pool",
     "nothing to claim": "Nothing to claim yet",
     "exit queue busy": "Too many are leaving the pool. Try again later",

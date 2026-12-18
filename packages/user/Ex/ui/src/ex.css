@@ -212,6 +212,8 @@ dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(
 .health{display:inline-flex;align-items:center;gap:8px}
 .health .hb{width:64px;height:8px;border-radius:4px;background:var(--chip);overflow:hidden;display:inline-block}
 .health .hb i{display:block;height:100%;background:var(--up)}
+/* (the limit for new borrowing: a tick on the bar) */
+.health .hb{position:relative} .health .hb u{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--ink2)}
 .health.mid .hb i{background:var(--warn)} .health.low .hb i{background:var(--down)}
 .tag.risk{background:var(--down);color:#fff;font-weight:650}
 .posgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:14px 12px}

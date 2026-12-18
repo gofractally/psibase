@@ -9,7 +9,7 @@
 // account of this market, and what does not trade is returned.
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Level, Market, Mode, Open, OrderInput, OrderKind, Position, Price, Quote, Ratio, Side } from "../hooks";
+import type { Balance, Level, Market, Mode, Open, OrderInput, OrderKind, Position, Ppm, Price, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { useLive } from "../lib/use";
@@ -167,6 +167,9 @@ export function OrderForm(props: {
     };
 
     // ---- the preview
+    // STAGE 2, where borrowing is open: what the order would borrow, and the account after it (as it is, until an amount is typed)
+    const borrows = mg && props.open.borrow && type !== "stop", previewed = !!mq && amount > 0n && mq.base > 0n; // prettier-ignore
+    const lineNow = previewed ? mq.line_after : (props.position?.line ?? null);
     const feeText = q && q.fee > 0n ? (buy ? px.quote(q.fee, px.qp) + " " + quote : px.base(q.fee, px.bp) + " " + base) : null;
     const restsQuote = q?.rests_at && q.rests > 0n ? (buy ? quoteCeil(q.rests, q.rests_at) : quoteFloor(q.rests, q.rests_at)) : 0n;
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
@@ -184,6 +187,7 @@ export function OrderForm(props: {
     const refusal = (v: Quote): string =>
         v.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}`
         : v.refused === "borrowing not open" ? `Not enough ${buy ? quote : base} in Margin`
+        : v.refused === "debt too small" ? `Too little to borrow: transfer ${buy ? quote : base} or buy more`
         : v.refused === "filled too little" ? `Not filled: ${px.base(v.base, 6)} ${base} available at that price`
         : words(v.refused ?? ""); // prettier-ignore
     const submit = async () => {
@@ -310,6 +314,13 @@ export function OrderForm(props: {
                 {type === "limit" && !mg && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 <div><span>Available</span><b id="avail">{page.user ? (buy ? px.quote(have, px.qp) + " " + quote : px.base(have, px.bp) + " " + base) : "—"}</b></div>
+                {borrows && (
+                    <>
+                        <div id="r-borrow"><span>Borrow</span><b id="borrow">{mq && amount > 0n ? `${buy ? px.quote(mq.borrow, px.qp) : px.base(mq.borrow, px.bp)} ${buy ? quote : base}` : "—"}</b></div>
+                        <div id="r-ratio"><span>Margin ratio</span><RatioBar id="ratio" ratio={previewed ? mq.ratio_after_ppm : (props.position?.ratio_ppm ?? null)} limit={props.position?.limit_ppm ?? 800_000} risk={!previewed && !!props.position?.at_risk} /></div>
+                        <div id="r-line"><span>Liq. price</span><b id="line">{lineNow ? px.text(px.ratio(lineNow)) : "—"}</b></div>
+                    </>
+                )}
                 {type === "limit" && !mg && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
                 {type === "limit" && !mg && parsed && (!q || q.rests > 0n || amount === 0n) && (
                     <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{parsed.shown}</b></div>
@@ -328,13 +339,19 @@ export function OrderForm(props: {
     ); // prettier-ignore
 }
 
-/** Borrowed over collateral, against the most it may be. */
-export function RatioBar({ ratio, limit }: { ratio: number; limit: number }) {
-    const room = 1 - ratio / limit, cls = room < 0.06 ? "low" : room < 0.2 ? "mid" : ""; // prettier-ignore
+/**
+ * THE MARGIN RATIO: borrowed over collateral, on a bar from 0 to 100%, with a tick at the limit for new borrowing.
+ * Filled up to the ratio: left of the tick it is inside the limit; past the tick it is amber; red when the position is at risk.
+ */
+export function RatioBar({ id, ratio, limit, risk }: { id: string; ratio: Ppm | null; limit: Ppm; risk: boolean }) {
+    const r = ratio ?? 0, cls = risk ? "low" : r > limit ? "mid" : ""; // prettier-ignore
     return (
-        <span className={"health " + cls} id="ratio">
-            <span className="hb"><i style={{ width: Math.min(100, (ratio / limit) * 100).toFixed(0) + "%" }} /></span>
-            <b>{(ratio / 1e4).toFixed(1)}%</b>
+        <span className={"health " + cls} id={id}>
+            <span className="hb">
+                <i style={{ width: Math.min(100, r / 1e4).toFixed(1) + "%" }} />
+                <u style={{ left: Math.min(100, limit / 1e4).toFixed(1) + "%" }} />
+            </span>
+            <b>{(r / 1e4).toFixed(1)}%</b>
         </span>
     ); // prettier-ignore
 }

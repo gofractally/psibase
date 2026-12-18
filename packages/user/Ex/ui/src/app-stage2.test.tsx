@@ -6,7 +6,10 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { Position } from "./hooks";
 import type { Dummy } from "./hooks-dummy";
+import { first } from "./lib/history";
+import { parseAmount } from "./lib/num";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 type Happy = { happyDOM: { setURL(url: string): void } };
@@ -311,5 +314,167 @@ describe("stage 2f: leaving the pool through its queue", () => {
         vi.spyOn(hooks, "cancel_exit").mockReturnValueOnce(no("no exit"));
         await press("#x-cancel", 50);
         expect([$("#toast")?.textContent, $("#x-waiting")?.textContent]).toEqual(["Nothing is leaving the pool", "2.9854 shares"]);
+    });
+});
+
+describe("stage 2c + 2d: borrowing", () => {
+    const OPEN = "clock=still&open=margin,exit_queue,borrow";
+    /** The bar of a margin ratio: how far it is filled, where its tick is, its colour. */
+    const bar = (id: string) => {
+        const el = $(id)!, fill = el.querySelector<HTMLElement>(".hb i")!, tick = el.querySelector<HTMLElement>(".hb u")!; // prettier-ignore
+        return { filled: parseFloat(fill.style.width), tick: parseFloat(tick.style.left), colour: el.className.replace("health", "").trim(), says: el.querySelector("b")?.textContent };
+    };
+    it("closed: nothing of borrowing is drawn: no Borrow, ratio or Liq. price in the Margin form, no Positions, no Rate chart, no borrow rate", async () => {
+        // (a preview that would say a ratio: where borrowing is closed the page does not draw it)
+        const says = { max: 5n, ratio_after_ppm: 500_000, line_after: { quote: 5n, base: 1n }, refused: null };
+        await page("clock=still&open=margin,exit_queue", (h) => void vi.spyOn(h, "move_preview").mockImplementation(() => (handler) => (handler(says), () => {})));
+        await press("#modes button:nth-child(2)");
+        await type("#amount", "0.05");
+        expect([$("#r-borrow"), $("#r-ratio"), $("#r-line"), $('[data-atab="positions"]'), $("#ratebox"), $("#marginbox")]).toEqual([null, null, null, null, null, null]);
+        expect(texts("#mode button")).toEqual(["Price", "Depth", "Pool"]);
+        await tab("balances");
+        await press(`#acct tr[data-token="${USD}"] [data-transfer]`);
+        expect([$("#t-max") !== null, $("#t-r-ratio"), $("#t-line")]).toEqual([true, null, null]);
+    });
+    it("open, in Margin: the form says what an order would borrow and the account after it; the strip says the margin and what borrowing costs; an order over the limit is refused in the form and not sent", async () => {
+        await page(OPEN);
+        expect([$("#ratebox"), $("#r-borrow")]).toEqual([null, null]);
+        await press("#modes button:nth-child(2)");
+        const [btc, usd] = (await first(hooks.market_margin(1)))!.debt.map((x) => (x.rate_ppm / 1e4).toFixed(2) + "%");
+        expect(btc).not.toBe(usd);
+        expect([$("#marginstat")?.textContent, $("#ratestat")?.textContent]).toEqual(["1.25", `${usd} USD · ${btc} BTC`]);
+        expect([$("#borrow")?.textContent, bar("#ratio").says, $("#line")?.textContent]).toEqual(["—", "0.0%", "—"]);
+        await type("#price", "64400");
+        await type("#amount", "0.2");
+        // 0.2 BTC cost about 12,830 USD, 8,000 are there: about 4,830 borrowed against 0.2 BTC
+        expect($("#borrow")?.textContent).toMatch(/^4,8\d\d(\.\d+)? USD$/);
+        const b = bar("#ratio");
+        expect(b.says).toMatch(/^37\.\d%$/);
+        expect([b.tick, b.colour, b.filled > 37 && b.filled < 38.5]).toEqual([80, "", true]);
+        expect($("#line")?.textContent).toMatch(/^25,[3-8]\d\d\.\d\d$/);
+        const placed = vi.spyOn(hooks, "place_limit");
+        await type("#price", "70000");
+        await type("#amount", "0.7");
+        expect(bar("#ratio").filled).toBeGreaterThan(80);
+        await press("#go", 50);
+        expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["Over the margin limit", 0]);
+        await type("#price", "64400");
+        await type("#amount", "0.126");
+        await press("#go", 50);
+        expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["Too little to borrow: transfer USD or buy more", 0]);
+        // back in Spot none of it is said
+        await press("#modes button:nth-child(1)");
+        expect([$("#ratebox"), $("#r-borrow")]).toEqual([null, null]);
+    });
+    it("the position card: every figure is the position's; inside the limit the bar ends left of its tick and At risk is not said", async () => {
+        await page(OPEN + "&show=position&atab=positions");
+        expect(texts("#atabs button")).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
+        expect(["#pos-holding", "#pos-borrowed", "#pos-collateral", "#posratio", "#pos-line", "#tolimit"].map((s) => $(s)?.textContent)).toEqual(["0.5 BTC", "20,833 USD", "32,000 USD", "65.1%", "44,040.96", "29.5%"]);
+        expect($("#tolimit")?.parentElement?.querySelector("small")?.textContent).toBe("To limit 95%");
+        expect($("#pos-rate")?.textContent).toMatch(/^\d+\.\d\d%$/);
+        expect(bar("#posbar")).toEqual({ filled: 65.1, tick: 80, colour: "", says: "65.1%" });
+        expect([$("#atrisk"), $("#pos-line")?.className]).toEqual([null, ""]);
+    });
+    it("at risk: the bar is past its tick and red, At risk is said, the Liq. price is marked; past the tick and not at risk it is amber", async () => {
+        await page(OPEN + "&show=risk&atab=positions");
+        expect(bar("#posbar")).toEqual({ filled: 91.3, tick: 80, colour: "low", says: "91.3%" });
+        expect([$("#atrisk")?.textContent, $("#pos-line")?.className, $("#tolimit")?.textContent]).toEqual(["▲ At risk", "down", "3.4%"]);
+        await act(async () => root?.unmount());
+        // (a position the hooks give: 85% borrowed, not at risk)
+        const given: Position = {
+            market: 1, side: "LONG", holding: { base: 50_000_000n, quote: 0n }, borrowed: { base: 0n, quote: 272_000_000n }, collateral_value: 320_000_000n, borrowed_value: 272_000_000n,
+            ratio_ppm: 850_000, limit_ppm: 800_000, to_limit_ppm: 898_450, line: { quote: 575_008n, base: 100_000n }, at_risk: false, entry: null, rate_ppm: 50_000, free: { base: 0n, quote: 0n }, uncounted: { base: 0n, quote: 0n },
+        }; // prettier-ignore
+        await page(OPEN + "&atab=positions", (h) => void vi.spyOn(h, "position").mockImplementation(() => (handler) => (handler(given), () => {})));
+        expect(bar("#posbar")).toEqual({ filled: 85, tick: 80, colour: "mid", says: "85.0%" });
+        expect($("#atrisk")).toBeNull();
+    });
+    it("Pay back: Max is all that is owed, to the unit, and is sent as all of it at a worst price under the pool's; the sheet says what is sold and the account after; then nothing is owed", async () => {
+        await page(OPEN + "&show=position&atab=positions");
+        // (ten minutes of interest: what is owed is no round number)
+        await act(async () => hooks.elapse(600));
+        const owed = ((await first(hooks.position(1))) as Position).borrowed.quote;
+        expect(owed).toBeGreaterThan(208_330_000n);
+        const sent = vi.spyOn(hooks, "pay_back");
+        await press("#closepos");
+        expect($("#dlg h3")?.textContent).toBe("Pay back USD · BTC/USD");
+        expect([bar("#pb-ratio").says, $("#pb-line")?.textContent?.slice(0, 5)]).toEqual(["65.1%", "44,04"]);
+        await press("#pb-max");
+        expect(parseAmount($<HTMLInputElement>("#pb-amt")!.value, 4)).toBe(owed);
+        expect($("#pb-sell")?.textContent).toMatch(/^≈ 0\.32\d+ BTC$/);
+        expect([bar("#pb-ratio").says, bar("#pb-ratio").filled, $("#pb-line")?.textContent]).toEqual(["0.0%", 0, "—"]);
+        await submit();
+        expect(sent.mock.calls.map(([m, amount, worst]) => [m, amount, Number(worst.quote) / Number(worst.base) > 6.27 && Number(worst.quote) / Number(worst.base) < 6.275])).toEqual([[1, null, true]]);
+        expect([$("#toast")?.textContent, $("#acct .empty")?.textContent, $("#closepos")]).toEqual(["Paid back", "No open position", null]);
+        await tab("history");
+        const line = all("#acct tbody tr")[0];
+        expect([line.children[1].textContent, line.children[3].textContent]).toEqual(["Paid back", expect.stringMatching(/^0\.32\d+ BTC$/)]);
+    });
+    it("Pay back a part: that amount is sent, and the ratio after is said; a refusal is said in the sheet and nothing is sent", async () => {
+        await page(OPEN + "&show=position&atab=positions");
+        const sent = vi.spyOn(hooks, "pay_back"), read = vi.spyOn(hooks, "pay_back_quote"); // prettier-ignore
+        await press("#closepos");
+        await type("#pb-amt", "10000");
+        // what is sold is the sale and its fee, as the preview of that amount at the sheet's worst price says
+        expect(read.mock.calls.at(-1)?.slice(0, 2)).toEqual([1, 100_000_000n]);
+        const quote = await first(hooks.pay_back_quote(1, 100_000_000n, read.mock.calls.at(-1)![2]));
+        expect(quote.fee).toBeGreaterThan(10_000n);
+        expect(parseFloat($("#pb-sell")!.textContent!.replace("≈ ", ""))).toBeCloseTo(Number(quote.base + quote.fee) / 1e8, 5);
+        expect($("#pb-sell")?.textContent).toMatch(/^≈ 0\.15\d+ BTC$/);
+        const after = bar("#pb-ratio");
+        expect(after.says).toMatch(/^4[5-9]\.\d%$/);
+        expect(after.filled).toBeLessThan(65.1);
+        await submit();
+        expect(sent.mock.calls.map(([m, amount]) => [m, amount])).toEqual([[1, 100_000_000n]]);
+        expect($("#pos-borrowed")?.textContent).toMatch(/^10,8\d\d(\.\d+)? USD$/);
+        // a refusal the receipt brings
+        sent.mockReturnValueOnce(Promise.resolve({ state: "REFUSED", id: null, refused: "nothing done", ask: null }));
+        await press("#closepos");
+        await type("#pb-amt", "100");
+        await submit();
+        expect([$("#dmsg")?.textContent, $("#dlg") !== null]).toEqual(["Nothing to trade at this price", true]);
+        // a refusal the preview brings: said, and nothing is sent
+        const calls = sent.mock.calls.length;
+        read.mockImplementation(() => (handler) => (handler({ base: 0n, quote: 0n, fee: 0n, avg: null, repay: 0n, ratio_after_ppm: null, line_after: null, refused: "insufficient funds" }), () => {}));
+        await type("#pb-amt", "200");
+        await submit(50);
+        expect([$("#dmsg")?.textContent, sent.mock.calls.length - calls]).toEqual(["Not enough balance", 0]);
+    });
+    it("a liquidation: the position is gone, and the history says it in one line at its price", async () => {
+        await page(OPEN + "&show=position&atab=positions");
+        const free = ((await first(hooks.position(1))) as Position).free.base;
+        await act(async () => void (await hooks.transfer(1, BTC, free, "MARGIN", "SPOT")));
+        expect([$("#atrisk")?.textContent, $("#closepos") !== null]).toEqual(["▲ At risk", true]);
+        // the price falls (a sale from Spot, down to 60,000): at that clock step the position is outside its line
+        await act(async () => void (await hooks.take(1, "SELL", 10_000_000n, { quote: 6n, base: 1n }, 0n)));
+        expect([$("#acct .empty")?.textContent, $("#closepos"), $("#atrisk")]).toEqual(["No open position", null, null]);
+        await tab("history");
+        const line = all("#acct tbody tr").filter((r) => r.children[1].textContent === "Liquidation");
+        expect(line.map((r) => [r.children[3].textContent, r.children[4].textContent])).toEqual([[expect.stringMatching(/^0\.32\d+ BTC$/), expect.stringMatching(/^63,[5-9]\d\d\.\d\d$/)]]);
+    });
+    it("Margin to Spot with something owed: Max is what the line leaves, the sheet says the ratio it leaves, past the tick; more is refused in the sheet and not sent", async () => {
+        await page(OPEN + "&show=position&atab=balances");
+        const sent = vi.spyOn(hooks, "transfer");
+        await press(`#acct tr[data-token="${BTC}"] [data-transfer]`);
+        expect($("#t-r-ratio")).toBeNull();
+        await press('#t-dir [data-v="out"]');
+        expect($("#t-max")?.textContent).toBe("0.15592998 BTC");
+        await press("#t-max");
+        expect($<HTMLInputElement>("#t-amt")!.value).toBe("0.15592998");
+        const b = bar("#t-ratio");
+        expect([b.says, b.colour, b.filled > b.tick]).toEqual(["94.6%", "mid", true]);
+        expect($("#t-line")?.textContent).toMatch(/^6[34],\d\d\d\.\d\d$/);
+        await type("#t-amt", "0.15592999");
+        await submit();
+        expect([$("#dmsg")?.textContent, sent.mock.calls.length]).toEqual(["Over the margin limit", 0]);
+    });
+    it("the Rate chart: offered where borrowing is open, it asks the rate's history of the token chosen", async () => {
+        await page(OPEN);
+        const read = vi.spyOn(hooks, "rate_history");
+        expect(texts("#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
+        await press("#mode button:nth-child(3)");
+        expect(texts("#rtok button")).toEqual(["USD", "BTC"]);
+        await press("#rtok button:nth-child(2)");
+        expect(read.mock.calls).toEqual([[1, USD, 3600, 300, null], [1, BTC, 3600, 300, null]]); // prettier-ignore
     });
 });

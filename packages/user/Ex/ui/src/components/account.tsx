@@ -4,14 +4,15 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, Exit, Market, Mode, Open, Order, OrderId, Pair, Position, Seq, Stop } from "../hooks";
 import type { HistoryPages } from "../lib/history";
-import { amount, shortStamp, stamp, trim, units } from "../lib/num";
+import { amount, pct, shortStamp, stamp, trim, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive } from "../lib/use";
 import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
+import { RatioBar } from "./form";
 
-export type AccountTab = "orders" | "balances" | "history" | "pool";
+export type AccountTab = "orders" | "positions" | "balances" | "history" | "pool";
 const MAX_ORDERS = 256;
 const PAGE = 25;
 
@@ -34,7 +35,8 @@ export function Account(props: {
 }) {
     const page = usePage();
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
-    const tabs: [AccountTab, string][] = [["orders", "Open orders"], ["balances", "Balances"], ["history", "History"], ["pool", "Pool"]]; // prettier-ignore
+    // (Positions: where borrowing is open in the market shown)
+    const tabs: [AccountTab, string][] = [["orders", "Open orders"], ...(props.open.borrow ? ([["positions", "Positions"]] as [AccountTab, string][]) : []), ["balances", "Balances"], ["history", "History"], ["pool", "Pool"]]; // prettier-ignore
     const tab = tabs.some(([t]) => t === props.tab) ? props.tab : "orders";
     // The newest rows of the history are held open here, whichever tab shows: what the live tail said is kept as it passes.
     const tail = useLive(`history:${page.user}`, page.user ? () => page.hooks.history(null, null, null, PAGE, null) : null);
@@ -57,6 +59,7 @@ export function Account(props: {
             <div id="acct">
                 {!page.user ? <Empty icon={<UserIcon />} />
                     : tab === "orders" ? <Orders {...props} />
+                    : tab === "positions" ? <Positions market={props.market} position={props.position} />
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "history" ? <History tail={tail ?? []} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
                     : <PoolTab {...props} />}
@@ -179,6 +182,40 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; pending
                     })}
                 </tbody>
             </table>
+        </>
+    ); // prettier-ignore
+}
+
+// -------------------------------------------------------------- positions
+/** STAGE 2, BORROWING: the Margin account of the market shown, while it owes something. Every figure is the plugin's. */
+function Positions({ market: m, position: pos }: { market: Market; position: Position | null }) {
+    const page = usePage();
+    if (!pos || pos.side === "NONE") return <Empty icon={<BoxIcon />}>No open position</Empty>;
+    const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
+    const two = (p: Pair) => [p.base > 0n ? px.base(p.base, 6) + " " + b : "", p.quote > 0n ? px.quote(p.quote, 2) + " " + q : ""].filter(Boolean).join(" · ") || "0";
+    const ratio = pos.ratio_ppm ?? 0, used = pos.to_limit_ppm ?? 0; // prettier-ignore
+    // the ratio at which the position is liquidated, and how far the position is from it
+    const lineAt = used > 0 ? (ratio / used) * 100 : 0, left = Math.max(0, lineAt - ratio / 1e4); // prettier-ignore
+    return (
+        <>
+            <div className="poshead">
+                <b>{pairName(m, page.markets)}</b>
+                <span className="dim">Margin ratio</span>
+                <RatioBar id="posbar" ratio={pos.ratio_ppm} limit={pos.limit_ppm} risk={pos.at_risk} />
+                {pos.at_risk && <span className="tag risk" id="atrisk">▲ At risk</span>}
+                <span className="sp" />
+                <button className="close" id="closepos" onClick={() => page.open({ kind: "payback" })}>Pay back</button>
+            </div>
+            <div className="posgrid">
+                <div className="stat"><small>Holding</small><b id="pos-holding">{two(pos.holding)}</b></div>
+                <div className="stat"><small>Borrowed</small><b id="pos-borrowed">{two(pos.borrowed)}</b></div>
+                <div className="stat"><small>Collateral</small><b id="pos-collateral">{px.quote(pos.collateral_value, 2)} {q}</b></div>
+                <div className="stat"><small>Margin ratio</small><b id="posratio">{(ratio / 1e4).toFixed(1)}%</b></div>
+                <div className="stat"><small>Mark</small><b>{px.text(px.last)}</b></div>
+                <div className="stat"><small>Liq. price</small><b id="pos-line" className={pos.at_risk ? "down" : ""}>{pos.line ? px.text(px.ratio(pos.line)) : "—"}</b></div>
+                <div className="stat"><small>Rate now</small><b id="pos-rate">{pos.rate_ppm === null ? "—" : pct(pos.rate_ppm)}</b></div>
+                <div className="stat"><small>To limit {lineAt.toFixed(0)}%</small><b id="tolimit">{left.toFixed(1)}%</b></div>
+            </div>
         </>
     ); // prettier-ignore
 }
@@ -312,6 +349,10 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
                                 [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
                                 amt = `${px.base(e.base, 6)} ${b}`;
                                 if (e.fee) fee = sell ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`;
+                            } else if ((e.what === "REPAY" || e.what === "COVER") && e.base) {
+                                // (stage 2: collateral sold for what was owed, by the person or by a liquidation: the base amount of the sale, at its price)
+                                amt = `${px.base(e.base, 6)} ${b}`;
+                                if (e.fee) fee = e.side === "SELL" ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`;
                             } else if (e.what === "ENTER" || e.what === "EXIT") {
                                 // (stage 2, the exit queue: a line of shares alone is a request to leave, or the shares that came back when it was cancelled)
                                 amt = [e.base ? `${px.base(e.base, 6)} ${b}` : "", e.quote ? `${px.quote(e.quote, 2)} ${q}` : ""].filter(Boolean).join(" + ") || (e.token === m.share_token ? `${amount(e.amount, m.base.precision, 6)} shares` : own);

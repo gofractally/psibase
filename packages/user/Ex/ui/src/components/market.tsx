@@ -3,18 +3,19 @@
 // plumbing is said).
 import { useMemo, useState } from "react";
 
-import type { Level, Market, MarketMargin, Order, Stamp } from "../hooks";
+import type { Level, Market, MarketMargin, Mode, Order, Stamp } from "../hooks";
 import { clock, fixed, pct, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
 import { pairName, prices, tokenLabel, usePage } from "../view";
-import { DepthChart, PoolChart, PriceChart } from "./charts";
+import { DepthChart, PoolChart, PriceChart, RateChart } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
-export type ChartMode = "price" | "depth" | "pool";
+export type ChartMode = "price" | "depth" | "rate" | "pool";
 
 // ------------------------------------------------------------------ strip
-export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp | undefined; punit: number }) {
+/** `marketMargin`, `mode`: where borrowing is open and Margin is chosen the strip says the margin for new borrowing and what borrowing costs. */
+export function Strip({ market, stamp, punit, marketMargin: mm, mode }: { market: Market; stamp: Stamp | undefined; punit: number; marketMargin: MarketMargin | null; mode: Mode }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
     // since 00:00 UTC: the last price against the last one before today, and today's candle
@@ -36,6 +37,12 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
             <div className="stat wideonly"><small>Volume</small><b id="vol">{trim(volume, 2)} {base}</b></div>
             <div className="stat wideonly"><small>Pool</small><b id="poolstat">{trim(size, punit ? 2 : 0)} {punit ? base : quote}</b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
+            {mm?.open.borrow && mode === "MARGIN" && (
+                <>
+                    <div className="stat wideonly" id="marginbox"><small>Margin</small><b id="marginstat">{(mm.params.creation_margin_ppm / 1e6).toFixed(2)}</b></div>
+                    <div className="stat" id="ratebox"><small>Borrow rate</small><b id="ratestat">{pct(mm.debt[1].rate_ppm)} {quote} · {pct(mm.debt[0].rate_ppm)} {base}</b></div>
+                </>
+            )}
             <div id="live">
                 {stamp && !stamp.live ? (
                     <>
@@ -70,8 +77,12 @@ export function ChartPanel(props: {
     market: Market; book: Level[]; mode: ChartMode; setMode: (m: ChartMode) => void; interval: number; setInterval: (iv: number) => void;
     punit: number; setPunit: (u: number) => void; zoom: number; setZoom: (z: number) => void;
     marked: { order: Order; lend: boolean } | null;
+    /** The market's stage 2 side: the Rate chart is offered where borrowing is open. */
+    marketMargin: MarketMargin | null;
 }) {
-    const { market, mode, interval, punit, zoom } = props; // prettier-ignore
+    const { market, interval, punit, zoom } = props, mm = props.marketMargin, rated = !!mm?.open.borrow; // prettier-ignore
+    const mode: ChartMode = props.mode === "rate" && !rated ? "price" : props.mode;
+    const [rtok, setRtok] = useState(0);
     const page = usePage(), { hooks } = page; // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
     const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
@@ -82,12 +93,15 @@ export function ChartPanel(props: {
             {items.map(([v, text]) => <button key={v} aria-pressed={v === value} onClick={() => set(v as never)}>{text}</button>)}
         </div>
     ); // prettier-ignore
-    const modes: [string, string][] = [["price", "Price"], ["depth", "Depth"], ["pool", "Pool"]]; // prettier-ignore
+    const token = rtok ? market.base.id : market.quote.id;
+    const rates = useLive(`rate:${market.id}:${token}:${interval}`, mode === "rate" ? () => hooks.rate_history(market.id, token, interval, 300, null) : null);
+    const modes: [string, string][] = [["price", "Price"], ["depth", "Depth"], ...(rated ? ([["rate", "Rate"]] as [string, string][]) : []), ["pool", "Pool"]]; // prettier-ignore
     return (
         <section className="panel" id="chart">
             <div className="phead">
                 {seg("mode", modes, mode, props.setMode)}
                 {mode !== "depth" && seg("ivals", INTERVALS, interval, props.setInterval)}
+                {mode === "rate" && seg("rtok", [[0, quote], [1, base]], rtok, setRtok)}
                 {mode === "pool" && seg("punit", [[0, quote], [1, base]], punit, props.setPunit)}
                 {mode === "depth" && seg("zooms", [[0, "0.5%"], [1, "1%"], [2, "2%"], [3, "5%"], [4, "10%"], [5, "All"]], zoom, props.setZoom)}
             </div>
@@ -97,6 +111,7 @@ export function ChartPanel(props: {
                 {mode === "depth" && (
                     <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(Math.min(5, Math.max(0, zoom + d)))} marked={props.marked} preview={null} readInto={read} />
                 )}
+                {mode === "rate" && mm && rates && <RateChart points={rates} rule={{ floor: mm.params.rate_floor_ppm, ceiling: mm.params.rate_ceiling_ppm }} target={mm.params.util_target_ppm} interval={interval} readInto={read} />}
                 {mode === "pool" && points && <PoolChart market={market} points={points} interval={interval} now={hooks.now()} inBase={!!punit} readInto={read} />}
             </div>
         </section>
@@ -187,6 +202,7 @@ export function Details({ market, book, stamp, orders, marketMargin }: { market:
                   `a Margin order does not wait: its limit is the worst price of a take (place_limit with mode MARGIN), and what does not trade is returned`,
                   `stage 2 reads: market_margin, position, margin_quote, move_preview; and sends: transfer (to_margin, to_spot, withdraw_margin), deposit with target MARGIN, refresh_margin (credit)`,
                   ...(mm.open.exit_queue ? [`exit queue: ${mm.leaving} shares wait to leave the pool, ${mm.leaving_per_day} can leave a day, a slice at each clock step, pro rata; reads exit; exit_pool joins it (its "at least" is not read), claim_exit, cancel_exit`] : []),
+                  ...(mm.open.borrow ? [`borrowing: ${mm.debt.map((d) => `${d.borrowed} of ${d.pool} atoms of token ${d.token.id} borrowed (${d.utilisation_ppm} ppm, target ${d.target_ppm}, at most ${d.limit}), rate ${d.rate_ppm} ppm a year, next step at ${d.next_step}`).join("; ")}; a position is inside its line while collateral * 1,000,000 >= debt * (maintenance + fee + penalty); reads position, margin_quote, pay_back_quote, rate_history; sends pay_back; cover(market, max) is a keeper's tool and has no button here`] : []),
                   `parameters: creation margin ${mm.params.creation_margin_ppm} ppm, maintenance ${mm.params.maintenance_margin_ppm} ppm, debt limit ${mm.params.debt_limit_ppm} ppm of the pool, notice ${mm.params.notice_secs} s, exit ${mm.params.exit_rate_ppm} ppm of the shares per ${mm.params.exit_day} s; ${mm.params.all}`,
               ]
             : []),

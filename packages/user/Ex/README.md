@@ -59,11 +59,18 @@ part is open in the market shown (`market_margin(id).open`); a closed part
 draws nothing. The live adapter (`hooks-live.ts`) answers every part closed
 until the plugin has stage 2. The dummy builds the parts in the landing
 order, and one it has not built cannot be opened (`BUILT` in
-`hooks-dummy.ts`: margin and the exit queue so far). The mock page takes
-`?open=margin,exit_queue,borrow,lend` (every market) and
+`hooks-dummy.ts`: margin, the exit queue and borrowing so far). The mock
+page takes `?open=margin,exit_queue,borrow,lend` (every market) and
 `?open.<market id>=...` (one market), and `exMock.set_open(market, parts)`
 while it runs; with `?clock=still` time passes only when a walk says so
 (`exMock.elapse(seconds)`: a busy market, a clock step every ten minutes).
+Where borrowing is open `?show=position` and `?show=risk` give the sample
+person a position in BTC/USD (inside its limit; at risk), and
+`exMock.others_borrow(market, token, amount)` moves what the pool has lent.
+The dummy's borrowing is the rules in outline (the pool's own price as the
+reference price, one clock for every market, simple interest, the person's
+own position covered at a clock step): figures a view can be built on, not
+the service's arithmetic to the atom.
 
 The join holds the mock to the real services: every query text the plugin
 sends and every event's bytes are equal on both along a seeded stream. The

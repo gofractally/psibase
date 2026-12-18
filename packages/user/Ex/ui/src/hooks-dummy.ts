@@ -17,8 +17,8 @@
 // what the views need (who pays, what may move, what is refused), in whole
 // atoms. `stage2` alone: the Stop order type, and every built part open.
 import type {
-    Balance, Candle, Debt, Depth, Entry, ExHooks, Exit, Features, LendOrder, LendPreview, Level, Live, MarginQuote, Market, MarketId, MarketMargin, Mode,
-    MovePreview, Open, Order, OrderInput, Pair, ParsedPrice, PayBackQuote, Permission, Pocket, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity,
+    Balance, Candle, Debt, Depth, Entry, ExHooks, Exit, Features, LendOrder, LendPreview, Level, Live, MarginQuote, Market, MarketId, MarketMargin,
+    MovePreview, Open, Order, OrderInput, Pair, ParsedPrice, PayBackQuote, Permission, Pocket, Pool, PoolEntry, PoolPoint, Position, PositionSide, Ppm, Price, Quantity,
     Quote, RatePoint, Ratio, Receipt, Scheme, Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
@@ -29,7 +29,7 @@ import { type TakenOf, take } from "./lib/take";
 export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring";
 export type OpenPart = keyof Open;
 /** The parts of stage 2 this simulation has: one that is not here cannot be opened (the chain's `not built`). */
-export const BUILT: OpenPart[] = ["margin", "exit_queue"];
+export const BUILT: OpenPart[] = ["margin", "exit_queue", "borrow"];
 export type DummyOptions = {
     show?: Show;
     /** The Stop order type; and, alone, every built part of stage 2 open in every market. */
@@ -66,6 +66,8 @@ export type Dummy = ExHooks & {
     outside_deposit(market: MarketId, token: TokenId, amount: Quantity): void;
     /** Somebody else asks to leave a pool with so many shares: they wait in the same queue (tests and the walk). */
     others_exit(market: MarketId, shares: Quantity): void;
+    /** Somebody else borrows so much of a token from a market's pool (tests and the walk). */
+    others_borrow(market: MarketId, token: TokenId, amount: Quantity): void;
 };
 
 type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALANCES" | "ORDERS" | "POSITIONS" | "STOPS" | "EXITS" | "HISTORY" | "STAMP" | "SESSION" | "OPEN";
@@ -87,6 +89,9 @@ const MIN_DEBT_PPM = 100n, MIN_LEND_PPM = 1_000n; // prettier-ignore
 const CLOSED: Open = { margin: false, borrow: false, lend: false, exit_queue: false };
 /** After a quiet gap the exit queue is paid for at most this many seconds of it (actions-2.md P: `exit_gap_cap`). */
 const EXIT_GAP_CAP = 600;
+const YEAR = 31_536_000n;
+/** A position this far along the way to its line is "at risk" (the mock: within a twentieth of it). */
+const AT_RISK_PPM = 950_000;
 
 const B = (v: number): bigint => BigInt(Math.max(0, Math.round(v)));
 const N = (v: bigint): number => Number(v);
@@ -111,6 +116,7 @@ type M = {
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
     /** Fees taken since the pool's open points were last made. */ taken: Pair;
     queue: Queue;
+    /** Stage 2, borrowing: what everybody else owes the pool of each token, and when interest was last charged. */ lent: Pair; accrued_at: Time;
 }; // prettier-ignore
 
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
@@ -210,7 +216,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const markets = new Map<MarketId, M>();
     const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId): M => ({
         id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
-        taken: { base: 0n, quote: 0n }, queue: { mine: null, others: 0n, paid_at: 0, carry: 0n },
+        taken: { base: 0n, quote: 0n }, queue: { mine: null, others: 0n, paid_at: 0, carry: 0n }, lent: { base: 0n, quote: 0n }, accrued_at: 0,
     }); // prettier-ignore
     for (const id of [1, 2, 3, 4]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
@@ -250,6 +256,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     for (const m of markets.values()) if (openOf(m.id).exit_queue) Object.assign(m.queue, { others: m.T / 100n, paid_at: now() });
     // (the sample person has 8,000 USD in the Margin account of BTC/USD, where margin is open)
     if (show !== "signedout" && show !== "empty" && openOf(1).margin) acct(1).held.quote = 80_000_000n;
+    // (`position`, `risk`: where borrowing is open the sample person is long BTC there: holds 0.5 BTC, owes 20,833 USD, or 29,200)
+    if ((show === "position" || show === "risk") && openOf(1).borrow) Object.assign(acct(1), { held: { base: 50_000_000n, quote: 0n }, owed: { base: 0n, quote: show === "risk" ? 292_000_000n : 208_330_000n } });
     let orders: Ord[] = [];
     let stops: Stop[] = [];
     const entries: Ent[] = []; // newest first
@@ -334,8 +342,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         return true;
     }
     /** A clock step of every market. (The service steps the market an action names; here an applied action steps them all.) */
-    const clockAll = (): boolean => [...markets.values()].map((m) => slice(m)).some(Boolean);
-    const SLICED: Part[] = ["MARKETS", "POOL", "BALANCES", "EXITS"];
+    const clockAll = (): boolean => [...markets.values()].map((m) => [slice(m), accrue(m), coverMine(m)].some(Boolean)).some(Boolean);
+    const SLICED: Part[] = ["MARKETS", "POOL", "BALANCES", "EXITS", "POSITIONS", "RATE"];
     /** Shares join a market's queue: an empty queue starts its clock then. */
     function joinQueue(m: M): Queue {
         slice(m);
@@ -443,11 +451,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }
         return rows;
     }
-    /** The Margin account pays out of what it holds. (Borrowing is not built here: what it does not hold it cannot pay.) */
-    const marginPays = (m: M, token: TokenId, amount: bigint) => {
-        const k = leg(m, token);
-        if (k) acct(m.id).held[k] -= amount;
-    };
     /** The Margin account receives: what is owed of that token is paid back first (actions-2.md M2). */
     const marginGets = (m: M, token: TokenId, amount: bigint) => {
         const k = leg(m, token), a = acct(m.id); // prettier-ignore
@@ -456,20 +459,156 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         a.owed[k] -= back;
         a.held[k] += amount - back;
     };
-    const pays = (m: M, mode: Mode, token: TokenId, amount: bigint) => (mode === "MARGIN" ? marginPays(m, token, amount) : add(spot, token, -amount));
-    const gets = (m: M, mode: Mode, token: TokenId, amount: bigint) => (mode === "MARGIN" ? marginGets(m, token, amount) : add(spot, token, amount));
     /** A base amount in quote at the reference price: here the pool's own price (the service's is its slow average). */
     const inQuote = (m: M, p: Pair): bigint => p.quote + (m.X > 0n ? (p.base * m.Y) / m.X : 0n);
+
+    // ---- stage 2: borrowing (2c, 2d), in outline
+    const NOTHING: Pair = { base: 0n, quote: 0n };
+    /** Where borrowing is open others owe the pool already: about the rule's target of each reserve. */
+    function seedDebt(m: M) {
+        if (!openOf(m.id).borrow || m.accrued_at) return;
+        const u = (token: TokenId) => BigInt(rates(m.id, token, 3600, 1)[0]?.utilisation ?? 0);
+        Object.assign(m, { lent: { base: (m.X * u(m.base)) / PPM, quote: (m.Y * u(m.quote)) / PPM }, accrued_at: now() });
+    }
+    for (const m of markets.values()) seedDebt(m);
+    const rateNow = (m: M, k: "base" | "quote"): Ppm => (openOf(m.id).borrow ? (rates(m.id, k === "base" ? m.base : m.quote, 3600, 1)[0]?.rate ?? 0) : 0);
+    /** The line's factor (M3): the maintenance margin, the fee and the penalty together, ppm. */
+    const lineFactor = (m: M) => BigInt(PARAMS.maintenance_margin_ppm + m.fee + PARAMS.penalty_ppm);
+    type Figures = { side: PositionSide; ratio: Ppm | null; to: Ppm | null; line: Ratio | null; risk: boolean; inside: boolean; created: boolean; room: bigint };
+    /**
+     * A Margin account's figures at a pool's price (here the reference price). An account owes one token and its
+     * collateral is the other (M2: it never holds what it owes): LONG owes quote and holds base, SHORT the reverse.
+     * `inside`: the line (M3), collateral * PPM >= debt * FF at that price. `created`: the creation test (M4 a), the same
+     * with the creation margin. `room`: how far inside the line, in quote atoms times the pool's base atoms times PPM.
+     */
+    function figures(m: M, pool: Pair, held: Pair, owed: Pair): Figures {
+        const c = held.quote * pool.base + held.base * pool.quote, d = owed.quote * pool.base + owed.base * pool.quote, ff = lineFactor(m); // prettier-ignore
+        if (d <= 0n) return { side: "NONE", ratio: null, to: null, line: null, risk: false, inside: true, created: true, room: c * PPM };
+        const ratio = c > 0n ? Number((d * PPM) / c) : 99 * 1_000_000, to = c > 0n ? Number((d * ff) / c) : 99 * 1_000_000; // prettier-ignore
+        // the price at which collateral * PPM = debt * FF
+        const up = owed.quote * ff - held.quote * PPM, down = held.base * PPM - owed.base * ff; // prettier-ignore
+        const line = up > 0n && down > 0n ? { quote: up, base: down } : up < 0n && down < 0n ? { quote: -up, base: -down } : null;
+        return { side: owed.quote > 0n ? "LONG" : "SHORT", ratio, to, line, risk: to >= AT_RISK_PPM, inside: c * PPM >= d * ff, created: c * PPM >= d * BigInt(PARAMS.creation_margin_ppm), room: c * PPM - d * ff };
+    }
+    const poolNow = (m: M): Pair => ({ base: m.X, quote: m.Y });
+    /** The most of a token that may leave the Margin account: all of it when nothing is owed, else what keeps it inside the line. */
+    function freeOf(m: M, held: Pair, owed: Pair, k: "base" | "quote"): bigint {
+        const f = figures(m, poolNow(m), held, owed), worth = (k === "base" ? m.Y : m.X) * PPM; // prettier-ignore
+        if (f.side === "NONE") return held[k];
+        return f.room <= 0n || worth <= 0n ? 0n : min(held[k], f.room / worth);
+    }
     /** The position card of one market; null: no Margin account there (or margin is not open). */
     function positionOf(id: MarketId): Position | null {
         const m = markets.get(id), a = accts.get(id); // prettier-ignore
         if (!user || !m || !a || !openOf(id).margin) return null;
+        const f = figures(m, poolNow(m), a.held, a.owed);
         return {
-            market: id, side: "NONE", holding: { ...a.held }, borrowed: { ...a.owed }, collateral_value: inQuote(m, a.held), borrowed_value: inQuote(m, a.owed),
-            ratio_ppm: null, limit_ppm: Number((PPM * PPM) / BigInt(PARAMS.creation_margin_ppm)), to_limit_ppm: null, line: null, at_risk: false, entry: null, rate_ppm: null,
-            // with nothing owed, all that is held may leave
-            free: { ...a.held }, uncounted: { ...a.uncounted },
+            market: id, side: f.side, holding: { ...a.held }, borrowed: { ...a.owed }, collateral_value: inQuote(m, a.held), borrowed_value: inQuote(m, a.owed),
+            ratio_ppm: f.ratio, limit_ppm: Number((PPM * PPM) / BigInt(PARAMS.creation_margin_ppm)), to_limit_ppm: f.to, line: f.line, at_risk: f.risk, entry: null,
+            rate_ppm: f.side === "NONE" ? null : rateNow(m, f.side === "LONG" ? "quote" : "base"),
+            free: { base: freeOf(m, a.held, a.owed, "base"), quote: freeOf(m, a.held, a.owed, "quote") }, uncounted: { ...a.uncounted },
         }; // prettier-ignore
+    }
+    type After = { held: Pair; owed: Pair; borrow: bigint; repay: bigint; refused: string | null };
+    /**
+     * What a Margin order's legs do to the account (9m, steps 3 to 5): what it cannot pay is BORROWED, what it receives
+     * pays back first; then the test, with the pool as the order leaves it: the creation test when more is owed than
+     * before (M4), the line otherwise (M3).
+     */
+    function marginAfter(m: M, buy: boolean, q: Quote, pool: Pair): After {
+        const a = accts.get(m.id), held = { ...(a?.held ?? NOTHING) }, owed = { ...(a?.owed ?? NOTHING) }; // prettier-ignore
+        const p = buy ? "quote" : "base", g = buy ? "base" : "quote", pay = (buy ? q.quote : q.base) + q.fee, got = buy ? q.base : q.quote; // prettier-ignore
+        const borrow = pay > held[p] ? pay - held[p] : 0n;
+        held[p] -= pay - borrow;
+        owed[p] += borrow;
+        const repay = min(owed[g], got);
+        owed[g] -= repay;
+        held[g] += got - repay;
+        const f = figures(m, pool, held, owed), reserve = pool[p]; // prettier-ignore
+        let refused: string | null = null;
+        if (borrow > 0n) {
+            if (!openOf(m.id).borrow) refused = "borrowing not open";
+            else if (!f.created) refused = "over the margin limit";
+            else if ((m.lent[p] + owed[p]) * PPM > BigInt(PARAMS.debt_limit_ppm) * reserve) refused = "over the debt limit";
+            else if (owed[p] * PPM < reserve * MIN_DEBT_PPM) refused = "debt too small";
+        } else if (!f.inside) refused = "over the margin limit";
+        return { held, owed, borrow, repay, refused };
+    }
+    /** The account after a move of `amount` of one of its tokens in or out (in: what is owed of it is paid back first). */
+    function movedAcct(m: M, k: "base" | "quote", amount: bigint, into: boolean): { held: Pair; owed: Pair } {
+        const a = accts.get(m.id), held = { ...(a?.held ?? NOTHING) }, owed = { ...(a?.owed ?? NOTHING) }; // prettier-ignore
+        if (into) {
+            const back = min(owed[k], amount);
+            owed[k] -= back;
+            held[k] += amount - back;
+        } else held[k] -= amount;
+        return { held, owed };
+    }
+    /** Interest is charged at a clock step: what is owed grows at the token's rate for the time gone. */
+    function accrue(m: M): boolean {
+        const at = now(), dt = BigInt(Math.max(0, at - m.accrued_at)), a = accts.get(m.id); // prettier-ignore
+        if (!openOf(m.id).borrow || dt <= 0n) return false;
+        m.accrued_at = at;
+        let any = false;
+        for (const k of ["base", "quote"] as const) {
+            const rate = BigInt(rateNow(m, k)), more = (v: bigint) => (v * rate * dt + YEAR * PPM - 1n) / (YEAR * PPM); // prettier-ignore
+            m.lent[k] += more(m.lent[k]);
+            if (a && a.owed[k] > 0n) { a.owed[k] += more(a.owed[k]); any = true; } // prettier-ignore
+        }
+        return any;
+    }
+    /**
+     * A position outside its line is COVERED at a clock step (rule 14, in outline): collateral is sold for all that is
+     * owed at the pool's price, with the fee and the penalty on top. One line of the history, at its price.
+     */
+    function coverMine(m: M): boolean {
+        const a = accts.get(m.id);
+        if (!a || !openOf(m.id).borrow || figures(m, poolNow(m), a.held, a.owed).inside) return false;
+        const long = a.owed.quote > 0n, t = long ? "quote" : "base", c = long ? "base" : "quote", owes = a.owed[t]; // prettier-ignore
+        const plain = long ? (owes * m.X + m.Y - 1n) / m.Y : (owes * m.Y + m.X - 1n) / m.X;
+        const cost = min(a.held[c], (plain * (PPM + BigInt(PARAMS.penalty_ppm + m.fee)) + PPM - 1n) / PPM);
+        a.held[c] -= cost;
+        a.owed[t] = 0n;
+        const deal = { base: long ? cost : owes, quote: long ? owes : cost };
+        // (as a pay back's line: what was paid back, and the sale that paid it)
+        log("COVER", { market: m.id, side: long ? "SELL" : "BUY", token: long ? m.quote : m.base, amount: owes, incoming: false, ...deal, avg: { ...deal } });
+        return true;
+    }
+    type PayBack = { q: PayBackQuote; t: TakenOf<Lv> | null; after: { held: Pair; owed: Pair } | null; side: Side };
+    /**
+     * PAY BACK (rule 15): collateral is sold now, inside the worst price, for `amount` of what is owed (null: all of it).
+     * No margin test: it only lowers what is owed. What the sale raises beyond it stays in the account.
+     */
+    function payBackPlan(market: MarketId, amount: Quantity | null, worst: Ratio): PayBack {
+        const m = markets.get(market), a = accts.get(market); // prettier-ignore
+        const q: PayBackQuote = { base: 0n, quote: 0n, fee: 0n, avg: null, repay: 0n, ratio_after_ppm: null, line_after: null, refused: null };
+        const no = (refused: string): PayBack => ({ q: { ...q, refused }, t: null, after: null, side: "SELL" });
+        if (!m) return no("no market");
+        if (!openOf(market).margin) return no("margin not open");
+        if (worst.quote <= 0n || worst.base <= 0n) return no("bad price");
+        const long = !!a && a.owed.quote > 0n, owes = a ? (long ? a.owed.quote : a.owed.base) : 0n; // prettier-ignore
+        if (!a || owes <= 0n) return no("nothing owed");
+        const want = amount === null || amount <= 0n ? owes : min(amount, owes), side: Side = long ? "SELL" : "BUY", pool = poolNow(m), book = long ? m.bids : m.asks; // prettier-ignore
+        // LONG: base is sold for `want` of quote: the least base whose sale raises it (all that is held, if that is not enough)
+        const sell = (b: bigint) => take(pool, book, "SELL", b, worst, MAX_LEVELS, m.fee);
+        let t: TakenOf<Lv>;
+        if (long) {
+            let lo = 0n, hi = (a.held.base * PPM) / (PPM + BigInt(m.fee)); // prettier-ignore
+            if (sell(hi).quote >= want) {
+                while (lo < hi) { const mid = (lo + hi) / 2n; if (sell(mid).quote >= want) hi = mid; else lo = mid + 1n; } // prettier-ignore
+            }
+            t = sell(hi);
+        } else t = take(pool, book, "BUY", want, worst, MAX_LEVELS, m.fee);
+        if (t.base <= 0n) return no("nothing done");
+        const paid = (long ? t.base : t.quote) + t.fee, raised = long ? t.quote : t.base; // prettier-ignore
+        if (paid > (long ? a.held.base : a.held.quote)) return no("insufficient funds");
+        const repay = min(raised, owes), held = { ...a.held }, owed = { ...a.owed }; // prettier-ignore
+        const c = long ? "base" : "quote", d = long ? "quote" : "base"; // prettier-ignore
+        held[c] -= paid;
+        owed[d] -= repay;
+        held[d] += raised - repay;
+        const f = figures(m, t.pool, held, owed);
+        return { q: { base: t.base, quote: t.quote, fee: t.fee, avg: { quote: t.quote, base: t.base }, repay, ratio_after_ppm: f.ratio, line_after: f.line, refused: null }, t, after: { held, owed }, side };
     }
     /**
      * A MOVE between pockets (actions-2.md rule 12), checked in the service's order. Returns the refusal, or null and
@@ -486,7 +625,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (amount <= 0n) return "zero amount";
         const source = from === "SPOT" ? get(spot, token) : from === "WALLET" ? get(wallet, token) : (accts.get(market)?.held[k] ?? 0n);
         if (source < amount) return "insufficient funds";
-        // (out of Margin: all that is held may leave while nothing is owed, and nothing can be owed until borrowing is built)
+        // out of Margin: after it the account owes nothing or is inside its line
+        if (from === "MARGIN") {
+            const after = movedAcct(m, k, amount, false);
+            if (!figures(m, poolNow(m), after.held, after.owed).inside) return "over the margin limit";
+        }
         if (!apply) return null;
         if (from === "MARGIN") acct(market).held[k] -= amount;
         else add(from === "SPOT" ? spot : wallet, token, -amount);
@@ -613,7 +756,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     }
 
     // ------------------------------------------------------ what an order does
-    type Plan = { q: Quote; t: TakenOf<Lv> | null; g: Price | null };
+    type Plan = { q: Quote; t: TakenOf<Lv> | null; g: Price | null; after?: After | null };
     /**
      * `atLeast` null: a limit order. IN MARGIN NOTHING WAITS (actions-2.md 9m, STAGES-2.md D17): the limit is the worst
      * price of a take, what does not trade now is returned, and the Margin account of the market pays and receives.
@@ -663,16 +806,20 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const offered = q.rests > 0n && q.rests_at ? (buy ? quoteCeil(q.rests, q.rests_at) : q.rests) : 0n;
         if (!mg && user && get(spot, buy ? m.quote : m.base) < (buy ? q.quote : q.base) + q.fee + offered) refuse("insufficient funds");
         if (atLeast === null && orders.length >= MAX_ORDERS && q.rests > 0n) refuse("too many orders");
-        // The Margin account pays what the legs take, fee included. What it does not hold it would have to borrow.
-        if (mg && user && (buy ? q.quote : q.base) + q.fee > (accts.get(m.id)?.held[buy ? "quote" : "base"] ?? 0n)) refuse("borrowing not open");
-        return { q, t, g };
+        // The Margin account pays what the legs take, fee included: what it does not hold is borrowed, and the account is tested.
+        const after = mg && user && q.base > 0n ? marginAfter(m, buy, q, t?.pool ?? pool) : null;
+        if (after?.refused) refuse(after.refused);
+        return { q, t, g, after };
     }
     /** A Margin order before it is sent: `plan`'s answer in the fields the form draws (plugin-2.schema, operation 19). */
     function marginPlan(order: OrderInput, atLeast: Quantity | null): MarginQuote {
-        const { q, t } = plan({ ...order, mode: "MARGIN" }, atLeast);
+        const { q, t, after } = plan({ ...order, mode: "MARGIN" }, atLeast);
+        const m = markets.get(order.market), a = accts.get(order.market); // prettier-ignore
+        // the account after the order (as it is, when nothing would trade)
+        const f = m && user && (after || a) ? figures(m, t?.pool ?? poolNow(m), (after ?? a)!.held, (after ?? a)!.owed) : null;
         return {
-            base: q.base, quote: q.quote, fee: q.fee, avg: q.base > 0n ? { quote: q.quote, base: q.base } : null, at_most: q.at_most, borrow: 0n, repay: 0n,
-            ratio_after_ppm: null, line_after: null, covers: 0, stopped: t?.ended === "levels" ? 1 : 0, returned: q.returned, refused: q.refused,
+            base: q.base, quote: q.quote, fee: q.fee, avg: q.base > 0n ? { quote: q.quote, base: q.base } : null, at_most: q.at_most, borrow: m && openOf(m.id).borrow ? (after?.borrow ?? 0n) : 0n, repay: after?.repay ?? 0n,
+            ratio_after_ppm: f?.ratio ?? null, line_after: f?.line ?? null, covers: 0, stopped: t?.ended === "levels" ? 1 : 0, returned: q.returned, refused: q.refused,
         }; // prettier-ignore
     }
     /** What a trade does to the picture: the pool, the book, the tape, the candles; and the person's own orders at the levels it took from. */
@@ -707,13 +854,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const ALL: Part[] = ["MARKETS", "BOOK", "TRADES", "CANDLES", "POOL", "BALANCES", "ORDERS", "POSITIONS"];
 
     function place(order: OrderInput, atLeast: Quantity | null): string | void {
-        const { q, t, g } = plan(order, atLeast);
+        const { q, t, g, after } = plan(order, atLeast);
         if (q.refused) return q.refused;
         const m = M_(order.market), buy = order.side === "BUY"; // prettier-ignore
         const traded = !!t && t.base > 0n;
         if (t && traded) {
-            pays(m, order.mode, buy ? m.quote : m.base, (buy ? q.quote : q.base) + q.fee);
-            gets(m, order.mode, buy ? m.base : m.quote, buy ? q.base : q.quote);
+            // (the Margin account of the market pays and receives, borrowing and paying back as worked out; else Spot)
+            if (order.mode === "MARGIN" && after) Object.assign(acct(m.id), { held: after.held, owed: after.owed });
+            else {
+                add(spot, buy ? m.quote : m.base, -((buy ? q.quote : q.base) + q.fee));
+                add(spot, buy ? m.base : m.quote, buy ? q.base : q.quote);
+            }
             applyTake(m, order.side, t);
         }
         let rest: Ord | null = null;
@@ -819,13 +970,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const m = markets.get(id);
         if (!m) return null;
         const o = openOf(id), t = now(), speed = BigInt(PARAMS.speed_ppm); // prettier-ignore
-        const debt = (token: TokenId, reserve: bigint): Debt => ({
-            token: tok(token), borrowed: 0n, pool: reserve, utilisation_ppm: 0, target_ppm: PARAMS.util_target_ppm, limit: (reserve * BigInt(PARAMS.debt_limit_ppm)) / PPM,
-            rate_ppm: 0, next_step: t - (t % PARAMS.rate_period) + PARAMS.rate_period, climbing: false, earning_threshold: null, earning_to: null,
-            minimum_borrow: (reserve * MIN_DEBT_PPM + PPM - 1n) / PPM, minimum_lend: (reserve * MIN_LEND_PPM + PPM - 1n) / PPM,
-        }); // prettier-ignore
+        const debt = (k: "base" | "quote", reserve: bigint): Debt => {
+            // all that is owed the pool of this token: everybody else's and the person's
+            const borrowed = o.borrow ? m.lent[k] + (accts.get(id)?.owed[k] ?? 0n) : 0n, used = reserve > 0n ? Number((borrowed * PPM) / reserve) : 0; // prettier-ignore
+            return {
+                token: tok(k === "base" ? m.base : m.quote), borrowed, pool: reserve, utilisation_ppm: used, target_ppm: PARAMS.util_target_ppm, limit: (reserve * BigInt(PARAMS.debt_limit_ppm)) / PPM,
+                rate_ppm: rateNow(m, k), next_step: t - (t % PARAMS.rate_period) + PARAMS.rate_period, climbing: used > PARAMS.util_target_ppm, earning_threshold: null, earning_to: null,
+                minimum_borrow: (reserve * MIN_DEBT_PPM + PPM - 1n) / PPM, minimum_lend: (reserve * MIN_LEND_PPM + PPM - 1n) / PPM,
+            }; // prettier-ignore
+        };
         return {
-            id, open: { ...o }, params: { ...PARAMS, all: `min_debt_ppm ${MIN_DEBT_PPM}, min_lend_ppm ${MIN_LEND_PPM}` }, debt: [debt(m.base, m.X), debt(m.quote, m.Y)],
+            id, open: { ...o }, params: { ...PARAMS, all: `min_debt_ppm ${MIN_DEBT_PPM}, min_lend_ppm ${MIN_LEND_PPM}` }, debt: [debt("base", m.X), debt("quote", m.Y)],
             // the pool does not trade further than `speed_ppm` either side of the reference price
             clock: { reference: { quote: m.Y, base: m.X }, band_low: o.margin ? { quote: m.Y * (PPM - speed), base: m.X * PPM } : null, band_high: o.margin ? { quote: m.Y * (PPM + speed), base: m.X * PPM } : null, time: t },
             leaving: o.exit_queue ? (m.queue.mine?.waiting ?? 0n) + m.queue.others : 0n, leaving_per_day: (m.T * BigInt(PARAMS.exit_rate_ppm)) / PPM,
@@ -1052,6 +1207,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         set_open(market, parts) {
             if (!markets.has(market)) return;
             opens.set(market, openSet(parts));
+            seedDebt(M_(market));
             changed("OPEN", "MARKETS", "BALANCES", "ORDERS", "POSITIONS", "EXITS", "RATE", "BOOK");
         },
         outside_deposit(market, token, amount) {
@@ -1066,6 +1222,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             joinQueue(m).others += shares;
             others("EXITS", "MARKETS", "POOL");
         },
+        others_borrow(market, token, amount) {
+            const m = markets.get(market), k = m ? leg(m, token) : null; // prettier-ignore
+            if (!m || !k || amount <= 0n || !openOf(market).borrow) return;
+            m.lent[k] += amount;
+            others("MARKETS", "RATE", "POSITIONS");
+        },
         market_margin: (id) => open<MarketMargin | null>(["OPEN", "MARKETS", "POOL", "RATE", "EXITS"], () => marginOf(id)),
         position: (market) => open<Position | null>(["OPEN", "POSITIONS", "BALANCES", "POOL", "SESSION"], () => positionOf(market)),
         positions: open<Position[]>(["OPEN", "POSITIONS", "BALANCES", "POOL", "SESSION"], () => [...accts.keys()].map(positionOf).filter((p): p is Position => !!p && p.borrowed_value > 0n).slice(0, 100)),
@@ -1073,7 +1235,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         move_preview: (market, token, from, to, amount) => open<MovePreview>(["OPEN", "BALANCES", "POSITIONS", "POOL", "SESSION"], () => {
             // (before an amount is typed: only what would refuse ANY amount is said; how much there is, is `max`)
             const no = from === "WALLET" ? "bad params" : move(market, token, amount ?? 1n, from, to, false);
-            return { max: no === null || no === "insufficient funds" || no === "zero amount" ? movable(market, token, from) : 0n, ratio_after_ppm: null, line_after: null, refused: amount === null && no === "insufficient funds" ? null : no };
+            const m = markets.get(market), k = m ? leg(m, token) : null, to_ = to === "MARGIN"; // prettier-ignore
+            // the account after the move, when it can be made
+            const after = m && k && user && amount !== null && no === null && (to_ || from === "MARGIN") ? movedAcct(m, k, amount, to_) : null;
+            const f = m && after ? figures(m, poolNow(m), after.held, after.owed) : null;
+            const max = no === null || no === "insufficient funds" || no === "zero amount" || no === "over the margin limit" ? movable(market, token, from) : 0n;
+            return { max, ratio_after_ppm: f?.ratio ?? null, line_after: f?.line ?? null, refused: amount === null && (no === "insufficient funds" || no === "over the margin limit") ? null : no };
         }), // prettier-ignore
         transfer: (market, token, amount, from, to) => send(delay, () => (from === "WALLET" ? "bad params" : move(market, token, amount, from, to, true)) ?? undefined, ...MOVED),
         refresh_margin: (market) => send(delay, () => {
@@ -1115,13 +1282,21 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             add(spot, m.share, back);
             if (back > 0n) log("EXIT", { market, token: m.share, amount: back, incoming: true });
         }, ...SLICED), // prettier-ignore
+        // ---- borrowing: what is owed is paid back by selling collateral; a keeper's cover
+        pay_back_quote: (market, amount, worst) => open<PayBackQuote>(["OPEN", "POOL", "BOOK", "BALANCES", "POSITIONS", "SESSION"], () => payBackPlan(market, amount, worst).q),
+        pay_back: (market, amount, worst) => send(delay, () => {
+            const { q, t, after, side } = payBackPlan(market, amount, worst), m = M_(market); // prettier-ignore
+            if (q.refused || !t || !after) return q.refused ?? "nothing done";
+            Object.assign(acct(market), after);
+            applyTake(m, side, t);
+            log("REPAY", { market, side, token: side === "SELL" ? m.quote : m.base, amount: q.repay, incoming: false, base: q.base, quote: q.quote, fee: q.fee, avg: q.avg });
+        }, ...ALL), // prettier-ignore
+        // (nobody else's position is in this picture, and the person's own is covered by the clock step that finds it outside)
+        cover: (market) => send(delay, () => (!markets.has(market) ? "no market" : !openOf(market).borrow ? "not open" : "nothing to cover")),
         // ---- parts not built here yet: they are closed, and answer as closed parts do
         depth: () => open<Depth>([], () => ({ bids: [], asks: [], threshold_bid: null, threshold_ask: null, mine: [] })),
         lending: () => open<LendOrder[]>([], () => []),
-        pay_back_quote: () => open<PayBackQuote>([], () => ({ base: 0n, quote: 0n, fee: 0n, avg: null, repay: 0n, ratio_after_ppm: null, line_after: null, refused: "borrowing not open" })),
         lend_preview: () => open<LendPreview>([], () => ({ earning: false, threshold: null, free: true, notice_ends: null, refused: "lending not open" })),
-        pay_back: () => refusedAs("borrowing not open"),
-        cover: () => refusedAs("not open"),
         move_lending_order: () => refusedAs("lending not open"),
         give_notice: () => refusedAs("lending not open"),
         set_notice_plan: () => refusedAs("lending not open"),
