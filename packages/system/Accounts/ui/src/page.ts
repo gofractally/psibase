@@ -79,7 +79,7 @@ export const cleanName = (typed: string): string =>
         .replace(/[^a-z0-9-]/g, "")
         // A name begins with a letter.
         .replace(/^[^a-z]+/, "")
-        .slice(0, 18);
+        .slice(0, 24);
 /** A whole number, whatever was typed. NaN: nothing. */
 const cleanNumber = (typed: string): string => typed.replace(/\D/g, "").slice(0, 3);
 /** How long until something, for a person: "2 days 4 hours", "5 hours", "12 minutes". */

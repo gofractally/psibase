@@ -163,7 +163,7 @@ export interface RolesHooks {
 // ---------------------------------------------------------------------
 // THE CHAIN'S ANSWERS.
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no

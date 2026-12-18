@@ -54,7 +54,7 @@ export type SignOutDoors = {
     arrived(app: string, account?: string): void;
 };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 
 /**
  * The record with `app` marked as left ("": the visitor logged out of it; device.ts `rememberChoice`) and, given

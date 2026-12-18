@@ -1188,7 +1188,7 @@ describe("the words", () => {
     });
 
     it("a name is put right as it is typed; a time left is said in days and hours", () => {
-        expect([cleanName("Alice"), cleanName(" @Bob_Smith "), cleanName("d.a.v.e!"), cleanName("42-Acme 7"), cleanName("a".repeat(30))]).toEqual(["alice", "bob-smith", "dave", "acme7", "a".repeat(18)]);
+        expect([cleanName("Alice"), cleanName(" @Bob_Smith "), cleanName("d.a.v.e!"), cleanName("42-Acme 7"), cleanName("a".repeat(30))]).toEqual(["alice", "bob-smith", "dave", "acme7", "a".repeat(24)]);
         expect([timeLeft(2 * 86_400 + 4 * 3600 + 5), timeLeft(86_400), timeLeft(5 * 3600 + 59), timeLeft(3600), timeLeft(12 * 60), timeLeft(59)]).toEqual(["2 days 4 hours", "1 day", "5 hours", "1 hour", "12 minutes", "less than a minute"]);
     });
 
