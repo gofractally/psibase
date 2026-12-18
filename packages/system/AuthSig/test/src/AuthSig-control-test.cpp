@@ -8,6 +8,7 @@
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
@@ -1326,6 +1327,62 @@ TEST_CASE("auth-sig: the active key cannot reach a control action through anothe
       REQUIRE(f.push(staged.accept(id, txid), f.active).succeeded());
       REQUIRE(f.push(f.as.pause(), f.owner).succeeded());
       CHECK(f.push({byOther.execute(id, txid)}, {}).failed(""));
+   }
+}
+
+// An account owned through auth-delg by an account under auth-sig: that is
+// how a package and an app make their service accounts. The control rule is
+// the owning account's: what alice's active key may not do as alice, it may
+// not do as an account alice owns, by whichever road
+// (gofractally/psibase#2666).
+TEST_CASE("auth-sig: the active key cannot change the auth service of an account it owns "
+          "through auth-delg")
+{
+   Fixture f;
+   auto    app = AccountNumber{"ownedapp"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<Accounts>        asApp{app, Accounts::service};
+   transactor<StagedTxService> staged{f.alice, StagedTxService::service};
+   auto authOfApp = [&]
+   { return f.t.from(f.other).to<Accounts>().getAuthOf(app).returnVal(); };
+   auto leave = asApp.setAuthServ(AuthAny::service);
+
+   SECTION("sent as the owned account: the owner key, not the active key")
+   {
+      CHECK(f.push(leave, f.active).failed(denied));
+      CHECK(authOfApp() == AuthDelegate::service);
+      CHECK(f.push(leave, f.owner).succeeded());
+      CHECK(authOfApp() == AuthAny::service);
+   }
+   // (Issue 2666, the staged road: the check below fails at d0cc2ccd7c.
+   // staged-tx asks auth-delg, which finds alice among the accepters;
+   // auth-sig is not asked whether alice's acceptance is enough for this
+   // action.)
+   SECTION("staged by the owning account with the active key: not run")
+   {
+      f.t.startBlock();
+      auto proposed = f.t.from(f.alice)
+                          .with({f.active.pair()})
+                          .to<StagedTxService>()
+                          .propose(std::vector<Action>{leave}, true);
+      // Staged, perhaps, but never executed
+      CHECK(authOfApp() == AuthDelegate::service);
+      if (proposed.succeeded() && authOfApp() == AuthDelegate::service)
+      {
+         // Accepting it again and asking for it to run change nothing.
+         auto id   = proposed.returnVal();
+         auto txid = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+         (void)f.push(staged.accept(id, txid), f.active);
+         (void)f.push(staged.execute(id, txid), f.active);
+         CHECK(authOfApp() == AuthDelegate::service);
+      }
+   }
+   SECTION("an ordinary action of the owned account, staged with the active key, runs")
+   {
+      REQUIRE(f.push(staged.propose(std::vector<Action>{f.nop(app)}, true), f.active).succeeded());
    }
 }
 
