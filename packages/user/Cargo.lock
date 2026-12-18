@@ -5265,6 +5265,7 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "roles-core",
  "serde",
  "serde_json",
 ]
@@ -5285,6 +5286,14 @@ dependencies = [
  "psio",
  "roles-client-api",
  "serde_json",
+]
+
+[[package]]
+name = "roles-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-system-workspace-hack",
 ]
 
 [[package]]
