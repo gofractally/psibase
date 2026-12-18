@@ -98,19 +98,20 @@ fn asked_and_refused(w: &mut World) {
 }
 
 /// Where the real query service and the mock part, and what is said there.
-const EXPECTED: [(&str, &str); 4] = [
-    // `known`: the service answers whether `after` IS a record of the tape
-    // (false for 0 and for the plugin's own mark, a block's last seq); the
-    // mock answers whether nothing after it left the tape. The plugin does
-    // not read `known`. Contract list (16) settles it (in flight elsewhere).
-    ("tradesAfter 0.public.tradesAfter.known", "the service says false, the other true"),
-    ("tradesAfter a block's end.public.tradesAfter.known", "the service says false, the other true"),
+const EXPECTED: [(&str, &str); 2] = [
     // `me.transfers` is not built on this tree's token service: the real
     // one says so, the mock answers from its own log. The history walk is
     // therefore tested on the mock only.
     ("transfers: answered or refused", "not built: the token service's range read of transfers"),
     ("transfers before: answered or refused", "not built: the token service's range read of transfers"),
 ];
+
+/// The mock keeps the tape the index keeps: its ring's length is a hand
+/// copy in a crate that does not link the index (red when either changes).
+#[test]
+fn the_mocks_tape_is_as_long_as_the_index_ring() {
+    assert_eq!(ex_mock_backends::ex::TAPE_KEPT, ex_pkg::ex_index::tape::TAPE);
+}
 
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn every_query_the_plugin_sends_is_answered_by_the_service_as_by_the_mock(chain: Chain) -> Result<(), Error> {
