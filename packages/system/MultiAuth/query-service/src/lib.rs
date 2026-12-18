@@ -15,9 +15,9 @@
 //! - `proposalsOf`, `readyOf`, `proposal`, `history`: a member of the account (any
 //!   level: a viewer sees what the account sees) and the account.
 //! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
-//!   `sendOutcome`, `sharedOf`, `offersTo`: the person about itself.
-//!   (`offersTo` says the members of an account to a person who is
-//!   offered membership of it and is no member yet: who they would join.)
+//!   `sendOutcome`, `sharedOf`, `invitesTo`: the person about itself.
+//!   (`invitesTo` says the members of an account to a person who is
+//!   invited to it and is no member yet: who they would join.)
 //!
 //! - `working(account, hash)`: anybody who is signed
 //!   in. The asker already knows the exact action; it is told a state
@@ -133,19 +133,19 @@ mod service {
         methods: Vec<SharedMethod>,
     }
 
-    /// Membership an account has offered and that is not accepted yet
+    /// An invite of an account that is not accepted yet
     /// (`sharedOf`): the person is no member.
     #[derive(Debug, Clone, psio::GraphqlObject)]
-    struct SharedOffer {
+    struct SharedInvite {
         person: AccountNumber,
         /// 1 view, 2 propose, 3 approve.
         level: u32,
         by: AccountNumber,
     }
 
-    /// Membership offered to the person (`offersTo`).
+    /// Invites to the person (`invitesTo`).
     #[derive(Debug, Clone, psio::GraphqlObject)]
-    struct OfferView {
+    struct InviteView {
         account: AccountNumber,
         by: AccountNumber,
         /// 1 view, 2 propose, 3 approve.
@@ -168,8 +168,8 @@ mod service {
         control: u32,
         public: bool,
         proposals: Vec<SharedProposal>,
-        /// Membership offered and not accepted yet.
-        offers: Vec<SharedOffer>,
+        /// Invites made and not accepted yet.
+        invites: Vec<SharedInvite>,
     }
 
     #[derive(Debug, Clone, psio::GraphqlObject)]
@@ -691,12 +691,12 @@ mod service {
                         needed: set.needed as u32,
                         control: set.control as u32,
                         public: record.public,
-                        offers: read::offers_of(account)
+                        invites: read::invites_of(account)
                             .into_iter()
-                            .map(|offer| SharedOffer {
-                                person: offer.person,
-                                level: offer.level as u32,
-                                by: offer.by,
+                            .map(|invite| SharedInvite {
+                                person: invite.person,
+                                level: invite.level as u32,
+                                by: invite.by,
                             })
                             .collect(),
                         proposals: read::proposals_of(account)
@@ -724,23 +724,23 @@ mod service {
                 .collect())
         }
 
-        /// The membership offered to `person` and not accepted yet, by
-        /// accounts under this service: who offered, at which level, the
+        /// The invites to `person` and not accepted yet, by
+        /// accounts under this service: who invited, at which level, the
         /// members that have accepted and the approvals a send needs.
-        /// The first `auth_multi::MAX_OFFERS_TO`.
-        fn offersTo(&self, person: AccountNumber) -> Answer<Vec<OfferView>> {
+        /// The first `auth_multi::MAX_INVITES_TO`.
+        fn invitesTo(&self, person: AccountNumber) -> Answer<Vec<InviteView>> {
             self.only(person)?;
-            Ok(read::offers_to(person)
+            Ok(read::invites_to(person)
                 .into_iter()
-                .filter_map(|offer| {
-                    let record = read::controlling(offer.account)?;
+                .filter_map(|invite| {
+                    let record = read::controlling(invite.account)?;
                     let set = read::set_of(&record);
                     let mut listed = set.accounts();
-                    listed.truncate(auth_multi_core::MAX_OFFER_MEMBERS);
-                    Some(OfferView {
-                        account: offer.account,
-                        by: offer.by,
-                        level: offer.level as u32,
+                    listed.truncate(auth_multi_core::MAX_INVITE_MEMBERS);
+                    Some(InviteView {
+                        account: invite.account,
+                        by: invite.by,
+                        level: invite.level as u32,
                         members: listed
                             .into_iter()
                             .map(|(account, level)| SharedMember {

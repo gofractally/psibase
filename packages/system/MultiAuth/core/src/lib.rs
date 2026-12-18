@@ -46,27 +46,27 @@ const _: () = assert!(MAX_PROPOSAL_MADE_DATA <= MAX_EVENT_DATA);
 pub const MAX_RECORD_CHANGED_PACKED: usize = 1552;
 pub const MAX_PROPOSAL_MADE_PACKED: usize = 852;
 pub const MAX_REMOVED_PACKED: usize = 9;
-/// The most members that are accounts an [`ui::AuthMultiUi::Offered`]
+/// The most members that are accounts an [`ui::AuthMultiUi::Invited`]
 /// names: a stored record has at most 32 (`auth-multi`'s `MAX_MEMBERS`),
-/// and only an account with a stored record makes offers.
-pub const MAX_OFFER_MEMBERS: usize = 32;
-/// `Offered`: the account, the person and who offered (8 each), the level
+/// and only an account with a stored record makes invites.
+pub const MAX_INVITE_MEMBERS: usize = 32;
+/// `Invited`: the account, the person and who invited (8 each), the level
 /// and the two numbers (1 each), the list's offset (4) and each member
 /// (8 + 1).
-pub const MAX_OFFERED_DATA: usize = 8 * 3 + 3 + 4 + MAX_OFFER_MEMBERS * 9;
-/// `OfferClosed`: the account and the person (8 each), how (1).
-pub const MAX_OFFER_CLOSED_DATA: usize = 17;
-pub const MAX_OFFERED_PACKED: usize = 415;
-pub const MAX_OFFER_CLOSED_PACKED: usize = 18;
-const _: () = assert!(MAX_OFFERED_DATA <= MAX_EVENT_DATA);
-const _: () = assert!(MAX_OFFERED_PACKED <= MAX_EVENT_DATA);
+pub const MAX_INVITED_DATA: usize = 8 * 3 + 3 + 4 + MAX_INVITE_MEMBERS * 9;
+/// `InviteClosed`: the account and the person (8 each), how (1).
+pub const MAX_INVITE_CLOSED_DATA: usize = 17;
+pub const MAX_INVITED_PACKED: usize = 415;
+pub const MAX_INVITE_CLOSED_PACKED: usize = 18;
+const _: () = assert!(MAX_INVITED_DATA <= MAX_EVENT_DATA);
+const _: () = assert!(MAX_INVITED_PACKED <= MAX_EVENT_DATA);
 
-/// How an offer ended (`OfferClosed::how`).
-pub const OFFER_ACCEPTED: u8 = 1;
-pub const OFFER_DECLINED: u8 = 2;
-pub const OFFER_WITHDRAWN: u8 = 3;
+/// How an invite ended (`InviteClosed::how`).
+pub const INVITE_ACCEPTED: u8 = 1;
+pub const INVITE_DECLINED: u8 = 2;
+pub const INVITE_WITHDRAWN: u8 = 3;
 
-/// THE NUMBERS IN FORCE while people who were offered membership have not
+/// THE NUMBERS IN FORCE while people who were invited have not
 /// all accepted. An account is made with the approvals it is ASKED to
 /// need (`wanted_needed` for a send, `wanted_control` for a change of
 /// control); what it needs NOW is never more than the members that have
@@ -77,8 +77,8 @@ pub const OFFER_WITHDRAWN: u8 = 3;
 /// control = min(wanted_control, approvers), at least `needed`
 /// ```
 ///
-/// Worked out again each time somebody accepts. One who was offered
-/// membership counts for nothing until then.
+/// Worked out again each time somebody accepts. One who was invited
+/// counts for nothing until then.
 pub fn numbers_in_force(wanted_needed: u8, wanted_control: u8, approvers: usize) -> (u8, u8) {
     let most = approvers.clamp(1, u8::MAX as usize) as u8;
     let needed = wanted_needed.clamp(1, most);
@@ -87,7 +87,7 @@ pub fn numbers_in_force(wanted_needed: u8, wanted_control: u8, approvers: usize)
 }
 
 /// The numbers an account may be ASKED to need when it is made by one
-/// person who offers membership to `invited_approvers` others at the
+/// person who invites `invited_approvers` others at the
 /// approve level: from 1 to all of them, the maker included, and for a
 /// change of control no fewer than for a send.
 pub fn may_be_wanted(wanted_needed: u8, wanted_control: u8, invited_approvers: usize) -> bool {
@@ -97,10 +97,29 @@ pub fn may_be_wanted(wanted_needed: u8, wanted_control: u8, invited_approvers: u
         && wanted_control as usize <= most
 }
 
-/// WHO IS TOLD OF AN OFFER, and that it ended: the person it is to, the
+/// NO ACCOUNT BECOMES A MEMBER BY BEING NAMED. When an account's record
+/// is set, every account the new list names must be a member already
+/// (`members`: the accounts of the stored record, who are there because
+/// they made the account or accepted an invite). The first that is not,
+/// in the order named; none if the list adds nobody. Leaving members
+/// out, and naming one again at another level, adds nobody. Keys are not
+/// asked about: a key is no person.
+pub fn named_but_no_member(
+    members: &[psibase::AccountNumber],
+    named: &[psibase::AccountNumber],
+) -> Option<psibase::AccountNumber> {
+    named.iter().copied().find(|name| !members.contains(name))
+}
+
+/// What the caller is told then.
+pub fn not_a_member_text(name: psibase::AccountNumber) -> String {
+    format!("{} is not a member: invite them", name)
+}
+
+/// WHO IS TOLD OF AN INVITE, and that it ended: the person it is to, the
 /// members (who have accepted) and the account, each once. Nobody else
-/// who was offered membership.
-pub fn told_of_an_offer(
+/// who was invited.
+pub fn told_of_an_invite(
     account: psibase::AccountNumber,
     person: psibase::AccountNumber,
     members: &[psibase::AccountNumber],
@@ -143,7 +162,7 @@ pub fn told_of_a_record_change(
 }
 
 pub mod ui {
-    use crate::{MAX_ACTIONS, MAX_MEMBERS, MAX_OFFER_MEMBERS, MAX_REASON_BYTES};
+    use crate::{MAX_ACTIONS, MAX_MEMBERS, MAX_INVITE_MEMBERS, MAX_REASON_BYTES};
     use psibase::{AccountNumber, MethodNumber};
     use psio::pssz::{BoundedList, BoundedString};
 
@@ -215,35 +234,35 @@ pub mod ui {
         /// account any more.
         #[bit(9)]
         Removed { account: AccountNumber },
-        /// `person` IS OFFERED MEMBERSHIP OF `account` at `level`, by
+        /// `person` IS INVITED TO `account` at `level`, by
         /// `by`, and is no member until it accepts. With it: the members
         /// that have accepted, each once with its level; the approvals a
         /// send needs now (`needed`) and those it was asked to need once
         /// enough have accepted (`wanted`; the same where nothing more
         /// was asked). Sent to the person, the members and the account
-        /// when the offer is made, and to the person alone, again, when
-        /// the account's record changes while the offer is open.
+        /// when the invite is made, and to the person alone, again, when
+        /// the account's record changes while the invite is open.
         ///
-        /// The person holds it among the offers made to them (replacing
+        /// The person holds it among the invites made to them (replacing
         /// one of the same account); a member holds, of it, who was
-        /// offered what by whom.
+        /// invited at what level by whom.
         #[bit(10)]
-        Offered {
+        Invited {
             account: AccountNumber,
             person: AccountNumber,
             by: AccountNumber,
             level: u8,
             needed: u8,
             wanted: u8,
-            members: BoundedList<MemberLevel, MAX_OFFER_MEMBERS>,
+            members: BoundedList<MemberLevel, MAX_INVITE_MEMBERS>,
         },
-        /// THE OFFER OF `account` TO `person` ENDED: accepted (1: the
+        /// THE INVITE OF `account` TO `person` ENDED: accepted (1: the
         /// person is a member from now, and the record that says so
         /// follows), declined (2) or withdrawn (3). Sent to the person,
         /// the members before it and the account. A reader holds the
-        /// offer no more.
+        /// invite no more.
         #[bit(11)]
-        OfferClosed {
+        InviteClosed {
             account: AccountNumber,
             person: AccountNumber,
             how: u8,
@@ -348,8 +367,8 @@ mod tests {
                 (7, "RecordChanged"),
                 (8, "ProposalMade"),
                 (9, "Removed"),
-                (10, "Offered"),
-                (11, "OfferClosed")
+                (10, "Invited"),
+                (11, "InviteClosed")
             ]
         );
         for event in &events {
@@ -366,8 +385,8 @@ mod tests {
             let stated = match event.name.as_str() {
                 "RecordChanged" => MAX_RECORD_CHANGED_DATA,
                 "Removed" => super::MAX_REMOVED_DATA,
-                "Offered" => super::MAX_OFFERED_DATA,
-                "OfferClosed" => super::MAX_OFFER_CLOSED_DATA,
+                "Invited" => super::MAX_INVITED_DATA,
+                "InviteClosed" => super::MAX_INVITE_CLOSED_DATA,
                 _ => MAX_PROPOSAL_MADE_DATA,
             };
             assert_eq!(fixed + rest, stated as u64, "{}", event.name);
@@ -425,7 +444,7 @@ mod tests {
         let data = removed.clone().into_data();
         assert_eq!(data.len(), super::MAX_REMOVED_PACKED);
         assert_eq!(AuthMultiUi::decode(1 << 9, &data), Some(removed));
-        let offered = AuthMultiUi::Offered {
+        let invited = AuthMultiUi::Invited {
             account: account("larimerllc"),
             person: account("dave"),
             by: account("alice"),
@@ -433,7 +452,7 @@ mod tests {
             needed: 255,
             wanted: 255,
             members: BoundedList(
-                (0..super::MAX_OFFER_MEMBERS)
+                (0..super::MAX_INVITE_MEMBERS)
                     .map(|i| MemberLevel {
                         account: AccountNumber::new(1000 + i as u64),
                         level: 3,
@@ -441,16 +460,16 @@ mod tests {
                     .collect(),
             ),
         };
-        let data = offered.clone().into_data();
-        assert_eq!(data.len(), super::MAX_OFFERED_PACKED);
-        assert_eq!(AuthMultiUi::decode(1 << 10, &data), Some(offered));
-        let closed = AuthMultiUi::OfferClosed {
+        let data = invited.clone().into_data();
+        assert_eq!(data.len(), super::MAX_INVITED_PACKED);
+        assert_eq!(AuthMultiUi::decode(1 << 10, &data), Some(invited));
+        let closed = AuthMultiUi::InviteClosed {
             account: account("larimerllc"),
             person: account("dave"),
-            how: super::OFFER_DECLINED,
+            how: super::INVITE_DECLINED,
         };
         let data = closed.clone().into_data();
-        assert_eq!(data.len(), super::MAX_OFFER_CLOSED_PACKED);
+        assert_eq!(data.len(), super::MAX_INVITE_CLOSED_PACKED);
         assert_eq!(AuthMultiUi::decode(1 << 11, &data), Some(closed));
     }
 
@@ -484,17 +503,40 @@ mod tests {
         assert!(!ok(2, 2, 0), "alone, and two asked");
     }
 
-    /// The person, the accepted members and the account are told of an
-    /// offer, each once.
+    /// A record names only who is a member already: the first who is not
+    /// is said, by name; leaving out and naming again add nobody.
     #[test]
-    fn an_offer_is_told_to_the_person_the_members_and_the_account() {
+    fn a_record_adds_no_account_that_is_not_a_member_already() {
+        let n = account;
+        let members = [n("alice"), n("bob"), n("carol")];
+        use super::named_but_no_member as who;
+        // The same, fewer, in another order: nobody is added.
+        assert_eq!(who(&members, &members), None);
+        assert_eq!(who(&members, &[n("carol"), n("alice")]), None);
+        assert_eq!(who(&members, &[]), None);
+        // One who is no member, wherever it is named; the first of two.
+        assert_eq!(who(&members, &[n("dave")]), Some(n("dave")));
+        assert_eq!(who(&members, &[n("alice"), n("bob"), n("dave")]), Some(n("dave")));
+        assert_eq!(who(&members, &[n("erin"), n("alice"), n("dave")]), Some(n("erin")));
+        // A record that is not there yet has no members: anybody named is none.
+        assert_eq!(who(&[], &[n("alice")]), Some(n("alice")));
+        assert_eq!(
+            super::not_a_member_text(n("dave")),
+            "dave is not a member: invite them"
+        );
+    }
+
+    /// The person, the accepted members and the account are told of an
+    /// invite, each once.
+    #[test]
+    fn an_invite_is_told_to_the_person_the_members_and_the_account() {
         let n = account;
         assert_eq!(
-            super::told_of_an_offer(n("larimerllc"), n("dave"), &[n("alice"), n("bob"), n("alice")]),
+            super::told_of_an_invite(n("larimerllc"), n("dave"), &[n("alice"), n("bob"), n("alice")]),
             [n("dave"), n("alice"), n("bob"), n("larimerllc")]
         );
         assert_eq!(
-            super::told_of_an_offer(n("larimerllc"), n("dave"), &[n("dave")]),
+            super::told_of_an_invite(n("larimerllc"), n("dave"), &[n("dave")]),
             [n("dave"), n("larimerllc")]
         );
     }

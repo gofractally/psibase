@@ -5,7 +5,7 @@
 
 mod billing;
 mod demo;
-mod offers;
+mod invites;
 mod queries;
 mod story;
 
@@ -192,8 +192,92 @@ pub fn set_record(
     )
 }
 
-/// Puts a new account under auth-multi: its record first, then the
-/// service, then its members into the registry of roles.
+/// The key an account is put under this service with, before anybody
+/// has accepted (`role_over`). No member of anything once that is done.
+pub fn first_key() -> SigningKey {
+    key(200)
+}
+
+/// `person` accepts the invite of `account`: unsigned where its auth
+/// service takes that (auth-any), otherwise signed with every key the
+/// tests give an account, and the first key (a person that is itself an
+/// account under this service, or owned by one, answers to those). At
+/// most `MAX_CLAIMS` of them.
+pub fn accept_invite(chain: &Chain, person: AccountNumber, account: AccountNumber) {
+    let accept = || vec![Wrapper::pack_from(person).acceptInvite(account)];
+    if push(chain, accept(), &[]).error.is_none() {
+        return;
+    }
+    let keys = [
+        first_key(),
+        key(1),
+        key(2),
+        key(3),
+        key(4),
+        key(5),
+        key(6),
+        key(9),
+    ];
+    ok(push(chain, accept(), &keys.iter().collect::<Vec<_>>()));
+}
+
+pub fn invites_of(members: &[Member]) -> Vec<crate::Invite> {
+    members
+        .iter()
+        .filter_map(|member| {
+            member.account.map(|person| crate::Invite {
+                person,
+                level: member.level,
+                label: member.label.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Puts an account that exists (on auth-any) under auth-multi with these
+/// members, THE WAY A PERSON BECOMES A MEMBER: its record with one key
+/// (`first_key`) and the service; the account invites every member that
+/// is an account; each accepts; then the record is set to `members` as
+/// they are given (the key leaves, the keys named come in), with the
+/// numbers asked.
+///
+/// The record was then set `2 + (the members that are accounts)` times.
+pub fn role_over(
+    chain: &Chain,
+    name: AccountNumber,
+    members: Vec<Member>,
+    needed: u8,
+    control: u8,
+    public: bool,
+) {
+    let first = first_key();
+    ok(push(
+        chain,
+        vec![
+            set_record(name, vec![key_member(&first, "")], 1, 1, false),
+            accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
+        ],
+        &[],
+    ));
+    let invites = invites_of(&members);
+    if !invites.is_empty() {
+        ok(push(
+            chain,
+            vec![Wrapper::pack_from(name).inviteMembers(name, invites.clone())],
+            &[&first],
+        ));
+        for invite in &invites {
+            accept_invite(chain, invite.person, name);
+        }
+    }
+    ok(push(
+        chain,
+        vec![set_record(name, members, needed, control, public)],
+        &[&first],
+    ));
+}
+
+/// The same for a new account.
 pub fn role_with(
     chain: &Chain,
     name: AccountNumber,
@@ -203,16 +287,29 @@ pub fn role_with(
     public: bool,
 ) {
     chain.new_account(name).unwrap();
-    ok(push(
+    role_over(chain, name, members, needed, control, public);
+}
+
+/// The account invites `people` by a proposal of `proposer` that
+/// `approver` approves, and each of them accepts.
+pub fn invite_by_proposal(
+    chain: &Chain,
+    account: AccountNumber,
+    proposer: AccountNumber,
+    approver: AccountNumber,
+    people: Vec<Member>,
+) {
+    let id = propose(
         chain,
-        vec![
-            set_record(name, members, needed, control, public),
-            accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
-            // (anybody may: the asker, which is on auth-any)
-            Wrapper::pack_from(ASKER).refresh(name),
-        ],
-        &[],
-    ));
+        proposer,
+        account,
+        vec![Wrapper::pack_from(account).inviteMembers(account, invites_of(&people))],
+    );
+    ok(push(chain, vec![Wrapper::pack_from(approver).approve(id)], &[]));
+    ok(send(chain, account, id));
+    for member in &people {
+        accept_invite(chain, member.account.unwrap(), account);
+    }
 }
 
 /// `needed` of `members`, all approvers; a change of control needs the
@@ -940,8 +1037,16 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
     let payment = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 761)]);
     told(&chain);
 
-    // The board (carol proposes, bob approves) replaces alice by dave,
-    // and makes carol a viewer.
+    // The board invites dave (carol proposes, bob approves), who accepts:
+    // the record adds nobody who has not.
+    invite_by_proposal(&chain, BOARD, CAROL, BOB, vec![member(DAVE, APPROVE)]);
+    assert!(told(&chain).iter().any(|(event, readers)| {
+        matches!(event, Event::MembersChanged { added, removed, changed, .. }
+            if added == &vec![DAVE.value] && removed.is_empty() && changed.is_empty())
+            && readers == &sorted(&[ALICE, BOB, CAROL, DAVE, BOARD])
+    }));
+    // Then (carol proposes, bob approves) it takes alice out and makes
+    // carol a viewer.
     let change = propose(
         &chain,
         CAROL,
@@ -984,28 +1089,16 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
         change_event.0,
         Event::MembersChanged {
             account: BOARD.value,
-            added: vec![DAVE.value],
+            added: vec![],
             removed: vec![ALICE.value],
             changed: vec![CAROL.value],
         }
     );
     assert_eq!(change_event.1, sorted(&[ALICE, BOB, CAROL, DAVE, BOARD]));
 
-    // Alice is put back: her old approval does not come back with her.
-    let back = propose(
-        &chain,
-        BOB,
-        BOARD,
-        vec![set_record(
-            BOARD,
-            approvers(&[ALICE, BOB, DAVE]),
-            2,
-            2,
-            false,
-        )],
-    );
-    assert!(Wrapper::push_from(&chain, DAVE).approve(back).get()?);
-    ok(send(&chain, BOARD, back));
+    // Alice is back (invited again, and accepts): her old approval does
+    // not come back with her.
+    invite_by_proposal(&chain, BOARD, BOB, DAVE, vec![member(ALICE, APPROVE)]);
     assert!(stored(&chain, payment).unwrap().approvals.is_empty());
     assert!(!Wrapper::push_from(&chain, BOB).approve(payment).get()?);
     refused(send(&chain, BOARD, payment), &no_authority(BOARD));
@@ -1111,7 +1204,10 @@ fn a_change_of_control_needs_the_control_rule(chain: psibase::Chain) -> Result<(
     ok(send(&chain, BOARD, change));
     let after = record_of(&chain, BOARD).unwrap();
     assert_eq!(after.members, approvers(&[ALICE]));
-    assert_eq!((after.needed, after.control, after.changes), (1, 1, 2));
+    assert_eq!(
+        (after.needed, after.control, after.changes),
+        (1, 1, before.changes + 1)
+    );
 
     // And signed directly by enough keys it passes too.
     role_with(
@@ -1203,13 +1299,16 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
         ),
         "setRecord first",
     );
-    // A key member acts on the direct path.
+    // An account is no member by being named: with a key that could act,
+    // too, and whatever the level.
     let k = key(9);
-    ok(set(
-        vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
-        1,
-        1,
-    ));
+    refused(
+        set(vec![key_member(&k, "hardware key"), member(ALICE, VIEW)], 1, 1),
+        "alice is not a member: invite them",
+    );
+    assert!(record_of(&chain, fresh).is_none());
+    // A key member acts on the direct path.
+    ok(set(vec![key_member(&k, "hardware key")], 1, 1));
     ok(push(
         &chain,
         vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
@@ -1302,14 +1401,8 @@ fn a_nested_member_is_honoured_to_a_bounded_depth_and_a_cycle_is_refused(
     let (x, y) = (account!("x"), account!("y"));
     open_account(&chain, y);
     role(&chain, x, &[y], 1);
-    ok(push(
-        &chain,
-        vec![
-            set_record(y, approvers(&[x]), 1, 1, false),
-            accounts::Wrapper::pack_from(y).setAuthServ(Wrapper::SERVICE),
-        ],
-        &[],
-    ));
+    // (x accepts while y still answers to its first key.)
+    role_over(&chain, y, approvers(&[x]), 1, 1, false);
     for keys in [vec![], vec![&a], vec![&a, &stranger]] {
         let trace = push(&chain, vec![mint(x, 607)], &keys);
         // (with no claim there is nothing to ask a member about)
@@ -1326,14 +1419,7 @@ fn a_nested_member_is_honoured_to_a_bounded_depth_and_a_cycle_is_refused(
     let (w, z) = (account!("w"), account!("z"));
     open_account(&chain, w);
     owned_account(&chain, z, w);
-    ok(push(
-        &chain,
-        vec![
-            set_record(w, approvers(&[z]), 1, 1, false),
-            accounts::Wrapper::pack_from(w).setAuthServ(Wrapper::SERVICE),
-        ],
-        &[],
-    ));
+    role_over(&chain, w, approvers(&[z]), 1, 1, false);
     let trace = push(&chain, vec![mint(w, 608)], &[&a]);
     // transact asks w; w asks auth-delg about z; auth-delg asks w: no.
     assert_eq!(asked(&trace), 3);
