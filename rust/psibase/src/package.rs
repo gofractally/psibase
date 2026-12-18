@@ -2097,6 +2097,18 @@ mod order_tests {
         accounts: &[&str],
         files: &[&str],
     ) -> PackagedService<std::io::Cursor<Vec<u8>>> {
+        packaged_with(name, depends, accounts, &[], files)
+    }
+
+    /// The same, with `services`: the accounts the package says it
+    /// carries code for.
+    fn packaged_with(
+        name: &str,
+        depends: &[&str],
+        accounts: &[&str],
+        services: &[&str],
+        files: &[&str],
+    ) -> PackagedService<std::io::Cursor<Vec<u8>>> {
         use std::io::Write;
         let accounts: Vec<AccountNumber> = accounts
             .iter()
@@ -2115,7 +2127,10 @@ mod order_tests {
                 })
                 .collect(),
             accounts: accounts.clone(),
-            services: Vec::new(),
+            services: services
+                .iter()
+                .map(|a| AccountNumber::from_str(a).unwrap())
+                .collect(),
             exports: Vec::new(),
         };
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -2203,6 +2218,84 @@ mod order_tests {
             error.contains("App: the account app has files for `sites`"),
             "{error}"
         );
+    }
+
+    // A KEY TYPE'S STORE LISTING IS NOT ONE OF THE PACKAGES INSTALLED FIRST.
+    // The verify service's package is (every verifier installed is in the
+    // genesis block). A second package with the same account and no code
+    // (VerifyP384Listing: the account's site and a script) was taken
+    // first too, by its account, and brought the store and the file store
+    // ahead of the required services: the genesis of DevDefault no longer
+    // fitted the request a node takes (413).
+    //
+    // FAULT: `takes_first` asked of the accounts alone: KeyListing comes
+    // before Core here.
+    #[test]
+    fn a_package_with_files_for_a_verifiers_account_and_no_code_is_not_installed_first() {
+        let verifier = crate::KEY_TYPES
+            .into_iter()
+            .flat_map(|t| t.allowed_verifiers().iter().copied())
+            .next()
+            .unwrap()
+            .to_string();
+        let code = format!("service/{verifier}.wasm");
+        let file = format!("site/{verifier}/signer.wasm");
+        let mut all = vec![
+            // (First in the list: the packages are walked in this order.)
+            packaged(
+                "KeyListing",
+                &["KeyType", "Store", "Ipfs"],
+                &[&verifier],
+                &[&file],
+            ),
+            packaged_with(
+                "Store",
+                &["Ipfs"],
+                &["appstore"],
+                &["appstore"],
+                &["service/appstore.wasm"],
+            ),
+        ];
+        all.append(&mut the_two_stores());
+        all.push(packaged_with(
+            "KeyType",
+            &[],
+            &[&verifier],
+            &[&verifier],
+            &[&code],
+        ));
+        all.push(packaged_with(
+            "Core",
+            &[],
+            &["transact", "producers", "setcode"],
+            &["transact", "producers", "setcode"],
+            &[
+                "service/transact.wasm",
+                "service/producers.wasm",
+                "service/setcode.wasm",
+            ],
+        ));
+        let names: Vec<String> = all.iter().map(|p| p.name().to_string()).collect();
+        let ops = all.into_iter().map(PackageOpFull::Install).collect();
+        let order = get_package_order(
+            &ops,
+            &PackageList::new(),
+            &SchemaMap::new(),
+            &EssentialServices::with_key(&None),
+        )
+        .unwrap();
+        let at = |name: &str| order[names.iter().position(|n| n == name).unwrap()];
+        let first = at("Core").max(at("KeyType"));
+        for later in ["KeyListing", "Store", "Ipfs", "Sites"] {
+            assert!(
+                first < at(later),
+                "{later} is installed before a required service or a verifier: {:?}",
+                names
+                    .iter()
+                    .map(|n| (n.as_str(), at(n)))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     // THROUGH THE INSTALLER: a site kept in Files needs the package that
@@ -2834,7 +2927,9 @@ fn get_package_order<R: Read + Seek>(
     for package in packages {
         match package {
             PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
-                if essential_services.intersects(&package.meta().accounts) {
+                if essential_services
+                    .takes_first(&package.meta().accounts, &package.meta().services)
+                {
                     i = topological_sort_impl(
                         package.name(),
                         &graph,
@@ -2961,13 +3056,23 @@ impl EssentialServices {
     pub fn is_empty(&self) -> bool {
         self.remaining.is_empty()
     }
-    pub fn intersects(&self, accounts: &[AccountNumber]) -> bool {
-        for account in accounts {
-            if self.remaining.contains(account) || self.if_present.contains(account) {
-                return true;
-            }
-        }
-        return false;
+    /// Whether a package is one of those installed first: one of its
+    /// `accounts` is a required service's, or it PROVIDES a verifier (one
+    /// of its `services`, the accounts it carries code for, is one).
+    ///
+    /// A package that carries only files and scripts for a verifier's
+    /// account (a key type's entry in the store, beside its verify
+    /// service's package) is not one: taken first, it would bring every
+    /// package it depends on (the store, the file store and theirs) ahead
+    /// of the required services, and so into the request that carries
+    /// the genesis block, which a node bounds.
+    pub fn takes_first(&self, accounts: &[AccountNumber], services: &[AccountNumber]) -> bool {
+        accounts
+            .iter()
+            .any(|account| self.remaining.contains(account))
+            || services
+                .iter()
+                .any(|service| self.if_present.contains(service))
     }
 }
 
