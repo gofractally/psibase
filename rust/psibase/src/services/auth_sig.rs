@@ -330,6 +330,7 @@ pub enum ChangeKind {
     psio::JsonText,
     psio::Serde,
 )]
+#[allow(non_snake_case)]
 pub struct PendingChange {
     pub kind: ChangeKind,
     /// ownerKeys: the new keys
@@ -351,6 +352,7 @@ pub struct PendingChange {
 #[derive(
     Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
 )]
+#[allow(non_snake_case)]
 pub struct AuthRecord {
     pub account: crate::AccountNumber,
     /// Authorizes everything, and is the only key accepted for the actions
@@ -382,6 +384,7 @@ pub struct AuthRecord {
 #[derive(
     Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
 )]
+#[allow(non_snake_case)]
 pub struct RecoveryRequest {
     pub account: crate::AccountNumber,
     pub id: u32,
