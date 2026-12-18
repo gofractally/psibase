@@ -842,3 +842,53 @@ fn with_no_grant_a_joined_write_adds_nothing_and_the_user_is_asked_and_a_joined_
         .contains("name a file or folder"));
     assert!(host.waiting(12).is_empty());
 }
+
+#[test]
+fn a_joined_write_or_remove_names_only_the_calling_apps_own_folder_whatever_path_it_is_given() {
+    let mut host = Host::start();
+    host.grants.insert("shop".into(), 1000);
+    host.grants.insert("thief".into(), 1000);
+    host.write("shop", "settings.dat", b"the shop's").unwrap();
+
+    // The only path that would name another app's folder leaves the
+    // caller's own: refused, and nothing is added to the transaction.
+    for path in ["../shop/settings.dat", "x/../../shop/settings.dat", "./x"] {
+        let refusal = host.write_into("thief", 7, path, b"mine now").unwrap_err();
+        assert!(refusal.contains(". or .."), "{path}: {refusal}");
+        let refusal = host.remove_from("thief", 7, path).unwrap_err();
+        assert!(refusal.contains(". or .."), "{path}: {refusal}");
+    }
+    assert!(host.joined.is_empty(), "nothing was added");
+
+    // Any other path is a path INSIDE the caller's folder, whatever it
+    // looks like: the action names the calling app (the host's stamp) and
+    // no other, and the word is said for that action only.
+    for path in ["apps/shop/settings.dat", "/apps/shop/settings.dat"] {
+        host.write_into("thief", 8, path, b"mine now").unwrap();
+        host.remove_from("thief", 9, path).unwrap();
+    }
+    // (The chunk rides with each write until a transaction has stored it.)
+    assert_eq!(host.joined.len(), 6, "two putChunks and four setAppPath");
+    for (_, how, action) in &host.joined {
+        assert_eq!(*how, STANDING);
+        if action.method == "putChunks" {
+            continue;
+        }
+        assert_eq!(action.method, "setAppPath");
+        let (app, path, _): (AccountNumber, String, String) =
+            psio::from_pssz(&action.data).unwrap();
+        assert_eq!(
+            (app.to_string().as_str(), path.as_str()),
+            ("thief", "apps/shop/settings.dat")
+        );
+    }
+    host.submit_joined(8).unwrap();
+    assert!(host
+        .files
+        .contains_key("/apps/thief/apps/shop/settings.dat"));
+    // The shop's file is as it was.
+    assert_eq!(
+        host.read("shop", "settings.dat").as_deref(),
+        Some(&b"the shop's"[..])
+    );
+}
