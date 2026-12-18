@@ -15,9 +15,7 @@
 //!
 //! `indexBlock`, `trades`, `tradesAfter`, `candles`, `poolPoints` and a
 //! market's `last`, `prevClose`, `day` are read from the index service
-//! `ex+2`, one block late. THE TAPE IS ONE ROW A MARKET (`ex_index::tape`,
-//! actions.md list (16)): `trades` and `tradesAfter` each read that one
-//! row, 8,162 bytes under a 15-byte key, and nothing else.
+//! `ex+2`.
 //!
 //! NOT BUILT HERE (it needs a part that does not exist yet, and says so
 //! rather than answer something made up): `me.transfers` (the token
@@ -98,8 +96,10 @@ mod service {
         Trade { seq: t.seq, market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, px: px(t.px.into()), time: t.time }
     }
 
-    /// A market's tape: the ONE row `ex+2` keeps of it (none before its
-    /// first trade). 8,162 bytes, whatever is asked of it.
+    /// A market's tape: the ONE row `ex+2` keeps of it, a ring
+    /// (`ex_index::tape`, actions.md list (16)); none before the market's
+    /// first trade. `trades` and `tradesAfter` each read that one row by
+    /// its key, 8,162 bytes under 15 of key, and nothing else of the tape.
     fn tape_of(market: u32) -> Option<ex_index::tables::TapeRow> {
         indexed::<_, ex_index::tables::TapeTable>().get_index_pk().get(&market)
     }
