@@ -1331,6 +1331,108 @@ TEST_CASE("auth-sig: the active key cannot reach a control action through anothe
 
 // The sign-in page builds owner-key transactions itself: it has the query
 // service pack an action's arguments from JSON. This is the JSON it writes.
+// A response to a staged transaction counts only while the responder's
+// authSequence is what it was when the response was given
+// (gofractally/psibase#2671): a key that is replaced takes the acceptances
+// it gave with it. Each case stages two ordinary actions, one of alice and
+// one of bob; alice accepts with her active key; a key of hers is replaced;
+// bob accepts. The transaction must not run on alice's old acceptance.
+TEST_CASE("auth-sig: an acceptance of a staged transaction ends when a key of the account "
+          "is replaced")
+{
+   Fixture       f;
+   Key           bobOwner, bobActive, k1, k2;
+   AccountNumber bob{"bobbobbob"};
+   f.create(bob, bobOwner, bobActive);
+   transactor<StagedTxService> asAlice{f.alice, StagedTxService::service};
+   transactor<StagedTxService> asBob{bob, StagedTxService::service};
+   transactor<AuthService>     bobs{bob, AuthService::service};
+
+   f.t.startBlock();
+   auto id = f.t.from(f.other)
+                 .to<StagedTxService>()
+                 .propose(std::vector<Action>{f.nop(f.alice), f.nop(bob)}, true)
+                 .returnVal();
+   auto txid   = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+   auto staged = [&]
+   { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+   auto sequenceOf = [&](AccountNumber account)
+   { return f.t.from(f.other).to<Accounts>().getAccount(account).returnVal()->authSequence; };
+
+   REQUIRE(f.push(asAlice.accept(id, txid), f.active).succeeded());
+   REQUIRE(staged());
+   const auto before = sequenceOf(f.alice);
+   // What alice signs with after the change, where that is another key
+   const Key* aliceNow = &f.active;
+
+   SECTION("the active key is replaced")
+   {
+      REQUIRE(f.push(f.as.setActive(k1.spec()), f.owner).succeeded());
+      aliceNow = &k1;
+   }
+   SECTION("the owner key is changed and the recovery partner confirms")
+   {
+      REQUIRE(f.push(f.as.requestOwnerChange(k1.spec(), k2.spec()), f.owner).succeeded());
+      REQUIRE(f.unsignedPush(f.byPartner.confirm(f.alice)).succeeded());
+      aliceNow = &k2;
+   }
+   SECTION("the account is frozen and the recovery partner gives it new keys")
+   {
+      REQUIRE(f.push(f.as.freeze(), f.owner).succeeded());
+      REQUIRE(f.unsignedPush(f.byPartner.unfreezeWith(f.alice, k1.spec(), k2.spec())).succeeded());
+      aliceNow = &k2;
+   }
+   SECTION("the account is frozen and the recovery partner takes a proposed recovery")
+   {
+      REQUIRE(f.push(f.as.freeze(), f.owner).succeeded());
+      auto proposed = f.push(f.as.proposeRecovery(k1.spec(), k2.spec()), f.owner);
+      REQUIRE(proposed.succeeded());
+      auto request = f.status().recoveryRequests.back().id;
+      REQUIRE(f.unsignedPush(f.byPartner.unfreeze(f.alice, request)).succeeded());
+      aliceNow = &k2;
+   }
+   SECTION("the owner key is changed and the change takes effect by time")
+   {
+      REQUIRE(f.push(f.as.requestOwnerChange(k1.spec(), k2.spec()), f.owner).succeeded());
+      // The acceptance ended with the request: the owner key decided the
+      // change then, and no action runs when it takes effect.
+      CHECK(sequenceOf(f.alice) > before);
+      f.advance(day + 600);
+      REQUIRE(f.status().state == AccountState::normal);
+      REQUIRE(f.status().active.key == k2.pub);
+      aliceNow = &k2;
+   }
+   CHECK(sequenceOf(f.alice) > before);
+
+   // bob's acceptance is the last one missing, if alice's still counted.
+   REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+   const bool held = staged();
+   CHECK(held);
+
+   // An acceptance given after the change counts: with it the transaction
+   // runs.
+   if (held)
+   {
+      REQUIRE(f.push(asAlice.accept(id, txid), *aliceNow).succeeded());
+      CHECK(!staged());
+   }
+}
+
+// (The same rule for the keys of an account that auth-sig holds but that
+// does not use it: nothing is counted for it and nothing aborts.)
+TEST_CASE("auth-sig: setting the keys of an account that does not use the service changes no "
+          "sequence")
+{
+   Fixture f;
+   Key     k1, k2;
+   transactor<AuthService> asOther{f.other, AuthService::service};
+   auto before =
+       f.t.from(f.other).to<Accounts>().getAccount(f.other).returnVal()->authSequence;
+   REQUIRE(f.unsignedPush(asOther.setKeys(k1.spec(), k2.spec())).succeeded());
+   CHECK(f.t.from(f.other).to<Accounts>().getAccount(f.other).returnVal()->authSequence ==
+         before);
+}
+
 TEST_CASE("auth-sig: packing the control actions from JSON")
 {
    Fixture f;
