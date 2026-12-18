@@ -1291,8 +1291,9 @@ await flow("a1-signup-at-vault", async (r) => {
     const lines = (mark) => p.log.filter((l) => l.includes(`${mark} `) || l.endsWith(mark)).map((l) => l.slice(l.indexOf(mark) + mark.length + 1));
     // The sign-up service's first page: the ways it offers, and what its invite carries.
     expect(r, (p.how?.ways.length ?? 0) > 0 && /show that you are a person/.test(p.how?.said ?? "") && /invites you/.test(p.how?.said ?? ""), `the sign-up service's first page showed ${JSON.stringify(p.how)}`);
-    // The invite's own page: who invites, no name proposed (the provider's handle is not one), and what its button makes.
-    expect(r, /^@\S+ has invited you to /.test(p.nameForm?.said ?? "") && p.nameForm?.proposed === "" && p.nameForm?.button === "Create passkey", `the invite's page showed ${JSON.stringify(p.nameForm)}`);
+    // The invite's own page: a HOST'S invite welcomes the visitor to the network and names no account (Invite/ui/src/rows.ts,
+    // `headOf`), no name proposed (the provider's handle is not one), and what its button makes.
+    expect(r, /^Welcome to \S/.test(p.nameForm?.said ?? "") && !(p.nameForm?.said ?? "").includes("@") && p.nameForm?.proposed === "" && p.nameForm?.button === "Create passkey", `the invite's page showed ${JSON.stringify(p.nameForm)}`);
     // The vault's window made the passkey and waited for the account, in its own words; nothing there is another host's.
     const titles = lines("SIGNUP_TITLE");
     expect(r, titles.includes("Creating your passkey"), `the vault's window showed, in turn: ${titles.join(" | ") || "nothing"}`);
