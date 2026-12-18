@@ -82,6 +82,15 @@ impl Session for AuthRecoverPlugin {
         HostCrypto::import_key(&private_key)?;
         Ok(())
     }
+
+    fn login_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
+        if !from_host() {
+            return Err(ErrorType::Unauthorized("session::login_claim").into());
+        }
+        Ok(Some(to_claim(HostCrypto::to_der(&get_pubkey(
+            &account_name,
+        )?)?)))
+    }
 }
 
 impl KeyVault for AuthRecoverPlugin {

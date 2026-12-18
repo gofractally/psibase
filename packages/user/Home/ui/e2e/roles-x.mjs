@@ -107,7 +107,7 @@ const calls = (as) => [
     ["host", "http", "api", "getJson", ["/common/rootdomain"]],
     ["host", "vault", "keys", "status", []],
     ["host", "vault", "keys", "listImported", []],
-    ["transact", "query-auth", "api", "getQueryToken", [APP, as]],
+    ["auth-sig", "plugin", "session", "loginClaim", [as]],
     ["transact", "plugin", "authorized", "graphql", ["{ __typename }"]],
 ];
 /** THE VAULT'S EXPORTS THAT READ OR USE THE PERSON'S SECRETS: called in the role only (as the person some would make or ask for things). */

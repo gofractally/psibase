@@ -3,7 +3,7 @@ package host:auth;
 interface api {
     /// Stores `token` as the one `app` holds for `user` and plants it as the
     /// app's auth cookie, which expires with the token. The caller obtains the
-    /// token (cached or minted).
+    /// token (cached or minted). A different token it replaces is retired.
     set-session: func(user: string, app: string, token: string);
 
     /// Gives up the token `app` held for `user`: the node is asked to retire
@@ -19,6 +19,12 @@ interface api {
     /// Returns none when there is no token, or when it has expired (it is then
     /// forgotten here).
     get-active-query-token: func(app: string, user: string) -> option<string>;
+
+    /// As `get-active-query-token`, but none also when the token was issued a
+    /// day or more ago: a login then mints a new one.
+    ///
+    /// Host-only.
+    get-recent-query-token: func(app: string, user: string) -> option<string>;
 }
 
 world imports {

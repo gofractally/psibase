@@ -1,10 +1,13 @@
 package auth-none:plugin;
 
 interface session {
-    use host:types/types.{error, pem};
+    use host:types/types.{error, pem, claim};
 
     /// Always fails: `auth-none` accounts cannot be added to a device.
     import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
+
+    /// Always fails: `auth-none` accounts cannot log in.
+    login-claim: func(account-name: string) -> result<option<claim>, error>;
 }
 
 world imports {

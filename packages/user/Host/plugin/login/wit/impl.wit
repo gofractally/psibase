@@ -1,12 +1,12 @@
 package host:login;
 
 world impl {
+    include supervisor:bridge/imports;
     include host:client/imports;
     include host:auth/imports;
     include host:prompt/imports;
     import host:accounts/admin;
 
-    import transact:query-auth/api;
     import auth-sig:plugin/queries;
     import host:crypto/keyvault;
 

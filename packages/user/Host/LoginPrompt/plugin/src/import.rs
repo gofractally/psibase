@@ -1,27 +1,12 @@
-use crate::bindings::accounts::query::api as AccountsQuery;
-use crate::bindings::auth_delegate::plugin::session as AuthDelegate;
-use crate::bindings::auth_none::plugin::session as AuthNone;
-use crate::bindings::auth_sig::plugin::session as AuthSig;
+use crate::auth_service;
 use crate::bindings::exports::host::login_prompt::api::Credential;
 use crate::bindings::host::login::admin as HostLoginAdmin;
 use crate::bindings::host::types::types::Error;
-use crate::errors::ErrorType::{AccountNotFound, UnsupportedAuthService};
 use crate::HOST_APP;
 
 fn import_credential(credential: &Credential) -> Result<(), Error> {
-    let (account, key) = (&credential.account, &credential.key);
-    let Some(details) = AccountsQuery::get_account(account)? else {
-        return Err(AccountNotFound(account.clone()).into());
-    };
-
-    match details.auth_service.as_str() {
-        "auth-sig" => AuthSig::import_credential(account, key),
-        "auth-any" => Ok(()),
-        "auth-none" => AuthNone::import_credential(account, key),
-        "auth-delg" => AuthDelegate::import_credential(account, key),
-        service => Err(UnsupportedAuthService(service.to_string()).into()),
-    }?;
-    HostLoginAdmin::connect(account, HOST_APP);
+    auth_service::import_credential(&credential.account, &credential.key)?;
+    HostLoginAdmin::connect(&credential.account, HOST_APP);
     Ok(())
 }
 

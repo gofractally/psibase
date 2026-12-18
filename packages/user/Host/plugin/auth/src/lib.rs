@@ -77,7 +77,28 @@ fn set_active_query_token(token: &str, app: &str, user: &str) {
     );
     Supervisor::send_request(&req, true).unwrap();
 
-    Bucket::new(DB, &bucket_id(user)).set(&app, &psio::to_pssz(&token.to_string()));
+    let bucket = Bucket::new(DB, &bucket_id(user));
+    let replaced = stored_token(&bucket, app);
+    bucket.set(&app, &psio::to_pssz(&token.to_string()));
+    if let Some(replaced) = replaced.filter(|replaced| replaced != token) {
+        retire_token(&replaced);
+    }
+}
+
+fn stored_token(bucket: &Bucket, app: &str) -> Option<String> {
+    bucket
+        .get(app)
+        .map(|t| psio::from_pssz::<String>(&t).unwrap())
+}
+
+fn live_token(user: &str, app: &str) -> Option<String> {
+    let bucket = Bucket::new(DB, &bucket_id(user));
+    let token = stored_token(&bucket, app)?;
+    if !query_token::remaining_lifetime(&token, Utc::now().timestamp()).is_ok_and(|r| r > 0) {
+        bucket.delete(&app);
+        return None;
+    }
+    Some(token)
 }
 
 /// Asks the node to retire `token` (gofractally/psibase#2328): from then on
@@ -127,10 +148,7 @@ impl Api for HostAuth {
     fn retire_user_token(user: String, app: String) {
         check_caller(&["host"], "retire-user-token@host:auth/api");
         let bucket = Bucket::new(DB, &bucket_id(&user));
-        if let Some(token) = bucket
-            .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap())
-        {
+        if let Some(token) = stored_token(&bucket, &app) {
             retire_token(&token);
             bucket.delete(&&app);
         }
@@ -141,17 +159,13 @@ impl Api for HostAuth {
             &["host", "supervisor"],
             "get-active-query-token@host:auth/api",
         );
+        live_token(&user, &app)
+    }
 
-        let bucket = Bucket::new(DB, &bucket_id(&user));
-        let token = bucket
-            .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap())?;
-
-        if !query_token::remaining_lifetime(&token, Utc::now().timestamp()).is_ok_and(|r| r > 0) {
-            bucket.delete(&&app);
-            return None;
-        }
-        Some(token)
+    fn get_recent_query_token(app: String, user: String) -> Option<String> {
+        check_caller(&["host"], "get-recent-query-token@host:auth/api");
+        live_token(&user, &app)
+            .filter(|token| query_token::is_recent(token, Utc::now().timestamp()) == Ok(true))
     }
 }
 

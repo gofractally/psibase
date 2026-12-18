@@ -1,3 +1,4 @@
+mod auth_service;
 #[allow(warnings)]
 mod bindings;
 mod errors;

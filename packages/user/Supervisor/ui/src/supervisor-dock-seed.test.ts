@@ -43,6 +43,7 @@ const SUPERVISOR = "https://supervisor.psibase.example";
 const HOME = "https://home.psibase.example";
 const FAVOR = "https://favor.psibase.example";
 const OTHER = "https://evil.psibase.example";
+const CLAIM = { verifyService: "verify-sig", rawData: new Uint8Array([1, 2]) };
 
 /** A legacy frame whose plugins say `entered` (app → account), under the ancestors `above`. */
 const frame = (above: string[] | undefined, entered: Record<string, string | undefined>, opts: { loginFails?: boolean } = {}) => {
@@ -56,9 +57,13 @@ const frame = (above: string[] | undefined, entered: Record<string, string | und
         preload: () => Promise<void>;
     };
     const logins: unknown[][] = [];
+    const answers = (supervisor as unknown as { ownResults: Map<string, unknown> }).ownResults;
     vi.spyOn(supervisor, "preload").mockResolvedValue(undefined);
     vi.spyOn(supervisor, "supervisorCall").mockImplementation(() => entered[supervisor.parentOrigination?.app ?? ""]);
     vi.spyOn(supervisor, "lockedEntry").mockImplementation(async (origin, id, args) => {
+        if (args.method === "resume-for") return void answers.set(id, false);
+        if (args.method === "get-account") return void answers.set(id, { authService: "auth-sig" });
+        if (args.method === "login-claim") return void answers.set(id, CLAIM);
         logins.push([origin, id.startsWith("own-call-"), args.service, args.plugin, args.intf, args.method, ...args.params]);
         if (opts.loginFails) throw new Error("No key for this account");
         entered[String(args.params[0])] = String(args.params[1]);
@@ -73,14 +78,14 @@ describe("the legacy frame under the dock enters the app as the dock's account (
     it("an app that is entered as nobody: entered as who `home` is, as this origin's own call, and the device's record follows", async () => {
         const { supervisor, logins } = frame([FAVOR, HOME], { home: "alice" });
         await supervisor.seedFromDock(FAVOR);
-        expect(logins).toEqual([[SUPERVISOR, true, "host", "login", "admin", "login-for", "favor", "alice"]]);
+        expect(logins).toEqual([[SUPERVISOR, true, "host", "login", "admin", "login-for", "favor", "alice", CLAIM]]);
         expect(remembered).toEqual([["favor", "alice"]]);
     });
 
     it("an app entered as ANOTHER account (the dock's account was switched): entered as the dock's", async () => {
         const { supervisor, logins } = frame([FAVOR, HOME], { home: "bob", favor: "alice" });
         await supervisor.seedFromDock(FAVOR);
-        expect(logins.map((l) => l.slice(5))).toEqual([["login-for", "favor", "bob"]]);
+        expect(logins.map((l) => l.slice(5))).toEqual([["login-for", "favor", "bob", CLAIM]]);
         expect(remembered).toEqual([["favor", "bob"]]);
     });
 

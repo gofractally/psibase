@@ -120,6 +120,17 @@ impl Session for AuthSig {
         HostCrypto::import_key(&private_key)?;
         Ok(())
     }
+
+    fn login_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
+        if !from_host() {
+            return Err(Unauthorized("session::login_claim".to_string()).into());
+        }
+        let (verify_service, raw_data) = signer::claim_of(&mut Chain, &account_name)?;
+        Ok(Some(Claim {
+            verify_service,
+            raw_data,
+        }))
+    }
 }
 
 impl KeyVault for AuthSig {
