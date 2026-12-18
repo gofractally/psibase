@@ -117,21 +117,6 @@ pub mod service {
         }
     }
 
-    /// WHO IS TOLD THAT A SLOT OF `account` CHANGED: the account.
-    ///
-    /// TO DO (gofractally/psibase#2593), HERE AND NOWHERE ELSE: the persons
-    /// behind the slots before and after the change (the owner auth-delg's
-    /// row names; the members auth-multi's row names) are not told. This
-    /// service cannot learn them the way that was proposed: a service is
-    /// refused the rows of another service (`db::open`, "cannot read from
-    /// another service's prefix"), and a call into the auth service is
-    /// what a slot change must never depend on. When there is a way, they
-    /// are added in this function, each from a read by key, and nothing
-    /// else changes. (C++ `toldOfSlots`.)
-    fn told_of_slots(account: AccountNumber) -> Vec<AccountNumber> {
-        each_once(&[account])
-    }
-
     fn does_not_exist(account: AccountNumber) -> ! {
         abort_message(&format!("account {} does not exist", account))
     }
@@ -315,7 +300,7 @@ pub mod service {
                 account: name,
                 manager: auth_service,
             }
-            .emit(&told_of_slots(name));
+            .emit(&[name]);
         }
     }
 
@@ -350,7 +335,7 @@ pub mod service {
                 account: name,
                 owner: Some(authService),
             }
-            .emit(&told_of_slots(name));
+            .emit(&[name]);
         }
     }
 
@@ -458,7 +443,7 @@ pub mod service {
                         account,
                         owner: None,
                     }
-                    .emit(&told_of_slots(account));
+                    .emit(&[account]);
                 }
                 assign_auth(account, AUTH_NONE);
                 Wrapper::emit().history().froze(account, memo.clone());
@@ -485,7 +470,7 @@ pub mod service {
                         account,
                         owner: Some(saved.ownerService),
                     }
-                    .emit(&told_of_slots(account));
+                    .emit(&[account]);
                 }
                 frozen.remove(&saved);
                 Wrapper::emit().history().unfroze(account, memo.clone());

@@ -163,6 +163,10 @@ TEST_CASE("accounts queries: the owner row by key and for a list, a miss none at
    REQUIRE(c.accounts(bob).setOwner(AuthNone::service).succeeded());
    c.t.startBlock();
 
+   // ANSWERED TO ANYBODY: these are asked with no session. An account's
+   // manager and owner are public.
+   CHECK(c.graphql(R"(query { getAccount(accountName: "bob") { accountNum authService } })") ==
+         R"({"data":{"getAccount":{"accountNum":"bob","authService":"auth-any"}}})");
    CHECK(c.graphql(R"(query { getOwner(accountName: "alice") })") ==
          R"({"data":{"getOwner":"auth-any"}})");
    // No owner row, and no such account

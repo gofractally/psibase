@@ -49,23 +49,6 @@ namespace SystemService
    namespace
    {
       std::vector<psibase::AccountNumber> preapprovedAccounts = {};
-
-      // WHO IS TOLD THAT A SLOT OF `account` CHANGED: the account.
-      //
-      // TO DO (gofractally/psibase#2593), HERE AND NOWHERE ELSE: the
-      // persons behind the slots before and after the change (the owner
-      // auth-delg's row names; the members auth-multi's row names) are not
-      // told. This service cannot learn them the way that was proposed: a
-      // service is refused the rows of another service (`db::open`, "cannot
-      // read from another service's prefix"), and a call into the auth
-      // service is what a slot change must never depend on. When there is
-      // a way (the auth service's row made readable here, or the names
-      // kept in a row of this service), they are added in this function,
-      // each from a read by key, and nothing else changes.
-      std::vector<AccountNumber> toldOfSlots(AccountNumber account)
-      {
-         return eachOnce({account});
-      }
    }  // namespace
 
    void Accounts::preapproveAcc(AccountNumber name)
@@ -177,8 +160,7 @@ namespace SystemService
       ++account->authSequence;
       accountTable.put(*account);
       if (!same)
-         emitUi(AccountsUi::ManagerSet{.account = name, .manager = authService},
-                toldOfSlots(name));
+         emitUi(AccountsUi::ManagerSet{.account = name, .manager = authService}, eachOnce({name}));
    }
 
    void Accounts::setManager(psibase::AccountNumber authService)
@@ -202,7 +184,7 @@ namespace SystemService
       ++account->authSequence;
       accountTable.put(*account);
       if (!before || before->authService != authService)
-         emitUi(AccountsUi::OwnerSet{.account = name, .owner = authService}, toldOfSlots(name));
+         emitUi(AccountsUi::OwnerSet{.account = name, .owner = authService}, eachOnce({name}));
    }
 
    std::optional<Account> Accounts::getAccount(AccountNumber name)
@@ -296,8 +278,7 @@ namespace SystemService
             if (owner)
             {
                owners.remove(*owner);
-               emitUi(AccountsUi::OwnerSet{.account = account, .owner = std::nullopt},
-                      toldOfSlots(account));
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = std::nullopt}, eachOnce({account}));
             }
             assignAuth(account, authNoneService);
             emit().history().froze(account, memo);
@@ -318,8 +299,7 @@ namespace SystemService
             if (saved->ownerService != nullAccount)
             {
                owners.put(AccountOwner{.account = account, .authService = saved->ownerService});
-               emitUi(AccountsUi::OwnerSet{.account = account, .owner = saved->ownerService},
-                      toldOfSlots(account));
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = saved->ownerService}, eachOnce({account}));
             }
             frozen.remove(*saved);
             emit().history().unfroze(account, memo);
