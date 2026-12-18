@@ -14,7 +14,9 @@ interface api {
     /// Used when the app has just been signed in as another account.
     retire-user-token: func(user: string, app: string);
 
-    /// Privileged apps can get the query token to make calls on user's behalf
+    /// Privileged apps can get the query token to make calls on user's behalf.
+    /// Returns none when there is no token, or when it has expired (it is then
+    /// forgotten here).
     get-active-query-token: func(app: string, user: string) -> option<string>;
 }
 

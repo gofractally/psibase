@@ -5,13 +5,18 @@ use bindings::*;
 mod helpers;
 use helpers::*;
 
+mod query_token;
+mod session;
+
 use exports::host::auth::api::Guest as Api;
+
+use chrono::Utc;
 
 use crate::bindings::{
     host::{
         client::api as CallContext,
         db::store::{Bucket, Database, DbMode, StorageDuration},
-        types::types::Error,
+        types::types::{Error, PluginId},
     },
     supervisor::bridge::{
         intf as Supervisor,
@@ -50,25 +55,52 @@ fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
     }
 }
 
-const COOKIE_MAX_AGE: u64 = 30 * 24 * 60 * 60;
 const SET_HOST_COOKIE_PATH: &str = "/common/set-host-cookie";
 
-fn session_cookie_body(value: &str, max_age: u64) -> String {
+fn session_cookie_body(value: &str, max_age: i32) -> String {
     format!(
         r#"{{"name": "SESSION", "value": "{}", "maxAge": {}, "httpOnly": true}}"#,
         value, max_age
     )
 }
 
-fn set_active_query_token(query_token: &str, app: &str, user: &str) {
+fn make_error(message: &str) -> Error {
+    Error {
+        code: 0,
+        producer: PluginId {
+            service: "host".to_string(),
+            plugin: "auth".to_string(),
+        },
+        message: message.to_string(),
+    }
+}
+
+/// The token stored for `user` in `app`, whatever its state. Only for
+/// retiring it: a token that is handed out is read by `usable_token`.
+fn stored_token(bucket: &Bucket, app: &str) -> Option<String> {
+    bucket
+        .get(app)
+        .map(|t| psio::from_pssz::<String>(&t).unwrap())
+}
+
+/// The token stored for `user` in `app`, if it can still be used. One that
+/// has expired is forgotten here (session.rs `read_stored`).
+fn usable_token(app: &str, user: &str) -> Option<String> {
+    let bucket = Bucket::new(DB, &bucket_id(user));
+    session::read_stored(stored_token(&bucket, app), Utc::now().timestamp(), || {
+        bucket.delete(app)
+    })
+}
+
+fn set_active_query_token(planted: &session::Planted, app: &str, user: &str) {
     let req = post_to_app(
         app,
         SET_HOST_COOKIE_PATH,
-        session_cookie_body(query_token, COOKIE_MAX_AGE),
+        session_cookie_body(&planted.token, planted.max_age),
     );
     Supervisor::send_request(&req, true).unwrap();
 
-    Bucket::new(DB, &bucket_id(user)).set(&app, &psio::to_pssz(&query_token.to_string()));
+    Bucket::new(DB, &bucket_id(user)).set(app, &psio::to_pssz(&planted.token));
 }
 
 /// Asks the node to retire `token` (gofractally/psibase#2328): from then on
@@ -91,10 +123,7 @@ fn retire_token(token: &str) {
 
 fn remove_active_query_token(app: &str, user: &str) {
     // The token this app held for the user is given up, not only dropped.
-    if let Some(token) = Bucket::new(DB, &bucket_id(user))
-        .get(&app)
-        .map(|t| psio::from_pssz::<String>(&t).unwrap())
-    {
+    if let Some(token) = stored_token(&Bucket::new(DB, &bucket_id(user)), app) {
         retire_token(&token);
     }
 
@@ -108,15 +137,21 @@ impl Api for HostAuth {
     fn set_logged_in_user(user: String, app: String) -> Result<(), Error> {
         check_caller(&["host"], "set-logged-in-user@host:auth/api");
 
-        let stored_token = Bucket::new(DB, &bucket_id(&user))
-            .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap());
-        let query_token = match stored_token {
-            Some(token) => token,
-            None => Transact::get_query_token(&app, &user)?,
-        };
+        // A stored token that has expired is forgotten and a new one is
+        // minted: it is never planted again (session.rs `for_sign_in`).
+        let bucket = Bucket::new(DB, &bucket_id(&user));
+        let planted = session::for_sign_in(
+            stored_token(&bucket, &app),
+            Utc::now().timestamp(),
+            || bucket.delete(&app),
+            || Transact::get_query_token(&app, &user),
+        )
+        .map_err(|e| match e {
+            session::SignInError::Mint(e) => e,
+            session::SignInError::Unusable => make_error(session::UNUSABLE),
+        })?;
 
-        set_active_query_token(&query_token, &app, &user);
+        set_active_query_token(&planted, &app, &user);
 
         Ok(())
     }
@@ -129,12 +164,9 @@ impl Api for HostAuth {
     fn retire_user_token(user: String, app: String) {
         check_caller(&["host"], "retire-user-token@host:auth/api");
         let bucket = Bucket::new(DB, &bucket_id(&user));
-        if let Some(token) = bucket
-            .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap())
-        {
+        if let Some(token) = stored_token(&bucket, &app) {
             retire_token(&token);
-            bucket.delete(&&app);
+            bucket.delete(&app);
         }
     }
 
@@ -144,9 +176,7 @@ impl Api for HostAuth {
             "get-active-query-token@host:auth/api",
         );
 
-        Bucket::new(DB, &bucket_id(&user))
-            .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap())
+        usable_token(&app, &user)
     }
 }
 
