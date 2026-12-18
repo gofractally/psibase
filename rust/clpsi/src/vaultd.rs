@@ -2062,8 +2062,7 @@ mod tests {
     /// in `handle`, which answers nothing outside the table.
     #[test]
     fn no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master() {
-        use super::{Ask, Module, Server, OPS};
-        use crate::config::Home;
+        use super::{Ask, OPS};
         use psibase_app_keys as keys;
         use psibase_vault::roots::{key, Item, Use};
         let dir = std::env::temp_dir().join(format!("clpsi-vault-export-{}", std::process::id()));
@@ -2477,8 +2476,7 @@ mod tests {
     /// handed of the roots to a file of the home.
     #[test]
     fn the_accounts_key_roots_are_in_the_vault_processs_memory_and_in_no_file_of_the_home() {
-        use super::{Ask, Module, Server};
-        use crate::config::Home;
+        use super::Ask;
         use psibase_app_keys as keys;
         use psibase_vault::roots::{fault, Item, Use};
         let dir = std::env::temp_dir().join(format!("clpsi-vault-roots-{}", std::process::id()));

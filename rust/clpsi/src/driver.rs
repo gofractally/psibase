@@ -5283,7 +5283,7 @@ pub(crate) mod tests {
             .unwrap()
             .request;
         // Mall's plugin asks the other two as it asked shop's.
-        let mut asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
+        let asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
             mall.will_say(Envelope {
                 instance: mall.instance(),
                 request: number,
