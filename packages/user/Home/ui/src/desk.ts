@@ -12,6 +12,8 @@
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { type Approved, cleanApproved } from "./hosts-core";
+import { keptLayout } from "./launcher-kept";
+import type { Layout } from "./launcher-layout";
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
@@ -461,6 +463,13 @@ export interface HomeSettings {
      * (What the person ALLOWED is not here: it is a line of the supervisor's list, on this device.)
      */
     hostsRefused?: Approved;
+    /**
+     * THE HOME SCREEN AS THE PERSON ARRANGED IT (launcher-layout.ts): pages of apps and folders, in order; the same
+     * on every device of theirs. Absent: never arranged (every app on the first page, in the store's order). It is
+     * held to the apps the account has NOW each time it is shown (`reconcile`), and that is never written: only the
+     * person's own arranging is (main.ts `drawLauncher`, once when they are done).
+     */
+    launcher?: Layout;
 }
 /** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
 export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
@@ -510,6 +519,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
     ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
+    ...(keptLayout(values.launcher, isApp) ? { launcher: keptLayout(values.launcher, isApp) } : {}),
 });
 
 /**

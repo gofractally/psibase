@@ -379,6 +379,9 @@ describe("the account's settings", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
         expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
+        // The home screen as the person arranged it (launcher-kept.ts): a layout of apps' accounts, or nothing.
+        expect(cleanSettings({ launcher: { pages: [["tokens", "Not An App", { id: "f:1", name: "Money", apps: ["forum", "chat"] }], ["mail"]] } })).toEqual({ launcher: { pages: [["tokens", { id: "f:1", name: "Money", apps: ["forum", "chat"] }], ["mail"]] } });
+        expect(cleanSettings({ launcher: ["tokens"] })).toEqual({});
         // "May reach me when closed": the account's word app by app; NO app is on until it says so, whatever its name.
         expect(cleanSettings({ reach: { chat: false, mailapp: true, "Not An App": true, forum: "yes" } })).toEqual({ reach: { chat: false, mailapp: true } });
         expect(cleanSettings({ reach: ["chat"] })).toEqual({});

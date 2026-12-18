@@ -1,5 +1,6 @@
 // Plants faults in the launcher's pure parts, one at a time, and says which tests each turns red: the layout model
-// (launcher-layout.ts) and what a device's screen, a pointer and an arrow key make of it (launcher-geometry.ts).
+// (launcher-layout.ts), what a device's screen, a pointer and an arrow key make of it (launcher-geometry.ts), and what
+// is taken of a layout that was kept (launcher-kept.ts).
 //
 //   node src/launcher.faults.mjs        (from packages/user/Home/ui; Node 22, offline)
 //
@@ -155,10 +156,22 @@ const GEOMETRY_FAULTS = [
     ["an edge turns the screen after 0.2 s", "edge: 650,", "edge: 200,"],
 ];
 
+const KEPT_FAULTS = [
+    ["anything that was kept is taken as a layout", "if (!value || typeof value !== \"object\" || !Array.isArray((value as { pages?: unknown }).pages)) return undefined;", "if (!value) return undefined;"],
+    ["a kept layout is never taken", "return appsOf(layout).length > MAX_KEPT_APPS ? undefined : layout;", "return appsOf(layout).length >= 0 ? undefined : layout;"],
+    ["what was kept is taken as it is, unchecked", "let layout = normalize(value);", "let layout = value as Layout;"],
+    ["a name that cannot be an app's is kept", "if (!isApp(app)) layout = removeApp(layout, app);", "if (!isApp(app)) layout = removeApp(layout, \"\");"],
+    ["every app named is taken out", "if (!isApp(app)) layout = removeApp(layout, app);", "layout = removeApp(layout, app);"],
+    ["no bound on the apps a kept layout names", "return appsOf(layout).length > MAX_KEPT_APPS ? undefined : layout;", "return layout;"],
+    ["the bound counts the items of the pages, not the apps", "return appsOf(layout).length > MAX_KEPT_APPS ? undefined : layout;", "return layout.pages.flat().length > MAX_KEPT_APPS ? undefined : layout;"],
+    ["the bound is one too low", "return appsOf(layout).length > MAX_KEPT_APPS ? undefined : layout;", "return appsOf(layout).length >= MAX_KEPT_APPS ? undefined : layout;"],
+];
+
 /** The parts: the file the faults go into, its tests, and what else the copy needs beside it. */
 const SETS = [
     { name: "layout", model: "launcher-layout.ts", tests: "launcher-layout.test.ts", beside: [], faults: LAYOUT_FAULTS },
     { name: "geometry", model: "launcher-geometry.ts", tests: "launcher-geometry.test.ts", beside: ["launcher-layout.ts"], faults: GEOMETRY_FAULTS },
+    { name: "kept", model: "launcher-kept.ts", tests: "launcher-kept.test.ts", beside: ["launcher-layout.ts"], faults: KEPT_FAULTS },
 ];
 /** `node src/launcher.faults.mjs geometry`: one part only. */
 const only = process.argv[2];
