@@ -111,7 +111,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 0, "19483323", "1979692875", "1979694", "17483323", 1, 1002, "12884901888"]
+            "fields": [
+              1,
+              0,
+              "19483323",
+              "1979692875",
+              "1979694",
+              "17483323",
+              1,
+              { "m": 3475922063, "x": -25 },
+              1002,
+              "12884901888"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -136,6 +147,10 @@
           { "token": 2, "from": "ex.ex.22.1", "to": "ex.carol.16.0", "amount": "200250000", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "0", "q": "200250000" } }
         ],
         "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "0", "0", "1846980250380168855552", false]
+          },
           {
             "name": "orderChanged",
             "fields": ["carol", "1", 1, 1, 801, -3, 0, "2000000", "0", "200250000", 1, false]
@@ -174,10 +189,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "1979692875", "base": "19483323" } }
+            "market": { "last": { "m": 3475922063, "x": -25 } }
           }
         }
       },

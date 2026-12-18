@@ -76,7 +76,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 0, "624414", "62480414", "62481", "624414", 0, 1001, "8589934592"]
+            "fields": [
+              1,
+              0,
+              "624414",
+              "62480414",
+              "62481",
+              "624414",
+              0,
+              { "m": 3359637499, "x": -25 },
+              1001,
+              "8589934592"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -134,11 +145,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 790, -3, 0, "98750", "98750", "0", true]
+            "fields": [1, 0, 790, -3, 1, "98750", "98750", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "2", 1, 0, 790, -3, 0, "98750", "0", "0", 1, true]
+            "fields": ["bob", "2", 1, 0, 790, -3, 1, "98750", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -163,11 +174,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 790, -3, 0, "0", "0", "0", false]
+            "fields": [1, 0, 790, -3, 1, "0", "0", "0", false]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "2", 1, 0, 790, -3, 0, "98750", "0", "0", 1, false]
+            "fields": ["bob", "2", 1, 0, 790, -3, 1, "98750", "0", "0", 1, false]
           },
           {
             "name": "balanceChanged",
@@ -200,7 +211,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 0, "400", "40050", "41", "0", 1, 1007, "34359738368"]
+            "fields": [
+              1,
+              0,
+              "400",
+              "40050",
+              "41",
+              "0",
+              1,
+              { "m": 3359637504, "x": -25 },
+              1007,
+              "34359738368"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -277,10 +299,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "40050", "base": "400" } }
+            "market": { "last": { "m": 3359637504, "x": -25 } }
           }
         }
       },

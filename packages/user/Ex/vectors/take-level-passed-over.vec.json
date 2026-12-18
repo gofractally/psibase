@@ -76,7 +76,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 1, "625586", "62519488", "626", "625586", 0, 1001, "8589934592"]
+            "fields": [
+              1,
+              1,
+              "625586",
+              "62519488",
+              "626",
+              "625586",
+              0,
+              { "m": 3351248899, "x": -25 },
+              1001,
+              "8589934592"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -163,11 +174,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 798, -3, 0, "99750", "99750", "0", true]
+            "fields": [1, 0, 798, -3, 1, "99750", "99750", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "3", 1, 0, 798, -3, 0, "99750", "0", "0", 1, true]
+            "fields": ["bob", "3", 1, 0, 798, -3, 1, "99750", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -200,7 +211,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 1, "25", "2496", "1", "0", 1, 1005, "25769803776"]
+            "fields": [
+              1,
+              1,
+              "25",
+              "2496",
+              "1",
+              "0",
+              1,
+              { "m": 3351248896, "x": -25 },
+              1005,
+              "25769803776"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -270,11 +292,22 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 798, -3, 0, "0", "99750", "184929765149970442", false]
+            "fields": [1, 0, 798, -3, 1, "0", "99750", "184929765149970442", false]
           },
           {
             "name": "traded",
-            "fields": [1, 1, "627762", "62658419", "628", "626762", 1, 1007, "34359738368"]
+            "fields": [
+              1,
+              1,
+              "627762",
+              "62658419",
+              "628",
+              "626762",
+              1,
+              { "m": 3347054592, "x": -25 },
+              1007,
+              "34359738368"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -304,6 +337,10 @@
           {
             "name": "poolChanged",
             "fields": [1, "1001252348", "99874921843", "1000000000", "1256", "0", 1008]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 799, -3, 0, "0", "0", "177509084619991836", false]
           },
           {
             "name": "orderChanged",
@@ -346,10 +383,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "62658419", "base": "627762" } }
+            "market": { "last": { "m": 3347054592, "x": -25 } }
           }
         }
       },
@@ -368,7 +405,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 0, "shares": "99750", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "999", "open": false }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "99750", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "999", "open": false }
                 }
               ]
             }

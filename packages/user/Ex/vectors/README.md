@@ -125,7 +125,7 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
-This file is the contract's `vectors/README.md` as of change list (12) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks). The 76 files beside
+This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks). The 76 files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -180,32 +180,41 @@ breaks its bound on the CORRECT model, the trace is shrunk and written into `fou
 `found { strategy, seed, what, onTheCorrectModel }`. `expect` and `final` are what the model
 answers, so the file pins the behaviour that was found until the rules change.
 
-The two of the first run became contract list (12) and are now ordinary vectors of the fixed
-behaviour: `claim-open-generation-swept` (was `found-dust-4`) and
-`events-dust-trade-not-last` with `events-dust-trade-alone` (was `found-tape-1`). What each
-showed, and what a file in `found/` shows now, is in `stress/FINDINGS.md`.
+The two of the first run became contract list (12), and the one left of the second run list
+(13): they are now ordinary vectors of the fixed behaviour, `claim-open-generation-swept` (was
+`found-dust-4`) and `events-px-small-take` with `events-px-level-fill` (was `found-tape-1`). What
+each showed, and what a file in `found/` shows now, is in `stress/FINDINGS.md`.
 
 The same driver exports any run as vectors for a chain driver to replay
 (`ex-stress export <strategy> <seed> <steps> <dir>`): one file a world, rule `stress`.
 
-### List (12): the two readings the vectors hold
+### Lists (12) to (14): the readings the vectors hold
 
-The model and the service builder read list (12) the same way; the vectors pin it.
-
-1. **A priced trade.** "Under the N5 minimum" is judged at the trade's OWN price:
-   `prints(base, quote, bp)` = `base != 0` and, with `P = back(buy, quote / base)` (N3: the ratio
-   taken down to the grid; no grid price: not priced), NOT `too_small(base, P, bp)` (N5 whole:
-   `base < MINB(P)` or `quote_floor(base, P) = 0`). `ex` decides and hands the flag with the trade
-   to the index service. An unpriced trade is on the tape and in a candle's `base`, `quote` and
-   `trades`, and sets no `last`, `prevClose`, open, high, low or close; if it is the first trade
-   of an interval the candle opens flat at the last price; with no priced trade ever there is no
-   candle. The model holds `last` only (not the candles): `final.queries` has, for every market,
-   `public { market(id: N) { last { quote base } } }`, the (quote, base) of the last priced trade
-   or null. On a chain the index service answers it one block late: a driver sends a block before
-   it reads. Vectors: `events-dust-trade-not-last`, `events-dust-trade-alone`.
-2. **An emptied OPEN generation.** When its last order leaves, the next order at that level
-   starts generation g + 1 (a number is not used twice); ONE `levelChanged` is sent with `R = 0`,
-   `S = 0`, `open = false` and the generation's `acc` unchanged; the sweep's transfers come after
-   the cancel's or claim's own payments, LEVEL -> POOL if anything is left of `R`, then
-   PAID -> POOL if anything is left of `due` (`data.w = "dust"`; a transfer of 0 is not made).
-   Vector: `claim-open-generation-swept`.
+1. **The printed price, `px`** (lists 13, 14; list 12's "a trade under the N5 minimum does not
+   print" is withdrawn). In a `traded` event's `fields` it is the object `{ "m": N, "x": N }`,
+   two JSON numbers: `m * 2^x` quote ATOMS per base ATOM, `2^31 <= m < 2^32`.
+   - The final fill came from a level: that level's grid price `(m, x)`, exact:
+     `{ m << 22, x - 22 }`.
+   - It came from the pool: the pool's reserves `Y / X` AFTER the trade, taken down:
+     `ex_model::math::Px::floor(Y, X)` (the crate without default features has no dependency;
+     service and plugin use this one function). For `enterPool` the reserves are those after the
+     conversion and BEFORE the entry's own amounts are added (the entry does not move the price
+     beyond a rounding atom, and the conversion is the trade).
+   - "Final fill" is the last leg of the take that filled anything, in the order the take walks:
+     a take that fills a level and then goes on in the pool prints the pool.
+   - Every trade sets the market's `last` to its `px`. `final.queries` has, for every market,
+     `public { market(id: N) { last { m x } } }` (null: no trade yet). On a chain the index
+     service answers it one block late: a driver sends a block before it reads.
+   - A pool leg that runs up to a limit or to a level's price stops at the last whole atom
+     BEFORE that price, so its `px` is under the grid price by a step or more, never on it
+     (`events-px-level-fill`, step 5: m 3363831807 where 100.25 is 3363831808). A view that cuts
+     digits instead of rounding would show 100.2499.
+   Vectors: `events-px-small-take`, `events-px-level-fill`.
+2. **Generation numbers** (list 13 ii) come from ONE counter per market, from 0, in the order the
+   generations are opened, whatever the level or side; a number is not used twice in a market.
+3. **An emptied generation**, open (list 12) or closed (list 13 iii): when its last order leaves,
+   ONE `levelChanged` is sent with `R = 0`, `S = 0`, `open = false` and the generation's `acc`
+   unchanged, in the place of that generation's event (order first touched); the sweep's
+   transfers come after the cancel's or claim's own payments, LEVEL -> POOL if anything is left
+   of `R`, then PAID -> POOL if anything is left of `due` (`data.w = "dust"`; a transfer of 0 is
+   not made). Vectors: `claim-open-generation-swept`, `events-closed-generation`.

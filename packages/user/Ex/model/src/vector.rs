@@ -186,7 +186,7 @@ fn event(e: &Event) -> Value {
         Event::PoolChanged { market, x, y, t, fx, fy, time } => ("poolChanged", json!([market, s(x), s(y), s(t), s(fx), s(fy), time])),
         Event::LevelChanged { market, side, m, x, generation, r, s: shares, acc, open } => ("levelChanged", json!([market, side, m, x, generation, s(r), s(shares), s(acc), open])),
         Event::OrderChanged { account, order, market, side, m, x, generation, s: shares, acc0, taken, kind, open } => ("orderChanged", json!([account, s(order), market, side, m, x, generation, s(shares), s(acc0), s(taken), kind, open])),
-        Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => ("traded", json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, time, s(seq)])),
+        Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => ("traded", json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, { "m": px.m, "x": px.x }, time, s(seq)])),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -228,8 +228,8 @@ pub fn finals(m: &Model) -> Value {
         }));
         // What the index service answers (one block late on a chain): list 12.
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ last {{ quote base }} }} }}"),
-            "answer": { "public": { "market": { "last": mk.last.map(|l| json!({ "quote": s(l.quote), "base": s(l.base) })) } } }
+            "query": format!("public {{ market(id: {id}) {{ last {{ m x }} }} }}"),
+            "answer": { "public": { "market": { "last": mk.last.map(|l| json!({ "m": l.m, "x": l.x })) } } }
         }));
         for side in [BID, ASK] {
             let mut nodes: Vec<Value> = m

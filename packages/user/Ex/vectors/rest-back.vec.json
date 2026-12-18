@@ -87,7 +87,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 0, "1745419", "174847082", "174848", "1745419", 0, 1001, "8589934592"]
+            "fields": [
+              1,
+              0,
+              "1745419",
+              "174847082",
+              "174848",
+              "1745419",
+              0,
+              { "m": 3367187247, "x": -25 },
+              1001,
+              "8589934592"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -128,15 +139,26 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 798, -3, 0, "245393", "245393", "0", true]
+            "fields": [1, 1, 798, -3, 1, "245393", "245393", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "2", 1, 1, 798, -3, 0, "245393", "0", "0", 0, true]
+            "fields": ["carol", "2", 1, 1, 798, -3, 1, "245393", "0", "0", 0, true]
           },
           {
             "name": "traded",
-            "fields": [1, 1, "3754607", "375522200", "3756", "3500026", 1, 1002, "12884901888"]
+            "fields": [
+              1,
+              1,
+              "3754607",
+              "375522200",
+              "3756",
+              "3500026",
+              1,
+              { "m": 3343699150, "x": -25 },
+              1002,
+              "12884901888"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -177,10 +199,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "375522200", "base": "3754607" } }
+            "market": { "last": { "m": 3343699150, "x": -25 } }
           }
         }
       },
@@ -191,7 +213,7 @@
             "book": {
               "edges": [
                 {
-                  "node": { "side": "SELL", "price": { "m": 798, "x": -3 }, "generation": 0, "remaining": "245393", "shares": "245393", "acc": "0" }
+                  "node": { "side": "SELL", "price": { "m": 798, "x": -3 }, "generation": 1, "remaining": "245393", "shares": "245393", "acc": "0" }
                 }
               ]
             }
@@ -227,7 +249,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "STANDARD", "price": { "m": 798, "x": -3 }, "generation": 0, "shares": "245393", "acc0": "0", "taken": "0", "remaining": "245393", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "STANDARD", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "245393", "acc0": "0", "taken": "0", "remaining": "245393", "claimable": "0", "open": true }
                 }
               ]
             }

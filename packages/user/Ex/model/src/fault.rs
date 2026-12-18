@@ -81,7 +81,9 @@ faults! {
     ClosedEventNotFrozen = "events", "a closed generation's event carrying what is left instead of the frozen figures";
     EventsOutOfOrder = "events", "traded sent before the levels and orders";
     OpenDustKept = "claim", "E5 not done when the last order leaves an OPEN generation (the rule before list 12)";
-    DustSetsLast = "events", "a trade under the N5 minimum sets the last price (the rule before list 12)";
+    LastFromAmounts = "events", "px and the last price taken from the trade's quote / base instead of the price reached (the rule before list 13)";
+    SweptClosedSilent = "events", "no event when the last order leaves a closed generation (the rule before list 13)";
+    GenerationPerLevel = "place", "generation numbers counted per level, from 0 (the rule before list 13)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
@@ -90,18 +92,18 @@ faults! {
 
 /// A set of planted faults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Faults(pub u64);
+pub struct Faults(pub u128);
 
 impl Faults {
     pub const NONE: Faults = Faults(0);
     pub fn has(self, f: Fault) -> bool {
-        self.0 & (1 << f as u8) != 0
+        self.0 & (1u128 << f as u8) != 0
     }
     pub fn with(self, f: Fault) -> Faults {
-        Faults(self.0 | (1 << f as u8))
+        Faults(self.0 | (1u128 << f as u8))
     }
     pub fn without(self, f: Fault) -> Faults {
-        Faults(self.0 & !(1 << f as u8))
+        Faults(self.0 & !(1u128 << f as u8))
     }
     pub fn one(f: Fault) -> Faults {
         Faults::NONE.with(f)

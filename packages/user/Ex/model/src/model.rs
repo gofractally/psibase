@@ -25,9 +25,12 @@ pub struct Market {
     pub t: u64,
     /// Base, quote: the sum of every generation's `due` in that token.
     pub unclaimed: [u64; 2],
-    /// The (quote, base) of the last trade that was not under the N5
-    /// minimum (list 12): what the index service `ex+2` answers as `last`.
-    pub last: Option<Ratio>,
+    /// `px` of the last trade (list 13): what the index service `ex+2`
+    /// answers as `last`.
+    pub last: Option<Px>,
+    /// The number the market's next generation gets (list 13: one counter
+    /// a market, never reused).
+    pub next_g: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -48,7 +51,7 @@ pub struct Gen {
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Level {
-    /// The number the next generation gets.
+    /// PLANTED (GenerationPerLevel) only: the level's own counter.
     pub next_g: u32,
     pub gens: BTreeMap<u32, Gen>,
 }
@@ -230,7 +233,8 @@ pub enum Event {
     LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
     OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
     /// `seq` = block number << 32 | the number of this trade in the block.
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32, seq: u64 },
+    /// `px`: the price reached by the final fill (list 13).
+    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: Px, time: u32, seq: u64 },
     /// E8: the sender's spot row of `token` after the action (absolute).
     BalanceChanged { account: String, token: u32, amount: u64 },
     ConfigChanged { max_levels: u32 },
@@ -275,6 +279,8 @@ struct Legs {
     left: u64,
     /// Per level leg: the price and what the level's row delivers.
     fills: Vec<(Price, u64)>,
+    /// The final fill so far: a level's price, or nothing for the pool.
+    last_level: Option<Price>,
     /// `max_levels` ended it with base left.
     capped: bool,
 }
@@ -296,7 +302,7 @@ struct Run {
     touched: Vec<(LevelKey, u32)>,
     /// Closed generations an order of which went, and which remain.
     left_closed: Vec<(LevelKey, u32)>,
-    /// OPEN generations whose last order went (E5, list 12), with their `acc`.
+    /// Generations swept (E5; lists 12 and 13), with their `acc`.
     emptied: Vec<(LevelKey, u32, u128)>,
     /// Events 5 (rules 0 and 13) and 6: after everything else.
     extra: Vec<Event>,
@@ -569,7 +575,7 @@ impl Run {
         self.m.ledger.tokens.insert(share_token, Token { precision: bp, flags: flags::LISTABLE, may_proxy: 0, issuer: EX.into(), supply: 0, denies_ex: false });
         self.m.ledger.accepted.insert(share_token);
         let t = if f.has(Fault::SharesFromQuote) { y0 } else { x0 };
-        self.m.markets.insert(id, Market { base, quote, bp, fee_ppm, share_token, x: x0, y: y0, fx: 0, fy: 0, t, unclaimed: [0, 0], last: None });
+        self.m.markets.insert(id, Market { base, quote, bp, fee_ppm, share_token, x: x0, y: y0, fx: 0, fy: 0, t, unclaimed: [0, 0], last: None, next_g: 0 });
         let data = Data::new("enter", id).deal(x0, y0);
         let me = Address::spot(&self.sender);
         self.send(base, me.clone(), Address::pool(id), x0, data.clone())?;
@@ -581,14 +587,18 @@ impl Run {
         Ok(id)
     }
 
-    /// List 12: a trade sets the market's last price unless it is under the
-    /// N5 minimum at its own price (the grid price at or under quote / base).
-    fn print(&mut self, mk: u32, base: u64, quote: u64) {
-        let bp = self.m.markets[&mk].bp;
-        let counts = self.f().has(Fault::DustSetsLast) || trade_counts(base, quote, bp);
-        if counts {
-            self.mk(mk).last = Some(Ratio { quote, base });
-        }
+    /// List 13: `px`, the price reached by a trade's final fill: that
+    /// level's grid price, or the pool's price after the trade. Every trade
+    /// sets the market's last price to it.
+    fn print(&mut self, mk: u32, last_level: Option<Price>, base: u64, quote: u64) -> Px {
+        let m = &self.m.markets[&mk];
+        let px = if self.f().has(Fault::LastFromAmounts) {
+            Px::floor(quote, base).unwrap_or(Px { m: 0, x: 0 })
+        } else {
+            last_level.map_or(Px::of_pool(m.x, m.y), Px::of_grid)
+        };
+        self.mk(mk).last = Some(px);
+        px
     }
 
     /// A generation stops being offered: frozen as it is (TS A5).
@@ -615,6 +625,14 @@ impl Run {
             return Ok(());
         }
         self.m.levels.get_mut(&key).unwrap().gens.remove(&g);
+        if self.m.levels[&key].gens.is_empty() && !self.f().has(Fault::GenerationPerLevel) {
+            // No row is kept for an emptied level (list 13).
+            self.m.levels.remove(&key);
+        }
+        if gen.open || !self.f().has(Fault::SweptClosedSilent) {
+            // One event says it is gone (lists 12 and 13).
+            self.emptied.push((key, g, gen.acc));
+        }
         let m = self.mk(mk).clone();
         // A bid offers quote and is paid base; an ask the other way.
         let (offered, proceeds) = if side == BID { (m.quote, m.base) } else { (m.base, m.quote) };
@@ -664,12 +682,22 @@ impl Run {
             return no("overflow");
         }
         let r = add(r, offered)?;
+        // List 13: the market's counter; a number is never used twice.
+        let per_level = self.f().has(Fault::GenerationPerLevel);
+        let next = self.m.markets[&mk].next_g;
+        if open.is_none() && !per_level {
+            self.mk(mk).next_g = next + 1;
+        }
         let level = self.m.levels.entry(key).or_default();
         let g = match open {
             Some(g) => g,
             None => {
-                let g = level.next_g;
-                level.next_g += 1;
+                let g = if per_level {
+                    level.next_g += 1;
+                    level.next_g - 1
+                } else {
+                    next
+                };
                 level.gens.insert(g, Gen { r: 0, s: 0, acc: 0, due: 0, open: true, n: 0, final_r: 0, final_s: 0 });
                 g
             }
@@ -753,6 +781,9 @@ impl Run {
                         l.quote = add(l.quote, dy)?;
                         l.fee = add(l.fee, fee)?;
                         l.pool_base += dx;
+                        if dx > 0 {
+                            l.last_level = None;
+                        }
                         l.pool_quote += dy;
                         l.left -= dx;
                         l.used += f.has(Fault::CountPoolLegs) as u32;
@@ -780,6 +811,9 @@ impl Run {
                         l.quote = add(l.quote, dy)?;
                         l.fee = add(l.fee, fee)?;
                         l.pool_base += dx;
+                        if dx > 0 {
+                            l.last_level = None;
+                        }
                         l.pool_quote += dy;
                         l.left -= dx;
                         l.used += f.has(Fault::CountPoolLegs) as u32;
@@ -857,6 +891,7 @@ impl Run {
             l.levels += 1;
             l.used += 1;
             l.fills.push((p, delivers));
+            l.last_level = Some(p);
             let r = self.m.levels[&key].gens[&g].r;
             if (buy && r == 0) || (!buy && !can_buy(r, p)) {
                 // Filled (TS 9), or left unable to buy (Q1).
@@ -886,8 +921,8 @@ impl Run {
         self.send(gets, Address::pool(mk), me, from_pool, fill)?;
         if l.base > 0 {
             let said = if self.f().has(Fault::TradedQuoteWithFee) { l.quote + l.fee } else { l.quote };
-            self.print(mk, l.base, l.quote);
-            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: said, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.time, seq: self.seq() });
+            let px = self.print(mk, l.last_level, l.base, l.quote);
+            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: said, fee: l.fee, pool_base: l.pool_base, levels: l.levels, px, time: self.time, seq: self.seq() });
         }
         Ok(())
     }
@@ -1080,8 +1115,8 @@ impl Run {
             if stays_closed {
                 self.left_closed.push((key, o.g));
             }
+            let _ = acc;
             if emptied {
-                self.emptied.push((key, o.g, acc));
                 self.sweep(key, o.g)?;
             } else if leftover {
                 // TS 7 (before list 12): an open generation left with no share and something in R is closed.
@@ -1153,6 +1188,7 @@ impl Run {
         let mut out = EnterResult::default();
         // What the levels' rows deliver into the pool, and what PAID gets.
         let mut fills: Vec<(u8, Price, u64)> = vec![];
+        let mut last_level: Option<Price> = None;
         let mut to_paid = 0u64;
         let mut delivered = Pair::default();
         let mut pool_base = 0u64;
@@ -1202,6 +1238,7 @@ impl Run {
                     out.bought.quote += dy;
                     out.fee += fe;
                     pool_base += dx;
+                    last_level = None;
                     made = true;
                 }
             } else {
@@ -1224,6 +1261,7 @@ impl Run {
                     out.bought.base += dx;
                     out.fee += fe;
                     pool_base += dx;
+                    last_level = None;
                     made = true;
                 }
             }
@@ -1295,6 +1333,7 @@ impl Run {
             used += 1;
             to_paid = add(to_paid, gives)?;
             fills.push((book, p, delivers));
+            last_level = Some(p);
             let r = self.m.levels[&key].gens[&g].r;
             if (!sell && r == 0) || (sell && !can_buy(r, p)) {
                 self.close(key, g)?;
@@ -1307,8 +1346,8 @@ impl Run {
         let (cb, cq) = (out.sold.base + out.bought.base, out.sold.quote + out.bought.quote);
         if cb > 0 && !f.has(Fault::EnterNoTraded) {
             let side = if out.bought.base > 0 { BUY } else { SELL };
-            self.print(mk, cb, cq);
-            self.traded = Some(Event::Traded { market: mk, side, base: cb, quote: cq, fee: out.fee, pool_base, levels: out.levels, time: self.time, seq: self.seq() });
+            let px = self.print(mk, last_level, cb, cq);
+            self.traded = Some(Event::Traded { market: mk, side, base: cb, quote: cq, fee: out.fee, pool_base, levels: out.levels, px, time: self.time, seq: self.seq() });
         }
         // Minting: the most shares the holding pays for, pot included.
         let m = self.m.markets[&mk].clone();
@@ -1415,7 +1454,7 @@ impl Run {
         let quiet = self.m.faults.has(Fault::ClosedLevelEventMissing);
         for (key, g) in &self.touched {
             if let Some((_, _, acc)) = self.emptied.iter().find(|(k, e, _)| k == key && e == g) {
-                // E5 (list 12): an emptied open generation is gone; one event says so.
+                // E5 (lists 12, 13): a swept generation is gone; one event says so.
                 let p = Price::from_rank(key.2);
                 out.push(Event::LevelChanged { market: key.0, side: key.1, m: p.m, x: p.x, generation: *g, r: 0, s: 0, acc: *acc, open: false });
                 continue;

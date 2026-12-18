@@ -237,11 +237,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "13", "13", "0", true]
+            "fields": [1, 1, 801, -3, 1, "13", "13", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "2", 1, 1, 801, -3, 0, "13", "0", "0", 1, true]
+            "fields": ["bob", "2", 1, 1, 801, -3, 1, "13", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -304,7 +304,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": { "market": { "last": null } }
         }
@@ -330,7 +330,7 @@
             "book": {
               "edges": [
                 {
-                  "node": { "side": "SELL", "price": { "m": 801, "x": -3 }, "generation": 0, "remaining": "13", "shares": "13", "acc": "0" }
+                  "node": { "side": "SELL", "price": { "m": 801, "x": -3 }, "generation": 1, "remaining": "13", "shares": "13", "acc": "0" }
                 }
               ]
             }
@@ -355,7 +355,7 @@
                   "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 800, "x": -3 }, "generation": 0, "shares": "1300", "acc0": "0", "taken": "0", "remaining": "1300", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "13", "acc0": "0", "taken": "0", "remaining": "13", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 1, "shares": "13", "acc0": "0", "taken": "0", "remaining": "13", "claimable": "0", "open": true }
                 }
               ]
             }

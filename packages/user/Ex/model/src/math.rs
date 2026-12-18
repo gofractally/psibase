@@ -209,11 +209,67 @@ pub fn too_small(b: u64, p: Price, bp: u8, f: Faults) -> bool {
     (b as u128) < min_base(p, bp) || quote_floor_wide(b, p).is_zero()
 }
 
-/// List 12: whether a trade of `base` for `quote` sets the last price and a
-/// candle's prices: not when it is under the N5 minimum at its own price,
-/// the grid price at or under `quote / base`.
-pub fn trade_counts(base: u64, quote: u64, bp: u8) -> bool {
-    base > 0 && quote > 0 && back(BUY, Ratio { quote, base }, Faults::NONE).is_some_and(|p| !too_small(base, p, bp, Faults::NONE))
+/// A printed price (lists 13, 14): `m * 2^x` quote atoms per base atom,
+/// NORMALISED: `2^31 <= m < 2^32`. Two prices compare by `x`, then `m`, and
+/// equal prices are equal bytes. A grid price is exact in it; a pool's
+/// price `Y / X` is taken DOWN to it (`of_pool`), so it is under the pool's
+/// by less than one part in `2^31`.
+///
+/// The exponent: a grid price `(m, x)` has `x - 22`, from -86 to 42; a pool
+/// of u64 reserves lies from `2^-64` to under `2^64`, so its `x` is from
+/// -95 to 32. An i8 holds both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Px {
+    pub m: u32,
+    pub x: i8,
+}
+
+impl PartialOrd for Px {
+    fn partial_cmp(&self, o: &Px) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Px {
+    fn cmp(&self, o: &Px) -> core::cmp::Ordering {
+        (self.x, self.m).cmp(&(o.x, o.m))
+    }
+}
+
+impl Px {
+    /// The largest `Px` not above `quote / base`. `None` when either is 0.
+    /// The one function for the model, the service and the plugin.
+    pub fn floor(quote: u64, base: u64) -> Option<Px> {
+        if quote == 0 || base == 0 {
+            return None;
+        }
+        let bits = |v: u64| 64 - v.leading_zeros() as i32;
+        // 2^(e-1) < quote / base < 2^(e+1): the top bit of the answer is
+        // bit `e` or bit `e - 1`.
+        let e = bits(quote) - bits(base);
+        let at = |e: i32| -> u128 {
+            // floor(quote / base / 2^(e - 31)), exactly.
+            let k = 31 - e;
+            if k >= 0 {
+                ((quote as u128) << k) / base as u128
+            } else {
+                ((quote >> -k) / base) as u128
+            }
+        };
+        let (m, e) = if at(e) >= 1 << 31 { (at(e), e) } else { (at(e - 1), e - 1) };
+        debug_assert!(m >= 1 << 31 && m < 1 << 32);
+        Some(Px { m: m as u32, x: (e - 31) as i8 })
+    }
+    /// A pool's price, reserves `x` of the base and `y` of the quote, taken
+    /// down. Both are at least 1 in every pool there is (N6).
+    pub fn of_pool(x: u64, y: u64) -> Px {
+        Px::floor(y, x).unwrap_or(Px { m: 0, x: 0 })
+    }
+    /// A grid price, exact: its 10-bit mantissa shifted up.
+    pub fn of_grid(p: Price) -> Px {
+        let up = 32 - GRID_BITS;
+        Px { m: (p.m as u32) << up, x: (p.x as i32 - up as i32) as i8 }
+    }
 }
 
 /// N6.

@@ -102,11 +102,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 802, -3, 0, "1000", "1000", "0", true]
+            "fields": [1, 1, 802, -3, 1, "1000", "1000", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "2", 1, 1, 802, -3, 0, "1000", "0", "0", 1, true]
+            "fields": ["bob", "2", 1, 1, 802, -3, 1, "1000", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -131,11 +131,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 803, -3, 0, "1000", "1000", "0", true]
+            "fields": [1, 1, 803, -3, 2, "1000", "1000", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "3", 1, 1, 803, -3, 0, "1000", "0", "0", 1, true]
+            "fields": ["bob", "3", 1, 1, 803, -3, 2, "1000", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -160,11 +160,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 804, -3, 0, "1000", "1000", "0", true]
+            "fields": [1, 1, 804, -3, 3, "1000", "1000", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "4", 1, 1, 804, -3, 0, "1000", "0", "0", 1, true]
+            "fields": ["bob", "4", 1, 1, 804, -3, 3, "1000", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -189,11 +189,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 805, -3, 0, "1000", "1000", "0", true]
+            "fields": [1, 1, 805, -3, 4, "1000", "1000", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "5", 1, 1, 805, -3, 0, "1000", "0", "0", 1, true]
+            "fields": ["bob", "5", 1, 1, 805, -3, 4, "1000", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -230,11 +230,22 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 802, -3, 0, "0", "1000", "1849286093389382549504", false]
+            "fields": [1, 1, 802, -3, 1, "0", "1000", "1849286093389382549504", false]
           },
           {
             "name": "traded",
-            "fields": [1, 0, "1249661", "125122336", "125125", "1247661", 2, 1006, "30064771072"]
+            "fields": [
+              1,
+              0,
+              "1249661",
+              "125122336",
+              "125125",
+              "1247661",
+              2,
+              { "m": 3363831808, "x": -25 },
+              1006,
+              "30064771072"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -276,10 +287,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "125122336", "base": "1249661" } }
+            "market": { "last": { "m": 3363831808, "x": -25 } }
           }
         }
       },
@@ -290,13 +301,13 @@
             "book": {
               "edges": [
                 {
-                  "node": { "side": "SELL", "price": { "m": 803, "x": -3 }, "generation": 0, "remaining": "1000", "shares": "1000", "acc": "0" }
+                  "node": { "side": "SELL", "price": { "m": 803, "x": -3 }, "generation": 2, "remaining": "1000", "shares": "1000", "acc": "0" }
                 },
                 {
-                  "node": { "side": "SELL", "price": { "m": 804, "x": -3 }, "generation": 0, "remaining": "1000", "shares": "1000", "acc": "0" }
+                  "node": { "side": "SELL", "price": { "m": 804, "x": -3 }, "generation": 3, "remaining": "1000", "shares": "1000", "acc": "0" }
                 },
                 {
-                  "node": { "side": "SELL", "price": { "m": 805, "x": -3 }, "generation": 0, "remaining": "1000", "shares": "1000", "acc": "0" }
+                  "node": { "side": "SELL", "price": { "m": 805, "x": -3 }, "generation": 4, "remaining": "1000", "shares": "1000", "acc": "0" }
                 }
               ]
             }
@@ -321,16 +332,16 @@
                   "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "100125", "open": false }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "100250", "open": false }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 1, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "100250", "open": false }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "1000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 2, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "1000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "1000", "claimable": "0", "open": true }
+                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 3, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "1000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "5", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 805, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "1000", "claimable": "0", "open": true }
+                  "node": { "id": "5", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 805, "x": -3 }, "generation": 4, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "1000", "claimable": "0", "open": true }
                 }
               ]
             }

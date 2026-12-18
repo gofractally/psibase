@@ -110,7 +110,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 0, "100000", "81", "1", "100000", 0, 1003, "17179869184"]
+            "fields": [
+              1,
+              0,
+              "100000",
+              "81",
+              "1",
+              "100000",
+              0,
+              { "m": 3521270684, "x": -42 },
+              1003,
+              "17179869184"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -145,9 +156,11 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
-          "public": { "market": { "last": null } }
+          "public": {
+            "market": { "last": { "m": 3521270684, "x": -42 } }
+          }
         }
       },
       {

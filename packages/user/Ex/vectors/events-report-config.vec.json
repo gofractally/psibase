@@ -288,7 +288,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": { "market": { "last": null } }
         }
@@ -310,7 +310,7 @@
         }
       },
       {
-        "query": "public { market(id: 2) { last { quote base } } }",
+        "query": "public { market(id: 2) { last { m x } } }",
         "answer": {
           "public": { "market": { "last": null } }
         }
@@ -332,7 +332,7 @@
         }
       },
       {
-        "query": "public { market(id: 3) { last { quote base } } }",
+        "query": "public { market(id: 3) { last { m x } } }",
         "answer": {
           "public": { "market": { "last": null } }
         }

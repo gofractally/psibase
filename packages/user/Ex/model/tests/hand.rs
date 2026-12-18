@@ -157,7 +157,8 @@ fn a_claim_cannot_exceed_its_generations_due() {
     let rank = |r: u16| ex_model::Price { m: r, x: -3 }.rank();
     assert_eq!(m.levels[&(1, 1, rank(801))].gens[&0].due, 100_226);
     m.levels.get_mut(&(1, 1, rank(801))).unwrap().gens.get_mut(&0).unwrap().due = 100_000;
-    m.levels.get_mut(&(1, 1, rank(802))).unwrap().gens.get_mut(&0).unwrap().due += 226;
+    // List 13: generation numbers are the market's (801 has 0, 802 has 1).
+    m.levels.get_mut(&(1, 1, rank(802))).unwrap().gens.get_mut(&1).unwrap().due += 226;
     assert_eq!(m.step(2000, "bob", &Action::Claim { order: 1 }).unwrap_err(), "fault: due");
     assert_eq!(m.step(2000, "bob", &Action::Cancel { order: 1 }).unwrap_err(), "fault: due");
     assert_eq!(m.step(2000, "bob", &Action::CancelAll { market: 1 }).unwrap_err(), "fault: due");
@@ -202,7 +203,7 @@ fn the_invariants_report_a_bent_state() {
     assert!(bent(&|m| m.markets.get_mut(&1).unwrap().fy -= 1).starts_with("I1"));
     assert!(bent(&|m| m.markets.get_mut(&1).unwrap().x += 1).starts_with("I1"));
     assert!(bent(&|m| m.ledger.fund(&Address::level(1, 1, rank), 1, 1, 0x01)).starts_with("I2"));
-    assert!(bent(&|m| m.levels.get_mut(&(1, 1, rank)).unwrap().gens.get_mut(&0).unwrap().due += 1).starts_with("I3"));
+    assert!(bent(&|m| m.levels.get_mut(&(1, 1, rank)).unwrap().gens.get_mut(&1).unwrap().due += 1).starts_with("I3"));
     assert!(bent(&|m| m.markets.get_mut(&1).unwrap().unclaimed[1] -= 1).starts_with("I3"));
     assert!(bent(&|m| {
         m.ledger.rows.get_mut(&(Address::spot("alice"), 3)).unwrap().amount -= 1;
@@ -255,8 +256,8 @@ fn nothing_depends_on_the_time() {
             Value::Object(o) => {
                 o.remove("time");
                 if o.get("name").and_then(Value::as_str) == Some("traded") {
-                    // (market, side, base, quote, fee, poolBase, levels, time, seq)
-                    o["fields"].as_array_mut().unwrap().remove(7);
+                    // (market, side, base, quote, fee, poolBase, levels, px, time, seq)
+                    o["fields"].as_array_mut().unwrap().remove(8);
                 }
                 if o.get("name").and_then(Value::as_str) == Some("poolChanged") {
                     // (market, X, Y, T, FX, FY, time): the block's time, as `traded.time` (list (11)).
@@ -272,7 +273,7 @@ fn nothing_depends_on_the_time() {
     let times = |v: &Value| v["steps"].as_array().unwrap().iter().map(|s| s["time"].as_u64().unwrap()).collect::<Vec<_>>();
     assert_eq!(times(&a)[12] - times(&a)[0], 12);
     assert_eq!(times(&b)[12] - times(&b)[0], 12 * 315_360_000);
-    let traded = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "traded").unwrap()["fields"][7].clone();
+    let traded = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "traded").unwrap()["fields"][8].clone();
     assert_eq!((num(&traded(&a)), num(&traded(&b))), (1001, 315_361_000));
     // The pool's event of the same block carries the same time.
     let pool = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "poolChanged").unwrap()["fields"][6].clone();

@@ -239,3 +239,49 @@ precision 0), and its rounding of up to 2 quote atoms still prints.
 **List (10) faults planted:** `ClosedEventNotFrozen` (a closed generation's event carrying what is
 left; `events-closed-generation` fails with it) and `EventsOutOfOrder` (`traded` before the
 levels and orders; 37 vectors fail with it).
+
+## Contract lists (13) and (14): `px`, the market's generation counter, the swept closed generation
+
+Parts of the list (12) section above are SUPERSEDED: (b) whole (`trade_counts` and the fault
+`DustSetsLast` are gone), "the level keeps its counter", and "a CLOSED generation swept still
+sends none".
+
+**(i) `px`.** `traded(market, side, base, quote, fee, poolBase, levels, px, time, seq)`;
+`Px { m: u32, x: i8 }`, `m * 2^x`, `2^31 <= m < 2^32`; `math::Px` with `floor(quote, base)`,
+`of_pool(X, Y)`, `of_grid(price)`, ordered by `x` then `m`. `Market.last: Option<Px>`.
+Planted fault `LastFromAmounts` (family `events`): `px` from the trade's quote / base.
+
+- **The exponent fits an i8.** A grid price has `x - 22`: -86 to 42. A pool of u64 reserves is
+  from just over 2^-64 to just under 2^64: -95 to 32. Typed in `tests/math.rs`
+  (`the_printed_price_by_hand`: 1/(2^64-1) is (2^31, -95); (2^64-1)/1 is (2^32-1, 32); the base
+  floor of precision 0 against all the quote is (2^32-1, 21)).
+- **The floor and the grid.** A grid price is exact, and a pool standing exactly on a grid price
+  prints that grid price's bytes (`a_grid_price_prints_exactly`). The floor alone therefore
+  never puts `last` a step from a grid price it equals. But a pool almost never stands ON a grid
+  price: a pool leg toward a limit stops at the last whole atom before it, so `px` after such a
+  leg is one or more steps of 2^-31 UNDER the grid price for a buy (and at or over it for a
+  sell, where the floor may then land exactly on it or a step under the true ratio). Seen in
+  `events-px-level-fill`: 100.2499999702 for a buy "to 100.25". A view must ROUND to its digits
+  (9 significant digits are safe: one step is 4.7e-10 of the price), never cut.
+- A decimal price that is no binary fraction is under itself by up to 2^-31: a pool of
+  105 : 100 prints m 2254857830 (1.05 * 2^31 = ...830.4). Same remedy.
+- Precision does not enter: `px` is in atoms per atom; a view scales by 10^(base precision -
+  quote precision).
+- **The text did not decide:** `market.poolPrice`, named by list 13, is not in `service.schema`;
+  the form is list 14's. For `enterPool` the pool's price is taken after the conversion, before
+  the entry's amounts are added. A take whose last filling leg is the pool prints the pool even
+  if it filled levels before.
+
+**(ii)** `Market.next_g`: one counter per market. Planted fault `GenerationPerLevel` (family
+`place`). No row is kept for an emptied level.
+
+**(iii)** A swept CLOSED generation sends one `levelChanged` R 0, S 0, open false. Planted fault
+`SweptClosedSilent` (family `events`).
+
+**The event bound of `cancelAll`, from the rules: 67.** It cancels at most 32 orders of one
+market (`CANCEL_ALL_MAX`). Each order: one `orderChanged` (32). Each generation an order was in:
+one `levelChanged`, whether it lives on or is swept, open or closed; at most one generation an
+order (32). One `poolChanged` if any sweep reached the fee pot (1). `balanceChanged` for the
+market's base and quote (2). 32 + 32 + 1 + 2 = 67, in the fixed order of list 10. List 13 (iii)
+does not raise it: a swept closed generation now sends the one event an open one already sent.
+Transfers: up to 4 an order (funds, proceeds, two sweeps), 128.

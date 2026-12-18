@@ -184,3 +184,103 @@ fn the_minimum_order() {
     assert_eq!(largest(1000, |_| true), 1000);
     assert_eq!(largest(u64::MAX, |v| v <= u64::MAX - 3), u64::MAX - 3);
 }
+
+/// Is `m * 2^x <= quote / base`? Exact, in u128 (the operands fit for
+/// every `Px` the floor can give: see the bounds in `Px::floor`).
+fn px_not_above(m: u128, x: i8, quote: u64, base: u64) -> bool {
+    if x >= 0 {
+        (m << x) * base as u128 <= quote as u128
+    } else {
+        let k = -(x as i32) as u32;
+        // quote * 2^k may pass 128 bits only when the price is far above m * 2^x.
+        match (quote as u128).checked_shl(k) {
+            Some(q) if q >> k == quote as u128 => m * base as u128 <= q,
+            _ => true,
+        }
+    }
+}
+
+/// List 14, typed by hand: the printed price `m * 2^x`, `2^31 <= m < 2^32`.
+#[test]
+fn the_printed_price_by_hand() {
+    let px = |q: u64, b: u64| Px::floor(q, b).unwrap();
+    // 1 = 2^31 * 2^-31; 1.5 = 3 * 2^30 * 2^-31; 2 = 2^31 * 2^-30.
+    assert_eq!(px(1, 1), Px { m: 2_147_483_648, x: -31 });
+    assert_eq!(px(3, 2), Px { m: 3_221_225_472, x: -31 });
+    assert_eq!(px(2, 1), Px { m: 2_147_483_648, x: -30 });
+    // The same price from any reserves is the same bytes.
+    assert_eq!(px(713_000_000, 713_000_000), px(1, 1));
+    assert_eq!(px(3_000_000_000_000_000_000, 2_000_000_000_000_000_000), px(3, 2));
+    // 1/3 = 0.0101..b: floor(2^33 / 3) = 2,863,311,530 (.67 cut off).
+    assert_eq!(px(1, 3), Px { m: 2_863_311_530, x: -33 });
+    // 1.05 is no binary fraction: 1.05 * 2^31 = 2,254,857,830.4, taken down.
+    assert_eq!(px(105, 100), Px { m: 2_254_857_830, x: -31 });
+    // One atom over or under 1 on a pool of 713,000,000: under 2^-31 is not
+    // seen, 3 parts in 713,000,000 (9 steps of 2^-31) are.
+    assert_eq!(px(713_000_002, 712_999_999), Px { m: 2_147_483_657, x: -31 });
+    assert_eq!(px(u64::MAX, u64::MAX - 1), px(1, 1));
+    // The extremes of u64 reserves: just under 2^64, and just over 2^-64.
+    assert_eq!(px(u64::MAX, 1), Px { m: 4_294_967_295, x: 32 });
+    assert_eq!(px(1, u64::MAX), Px { m: 2_147_483_648, x: -95 });
+    assert_eq!(px(1, 1 << 63), Px { m: 2_147_483_648, x: -94 });
+    // The pool at its base floor (N6: 2048 atoms at precision 0) against
+    // all the quote there is: just under 2^53.
+    assert_eq!(min_x(0), 2048);
+    assert_eq!(px(u64::MAX, 2048), Px { m: 4_294_967_295, x: 21 });
+    // ... and at precision 8 against the quote floor of 2048 atoms.
+    let floor8 = min_x(8) as u64;
+    let got = px(MIN_ATOMS, floor8);
+    assert!(px_not_above(got.m as u128, got.x, MIN_ATOMS, floor8) && !px_not_above(got.m as u128 + 1, got.x, MIN_ATOMS, floor8));
+    assert_eq!(Px::floor(0, 5), None);
+    assert_eq!(Px::floor(5, 0), None);
+}
+
+/// A grid price is exact in the printed form, and a pool that stands
+/// exactly on a grid price prints the very bytes of that grid price: the
+/// floor never puts `last` a step under a level it has reached.
+#[test]
+fn a_grid_price_prints_exactly() {
+    // 100.125 = 801 / 8: 801 * 2^22 = 3,359,637,504, exponent -3 - 22.
+    let g = Px::of_grid(Price { m: 801, x: -3 });
+    assert_eq!(g, Px { m: 3_359_637_504, x: -25 });
+    assert_eq!(Px::of_pool(8, 801), g);
+    assert_eq!(Px::of_pool(800_000_000, 80_100_000_000), g);
+    // One quote atom short of it is under it, one over is not under it.
+    assert!(Px::of_pool(800_000_000, 80_099_999_999) < g);
+    assert!(Px::of_pool(800_000_000, 80_100_000_001) >= g);
+    // The ends of the grid, and with them the exponents a grid price needs.
+    assert_eq!(Px::of_grid(Price { m: M_MIN, x: X_MIN }), Px { m: 2_147_483_648, x: -86 });
+    assert_eq!(Px::of_grid(Price { m: M_MAX, x: X_MAX }), Px { m: 4_290_772_992, x: 42 });
+    // Every grid price whose value a u64 pool can stand on: the pool on it
+    // prints it.
+    for x in -40i8..=40 {
+        for m in [M_MIN, 513, 801, 1000, M_MAX] {
+            let (q, b) = if x >= 0 { ((m as u64) << x, 1u64) } else { (m as u64, 1u64 << -x) };
+            assert_eq!(Px::of_pool(b, q), Px::of_grid(Price { m, x }), "{m} {x}");
+        }
+    }
+}
+
+/// The floor against u128 over random reserves of every width: normalised,
+/// not above the price, and one step more is above it. The order of two
+/// printed prices is the order of the prices.
+#[test]
+fn the_printed_price_is_the_floor() {
+    let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut seen = (i8::MAX, i8::MIN);
+    for _ in 0..200_000 {
+        let (q, b) = (r.any().max(1), r.any().max(1));
+        let p = Px::floor(q, b).unwrap();
+        assert!(p.m >= 1 << 31, "{q} {b}");
+        assert!(px_not_above(p.m as u128, p.x, q, b), "{q} {b} {p:?}");
+        assert!(!px_not_above(p.m as u128 + 1, p.x, q, b), "{q} {b} {p:?}");
+        seen = (seen.0.min(p.x), seen.1.max(p.x));
+        let (q2, b2) = (r.any().max(1), r.any().max(1));
+        let p2 = Px::floor(q2, b2).unwrap();
+        // q/b < q2/b2 implies p <= p2; p < p2 implies q/b < q2/b2.
+        let less = (q as u128) * (b2 as u128) < (q2 as u128) * (b as u128);
+        if less { assert!(p <= p2, "{q} {b} {q2} {b2}"); }
+        if p < p2 { assert!(less, "{q} {b} {q2} {b2}"); }
+    }
+    assert!(seen.0 >= -95 && seen.1 <= 32, "{seen:?}");
+}

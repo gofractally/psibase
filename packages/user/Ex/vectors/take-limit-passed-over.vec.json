@@ -76,7 +76,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 1, "625586", "62519488", "626", "625586", 0, 1001, "8589934592"]
+            "fields": [
+              1,
+              1,
+              "625586",
+              "62519488",
+              "626",
+              "625586",
+              0,
+              { "m": 3351248899, "x": -25 },
+              1001,
+              "8589934592"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -163,11 +174,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 798, -3, 0, "99750", "99750", "0", true]
+            "fields": [1, 0, 798, -3, 1, "99750", "99750", "0", true]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "3", 1, 0, 798, -3, 0, "99750", "0", "0", 1, true]
+            "fields": ["bob", "3", 1, 0, 798, -3, 1, "99750", "0", "0", 1, true]
           },
           {
             "name": "balanceChanged",
@@ -200,7 +211,18 @@
           },
           {
             "name": "traded",
-            "fields": [1, 1, "25", "2496", "1", "0", 1, 1005, "25769803776"]
+            "fields": [
+              1,
+              1,
+              "25",
+              "2496",
+              "1",
+              "0",
+              1,
+              { "m": 3351248896, "x": -25 },
+              1005,
+              "25769803776"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -306,10 +328,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "2496", "base": "25" } }
+            "market": { "last": { "m": 3351248896, "x": -25 } }
           }
         }
       },
@@ -323,7 +345,7 @@
                   "node": { "side": "BUY", "price": { "m": 799, "x": -3 }, "generation": 0, "remaining": "51", "shares": "1299", "acc": "177509084619991836" }
                 },
                 {
-                  "node": { "side": "BUY", "price": { "m": 798, "x": -3 }, "generation": 0, "remaining": "99750", "shares": "99750", "acc": "0" }
+                  "node": { "side": "BUY", "price": { "m": 798, "x": -3 }, "generation": 1, "remaining": "99750", "shares": "99750", "acc": "0" }
                 }
               ]
             }
@@ -348,7 +370,7 @@
                   "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 0, "shares": "1299", "acc0": "0", "taken": "0", "remaining": "51", "claimable": "12", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 0, "shares": "99750", "acc0": "0", "taken": "0", "remaining": "99750", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "99750", "acc0": "0", "taken": "0", "remaining": "99750", "claimable": "0", "open": true }
                 }
               ]
             }

@@ -89,8 +89,11 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
     assert_eq!(common::transfers(&v, 6), vec![common::t("ex.ex.19.4315743009", "ex.bob.16.0", 1, "60"), common::t("ex.ex.22.1", "ex.bob.16.0", 2, "600743992")]);
     assert_eq!(common::transfers(&v, 7)[0], common::t("ex.ex.22.1", "ex.dave.16.0", 2, "400495995"));
     assert_eq!(common::transfers(&v, 7)[1], common::t("ex.ex.19.4315743009", "ex.dave.16.0", 1, "40"));
-    // The emptied generation is not reported again: it is gone (E5).
-    assert!(v["steps"][7]["expect"]["events"].as_array().unwrap().iter().all(|e| e["name"] != "levelChanged"));
+    // List 13 (iii): the swept closed generation says so once, R 0, S 0,
+    // not open; a picture drops it.
+    let gone: Vec<_> = v["steps"][7]["expect"]["events"].as_array().unwrap().iter().filter(|e| e["name"] == "levelChanged").collect();
+    assert_eq!(gone.len(), 1);
+    assert_eq!(level(7, 0), (0, 0, acc, false, 0));
 }
 
 /// Events 0, 3, 5, 6 as list (8) writes them, with typed values.

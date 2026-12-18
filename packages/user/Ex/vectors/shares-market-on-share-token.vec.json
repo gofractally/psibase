@@ -148,7 +148,18 @@
           },
           {
             "name": "traded",
-            "fields": [2, 0, "2227040", "453456663", "1360370", "1227040", 1, 1003, "17179869184"]
+            "fields": [
+              2,
+              0,
+              "2227040",
+              "453456663",
+              "1360370",
+              "1227040",
+              1,
+              { "m": 3439329280, "x": -24 },
+              1003,
+              "17179869184"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -213,7 +224,18 @@
           },
           {
             "name": "traded",
-            "fields": [2, 0, "2348733", "493218560", "1479656", "2348733", 0, 1005, "25769803776"]
+            "fields": [
+              2,
+              0,
+              "2348733",
+              "493218560",
+              "1479656",
+              "2348733",
+              0,
+              { "m": 3608922531, "x": -24 },
+              1005,
+              "25769803776"
+            ]
           },
           {
             "name": "balanceChanged",
@@ -276,6 +298,10 @@
         ],
         "events": [
           {
+            "name": "levelChanged",
+            "fields": [2, 1, 820, -2, 0, "0", "0", "3781582535110458081280", false]
+          },
+          {
             "name": "orderChanged",
             "fields": ["alice", "1", 2, 1, 820, -2, 0, "1000000", "0", "205000000", 1, false]
           },
@@ -320,7 +346,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { last { quote base } } }",
+        "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": { "market": { "last": null } }
         }
@@ -342,10 +368,10 @@
         }
       },
       {
-        "query": "public { market(id: 2) { last { quote base } } }",
+        "query": "public { market(id: 2) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "quote": "493218560", "base": "2348733" } }
+            "market": { "last": { "m": 3608922531, "x": -24 } }
           }
         }
       },
@@ -366,7 +392,7 @@
         }
       },
       {
-        "query": "public { market(id: 3) { last { quote base } } }",
+        "query": "public { market(id: 3) { last { m x } } }",
         "answer": {
           "public": { "market": { "last": null } }
         }
