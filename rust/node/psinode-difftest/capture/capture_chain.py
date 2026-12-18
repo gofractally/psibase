@@ -56,6 +56,7 @@ sys.path.insert(0, os.path.join(REPO, 'external', 'psio', 'python', 'src'))
 import psinode      # noqa: E402
 import predicates   # noqa: E402
 import psibase      # noqa: E402
+import name as names_coder  # noqa: E402
 from services import transfer_args  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, 'rust', 'node', 'psinode', 'live'))
 import socket_paths  # noqa: E402
@@ -684,8 +685,17 @@ class Capture:
         out = os.path.join(self.out, scenario)
         os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
         cluster = self.cluster(scenario)
+        # The letters are ROLES: a node keeps its letter as the name of its
+        # directory, host and files, and produces as the account whose
+        # number is that letter's place among the numbers of a..g. So the
+        # order of a producer set, on which the leader of a term depends,
+        # is the order of the letters whatever the coding of names is
+        # (rust/node/psinode/tests/common/mod.rs script_account does the
+        # same for the scripts of the tests).
+        by_number = sorted('abcdefg', key=names_coder.account_to_number)
+        role = lambda letter: by_number[ord(letter) - ord('a')]
         names = ['a', 'b', 'c', 'd']
-        nodes = [self.node(cluster, n) for n in names]
+        nodes = [self.node(cluster, n, producer=role(n)) for n in names]
         a, b, c, d = nodes
         print('cluster: booting', flush=True)
         self.step('boot', lambda: a.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
@@ -738,10 +748,10 @@ class Capture:
         self.step('c connects to a', lambda: self.connect_via(c, path))
         self.step('blocks', lambda: self.wait_blocks(a, 3, timeout=60))
         leader_name = (self.head(b) or {}).get('producer')
-        leader = cluster.nodes.get(leader_name)
+        leader = next((n for n in (a, b, c) if n.producer == leader_name), None)
         survivors = [n for n in (a, b, c) if n is not leader]
         if leader is not None:
-            self.step('stop the cft leader %s' % leader_name, lambda: leader.shutdown())
+            self.step('stop the cft leader %s' % leader.hostname, lambda: leader.shutdown())
             self.step('blocks after the election', lambda: self.wait_blocks(survivors[0], 4, timeout=120))
         front = survivors[0]
         self.step('setSnapTime off',
@@ -764,7 +774,7 @@ class Capture:
                   lambda: self.snapshot(source, snap, blocks=False), required=True)
         self.step('create-snapshot --blocks %s' % source.hostname,
                   lambda: self.snapshot(source, os.path.join(out, source.hostname + '.snapshot')))
-        e = self.node(cluster, 'e', start=False)
+        e = self.node(cluster, 'e', producer=role('e'), start=False)
         def load():
             if self.rust:
                 # (beside the node: psinode-rs-load-snapshot)
