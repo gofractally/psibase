@@ -70,6 +70,9 @@ thread_local! {
     /// read its view anew): when the newest page of a history may be
     /// another.
     static MOVES: Cell<u64> = const { Cell::new(0) };
+    /// A change was announced and the update it is part of is not known
+    /// to be whole yet ([`settled`]).
+    static UNSETTLED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Says that history may have moved: a movement that names the user was
@@ -77,6 +80,7 @@ thread_local! {
 /// history an open query selects is read again.
 pub fn announce_moves() {
     let _ = MOVES.try_with(|m| m.set(m.get() + 1));
+    let _ = UNSETTLED.try_with(|u| u.set(true));
     let _ = CHANGED.try_with(Signal::notify_all);
 }
 
@@ -87,8 +91,24 @@ pub fn announce_moves() {
 pub fn announce(data: bool) {
     if data {
         let _ = DATA.try_with(|d| d.set(d.get() + 1));
+        let _ = UNSETTLED.try_with(|u| u.set(true));
     }
     let _ = CHANGED.try_with(Signal::notify_all);
+}
+
+/// THE WALLET'S TABLES ARE WHOLE AGAIN after an update of several steps
+/// (`state`: its rows written, what changed said one by one, then the view
+/// put in place). A query that was evaluated in between read part of the
+/// old and part of the new, at a count nothing raises again: so if a
+/// change was announced since the last call here, everything counts as
+/// changed once more. (Where no query ran in between, nothing was read at
+/// the count before, and nothing is read twice.)
+pub fn settled() {
+    if UNSETTLED.try_with(|u| u.replace(false)).unwrap_or(false) {
+        let _ = DATA.try_with(|d| d.set(d.get() + 1));
+        let _ = MOVES.try_with(|m| m.set(m.get() + 1));
+        let _ = CHANGED.try_with(Signal::notify_all);
+    }
 }
 
 fn data() -> u64 {

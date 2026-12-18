@@ -329,6 +329,53 @@ fn the_newest_page_of_history_is_read_again_when_funds_moved_and_an_older_page_n
     assert!(items(older).is_empty(), "an older page is answered once");
 }
 
+/// The fault this catches: a query evaluated WHILE the wallet's tables are
+/// being brought up to a block (its rows written, the view not yet in
+/// place) keeping what it read then for good: a token just minted missing
+/// from the wallet until something else happens (seen once in the walk).
+/// (That `state` says when its tables are whole is held by the walk
+/// alone: this test says it in `state`'s place.)
+#[test]
+fn a_query_answered_while_the_tables_were_being_written_is_answered_once_more_when_they_are_whole()
+{
+    let subscription = start();
+    answer(subscription, 40);
+    let stats = Prepared::new("{ tokenStats(id: 1) { transfers } }");
+    let page = open(7, stats.request("{}"));
+    reply(queries()[0].0, OK, token_answer(STATS_3));
+    item(page);
+
+    // A change is said, and the query is evaluated before the update is whole.
+    tokens_client_plugin::live::announce(true);
+    settle();
+    reply(queries()[0].0, OK, token_answer(STATS_3));
+    assert!(items(page).is_empty());
+    // The update is whole: read once more, and answered with what is there now.
+    tokens_client_plugin::live::settled();
+    settle();
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    reply(asked[0].0, OK, token_answer(STATS_4));
+    assert_eq!(
+        stats.read(&item(page).answer)["data"]["tokenStats"]["transfers"],
+        "4"
+    );
+
+    // Said and whole with no query evaluated in between: one read, not two.
+    tokens_client_plugin::live::announce(true);
+    tokens_client_plugin::live::settled();
+    settle();
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    reply(asked[0].0, OK, token_answer(STATS_4));
+    tokens_client_plugin::live::settled();
+    settle();
+    assert!(
+        queries().is_empty(),
+        "nothing is read again for an update that was whole"
+    );
+}
+
 /// The fault this catches: a field that fails ending the whole query (the
 /// page would lose every other field and have nothing to retry), or a
 /// failure that is kept (the page would show it for good).
@@ -406,7 +453,11 @@ fn no_view_of_another_app_opens_a_live_query() {
     let subscription = start();
     answer(subscription, 40);
     let wallet = Prepared::new(WALLET);
-    for (from, origin) in [("shop/view", "shop"), ("shop/view", "tokens"), ("tokens", "tokens")] {
+    for (from, origin) in [
+        ("shop/view", "shop"),
+        ("shop/view", "tokens"),
+        ("tokens", "tokens"),
+    ] {
         let request = open_as(9, from, origin, wallet.request("{}"));
         assert!(
             items(request).is_empty(),

@@ -766,6 +766,9 @@ async fn publish(block: u32) -> Result<()> {
         s.reason.clear();
         s.synced.clone()
     });
+    // (The tables and the view are whole now: an open live query that
+    // was answered while they were being written is answered once more.)
+    crate::live::settled();
     tell().synced(block);
     tell_liveness();
     synced.notify_all();
