@@ -177,7 +177,7 @@ TEST_CASE("bft latency", "[bft]")
       {
          auto commit2    = node2->chain().commit_index();
          auto min_commit = std::min(commit1, commit2);
-         CHECK(node1->chain().get_block_id(min_commit) == node1->chain().get_block_id(min_commit));
+         CHECK(node1->chain().get_block_id(min_commit) == node2->chain().get_block_id(min_commit));
       }
    }
 }
