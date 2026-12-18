@@ -2574,6 +2574,7 @@ __metadata:
     "@types/react-dom": "npm:^19.1.0"
     eslint: "npm:^9.15.0"
     happy-dom: "npm:^21.0.4"
+    psio: "workspace:*"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
     typescript: "npm:^5.7.3"

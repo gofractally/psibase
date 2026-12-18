@@ -1,0 +1,449 @@
+scalar UInt64
+
+type Query {
+  """
+  The account this answer is of: who is signed in where the plugin
+  runs; empty for nobody. A view that shows one account selects it
+  with what it shows, and shows nothing of an answer that names
+  another.
+  """
+  user: String!
+  """
+  The signed-in account's fuel: whether the network bills
+  (`enabled`; where it does not, the rest is 0), the token fuel is
+  bought with, what the account has (`balance`: its credit with the
+  resource service and what waits in its fuel escrow, each also said
+  apart) and the level it is topped up to on this device
+  (`capacity`). Amounts are in the billing token's smallest unit, as
+  digits, and as the service writes them (`...Text`). Answered again
+  when any of it changes: a transaction the account paid for (the
+  service's billing event says the credit that remains: no read), a
+  refill by anybody (the wallet says the escrow changed), the
+  auto-fill setting, the plugin's own commands. It fails with
+  `not-signed-in` for nobody. A query may select it alone.
+  """
+  fuel: Fuel
+  """
+  The account's auto-fill setting ON THIS DEVICE: whether the client
+  fills the fuel, below what percent of the top-up level, and the
+  account's own level (empty: its first fuel). `at` 0: nothing is
+  kept here, and these are the defaults. Answered again when it is
+  set here. It fails with `not-signed-in` for nobody.
+  """
+  autoFill: Setting
+  """
+  What every account sees of the network's resources: the price now
+  of CPU time, network use and disk, the disk surge fee, what the
+  network's disk is allocated to, and the block it is as of.
+  `billing` false: the network does not bill, and the rest is empty.
+  Nobody's own. Answered again with the service's block event (its
+  figures replace these with no read; the service does not emit it
+  yet: gofractally/psibase#2451) and after the plugin's own
+  commands; otherwise it is as of `block`.
+  """
+  overview: Overview
+  """
+  The bars every chart draws over a range of `days` (7, 30, 90 or
+  365), oldest first, the last one the bar still open (`complete`
+  false; it began at `time`, a second since 1970, and a view brings
+  it up to `overview`). Nobody's own. Read when the query is opened
+  and after the plugin's own commands.
+  """
+  bars(days: Int!): [Bar!]
+  """
+  The network's settings, to read: each with its value in plain
+  words. Nobody's own. Read when the query is opened (the service
+  emits no event when a setting is changed).
+  """
+  params: [Param!]
+  """
+  The signed-in account's disk: what it holds reserved and in use,
+  what the reservation cost, and what giving it back pays now.
+  Answered again with each transaction the account paid for (the
+  service's billing event says its disk after it: no read) and after
+  the plugin's own commands. It fails with `not-signed-in` for
+  nobody, and in the plugin's words where the network does not bill.
+  """
+  holding: Holding
+  """
+  The signed-in account's disk at the end of each bar of a range of
+  `days`, oldest first, from its kept records: empty for an account
+  whose history the network does not keep. Read when the query is
+  opened and after the plugin's own commands.
+  """
+  ownBars(days: Int!): [OwnBar!]
+  """
+  What each of the signed-in account's transactions did to its disk,
+  newest first, as the network kept it: `count` rows (at most 100)
+  older than `before` (a cursor an earlier answer gave; empty: the
+  newest). None for an account whose history is not kept. The newest
+  page is read when the query is opened and after the plugin's own
+  commands (what came since is in `seen`); a page before a cursor
+  stays as it was read.
+  """
+  history(count: Int!, before: String!): History
+  """
+  What the signed-in account's transactions did to its disk SINCE
+  THIS QUERY WAS OPENED (and, for an account whose history is kept,
+  since the newest page of `history` was last read), newest first,
+  at most 100: a row for each billing event the service sent, with
+  no read. A view lists these above `history`.
+  """
+  seen: [Move!]
+  """
+  What reserving `bytes` costs now, in its parts, and what giving
+  `bytes` back pays now: for the signed-in account, or for nobody
+  (the market's price alone). An estimate, and it says so. Answered
+  again when the account's disk or the network's figures are read
+  again.
+  """
+  quote(bytes: UInt64!): Quote
+}
+
+"""
+The user's fuel. Amounts are in the billing token's smallest unit, as
+digits, and as the service writes them (`*_text`).
+"""
+type Fuel {
+  "Whether the network bills at all. Where it does not, the rest is 0."
+  enabled: Boolean!
+  "The token fuel is bought with."
+  token: Int!
+  balance: String!
+  balanceText: String!
+  """
+  What a fill brings it to, and what the fuel is a share of: the
+  TOP-UP LEVEL on this device (the user's own choice here, or the
+  account's first fuel). 0: neither is known, and nothing is filled.
+  """
+  capacity: String!
+  capacityText: String!
+  """
+  Refilled when below this many percent of the top-up level; 0: the
+  user turned auto-fill off on this device, and nothing is refilled
+  for them.
+  """
+  thresholdPercent: Int!
+  """
+  Of the balance, the credit with the resource service: what
+  transactions are charged to.
+  """
+  credit: String!
+  creditText: String!
+  """
+  Of the balance, what waits in the fuel escrow at the token service
+  for the resource service to take into the credit.
+  """
+  waiting: String!
+  waitingText: String!
+  """
+  The first fuel the account was given, as the chain's history has
+  it: what the top-up level starts at on every device. "0": the
+  chain keeps none.
+  """
+  initial: String!
+  initialText: String!
+  """
+  The least a top-up level may be chosen as: what the network says
+  an account needs to act (the service's `newAccountFuel`).
+  """
+  least: String!
+  leastText: String!
+}
+
+"""
+The setting as this app's own views read and write it. Amounts are in
+the billing token's smallest unit, as digits.
+"""
+type Setting {
+  on: Boolean!
+  thresholdPercent: Int!
+  "The user's own top-up level; empty: the account's first fuel."
+  topUp: String!
+  """
+  When it was changed on this device (ms); 0: nothing is kept here,
+  and these are the defaults.
+  """
+  at: UInt64!
+}
+
+"""
+What every account sees: the price now of CPU time, network use and
+disk, and what the network's disk is allocated to. Nobody's own.
+"""
+type Overview {
+  """
+  Whether the network bills. Where it does not, the rest is empty:
+  nothing has a price.
+  """
+  billing: Boolean!
+  """
+  What the billing token is called; empty: the network does not
+  bill.
+  """
+  tokenLabel: String!
+  """
+  CPU time: the price of a millisecond ("8.1000 psi / ms"), and how
+  much of the network's CPU is in use of late, a percentage.
+  """
+  cpuText: String!
+  cpuUsagePct: String!
+  "Network use: the price of a kilobyte (1,000 bytes)."
+  netText: String!
+  netUsagePct: String!
+  """
+  The two prices as decimals ("8.1000", per ms; "0.9000", per kB).
+  """
+  cpu: String!
+  net: String!
+  """
+  The network's disk, in bytes: all there is; what is stored and paid
+  for by an account; what accounts hold reserved and unused; what is
+  stored that nobody paid for (the system's); what was freed and waits
+  in the pool every account shares; what is left.
+  """
+  capacity: UInt64!
+  inUse: UInt64!
+  reserved: UInt64!
+  system: UInt64!
+  pool: UInt64!
+  left: UInt64!
+  """
+  The same, as a view says them ("19.0 GB").
+  """
+  capacityText: String!
+  inUseText: String!
+  reservedText: String!
+  systemText: String!
+  poolText: String!
+  leftText: String!
+  "How much of the capacity is stored, reserved or in the pool: a whole percentage."
+  allocatedPct: Int!
+  """
+  The curve's price of a megabyte now, as a decimal ("16.8200") and
+  as a view says it ("16.8200 psi / MB").
+  """
+  spot: String!
+  spotText: String!
+  """
+  The network's surge fee on a megabyte now: on top of the curve's
+  price, and never returned. `surge_on` false: there is none now.
+  """
+  surge: String!
+  surgeText: String!
+  surgeOn: Boolean!
+  """
+  The surge as a share of the curve's price ("12.5%").
+  """
+  surgePct: String!
+  """
+  The index: the spot price averaged over `index_window` ("1 day").
+  """
+  index: String!
+  indexText: String!
+  indexWindow: String!
+  "The block these are as of."
+  block: Int!
+}
+
+"""
+One bar of the network's resources, as the service keeps them (as the
+exchange keeps its candles): each price at the bar's start and end with
+its highest and lowest, and the disk's allocation at its end. Prices
+are decimals of the billing token: disk per MB, CPU per ms, network per kB.
+"""
+type Bar {
+  "The second the bar starts at, since 1970."
+  time: Int!
+  "False: the bar is still open (the newest one)."
+  complete: Boolean!
+  spotOpen: String!
+  spotHigh: String!
+  spotLow: String!
+  spotClose: String!
+  surgeOpen: String!
+  surgeHigh: String!
+  surgeLow: String!
+  surgeClose: String!
+  cpuOpen: String!
+  cpuHigh: String!
+  cpuLow: String!
+  cpuClose: String!
+  netOpen: String!
+  netHigh: String!
+  netLow: String!
+  netClose: String!
+  inUse: UInt64!
+  reserved: UInt64!
+  system: UInt64!
+  "Freed bytes waiting in the pool every account shares."
+  pool: UInt64!
+  capacity: UInt64!
+  index: String!
+}
+
+"A setting of the network, as a view lists it."
+type Param {
+  name: String!
+  value: String!
+}
+
+"The signed-in account's disk."
+type Holding {
+  account: String!
+  """
+  Bytes paid for and not used, and bytes of stored rows the account
+  paid for.
+  """
+  reserved: UInt64!
+  inUse: UInt64!
+  reservedText: String!
+  inUseText: String!
+  """
+  The account's share of the pool of freed bytes that its next
+  transaction makes reserved, by itself; 0: none waits.
+  """
+  waiting: UInt64!
+  waitingText: String!
+  """
+  What the reservation cost, on average, per MB ("8.3700 psi / MB");
+  empty: nothing is reserved.
+  """
+  avgCostText: String!
+  """
+  What giving all of the reservation back pays now: its value. Never
+  the bytes at the market's price.
+  """
+  giveBackText: String!
+  "The same per MB; empty: nothing is reserved."
+  giveBackPerMbText: String!
+  """
+  The network's fee on giving back ("10%").
+  """
+  giveBackFeePct: String!
+  """
+  What the account's disk in use cost it, and that per MB ("8.5600
+  psi / MB"; empty: none is in use): what a megabyte it frees returns
+  to its reservation at.
+  """
+  costInUseText: String!
+  costInUsePerMbText: String!
+  "The curve's price of a megabyte now."
+  spotText: String!
+  """
+  The account's own surge on its next byte from the market, as a
+  share of the curve's price ("25%"); `surge_on` false: none.
+  """
+  surgeOn: Boolean!
+  surgePct: String!
+  """
+  What the account took from the market of late, and how much it may
+  take before it pays a surge of its own.
+  """
+  takenText: String!
+  allowanceText: String!
+  """
+  Whether the network keeps a record of what each of the account's
+  transactions cost and did to its disk: the account's own choice.
+  Without it there is no history to show.
+  """
+  historyOn: Boolean!
+  """
+  What each kept record costs ("0.0100 psi"); empty: nothing.
+  """
+  historyPriceText: String!
+}
+
+"The account's disk at the end of one bar, in bytes."
+type OwnBar {
+  time: Int!
+  inUse: UInt64!
+  reserved: UInt64!
+}
+
+"A page of the history, newest first."
+type History {
+  rows: [Move!]!
+  "There are older ones: ask again with `before` set to `cursor`."
+  more: Boolean!
+  cursor: String!
+}
+
+"One transaction's effect on the account's disk, as a view lists it."
+type Move {
+  block: Int!
+  "Seconds since 1970; 0: the service did not say."
+  time: UInt64!
+  """
+  What it did, each of `reserve`, `giveBack`, `useReserved`,
+  `useMarket`, `free`, `pooled`, `redeemed` that applies, with a space
+  between; `same`: it wrote and removed as much, and the disk is as it
+  was; empty: it touched no disk.
+  """
+  kinds: String!
+  """
+  The same in a view's words: "Reserve", "Use, Free".
+  """
+  action: String!
+  """
+  The reservation's change ("+256.0 MB", "-23.4 MB"); where it did
+  not change, the bytes used from the market or put in the pool.
+  """
+  diskText: String!
+  """
+  What the account paid for disk ("-2,191.9900 psi") or was paid
+  ("+753.2200 psi"); empty: no tokens moved for disk.
+  """
+  tokensText: String!
+  """
+  The reservation, the disk in use and the reservation's average cost
+  per MB after it; the cost is empty where nothing is reserved.
+  """
+  reservedText: String!
+  inUseText: String!
+  avgCostText: String!
+  "What a view says beside it."
+  detail: String!
+  "The account's bytes after it: reserved, and stored and paid for."
+  reserved: UInt64!
+  inUse: UInt64!
+}
+
+"""
+What reserving `bytes` costs now and what giving `bytes` back pays now,
+for the signed-in account (for nobody: the market's price, with no
+account surge and nothing to give back). ESTIMATES: the price is the
+curve's when the transaction is applied, and every reservation and
+give-back before it moves the curve.
+"""
+type Quote {
+  bytes: UInt64!
+  diskText: String!
+  """
+  Reserving: the three parts of the price and their total. The two
+  surge fees are never returned.
+  """
+  curveText: String!
+  networkSurgeText: String!
+  accountSurgeText: String!
+  totalText: String!
+  "The total in the billing token's smallest unit, in digits."
+  total: String!
+  """
+  What giving these bytes back straight after reserving them would
+  pay, as far as can be said now; empty: nobody is signed in.
+  """
+  backText: String!
+  """
+  Giving back: how many of `bytes` the account holds reserved, what
+  giving them back pays, and the fee kept from it.
+  """
+  giveBackBytes: UInt64!
+  giveBackDiskText: String!
+  giveBackText: String!
+  giveBackFeeText: String!
+  "The same in the smallest unit, in digits."
+  giveBack: String!
+  "How this is to be read: an estimate, and why."
+  estimate: String!
+}
