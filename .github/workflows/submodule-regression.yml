@@ -1,5 +1,5 @@
 name: Submodule regression
-on: [pull_request]
+on: [workflow_call]
 
 env:
   PR_NUMBER: ${{ toJson(github.event.number) }}
