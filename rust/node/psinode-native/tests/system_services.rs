@@ -3229,6 +3229,234 @@ fn transact_asks_the_manager_then_the_owner() {
     chain.finish(bc);
 }
 
+/// What the manager of an account must NOT reach where the account's owner
+/// is another service: three ways around the owner (found by reading,
+/// gofractally/psibase#2613). Each case states what should hold.
+#[test]
+fn the_manager_does_not_reach_what_is_the_owners() {
+    let slot = |sender: &str, method: &str, service: &str| {
+        action(
+            sender,
+            "accounts",
+            method,
+            psio::to_pssz(&(account(service),)),
+        )
+    };
+    let mut chain = Chain::with_transact("owner-escalation", TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new = |name: &str, auth: &str| {
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(account(name), account(auth), NewAccountMode::RequireNew)),
+            )
+        };
+        let delegated = |name: &str, owner: &str| {
+            action(
+                "alice",
+                "auth-delg",
+                "newAccount",
+                psio::to_pssz(&(account(name), account(owner), NewAccountMode::RequireNew)),
+            )
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("alice", "auth-any"),
+                // wild: the manager is a service that calls runAs
+                // (conformcap), the owner says no
+                new("wild", "auth-any"),
+                slot("wild", "setOwner", "auth-none"),
+                slot("wild", "setManager", "conformcap"),
+                // guard: the manager says yes, the owner no; heldguard is
+                // its account through auth-delg, with no owner of its own
+                new("guard", "auth-any"),
+                slot("guard", "setOwner", "auth-none"),
+                delegated("heldguard", "guard"),
+                // midowner: the manager is erin through auth-delg, the owner
+                // says no; heldbymid: the owner is midowner through auth-delg, the
+                // manager says no
+                new("erin", "auth-any"),
+                delegated("midowner", "erin"),
+                slot("midowner", "setOwner", "auth-none"),
+                delegated("heldbymid", "midowner"),
+                slot("heldbymid", "setOwner", "auth-delg"),
+                slot("heldbymid", "setManager", "auth-none"),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+
+    let none = account("auth-none");
+    let delg = account("auth-delg");
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    // What does not hold, of all three
+    let mut wrong: Vec<String> = Vec::new();
+    // (the same actions are pushed more than once: each time with another
+    // expiration, which makes it another transaction)
+    let pushed = std::cell::RefCell::new(std::collections::HashMap::<Vec<u8>, i64>::new());
+    let go = |actions: Vec<Action>| {
+        let ahead = {
+            let mut pushed = pushed.borrow_mut();
+            let ahead = pushed.entry(psio::to_pssz(&actions)).or_insert(0);
+            *ahead += 1;
+            *ahead
+        };
+        push_asked(&bc, tapos_of(&chain, ahead), actions)
+    };
+    let manager_of = |name: &str| {
+        let (answer, _) = go(vec![action(
+            "alice",
+            "accounts",
+            "getAccount",
+            psio::to_pssz(&(account(name),)),
+        )]);
+        let row: Option<Account> = psio::from_pssz(&answer.unwrap()[0]).unwrap();
+        row.unwrap().authService
+    };
+    let owner_row = |name: &str| {
+        let (answer, _) = go(vec![action(
+            "alice",
+            "accounts",
+            "getOwnerRow",
+            psio::to_pssz(&(account(name),)),
+        )]);
+        answer
+            .unwrap()
+            .first()
+            .and_then(|answer| psio::from_pssz::<Option<AccountNumber>>(answer).unwrap())
+    };
+    let no_auth = |sender: &str, what: &str| format!("Authorization for {sender} -> {what} failed");
+    // A script of the conformance service at `caller`: it calls runAs
+    let calls_run_as = |caller: &str, inner: Action, allowed: Vec<psibase::ServiceMethod>| {
+        Script::new()
+            .u32(9)
+            .u64(account(caller).value)
+            .u64(account("transact").value)
+            .u64(MethodNumber::from("runAs").value)
+            .bytes(&psio::to_pssz(&(inner, allowed)))
+            .u64(0)
+            .u32(1)
+    };
+
+    // 1. A WILDCARD THE MANAGER ASKED TO BE ALLOWED does not cover what is
+    // owner-level. wild's manager (conformcap) calls runAs of a routine
+    // action of wild sent to root, and asks that root be allowed anything
+    // ({0, 0}); root then calls runAs of wild's accounts::setOwner. At the
+    // top level that action is the owner's to authorize, and it says no:
+    assert_eq!(
+        go(vec![slot("wild", "setOwner", "auth-any")]),
+        (
+            Err(no_auth("wild", "accounts::setowner")),
+            vec![(none, true)]
+        )
+    );
+    let roots = calls_run_as("root", slot("wild", "setOwner", "auth-any"), Vec::new());
+    let managers = calls_run_as(
+        "conformcap",
+        action("wild", "root", "run", roots.0),
+        vec![psibase::ServiceMethod {
+            service: AccountNumber::new(0),
+            method: MethodNumber::new(0),
+        }],
+    );
+    let (result, _) = go(vec![action("alice", "conformcap", "run", managers.0)]);
+    if owner_row("wild") != Some(none) || result.is_ok() {
+        wrong.push(format!(
+            "1: the manager replaced the owner through a wildcard: the owner is {}, the transaction {result:?}",
+            owner_row("wild").map_or("none".to_string(), |owner| owner.to_string())
+        ));
+    }
+
+    // 2. THE GRAPH OF DELEGATES keeps the level below the root. heldbymid's
+    // owner is midowner through auth-delg; an owner-level action of heldbymid is
+    // midowner's OWNER's to authorize (which says no), not midowner's manager's
+    // (erin through auth-delg). The top level has it so:
+    assert_eq!(
+        go(vec![slot("heldbymid", "setManager", "auth-any")]),
+        (
+            Err(no_auth("heldbymid", "accounts::setmanager")),
+            vec![(delg, true), (none, true)]
+        )
+    );
+    let (answer, _) = go(vec![action(
+        "alice",
+        "transact",
+        "isAuth",
+        psio::to_pssz(&(
+            vec![(
+                account("heldbymid"),
+                Some(psibase::ServiceMethod {
+                    service: account("accounts"),
+                    method: MethodNumber::from("setManager"),
+                }),
+            )],
+            vec![account("erin")],
+        )),
+    )]);
+    if psio::from_pssz::<bool>(&answer.unwrap()[0]).unwrap() {
+        wrong.push(
+            "2: isAuth: the manager of the owning account stands behind an owner-level action"
+                .to_string(),
+        );
+    }
+    let (result, _) = go(vec![action(
+        "erin",
+        "transact",
+        "runAs",
+        psio::to_pssz(&(
+            slot("heldbymid", "setManager", "auth-any"),
+            Vec::<psibase::ServiceMethod>::new(),
+        )),
+    )]);
+    if manager_of("heldbymid") != none
+        || result != Err("runAs: caller is not authorized".to_string())
+    {
+        wrong.push(format!(
+            "2: runAs by the manager of the owning account: the manager is {}, the transaction {result:?}",
+            manager_of("heldbymid")
+        ));
+    }
+
+    // 3. auth-delg's actAs keeps the level. heldguard is guard's account
+    // with no owner of its own; an owner-level action of it is guard's
+    // OWNER's to authorize (which says no), not guard's manager's. The top
+    // level has it so:
+    assert_eq!(
+        go(vec![slot("heldguard", "setManager", "auth-any")]),
+        (
+            Err(no_auth("heldguard", "accounts::setmanager")),
+            vec![(delg, true), (none, true)]
+        )
+    );
+    let (result, _) = go(vec![action(
+        "guard",
+        "auth-delg",
+        "actAs",
+        psio::to_pssz(&(
+            account("heldguard"),
+            vec![slot("heldguard", "setManager", "auth-any")],
+        )),
+    )]);
+    if manager_of("heldguard") != delg || result.is_ok() {
+        wrong.push(format!(
+            "3: actAs approved by the manager of the owning account: the manager is {}, the transaction {result:?}",
+            manager_of("heldguard")
+        ));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let _ = go;
+    chain.finish(bc);
+}
+
 // ---------------------------------------------------------------------
 // The verify services: the claims and proofs they accept and refuse, with
 // the texts of the C++ services (packages/psibase_tests/test/

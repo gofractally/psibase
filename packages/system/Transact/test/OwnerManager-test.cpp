@@ -10,6 +10,9 @@
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthNone.hpp>
+#include <services/system/AuthSig.hpp>
+#include <services/system/Producers.hpp>
+#include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Nop.hpp>
 
@@ -650,4 +653,303 @@ TEST_CASE("owner-manager: auth-delg forwards a question at the level it was aske
       CHECK(c.refused(trace, noAuth + "stall -> nop::nop failed"));
       CHECK(askedByAnyone(trace) == Order{{delg, false}, {probeX, false}});
    }
+}
+
+// ---------------------------------------------------------------------------
+// THE MANAGER DOES NOT REACH AN OWNER-LEVEL ACTION BY ANOTHER ROAD
+// (review of gofractally/psibase#2613). In each case alice's manager says
+// yes to everything and her owner says no to everything: nothing that is
+// the owner's to decide may happen.
+
+namespace
+{
+   // alice (on auth-any, no owner) under probeM, which says yes to
+   // everything, isAuthSys too; then under `owner`, any auth service that
+   // accepts her.
+   void managerSaysYes(Chain& c, AccountNumber owner)
+   {
+      c.managerOnly(c.alice, probeM);
+      c.answer(probeM, c.alice, true, true, true);
+      REQUIRE(c.ok(c.push(transactor<Accounts>{c.alice, Accounts::service}.setOwner(owner))));
+      REQUIRE(c.ownerOf(c.alice) == owner);
+   }
+
+   void findAction(const ActionTrace& trace, const Action& wanted, bool& found)
+   {
+      if (trace.action.sender == wanted.sender && trace.action.service == wanted.service &&
+          trace.action.method == wanted.method && !trace.error)
+         found = true;
+      for (const auto& inner : trace.innerTraces)
+         if (auto* action = std::get_if<ActionTrace>(&inner.inner))
+            findAction(*action, wanted, found);
+   }
+   // Whether the action ran, anywhere in the transaction, without failing
+   bool ran(const TransactionTrace& trace, const Action& wanted)
+   {
+      bool found = false;
+      for (const auto& action : trace.actionTraces)
+         findAction(action, wanted, found);
+      return found;
+   }
+}  // namespace
+
+TEST_CASE("owner-manager: a wildcard among a runAs's allowed actions does not carry the "
+          "manager's authority to an owner-level action",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   managerSaysYes(c, probeO);
+   auto setOwner = transactor<Accounts>{c.alice, Accounts::service}.setOwner(AuthAny::service);
+   // probeX, running as alice's action, asks to run setOwner as alice.
+   auto inner = transactor<AuthProbe>{c.alice, probeX}.runAsUser(setOwner);
+
+   auto wildcard = GENERATE(values<ServiceMethod>(
+       {ServiceMethod{AccountNumber{}, MethodNumber{}},
+        ServiceMethod{Accounts::service, MethodNumber{}},
+        ServiceMethod{AccountNumber{}, MethodNumber{"setOwner"}}}));
+   INFO(wildcard.service.str() << "::" << wildcard.method.str());
+
+   SECTION("granted by the manager's service")
+   {
+      auto trace = c.push(transactor<AuthProbe>{c.bob, probeM}.runAsAllowing(
+          inner, std::vector<ServiceMethod>{wildcard}));
+      CHECK(trace.error.has_value());
+      CHECK(c.ownerOf(c.alice) == probeO);
+   }
+   SECTION("granted by another service the manager's isAuthSys stands behind")
+   {
+      auto third  = AccountNumber{"auth-prb-y"};
+      c.t.addService(third, "AuthProbe.wasm");
+      auto trace = c.push(transactor<AuthProbe>{c.bob, third}.runAsAllowing(
+          inner, std::vector<ServiceMethod>{wildcard}));
+      CHECK(trace.error.has_value());
+      CHECK(c.ownerOf(c.alice) == probeO);
+   }
+   SECTION("granted with the owner's authority, it does")
+   {
+      auto trace = c.push(transactor<AuthProbe>{c.bob, probeO}.runAsAllowing(
+          inner, std::vector<ServiceMethod>{wildcard}));
+      CHECK(c.ok(trace));
+      CHECK(c.ownerOf(c.alice) == AuthAny::service);
+   }
+}
+
+TEST_CASE("owner-manager: an owner-level action is not authorized through the manager of an "
+          "account further along the chain",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   const auto delg = AuthDelegate::service;
+   auto       dave = c.t.addAccount("dave");
+   // alice's OWNER is auth-delg, and there dave owns her. dave has a
+   // manager that stands behind anything and an owner that does not.
+   REQUIRE(c.ok(c.push(transactor<AuthDelegate>{c.alice, delg}.setOwner(dave))));
+   REQUIRE(c.ok(c.push(transactor<Accounts>{c.alice, Accounts::service}.setOwner(delg))));
+   c.managerOnly(c.alice, probeM);
+   c.slots(dave, probeX, probeO);
+   c.answer(probeX, dave, true, true, true);
+   auto setManager = transactor<Accounts>{c.alice, Accounts::service}.setManager(AuthAny::service);
+   auto third      = AccountNumber{"auth-prb-y"};
+   c.t.addService(third, "AuthProbe.wasm");
+
+   SECTION("runAs by another service: dave's manager's isAuthSys is not dave's owner's")
+   {
+      auto trace = c.push(transactor<AuthProbe>{c.bob, third}.runAsUser(setManager));
+      CHECK(c.refused(trace, "runAs: caller is not authorized"));
+      CHECK(c.row(c.alice).authService == probeM);
+   }
+   SECTION("with dave's owner behind it, it is authorized")
+   {
+      c.answer(probeO, dave, false, false, true);
+      CHECK(c.ok(c.push(transactor<AuthProbe>{c.bob, third}.runAsUser(setManager))));
+      CHECK(c.row(c.alice).authService == AuthAny::service);
+   }
+   SECTION("a routine action of alice: her manager, or her owner's chain at the owner's level")
+   {
+      // alice's manager says no; her owner, auth-delg, names dave; the
+      // question keeps the owner's level there: dave's owner decides.
+      CHECK(c.refused(c.push(transactor<AuthProbe>{c.bob, third}.runAsUser(c.nop(c.alice))),
+                      "runAs: caller is not authorized"));
+      c.answer(probeM, c.alice, false, false, true);
+      CHECK(c.ok(c.push(transactor<AuthProbe>{c.bob, third}.runAsUser(c.nop(c.alice)))));
+   }
+}
+
+TEST_CASE("owner-manager: auth-delg has no action that runs an owned account's actions on its "
+          "owning account's manager",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   const auto delg = AuthDelegate::service;
+   // shop is alice's (manager auth-delg, no owner set). alice's manager
+   // says yes to everything, her owner no.
+   auto shop = c.t.addAccount("shop");
+   REQUIRE(c.ok(c.push(transactor<AuthDelegate>{shop, delg}.setOwner(c.alice))));
+   c.managerOnly(shop, delg);
+   managerSaysYes(c, probeO);
+   auto leave = transactor<Accounts>{shop, Accounts::service}.setManager(AuthAny::service);
+
+   // The same action sent as shop is refused: alice's owner is asked.
+   CHECK(c.refused(c.push(leave), noAuth + "shop -> accounts::setmanager failed"));
+   // Through actAs, sent by alice with her manager's authority: not done.
+   auto trace = c.push(Action{.sender  = c.alice,
+                              .service = delg,
+                              .method  = MethodNumber{"actAs"},
+                              .rawData = psio::to_pssz(std::tuple{shop, std::vector<Action>{leave}})});
+   CHECK(trace.error.has_value());
+   CHECK(c.row(shop).authService == delg);
+}
+
+TEST_CASE("owner-manager: the settings an account has with its owner's service are not the "
+          "manager's to change",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   SECTION("auth-delg as the owner: setOwner")
+   {
+      const auto delg = AuthDelegate::service;
+      auto       dave = c.t.addAccount("dave");
+      REQUIRE(c.ok(c.push(transactor<AuthDelegate>{c.alice, delg}.setOwner(dave))));
+      managerSaysYes(c, delg);
+      auto trace = c.push(transactor<AuthDelegate>{c.alice, delg}.setOwner(c.bob));
+      CHECK(c.refused(trace, needOwner));
+      CHECK(c.t.from(c.bob).to<AuthDelegate>().getOwner(c.alice).returnVal() == dave);
+   }
+   SECTION("auth-sig as the owner: setKeys and setActive")
+   {
+      using AuthSig::KeySpec;
+      const auto sig = AuthSig::AuthSig::service;
+      auto       pem = [](const char* text)
+      { return AuthSig::SubjectPublicKeyInfo{AuthSig::parseSubjectPublicKeyInfo(text)}; };
+      auto first  = pem("-----BEGIN PUBLIC KEY-----\n"
+                        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWdALpn+cGuD1klsSRXTdapYlG5mu\n"
+                        "WgoALofZYufL838GRUo43UuoGzxu/mW5T6r9Ix4/qc4gH2B+Zc6VYw/pKQ==\n"
+                        "-----END PUBLIC KEY-----\n");
+      // (The guard is before anything is read of the key: the same one.)
+      auto second = first;
+      REQUIRE(c.ok(c.push(transactor<AuthSig::AuthSig>{c.alice, sig}.setKeys(
+          KeySpec::of(first), KeySpec::of(first)))));
+      const auto before = c.t.from(c.bob).to<AuthSig::AuthSig>().getRecord(c.alice).returnVal();
+      managerSaysYes(c, sig);
+      CHECK(c.refused(c.push(transactor<AuthSig::AuthSig>{c.alice, sig}.setKeys(
+                          KeySpec::of(second), KeySpec::of(second))),
+                      needOwner));
+      CHECK(c.refused(
+          c.push(transactor<AuthSig::AuthSig>{c.alice, sig}.setActive(KeySpec::of(second))),
+          needOwner));
+      const auto after = c.t.from(c.bob).to<AuthSig::AuthSig>().getRecord(c.alice).returnVal();
+      CHECK(psio::to_pssz(after) == psio::to_pssz(before));
+   }
+}
+
+namespace
+{
+   // A frozen account's row as it was written before the owner was kept:
+   // two names.
+   struct FrozenBefore
+   {
+      AccountNumber account;
+      AccountNumber authService;
+   };
+   PSIO_REFLECT(FrozenBefore, account, authService)
+}  // namespace
+
+TEST_CASE("owner-manager: a frozen account's row is the two names it always was; its owner is "
+          "kept in a row of its own",
+          "[owner-manager][escalation]")
+{
+   auto old = psio::to_pssz(FrozenBefore{AccountNumber{"alice"}, AuthAny::service});
+   // As a table reads its own rows (the trusted decode)
+   auto row = psio::from_pssz<FrozenAccount>(psio::trusted{old});
+   CHECK(row.account == AccountNumber{"alice"});
+   CHECK(row.authService == AuthAny::service);
+   CHECK(psio::to_pssz(row) == old);
+
+   // The owner of a frozen account is in a row of its own, only where the
+   // account had one; unfreeze puts it back and removes that row.
+   Chain c;
+   auto  frozenOwner = [&](AccountNumber account)
+   {
+      auto key = psibase::tablePrefix(Accounts::service, 4);
+      key.push_back(0);
+      psio::to_key(std::tuple{account}, key);
+      return c.t.kvGetRaw(DbId::service, key).has_value();
+   };
+   c.slots(c.alice, probeM, probeO);
+   auto carol  = c.t.addAccount("carol");
+   auto freeze = [&](bool on)
+   {
+      auto accounts = c.t.from(Accounts::service).to<Accounts>();
+      auto both     = std::vector{c.alice, carol};
+      if (on)
+         REQUIRE(accounts.freeze(both, std::optional<std::string>{}).succeeded());
+      else
+         REQUIRE(accounts.unfreeze(both, std::optional<std::string>{}).succeeded());
+   };
+   freeze(true);
+   CHECK(frozenOwner(c.alice));
+   CHECK(!frozenOwner(carol));
+   CHECK(!c.hasOwnerRow(c.alice));
+   freeze(false);
+   CHECK(!frozenOwner(c.alice));
+   CHECK(c.ownerOf(c.alice) == probeO);
+   CHECK(!c.hasOwnerRow(carol));
+   CHECK(c.row(carol).authService == AuthAny::service);
+}
+
+TEST_CASE("owner-manager: a staged transaction its sender's manager stands behind does not run "
+          "an owner-level action",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   managerSaysYes(c, probeO);
+   auto setOwner = transactor<Accounts>{c.alice, Accounts::service}.setOwner(AuthAny::service);
+
+   SECTION("an owner-level action")
+   {
+      // Proposed by alice herself, with her manager's authority: she is
+      // its first accepter, and her manager's isAuthSys says yes.
+      auto trace = c.push(transactor<StagedTxService>{c.alice, StagedTxService::service}.propose(
+          std::vector<Action>{setOwner}, true));
+      CHECK(!ran(trace, setOwner));
+      CHECK(c.ownerOf(c.alice) == probeO);
+   }
+   SECTION("a routine action runs")
+   {
+      auto touch = transactor<AuthProbe>{c.alice, probeX}.touch();
+      auto trace = c.push(transactor<StagedTxService>{c.alice, StagedTxService::service}.propose(
+          std::vector<Action>{touch}, true));
+      CHECK(c.ok(trace));
+      CHECK(ran(trace, touch));
+   }
+}
+
+TEST_CASE("owner-manager: the producers stand behind an owner-level action as owners",
+          "[owner-manager][escalation]")
+{
+   Chain c;
+   // The account the producers' quorum speaks for: its auth service is
+   // the producers service, which asks each producer.
+   const auto prods = Producers::producerAccountWeak;
+   const auto prod  = AccountNumber{"firstprod"};
+   REQUIRE(c.row(prods).authService == Producers::service);
+   // The one producer's manager says yes to anything (auth-any, as the
+   // test chain boots it); its owner says no.
+   REQUIRE(c.row(prod).authService == AuthAny::service);
+   REQUIRE(c.ok(c.push(transactor<Accounts>{prod, Accounts::service}.setOwner(probeO))));
+   auto setOwner = transactor<Accounts>{prods, Accounts::service}.setOwner(AuthAny::service);
+
+   // A routine action of the quorum's account: the producer's manager is
+   // enough.
+   auto trace = c.push(c.nop(prods));
+   CHECK(c.ok(trace));
+   CHECK(askedByAnyone(trace) == Order{{Producers::service, false}, {AuthAny::service, false}});
+   // An owner-level action of it: the producer's owner is asked.
+   trace = c.push(setOwner);
+   CHECK(c.refused(trace, noAuth));
+   CHECK(askedByAnyone(trace) == Order{{Producers::service, true}, {probeO, true}});
+   CHECK(!c.hasOwnerRow(prods));
+   c.answer(probeO, prod, false, true);
+   CHECK(c.ok(c.push(setOwner)));
+   CHECK(c.ownerOf(prods) == AuthAny::service);
 }

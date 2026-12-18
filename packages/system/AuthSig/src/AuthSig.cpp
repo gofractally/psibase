@@ -228,8 +228,12 @@ namespace SystemService
          {
             Authority authority;
          };
+         // The record of the sender, for an action that changes it: THE
+         // OWNER'S TO DO (gofractally/psibase#2593), in whichever of the
+         // account's slots this service sits.
          Own loadOwn()
          {
+            requireOwnerAuthority();
             Own result{load(getSender())};
             result.authority = authority(result.record, transactionClaims());
             return result;
@@ -396,9 +400,13 @@ namespace SystemService
       void AuthSig::setKeys(KeySpec owner, KeySpec active)
       {
          auto sender = getSender();
-         // An account that uses this service changes its keys through the
-         // owner key and the pending path, never by overwriting the record.
-         check(to<Accounts>().getAuthOf(sender) != AuthSig::service,
+         // The owner's to do (gofractally/psibase#2593)
+         requireOwnerAuthority();
+         // An account that uses this service, as its manager or as its
+         // owner, changes its keys through the owner key and the pending
+         // path, never by overwriting the record.
+         check(to<Accounts>().getAuthOf(sender) != AuthSig::service &&
+                   to<Accounts>().getOwnerOf(sender) != AuthSig::service,
                "account already uses auth-sig: use setActive or requestOwnerChange");
          auto authTable = open<AuthTable>(KvMode::readWrite);
          // (read for the event: a record that is replaced had a partner,

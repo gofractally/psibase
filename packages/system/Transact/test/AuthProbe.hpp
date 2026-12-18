@@ -39,6 +39,8 @@ struct AuthProbe : psibase::Service
    void settings();
    // `transact::runAs(action, {})`, requested by this service
    void runAsUser(psibase::Action action);
+   // `transact::runAs(action, allowed)`, requested by this service
+   void runAsAllowing(psibase::Action action, std::vector<psibase::ServiceMethod> allowed);
    // `accounts::incAuthSeq(account)`, sent by this service
    void bump(psibase::AccountNumber account);
 
@@ -61,6 +63,7 @@ PSIO_REFLECT(AuthProbe,
              method(touch),
              method(settings),
              method(runAsUser, action),
+             method(runAsAllowing, action, allowed),
              method(bump, account),
              method(canAuthUserSys, user),
              method(checkAuthSys, flags, sender, action, claims),

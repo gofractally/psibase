@@ -13,12 +13,6 @@ using namespace psibase;
 
 namespace SystemService
 {
-   namespace
-   {
-      // The auth service of shared accounts (packages/system/MultiAuth).
-      constexpr auto sharedAccounts = psibase::AccountNumber("auth-multi");
-   }  // namespace
-
    bool AuthDelegate::checkAuthSys(std::uint32_t      flags,
                                    AccountNumber      sender,
                                    ServiceMethod      action,
@@ -73,6 +67,10 @@ namespace SystemService
 
    void AuthDelegate::setOwner(psibase::AccountNumber owner)
    {
+      // Who owns the sender here is the sender's owner's to change
+      // (gofractally/psibase#2593), in whichever of its slots this
+      // service sits.
+      requireOwnerAuthority();
       auto table  = open<AuthDelegateTable>();
       auto record = table.getIndex<0>().get(owner);
       auto sender = getSender();
@@ -141,47 +139,6 @@ namespace SystemService
                 eachOnce({name, owner}));
       }
       return created;
-   }
-
-   void AuthDelegate::actAs(psibase::AccountNumber account, std::vector<psibase::Action> actions)
-   {
-      auto sender = getSender();
-      check(!actions.empty(), "nothing to send");
-      if (actions.size() > maxActAsActions)
-         abortMessage(std::format("too many actions (at most {})", maxActAsActions));
-      for (const auto& action : actions)
-      {
-         if (action.sender != account)
-            abortMessage(std::format("every action must be sent as {}", account.str()));
-      }
-      check(to<Transact>().isTransaction(), "this action must be part of a signed transaction");
-      std::vector<Claim> claims = to<Transact>().getTransaction().claims;
-
-      // An action sent as the account may come back to this service (its
-      // owner may itself be owned; it may give the account away).
-      auto _ = recurse();
-      for (auto& action : actions)
-      {
-         // Read for each action: one before it may have changed any of it.
-         auto owner = checkOwner(account);
-         if (sender != owner)
-            abortMessage(std::format("{} is owned by {}", account.str(), owner.str()));
-         if (to<Accounts>().getAuthOf(account) != service)
-            abortMessage(std::format("{} is no longer an owned account", account.str()));
-         auto ownerAuth = to<Accounts>().getAuthOf(owner);
-         // A shared account sends what its members approved in a transaction
-         // that carries no key of theirs: the question below has no answer there.
-         if (ownerAuth == sharedAccounts)
-            abortMessage(std::format("{} is owned by the shared account {}; acting for it through "
-                                     "a shared account is not built yet",
-                                     account.str(), owner.str()));
-         // What checkAuthSys asks for a transaction sent as the account.
-         if (!Actor<AuthInterface>{service, ownerAuth}.checkAuthSys(
-                 0, owner, ServiceMethod{action.service, action.method}, claims))
-            abortMessage(std::format("the owner's authorization does not cover {}::{}",
-                                     action.service.str(), action.method.str()));
-         to<Transact>().runAs(std::move(action), std::vector<ServiceMethod>{});
-      }
    }
 
    std::uint8_t AuthDelegate::mayAct(psibase::AccountNumber role, psibase::AccountNumber person)

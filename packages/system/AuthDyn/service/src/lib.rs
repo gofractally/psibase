@@ -118,6 +118,8 @@ pub mod service {
                 sender, account,
                 "new policies must be created by user account",
             );
+            // The account's owner's to do (gofractally/psibase#2593)
+            psibase::services::transact::require_owner_authority();
         }
 
         let management = Management::set(account, manager);

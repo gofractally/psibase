@@ -71,6 +71,19 @@ namespace SystemService
    using OwnerTable = psibase::Table<AccountOwner, &AccountOwner::account>;
    PSIO_REFLECT_TYPENAME(OwnerTable)
 
+   /// The owner of an account that is currently frozen, to restore on
+   /// unfreeze: a row only for an account that had an owner row when it was
+   /// frozen. A frozen account has no owner row: its one authority is
+   /// `auth-none`.
+   struct FrozenOwner
+   {
+      psibase::AccountNumber account;
+      psibase::AccountNumber authService;
+   };
+   PSIO_REFLECT(FrozenOwner, account, authService)
+   using FrozenOwnerTable = psibase::Table<FrozenOwner, &FrozenOwner::account>;
+   PSIO_REFLECT_TYPENAME(FrozenOwnerTable)
+
    /// What a sequenced transaction is refused with when its sequence is not
    /// above its account's last (gofractally/psibase#2512)
    inline std::string txSequenceUsed(psibase::AccountNumber account,
@@ -84,16 +97,12 @@ namespace SystemService
 
    /// An account that is currently frozen.
    /// `authService` is the manager to restore on unfreeze.
-   /// `ownerService` is the owner to restore on unfreeze; the null account
-   /// if the account had no owner row. A frozen account has no owner row:
-   /// its one authority is `auth-none`.
    struct FrozenAccount
    {
       psibase::AccountNumber account;
       psibase::AccountNumber authService;
-      psibase::AccountNumber ownerService;
    };
-   PSIO_REFLECT(FrozenAccount, account, authService, ownerService)
+   PSIO_REFLECT(FrozenAccount, account, authService)
    using FrozenTable = psibase::Table<FrozenAccount, &FrozenAccount::account>;
    PSIO_REFLECT_TYPENAME(FrozenTable)
 
@@ -146,7 +155,11 @@ namespace SystemService
       static constexpr psibase::AccountNumber nullAccount = psibase::AccountNumber(0);
 
       using Tables =
-          psibase::ServiceTables<AccountsStatusTable, AccountTable, FrozenTable, OwnerTable>;
+          psibase::ServiceTables<AccountsStatusTable,
+                                 AccountTable,
+                                 FrozenTable,
+                                 OwnerTable,
+                                 FrozenOwnerTable>;
 
       /// Only called once during chain initialization
       ///

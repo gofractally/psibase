@@ -260,7 +260,8 @@ namespace SystemService
       check(getSender() == service, "unauthorized");
       auto frozen = open<FrozenTable>();
       auto rows   = open<AccountTable>();
-      auto owners = open<OwnerTable>();
+      auto owners       = open<OwnerTable>();
+      auto frozenOwners = open<FrozenOwnerTable>();
       for (auto account : accounts)
       {
          AccountNumber previous;
@@ -271,14 +272,14 @@ namespace SystemService
          }
          if (!frozen.get(account))
          {
-            auto owner = owners.get(account);
-            frozen.put(FrozenAccount{.account      = account,
-                                     .authService  = previous,
-                                     .ownerService = owner ? owner->authService : nullAccount});
-            if (owner)
+            frozen.put(FrozenAccount{.account = account, .authService = previous});
+            if (auto owner = owners.get(account))
             {
+               frozenOwners.put(
+                   FrozenOwner{.account = account, .authService = owner->authService});
                owners.remove(*owner);
-               emitUi(AccountsUi::OwnerSet{.account = account, .owner = std::nullopt}, eachOnce({account}));
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = std::nullopt},
+                      eachOnce({account}));
             }
             assignAuth(account, authNoneService);
             emit().history().froze(account, memo);
@@ -290,16 +291,19 @@ namespace SystemService
    {
       check(getSender() == service, "unauthorized");
       auto frozen = open<FrozenTable>();
-      auto owners = open<OwnerTable>();
+      auto owners       = open<OwnerTable>();
+      auto frozenOwners = open<FrozenOwnerTable>();
       for (auto account : accounts)
       {
          if (auto saved = frozen.get(account))
          {
             assignAuth(account, saved->authService);
-            if (saved->ownerService != nullAccount)
+            if (auto owner = frozenOwners.get(account))
             {
-               owners.put(AccountOwner{.account = account, .authService = saved->ownerService});
-               emitUi(AccountsUi::OwnerSet{.account = account, .owner = saved->ownerService}, eachOnce({account}));
+               owners.put(AccountOwner{.account = account, .authService = owner->authService});
+               frozenOwners.remove(*owner);
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = owner->authService},
+                      eachOnce({account}));
             }
             frozen.remove(*saved);
             emit().history().unfroze(account, memo);

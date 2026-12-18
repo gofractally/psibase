@@ -1,7 +1,25 @@
-//! Who stands behind an account: the graph of the accounts an auth service
+//! Who stands behind an account, and at which level
+//! (gofractally/psibase#2593): the graph of the accounts an auth service
 //! names as its delegates (`getDlgsSys`), walked until each account asked
 //! about is authorized (`isAuthSys`) or nothing is left to ask. The calls
 //! are made in the order the C++ makes them.
+//!
+//! A vertex is an account asked about at one of two levels:
+//!
+//!   as an OWNER:   its owner's service is asked (its manager's, where it
+//!                  set no owner), and the accounts that service names
+//!                  must stand behind it as owners too;
+//!   as a MANAGER:  its manager's service is asked, and the accounts it
+//!                  names stand behind it as managers; if that fails and
+//!                  the account set an owner that is another service, the
+//!                  owner's service is asked, and the accounts IT names
+//!                  must stand behind it as owners.
+//!
+//! An owner-level action of an account asks about it as an owner, any
+//! other as a manager: the level, once the owner's, stays the owner's all
+//! the way down a chain, so nowhere along it does a manager decide what is
+//! an owner's. (`isAuthSys` carries no level: the level is in which
+//! service is asked, and about whom.)
 
 use crate::state::{accounts, check, is_owner_level, owner_row_of};
 use crate::AuthTarget;
@@ -12,20 +30,25 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 struct Vertex {
     account: AccountNumber,
-    // The auth services asked about this vertex, in order: for an
-    // owner-level action the account's owner only; otherwise its manager,
-    // then its owner if it has an owner row that names another service
-    // (`isAuthSys` carries no flags: one service is asked once).
+    // The level of the vertex's key (a vertex made for one action: see
+    // `owner_level`)
+    key_owner: bool,
+    // The auth services asked about this vertex, in order (see above)
     auth_service: [AccountNumber; 2],
     parents: Vec<usize>,
     // The delegates of both; `child_service[i]`: which of the two named
     // `children[i]`.
     children: Vec<usize>,
     child_service: Vec<u8>,
-    // `auth_service[0]` is the account's owner: an owner-level action, or
-    // an account with no owner row
-    owner_only: bool,
-    // Authorized through the account's owner's service
+    // The services above were looked up
+    resolved: bool,
+    // Asked about as an owner: the key's level, or, for a vertex made for
+    // one action, whether the action is owner-level
+    owner_level: bool,
+    // The account set no owner: its manager is its owner
+    no_owner_row: bool,
+    // Authorized by the account's owner (its service, or the account
+    // itself where it acts as its own owner)
     by_owner: bool,
     authorized: bool,
     queued: bool,
@@ -56,28 +79,34 @@ impl Vertex {
 #[derive(Default)]
 struct AuthState {
     vertices: Vec<Vertex>,
-    // The vertex of an account (a root made for an action is not here)
-    by_account: BTreeMap<u64, usize>,
+    // The vertex of an account at a level (a root made for an action is
+    // not here)
+    by_account: BTreeMap<(u64, bool), usize>,
     stack: Vec<usize>,
+    // The accounts that stand behind the question themselves, and whether
+    // as owners too (else as managers: that is an owner's standing only
+    // for an account that set no owner)
+    direct: BTreeMap<u64, bool>,
 }
 
 impl AuthState {
-    fn vertex_of(&mut self, account: AccountNumber) -> usize {
-        if let Some(at) = self.by_account.get(&account.value) {
+    fn vertex_of(&mut self, account: AccountNumber, owner: bool) -> usize {
+        if let Some(at) = self.by_account.get(&(account.value, owner)) {
             return *at;
         }
         self.vertices.push(Vertex {
             account,
+            key_owner: owner,
             ..Default::default()
         });
         self.by_account
-            .insert(account.value, self.vertices.len() - 1);
+            .insert((account.value, owner), self.vertices.len() - 1);
         self.vertices.len() - 1
     }
 
     // Safe to call multiple times
-    fn add_root(&mut self, account: AccountNumber) -> usize {
-        let at = self.vertex_of(account);
+    fn add_root(&mut self, account: AccountNumber, owner: bool) -> usize {
+        let at = self.vertex_of(account, owner);
         let vertex = &mut self.vertices[at];
         vertex.refs = vertex.refs.wrapping_add(1);
         if !vertex.queued && !vertex.authorized {
@@ -101,16 +130,10 @@ impl AuthState {
         at
     }
 
-    fn set_account_authorized(&mut self, account: AccountNumber) {
-        let at = self.vertex_of(account);
-        if !self.vertices[at].authorized {
-            // The queue isn't set up for removing arbitrary items
-            check(
-                !self.vertices[at].queued,
-                "addRoot should be called after setAuthorized",
-            );
-            self.set_authorized(at);
-        }
+    // Before any root is run
+    fn set_account_authorized(&mut self, account: AccountNumber, as_owner_too: bool) {
+        let entry = self.direct.entry(account.value).or_insert(false);
+        *entry = *entry || as_owner_too;
     }
 
     fn update_child_refs(&mut self, at: usize, change: fn(&mut Vertex) -> bool) {
@@ -144,34 +167,49 @@ impl AuthState {
     }
 
     // Which auth services are asked about the vertex: one read of the
-    // account's row (a call of accounts) and one of its owner row.
-    fn get_auth_services(&mut self, at: usize) {
+    // account's row (a call of accounts) and one of its owner row. Returns
+    // true if nobody needs asking: the account itself stands behind the
+    // question at this level.
+    fn get_auth_services(&mut self, at: usize) -> bool {
         let account = self.vertices[at].account;
         let manager = accounts().getAuthOf(account);
         let owner = owner_row_of(account);
-        let owner_level = self.vertices[at]
-            .action
-            .as_ref()
-            .is_some_and(|action| is_owner_level(manager, action.service, action.method));
+        let owner_level = match &self.vertices[at].action {
+            Some(action) => is_owner_level(manager, action.service, action.method),
+            None => self.vertices[at].key_owner,
+        };
+        let vertex = &mut self.vertices[at];
+        vertex.resolved = true;
+        vertex.no_owner_row = owner.is_none();
+        vertex.owner_level = owner_level;
+        if let Some(as_owner_too) = self.direct.get(&account.value) {
+            let as_owner = *as_owner_too || owner.is_none();
+            if as_owner || !owner_level {
+                vertex.by_owner = as_owner;
+                return true;
+            }
+        }
         if owner_level {
-            self.vertices[at].auth_service[0] = owner.unwrap_or(manager);
-            self.vertices[at].owner_only = true;
+            vertex.auth_service[0] = owner.unwrap_or(manager);
         } else {
-            self.vertices[at].auth_service[0] = manager;
-            self.vertices[at].owner_only = owner.is_none();
+            vertex.auth_service[0] = manager;
             if let Some(owner) = owner {
                 if owner != manager {
-                    self.vertices[at].auth_service[1] = owner;
+                    vertex.auth_service[1] = owner;
                 }
             }
         }
+        false
     }
 
     fn get_delegates(&mut self, at: usize, which: u8) {
         let delegates = AuthWrapper::call_to(self.vertices[at].auth_service[which as usize])
             .getDlgsSys(self.vertices[at].account, self.vertices[at].action.clone());
+        // What the owner's service names stands behind the account as an
+        // owner; so does everything below a vertex asked about as one.
+        let as_owner = self.vertices[at].owner_level || which == 1;
         for delegate in delegates {
-            let child = self.vertex_of(delegate);
+            let child = self.vertex_of(delegate, as_owner);
             if !self.vertices[child].queued && !self.vertices[child].authorized {
                 self.stack.push(child);
                 self.vertices[child].queued = true;
@@ -206,7 +244,8 @@ impl AuthState {
                 authorizers,
                 self.vertices[at].action.clone(),
             ) {
-                self.vertices[at].by_owner = which == 1 || self.vertices[at].owner_only;
+                self.vertices[at].by_owner =
+                    which == 1 || self.vertices[at].owner_level || self.vertices[at].no_owner_row;
                 self.set_authorized(at);
                 break;
             }
@@ -216,9 +255,12 @@ impl AuthState {
     fn run(&mut self) {
         while let Some(at) = self.stack.pop() {
             self.vertices[at].queued = false;
-            if self.vertices[at].refs > 0 {
-                if self.vertices[at].auth_service[0].value == 0 {
-                    self.get_auth_services(at);
+            if self.vertices[at].refs > 0 && !self.vertices[at].authorized {
+                if !self.vertices[at].resolved {
+                    if self.get_auth_services(at) {
+                        self.set_authorized(at);
+                        continue;
+                    }
                     self.get_delegates(at, 0);
                     if self.vertices[at].auth_service[1].value != 0 {
                         self.get_delegates(at, 1);
@@ -233,14 +275,15 @@ impl AuthState {
 /// Whether `requester` may act as `sender` for `action` and for each of
 /// the actions it asks to be allowed (`matched`: a consent in force covers
 /// `action` already). Aborts if not. Returns whether `action` was authorized
-/// through the sender's owner (false if `matched`: it was not asked about).
+/// through the sender's owner (false if `matched`: it was not asked about),
+/// and the same of each of `allowed_actions`.
 pub fn check_run_as_auth(
     requester: AccountNumber,
     sender: AccountNumber,
     action: ServiceMethod,
     allowed_actions: &[ServiceMethod],
     matched: bool,
-) -> bool {
+) -> (bool, Vec<bool>) {
     let mut state = AuthState::default();
     let mut roots: Vec<usize> = Vec::new();
     if !matched {
@@ -249,29 +292,59 @@ pub fn check_run_as_auth(
     for allowed in allowed_actions {
         roots.push(state.add_action_root(sender, allowed.clone()));
     }
-    state.set_account_authorized(requester);
+    // (The requester asks for itself: it stands behind the question in
+    // full.)
+    state.set_account_authorized(requester, true);
     state.run();
     if roots.iter().any(|root| !state.vertices[*root].authorized) {
         abort_message("runAs: caller is not authorized");
     }
-    !matched && state.vertices[roots[0]].by_owner
+    let allowed_by_owner = roots[if matched { 0 } else { 1 }..]
+        .iter()
+        .map(|root| state.vertices[*root].by_owner)
+        .collect();
+    (
+        !matched && state.vertices[roots[0]].by_owner,
+        allowed_by_owner,
+    )
 }
 
-/// Whether the authorizers stand behind every one of the targets
+/// Whether the authorizers stand behind `sender` for `action`
+/// (`None`: no), and if so whether as its owner.
+pub fn authorized_by(
+    sender: AccountNumber,
+    action: ServiceMethod,
+    authorizers: &[AccountNumber],
+) -> Option<bool> {
+    let mut state = AuthState::default();
+    for account in authorizers {
+        state.set_account_authorized(*account, false);
+    }
+    let root = state.add_action_root(sender, action);
+    state.run();
+    state.vertices[root]
+        .authorized
+        .then(|| state.vertices[root].by_owner)
+}
+
+/// Whether the authorizers stand behind every one of the targets.
+///
+/// AN AUTHORIZER STANDS BEHIND THE QUESTION AS A MANAGER: whoever collected
+/// the authorizers (an approval is a routine action) knows no more of
+/// them. That is an owner's standing only for an account that set no
+/// owner.
 pub fn is_auth(actions: &[AuthTarget], authorizers: &[AccountNumber]) -> bool {
     let mut state = AuthState::default();
     let mut roots: Vec<usize> = Vec::new();
     for account in authorizers {
-        state.set_account_authorized(*account);
+        state.set_account_authorized(*account, false);
     }
     for target in actions {
-        if authorizers.contains(&target.sender) {
-            // The sender among the authorizers counts directly, with an
-            // action or without.
-        } else if let Some(action) = &target.action {
+        if let Some(action) = &target.action {
             roots.push(state.add_action_root(target.sender, action.clone()));
         } else {
-            roots.push(state.add_root(target.sender));
+            // No action named: any action, so as an owner
+            roots.push(state.add_root(target.sender, true));
         }
     }
     state.run();

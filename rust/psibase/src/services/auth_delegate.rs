@@ -121,17 +121,6 @@ mod service {
         unimplemented!()
     }
 
-    /// The owner of `account` (the sender) sends `actions` as `account`, in order.
-    ///
-    /// Each action must name `account` as its sender. Before each one the
-    /// owner's auth service is asked what `checkAuthSys` asks it for a
-    /// transaction sent as `account`, with the claims of the transaction
-    /// this runs in. If an action aborts, so does this.
-    #[action]
-    fn actAs(account: AccountNumber, actions: Vec<Action>) {
-        unimplemented!()
-    }
-
     /// What `person` may do as `role`: 3 (approve) when `person` owns `role`
     /// and `role`'s auth service is this one now; otherwise 0.
     #[action]

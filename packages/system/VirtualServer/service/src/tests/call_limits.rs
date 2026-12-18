@@ -195,11 +195,14 @@ fn the_producers_set_the_call_limits_with_billing_on(
     println!("GOVERNANCE needs: call depth {k}, services {s}");
     // What the floors were chosen from. If either of these fails the path
     // has grown and the floors must be looked at again.
-    // (3: the setter runs at depth 2 and calls one level below itself. Its
-    // write is not a call, whether the row grows or keeps its size
+    // (4: staged-tx runs an accepted action through
+    // `transact::runAsAuthorized` (gofractally/psibase#2593), so the setter
+    // runs at depth 3 and calls one level below itself. Its write is not a
+    // call, whether the row grows or keeps its size
     // (gofractally/psibase#2437); it was 5, 4 and 5 when a write that grew
-    // a row was three calls deep.)
-    assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
+    // a row was three calls deep, and 3 while staged-tx called the action
+    // itself.)
+    assert_eq!((k_plain, k_delegated, k_wide), (4, 4, 4));
     // The trace shows 12 names; the transaction's service count
     // (doc/consensus/service-count.md) is 11: one of them is only called in
     // another run mode, which is not counted. (Measured from the node, and

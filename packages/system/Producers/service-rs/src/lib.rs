@@ -81,7 +81,7 @@ pub mod tables {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
-    use psibase::services::transact::auth_interface::AuthWrapper;
+    use psibase::services::transact::auth_interface::{AuthWrapper, OWNER_FLAG};
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{verify_bls, verify_k1};
     use psibase::*;
@@ -761,12 +761,31 @@ pub mod service {
                 let Some(account) = accounts::Wrapper::call().getAccount(prod.name) else {
                     continue;
                 };
-                if AuthWrapper::call_to(account.authService).checkAuthSys(
-                    flags,
-                    prod.name,
-                    action.clone(),
-                    claims.clone(),
-                ) {
+                // THE QUESTION KEEPS ITS LEVEL (gofractally/psibase#2593): a
+                // producer is asked as the transaction service asks an
+                // account. As an owner: its owner (its manager, where it
+                // set none). As a manager: its manager; only after its no,
+                // its owner, if it set one, as an owner.
+                let ask = |auth: AccountNumber, flags: u32| {
+                    AuthWrapper::call_to(auth).checkAuthSys(
+                        flags,
+                        prod.name,
+                        action.clone(),
+                        claims.clone(),
+                    )
+                };
+                let agrees = if flags & OWNER_FLAG != 0 {
+                    let owner = accounts::Wrapper::call().getOwnerRow(prod.name);
+                    ask(owner.unwrap_or(account.authService), flags)
+                } else if ask(account.authService, flags) {
+                    true
+                } else {
+                    match accounts::Wrapper::call().getOwnerRow(prod.name) {
+                        Some(owner) => ask(owner, flags | OWNER_FLAG),
+                        None => false,
+                    }
+                };
+                if agrees {
                     agreeing += 1;
                     if agreeing >= needed {
                         break;

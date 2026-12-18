@@ -65,7 +65,6 @@ pub mod tables {
     pub struct FrozenAccount {
         pub account: AccountNumber,
         pub authService: AccountNumber,
-        pub ownerService: AccountNumber,
     }
     impl FrozenAccount {
         #[primary_key]
@@ -91,6 +90,30 @@ pub mod tables {
         pub authService: AccountNumber,
     }
     impl AccountOwner {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
+
+    /// The owner of an account that is frozen, to restore on unfreeze: a
+    /// row only for an account that had an owner row when it was frozen
+    #[table(name = "FrozenOwnerTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct FrozenOwner {
+        pub account: AccountNumber,
+        pub authService: AccountNumber,
+    }
+    impl FrozenOwner {
         #[primary_key]
         fn pk(&self) -> AccountNumber {
             self.account
@@ -421,23 +444,26 @@ pub mod service {
         let frozen = FrozenTable::read_write();
         let rows = AccountTable::read_write();
         let owners = OwnerTable::read_write();
+        let frozen_owners = FrozenOwnerTable::read_write();
         for account in accounts {
             let previous = match rows.get_index_pk().get(&account) {
                 Some(row) => row.authService,
                 None => does_not_exist(account),
             };
             if frozen.get_index_pk().get(&account).is_none() {
-                let owner = owners.get_index_pk().get(&account);
                 frozen
                     .put(&FrozenAccount {
                         account,
                         authService: previous,
-                        ownerService: owner
-                            .as_ref()
-                            .map_or(AccountNumber::new(0), |owner| owner.authService),
                     })
                     .unwrap();
-                if let Some(owner) = owner {
+                if let Some(owner) = owners.get_index_pk().get(&account) {
+                    frozen_owners
+                        .put(&FrozenOwner {
+                            account,
+                            authService: owner.authService,
+                        })
+                        .unwrap();
                     owners.remove(&owner);
                     AccountsUi::OwnerSet {
                         account,
@@ -456,19 +482,21 @@ pub mod service {
         check(get_sender() == SERVICE, "unauthorized");
         let frozen = FrozenTable::read_write();
         let owners = OwnerTable::read_write();
+        let frozen_owners = FrozenOwnerTable::read_write();
         for account in accounts {
             if let Some(saved) = frozen.get_index_pk().get(&account) {
                 assign_auth(account, saved.authService);
-                if saved.ownerService.value != 0 {
+                if let Some(owner) = frozen_owners.get_index_pk().get(&account) {
                     owners
                         .put(&AccountOwner {
                             account,
-                            authService: saved.ownerService,
+                            authService: owner.authService,
                         })
                         .unwrap();
+                    frozen_owners.remove(&owner);
                     AccountsUi::OwnerSet {
                         account,
-                        owner: Some(saved.ownerService),
+                        owner: Some(owner.authService),
                     }
                     .emit(&[account]);
                 }
