@@ -551,4 +551,6 @@ pub mod service {
 #[cfg(test)]
 mod app_key_tests;
 #[cfg(test)]
+mod event_tests;
+#[cfg(test)]
 mod tests;
