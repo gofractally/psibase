@@ -605,4 +605,6 @@ mod app_key_tests;
 #[cfg(test)]
 mod event_tests;
 #[cfg(test)]
+mod own_rows_tests;
+#[cfg(test)]
 mod tests;
