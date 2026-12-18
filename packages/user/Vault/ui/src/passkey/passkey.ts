@@ -11,10 +11,11 @@ import {
     publicKeyHex,
     rootFrom,
     rootFromSecretKey,
+    widened,
 } from "./account-keys";
 
 import { chainId } from "../session";
-import type { Assertion, NoPrfEvidence } from "./fallback";
+import type { NoPrfEvidence } from "./fallback";
 import {
     type PasskeyLabel,
     type PasskeyNotes,
@@ -48,8 +49,28 @@ export const onPasskeyWithoutSecret = (handler: typeof noPrf) => {
 export class Cancelled extends Error {}
 
 type ExtensionResults = {
-    prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } };
+    prf?: { enabled?: boolean; results?: PrfOutputs };
     largeBlob?: { supported?: boolean; blob?: ArrayBuffer; written?: boolean };
+};
+
+/** What a passkey answered to the input it was asked (`prfExtension`). */
+type PrfOutputs = { first?: BufferSource; second?: BufferSource };
+
+const bytesOf = (out: BufferSource): Uint8Array => (out instanceof ArrayBuffer ? new Uint8Array(out.slice(0)) : new Uint8Array(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)));
+
+/**
+ * THE PASSKEY'S SECRET W: its answer to the one input it is asked (32 bytes), made 64 (account-keys.ts `widened`).
+ * Nothing, where the passkey gave no such answer (it gives no secret at all, or gives one only when it is used and
+ * not when it is made: the callers' cases). Only `first` is read: whatever else a device reports is not looked at.
+ */
+export const passkeySecret = (results: PrfOutputs | undefined): Uint8Array | undefined => {
+    if (!results?.first) return undefined;
+    const first = bytesOf(results.first);
+    try {
+        return first.length === 32 ? widened(first) : undefined;
+    } finally {
+        first.fill(0);
+    }
 };
 
 const randomBytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -125,6 +146,7 @@ const decodeNotes = (blob: ArrayBuffer | undefined): PasskeyNotes | undefined =>
 
 export interface PrfResult {
     credentialId: Uint8Array;
+    /** W, 64 bytes: the passkey's secret (`passkeySecret`), or the password or key that is W itself. */
     secret: Uint8Array;
     /** The passkey's fixed user id, which the password manager knows it by. */
     userId?: Uint8Array;
@@ -134,6 +156,7 @@ export interface PrfResult {
     notesWritten?: boolean;
 }
 
+/** The one input asked of the passkey. */
 const prfExtension = () => ({ prf: { eval: { first: prfInput() } } });
 
 /**
@@ -170,18 +193,13 @@ export const readPasskey = async (
         ).catch(asCancelled)) as PublicKeyCredential | null;
     if (!credential) throw new Cancelled();
     const ext = credential.getClientExtensionResults() as ExtensionResults;
-    const first = ext.prf?.results?.first;
+    const own = passkeySecret(ext.prf?.results);
     const response = credential.response as AuthenticatorAssertionResponse;
     let secret: Uint8Array;
-    if (first) {
-        secret = new Uint8Array(first);
+    if (own) {
+        secret = own;
     } else if (noPrf) {
-        const id = new Uint8Array(credential.rawId);
-        secret = await noPrf({
-            credentialId: id,
-            assertion: assertionOf(response),
-            again: () => signOnce(id),
-        });
+        secret = await noPrf({ credentialId: new Uint8Array(credential.rawId) });
     } else {
         throw new Unsupported(
             "That passkey can't produce the secret this network derives your keys from.",
@@ -195,28 +213,6 @@ export const readPasskey = async (
         notes: writing ? undefined : decodeNotes(ext.largeBlob?.blob),
         notesWritten: writing ? ext.largeBlob?.written === true : undefined,
     };
-};
-
-const assertionOf = (r: AuthenticatorAssertionResponse): Assertion => ({
-    authenticatorData: new Uint8Array(r.authenticatorData),
-    clientDataJSON: new Uint8Array(r.clientDataJSON),
-    signature: new Uint8Array(r.signature),
-});
-
-/** One more signature from a known passkey, with nothing asked of it. */
-const signOnce = async (credentialId: Uint8Array): Promise<Assertion> => {
-    const credential = (await credentialRequest(() =>
-        navigator.credentials
-        .get({
-            publicKey: {
-                challenge: randomBytes(32),
-                userVerification: "required",
-                allowCredentials: [{ type: "public-key", id: credentialId }],
-            } as PublicKeyCredentialRequestOptions,
-        })
-        ).catch(asCancelled)) as PublicKeyCredential | null;
-    if (!credential) throw new Cancelled();
-    return assertionOf(credential.response as AuthenticatorAssertionResponse);
 };
 
 /** Creates a new passkey, then reads its secret. */
@@ -260,29 +256,19 @@ export const createPasskey = async (
 
     const ext = credential.getClientExtensionResults() as ExtensionResults;
     const credentialId = new Uint8Array(credential.rawId);
-    const first = ext.prf?.results?.first;
-    if (first) return { credentialId, secret: new Uint8Array(first), userId };
+    const own = passkeySecret(ext.prf?.results);
+    if (own) return { credentialId, secret: own, userId };
     if (ext.prf?.enabled === false || !ext.prf) {
         if (!noPrf) {
             throw new Unsupported(
                 "This device made a passkey, but it can't produce the secret this network derives your keys from.",
             );
         }
-        const made = credential.response as AuthenticatorAttestationResponse;
-        const spki = made.getPublicKey?.();
         try {
-            const secret = await noPrf({
-                credentialId,
-                registration: {
-                    publicKey: spki ? new Uint8Array(spki) : undefined,
-                    algorithm: made.getPublicKeyAlgorithm?.(),
-                    label: label.name,
-                },
-                again: () => signOnce(credentialId),
-            });
+            const secret = await noPrf({ credentialId, made: { label: label.name } });
             return { credentialId, secret, userId };
         } catch (e) {
-            // No recovery key was kept for this passkey, so nothing could
+            // No password was kept for this passkey, so nothing could
             // ever be opened with it. Leaving it in the password manager
             // would have the next sign-in ask for a key that was never made.
             await discardPasskey(toB64Url(credentialId));

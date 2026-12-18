@@ -48,6 +48,7 @@ p256 = { version = "0.13", features = ["ecdh"] }
 percent-encoding = { version = "2" }
 pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
+rand = { version = "0.8", default-features = false, features = ["small_rng"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -93,6 +94,7 @@ p256 = { version = "0.13", features = ["ecdh"] }
 percent-encoding = { version = "2" }
 pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
+rand = { version = "0.8", default-features = false, features = ["small_rng"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -116,6 +118,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -126,6 +129,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -136,6 +140,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -146,6 +151,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -164,6 +170,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
@@ -174,6 +181,7 @@ futures-sink = { version = "0.3" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 portable-atomic = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 

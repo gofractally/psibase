@@ -20,13 +20,12 @@ mod service {
     use super::PackageSource;
     use crate as psibase;
     use crate::package::Meta;
-    use crate::{AccountNumber, Checksum256, PackageExport, PackageRef, ServiceSchema};
+    use crate::{AccountNumber, PackageExport, PackageHandle, PackageRef, ServiceSchema};
 
     #[table(name = "InstalledPackageTable", index = 0)]
     #[derive(
         Debug,
         Clone,
-        Default,
         PartialEq,
         Eq,
         psio::PsszPack,
@@ -45,6 +44,9 @@ mod service {
         pub services: Vec<AccountNumber>,
         pub exports: Vec<PackageExport>,
         pub owner: AccountNumber,
+        /// The IPFS handle of the package file (.psi) that was installed
+        /// (`psibase::package_handle`): its 36 bytes.
+        pub handle: PackageHandle,
     }
 
     impl InstalledPackage {
@@ -117,7 +119,7 @@ mod service {
     }
 
     #[action]
-    fn postinstall(package: Meta, manifest: Vec<u8>) {
+    fn postinstall(package: Meta, handle: PackageHandle, manifest: Vec<u8>) {
         unimplemented!()
     }
 
@@ -137,7 +139,7 @@ mod service {
     }
 
     #[action]
-    fn publish(package: Meta, sha256: Checksum256, file: String) {
+    fn publish(package: Meta, handle: PackageHandle, file: String) {
         unimplemented!();
     }
 

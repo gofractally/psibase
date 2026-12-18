@@ -136,7 +136,7 @@ navigation.
   everything else the host keeps (one app's rows where one app is cleared).
 - **clpsi:** `<home>/<chain id>/<user>/outside.json` (0600), the same rows
   (`rust/clpsi/src/outside.rs`).
-- **Safari:** storage of the framed supervisor is per top-level site (`vouches.ts`,
+- **Safari:** storage of the framed supervisor is per top-level site (`storage-keys.ts`,
   #2376). A row is read under the page of the app it is for, which is where it is
   used; a screen on another site does not see it. Not found is never allowed. One
   place for every page needs the node's `hostdb`, which is not on head.

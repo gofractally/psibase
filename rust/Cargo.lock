@@ -3757,6 +3757,7 @@ dependencies = [
  "psibase-rust-workspace-hack",
  "psibase_macros",
  "psibase_names",
+ "psibase_signer",
  "psio",
  "rand_core 0.6.4",
  "regex",
@@ -3780,6 +3781,33 @@ dependencies = [
  "url",
  "varisat",
  "zip",
+]
+
+[[package]]
+name = "psibase-cli"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "dialoguer",
+ "flate2",
+ "futures",
+ "getrandom 0.2.15",
+ "hyper-util",
+ "indicatif",
+ "mime_guess",
+ "psibase",
+ "psibase-rust-workspace-hack",
+ "psibase_signer",
+ "psio",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -3839,13 +3867,11 @@ dependencies = [
  "aho-corasick",
  "async-graphql",
  "bitflags 2.11.0",
- "bumpalo",
  "bytes",
  "cc",
  "chrono",
  "clap",
  "clap_builder",
- "crossbeam-utils",
  "crypto-common",
  "darling_core 0.20.10",
  "der",
@@ -3858,13 +3884,10 @@ dependencies = [
  "futures-util",
  "generic-array",
  "getrandom 0.2.15",
- "hashbrown 0.14.5",
- "hashbrown 0.15.5",
  "hyper",
  "hyper-util",
  "indexmap",
  "itertools 0.10.5",
- "itertools 0.12.1",
  "k256",
  "libc",
  "log",
@@ -3874,6 +3897,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "p256",
+ "p384",
  "pbkdf2",
  "percent-encoding",
  "phf_shared 0.10.0",
@@ -3898,7 +3922,6 @@ dependencies = [
  "stable_deref_trait",
  "syn 1.0.109",
  "syn 2.0.119",
- "thiserror 2.0.18",
  "toml_datetime 0.6.8",
  "tower",
  "zeroize",
@@ -3972,6 +3995,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_signer"
+version = "0.29.0"
+dependencies = [
+ "getrandom 0.2.15",
+ "psibase-rust-workspace-hack",
+ "serde_json",
+ "wasmtime",
+ "wat",
+]
+
+[[package]]
 name = "psibase_vault"
 version = "0.29.0"
 dependencies = [
@@ -3979,6 +4013,7 @@ dependencies = [
  "hmac",
  "k256",
  "p256",
+ "p384",
  "pbkdf2",
  "psibase_app_keys",
  "psibase_names",

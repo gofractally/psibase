@@ -208,6 +208,15 @@ export const Packages = () => {
                             />
                         ))}
                     </div>
+                    {data.some(
+                        (pack) =>
+                            pack.status === "UpdateAvailable" && pack.changed,
+                    ) && (
+                        <p className="text-muted-foreground mt-2 text-sm">
+                            Some installed packages have changed since they
+                            were installed.
+                        </p>
+                    )}
                 </div>
             </div>
         </PageContainer>

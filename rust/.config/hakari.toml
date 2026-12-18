@@ -46,4 +46,8 @@ third-party = [
     { name = "tokio-tungstenite" },
     { name = "reqwest" },
     { name = "clang-sys" },
+    # The engine of clpsi and of the signer loader (psibase_signer), which
+    # ask for it with the same features: no service, and not the node
+    # (which has an engine of its own), may get it through the hack crate.
+    { name = "wasmtime" },
 ]

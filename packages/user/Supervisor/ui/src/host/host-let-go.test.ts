@@ -9,7 +9,6 @@ import { describe, expect, it } from "vitest";
 import type { HostCall } from "./broker";
 import { ClientHost, type HostDeps, KEPT_MS, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
@@ -23,7 +22,6 @@ const made = () => {
         user: "alice",
         chain: "c0ffee",
         token: () => "the-token",
-        vouches: memoryVouches(),
         subscribed: memorySubscribed(),
         read: async () => {
             throw new Error("nothing is read in this test");

@@ -10,6 +10,27 @@
 
 namespace psibase
 {
+   std::optional<StatusRow> readStatusAtOpen(Database& db)
+   {
+      try
+      {
+         return db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      }
+      catch (std::exception& e)
+      {
+         throw std::runtime_error(std::string("the status row of this database cannot be read (") +
+                                  e.what() + "): it was not written by a node of this version");
+      }
+   }
+
+   void checkStatusAtOpen(SharedDatabase database)
+   {
+      auto     head = database.getHead();
+      Database db{std::move(database), std::move(head)};
+      auto     session = db.startRead();
+      (void)readStatusAtOpen(db);
+   }
+
    struct SharedStateImpl
    {
       // TODO: need to redo cache since numExecutionMemories varies

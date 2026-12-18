@@ -832,3 +832,27 @@ pub fn socket_set_flags(fd: i32, mask: u32, value: u32) -> Result<(), anyhow::Er
         Err(anyhow!("socket_set_flags: {}", err))
     }
 }
+
+/// A number that no other call returns, for the life of the chain, at no
+/// cost in storage: an id for a record, and an order of events.
+///
+/// The high 32 bits are the time of the block in whole seconds since
+/// 1970 ([`sequence_seconds`]), so the number is a time stamp too. The
+/// low 32 bits grow with every call made in the block by any service, so
+/// a later call in a transaction returns a larger number than an earlier
+/// one, and the numbers of one service are not consecutive. Store and
+/// compare the number; give the low half no other meaning.
+///
+/// In a transaction (and in an index request, whose numbers differ from
+/// every transaction's). A query or any other read-only run that calls it
+/// fails. A trial run of a transaction sees another number than the block
+/// will. The call fails the transaction after 2^24 calls in one block.
+pub fn get_sequence() -> u64 {
+    unsafe { native_raw::getSequence() }
+}
+
+/// The time, in whole seconds since 1970, of the block a number of
+/// [`get_sequence`] was made in.
+pub fn sequence_seconds(sequence: u64) -> u32 {
+    (sequence >> 32) as u32
+}

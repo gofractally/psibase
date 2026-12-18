@@ -6,8 +6,8 @@
 // Reading costs no transaction: as posts come into view the plugin is told
 // how far the user has read (`mark_read`, a moment after the scrolling
 // stops), and it keeps that on the device.
-import { CornerUpLeft, EyeOff, Flag, Heart, Lock, Pencil, Pin, Shield, Trash2 } from "lucide-react";
-import { type ComponentProps, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CornerUpLeft, EyeOff, Flag, Heart, Lock, Pencil, Pin, Quote, Shield, Trash2 } from "lucide-react";
+import { type ComponentProps, type MutableRefObject, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
@@ -18,9 +18,12 @@ import { Markdown } from "@/components/markdown";
 import { Avatar, Who } from "@/components/people";
 import { Answered, PostNumber, RepliesCount, RepliesList, ReplyMark } from "@/components/replies";
 import { type Here, useHere } from "@/hooks/use-community";
-import { first, seekNear, useConnection } from "@/hooks/use-connection";
+import { type Reader, first, seekNear, useConnection } from "@/hooks/use-connection";
 import { useCommand, useForum, useRead, useVersion } from "@/hooks/use-forum";
 import { ROLE_NAME, ago, count, day } from "@/lib/format";
+import { postLink, postPath, postsLink } from "@/lib/handed-link";
+import { type Chosen, buttonPlace, chosen, postOfLink, quoteMarkdown, withQuote } from "@/lib/quote";
+import { type Drawn, drawing } from "@/lib/rendered";
 import { answers, repliesIn } from "@/lib/replies";
 import type { Post, Topic } from "@/plugin";
 import { cn } from "@shared/lib/utils";
@@ -100,18 +103,21 @@ const PostItem = ({
     more,
     register,
     onReply,
+    read,
 }: {
-    post: Post;
+    post: Drawn;
     topic: Topic;
     here: Here;
     /** The post this one answers, when it is among those shown. */
-    parent?: Post;
+    parent?: Drawn;
     /** The posts shown that answer this one, in order. */
-    replies: Post[];
+    replies: Drawn[];
     /** Later posts of the topic are not loaded: some of them may answer this one too. */
     more: boolean;
     register: (el: HTMLElement | null) => (() => void) | void;
-    onReply: (post: Post) => void;
+    onReply: (post: Drawn) => void;
+    /** A page of the topic's posts, each with its text drawn. */
+    read: Reader<Drawn>;
 }) => {
     const { plugin, user } = useForum();
     const liking = useCommand();
@@ -125,7 +131,6 @@ const PostItem = ({
     const on = { community, topic: topic.id, post: post.number };
     const mine = !!user && post.author.account === user;
     const staffRole = here.view.staff.find((m) => m.no === post.author.no)?.role;
-    const mentions = useMemo(() => post.mentions.map((m) => m.account), [post.mentions]);
     const gone = post.deleted || post.unreadable || (post.hidden && !post.text);
     // THE POST THIS ONE ANSWERS: marked on every reply, and shown here on a press. Where it is not among the posts
     // shown (it is on an earlier page), it is read when asked for: the page of the topic it is in.
@@ -134,7 +139,7 @@ const PostItem = ({
     const sought = useRead(
         showParent && to !== undefined && !parent
             ? async () => {
-                  const found = await seekNear<Post>(to, total, (each) => each.number, 1)((page) => plugin.call("posts", { community, topic: topic.id, page }));
+                  const found = await seekNear<Drawn>(to, total, (each) => each.number, 1)(read);
                   return found.page.edges.map((edge) => edge.node).find((each) => each.number === to) ?? null;
               }
             : null,
@@ -177,7 +182,7 @@ const PostItem = ({
                         Hidden from members. Staff and the author still see it.
                     </div>
                 )}
-                <Markdown text={post.text} mentions={mentions} />
+                <Markdown html={post.html} of={{ number: post.number, author: post.author.account }} />
             </>
         );
 
@@ -215,7 +220,7 @@ const PostItem = ({
                 </div>
                 {showParent && to !== undefined && (
                     <Answered post={answered} loading={sought.loading} error={sought.error} number={numberOf(to)}>
-                        {answered && <Markdown text={answered.text} mentions={answered.mentions.map((m) => m.account)} />}
+                        {answered && <Markdown html={answered.html} of={{ number: answered.number, author: answered.author.account }} />}
                     </Answered>
                 )}
                 {body}
@@ -303,18 +308,105 @@ const PostItem = ({
     );
 };
 
+/**
+ * "QUOTE", BY THE WORDS A READER SELECTED IN A POST (lib/quote.ts: which words, and where the button goes). It is
+ * there while words of ONE post's text are selected, and a press puts them into the reply as a quote of that post.
+ * With a mouse it waits for the button to be let go (the selection is still being made until then).
+ */
+const QuoteButton = ({ onQuote }: { onQuote: (picked: Chosen) => void }) => {
+    const [shown, setShown] = useState<{ picked: Chosen; left: number; top: number } | null>(null);
+    const button = useRef<HTMLButtonElement | null>(null);
+    /** What was chosen when the button was pressed: a press may take the selection away (a finger's does) before it ends. */
+    const held = useRef<Chosen | null>(null);
+    useEffect(() => {
+        // (A mouse's button is down: the selection is still being made.)
+        let selecting = false;
+        const look = () => {
+            if (held.current) return;
+            const selection = document.getSelection();
+            const picked = selecting ? undefined : chosen(selection);
+            if (!picked || !selection?.rangeCount) return setShown(null);
+            const box = selection.getRangeAt(0).getBoundingClientRect();
+            if (!box.width && !box.height) return setShown(null);
+            // (A finger, or a phone's window whatever points at it: under the selection. lib/quote.ts `buttonPlace`.)
+            const touch = window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768;
+            const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+            const size = { width: button.current?.offsetWidth || 104, height: button.current?.offsetHeight || 44 };
+            setShown({ picked, ...buttonPlace(box, size, { width: window.innerWidth, height: window.innerHeight, top: Math.max(0, bar) + 4 }, touch) });
+        };
+        const press = (event: PointerEvent) => {
+            selecting = event.pointerType === "mouse" && !button.current?.contains(event.target as Node);
+        };
+        const release = (event: PointerEvent) => {
+            selecting = false;
+            // (A press of the button ends in its click, which is told first; one that was called off ends here.)
+            if (held.current && event.type === "pointerup") return void requestAnimationFrame(() => ((held.current = null), look()));
+            held.current = null;
+            look();
+        };
+        document.addEventListener("selectionchange", look);
+        document.addEventListener("pointerdown", press, true);
+        document.addEventListener("pointerup", release, true);
+        document.addEventListener("pointercancel", release, true);
+        window.addEventListener("scroll", look, { capture: true, passive: true });
+        window.addEventListener("resize", look);
+        return () => {
+            document.removeEventListener("selectionchange", look);
+            document.removeEventListener("pointerdown", press, true);
+            document.removeEventListener("pointerup", release, true);
+            document.removeEventListener("pointercancel", release, true);
+            window.removeEventListener("scroll", look, { capture: true });
+            window.removeEventListener("resize", look);
+        };
+    }, []);
+    // (Always in the page, so that its own size is known before it is first placed; not drawn until words are chosen.)
+    return (
+        <button
+            ref={button}
+            type="button"
+            data-testid="quote-button"
+            style={{ left: shown?.left ?? 0, top: shown?.top ?? 0 }}
+            className={cn(
+                "bg-primary text-primary-foreground fixed z-40 min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1.5 rounded-lg px-3.5 text-[14px] font-medium shadow-lg [&_svg]:size-4",
+                shown ? "inline-flex" : "hidden",
+            )}
+            onPointerDown={(event) => {
+                // (A press must not take the selection away before it is read.)
+                event.preventDefault();
+                held.current = shown?.picked ?? null;
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+                event.stopPropagation();
+                const picked = held.current ?? shown?.picked;
+                held.current = null;
+                if (!picked) return;
+                onQuote(picked);
+                document.getSelection()?.removeAllRanges();
+                setShown(null);
+            }}
+        >
+            <Quote />
+            Quote
+        </button>
+    );
+};
+
 const Composer = ({
     topic,
     here,
     replyTo,
     onReplyTo,
     areaRef,
+    addRef,
 }: {
     topic: Topic;
     here: Here;
-    replyTo: Post | null;
-    onReplyTo: (post: Post | null) => void;
+    replyTo: Drawn | null;
+    onReplyTo: (post: Drawn | null) => void;
     areaRef: RefObject<HTMLTextAreaElement | null>;
+    /** Set here while a reply can be written: adds a quote to the reply's text. Says whether the reply was empty before. */
+    addRef: MutableRefObject<((quote: string) => boolean) | null>;
 }) => {
     const { plugin, user } = useForum();
     const { run, pending } = useCommand();
@@ -322,6 +414,30 @@ const Composer = ({
     const able = !!user && here.canPost && !topic.closed;
     const draft = useDraft(community, topic.id, able);
     const [picked, setPicked] = useState<string[]>([]);
+    // A quote just added: the reply's field is brought into view with the caret after the quote, once it is drawn.
+    const [quoted, setQuoted] = useState(0);
+    const text = draft.text;
+    const setDraft = draft.set;
+    useEffect(() => {
+        addRef.current = able
+            ? (quote) => {
+                  setDraft("", withQuote(text, quote));
+                  setQuoted((n) => n + 1);
+                  return !text.trim();
+              }
+            : null;
+        return () => {
+            addRef.current = null;
+        };
+    }, [addRef, able, text, setDraft]);
+    useLayoutEffect(() => {
+        const area = areaRef.current;
+        if (!quoted || !area) return;
+        area.focus({ preventScroll: true });
+        area.setSelectionRange(area.value.length, area.value.length);
+        area.scrollTop = area.scrollHeight;
+        area.scrollIntoView({ block: "center" });
+    }, [quoted, areaRef]);
 
     if (user === undefined) return null;
     const quiet = (children: ReactNode) => (
@@ -387,7 +503,7 @@ const Composer = ({
                 value={draft.text}
                 aria-label="Your reply"
                 className="min-h-[110px] text-[14.5px]"
-                placeholder="Write a reply. Markdown works: **bold**, *italic*, `code`, > quote, - lists"
+                placeholder="Write a reply. Markdown works: **bold**, *italic*, `code`, > quote, - lists. Select words in a post to quote them."
                 onChange={(e) => draft.set("", e.target.value)}
             />
             <div className="mt-2">
@@ -530,8 +646,16 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
     // Where the window of posts starts: the post asked for, else where the user left off.
     const [anchor, setAnchor] = useState(() => asked || (topic.read > 1 ? Math.min(topic.read, total) : 1));
     const version = useVersion("changed", community, topic.id);
-    const seek = useMemo(() => seekNear<Post>(anchor, total, (post) => post.number, SIZE), [anchor, total]);
-    const posts = useConnection((page) => plugin.call("posts", { community, topic: topic.id, page }), {
+    const seek = useMemo(() => seekNear<Drawn>(anchor, total, (post) => post.number, SIZE), [anchor, total]);
+    // EVERY PAGE OF POSTS COMES WITH ITS TEXTS DRAWN (lib/rendered.ts): the plugin's `posts`, then its `render`, which
+    // is told the address of this topic's posts and who wrote each post the page has had.
+    const topicLink = useMemo(() => postsLink(here.base, topic.id), [here.base, topic.id]);
+    const wrote = useRef(new Map<number, string>());
+    const readDrawn = useMemo<Reader<Drawn>>(() => {
+        const draw = drawing(plugin, topicLink, wrote.current);
+        return (page) => plugin.call("posts", { community, topic: topic.id, page }).then(draw);
+    }, [plugin, community, topic.id, topicLink]);
+    const posts = useConnection(readDrawn, {
         key: `posts:${community}:${topic.id}:${anchor}:${user}`,
         size: SIZE,
         version,
@@ -602,15 +726,43 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
         };
     }, []);
 
-    const [replyTo, setReplyTo] = useState<Post | null>(null);
+    const [replyTo, setReplyTo] = useState<Drawn | null>(null);
     const area = useRef<HTMLTextAreaElement | null>(null);
+    const navigate = useNavigate();
+    const addQuote = useRef<((quote: string) => boolean) | null>(null);
+    const mayReply = !!user && here.canPost && !topic.closed;
     const byNumber = useMemo(() => new Map(posts.nodes.map((post) => [post.number, post])), [posts.nodes]);
     const answering = useMemo(() => repliesIn(posts.nodes), [posts.nodes]);
-    const none = useMemo<Post[]>(() => [], []);
+    const none = useMemo<Drawn[]>(() => [], []);
     const repliesTo = useMemo(
-        () => new Map([...answering].map(([to, numbers]) => [to, numbers.map((n) => byNumber.get(n)).filter((post): post is Post => !!post)])),
+        () => new Map([...answering].map(([to, numbers]) => [to, numbers.map((n) => byNumber.get(n)).filter((post): post is Drawn => !!post)])),
         [answering, byNumber],
     );
+
+    /** "Quote": the words chosen go into the reply as a quote of their post; a reply that was empty answers that post. */
+    const quote = (picked: Chosen) => {
+        const fresh = addQuote.current?.(quoteMarkdown(picked.author, postLink(here.base, topic.id, picked.number), picked.words));
+        const of = byNumber.get(picked.number);
+        if (fresh && !replyTo && of) setReplyTo(of);
+    };
+    // A LINK IN A POST'S TEXT TO A POST OF THIS TOPIC (a quote's first line): a plain press goes there in this page.
+    // Heard on the window as the press goes DOWN the page, before the dock's library (common-lib dock.ts), which
+    // takes a link that opens a tab of its own and asks the dock for one. Any other press of it (a new tab, a new
+    // window) is left to the browser and the dock, with the post's address in Home.
+    useEffect(() => {
+        const toPost = (event: MouseEvent) => {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            const link = (event.target as Element | null)?.closest?.(".md a[href]");
+            const number = link ? postOfLink(link.getAttribute("href") ?? "", topicLink) : undefined;
+            if (number === undefined) return;
+            event.preventDefault();
+            event.stopPropagation();
+            navigate(postPath(here.base, topic.id, number));
+            document.getElementById(`p${number}`)?.scrollIntoView({ block: "start" });
+        };
+        window.addEventListener("click", toPost, true);
+        return () => window.removeEventListener("click", toPost, true);
+    }, [navigate, here.base, topic.id, topicLink]);
 
     return (
         <Page>
@@ -619,6 +771,7 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
             </div>
             <div className="mt-2 grid grid-cols-1 gap-7 md:grid-cols-[minmax(0,1fr)_120px]">
                 <div>
+                    {mayReply && <QuoteButton onQuote={quote} />}
                     {posts.hasEarlier && (
                         <div className="border-t py-3 text-center">
                             <Button variant="outline" size="sm" disabled={posts.busy !== null} onClick={posts.earlier}>
@@ -636,6 +789,7 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
                             replies={repliesTo.get(post.number) ?? none}
                             more={posts.hasMore}
                             register={register}
+                            read={readDrawn}
                             onReply={(to) => {
                                 setReplyTo(to);
                                 area.current?.focus();
@@ -655,7 +809,7 @@ const TopicBody = ({ topic, asked }: { topic: Topic; asked: number }) => {
                             </Button>
                         </div>
                     )}
-                    <Composer topic={topic} here={here} replyTo={replyTo} onReplyTo={setReplyTo} areaRef={area} />
+                    <Composer topic={topic} here={here} replyTo={replyTo} onReplyTo={setReplyTo} areaRef={area} addRef={addQuote} />
                 </div>
                 <div className="text-muted-foreground sticky top-[76px] hidden self-start border-l-2 py-1 pl-3 text-[12.5px] md:block" data-testid="timeline">
                     <Link to={`${base}/1`} title="To the first post">

@@ -1,6 +1,8 @@
 import JSZip from "jszip";
 import { z } from "zod";
 
+import { cidFromText, fileCid } from "@psibase/common-lib";
+
 const packageDependencySchema = z.object({
     name: z.string(),
     version: z.string(),
@@ -12,7 +14,7 @@ const packageMetaSchema = z.object({
     description: z.string(),
     depends: z.array(packageDependencySchema),
     accounts: z.array(z.string()),
-}).passthrough(); // Allow adding properties later, e.g., sha256
+}).passthrough(); // Allow adding properties later, e.g., handle
 
 // These are complex nested structures, so we validate the top-level structure
 // but allow flexibility in deeply nested schema definitions
@@ -32,15 +34,21 @@ const manifestPayloadSchema = z.object({
     ),
 });
 
+/**
+ * What x-packages is told of a package: its meta.json and `handle`, the
+ * IPFS handle of the package file (its 36 bytes, in hex: how a JSON body
+ * carries bytes to a service).
+ */
 export type PackageMeta = z.infer<typeof packageMetaSchema> & {
-    sha256?: string; // sha256 is added by us, so it's optional in the base type
+    handle: string;
 };
 
 export interface ExtractedPackage {
     zip: JSZip;
     services: string[];
     meta: PackageMeta;
-    sha256: string;
+    /** The IPFS handle of the package file, as text */
+    handle: string;
 }
 
 /**
@@ -84,14 +92,19 @@ export async function loadPackageMeta(zip: JSZip): Promise<z.infer<typeof packag
 }
 
 /**
- * Compute SHA256 hash of the package file
+ * The IPFS handle of the package file (common-lib's `fileCid`: the rule of
+ * the Files app): its text, and its 36 bytes in hex.
  */
-export async function computePackageSha256(file: File): Promise<string> {
-    const fileArrayBuffer = await file.arrayBuffer();
-    const hashBuffer = await crypto.subtle.digest("SHA-256", fileArrayBuffer);
-    return Array.from(new Uint8Array(hashBuffer))
+export async function computePackageHandle(
+    file: File,
+): Promise<{ text: string; hex: string }> {
+    const text = await fileCid(new Uint8Array(await file.arrayBuffer()));
+    const bytes = cidFromText(text);
+    if (!bytes) throw new Error("The package file has no IPFS handle");
+    const hex = Array.from(bytes)
         .map((byte) => byte.toString(16).padStart(2, "0"))
         .join("");
+    return { text, hex };
 }
 
 /**
@@ -102,18 +115,18 @@ export async function extractPackage(file: File): Promise<ExtractedPackage> {
     const services = extractServicesFromZip(zip);
     validateNodeLocalServices(services);
     const metaJson = await loadPackageMeta(zip);
-    const sha256 = await computePackageSha256(file);
-    
+    const handle = await computePackageHandle(file);
+
     const meta: PackageMeta = {
         ...metaJson,
-        sha256,
+        handle: handle.hex,
     };
 
     return {
         zip,
         services,
         meta,
-        sha256,
+        handle: handle.text,
     };
 }
 

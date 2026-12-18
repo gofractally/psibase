@@ -472,16 +472,25 @@ function(psibase_package)
         EXPORTS ${exports}
     )
     string(REGEX REPLACE "/[^/]+/?$" "" output-dir ${_OUTPUT})
+    # The file is written by pack_psi.py and not by `cmake -E tar`: a package is named by
+    # the IPFS handle of its file, so its bytes must follow from its contents alone, and
+    # `cmake -E tar --format=zip` writes each staged file's time, mode and owner, and the
+    # entries of a directory in the order the filesystem lists them
+    # (gofractally/psibase#2563). The rule is the one cargo-psibase's packer follows, and
+    # is stated in pack_psi.py. It needs Python 3.7 or later and nothing beyond it.
+    if(NOT PSIBASE_PYTHON)
+        find_program(PSIBASE_PYTHON NAMES python3 python REQUIRED)
+    endif()
     add_custom_command(
         OUTPUT ${_OUTPUT}
-        DEPENDS ${zip-deps} ${_DEPENDS}
+        DEPENDS ${zip-deps} ${_DEPENDS} ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/pack_psi.py
         WORKING_DIRECTORY ${outdir}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${output-dir}
         COMMAND ${CMAKE_COMMAND} -E remove -f ${_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${outdir}/data
         COMMAND ${CMAKE_COMMAND} -E remove_directory ${outdir}/site
         ${copy-contents}
-        COMMAND cd ${outdir} && ${CMAKE_COMMAND} -E tar cf ${_OUTPUT} --format=zip ${contents}
+        COMMAND ${PSIBASE_PYTHON} -I ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/pack_psi.py ${_OUTPUT} ${outdir} ${contents}
     )
     # The package target is normally named after the package. If a service target
     # has the same name in a different case ("Example" packaging "example"), the
@@ -498,6 +507,11 @@ function(psibase_package)
         endif()
     endforeach()
     add_custom_target(${package_target} ALL DEPENDS ${_OUTPUT})
+    # For a test that packs the package again (sdk/test/test_pack_psi.py).
+    set_target_properties(${package_target} PROPERTIES
+        PSIBASE_PACKAGE_FILE "${_OUTPUT}"
+        PSIBASE_PACKAGE_STAGING "${outdir}"
+        PSIBASE_PACKAGE_CONTENTS "${contents}")
 endfunction()
 
 # Description:              - Use this function when you want to add additional details to a package that is 
@@ -668,6 +682,9 @@ function(psibase_schema target)
     target_compile_definitions(${target}-schema-gen PRIVATE $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS> PSIBASE_GENERATE_SCHEMA)
     target_compile_options(${target}-schema-gen PRIVATE $<TARGET_PROPERTY:${target},COMPILE_OPTIONS>)
     target_include_directories(${target}-schema-gen PRIVATE $<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>)
+    # The generator runs once, at build time, and only its output is kept:
+    # optimizing it costs more than running it as the linker leaves it.
+    target_link_options(${target}-schema-gen PRIVATE --no-wasm-opt)
     if (TARGET psitestlib)
         target_link_libraries(${target}-schema-gen PRIVATE "$<FILTER:$<TARGET_PROPERTY:${target},LINK_LIBRARIES>,EXCLUDE,.*(psibase-service).*>" psitestlib)
     else()
@@ -691,7 +708,7 @@ function(psibase_schema target)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp
         BYPRODUCTS ${_OUTFILE}
-        DEPENDS ${target} ${PSIBASE_TESTER_EXECUTABLE}
+        DEPENDS ${target} ${target}-schema-gen ${PSIBASE_TESTER_EXECUTABLE}
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} $<TARGET_FILE:${target}-schema-gen> --schema > ${_OUTFILE}
         COMMAND touch ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp
     )

@@ -8,6 +8,26 @@ user, filling a deposit form with the user's maximum). Nothing is added to the c
 and nothing is asked of the node on the app's behalf that the user's own wallet does
 not ask for itself.
 
+## What needs the grant, and what does not
+
+- **An app reads its own addresses without asking.** An address of the token service
+  has a trustee and a beneficiary. Where the asking app's own account is one of them
+  (a deposit the exchange holds for the user, what the bridge holds, the fuel the
+  resource app holds), the row is the app's own: its service has it already. The
+  wallet's plugin answers that to the app's plugin with no grant and no question, and
+  whichever page began the chain of calls:
+  - `held_by_app(token, page) -> Connection<Held>`: what the ASKING app holds for the
+    signed-in account in one token (`custodian` is always the asking app), paged
+    forward at the node. It takes no account: which app asks is the sender the host
+    stamps on the call, and the node is asked for that trustee's rows alone. An app
+    cannot ask it about another app's holdings or about the user's own balance.
+  - `first_fuel(token)`: for the resource app, the first movement into the fuel it
+    holds for the account.
+- **A read about anybody else's addresses needs the user's grant**: the user's own
+  balances, which tokens they accepted, what another trustee holds for them. That is
+  the rest of this page, and it is unchanged: asked once, kept on the device, and
+  answered only while the app acts for its own page.
+
 ## The convention
 
 - **One grant for a user and an app**, kept on the device by the wallet's client plugin
@@ -18,7 +38,8 @@ not ask for itself.
   your balances; which tokens you have accepted or rejected."
   - balances: the user's OWN balances, by token (number, symbol, precision, amount).
     What others hold for the user (deposits with an exchange, fuel, payments that wait)
-    is not in them: each trustee knows its own.
+    is not in them: each trustee knows its own, and reads its own without this grant
+    (`held_by_app`, above).
   - accepted tokens: for each token the user has accepted, `accepted` or `rejected`
     (accepted, and refused from now on).
 - **The app asks with `request_read()`**; the reads ask nobody.
@@ -108,6 +129,11 @@ same prompt.
 
 ## Tests
 
+`client-plugin/tests/callers.rs`: what an app reads without the grant and what it does
+not (`an_app_is_told_what_it_holds_itself_and_nobody_elses_under_any_origin`,
+`the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain`,
+`a_read_of_the_persons_own_balances_is_still_refused_on_a_chain_another_app_began`).
+
 `client-plugin/tests/wallet.rs`:
 `an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_grant` (not
 granted; asked and not yet decided; granted, with the three answers of `acceptance`;
@@ -124,9 +150,9 @@ client's `rust/clpsi/tests/wallet_test.py` (its test plugin now asks with
 
 1. **A refused app is told `"refused"` and is not asked about again** until the user
    forgets the answer in the wallet. The other choice: every `request_read` asks anew.
-2. **Any plugin of a granted app's may read**, whichever app's view started the call;
-   only `request_read` must come from the app the user is in. The other choice: reads
-   too only while the user is in that app.
+2. **A granted app's plugin reads only while it acts for its own page** (the chain of
+   calls began in that app's view), as `request_read` does. The other choice: whichever
+   app's view started the call.
 3. **The lists are the wallet's first hundred lines by token number.** The other
    choice: page on at the node, as the wallet's own lists do.
 4. **The legacy plugin's one read uses the legacy prompt at "High" trust**, which also

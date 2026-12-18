@@ -18,6 +18,7 @@ const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
 const { launch, newDevice, signUp, signIn, openApp, appFrame, originOf, testName, sleep, until } = await import(libPath);
 const { mkdirSync, writeFileSync } = await import("node:fs");
+const { leaveSettings, openSettingsAt } = await import(new URL("./settings-steps.mjs", import.meta.url).href);
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 
@@ -330,15 +331,14 @@ try {
 
     // ---- The account turns it off: Settings list Chat under "May reach you when closed", on.
     {
-        await b.page.click("#me");
-        await b.page.click('#panel-me [data-do="me-settings"]');
-        const row = b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`);
+        await openSettingsAt(b.page, "apps");
+        const row = b.page.locator(`#settings [data-do="reach"][data-app="${APP}"]`);
         must((await row.getAttribute("aria-checked")) === "true", `${B}'s Settings list "May reach you when closed": ${APP}, on`);
         const box = await row.boundingBox();
         must(box.height >= 44, "the row is a touch target at phone width", `${box.height.toFixed(0)} px high at 393 wide`);
         if (out) await b.page.screenshot({ path: `${out}/settings-reach-phone.png` });
         await row.click();
-        must((await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).getAttribute("aria-checked")) === "false", "pressed: off");
+        must((await b.page.locator(`#settings [data-do="reach"][data-app="${APP}"]`).getAttribute("aria-checked")) === "false", "pressed: off");
         await sleep(4000);
         await b.page.goto(`${originOf("home")}/`);
         await until("B's dock at its desktop, chat not reachable while closed", async () => (await b.page.evaluate(() => window.__home?.account ?? null)) === B && !(await b.page.evaluate(() => window.__home.active)) && !(await peerOfDock(b)).reach.includes(APP));
@@ -349,10 +349,10 @@ try {
         await sleep(800);
         must((await peerOfDock(b)).held.length === 0 && !appFrame(b, APP), `nothing is held at ${B} and no page was loaded`);
         // (On again, for what follows.)
-        await b.page.click("#me");
-        await b.page.click('#panel-me [data-do="me-settings"]');
-        await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).click();
+        await openSettingsAt(b.page, "apps");
+        await b.page.locator(`#settings [data-do="reach"][data-app="${APP}"]`).click();
         await sleep(2000);
+        await leaveSettings(b.page);
         await openApp(b, APP);
     }
 

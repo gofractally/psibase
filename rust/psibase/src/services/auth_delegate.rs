@@ -2,7 +2,8 @@
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use crate::{
-        services::accounts::NewAccountMode, services::transact::ServiceMethod, AccountNumber, Claim,
+        services::accounts::NewAccountMode, services::transact::ServiceMethod, AccountNumber,
+        Action, Claim,
     };
 
     /// This is an implementation of the standard auth service interface defined in [SystemService::AuthInterface]
@@ -100,6 +101,31 @@ mod service {
     /// Returns true if an account was created
     #[action]
     fn newAccount(name: AccountNumber, owner: AccountNumber, mode: NewAccountMode) -> bool {
+        unimplemented!()
+    }
+
+    /// The owner of `account` (the sender) sends `actions` as `account`, in order.
+    ///
+    /// Each action must name `account` as its sender. Before each one the
+    /// owner's auth service is asked what `checkAuthSys` asks it for a
+    /// transaction sent as `account`, with the claims of the transaction
+    /// this runs in. If an action aborts, so does this.
+    #[action]
+    fn actAs(account: AccountNumber, actions: Vec<Action>) {
+        unimplemented!()
+    }
+
+    /// What `person` may do as `role`: 3 (approve) when `person` owns `role`
+    /// and `role`'s auth service is this one now; otherwise 0.
+    #[action]
+    fn mayAct(role: AccountNumber, person: AccountNumber) -> u8 {
+        unimplemented!()
+    }
+
+    /// The accounts whose row names `owner`, in order of name from `from`
+    /// on, at most `most` of them and at most 64.
+    #[action]
+    fn ownedBy(owner: AccountNumber, from: AccountNumber, most: u16) -> Vec<AccountNumber> {
         unimplemented!()
     }
 }

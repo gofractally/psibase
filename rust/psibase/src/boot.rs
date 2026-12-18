@@ -921,6 +921,71 @@ mod tests {
         assert_eq!(packed(&as_before), packed(&plain));
     }
 
+    /// A boot records each package with the IPFS handle of the bytes the boot
+    /// was handed for it: what a package index states of the file, so that
+    /// a chain just made compares equal to the directory it was made from.
+    /// (The fault: a record that does not say which file was installed; a
+    /// package changed without a new version then reads as up to date.)
+    #[test]
+    fn a_boot_records_each_package_with_the_handle_of_the_bytes_it_was_handed() {
+        use crate::services::packages;
+        let bytes_of = |name: &str| {
+            let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+            out.start_file("meta.json", SimpleFileOptions::DEFAULT)
+                .unwrap();
+            write!(
+                out,
+                r#"{{"name":"{name}","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[]}}"#
+            )
+            .unwrap();
+            out.finish().unwrap().into_inner()
+        };
+        let handed = [bytes_of("Accounts"), bytes_of("Other")];
+        let mut read: Vec<_> = handed
+            .iter()
+            .map(|bytes| PackagedService::new(Cursor::new(bytes.clone())).unwrap())
+            .collect();
+        let (_, groups) = create_boot_transactions_with(
+            &None,
+            ProducerAccount::Open,
+            "prod".parse().unwrap(),
+            false,
+            TimePointSec::default(),
+            &mut read,
+            &EssentialServices::empty(),
+            0,
+            Vec::new(),
+        )
+        .unwrap();
+        let mut recorded: Vec<(String, [u8; 36])> = groups
+            .iter()
+            .flat_map(|(_, transactions, _)| transactions.iter())
+            .flat_map(|trx| {
+                psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                    .unwrap()
+                    .actions
+            })
+            .filter(|a| a.service == packages::SERVICE && a.method == "postinstall".into())
+            .map(|a| {
+                let args =
+                    psio::from_pssz::<packages::action_structs::postinstall>(&a.rawData).unwrap();
+                (args.package.name, args.handle)
+            })
+            .collect();
+        recorded.sort();
+        let expected: Vec<(String, [u8; 36])> = [("Accounts", &handed[0]), ("Other", &handed[1])]
+            .into_iter()
+            .map(|(name, bytes)| {
+                (
+                    name.to_string(),
+                    crate::files_format::handle_of(bytes).to_bytes(),
+                )
+            })
+            .collect();
+        assert_eq!(recorded, expected);
+        assert_ne!(expected[0].1, expected[1].1);
+    }
+
     /// An opening too large for one transaction is refused when the boot is
     /// built, in words; one that just fits is not.
     #[test]

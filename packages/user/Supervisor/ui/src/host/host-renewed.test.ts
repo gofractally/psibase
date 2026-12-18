@@ -1,7 +1,7 @@
 // @vitest-environment node
 // THE SEQUENCE that told a page "stale: lost: the sign-in was renewed" when
-// nothing of that page's was lost (e2e/client-host.mjs, "VOUCH, THE REAL
-// CASE", once in three runs), as the node's log of that run has it:
+// nothing of that page's was lost (e2e/client-host.mjs, the step after
+// "A SIGN-IN RENEWED", once in three runs), as the node's log of that run has it:
 //
 //   1. One user, pages of two apps (a wallet and a shop), ONE host. The host
 //      holds one token: the one a frame stated, here the wallet's.
@@ -24,7 +24,6 @@ import { describe, expect, it } from "vitest";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
-import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 10));
 
@@ -68,7 +67,6 @@ const made = () => {
         chain: "c0ffee",
         session: 1,
         token: () => token,
-        vouches: memoryVouches(),
         subscribed: memorySubscribed([]),
         loadPlugin,
         socket: {

@@ -336,13 +336,13 @@ class Chain {
         let allServices: string[] = [];
 
         try {
-            const { zip, services, meta, sha256 } = await extractPackage(file);
+            const { zip, services, meta, handle } = await extractPackage(file);
             allServices = services;
 
             await callPreinstall(meta);
 
             const manifestPayload = await buildManifestPayload(zip, services);
-            await installManifest(sha256, manifestPayload);
+            await installManifest(handle, manifestPayload);
 
             installed = await installAllServices(zip, services);
             await installDataFiles(zip);

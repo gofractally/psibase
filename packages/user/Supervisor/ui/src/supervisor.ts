@@ -1,5 +1,5 @@
 import { entryFloor } from "./host/read-at-least";
-import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
+import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped, workingOf } from "./host/roles-wire";
 import { answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
@@ -611,6 +611,35 @@ export class Supervisor implements AppInterface {
             const said = await this.ownCall(callerOrigin, getCallArgs(action.service, "plugin", ROLES_HOOK, "render", [{ sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]), undefined, action.sender);
             const line = rolesHeadline(said?.headline);
             return line ? { headline: line, detail: rolesSitePath(said?.detail) ?? null } : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * WHETHER `account` KEEPS AN ACTION WAITING, in the word of its own auth service's plugin (`working-on` of
+     * roles-hook-auth), for the dock after a send in a role: `none`, the action is not waiting there (it ran, or was
+     * never the account's); else it is being decided, was sent later, or was declined. Which plugin is read from the
+     * chain HERE. Undefined: IT COULD NOT BE ASKED (no such account, a plugin without the hook, a word that is none
+     * of the four, a failure): the dock then concludes nothing from it.
+     */
+    async rolesWorking(callerOrigin: string, account: string, action: WireAction): Promise<{ service: string; state: string; headline: string; link: string | null } | undefined> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        try {
+            const service = await this.rolesAuthService(callerOrigin, account);
+            if (!service) return undefined;
+            const plugin = await toHomeAlias({ service, plugin: "plugin" });
+            // (Asked only of a plugin that exports the hook, in the one queue of entries: as `rolesRender`.)
+            const look = async () => {
+                this.setParentOrigination(callerOrigin);
+                await this.preload([plugin]);
+                return this.plugins.getPlugin(plugin).plugin.exports(ROLES_HOOK, "working-on");
+            };
+            const looked = this.entryQueue.then(look, look);
+            this.entryQueue = looked.catch(() => undefined);
+            if (!(await looked)) return undefined;
+            const said = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "working-on", [account, { sender: action.sender, service: action.service, method: action.method, rawData: fromHex(action.data) }]));
+            return workingOf(service, said, rolesHeadline, rolesSitePath);
         } catch {
             return undefined;
         }
@@ -1588,9 +1617,8 @@ export class Supervisor implements AppInterface {
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
-        const [{ checkSubmit, readAutoFill, FUEL_APP }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill, FUEL_APP }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
             import("./host/consent"),
-            import("./host/vouches"),
             import("./host/session-reader"),
             import("./host/token-reader"),
             import("./host/verifiers"),
@@ -1608,7 +1636,7 @@ export class Supervisor implements AppInterface {
             });
             return answer.ok ? answer.text() : undefined;
         };
-        return checkSubmit(transaction, app, user, chain, {
+        return checkSubmit(transaction, app, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
             verifiers: (other) => readVerifiers(other, ask),
@@ -1620,7 +1648,6 @@ export class Supervisor implements AppInterface {
                 const read = await readSession(other, chain, browserEnv());
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
-            vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
             // The vault's answer of before the first round, for this user and this page's app and nobody else.
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)

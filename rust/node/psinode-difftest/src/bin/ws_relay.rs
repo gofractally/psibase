@@ -232,7 +232,7 @@ fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)
         },
         "header" => {
             signed.block.header.time =
-                psibase::TimePointUSec::from_ticks(signed.block.header.time.ticks() + 1_000_000)
+                psibase::BlockTime::from_ticks(signed.block.header.time.ticks() + 1)
         }
         "producer" => signed.block.header.producer = "nosuchprod".parse().expect("a name"),
         "transaction" | "startblock" => {

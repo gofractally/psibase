@@ -81,8 +81,7 @@ pub fn is_view(address: &str) -> bool {
 /// characters, not beginning `x-`. It is stricter than the chain's rule
 /// for an account's name: an account whose name is not of this form has
 /// no client plugin and no view on any host, so nothing a plugin keeps
-/// for it can be used, and a host refuses to be told about it
-/// ([`crate::host::vouch`]).
+/// for it can be used.
 pub fn valid_app(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()

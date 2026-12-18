@@ -446,6 +446,20 @@ enum FilesCommand {
     /// A folder that holds an app.json is marked as an app folder, and the
     /// one whose site is the account's site now as live.
     Ls(FilesLsArgs),
+
+    /// Print the IPFS handle of each file: what the Files app names a
+    /// file of those bytes by, and what names a package file
+    ///
+    /// One line for each file, as sha256sum writes one: the handle, two
+    /// spaces, the file. No node is asked.
+    Id(FilesIdArgs),
+}
+
+#[derive(Args, Debug)]
+struct FilesIdArgs {
+    /// The files
+    #[clap(required = true, value_name = "FILE")]
+    files: Vec<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -1333,6 +1347,32 @@ fn find_psitest() -> OsString {
         }
     }
     "psitest".to_string().into()
+}
+
+/// The signer module of a key type for a KEY FILE: the one that ships with
+/// these tools (`share/psibase/signers/<verify service>/`), checked against
+/// the vectors beside it before it is given the file's key
+/// (gofractally/psibase#2554). Loaded once for each type.
+fn shipped_signer_module(
+    verifier: AccountNumber,
+) -> Result<Arc<psibase::SignerModule>, anyhow::Error> {
+    static LOADED: std::sync::Mutex<Vec<(AccountNumber, Arc<psibase::SignerModule>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut loaded = LOADED.lock().unwrap();
+    if let Some((_, module)) = loaded.iter().find(|(name, _)| *name == verifier) {
+        return Ok(module.clone());
+    }
+    let signer = Arc::new(
+        psibase_signer::shipped(&data_directory()?, &verifier.to_string())
+            .with_context(|| format!("the signer module of {verifier} that ships with psibase"))?,
+    );
+    let for_key = signer.clone();
+    let module = Arc::new(psibase::SignerModule {
+        public_key_of_secret: Box::new(move |secret| Ok(for_key.public_key_of_secret(secret)?)),
+        sign_with_secret: Box::new(move |secret, id| Ok(signer.sign_with_secret(secret, id)?)),
+    });
+    loaded.push((verifier, module.clone()));
+    Ok(module)
 }
 
 fn data_directory() -> Result<PathBuf, anyhow::Error> {
@@ -2488,6 +2528,17 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// `psibase files id`: the handle of each file, read a chunk at a time.
+fn files_id(args: &FilesIdArgs) -> Result<(), anyhow::Error> {
+    for path in &args.files {
+        let mut f = File::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
+        let handle = psibase::package_handle_of(&mut f)
+            .with_context(|| format!("Cannot read {}", path.display()))?;
+        println!("{}  {}", handle, path.display());
+    }
+    Ok(())
+}
+
 async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
     let mut client = build_client(&args.node_args).await?;
 
@@ -2503,7 +2554,7 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
         use std::fmt::Write;
         write!(
             &mut query_existing,
-            " p{}: package(owner: {}, name: {}, version: {}) {{ sha256 }}",
+            " p{}: package(owner: {}, name: {}, version: {}) {{ handle }}",
             i,
             serde_json::to_string(&args.sender)?,
             serde_json::to_string(&meta.name)?,
@@ -2545,8 +2596,8 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
         // Read the file
         let mut content = Vec::new();
         f.read_to_end(&mut content)?;
-        // Calculate the package hash
-        let hash: [u8; 32] = Sha256::digest(&content).into();
+        // The handle of the package file: what names it on the chain
+        let handle = psibase::package_handle(&content).to_bytes();
         let existing_info = &existing[&format!("p{}", i)];
         let meta = &all_meta[i];
         if existing_info.is_null() {
@@ -2561,15 +2612,15 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
                 ),
                 packages::Wrapper::pack_from(args.sender.into()).publish(
                     meta.clone(),
-                    hash.into(),
+                    handle,
                     dest,
                 ),
             ])?;
             progress.inc(1);
-        } else if existing_info["sha256"]
+        } else if existing_info["handle"]
             .as_str()
-            .and_then(|text| psio::from_hex_array::<32>(text).ok())
-            != Some(hash)
+            .and_then(|text| psio::from_hex_array::<36>(text).ok())
+            != Some(handle)
         {
             progress.suspend(|| {
                 eprintln!(
@@ -3155,7 +3206,7 @@ async fn put_local_manifest<'a, R: Read + Seek>(
             .put(
                 x_packages::SERVICE
                     .url(base_url)?
-                    .join(&format!("/manifest/{}", psio::to_hex(&info.sha256)))?,
+                    .join(&psibase::local_manifest_path(&info.handle))?,
             )
             .body(manifest_encoder.finish()?)
             .header("Content-Type", "application/json")
@@ -3175,7 +3226,7 @@ async fn delete_local_manifest<'a>(
             .delete(
                 x_packages::SERVICE
                     .url(base_url)?
-                    .join(&format!("/manifest/{}", psio::to_hex(&info.sha256)))?,
+                    .join(&psibase::local_manifest_path(&info.handle))?,
             )
             .json(&info),
     )
@@ -3232,7 +3283,7 @@ async fn do_install_local<T: Read + Seek>(
                 PackageOpFull::Replace(old, mut package) => {
                     let old_info: LocalPackageInfo =
                         installed.get_by_name(&old.name)?.unwrap().into();
-                    if old_info.sha256 == *package.hash() {
+                    if old_info.handle == *package.handle() {
                         // The only reason to install a package that is identical
                         // to the currently installed package is to fix corrupted
                         // files. Nothing needs to be removed (in particular, the
@@ -3257,7 +3308,7 @@ async fn do_install_local<T: Read + Seek>(
                         .await?;
                     } else {
                         let old_manifest =
-                            get_local_manifest(&node_args.api, &mut client, &old_info.sha256)
+                            get_local_manifest(&node_args.api, &mut client, &old_info.handle)
                                 .await?;
                         post_local_info(
                             &node_args.api,
@@ -3294,7 +3345,7 @@ async fn do_install_local<T: Read + Seek>(
                 PackageOpFull::Remove(meta) => {
                     let info: LocalPackageInfo = installed.get_by_name(&meta.name)?.unwrap().into();
                     let old_manifest =
-                        get_local_manifest(&node_args.api, &mut client, &info.sha256).await?;
+                        get_local_manifest(&node_args.api, &mut client, &info.handle).await?;
                     post_local_info(&node_args.api, &mut client, &info, "/prerm").await?;
                     old_manifest
                         .remove_local(&node_args.api, &mut client)
@@ -3418,8 +3469,17 @@ async fn list(mut args: ListArgs) -> Result<(), anyhow::Error> {
             } else {
                 None
             };
+            // The version installed, in another file than the one that
+            // was installed: every build makes its packages at one version.
+            let changed = args.updates
+                && updated.is_none()
+                && installed
+                    .recorded_handle(name)
+                    .is_some_and(|recorded| reglist.has_changed(name, version, recorded));
             if let Some(next_version) = updated {
                 println!("{} {}->{}", name, version, next_version);
+            } else if changed {
+                println!("{} {} (changed)", name, version);
             } else if args.installed {
                 println!("{} {}", name, version);
             }
@@ -3985,6 +4045,9 @@ pub fn parse_api_endpoint(api_str: &str) -> Result<Url, anyhow::Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
+    // Before any argument is read: a key file named by `--sign` is loaded
+    // while the arguments are parsed.
+    psibase::set_signer_modules(Box::new(shipped_signer_module));
     let args = parse_args()?;
     if let Some(help) = &args.help {
         return print_help(help);
@@ -4013,6 +4076,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::Files(FilesCommand::Deploy(args)) => files_deploy(&args).await?,
         Command::Files(FilesCommand::List(args)) => files_list(&args).await?,
         Command::Files(FilesCommand::Ls(args)) => files_ls(&args).await?,
+        Command::Files(FilesCommand::Id(args)) => files_id(&args)?,
         Command::Install(args) => install(&args).await?,
         Command::Upgrade(args) => upgrade(&args).await?,
         Command::List(args) => list(args).await?,

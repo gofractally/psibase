@@ -2,6 +2,7 @@
 
 #include <psibase/Service.hpp>
 #include <psibase/schema.hpp>
+#include <psibase/siteFiles.hpp>
 
 namespace UserService
 {
@@ -40,6 +41,13 @@ namespace UserService
                 services,
                 exports)
 
+   // What names a package file (.psi): its IPFS handle, the content id the
+   // Files app gives a file of those bytes (psibase::site_files::fileHandle;
+   // the profile unixfs-v1-2025, packages/user/Ipfs/FORMAT.md). Its 36
+   // bytes. The SHA-256 of a package file is in a package index only, as a
+   // check of a download; no record here holds it.
+   using PackageHandle = psibase::site_files::Handle;
+
    struct PublishedPackage
    {
       psibase::AccountNumber              owner;
@@ -51,7 +59,8 @@ namespace UserService
       std::vector<psibase::AccountNumber> accounts;
       std::vector<psibase::AccountNumber> services;
       std::vector<PackageExport>          exports;
-      psibase::Checksum256                sha256;
+      // The handle of the package file `file`.
+      PackageHandle                       handle;
       std::string                         file;
 
       using Key = psibase::CompositeKey<&PublishedPackage::owner,
@@ -68,7 +77,7 @@ namespace UserService
                 accounts,
                 services,
                 exports,
-                sha256,
+                handle,
                 file)
 
    struct PackageSource
@@ -102,6 +111,10 @@ namespace UserService
       std::vector<psibase::AccountNumber> services;
       std::vector<PackageExport>          exports;
       psibase::AccountNumber              owner;
+      // The handle of the package file (.psi) that was installed, which
+      // a package index states as `ipfs`. Two builds of one version differ
+      // here.
+      PackageHandle handle;
 
       using ByName = psibase::CompositeKey<&InstalledPackage::name, &InstalledPackage::owner>;
    };
@@ -113,7 +126,8 @@ namespace UserService
                 accounts,
                 services,
                 exports,
-                owner)
+                owner,
+                handle)
 
    struct PackageDataFile
    {
@@ -174,12 +188,16 @@ namespace UserService
                                                              InstalledSchemaTable,
                                                              PublishedPackageTable,
                                                              PackageSourcesTable>;
-      // This should be the last action run when installing a package
-      void postinstall(PackageMeta package, std::vector<char> manifest);
+      // This should be the last action run when installing a package.
+      // `handle` is the handle of the package file that was installed.
+      void postinstall(PackageMeta package, PackageHandle handle, std::vector<char> manifest);
       void setSchema(psibase::ServiceSchema schema);
       auto getSchema(psibase::AccountNumber service) -> std::optional<psibase::ServiceSchema>;
 
-      void publish(PackageMeta package, psibase::Checksum256 sha256, std::string file);
+      // `handle` is the handle of the package file `file`. A package that
+      // is published (owner, name, version) is not published again with
+      // another handle.
+      void publish(PackageMeta package, PackageHandle handle, std::string file);
 
       void setSources(std::vector<PackageSource> sources);
 
@@ -192,10 +210,10 @@ namespace UserService
       void removeOrder(std::uint64_t id);
    };
    PSIO_REFLECT(Packages,
-                method(postinstall, package, manifest),
+                method(postinstall, package, handle, manifest),
                 method(setSchema, schema),
                 method(getSchema, service),
-                method(publish, package, sha256, attr(file, utf8)),
+                method(publish, package, handle, attr(file, utf8)),
                 method(setSources, sources),
                 method(checkOrder, id, index),
                 method(removeOrder, id))

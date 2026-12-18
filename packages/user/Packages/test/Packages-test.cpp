@@ -5,6 +5,8 @@
 
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/fileUtil.hpp>
+#include <psibase/package.hpp>
 
 using namespace psibase;
 using namespace UserService;
@@ -449,4 +451,141 @@ TEST_CASE("test deeply nested table rows")
                 .setSchema(nestedRowSchema(300))
                 .failed("type nesting too deep"));
    }
+}
+
+// THE FAULT THIS HOLDS OFF: the record of an installed package does not say
+// what was installed. Every build makes its packages at one version, so a
+// package whose file changed could not be told from the one on the chain.
+//
+// What names the file is its IPFS handle (the content id the Files app gives
+// those bytes), 36 bytes: the record holds the handle it was given, and
+// nothing that is no content id.
+TEST_CASE("the record of an installed package holds the handle of the file that was installed")
+{
+   DefaultTestChain t;
+   auto             alice = t.from(t.addAccount("alice"_a));
+
+   PackageMeta meta{.name = "Pkg", .version = "1.0.0", .scope = "network", .description = "d"};
+   auto        handleOfBytes = [](std::string_view bytes)
+   { return site_files::fileHandle(std::span<const char>{bytes.data(), bytes.size()}); };
+   PackageHandle first  = handleOfBytes("the file that was installed");
+   PackageHandle second = handleOfBytes("another file of that version");
+   REQUIRE(first != second);
+
+   auto recorded = [&]
+   {
+      auto reply = t.post(
+          Packages::service, "/graphql",
+          GraphQLBody{
+              R"( query { installed(first: 500) { edges { node { name version owner handle } } } } )"});
+      return std::string(reply.body.begin(), reply.body.end());
+   };
+   auto row = [&](const PackageHandle& handle)
+   {
+      return R"({"node":{"name":"Pkg","version":"1.0.0","owner":"alice","handle":)" +
+             psio::to_ijson(handle) + "}}";
+   };
+
+   REQUIRE(alice.to<Packages>().postinstall(meta, first, std::vector<char>{}).succeeded());
+   t.finishBlock();
+   CHECK_THAT(recorded(), Catch::Matchers::ContainsSubstring(row(first)));
+
+   // The same version installed again from another file: the record follows.
+   REQUIRE(alice.to<Packages>().postinstall(meta, second, std::vector<char>{}).succeeded());
+   t.finishBlock();
+   auto after = recorded();
+   CHECK_THAT(after, Catch::Matchers::ContainsSubstring(row(second)));
+   CHECK_THAT(after, !Catch::Matchers::ContainsSubstring(row(first)));
+
+   // 36 bytes that are no content id (a SHA-256 with four bytes before it,
+   // a content id of another version) name no file: refused, and the record
+   // stays.
+   PackageHandle notOne = second;
+   notOne[0]            = 2;
+   CHECK(alice.to<Packages>()
+             .postinstall(meta, notOne, std::vector<char>{})
+             .failed("not a content id"));
+   CHECK(alice.to<Packages>()
+             .postinstall(meta, PackageHandle{}, std::vector<char>{})
+             .failed("not a content id"));
+   t.finishBlock();
+   CHECK_THAT(recorded(), Catch::Matchers::ContainsSubstring(row(second)));
+}
+
+// THE FAULT THIS HOLDS OFF: a package that is published is replaced by
+// another file under the name and version it has, so that two chains that
+// installed "the same" package run different code.
+TEST_CASE("a published package is not published again with another handle")
+{
+   DefaultTestChain t;
+   auto             alice = t.from(t.addAccount("alice"_a));
+
+   PackageMeta meta{.name = "Pkg", .version = "1.0.0", .scope = "network", .description = "d"};
+   auto        handleOfBytes = [](std::string_view bytes)
+   { return site_files::fileHandle(std::span<const char>{bytes.data(), bytes.size()}); };
+   PackageHandle first  = handleOfBytes("the file that was published");
+   PackageHandle second = handleOfBytes("another file of that version");
+
+   REQUIRE(alice.to<Packages>().publish(meta, first, "/packages/Pkg-1.0.0.psi").succeeded());
+   // The same file again: nothing changes, and it is not an error.
+   CHECK(alice.to<Packages>().publish(meta, first, "/packages/Pkg-1.0.0.psi").succeeded());
+   CHECK(alice.to<Packages>()
+             .publish(meta, second, "/packages/Pkg-1.0.0.psi")
+             .failed("Package already published"));
+   CHECK(alice.to<Packages>()
+             .publish(meta, PackageHandle{}, "/packages/Pkg-1.0.0.psi")
+             .failed("not a content id"));
+   t.finishBlock();
+
+   auto reply = t.post(
+       Packages::service, "/graphql",
+       GraphQLBody{
+           R"( query { package(owner: "alice", name: "Pkg", version: "1.0.0") { handle file } } )"});
+   CHECK_THAT(std::string(reply.body.begin(), reply.body.end()),
+              Catch::Matchers::ContainsSubstring(R"("handle":)" + psio::to_ijson(first) +
+                                                 R"(,"file":"/packages/Pkg-1.0.0.psi")"));
+}
+
+// THE FAULT THIS HOLDS OFF: the C++ library records something other than the
+// handle of the file it read (zeros, a plain SHA-256, or the handle of an
+// archive it made again), so a chain the C++ tester or psinode started would
+// show every package as changed beside the directory it was made from.
+//
+// Every package of a chain's start is recorded with the IPFS handle of its
+// .psi file's bytes as they are in the package directory, which is also what
+// the directory's index.json states as `ipfs` (written there by the command
+// line, `psibase files id`: the Rust statement of the same rule).
+TEST_CASE("the packages of a chain's start are recorded with the handle of their files")
+{
+   DefaultTestChain t;
+   auto             reply = t.post(
+       Packages::service, "/graphql",
+       GraphQLBody{R"( query { installed(first: 500) { edges { node { name handle } } } } )"});
+   std::string said(reply.body.begin(), reply.body.end());
+
+   std::size_t recorded = 0;
+   for (std::size_t pos = 0; (pos = said.find(R"({"node":{"name":)", pos)) != std::string::npos;
+        ++pos)
+      ++recorded;
+
+   auto        dir     = TestChain::defaultPackageDir();
+   std::size_t checked = 0;
+   for (auto& info : DirectoryRegistry(dir).index())
+   {
+      auto name = R"({"node":{"name":)" + psio::to_ijson(info.name) + ",";
+      if (said.find(name) == std::string::npos)
+         continue;  // in the directory, not on this chain
+      ++checked;
+      INFO(info.name);
+      // The file's bytes, read here; their handle, computed here.
+      auto bytes  = readWholeFile(dir + "/" + info.file);
+      auto handle = site_files::fileHandle(bytes);
+      CHECK(site_files::cidOf(handle).has_value());
+      CHECK(site_files::handleToString(handle) == info.ipfs);
+      CHECK_THAT(said, Catch::Matchers::ContainsSubstring(name + R"("handle":)" +
+                                                          psio::to_ijson(handle) + "}}"));
+   }
+   // Every record was compared, and the chain has more than one package.
+   CHECK(recorded > 1);
+   CHECK(checked == recorded);
 }

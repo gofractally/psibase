@@ -49,6 +49,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
+import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
 import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
 
 const A = `dk${rand()}`;
@@ -580,7 +581,8 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     put("appstore/listing.md", "The asking app of Home's own walk. It asks other apps for things so that the walk can see what Home shows.\n");
     put("appstore/img/icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#17594f"/><path d="M20 26h24l-3 20H23z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>\n');
     put("site/index.html", "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");
-    put("site/client/client-plugin.wasm", fs.readFileSync(shopPlugin));
+    // (The plugin stands at the folder's own top, `client/`: a file under `site/client/` never answers, APP.md.)
+    put("client/client-plugin.wasm", fs.readFileSync(shopPlugin));
     P(["files", "upload", "-S", SHOP, folder]);
     P(["files", "deploy", "-S", SHOP, folder]);
     P(["files", "list", "-S", SHOP, folder]);
@@ -1656,20 +1658,18 @@ await step(p, `BLOCK: the app asks again under two seconds after its last reques
 
 await step(p, `ALLOW AGAIN, in the account's panel: the row names @${SHOP} and says its approval requests are blocked; one press and the row is gone, and the app's NEXT request brings the wallet's page up, in the SAME load of the dock's page in which it was blocked`, async () => {
     // (The mark was put on the dock's page before the app was blocked: block, allow and the request are one load.)
-    await page.click("#me");
-    await page.waitForSelector("#panel-me.open", { timeout: T });
-    await page.click('#panel-me [data-do="me-settings"]');
-    const row = page.locator(`#panel-me [data-do="asks-allow"][data-app="${SHOP}"]`);
+    // (Settings is the dock's own page: the app that was in front is under it, loaded, and Back returns to it.)
+    await openSettingsAt(page, "apps");
+    const row = page.locator(`#settings [data-do="asks-allow"][data-app="${SHOP}"]`);
     await row.waitFor({ timeout: T });
     const text = (await row.innerText()).replace(/\s+/g, " ");
     check(text.includes(SHOP_SAID) && text.includes("Approval requests: blocked") && text.includes("Allow again"), `the row says: ${text}`);
-    check((await page.locator('#panel-me [data-do="asks-allow"]').count()) === 1, "more than one app is shown as blocked");
+    check((await page.locator('#settings [data-do="asks-allow"]').count()) === 1, "more than one app is shown as blocked");
     await shot("6-blocked-row");
     await row.click();
-    await page.waitForFunction((shop) => !document.querySelector(`#panel-me [data-do="asks-allow"][data-app="${shop}"]`), SHOP, { timeout: T });
+    await page.waitForFunction((shop) => !document.querySelector(`#settings [data-do="asks-allow"][data-app="${shop}"]`), SHOP, { timeout: T });
     check(JSON.stringify(await blockedNow()) === "{}", `after "Allow again" the setting is ${JSON.stringify(await blockedNow())}`);
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => window.__home.panel === null, null, { timeout: T }).catch(() => page.click("#here"));
+    await leaveSettings(page);
     await startBuying("allowed again");
     await windowUp();
     check((await page.evaluate(() => window.__sameLoad)) === true, "the dock's page was loaded again before the app could ask");
@@ -1730,18 +1730,15 @@ await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE 
     check(pushes.length === start + 1, `${pushes.length - start - 1} transaction(s) were signed with no press by now`);
     // THE DROP RIDES THE NEXT SETTINGS WRITE THE PERSON CAUSES: they choose Dark, ONE transaction, and the record no
     // longer names the app. (Then Auto again, as the walk found it.)
-    await page.click("#me");
-    await page.waitForSelector("#panel-me.open", { timeout: T });
-    await page.click('#panel-me [data-do="me-settings"]');
-    await page.click('#panel-me [data-do="look-dark"]');
+    await openSettingsAt(page, "general");
+    await page.click('#settings [data-do="look-dark"]');
     for (const end = Date.now() + 15000; pushes.length === start + 1 && Date.now() < end; ) await page.waitForTimeout(200);
     await page.waitForTimeout(1500);
     check(pushes.length === start + 2, `choosing Dark pushed ${pushes.length - start - 1} transaction(s)`);
     check(JSON.stringify(await blockedStored()) === "{}" && JSON.stringify(await blockedNow()) === "{}", `after a settings write of the person's own the record still names ${JSON.stringify(await blockedStored())}`);
-    await page.click('#panel-me [data-do="look-auto"]');
+    await page.click('#settings [data-do="look-auto"]');
     for (const end = Date.now() + 15000; pushes.length === start + 2 && Date.now() < end; ) await page.waitForTimeout(200);
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => window.__home.panel === null, null, { timeout: 3000 }).catch(() => page.click("#here"));
+    await leaveSettings(page);
     return "the block went with the app, and nothing was signed for it";
 });
 

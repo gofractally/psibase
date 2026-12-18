@@ -157,8 +157,9 @@ fn linker(engine: &Engine) -> Result<Linker<State>> {
 }
 
 /// The contract versions this client runs: see
-/// `psibase_client_plugin::CONTRACT`.
-pub const CONTRACTS: std::ops::RangeInclusive<u32> = 1..=psibase_client_plugin::CONTRACT;
+/// `psibase_client_plugin::CONTRACT` and `CONTRACT_STREAMS`.
+pub const CONTRACTS: std::ops::RangeInclusive<u32> =
+    psibase_client_plugin::CONTRACT..=psibase_client_plugin::CONTRACT_STREAMS;
 pub const BUILT_FOR_NEWER: &str = "it was built for a newer clpsi than this one: update clpsi";
 pub const BUILT_FOR_OLDER: &str =
     "it was built for an older contract than this clpsi runs: ask the app's author for a new build";
@@ -281,6 +282,7 @@ impl Code {
                 .ok_or_else(|| anyhow!("no memory"))?,
             instance,
             store,
+            contract,
         })
     }
 }
@@ -294,6 +296,8 @@ pub struct Running {
     alloc: TypedFunc<u32, u32>,
     deliver: TypedFunc<(u32, u32), ()>,
     schema: TypedFunc<u32, u32>,
+    /// What its export `contract` said (none: 1).
+    contract: u32,
 }
 
 impl Running {
@@ -343,6 +347,9 @@ impl ModuleIo for Running {
         }
         Ok(sent)
     }
+    fn contract(&self) -> u32 {
+        self.contract
+    }
 }
 
 pub fn engine() -> Result<Engine> {
@@ -364,4 +371,74 @@ pub fn config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     config.macos_use_mach_ports(false);
     config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The smallest module a client loads: `memory`, `alloc`, `deliver`,
+    /// `schema`, and `contract` if one is given, which answers it.
+    fn module(contract: Option<u8>) -> Vec<u8> {
+        fn section(id: u8, content: Vec<u8>) -> Vec<u8> {
+            let mut out = vec![id, content.len() as u8];
+            out.extend(content);
+            out
+        }
+        fn export(name: &str, kind: u8, index: u8) -> Vec<u8> {
+            let mut out = vec![name.len() as u8];
+            out.extend(name.as_bytes());
+            out.extend([kind, index]);
+            out
+        }
+        let functions = 3 + contract.iter().count() as u8;
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        // (i32) -> i32, (i32, i32) -> (), () -> i32
+        wasm.extend(section(
+            1,
+            vec![
+                3, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 1, 0x7f,
+            ],
+        ));
+        wasm.extend(section(
+            3,
+            [&[functions][..], &[0, 1, 0, 2][..functions as usize]].concat(),
+        ));
+        wasm.extend(section(5, vec![1, 0, 1]));
+        let mut exports = vec![functions + 1];
+        exports.extend(export("memory", 2, 0));
+        exports.extend(export("alloc", 0, 0));
+        exports.extend(export("deliver", 0, 1));
+        exports.extend(export("schema", 0, 2));
+        if contract.is_some() {
+            exports.extend(export("contract", 0, 3));
+        }
+        wasm.extend(section(7, exports));
+        // Each body: no locals; a constant, or nothing; end.
+        let mut code = vec![
+            functions, 4, 0, 0x41, 0, 0x0b, 2, 0, 0x0b, 4, 0, 0x41, 0, 0x0b,
+        ];
+        if let Some(contract) = contract {
+            code.extend([4, 0, 0x41, contract, 0x0b]);
+        }
+        wasm.extend(section(10, code));
+        wasm
+    }
+
+    #[test]
+    fn a_module_of_contract_1_or_2_is_run_and_says_which_and_a_newer_one_is_refused() {
+        let engine = engine().unwrap();
+        let start = |contract: Option<u8>| {
+            Code::load(&engine, "tiny", &module(contract), None)
+                .unwrap()
+                .start()
+        };
+        for (declared, is) in [(None, 1), (Some(1), 1), (Some(2), 2)] {
+            let running = start(declared).unwrap();
+            assert_eq!(ModuleIo::contract(&running), is, "{declared:?}");
+        }
+        let refused = start(Some(3)).err().expect("contract 3 is not run");
+        assert_eq!(format!("{refused}"), format!("tiny: {BUILT_FOR_NEWER}"));
+        assert_eq!(contract_refusal(0), Some(BUILT_FOR_OLDER));
+    }
 }

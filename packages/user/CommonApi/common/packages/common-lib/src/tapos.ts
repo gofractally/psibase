@@ -5,7 +5,7 @@
 // The node's `/common/tapos/head` gives the head block as a signer needs
 // it, all four members of ONE block:
 //
-//     {"refBlockIndex":7,"refBlockSuffix":3141592653,"blockNum":135,"time":"2027-01-15T08:00:00.750000Z"}
+//     {"refBlockIndex":7,"refBlockSuffix":3141592653,"blockNum":135,"time":"2027-01-15T08:00:00Z"}
 //
 // A header is counted from that block's TIME, never from this computer's
 // clock, in one of two modes, which the signer chooses per transaction:
@@ -29,7 +29,7 @@ export type HeadTapos = {
     refBlockSuffix: number;
     /** The head block's number */
     blockNum: number;
-    /** The head block's time, as its header has it: "2027-01-15T08:00:00.750000Z" */
+    /** The head block's time, as its header has it: "2027-01-15T08:00:00Z" (whole seconds) */
     time: string;
 };
 

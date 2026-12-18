@@ -1410,6 +1410,19 @@ class Live(cc.Capture):
                a shared row per second and the figure its growth), and
                every figure of `storage`, which is what the
                transaction's own actions stored.
+            7. what `events::savemerkle` returns (called by transact in
+               every transaction): the root of the tree of merkle
+               events of the BLOCK so far. It is 32 zero bytes in a
+               block with no merkle event, and not zero after one: a
+               checkpoint block (every 128th) begins with the leaf of
+               its range's root, and any merkle event of an earlier
+               transaction of the block counts too. So it depends on
+               which block a pushed transaction landed in and what
+               landed there before it, and the two chains here are not
+               block for block in step (seen on noah: the same step in
+               block 127 on one side and 128 on the other, with nothing
+               else of the trace different). The root itself is in the
+               status row, which the state comparison holds.
             """
             action = node.get('action')
             if not isinstance(action, dict):
@@ -1427,6 +1440,9 @@ class Live(cc.Capture):
             if (service, method) == ('cpu-limit', 'getcputime') and 'rawRetval' in node:
                 node['rawRetval'] = '<cpu time>'
                 masked['cpu time'] = masked.get('cpu time', 0) + 1
+            if (service, method) == ('events', 'savemerkle') and 'rawRetval' in node:
+                node['rawRetval'] = '<the events root of the block>'
+                masked['savemerkle'] = masked.get('savemerkle', 0) + 1
             if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
                 action['rawData'] = action['rawData'][:-16] + '<cpu time>'
             if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:

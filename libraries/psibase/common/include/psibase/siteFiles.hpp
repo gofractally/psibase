@@ -16,7 +16,9 @@
 #include <psibase/block.hpp>
 #include <psibase/crypto.hpp>
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -55,6 +57,18 @@ namespace psibase::site_files
    // The text form: multibase "b" (base32, lower case, no padding).
    std::string cidToString(const Cid& cid);
 
+   // A handle as a record or an action holds it: the 36 bytes of a content
+   // id (cidBytes), in an array. The record of an installed package names
+   // the package file by one (the Rust twin: psibase::PackageHandle).
+   using Handle = std::array<std::uint8_t, 36>;
+   Handle handleOf(const Cid& cid);
+   // The content id these bytes are, if they are one: version 1, raw or
+   // dag-pb, sha2-256 of 32 bytes.
+   std::optional<Cid> cidOf(const Handle& handle);
+   // The text of a handle (cidToString).  Bytes that are no content id are
+   // written in hex, so that the text still tells two of them apart.
+   std::string handleToString(const Handle& handle);
+
    // A node of a file's tree: depth 1 links chunks, a deeper one links
    // nodes of the depth below.
    struct NodeSpec
@@ -75,6 +89,8 @@ namespace psibase::site_files
    // The handle of a file of these bytes and the bytes of every block of
    // it (dag-pb Tsize).
    std::pair<Cid, std::uint64_t> fileLink(std::span<const char> bytes);
+   // The handle of a file of these bytes (fileLink), as a record holds it.
+   Handle fileHandle(std::span<const char> bytes);
 
    struct Entry
    {

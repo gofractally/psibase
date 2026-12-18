@@ -41,6 +41,11 @@ const KNOWN: &[(&str, &str)] = &[
         "the recording's node had the package XBasic installed, which is no longer a package",
     ),
     ("x-packages graphql 1 (graphql)", "as above"),
+    (
+        "x-packages GET /graphql",
+        "the schema: a node-local package is named by the IPFS handle of its file \
+         (`handle`); the recording's node named it by the file's `sha256`",
+    ),
 ];
 
 /// Whether a recorded exchange is a file of the build's own x-admin package:

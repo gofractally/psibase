@@ -74,7 +74,7 @@ const made = (told: string | undefined) => {
     /** The plugin of `app` asks, in a call the wallet's own page began. */
     const ask = async (app: string, method: string, args: object = {}) => {
         const id = ++last;
-        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), from: app, app, origin: "bitcoin", root: 7 } as unknown as HostCall);
+        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), from: app, app, origin: "bitcoin", root: 7, own: true } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

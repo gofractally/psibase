@@ -1,6 +1,6 @@
 // SIGNING UP AND SIGNING IN WITH THE ACCOUNT'S SECRET KEY, typed in place of a passkey, as a person does it: the
-// steps, for any walk. (Vault ui/src/passkey/secret-key.ts: behind "Other options", the 64 hex characters that stand
-// where a passkey's secret stands. A walk that uses these needs NO passkey device of any kind: no virtual
+// steps, for any walk. (Vault ui/src/passkey/secret-key.ts: behind "Other options", the 128 hex characters that are
+// the secret everything is made of (64 bytes; what a passkey's answer is made into). A walk that uses these needs NO passkey device of any kind: no virtual
 // authenticator, no stand-in for `navigator.credentials`.)
 //
 // Nothing here starts a browser or reads the command line. A step is given the page the person is on and presses
@@ -8,7 +8,7 @@
 // own page and nowhere else: a step that finds the field anywhere else fails.
 //
 //   const asked = await passkeyEars(context);           every passkey request of the context's pages, from now on
-//   const secret = newSecretKey();                      64 hex characters
+//   const secret = newSecretKey();                      128 hex characters
 //   page = await signUpWithSecretKey({ page, context, root, name, secret });     from the network's sign-in page
 //   page = await signInWithSecretKey({ page, root, name, secret });              from the network's sign-in page
 //   await logInAsWithSecretKey({ page, root, name, secret });                    from its list of accounts, by the account's own row
@@ -17,8 +17,8 @@ import { randomBytes } from "node:crypto";
 
 const T = 45000;
 
-/** A new secret key: 32 random bytes, as 64 hex characters. */
-export const newSecretKey = () => randomBytes(32).toString("hex");
+/** A new secret key: 64 random bytes, as 128 hex characters. */
+export const newSecretKey = () => randomBytes(64).toString("hex");
 
 /**
  * EVERY PASSKEY REQUEST of every page and frame of `context`, from now on: `asked.all` in order, as

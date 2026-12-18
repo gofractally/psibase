@@ -466,6 +466,7 @@ namespace
          unimplemented("indexSetRoot", {{rootPtr, rootLen}});
       }
       std::uint64_t indexGasStated() { unimplemented("indexGasStated"); }
+      std::uint64_t getSequence() { unimplemented("getSequence"); }
       std::int32_t  fileAppend(std::uint32_t name,
                                std::uint32_t nameLen,
                                std::uint32_t data,

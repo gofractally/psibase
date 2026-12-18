@@ -87,8 +87,7 @@ def unique_package_source(directory, name, wasm_path):
             zout.writestr(item, data)
     with open(os.path.join(testutil.test_packages(), 'index.json')) as f:
         (entry,) = [e for e in json.load(f) if e['name'] == name]
-    with open(target, 'rb') as f:
-        entry['sha256'] = hashlib.sha256(f.read()).hexdigest()
+    entry = testutil.index_entry(entry, target, entry['file'])
     with open(os.path.join(source, 'index.json'), 'w') as f:
         json.dump([entry], f)
     return source

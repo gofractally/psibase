@@ -501,6 +501,15 @@ export const fixturePlugin = (user: string): ForumPlugin => {
                 () => emit("membership_changed", { community }),
             );
         },
+        // NOT the plugin's drawing (that is Rust, in the plugin): the words as they were typed, a paragraph for each
+        // block of lines. Enough to look at the page; nothing of Markdown, of a mention or of a quote is drawn here.
+        render: ({ texts }) =>
+            texts.map(({ text }) =>
+                text
+                    .split(/\n{2,}/)
+                    .map((block) => `<p>${block.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>")}</p>`)
+                    .join(""),
+            ),
         like: ({ community, topic, post, on }) => {
             const s = of(community);
             return command(

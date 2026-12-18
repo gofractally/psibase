@@ -56,7 +56,7 @@ add_test(
     NAME rs-test-client-plugin-imports
     COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/check-client-plugin-imports.py ${CMAKE_BINARY_DIR}/share/psibase/packages
 )
-set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
+set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300)
 
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
@@ -82,6 +82,21 @@ add_test(
 )
 set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEOUT 300)
 
+# No PSIBASE_SUBJECTIVE_TX body sends on a socket: a body runs again when
+# its socket changes cannot be applied, and a send is not undone
+# (gofractally/psibase#2276, #2560). It reads the sources, so it needs no
+# build; it does not see a send made by something the body calls.
+# -unit is the reader's own cases.
+add_test(
+    NAME section-bodies-do-not-send
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-section-sends.py ${CMAKE_SOURCE_DIR}/packages ${CMAKE_SOURCE_DIR}/libraries
+)
+add_test(
+    NAME section-bodies-do-not-send-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-section-sends.py --self-test
+)
+set_tests_properties(section-bodies-do-not-send section-bodies-do-not-send-unit PROPERTIES TIMEOUT 300)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the
@@ -104,6 +119,32 @@ add_test(
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/schema-docs/test/test_schema_docs.py
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
+
+# A package's bytes must not depend on when it was packed: a package is named
+# by the IPFS handle of its file, and the index states it
+# (gofractally/psibase#2563). The packer of the packages CMake makes
+# (libraries/psibase/sdk/pack_psi.py), run twice on the same files staged at
+# different times, in different orders and with different modes, must give
+# the same bytes, with every entry by the one rule stated there.
+# -unit packs a made-up package and needs no build. -package packs a package
+# of the build again from its staging directory, and requires the build's own
+# file to be those bytes too.
+set(pack_psi_test ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/sdk/test/test_pack_psi.py)
+set(pack_psi ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/sdk/pack_psi.py)
+add_test(
+    NAME pack-psi-unit
+    COMMAND ${pack_psi_test} -- ${pack_psi}
+)
+add_test(
+    NAME pack-psi-package
+    COMMAND ${pack_psi_test}
+        --staging $<TARGET_PROPERTY:AuthAny,PSIBASE_PACKAGE_STAGING>
+        --built $<TARGET_PROPERTY:AuthAny,PSIBASE_PACKAGE_FILE>
+        --contents $<TARGET_PROPERTY:AuthAny,PSIBASE_PACKAGE_CONTENTS>
+        -- ${pack_psi}
+    COMMAND_EXPAND_LISTS
+)
+set_tests_properties(pack-psi-unit pack-psi-package PROPERTIES TIMEOUT 300)
 
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.
@@ -137,14 +178,126 @@ if(LIBSOFTHSM2 AND SOFTHSM2_UTIL)
 endif()
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
+
+# The signer module of the verify-384 key type (gofractally/psibase#2554)
+# and the loader of signer modules outside a browser:
+# - the module's code against its published vectors, natively;
+# - verify-384's own code accepts every proof of those vectors;
+# - the loader runs the module as the build made it (signer.wasm) against
+#   the same vectors, and refuses modules that are not signer modules.
+execute_process(COMMAND rustc -vV OUTPUT_VARIABLE SIGNER_RUSTC_VERSION ERROR_QUIET)
+string(REGEX MATCH "host: ([^\n]+)" _signer_rust_host "${SIGNER_RUSTC_VERSION}")
+set(SIGNER_HOST_TRIPLE "${CMAKE_MATCH_1}")
+set(P384_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VerifyP384)
+if(SIGNER_HOST_TRIPLE)
+    add_test(
+        NAME rs-test-p384-signer-module
+        COMMAND cargo test -r --locked --manifest-path ${P384_SOURCE}/signer/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/verify-p384-signer --target ${SIGNER_HOST_TRIPLE}
+    )
+    add_test(
+        NAME rs-test-p384-signer-vectors
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} -p verify-p384-core --test signer_vectors
+    )
+    set_tests_properties(rs-test-p384-signer-module rs-test-p384-signer-vectors PROPERTIES TIMEOUT 1200)
+endif()
+add_test(
+    NAME rs-test-signer-loader
+    COMMAND env PSIBASE_P384_SIGNER=${P384_SOURCE}/signer/dist/signer.wasm cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_signer
+)
+set_tests_properties(rs-test-signer-loader PROPERTIES TIMEOUT 1200)
+
+# The broker's own tests (rust/psibase_broker), natively: no other entry
+# runs them, and a list they loop over (the key verifiers) is another
+# crate's.
+add_test(
+    NAME rs-test-broker
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_broker --lib --tests
+)
+set_tests_properties(rs-test-broker PROPERTIES TIMEOUT 1200)
+
+# The client plugin runtime: its unit tests and the tests beside it (messages,
+# the runtime, live queries), run natively.
+add_test(
+    NAME rs-test-client-plugin-runtime
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_client_plugin --lib --tests
+)
+set_tests_properties(rs-test-client-plugin-runtime PROPERTIES TIMEOUT 1200)
 
 # Unit tests of the browser signing plugin, run natively.
 add_test(
     NAME plugin-web-crypto-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p web-crypto
 )
+
+# What auth-delg's plugin decides and packs for an owned account (the roles
+# hook: level, wrap, render), run natively.
+add_test(
+    NAME plugin-auth-delegate-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-delegate --test logic
+)
+
+# auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
+# `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
+add_test(
+    NAME auth-delg-client-plugin-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-delg-client-plugin
+)
+
+# auth-multi's client plugin with a played host (packages/system/MultiAuth/client-plugin): what it packs and
+# sends for a shared account, and who may call each method (tests/callers.rs).
+add_test(
+    NAME auth-multi-client-plugin-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p auth-multi-client-plugin
+)
+
+# accounts' client plugin with a played host (packages/system/Accounts/client-plugin: what it packs and sends,
+# and who may call each method) and its terminal view with a played plugin (packages/system/Accounts/cli-view).
+add_test(
+    NAME Accounts-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p accounts-client-plugin -p accounts-cli-view
+)
+# The three build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests PROPERTIES
+    RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
+
+# The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
+# (nothing is fetched).
+add_test(
+    NAME Accounts-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Accounts/ui
+)
+set_tests_properties(Accounts-ui-tests PROPERTIES TIMEOUT 600)
+
+# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
+# (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
+# built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
+# own): the two set-up entries build it, with and without a contract, and the test is given the three files
+# by name, so that here it runs or fails and is never skipped.
+set(LIVE_PLUGIN_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/psibase_broker/tests/live-plugin)
+set(LIVE_PLUGIN_TARGET ${CMAKE_CURRENT_BINARY_DIR}/live-plugin)
+add_test(
+    NAME Supervisor-live-wasm-build-plugin
+    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/contract-2
+)
+add_test(
+    NAME Supervisor-live-wasm-build-plugin-contract-1
+    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/contract-1 --features contract-1
+)
+add_test(
+    NAME Supervisor-live-wasm-test
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0
+            LIVE_WASM_SUPERVISOR=${CMAKE_BINARY_DIR}/components/supervisor.wasm
+            LIVE_WASM_PLUGIN=${LIVE_PLUGIN_TARGET}/contract-2/wasm32-unknown-unknown/release/live_plugin.wasm
+            LIVE_WASM_PLUGIN_OF_CONTRACT_1=${LIVE_PLUGIN_TARGET}/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm
+            yarn vitest run src/host/live-wasm.test.ts
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
+)
+set_tests_properties(Supervisor-live-wasm-build-plugin Supervisor-live-wasm-build-plugin-contract-1 PROPERTIES
+    FIXTURES_SETUP live-wasm-plugin TIMEOUT 1200)
+set_tests_properties(Supervisor-live-wasm-test PROPERTIES FIXTURES_REQUIRED live-wasm-plugin TIMEOUT 600)
 
 # The exchange's tests that need no chain, run natively: the service's
 # arithmetic, planner and fuzz tests, its query service's, and the crate the
@@ -267,7 +420,17 @@ add_test(
     NAME rust-node-build-difftest-tools
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode-difftest --bins
 )
-set_tests_properties(rust-node-build-node rust-node-build-difftest-tools PROPERTIES
+# The C++ psitest, which the captures and the snapshot tests run from
+# PSINODE_CPP_BUILD. With PSIBASE_TESTER=rust it is not part of `all`
+# (programs/psitest/CMakeLists.txt), so a build directory can hold one that is
+# days older than the tree: its host functions are then not the tree's, and
+# what it runs is refused ("native WASM imports env.kvPut with a signature
+# that is not the host function's"). Built here, it is the tree's.
+add_test(
+    NAME rust-node-build-cpp-tester
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target psitest
+)
+set_tests_properties(rust-node-build-node rust-node-build-difftest-tools rust-node-build-cpp-tester PROPERTIES
     FIXTURES_SETUP rust-node-tools
     RESOURCE_LOCK rust-node-target
     LABELS rust-node
@@ -781,14 +944,32 @@ set_tests_properties(rust-node-send-files PROPERTIES
 )
 
 # A P-384 key made by the command line signs a transaction that the
-# verify-384 service accepts, on psinode-rs (gofractally/psibase#2554;
-# programs/psinode/tests/test_psibase.py). About 45 s.
+# verify-384 service accepts, on psinode-rs, on a chain that names VerifyP384;
+# and a chain of the Minimal set has no verify-384 and refuses such a key as
+# an account's (gofractally/psibase#2554;
+# programs/psinode/tests/test_psibase.py). About 90 s.
 add_test(
     NAME rust-node-sign-p384
     COMMAND ${rust_node_python_test} --test test_psibase --time-limit 300
             TestPsibase.test_sign_p384
+            TestPsibase.test_p384_needs_its_verifier
 )
 set_tests_properties(rust-node-sign-p384 PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The command line against the node: a package whose file changed at the
+# version installed is listed as changed, replaced once by `psibase upgrade`,
+# and recorded with the new file's hash (gofractally/psibase#2556;
+# programs/psinode/tests/test_psibase.py).
+add_test(
+    NAME rust-node-psibase-upgrade
+    COMMAND ${rust_node_python_test} --test test_psibase --time-limit 300 TestPsibase.test_upgrade_changed_file
+)
+set_tests_properties(rust-node-psibase-upgrade PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE
     LABELS rust-node

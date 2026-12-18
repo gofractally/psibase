@@ -1068,6 +1068,12 @@ impl Partition {
             // table of failed events are erased.
             block.current.borrow_mut().header.time = shared.time;
             block.index_root_service.set(shared.root_service);
+            // `getSequence` here: this block's time, and as root the number of
+            // the thread's `events` database (1..: 0 is the main state)
+            block.sequence_root.set(Some((
+                crate::native_functions::sequence_seconds(shared.time),
+                thread as u8,
+            )));
             let db = DbId::events(thread as u32).expect("an index thread");
             block
                 .db
@@ -1115,6 +1121,7 @@ impl Partition {
                 {
                     block.index_cannot_fail.set(cannot_fail);
                     let root_before = block.index_root.get();
+                    let sequence_before = block.sequence_count.get();
                     let tc = match running.get(&request.service) {
                         Some(tc) => tc.clone(),
                         None => {
@@ -1222,6 +1229,7 @@ impl Partition {
                             drop(tc);
                             out.parts.drop += dropping.elapsed();
                             block.index_root.set(root_before);
+                            block.sequence_count.set(sequence_before);
                             out.failed += 1;
                             if cannot_fail {
                                 log::error!(target: "psinode",
@@ -1275,6 +1283,7 @@ impl Partition {
             if let (true, Some(service)) = (thread == CANNOT_FAIL_THREAD, shared.root_service) {
                 block.index_cannot_fail.set(true);
                 let root_before = block.index_root.get();
+                let sequence_before = block.sequence_count.get();
                 let tc = match running.get(&service) {
                     Some(tc) => tc.clone(),
                     None => {
@@ -1310,6 +1319,7 @@ impl Partition {
                         running.remove(&service);
                         drop(tc);
                         block.index_root.set(root_before);
+                        block.sequence_count.set(sequence_before);
                         log::error!(target: "psinode",
                             "Block {}: the end of the block failed in root service {service}: {e}",
                             shared.block_num);

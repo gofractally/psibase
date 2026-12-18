@@ -13,6 +13,7 @@
             "packages/user/Host/LoginPrompt/ui",
             "packages/system/Producers/ui",
             "packages/system/VirtualServer/ui",
+            "packages/system/Accounts/ui",
             "packages/user/Supervisor/ui",
             "packages/user/Branding/ui",
             "packages/user/Evaluations/ui",

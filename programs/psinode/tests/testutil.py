@@ -74,6 +74,49 @@ class SuppressErrors:
             if self.n >= 0:
                 return True
 
+def psibase_cli():
+    '''The command line of the build under test: beside the node, or in
+    rust/release beside it, else the one on PATH (as a node's run_psibase
+    finds it).'''
+    psinode = shutil.which(args.psinode)
+    dirname = os.path.dirname(psinode) if psinode else ''
+    for candidate in (os.path.join(dirname, 'psibase'), os.path.join(dirname, 'rust', 'release', 'psibase')):
+        if dirname and os.path.exists(candidate):
+            return candidate
+    return 'psibase'
+
+def package_handle(path):
+    '''The IPFS handle of a package file as text: what a package index
+    states as "ipfs", and what names the file in the record of an install.
+    Computed by the command line under test (`psibase files id`); this
+    file states no rule of its own.'''
+    out = subprocess.run([psibase_cli(), 'files', 'id', path], check=True, stdout=subprocess.PIPE, encoding='utf-8', timeout=100).stdout
+    handle = out.split()[0]
+    assert len(handle) == 59 and handle[0] == 'b', out
+    return handle
+
+def handle_bytes(text):
+    '''The 36 bytes of a handle written as text (multibase "b": base32,
+    lower case, no padding).'''
+    import base64
+    assert len(text) == 59 and text[0] == 'b', text
+    raw = base64.b32decode(text[1:].upper() + '======')
+    assert len(raw) == 36, text
+    return raw
+
+def index_entry(meta, path, filename):
+    '''An entry of a package index (index.json) for the package file at
+    `path`: its meta.json, the file's name, the file's IPFS handle
+    ("ipfs", what names the file) and its SHA-256 ("sha256", a check of a
+    download).'''
+    import hashlib
+    entry = dict(meta)
+    entry['file'] = filename
+    with open(path, 'rb') as file:
+        entry['sha256'] = hashlib.sha256(file.read()).hexdigest()
+    entry['ipfs'] = package_handle(path)
+    return entry
+
 def test_packages():
     result = args.test_packages
     if result is None:

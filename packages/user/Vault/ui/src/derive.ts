@@ -1,10 +1,10 @@
 // Every key the vault can produce, from one secret (gofractally/psibase#2334,
 // section 2). Fixed-width binary throughout, as in #2275.
 //
-//   H(purpose, fields...) = SHA-256( u32le(2) || u8(purpose) || chainId[32] || fields... )     (#2275, suite 2)
-//   root      = H(1, passkey secret[32])
-//   wrap key  = H(7, root[32], account u64le)            unlocks V; changes with the passkey
-//   P         = H(8, root[32], account u64le)            THE VAULT SECRET FROM THE PASSKEY (2026-12-10):
+//   From the passkey (passkey/account-keys.ts, suite 3; this module has none of it):
+//   root      = H(1, W[64])                                        64 bytes; W: the passkey's secret
+//   wrap key  = H(7, root[64], account u64le)[0..32]     unlocks V; changes with the passkey
+//   P         = H(8, root[64], account u64le)[0..32]     THE VAULT SECRET FROM THE PASSKEY (2026-12-10):
 //                                                        the V of every vault made since; the same on
 //                                                        every device that has the passkey
 //
@@ -44,7 +44,6 @@ import { HDKey } from "@scure/bip32";
 import { entropyToMnemonic, mnemonicToSeedSync } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 
-export const ACCOUNT_SUITE = 2;
 export const VAULT_SUITE = 1;
 export const HARDENED = 0x80000000;
 export const MAX_PATH = 32;
@@ -118,29 +117,6 @@ const numberOf = (name: string, what: string) => {
     return n;
 };
 
-// ------------------------------------------------------- from the passkey
-
-const H = (chainId: Uint8Array, purpose: number, ...fields: Uint8Array[]) =>
-    sha256(
-        concatBytes(
-            u32le(ACCOUNT_SUITE),
-            Uint8Array.of(purpose),
-            need(chainId, 32, "chain id"),
-            ...fields,
-        ),
-    );
-
-/** The PRF input: constant, so one passkey gives one root per network. */
-export const prfInput = (): Uint8Array =>
-    utf8ToBytes("psibase/prf/application-key/v1");
-
-export const rootFrom = (chainId: Uint8Array, passkeySecret: Uint8Array) =>
-    H(chainId, 1, need(passkeySecret, 32, "passkey secret"));
-
-/** The key V is wrapped under for one passkey and one account. */
-export const wrapKey = (chainId: Uint8Array, root: Uint8Array, account: string) =>
-    H(chainId, 7, need(root, 32, "root"), u64le(numberOf(account, "account")));
-
 // ----------------------------------------------------------------- from V
 
 /** Where a vault is: a network and an account. */
@@ -170,10 +146,6 @@ const named = (name: string) => {
 };
 
 export const stateKey = (v: Uint8Array, scope: Scope) => K(v, "vault secret", scope, 1);
-
-/** P, the vault secret from the passkey (account-keys.ts `vaultSecretOf` is the same function, where the passkey is used). */
-export const vaultSecretFrom = (chainId: Uint8Array, root: Uint8Array, account: string) =>
-    H(chainId, 8, need(root, 32, "root"), u64le(numberOf(account, "account")));
 
 /** The key P is kept under beside a V that is not P (a vault from before 2026-12-10). */
 export const portableWrapKey = (v: Uint8Array, scope: Scope) => K(v, "vault secret", scope, 7);

@@ -122,7 +122,12 @@ pub struct Update {
 
 /// An action of the plugin's own service, for a transaction: the method's
 /// name and its packed arguments. The sender is the signed-in user and the
-/// service is the plugin's; neither can be said otherwise.
+/// service is the plugin's; neither can be said otherwise. THE ONE
+/// EXCEPTION: a plugin whose app is the FRONT of a service that has no
+/// client plugin of its own adds that service's action with
+/// [`Transaction::add_for`] ([`fronted_method`]); the broker stamps it
+/// with that service only if this plugin's app is its front, and refuses
+/// it otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Action {
     pub method: String,
@@ -173,7 +178,13 @@ pub const MAX_CLAIM: usize = 64;
 
 /// The chain's key verifiers: what checks the signatures of accounts. No
 /// evidence names one, whatever a package lists.
-pub const KEY_VERIFIERS: &[&str] = &["verify-sig", "verify-k1", "verify-r1", "verify-br1"];
+pub const KEY_VERIFIERS: &[&str] = &[
+    "verify-sig",
+    "verify-k1",
+    "verify-r1",
+    "verify-br1",
+    "verify-384",
+];
 
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.
@@ -268,8 +279,10 @@ crate::interface! {
         /// this plugin (a standing permission the plugin keeps): signed
         /// and pushed without a question whoever started it. `permission`
         /// says, for the user's eyes, under what. Its actions are the
-        /// calling plugin's own service's, as always: a plugin vouches for
-        /// what its own service does and for nothing else.
+        /// calling plugin's own service's, as always: a plugin speaks for
+        /// what its own service does and for nothing else. The permission
+        /// is the plugin's own saved row and the decision is the plugin's:
+        /// no host keeps a record of one, and a host signs on this word.
         fn submit_under(actions: Vec<Action>, permission: String) -> Applied;
         /// `submit`, with evidence ([`Evidence`]): one transaction of the
         /// calling plugin's own service's actions that also carries claims
@@ -288,13 +301,6 @@ crate::interface! {
         fn dismiss(request: String);
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
-        /// A plugin that keeps standing permissions tells the host: "the
-        /// user, in my own app's view, gave `app` a standing permission
-        /// with me" (see [`vouch`]).
-        fn vouch(app: String);
-        /// "No standing permission of mine for `app` remains" (see
-        /// [`unvouch`]).
-        fn unvouch(app: String);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
         fn table_apply(writes: Vec<Write>) -> bool;
@@ -637,6 +643,12 @@ pub fn app_request_fault<'a>(
 /// secret opens that one box (`psibase_app_keys::box_open`); it is of no
 /// use for any other box, app, account or context.
 ///
+/// FOR WHOM: what the app's own view asked its plugin, or the plugin does
+/// by itself (an update of a subscription it keeps). While the plugin
+/// serves a request another app's plugin sent it, the key is not used
+/// ([`crate::kind::HOST`]); the same holds for [`app_sign`],
+/// [`app_seal`] and [`app_open`].
+///
 /// `expected`: the user's public key in this app as the plugin derived it
 /// from the chain's row, or empty. Where the vault of this device derives
 /// another (a passkey that is not the one the roots were made with) the
@@ -789,8 +801,9 @@ pub mod publish_kind {
 /// transaction the user makes from this app's own page, and the answer
 /// ([`published`]) says what is true now; it never waits. Nothing is
 /// remembered across sessions: a plugin calls this every time it starts.
-/// Only for a call chain the app's own view or the plugin itself began:
-/// a plugin serving another app's request cannot queue a publication.
+/// Only for what the app's own view asked its plugin, or the plugin does
+/// by itself (as it starts): a plugin serving a request another app's
+/// plugin sent it cannot queue a publication.
 pub fn app_publish(kind: u8) -> Call<u8> {
     api::Proxy(Remote::new(HOST)).app_publish(kind)
 }
@@ -1193,37 +1206,6 @@ pub fn dismiss(request: impl Into<String>) -> Call<()> {
     proxy().dismiss(request.into())
 }
 
-/// "The user, in my own app's view, gave `app` a standing permission with
-/// me": what a plugin that keeps standing permissions (payments another
-/// app may take without a question, say) tells the host right after it
-/// wrote one down, and ONLY while it serves a request its own app's view
-/// started (`origin() == service()`): the user gives a permission in the
-/// app that keeps it, nowhere else.
-///
-/// A host that signs a transaction under a standing permission
-/// ([`Transaction::submit_under`]) without asking keeps its own record of
-/// these and signs only while the record exists: the plugin's word at the
-/// time of the transaction is not enough, the host must have seen the
-/// grant pass. The record holds nothing of the permission's terms; those
-/// stay in the plugin's table. A host that keeps no such record (it asks
-/// the user in its own way) answers ok and records nothing.
-///
-/// Refused: from a view; for the plugin's own app; for a name that is not
-/// an account's; on a chain of requests another app's view started. It
-/// may be said again: saying what is already so changes nothing. A plugin
-/// cannot say it from its table when it starts: only when the user gives.
-pub fn vouch(app: impl Into<String>) -> Call<()> {
-    proxy().vouch(app.into())
-}
-
-/// "No standing permission of mine for `app` remains": said when the last
-/// one was taken back, given up, ran out or was used up. It only lowers
-/// what is allowed, so it is taken on any chain of requests, or none, and
-/// may be said again. See [`vouch`].
-pub fn unvouch(app: impl Into<String>) -> Call<()> {
-    proxy().unvouch(app.into())
-}
-
 /// Asks the user; a person takes as long as they take.
 ///
 /// For the CLIENT's own questions only (a plugin's simple confirmation).
@@ -1238,7 +1220,24 @@ pub fn sleep(ms: u32) -> Call<()> {
     proxy().sleep(ms)
 }
 
-/// One transaction. A plugin adds actions of its own service only.
+/// What stands between the service and the method in the name of an action
+/// a front's plugin adds for a service it fronts: a character that neither
+/// a method's name (letters, digits, `_`; `#` leads a hashed one) nor an
+/// account's (lowercase letters, digits, `-`) has.
+pub const FRONTED: char = '.';
+
+/// The method name by which a plugin adds an action of `service`, a service
+/// its app is the front of (the broker's `FRONT`): `<service>.<method>`.
+/// THE ONE PLACE THIS FORM IS WRITTEN: use [`Transaction::add_for`], or pass
+/// this to [`SharedTransaction::add`] / [`SharedTransaction::add_allowed`].
+/// From a plugin whose app is not that service's front the broker refuses
+/// the action.
+pub fn fronted_method(service: &str, method: &str) -> String {
+    format!("{service}{FRONTED}{method}")
+}
+
+/// One transaction. A plugin adds actions of its own service only (and of a
+/// service its app is the front of: [`Transaction::add_for`]).
 #[derive(Debug, Default)]
 pub struct Transaction {
     actions: Vec<Action>,
@@ -1258,6 +1257,12 @@ impl Transaction {
             data,
         });
         self
+    }
+    /// An action of `service`, A SERVICE THIS PLUGIN'S APP IS THE FRONT OF
+    /// (it has no client plugin of its own; this plugin builds its
+    /// actions). Refused by the broker from any other plugin.
+    pub fn add_for(&mut self, service: &str, method: &str, data: Vec<u8>) -> &mut Self {
+        self.add(fronted_method(service, method), data)
     }
     /// Evidence the transaction carries: `claim`, checked by
     /// `verify_service` against `proof` before any action runs. See
@@ -1337,8 +1342,9 @@ pub enum Allowed {
     Once = 1,
     /// A standing permission the user gave this plugin's app for the
     /// asking app, which covers this request and against which it was just
-    /// counted. A host that keeps a record of such permissions
-    /// ([`vouch`]) signs only while its record exists.
+    /// counted. The permission is this plugin's own saved row and nothing
+    /// else: no host keeps a record of it, and a host signs on this word
+    /// as it does on [`Allowed::Once`].
     Standing = 2,
 }
 
@@ -1485,3 +1491,51 @@ impl SharedTransaction {
 }
 
 pub use crate::rt::{chain, origin, sender, service, user};
+
+#[cfg(test)]
+mod fronted_tests {
+    use super::*;
+
+    #[test]
+    fn add_for_writes_the_service_then_the_one_separator_then_the_method() {
+        assert_eq!(fronted_method("setcode", "setCode"), "setcode.setCode");
+        let mut tx = transaction();
+        tx.add("setAuthServ", vec![1])
+            .add_for("setcode", "setCode", vec![2]);
+        assert_eq!(
+            tx.actions,
+            [
+                Action {
+                    method: "setAuthServ".into(),
+                    data: vec![1]
+                },
+                Action {
+                    method: "setcode.setCode".into(),
+                    data: vec![2]
+                }
+            ]
+        );
+    }
+
+    /// The separator is in neither alphabet, so a qualified name is never a
+    /// method's own name: the chain's method names are letters, digits and
+    /// `_` (and `#` first, for a hashed one); an account's are lowercase
+    /// letters, digits and `-`.
+    #[test]
+    fn the_separator_is_no_character_of_a_methods_name_nor_of_an_accounts() {
+        use psio::compress_name::method_to_number;
+        let exact = method_to_number("setCode");
+        assert_ne!(exact, 0);
+        // A name with a character outside the method alphabet is a HASH of its bytes or nothing: never the
+        // number of the method it ends in, and never an exactly coded name.
+        for name in ["setcode.setCode", ".setCode", "setCode.", "a.b"] {
+            let number = method_to_number(name);
+            assert_ne!(number, exact, "{name}");
+            assert!(
+                number == 0 || psio::compress_name::is_hash_name(number),
+                "{name}"
+            );
+        }
+        assert!(!"abcdefghijklmnopqrstuvwxyz0123456789-_#ABCXYZ".contains(FRONTED));
+    }
+}

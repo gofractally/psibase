@@ -50,7 +50,7 @@ namespace
    const AccountNumber service{"idxvec"};
    const AccountNumber emitter{"emitter"};
    constexpr BlockNum  blockNum = 7;
-   const BlockTime     blockTime{MicroSeconds{1'700'000'000'000'000}};
+   const BlockTime     blockTime{seconds32(1'700'000'000)};
    constexpr auto      minute = std::chrono::minutes{1};
 
    const bool registered = []
@@ -880,20 +880,20 @@ TEST_CASE("Erased rows of the table of failed events are removed by blocks",
       auto     session = db.startRead();
       return hasErasedIndexEvents(db, 3, time);
    };
-   // An hour later, to the microsecond, none is erased: the block has no
+   // An hour later, to the second, none is erased: the block has no
    // work for the thread, and a block without events stores nothing
    {
-      const auto time = blockTime + 60 * minute;
+      const auto time = blockTimeFrom(blockTime + 60 * minute);
       CHECK(!erased(time));
       auto result = at(8, time, {});
       CHECK(!result.invalid);
       CHECK(!result.revision);
       CHECK(result.log.empty());
    }
-   // One microsecond more and all are; a block removes 64, the first in
-   // key order
+   // One second more (the least a block's time can be later by) and all
+   // are; a block removes 64, the first in key order
    {
-      const auto time = blockTime + 60 * minute + MicroSeconds{1};
+      const auto time = blockTimeFrom(blockTime + 60 * minute + Seconds{1});
       CHECK(erased(time));
       // (not those of another thread's database)
       {
@@ -919,7 +919,7 @@ TEST_CASE("Erased rows of the table of failed events are removed by blocks",
    // A block that fails an event of its own adds a row and removes two
    // more: 66
    {
-      const auto time   = blockTime + 61 * minute;
+      const auto time   = blockTimeFrom(blockTime + 61 * minute);
       auto       result = at(9, time, {request(0)});
       REQUIRE(!result.invalid);
       REQUIRE(result.failed == 1);
@@ -935,7 +935,7 @@ TEST_CASE("Erased rows of the table of failed events are removed by blocks",
    }
    // 64 more
    {
-      auto result = at(10, blockTime + 62 * minute, {});
+      auto result = at(10, blockTimeFrom(blockTime + 62 * minute), {});
       REQUIRE(!result.invalid);
       REQUIRE(result.revision);
       CHECK(bench.failedRows(result.revision, 3).size() == 7);
@@ -943,7 +943,7 @@ TEST_CASE("Erased rows of the table of failed events are removed by blocks",
    }
    // The last six. The row of block 9 is not erased and stays
    {
-      const auto time = blockTime + 63 * minute;
+      const auto time = blockTimeFrom(blockTime + 63 * minute);
       CHECK(erased(time));
       auto result = at(11, time, {});
       REQUIRE(!result.invalid);

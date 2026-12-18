@@ -6,7 +6,7 @@
 import { bytesToHex } from "@noble/hashes/utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { portableWrapKey, serviceSecret, settingsKey, stateKey, vaultSecretFrom } from "./derive";
+import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { accountNumber } from "./derive";
 
@@ -47,7 +47,7 @@ const browser = () => {
 
 /** What a passkey unlocks for an account: the wrap key and P, as passkey/ops.ts `openVaultWith` makes them. */
 const passkey = (secret: number, account: string) => {
-    const root = rootFrom(CHAIN, new Uint8Array(32).fill(secret));
+    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
     return { root, key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
 };
@@ -72,10 +72,9 @@ const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAcco
     session.openWith(account, k.key, k.credentialId, false, more.forNewAccount ?? false, more.startAgain ?? more.forNewAccount ?? false, more.legacy ? undefined : k.p);
 
 describe("the vault secret from the passkey", () => {
-    it("has this value (passkey secret = 2a x32, chain = 07 x32, account alice), and is one function in both places", () => {
+    it("has this value (passkey secret = 2a x64, chain = 07 x32, account alice): 32 bytes, worked out apart from this code", () => {
         const k = passkey(0x2a, "alice");
-        expect(bytesToHex(k.p)).toBe(bytesToHex(vaultSecretFrom(CHAIN, k.root, "alice")));
-        expect(bytesToHex(k.p)).toBe("224b4be969ab40fee98ce74050f742521a68521f72066ffc4dd9a923b87d8c11");
+        expect(bytesToHex(k.p)).toBe("87126712526ddeb3e482812f6aa621d5bddd056e7795394d25d66aac64182863");
     });
     it("is another secret for another account, network and passkey; and is not the root or the wrap key", () => {
         const k = passkey(0x2a, "alice");
@@ -101,7 +100,7 @@ describe("a vault made by the passkey", () => {
         // (The settings key is the one the derivation always named, K(V_S, 6, service), with V = P.)
         const scope = { chainId: CHAIN, account: "alice" };
         expect(onA.settings).toBe(bytesToHex(settingsKey(serviceSecret(k.p, scope, "home"), scope, "home")));
-        expect(onA.settings).toBe("2a1c56e559492ec38aa2b8885d4df7026fad776effc61b06185b89f38dfe5ed8");
+        expect(onA.settings).toBe("a1c12579b20a6f6584d25110d0fdd788988d2cda75b4874d6ee05d98ea1f718b");
     });
     it("another app and another account have other settings keys", async () => {
         browser().use();

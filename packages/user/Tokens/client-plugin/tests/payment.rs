@@ -100,7 +100,7 @@ thread_local! {
 }
 
 /// Answers what the plugin asks of the host (storage, presenting, the
-/// shared transaction, vouching) until it asks no more. Returns the rest.
+/// shared transaction) until it asks no more. Returns the rest.
 fn host_serves(store: &mut Store) -> Vec<Envelope> {
     let mut rest = Vec::new();
     loop {
@@ -161,8 +161,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, ERROR, psio::to_pssz(&nobody_to_ask()));
                     rest.push(e);
                 }
-                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" | "tx_add"
-                | "tx_add_allowed" => {
+                "present" | "dismiss" | "dismiss_to" | "tx_add" | "tx_add_allowed" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -426,7 +425,9 @@ fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
 fn the_wallets_own_view_alone_reads_and_decides_and_everybody_else_hears_the_same_words() {
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1.5", "bob"));
-    let mut said = std::collections::BTreeSet::new();
+    // Refused by who asks (`not-the-caller`), before the id is looked at:
+    // one sentence for a caller and a method, whatever the id.
+    let mut said = std::collections::BTreeMap::new();
     for from in ["shop", "shop/view", "bank", "bank/view", "tokens", "host"] {
         for id in [id.as_str(), "00000000000000000000000000000000", ""] {
             for (method, body) in [
@@ -437,15 +438,22 @@ fn the_wallets_own_view_alone_reads_and_decides_and_everybody_else_hears_the_sam
                     psio::to_pssz(&(id.to_string(), "1".to_string(), "1".to_string(), 30u32)),
                 ),
             ] {
-                said.insert(asks(&mut store, from, method, body).0.expect_err(from));
+                let refusal = asks(&mut store, from, method, body).0.expect_err(from);
+                assert!(
+                    refusal.starts_with(&format!("{}: ", api::NOT_THE_CALLER)),
+                    "{from} {method}: {refusal}"
+                );
+                said.entry((from, method))
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(refusal);
             }
         }
     }
-    assert_eq!(
-        said.len(),
-        1,
-        "one refusal, whoever asks and whatever the id: {said:?}"
+    assert!(
+        said.values().all(|texts| texts.len() == 1),
+        "one refusal for a caller, whatever the id: {said:?}"
     );
+    let said: std::collections::BTreeSet<String> = said.into_values().flatten().collect();
     assert!(
         !said.iter().next().unwrap().starts_with("no-request"),
         "and it is not the answer about an id"
@@ -551,9 +559,8 @@ fn an_approval_covers_exactly_the_recorded_request_once() {
         .iter()
         .any(|e| e.to == VIEWS && e.method == "decisions_changed"));
     assert!(
-        !out.iter()
-            .any(|e| e.method.starts_with("tx_add") || e.method == "vouch"),
-        "deciding adds nothing and vouches for nothing"
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "deciding adds nothing"
     );
     // Decided, it still answers (a page reloaded after Approve says so).
     let r = request(&mut store, &id).unwrap();
@@ -609,10 +616,12 @@ fn an_approval_covers_exactly_the_recorded_request_once() {
 }
 
 #[test]
-fn a_plugin_that_sends_for_another_apps_view_is_recorded_as_both_and_gets_no_standing_permission() {
+fn a_plugin_that_sends_for_another_apps_view_asks_for_no_payment() {
     let mut store = wallet_of_alice();
     // The user is in the shop; the shop's plugin called the bank's, which
-    // asks the wallet: the stamps say sender bank, origin shop.
+    // asks the wallet: the stamps say sender bank, origin shop. An app
+    // asks the wallet for its own page only: nothing is recorded, nobody
+    // is asked, with or without a standing permission asked for.
     let on = |store: &mut Store, standing: Option<Limits>| {
         let body = psio::to_pssz(&(
             TX,
@@ -646,46 +655,37 @@ fn a_plugin_that_sends_for_another_apps_view_is_recorded_as_both_and_gets_no_sta
             out,
         )
     };
-    // It may not ask for a standing permission: that is for the app the user is in.
-    let (ok, said, _) = on(
-        &mut store,
+    for standing in [
         Some(Limits {
             each: "2".into(),
             total: "5".into(),
             days: 30,
         }),
-    );
-    assert!(!ok && !said.starts_with("needs-user"), "{said}");
-    let (_, said, _) = on(&mut store, None);
-    let id = needed(&said);
-    let r = request(&mut store, &id).unwrap();
-    assert_eq!(
-        (r.asker.as_str(), r.sender.as_str()),
-        ("shop", "bank"),
-        "the app whose view started it, and the app whose plugin sent it"
-    );
-    // Nor can the user give one for it: once, or not.
-    assert!(decide_standing(&mut store, &id, "2", "5", 30).0.is_err());
+        None,
+    ] {
+        let (ok, said, out) = on(&mut store, standing);
+        assert!(
+            !ok && said.starts_with(&format!("{}: bank may not ", api::NOT_THE_CALLER)),
+            "{said}"
+        );
+        assert!(!out
+            .iter()
+            .any(|e| e.method == "present" || e.method.starts_with("tx_add")));
+    }
     assert_eq!(
         (
+            rows(&store, "Asked"),
             rows(&store, "StandingTo"),
             rows(&store, "Standing"),
             rows(&store, "Approved")
         ),
-        (0, 0, 0)
+        (0, 0, 0, 0)
     );
-    decide(&mut store, &id, true).unwrap();
-    // The approval is for (asker, sender, destination): the bank asking
-    // from its OWN view is another request, and another first approval.
+    // The bank asking for its OWN page is asked about as any app is.
     let own = recorded(&mut store, "bank", &buy("1.5", "bob"));
-    assert_ne!(own, id);
-    assert!(request(&mut store, &own).unwrap().first_time);
-    let (ok, _, out) = on(&mut store, None);
-    assert!(ok);
-    assert_eq!(
-        added(&out, Allowed::Once),
-        transfer("alice", "bob", 15000, "tea")
-    );
+    let r = request(&mut store, &own).unwrap();
+    assert_eq!((r.asker.as_str(), r.sender.as_str()), ("bank", "bank"));
+    assert!(r.first_time);
 }
 
 #[test]
@@ -875,14 +875,6 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     // The limits are the USER's: here more a payment than was asked, less in all.
     let (reply, out) = decide_standing(&mut store, &id, "3", "4", 10);
     reply.unwrap();
-    let vouch = out
-        .iter()
-        .find(|e| e.method == "vouch")
-        .expect("the host is told, as for any standing permission");
-    assert_eq!(
-        psio::from_pssz::<args::vouch>(&vouch.body).unwrap().app,
-        "shop"
-    );
     assert!(out.iter().any(|e| e.method == "dismiss"));
     assert_eq!(
         (rows(&store, "StandingTo"), rows(&store, "Standing")),
@@ -995,17 +987,13 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     )
     .0
     .is_err());
-    let (reply, out) = asks(
+    let (reply, _) = asks(
         &mut store,
         VIEW,
         "revoke_payment",
         psio::to_pssz(&("shop".to_string(), 1u32, Address::own("bob"))),
     );
     reply.unwrap();
-    assert!(
-        out.iter().any(|e| e.method == "unvouch"),
-        "none remains for the shop: the host forgets"
-    );
     let (reply, _) = pays(&mut store, "shop", &buy("1", "bob"));
     needed(&reply.unwrap_err());
 }

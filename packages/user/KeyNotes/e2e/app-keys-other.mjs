@@ -4,6 +4,7 @@
 //   PSIBASE_HOST PSIBASE_PORT CHROME NODE_EXTRA_CA_CERTS PLAYWRIGHT_CORE as walk-lib.mjs says; PSIBASE and PSIBASE_ARGS for the direct action
 import { execFileSync } from "node:child_process";
 import { launch, newDevice, signUp, openApp, dockAccount, testName, originOf, sleep, until } from "./walk-lib.mjs";
+import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -84,14 +85,14 @@ try {
         return said;
     });
     await step(`Home lists her account's row as NOT THIS DEVICE'S KEY, with the sentence, and the account button has the dot and the words`, async () => {
-        const seen = await until("the other row", async () => { await panel(A); const h = await home(A); return h.rows?.rows?.some((r) => r.app === "" && r.other) ? h : (await shut(A), undefined); }, 60000, 2000);
+        const seen = await until("the other row", async () => { await openSettingsAt(A.page, "keys"); const h = await home(A); return h.rows?.rows?.some((r) => r.app === "" && r.other) ? h : (await leaveSettings(A.page), undefined); }, 60000, 2000);
         if (!seen.dot || !/not this device's/.test(seen.label) || seen.other.length !== 1) throw new Error(JSON.stringify(seen));
         return `${JSON.stringify(seen.rows.rows)} | ${seen.other[0]} | ${seen.label}`;
     });
     await step(`${carol} presses Remove on it: one transaction, the row is gone, NOT held, and the dot goes`, async () => {
-        await A.page.locator('[data-key-row=""][data-key-state="other"]').click();
+        await A.page.locator('#settings [data-key-row=""][data-key-state="other"]').click();
         const seen = await until("the removal", async () => { const h = await home(A); if (h.rows?.said) throw new Error(h.rows.said); return h.rows && !h.rows.busy && !h.rows.rows?.some((r) => r.app === "") ? h : undefined; }, 60000);
-        await shut(A);
+        await leaveSettings(A.page);
         if (seen.dot) throw new Error(`the dot stays: ${seen.label}`);
         return JSON.stringify(seen.rows.rows);
     });

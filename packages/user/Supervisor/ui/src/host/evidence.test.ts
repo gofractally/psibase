@@ -36,7 +36,6 @@ const piece = (verifyService = "bridgev", claim: Uint8Array = Uint8Array.of(7, 7
 /** A browser where alice is entered at every app; the host's list for the bridge is itself and `bridgev`. */
 const stores = (list: Record<string, string[] | undefined> | "none" | "throws" = { bridge: ["bridge", "bridgev"] }, asked: string[] = []): ConsentStores => ({
     enteredAs: async () => "alice",
-    vouched: async () => true,
     autoFill: async () => ({ ok: true, setting: { token: 1, capacity: 1000n, thresholdPercent: 20 } }),
     ...(list === "none"
         ? {}
@@ -48,7 +47,7 @@ const stores = (list: Record<string, string[] | undefined> | "none" | "throws" =
               },
           }),
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ chain: "c0ffee", user: "alice", page: "bridge", opener: "bridge", under: undefined, fuel: 0, confirm: false, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "bridge", opener: "bridge", under: undefined, fuel: 0, confirm: false, ...change });
 const packed = (actions: Act[]) => packTransaction(actions.map((a) => ({ sender: "alice", ...a })));
 const check = async (actions: Act[], change: Partial<Claims> = {}, s: ConsentStores = stores()) => {
     const result = await checkHostTransaction(packed(actions), claims(change), s);
@@ -228,8 +227,8 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
     });
     it("`checkSubmit` hands the broker's evidence to the check", async () => {
         const request = { actions: [act("bridge")], confirm: false, under: undefined, fuel: 0, opener: "bridge" };
-        expect((await checkSubmit({ ...request, evidence: [piece()] }, "bridge", "alice", "c0ffee", stores())).evidence).toHaveLength(1);
-        await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, "bridge", "alice", "c0ffee", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
+        expect((await checkSubmit({ ...request, evidence: [piece()] }, "bridge", "alice", stores())).evidence).toHaveLength(1);
+        await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, "bridge", "alice", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
     });
 });
 
@@ -237,7 +236,13 @@ describe("EVIDENCE BOUNDS: the contract's, checked again before signing", () => 
     const bytes = (length: number) => new Uint8Array(length);
     it("are the runtime's numbers (psibase_client_plugin::host)", () => {
         expect([MAX_EVIDENCE, MAX_PROOF, MAX_PROOFS_TOTAL, MAX_CLAIM]).toEqual([8, 1 << 20, 1 << 20, 64]);
-        expect([...KEY_VERIFIERS]).toEqual(["verify-sig", "verify-k1", "verify-r1", "verify-br1"]);
+        expect([...KEY_VERIFIERS]).toEqual([
+            "verify-sig",
+            "verify-k1",
+            "verify-r1",
+            "verify-br1",
+            "verify-384",
+        ]);
     });
     it("at most 8 pieces; a claim 1 to 64 bytes; a proof at most 1 MiB; the proofs at most 1 MiB together", () => {
         const many = (count: number) => Array.from({ length: count }, () => piece());

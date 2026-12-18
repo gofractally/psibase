@@ -284,7 +284,9 @@ impl<'a> DepGraph<'a> {
             .get(&meta.name)
             .map_or(false, |packages| packages.contains_key(&meta.version));
         if !is_known_package {
-            self.add(meta.info(Default::default(), String::new()));
+            // (A package that is installed and that no source offers: there
+            // is no file to name.)
+            self.add(meta.info([0; 36], String::new()));
         }
         let name = meta.name.clone();
         self.existing.insert(name, (meta, disposition, false));
@@ -546,7 +548,7 @@ mod tests {
         )?;
         graph.add_existing(existing, PackageDisposition::pinned("1.0.0"));
         let new: PackageInfo = serde_json::from_str(
-            r#"{"name":"New","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""}"#,
+            r#"{"name":"New","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""}"#,
         )?;
         graph.add(new.clone());
         graph.add_input(PackageRef {
@@ -568,7 +570,7 @@ mod tests {
     fn test_solve_one() -> Result<(), anyhow::Error> {
         let mut graph = DepGraph::new();
         let a: PackageInfo = serde_json::from_str(
-            r#"{"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""}"#,
+            r#"{"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""}"#,
         )?;
         graph.add(a.clone());
         graph.add_input(PackageRef {
@@ -584,8 +586,8 @@ mod tests {
         let mut graph = DepGraph::new();
         let packages: Vec<PackageInfo> = serde_json::from_str(
             r#"[
-                {"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"B","version":"1.0.0","scope":"network","description":"","depends":[{"name":"A","version":"1.0.0"}],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""}
+                {"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"B","version":"1.0.0","scope":"network","description":"","depends":[{"name":"A","version":"1.0.0"}],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""}
             ]"#,
         )?;
         for package in &packages {
@@ -625,10 +627,10 @@ mod tests {
         let mut graph = DepGraph::new();
         let packages: Vec<PackageInfo> = serde_json::from_str(
             r#"[
-                {"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"A","version":"1.1.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"B","version":"1.0.0","scope":"network","description":"","depends":[{"name":"A","version":"1.0.0"}],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"B","version":"1.1.0","scope":"network","description":"","depends":[{"name":"A","version":"1.2.0"}],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""}
+                {"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"A","version":"1.1.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"B","version":"1.0.0","scope":"network","description":"","depends":[{"name":"A","version":"1.0.0"}],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"B","version":"1.1.0","scope":"network","description":"","depends":[{"name":"A","version":"1.2.0"}],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""}
             ]"#,
         )?;
         for package in &packages {
@@ -647,13 +649,13 @@ mod tests {
         let mut graph = DepGraph::new();
         let packages: Vec<PackageInfo> = serde_json::from_str(
             r#"[
-                {"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"A","version":"1.1.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"A","version":"1.2.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"A","version":"1.3.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"A","version":"1.4.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"A","version":"1.5.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""},
-                {"name":"B","version":"1.0.0","scope":"network","description":"","depends":[{"name":"A","version":"1.2.0"}],"accounts":[],"services":[],"exports":[],"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file":""}
+                {"name":"A","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"A","version":"1.1.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"A","version":"1.2.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"A","version":"1.3.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"A","version":"1.4.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"A","version":"1.5.0","scope":"network","description":"","depends":[],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""},
+                {"name":"B","version":"1.0.0","scope":"network","description":"","depends":[{"name":"A","version":"1.2.0"}],"accounts":[],"services":[],"exports":[],"handle":"000000000000000000000000000000000000000000000000000000000000000000000000","file":""}
             ]"#,
         )?;
         for package in &packages {

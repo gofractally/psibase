@@ -300,7 +300,7 @@ pub fn invalid_trx() -> Transaction {
 fn tapos_after(info: &BlockInfo) -> Tapos {
     let id: &[u8] = info.blockId.as_ref();
     Tapos {
-        expiration: TimePointSec::from_ticks(info.header.time.ticks().div_euclid(1_000_000) + 2),
+        expiration: TimePointSec::from_ticks(i64::from(info.header.time.ticks()) + 2),
         refBlockSuffix: u32::from_le_bytes(id[id.len() - 4..].try_into().unwrap()),
         flags: 0,
         refBlockIndex: (info.header.blockNum & 0x7f) as u8,
@@ -380,7 +380,7 @@ pub fn make_block_with<'a>(
     let mut header = BlockHeader {
         previous: info.blockId,
         blockNum: info.header.blockNum + 1,
-        time: BlockTime::from_ticks(info.header.time.ticks() + 1_000_000),
+        time: BlockTime::from_ticks(info.header.time.ticks() + 1),
         producer: account(producer),
         term: view,
         commitNum: commit_num,
@@ -1613,9 +1613,7 @@ impl Sim {
             let current = bc.current.borrow();
             let previous: &[u8] = current.header.previous.as_ref();
             Tapos {
-                expiration: TimePointSec::from_ticks(
-                    current.header.time.ticks().div_euclid(1_000_000) + 1,
-                ),
+                expiration: TimePointSec::from_ticks(i64::from(current.header.time.ticks()) + 1),
                 refBlockSuffix: u32::from_le_bytes(
                     previous[previous.len() - 4..].try_into().unwrap(),
                 ),
@@ -1797,7 +1795,7 @@ impl Sim {
     /// clock's, within `slack` + 2 s.
     pub fn assert_head_is_current(&self, index: usize, slack: Duration) {
         let head = self.nodes[index].head();
-        let time = head.header.time.ticks();
+        let time = psinode_native::block_context::block_micros(head.header.time);
         let now = self.now_micros();
         if !(time <= now && time >= now - 2_000_000 - slack.as_micros() as i64) {
             self.fail(format!(

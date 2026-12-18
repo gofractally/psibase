@@ -798,7 +798,7 @@ fn a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_n
     // Another block of that number: the same block before it, another
     // time (a fork of the file's chain at that block).
     let mut forked = files_block.clone();
-    forked.header.time = psibase::TimePointUSec::from_ticks(forked.header.time.ticks() + 1);
+    forked.header.time = psibase::BlockTime::from_ticks(forked.header.time.ticks() + 1);
     let forked_id = BlockInfo::new(forked.header.clone()).blockId;
     assert_ne!(forked_id, true_row.blockId);
 

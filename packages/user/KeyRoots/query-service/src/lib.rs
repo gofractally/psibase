@@ -99,7 +99,8 @@ mod service {
         pub suite: u32,
         pub first_contact: String,
         /// The account's statement key (hex, 33 bytes), or no text: none
-        /// is published. (Nothing makes or uses one yet.)
+        /// is published.
+        // (Nothing makes or uses one yet.)
         pub statement: String,
     }
 

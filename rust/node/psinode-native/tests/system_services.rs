@@ -217,7 +217,7 @@ impl Chain {
         )
         .unwrap();
         bc.start(
-            Some(psibase::BlockTime::from_ticks(seconds * 1_000_000)),
+            Some(psibase::block_time_from_seconds(seconds).unwrap()),
             AccountNumber::default(),
             0,
             0,
@@ -2067,7 +2067,7 @@ fn push(bc: &Rc<BlockContext>, tapos: Tapos, actions: Vec<Action>) -> Result<Vec
 }
 
 fn seconds(time: psibase::BlockTime) -> i64 {
-    time.since_epoch().ticks().div_euclid(1_000_000)
+    i64::from(time.ticks())
 }
 
 /// A tapos of a transaction that is not sequenced, for the block after the
@@ -2922,6 +2922,37 @@ fn auth_sig_keys_and_the_states_of_an_account() {
                 .unwrap()
                 .unwrap()
         };
+
+    // A key whose verify service the chain does not have is not stored
+    // (gofractally/psibase#2554): this chain has verify-k1 and verify-r1 and
+    // no verify-384, and a P-384 key is refused as either key of an account.
+    // FAULT: a key stored by the table of verifiers alone, for an account
+    // that could then never sign.
+    {
+        // AlgorithmIdentifier { id-ecPublicKey, secp384r1 } and a compressed
+        // point's 49 bytes (whether it is on the curve is not examined)
+        const P384_ALGORITHM: &[u8] = &[
+            0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+            0x81, 0x04, 0x00, 0x22,
+        ];
+        let mut point = vec![0x02];
+        point.extend_from_slice(&[0x11; 48]);
+        let p384 = KeySpec::of(SubjectPublicKeyInfo(spki(P384_ALGORITHM, &point)));
+        let words = "this chain has no verify-384 service: P-384 keys cannot be used here";
+        for (first, second) in [(p384.clone(), owner.spec()), (owner.spec(), p384.clone())] {
+            assert_eq!(
+                run(
+                    &mut chain,
+                    &mut now,
+                    by("alice", "setKeys", psio::to_pssz(&(first, second))),
+                    &[]
+                ),
+                refused(words)
+            );
+        }
+        // (keys of a type the chain verifies were stored at the boot, by
+        // the same action's check: USER's)
+    }
 
     // NORMAL. The active key: ordinary actions, no control action. No key:
     // nothing. A key that is not the account's: nothing.

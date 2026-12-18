@@ -130,7 +130,7 @@ void load_local_packages(TransactionContext&           tc,
       requests.push_back(HttpRequest{
           .host        = XPackages::service.str() + "." + rootHost,
           .method      = "PUT",
-          .target      = "/manifest/" + loggers::to_string(package.sha256),
+          .target      = "/manifest/" + site_files::handleToString(package.handle),
           .contentType = "application/json",
           .body        = package.manifest(),
       });
@@ -148,7 +148,7 @@ void load_local_packages(TransactionContext&           tc,
               .depends     = package.meta.depends,
               .accounts    = package.meta.accounts,
               .services    = package.meta.services,
-              .sha256      = package.sha256,
+              .handle      = package.handle,
           },
           postinstall.body);
       requests.push_back(std::move(postinstall));

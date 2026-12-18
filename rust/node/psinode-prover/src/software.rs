@@ -27,8 +27,8 @@ impl SoftwareProver {
     /// `service` is not a known verifier (`verifier.hpp`). The public key
     /// of a generated key is compressed.
     pub fn generate(service: AccountNumber) -> Result<Self, Error> {
-        let key_type =
-            psibase::verified_key_type(service).ok_or(Error::UnsupportedVerifyService(service))?;
+        let key_type = crate::keys::signing_type_verified_by(service)
+            .ok_or(Error::UnsupportedVerifyService(service))?;
         Self::with_key(service, PrivateKey::generate(key_type))
     }
 
@@ -115,7 +115,7 @@ pub fn prover_from_key_option(s: &str) -> Result<SoftwareProver, Error> {
         // the C++ exception says.
         let key: ClaimKey = psio::json::decode::<psio::json::IJson, ClaimKey>(s)
             .map_err(|e| Error::KeyOption(e.what.to_string()))?;
-        if psibase::verified_key_type(key.service).is_some() {
+        if crate::keys::signing_type_verified_by(key.service).is_some() {
             SoftwareProver::from_der(key.service, &key.rawData)
         } else {
             Err(Error::KeyOption(format!(

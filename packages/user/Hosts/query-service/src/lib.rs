@@ -83,7 +83,8 @@ mod service {
         yes: u32,
         no: u32,
         producers: u32,
-        /// The fewest votes that decide (proposed rule; see DESIGN.md).
+        /// The fewest votes that decide.
+        // (Proposed rule; see DESIGN.md.)
         quorum: u32,
         /// "open", "admitted" or "refused": what the count says now.
         outcome: String,
@@ -102,7 +103,8 @@ mod service {
         about: String,
         /// "files", "mailbox", "relay".
         services: Vec<String>,
-        /// As the host says: ISO 3166-1 alpha-2. Not checked by anybody.
+        /// As the host says: ISO 3166-1 alpha-2.
+        // Not checked by anybody.
         countries: Vec<String>,
         /// The domains the account CLAIMS.
         domains: Vec<String>,
@@ -231,7 +233,7 @@ mod service {
         let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let time = psio::PsszView::<BlockHeader>::trusted(&header).time();
-        (i64::from_le_bytes(time.bytes()[..8].try_into().unwrap()) / 1_000_000) as u32
+        u32::from_le_bytes(time.bytes()[..4].try_into().unwrap())
     }
 
     fn display_name(account: AccountNumber) -> String {

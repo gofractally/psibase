@@ -444,14 +444,14 @@ mod service {
         /// (gofractally/psibase#2315). NOBODY IS REFUSED: the store is a
         /// public app, and when a named account changed its apps is not
         /// for somebody who is no account.
-        ///
-        /// A BLOCK NUMBER AND NOT A HASH OF THE LIST: the list is the
-        /// account's own, and a hash of a small set lets anybody test a
-        /// guess of what is in it. The number says only when.
-        ///
-        /// NO ROW IS KEPT FOR IT: it is read from the events the changes
-        /// emit already (`added` and `shown`, by the index over their
-        /// account; `preAddedSet`, the newest).
+        //
+        // A BLOCK NUMBER AND NOT A HASH OF THE LIST: the list is the
+        // account's own, and a hash of a small set lets anybody test a
+        // guess of what is in it. The number says only when.
+        //
+        // NO ROW IS KEPT FOR IT: it is read from the events the changes
+        // emit already (`added` and `shown`, by the index over their
+        // account; `preAddedSet`, the newest).
         fn myAppsStamp(&self, account: String) -> Answer<u32> {
             if self.user.is_none() {
                 return Err("sign in to ask when an account's apps changed".to_string());

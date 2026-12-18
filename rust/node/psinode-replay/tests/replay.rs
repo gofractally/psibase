@@ -635,7 +635,10 @@ fn mutated_blocks_are_rejected() {
             0 => block.block.header.term += 1,
             1 => block.block.header.commitNum = block.block.header.commitNum.wrapping_sub(1),
             2 => block.block.header.trxHash[5] ^= 1,
-            _ => block.block.header.time += psibase::MicroSeconds::from_ticks(1),
+            _ => {
+                block.block.header.time =
+                    psibase::BlockTime::from_ticks(block.block.header.time.ticks() + 1)
+            }
         }
         let error = rejected(&replayer, &block, "changed header");
         assert!(

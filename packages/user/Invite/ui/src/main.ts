@@ -4,6 +4,7 @@
 // link's QR code (qr.ts).
 import { type ClientPluginState, account, clientPlugin, dock, needsUser, ownsTab } from "@psibase/common-lib";
 
+import { type Served, cardOf } from "./card";
 import { type Made, linkOf, make } from "./link";
 import { qrElement } from "./qr";
 import { type Invite, cleanWhom, contactAddress, gives, rowOf } from "./rows";
@@ -18,6 +19,8 @@ type Methods = {
     label: { args: { id: number; whom: string }; result: null };
     /** The account an invite made, suggested to the Contacts app: the person adds it in Contacts' own page. */
     add_contact: { args: { id: number; back: string }; result: boolean };
+    /** How the invite's link looks where it is pasted: what the link's own page says of itself. */
+    link_card: { args: { id: number }; result: Served };
     cancel: { args: { id: number }; result: Done };
     reclaim: { args: { id: number }; result: Done };
 };
@@ -307,6 +310,30 @@ const draw = () => {
 
 const linkNow = () => (shown ? linkOf(location.origin, shown.id, shown.secret) : "");
 
+/**
+ * How the link looks where it is pasted, under the screen's presses: the words and the picture the link's own page
+ * gives (card.ts). Not there until the answer is; a picture that does not load leaves the words.
+ */
+const drawCard = async (id: number, link: string) => {
+    $("preview").hidden = true;
+    const picture = $<HTMLImageElement>("card-picture");
+    picture.hidden = true;
+    picture.removeAttribute("src");
+    const card = cardOf(await plugin.call("link_card", { id }), link);
+    // (Another invite is shown by now, or none.)
+    if (shown?.id !== id || $("ready").hidden) return;
+    $("card-title").textContent = card.title;
+    $("card-description").textContent = card.description;
+    $("card-host").textContent = card.host;
+    if (card.picture) {
+        picture.style.aspectRatio = card.shape;
+        picture.onerror = () => (picture.hidden = true);
+        picture.hidden = false;
+        picture.src = card.picture;
+    }
+    $("preview").hidden = false;
+};
+
 const ready = (invite: NonNullable<typeof shown>) => {
     shown = invite;
     const link = linkNow();
@@ -322,6 +349,7 @@ const ready = (invite: NonNullable<typeof shown>) => {
     $("until").textContent = `${invite.whom ? `For ${invite.whom}. ` : ""}${invite.gives ? `${invite.gives}. ` : ""}${invite.expires ? `Good until ${day(invite.expires)}. ` : "Good for 7 days. "}Cancelling returns its fuel and gift to your invite deposit.`;
     $<HTMLButtonElement>("cancel").disabled = false;
     show("ready");
+    void drawCard(invite.id, link).catch(() => undefined);
 };
 
 const readySays = (text: string) => {

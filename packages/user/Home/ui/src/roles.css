@@ -53,6 +53,8 @@ body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minm
 /* (Under a layer's own page, which holds its own forward button: the dock's Cancel and Back in one compact row, not a second band.) */
 #ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot { padding: 6px 12px 8px; gap: 4px; border-top: 1px solid var(--line); }
 #ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot .press { padding: 5px 12px; min-height: 0; font-size: 13px; }
+/* (A phone's finger: the compact row's buttons, and the dock's own Approve and Cancel, are 44 high at the least there.) */
+body[data-width="narrow"] #ask[data-own] #ask-role:not([data-outcome="refused"]) #ask-role-foot .press { min-height: 44px; padding: 10px 16px; font-size: inherit; }
 body[data-width="narrow"] #ask-strip { width: 100%; border-left: 0; border-right: 0; }
 body[data-width="narrow"] #ask-layer { height: 260px; }
 /* A send in a role: the window has no page of another app's, only the layer's own. */
@@ -68,3 +70,12 @@ body[data-width="narrow"] #ask-layer { height: 260px; }
 #role-left .card { width: min(420px, 100%); padding: 20px; display: flex; flex-direction: column; gap: 16px; background: var(--card); color: var(--ink, inherit); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .28); }
 #role-left p { margin: 0; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 #role-left .press { align-self: flex-end; min-width: 88px; }
+/* THE DOCK'S OWN APPROVAL before a key is used in a role's send that no layer asked about on a page of its own
+   (roles-core.ts `mustApprove`): every action the app asked for, each with its argument behind "Details". */
+#ask-approve { width: 100%; max-height: min(46vh, 360px); overflow: auto; background: var(--card); }
+#ask-approve-list { list-style: none; margin: 0; padding: 4px 16px; }
+#ask-approve-list li { padding: 8px 0; border-top: 1px solid var(--line); }
+#ask-approve-list li:first-child { border-top: 0; }
+#ask-approve-list .what { display: block; font-weight: 600; overflow-wrap: anywhere; }
+#ask-approve-list summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--acc); cursor: pointer; }
+#ask-approve-list code { display: block; padding: 0 0 8px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }

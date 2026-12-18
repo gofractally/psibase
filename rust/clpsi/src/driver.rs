@@ -3302,6 +3302,17 @@ impl Driver {
                 eprintln!("clpsi: {said}");
             }
         }
+        // THE GUARDED SERVICES AND THE FRONTS, by the one rule every host
+        // keeps (`psibase_broker::broker::guarded_refusal`; the browser's is
+        // consent.ts): asked about or not, such a transaction is not signed.
+        if let Some(why) = psibase_broker::broker::guarded_refusal(
+            &call.origin,
+            &call.app,
+            call.under.as_deref(),
+            &call.joined,
+        ) {
+            return Err(anyhow!("{why}"));
+        }
         let sender = AccountNumber::from_exact(&self.user)
             .map_err(|_| anyhow!("not an account: {}", self.user))?;
         let mut packed = Vec::new();
@@ -3999,11 +4010,11 @@ pub(crate) mod tests {
     #[test]
     fn every_verifier_of_every_key_type_is_a_key_verifier_no_evidence_names() {
         use psibase::KeyType;
-        let every = [KeyType::Secp256k1, KeyType::Secp256r1];
+        let every = [KeyType::Secp256k1, KeyType::Secp256r1, KeyType::Secp384r1];
         for key_type in every {
             // No wildcard: a new key type does not compile until it is in `every`.
             match key_type {
-                KeyType::Secp256k1 | KeyType::Secp256r1 => {}
+                KeyType::Secp256k1 | KeyType::Secp256r1 | KeyType::Secp384r1 => {}
             }
             for verifier in key_type.allowed_verifiers() {
                 assert!(
@@ -5247,6 +5258,154 @@ pub(crate) mod tests {
         );
         // (Not refused and not signed: it waits to be shown to the user, who is asked.)
         assert!(mall.replies(34).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_guarded_services_action_is_not_signed_as_a_joined_services_nor_under_its_permission_and_accounts_may_join(
+    ) {
+        // The same rule the browser's check keeps for an app's page (consent.ts; the broker's `guarded_refusal`).
+        let (mut driver, shop, _one, _two, _home) = two_terminals("guarded");
+        let mall = a_mall(&mut driver);
+        let (packages, accounts) = (Fake::default(), Fake::default());
+        assert!(driver
+            .broker
+            .add_plugin("packages", Box::new(packages.clone())));
+        assert!(driver
+            .broker
+            .add_plugin("accounts", Box::new(accounts.clone())));
+        driver.settle();
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == "checkout")
+            .unwrap()
+            .request;
+        // Mall's plugin asks the other two as it asked shop's.
+        let mut asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
+            mall.will_say(Envelope {
+                instance: mall.instance(),
+                request: number,
+                to: to.to_string(),
+                method: "pay".to_string(),
+                on_behalf_of: Some(at_mall),
+                ..Envelope::default()
+            });
+            driver.broker.notify("mall", "poke", vec![]);
+            driver.settle();
+            plugin.got().last().unwrap().request
+        };
+        let at_packages = asked(&mut driver, "packages", &packages, 6);
+        let at_accounts = asked(&mut driver, "accounts", &accounts, 7);
+        let one = |method: &str| {
+            vec![host::Action {
+                method: method.to_string(),
+                data: vec![],
+            }]
+        };
+        let open = |driver: &mut Driver, number: u64| -> u64 {
+            asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
+            let handle: u64 = answer_of(&mall, number);
+            asks_host(
+                driver,
+                &mall,
+                "mall",
+                Some(at_mall),
+                number + 1,
+                "tx_add",
+                &(handle, one("receive")),
+            );
+            handle
+        };
+        // JOINED, a guarded service: refused, though its own plugin said the user allowed it. Nobody is asked.
+        let handle = open(&mut driver, 10);
+        asks_host(
+            &mut driver,
+            &packages,
+            "packages",
+            Some(at_packages),
+            12,
+            "tx_add_allowed",
+            &(handle, one("install"), 1u8),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            13,
+            "tx_submit",
+            &(handle,),
+        );
+        assert_eq!(
+            refusal(&mall, 13),
+            "an action of packages is sent from its own page only, never from another app's"
+        );
+        assert!(driver.question(1).is_none() && driver.question(2).is_none());
+        // JOINED, accounts, with the action of the service it fronts: goes to sign. (This driver has no key:
+        // that is where it stops, and what says it got there.)
+        let handle = open(&mut driver, 20);
+        asks_host(
+            &mut driver,
+            &accounts,
+            "accounts",
+            Some(at_accounts),
+            22,
+            "tx_add_allowed",
+            &(
+                handle,
+                one(&host::fronted_method("setcode", "setCode")),
+                1u8,
+            ),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            23,
+            "tx_submit",
+            &(handle,),
+        );
+        assert!(
+            refusal(&mall, 23).contains("no key for this account"),
+            "{}",
+            refusal(&mall, 23)
+        );
+        // UNDER A STANDING PERMISSION of a guarded service, accounts too: refused. Of another app's: goes to sign.
+        for (plugin, app, serving, number, method) in [
+            (&packages, "packages", at_packages, 30, "install"),
+            (&accounts, "accounts", at_accounts, 31, "setAuthServ"),
+        ] {
+            asks_host(
+                &mut driver,
+                plugin,
+                app,
+                Some(serving),
+                number,
+                "submit_under",
+                &(one(method), "kept".to_string()),
+            );
+            assert_eq!(
+                refusal(plugin, number),
+                format!("an action of {app} is never signed under a standing permission")
+            );
+        }
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            32,
+            "submit_under",
+            &(one("pay"), "kept".to_string()),
+        );
+        assert!(
+            refusal(&shop, 32).contains("no key for this account"),
+            "{}",
+            refusal(&shop, 32)
+        );
     }
 
     #[tokio::test]

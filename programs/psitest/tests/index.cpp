@@ -112,8 +112,9 @@ namespace
       // (no producer, term 0, nothing committed: as the recorded chain)
       void start(BlockTime time)
       {
-         body += "    (call $start (local.get $c) (i64.const " +
-                 std::to_string(time.time_since_epoch().count()) +
+         // (the tester's startBlock takes a block's time as it is: seconds
+         // in 32 unsigned bits)
+         body += "    (call $start (local.get $c) (i32.const " + std::to_string(secondsOf(time)) +
                  ") (i64.const 0) (i32.const 0) (i32.const 0))\n";
       }
       void finish() { body += "    (call $finish (local.get $c))\n"; }
@@ -184,7 +185,7 @@ namespace
   (import "psibase" "createChain" (func $create (param i64 i64 i64 i64) (result i32)))
   (import "psibase" "openChain" (func $open (param i32 i32 i32 i64 i32) (result i32)))
   (import "psibase" "pushStoredBlock" (func $pushStored (param i32 i32 i32) (result i32)))
-  (import "psibase" "startBlock" (func $start (param i32 i64 i64 i32 i32)))
+  (import "psibase" "startBlock" (func $start (param i32 i32 i64 i32 i32)))
   (import "psibase" "finishBlock" (func $finish (param i32)))
   (import "psibase" "pushTransaction" (func $pushTrx (param i32 i32 i32) (result i32)))
   (import "psibase" "kvGet" (func $get (param i32 i32 i32 i32) (result i32)))
@@ -591,7 +592,7 @@ TEST_CASE("a test chain has a root service and the limits")
    const auto& genesis     = blocks[0];
    const auto& transaction = blocks[2].transactions.at(0);
    const auto  at          = [&](int seconds)
-   { return blocks[1].header.time + std::chrono::seconds{seconds}; };
+   { return blockTimeFrom(blocks[1].header.time + std::chrono::seconds{seconds}); };
    const AccountNumber tree{"idxtree"};
    const auto          key = psio::encode(psio::key{}, indexConfigKey());
    const IndexConfigRow named{.eventRootService = tree};

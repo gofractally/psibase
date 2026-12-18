@@ -1898,7 +1898,24 @@ pub fn run_origin_key(run: u64) -> (NativeTable, NativeIndex, u64) {
 pub fn admin_socket_key(fd: i32) -> (NativeTable, NativeIndex, i32) {
     (ADMIN_SOCKET_TABLE, NATIVE_TABLE_PRIMARY_INDEX, fd)
 }
-pub fn local_build_key() -> KeyPrefixType {
+/// Where [`LocalBuildRow`] is: the table, the index, and
+/// [`LOCAL_BUILD_BY_HANDLE`] (4 bytes).
+pub fn local_build_key() -> (NativeTable, NativeIndex, u8) {
+    (
+        LOCAL_BUILD_TABLE,
+        NATIVE_TABLE_PRIMARY_INDEX,
+        LOCAL_BUILD_BY_HANDLE,
+    )
+}
+/// The last byte of [`local_build_key`]: the record that names each
+/// package by the IPFS handle of its file.
+pub const LOCAL_BUILD_BY_HANDLE: u8 = 1;
+/// Where the builds from before the handle kept their record (a sha256
+/// where the handle is): the table and the index, nothing after (3
+/// bytes). No build writes there now. A row found there was written by
+/// one of those builds, whatever its bytes are, and this build does not
+/// read it: the node refuses to start on such a database.
+pub fn earlier_local_build_key() -> KeyPrefixType {
     (LOCAL_BUILD_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
 }
 
@@ -2131,7 +2148,7 @@ impl AdminSocketRow {
 }
 
 /// One node-local package as the node installed it: what it is called,
-/// its version, the sha256 of its file, and the files it put on its
+/// its version, the IPFS handle of its file (`package_handle`), and the files it put on its
 /// accounts' hosts (account, path).
 #[derive(
     Debug,
@@ -2148,7 +2165,7 @@ impl AdminSocketRow {
 pub struct LocalBuildPackage {
     pub name: String,
     pub version: String,
-    pub sha256: Checksum256,
+    pub handle: crate::PackageHandle,
     pub files: Vec<(AccountNumber, String)>,
 }
 
@@ -2157,6 +2174,10 @@ pub struct LocalBuildPackage {
 /// it depends on), as of its last start. The node's own: it writes the
 /// row in the section that installs, and no service writes it. A package
 /// an administrator installed beside them is not here.
+///
+/// The row is at [`local_build_key`]. It is not the row of the builds
+/// from before the handle, and is not at their key
+/// ([`earlier_local_build_key`]).
 #[derive(
     Debug,
     Clone,
@@ -2176,7 +2197,7 @@ pub struct LocalBuildRow {
 
 impl LocalBuildRow {
     pub const DB: DbId = DbId::NativeSubjective;
-    pub fn key(&self) -> KeyPrefixType {
+    pub fn key(&self) -> (NativeTable, NativeIndex, u8) {
         local_build_key()
     }
 }
@@ -2194,10 +2215,10 @@ impl LocalBuildRow {
 pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
 
 /// How long a row of the table of failed events can be read: one hour of
-/// block time, in microseconds. A row is erased for a block whose time is
+/// block time, in seconds. A row is erased for a block whose time is
 /// more than this after the time of the row's block. The same on every
 /// node: it decides what a service reads.
-pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
+pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600;
 
 /// How many erased rows of the table of failed events a block removes
 /// from one `events` database, besides
@@ -2264,7 +2285,8 @@ pub struct FailedIndexEventRow {
 impl FailedIndexEventRow {
     /// Whether the row is erased for a block of time `now`.
     pub fn is_erased(&self, now: crate::BlockTime) -> bool {
-        now.ticks() - self.blockTime.ticks() > FAILED_INDEX_EVENT_LIFETIME
+        // (in 64 signed bits: a row of a later block than `now` is not erased)
+        i64::from(now.ticks()) - i64::from(self.blockTime.ticks()) > FAILED_INDEX_EVENT_LIFETIME
     }
     pub fn key(&self) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
         failed_index_event_key(self.blockNum, self.eventNum)

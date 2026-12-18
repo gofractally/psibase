@@ -353,7 +353,8 @@ pub mod service {
             .unwrap();
         (
             status.current.blockNum,
-            status.current.time.since_epoch().ticks(),
+            // Seconds, as the C++ twin returns them (a block's time is a u32).
+            i64::from(status.current.time.since_epoch().ticks()),
         )
     }
 

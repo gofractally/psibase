@@ -73,6 +73,20 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       CHECK(header.previousDelta.has_value() == c["hasPreviousDelta"].GetBool());
       CHECK(psio::to_pssz(header) == packed);
 
+      // The members as the file names them. Bytes that only go round do not
+      // show two members of one size changing places, and with the time in
+      // 32 bits it has three neighbours of its size (blockNum, term,
+      // commitNum), as the three hashes after them always had each other.
+      const auto& members = c["members"];
+      CHECK(header.previous == checksum(members["previous"]));
+      CHECK(secondsOf(header.time) == members["timeSeconds"].GetInt64());
+      CHECK(header.producer.str() == members["producer"].GetString());
+      CHECK(header.term == members["term"].GetUint());
+      CHECK(header.commitNum == members["commitNum"].GetUint());
+      CHECK(header.consensusState == checksum(members["consensusState"]));
+      CHECK(header.trxHash == checksum(members["trxHash"]));
+      CHECK(header.eventMerkleRoot == checksum(members["eventMerkleRoot"]));
+
       // The id of the header, as every part of the node makes it
       CHECK(BlockInfo{header}.blockId == id);
 
@@ -181,12 +195,12 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
    // (with a reader that skips) as the same header, and that header
    // packed again has the id the row gives; what the row holds is not a
    // header's bytes.
-   REQUIRE(at(plain, 0) == 156 + 8);  // two places after the fixed members
-   std::vector<char> longer = le32(156 + 8 + 12);
-   append(longer, plain, 4, 4 + 156);
+   REQUIRE(at(plain, 0) == 152 + 8);  // two places after the fixed members
+   std::vector<char> longer = le32(152 + 8 + 12);
+   append(longer, plain, 4, 4 + 152);
    for (std::size_t place = 0; place < 2; ++place)
    {
-      const auto shifted = le32(static_cast<std::uint32_t>(at(plain, 4 + 156 + 4 * place) + 12));
+      const auto shifted = le32(static_cast<std::uint32_t>(at(plain, 4 + 152 + 4 * place) + 12));
       longer.insert(longer.end(), shifted.begin(), shifted.end());
    }
    for (int i = 0; i < 3; ++i)
@@ -194,7 +208,7 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
       const auto end = le32(static_cast<std::uint32_t>(plain.size() - 4 + 12));
       longer.insert(longer.end(), end.begin(), end.end());
    }
-   append(longer, plain, 4 + 156 + 8, plain.size());
+   append(longer, plain, 4 + 152 + 8, plain.size());
    const auto        head      = 4 + at(packed, 4 + 36);
    const auto        consensus = 4 + at(packed, 4 + 40);
    std::vector<char> other(packed.begin(), packed.begin() + 4 + 40);

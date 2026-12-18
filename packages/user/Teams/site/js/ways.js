@@ -28,7 +28,7 @@
 
     const KEYS = "Teams cannot reach your keys in this browser yet.";
     /** The kinds a failure travels with (rust/psibase_client_plugin `kind::ALL`): `kind: words`. A plugin's own failure has none. */
-    const KINDS = ["declined", "chain", "unknown-outcome", "instance-ended", "not-signed-in", "host", "needs-user", "no-place", "lost", "too-slow", "reset", "refused", "out-of-fuel", "key-replaced", "unvouch-failed", "not-allowed", "vault-locked", "vault-apart", "other-passkey"];
+    const KINDS = ["declined", "chain", "unknown-outcome", "instance-ended", "not-signed-in", "host", "needs-user", "no-place", "lost", "too-slow", "reset", "refused", "out-of-fuel", "key-replaced", "not-allowed", "vault-locked", "vault-apart", "other-passkey"];
     /** The kind and the words of a failure's message. */
     const parts = (message) => {
         const at = message.indexOf(": ");

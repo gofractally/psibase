@@ -12,7 +12,7 @@ import test from "node:test";
 import {
     producerNameRefusal, bootPackageList, chainPackages } from "../src/lib/chain-packages.ts";
 
-const pack = (name, scope, depends = []) => ({ name, version: "1.0.0", description: "", depends: depends.map((d) => ({ name: d, version: "^1.0.0" })), accounts: [], file: `${name}.psi`, sha256: "00", ...(scope ? { scope } : {}) });
+const pack = (name, scope, depends = []) => ({ name, version: "1.0.0", description: "", depends: depends.map((d) => ({ name: d, version: "^1.0.0" })), accounts: [], file: `${name}.psi`, sha256: "00", ipfs: "b", ...(scope ? { scope } : {}) });
 const index = [pack("Accounts", "network"), pack("Tokens", "network", ["Accounts"]), pack("XAdmin", "local"), pack("XHttp", "local"), pack("Old"), pack("DevDefault", "network", ["Accounts", "Tokens"])];
 const id = (name) => `${name}:1.0.0`;
 /** A resolver that gives every chosen package and what it depends on, from the index it is given; what it was given is kept. */

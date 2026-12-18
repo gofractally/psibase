@@ -90,9 +90,15 @@ secret, and the settings key) differed from device to device. The owner
 overruled that on 2026-12-10: "the passkey is what is supposed to be
 portable across devices, everything must derive from it."
 
-**What is so now.** `P = H(8, root, account)` (`passkey/account-keys.ts`
-`vaultSecretOf`; the root is `H(1, passkey secret)` as before, and a passkey
-without PRF reaches the same root through `passkey/fallback.ts` as before).
+**What is so now.** `P = H(8, root, account)`, its leading 32 bytes
+(`passkey/account-keys.ts` `vaultSecretOf`; suite 3, gofractally/psibase#2554:
+`H` is SHA-512, the root is `H(1, W)`, 64 bytes, where W is the 64-byte
+secret everything is made of: for a passkey,
+`SHA-512("psibase/vault/passkey-secret/v1\n" || answer)` of its one PRF
+answer of 32 bytes, with no network in it; a secret key typed in a passkey's
+place is W as it is, 128 hex characters; and a passkey without PRF works
+with a password of 64 random bytes that is W as it is,
+`passkey/fallback.ts`).
 P is made where the wrap key is made, while the passkey's prompt is up, and
 wiped with it: there is no prompt more than there was.
 
@@ -413,7 +419,7 @@ rules do not say the same thing. Both, with what each rests on:
 
 - **What the tree records as seen.** On Safari itself (26.3.1,
   gofractally/psibase#2376; cited in `Supervisor/ui/src/host/frame.ts`,
-  `tables.ts`, `vouches.ts`, `storage-keys.ts`, `remote.ts`): a frame of one
+  `tables.ts`, `storage-keys.ts`, `remote.ts`): a frame of one
   origin of the network under ANOTHER APP'S page had its own localStorage,
   IndexedDB, Web Locks, BroadcastChannel and SharedWorker; cookies were one
   for all apps' pages. The test kit is written to that: the vault's switch

@@ -12,8 +12,13 @@
 //!    needs are registered first (`POST /register_server` on `x-http`),
 //!    then for every package its other servers, its data files (`PUT
 //!    <path>` on the account's host), its manifest (`PUT
-//!    /manifest/<sha256>` on `x-packages`) and `POST /postinstall` on
-//!    `x-packages`.
+//!    /manifest/<handle>` on `x-packages`: the IPFS handle of the package
+//!    file, as text) and `POST /postinstall` on `x-packages`.
+//!
+//! What names a package file here is its IPFS handle
+//! (`psibase::package_handle`, the rule of the Files app), as on the
+//! chain: the node's record of what it installed holds it, and a package
+//! is installed again when the build's file has another.
 //!
 //! The host of these requests is `<service>.` followed by a zero byte: the
 //! root host an `x-http` without configuration answers to.
@@ -24,8 +29,8 @@
 use crate::handle_request::proxy_service;
 use crate::node::{Level, Node};
 use psibase::{
-    AccountNumber, Action, Checksum256, CodeByHashRow, CodeRow, DbId, HttpReply, HttpRequest,
-    HttpSocketInfo, LocalEndpoint, MethodNumber, SocketEndpoint, SocketInfo,
+    AccountNumber, Action, CodeByHashRow, CodeRow, DbId, HttpReply, HttpRequest, HttpSocketInfo,
+    LocalEndpoint, MethodNumber, PackageHandle, SocketEndpoint, SocketInfo,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::Writer;
@@ -127,7 +132,8 @@ struct PackageInfo {
 /// One package (C++ `PackagedService`), read whole.
 struct Package {
     meta: psibase::Meta,
-    sha256: Checksum256,
+    /// The IPFS handle of the package file.
+    handle: PackageHandle,
     /// account, code, info: in the order of the archive's directory
     services: Vec<(AccountNumber, Vec<u8>, psibase::ServiceInfo)>,
     /// account, path below the account, content
@@ -152,7 +158,7 @@ impl Package {
     }
 
     fn parse(bytes: &[u8]) -> Result<Package> {
-        let sha256 = psibase::sha256(bytes);
+        let handle = psibase::package_handle(bytes).to_bytes();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(text)?;
         let mut meta = None;
         let mut service_files = Vec::new();
@@ -218,7 +224,7 @@ impl Package {
         }
         Ok(Package {
             meta,
-            sha256,
+            handle,
             services,
             data,
         })
@@ -419,11 +425,12 @@ fn load_local_packages(
                 body: content.clone(),
             });
         }
-        let sha256_hex: String = package.sha256.iter().map(|b| format!("{b:02X}")).collect();
         requests.push(HttpRequest {
             host: format!("{x_packages}.{ROOT_HOST}"),
             method: "PUT".into(),
-            target: format!("/manifest/{sha256_hex}").as_str().into(),
+            target: psibase::local_manifest_path(&package.handle)
+                .as_str()
+                .into(),
             contentType: "application/json".into(),
             headers: Vec::new(),
             body: package.manifest(),
@@ -449,8 +456,8 @@ fn load_local_packages(
         body.extend_from_slice(psio::to_ijson(&package.meta.services).as_bytes());
         member("exports", false, &mut body);
         body.extend_from_slice(b"[]");
-        member("sha256", false, &mut body);
-        body.extend_from_slice(psio::to_ijson(&package.sha256).as_bytes());
+        member("handle", false, &mut body);
+        body.extend_from_slice(psio::to_ijson(&package.handle).as_bytes());
         body.push(b'}');
         requests.push(HttpRequest {
             host: format!("{x_packages}.{ROOT_HOST}"),
@@ -539,7 +546,7 @@ fn version_numbers(version: &str) -> Option<Vec<u64>> {
     version.split('.').map(|part| part.parse().ok()).collect()
 }
 
-/// Which of the build's packages (`name`, `version`, sha256 of the file)
+/// Which of the build's packages (`name`, `version`, handle of the file)
 /// are installed at this start, given what the node installed before. A
 /// package whose file is the one installed stays. Any other is installed
 /// over what is there, unless what is there has a HIGHER version: then
@@ -549,17 +556,17 @@ fn version_numbers(version: &str) -> Option<Vec<u64>> {
 /// build's is taken.
 pub fn plan_local_packages(
     before: &psibase::LocalBuildRow,
-    build: &[(&str, &str, Checksum256)],
+    build: &[(&str, &str, PackageHandle)],
     go_back: bool,
 ) -> Result<LocalPlan> {
     let mut install = Vec::new();
     let mut older = Vec::new();
-    for (name, version, sha256) in build {
+    for (name, version, handle) in build {
         let Some(was) = before.packages.iter().find(|p| p.name == *name) else {
             install.push(name.to_string());
             continue;
         };
-        if was.sha256 == *sha256 {
+        if was.handle == *handle {
             continue;
         }
         if let (Some(was_version), Some(build_version)) =
@@ -598,6 +605,14 @@ pub fn plan_local_packages(
 /// (`LocalBuildRow`): either the database is at this build's packages or
 /// it is as it was, and then the start fails and the node does not serve.
 /// A package an administrator installed beside these is not looked at.
+///
+/// A database whose record was written by a build from before the handle
+/// (a row at `earlier_local_build_key`) is refused, in words, and nothing
+/// is written to it.
+/// What the node says, and ends with, on a database whose record of the
+/// node-local packages is an earlier build's.
+const EARLIER_BUILDS_RECORD: &str = "the record of this node's local packages was written by an earlier build and cannot be read by this one: start this build on a new database (nothing was installed or removed in this one)";
+
 pub fn initialize_database(
     node: &Rc<Node>,
     packages_dir: &Path,
@@ -630,20 +645,37 @@ pub fn initialize_database(
                 .is_some())
         };
         let fresh = !installed(&bc.db)?;
-        // The packages of the build, each with the sha256 of its file.
-        let build: Vec<(PackageInfo, Vec<u8>, Checksum256)> = resolve(packages_dir, template)?
+        // The packages of the build, each with the handle of its file.
+        let build: Vec<(PackageInfo, Vec<u8>, PackageHandle)> = resolve(packages_dir, template)?
             .into_iter()
             .map(|info| {
                 let path = packages_dir.join(&info.file);
                 let bytes = std::fs::read(&path)
                     .map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
-                let sha256 = psibase::sha256(&bytes);
-                Ok((info, bytes, sha256))
+                let handle = psibase::package_handle(&bytes).to_bytes();
+                Ok((info, bytes, handle))
             })
             .collect::<Result<Vec<_>>>()?;
         // What the node installed at an earlier start. A database from
         // before the row was kept has services and no row: everything of
         // the build is then installed over what is there.
+        //
+        // A row at the key of the builds from before the handle is one of
+        // theirs (this build keeps its row elsewhere and writes nothing
+        // there). It is not read: the start is refused here, before
+        // anything is written. Installing over such a database would
+        // leave the files its packages put on their hosts with no owner
+        // (the row's list of them is how they are removed).
+        if bc
+            .db
+            .kv_get_raw(
+                DbId::NativeSubjective,
+                &psio::to_key(&psibase::earlier_local_build_key()),
+            )?
+            .is_some()
+        {
+            return Err(Error::msg(EARLIER_BUILDS_RECORD));
+        }
         let before: psibase::LocalBuildRow = if fresh {
             Default::default()
         } else {
@@ -655,7 +687,7 @@ pub fn initialize_database(
             &before,
             &build
                 .iter()
-                .map(|(info, _, sha256)| (info.name.as_str(), info.version.as_str(), *sha256))
+                .map(|(info, _, handle)| (info.name.as_str(), info.version.as_str(), *handle))
                 .collect::<Vec<_>>(),
             std::env::var_os(GO_BACK).is_some(),
         )?;
@@ -694,12 +726,18 @@ pub fn initialize_database(
                         Level::Info,
                         &match was {
                             Some(was) => format!(
-                                "The node-local package {} is brought to this build: version {} was installed, {} is the build's",
-                                package.meta.name, was.version, package.meta.version
+                                "The node-local package {} is brought to this build: version {} was installed (file {}), {} is the build's (file {})",
+                                package.meta.name,
+                                was.version,
+                                psibase::package_handle_text(&was.handle),
+                                package.meta.version,
+                                psibase::package_handle_text(&package.handle)
                             ),
                             None => format!(
-                                "The node-local package {} is installed from this build ({}): the node has no record of having installed it",
-                                package.meta.name, package.meta.version
+                                "The node-local package {} is installed from this build ({}, file {}): the node has no record of having installed it",
+                                package.meta.name,
+                                package.meta.version,
+                                psibase::package_handle_text(&package.handle)
                             ),
                         },
                     );
@@ -713,7 +751,7 @@ pub fn initialize_database(
         let after = psibase::LocalBuildRow {
             packages: build
                 .iter()
-                .map(|(info, _, sha256)| {
+                .map(|(info, _, handle)| {
                     let was = before.packages.iter().find(|p| p.name == info.name);
                     let installed_now = packages
                         .as_ref()
@@ -737,7 +775,7 @@ pub fn initialize_database(
                     psibase::LocalBuildPackage {
                         name: info.name.clone(),
                         version: info.version.clone(),
-                        sha256: *sha256,
+                        handle: *handle,
                         files,
                     }
                 })
@@ -783,7 +821,7 @@ mod tests {
                 .map(|(name, version, file)| psibase::LocalBuildPackage {
                     name: name.to_string(),
                     version: version.to_string(),
-                    sha256: [*file; 32].into(),
+                    handle: [*file; 36],
                     files: Vec::new(),
                 })
                 .collect(),
@@ -795,9 +833,9 @@ mod tests {
         build: &[(&str, &str, u8)],
         go_back: bool,
     ) -> std::result::Result<Vec<String>, String> {
-        let build: Vec<(&str, &str, Checksum256)> = build
+        let build: Vec<(&str, &str, PackageHandle)> = build
             .iter()
-            .map(|(name, version, file)| (*name, *version, [*file; 32].into()))
+            .map(|(name, version, file)| (*name, *version, [*file; 36]))
             .collect();
         plan_local_packages(&row(before), &build, go_back)
             .map(|plan| plan.install)

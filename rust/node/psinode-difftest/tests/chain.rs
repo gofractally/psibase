@@ -354,10 +354,11 @@ fn check_native_row(name: &str, db: DbId, row: &Row) -> u16 {
             assert_eq!(psio::to_key(&r.key()), *k, "{}", what);
         }
         // The node's own record of which node-local packages it brought to
-        // its build (one row, no key beyond the table and the index).
+        // its build (one row; after the table and the index its key has
+        // the byte of the record by handle).
         (DbId::NativeSubjective, LOCAL_BUILD_TABLE) => {
             let r: LocalBuildRow = round_trip(&what, v);
-            key_round_trip::<(u16, u8)>(&what, k);
+            key_round_trip::<(u16, u8, u8)>(&what, k);
             assert_eq!(psio::to_key(&r.key()), *k, "{}", what);
         }
         _ => panic!("{}: no type for this table", what),

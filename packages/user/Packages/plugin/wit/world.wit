@@ -19,7 +19,8 @@ interface types {
         accounts: list<string>,
         services: list<string>,
         exports: list<package-export>,
-        sha256: string,
+        /// The IPFS handle of the package file: its 36 bytes
+        handle: list<u8>,
         file: string,
     }
     /// Package metadata
@@ -71,10 +72,12 @@ interface types {
         new: option<list<u8>>,
     }
 
-    /// An installed package and the account that installed it
+    /// An installed package, the account that installed it, and the
+    /// IPFS handle (36 bytes) of the package file it was installed from
     record installed-package {
         meta: meta,
         owner: string,
+        handle: list<u8>,
     }
 }
 

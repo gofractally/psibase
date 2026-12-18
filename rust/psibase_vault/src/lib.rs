@@ -362,6 +362,7 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
     String::from_utf8(plain).map_err(|_| "the key's file is damaged".to_string())
 }
 
+pub mod derivation;
 pub mod roots;
 pub mod sealing;
 

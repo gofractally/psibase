@@ -104,6 +104,39 @@ impl Shown {
     }
 }
 
+/// THE CARD OF AN INVITE'S LINK: what a preview of the link shows wherever
+/// the link is pasted. It is written ONCE, here: the document's head
+/// ([`html`]) and the query that tells the inviter how their link will look
+/// (`linkCard`) both say exactly this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCard {
+    pub title: String,
+    pub description: String,
+    /// The picture's address under the invite service's own host
+    /// (`/i/<id>.png?v=<version>`); empty: no picture (no such invite).
+    pub picture: String,
+    /// What the picture measures.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Shown {
+    pub fn link_card(&self) -> LinkCard {
+        LinkCard {
+            title: self.title(),
+            description: self.description(),
+            // No picture for an id that is no invite's.
+            picture: if self.state == "unknown" {
+                String::new()
+            } else {
+                format!("/i/{}.png?v={}", self.id, self.version())
+            },
+            width: card::WIDTH,
+            height: card::HEIGHT,
+        }
+    }
+}
+
 /// Text inside an element or a quoted attribute.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -144,13 +177,13 @@ pub fn json_string(text: &str) -> String {
 /// itself begin with it.
 pub fn html(shown: &Shown, origin: &str) -> String {
     let address = format!("{origin}/i/{}", shown.id);
-    let (title, description) = (escape(&shown.title()), escape(&shown.description()));
-    // No picture for an id that is no invite's.
-    let picture = if shown.state == "unknown" {
+    let said = shown.link_card();
+    let (title, description) = (escape(&said.title), escape(&said.description));
+    let picture = if said.picture.is_empty() {
         String::new()
     } else {
-        let image = escape(&format!("{address}.png?v={}", shown.version()));
-        let alt = escape(&format!("{}. {}", shown.title(), shown.description()));
+        let image = escape(&format!("{origin}{}", said.picture));
+        let alt = escape(&format!("{}. {}", said.title, said.description));
         format!(
             r#"<meta property="og:image" content="{image}">
 <meta property="og:image:type" content="image/png">
@@ -161,8 +194,8 @@ pub fn html(shown: &Shown, origin: &str) -> String {
 <meta name="twitter:image" content="{image}">
 <meta name="twitter:image:alt" content="{alt}">
 "#,
-            w = card::WIDTH,
-            h = card::HEIGHT
+            w = said.width,
+            h = said.height
         )
     };
     let data = format!(
@@ -308,6 +341,44 @@ mod tests {
         let local = super::html(&shown("open"), "https://invite.psibase.localhost:8180");
         assert!(local.contains(r#"content="https://invite.psibase.localhost:8180/i/8f3k2a.png"#));
         assert!(!local.contains("http://invite."));
+    }
+
+    /// What the inviter is shown of their link (`linkCard`) is what the
+    /// link's document says of itself to whoever previews it.
+    #[test]
+    fn the_links_card_is_what_the_head_says() {
+        for state in ["open", "used", "expired", "cancelled", "unknown"] {
+            for from_host in [false, true] {
+                let shown = Shown {
+                    from_host,
+                    inviter: "a<b&\"c".into(),
+                    ..shown(state)
+                };
+                let origin = "https://invite.psibase.io:8443";
+                let html = html(&shown, origin);
+                let of = |property: &str| {
+                    let mark = format!(r#"<meta property="{property}" content=""#);
+                    html.split_once(&mark)
+                        .map(|(_, rest)| rest.split_once('"').unwrap().0.to_string())
+                };
+                let card = shown.link_card();
+                assert_eq!(of("og:title"), Some(escape(&card.title)), "{state}");
+                assert_eq!(
+                    of("og:description"),
+                    Some(escape(&card.description)),
+                    "{state}"
+                );
+                if state == "unknown" {
+                    assert_eq!(card.picture, "");
+                    assert_eq!(of("og:image"), None);
+                } else {
+                    assert!(card.picture.starts_with("/i/8f3k2a.png?v="), "{card:?}");
+                    assert_eq!(of("og:image"), Some(format!("{origin}{}", card.picture)));
+                    assert_eq!(of("og:image:width"), Some(card.width.to_string()));
+                    assert_eq!(of("og:image:height"), Some(card.height.to_string()));
+                }
+            }
+        }
     }
 
     #[test]

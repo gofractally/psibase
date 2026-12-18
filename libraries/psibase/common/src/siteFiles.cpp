@@ -184,6 +184,37 @@ namespace psibase::site_files
       return out;
    }
 
+   Handle handleOf(const Cid& cid)
+   {
+      Handle out{1, cid.codec, 0x12, 32};
+      std::ranges::copy(cid.digest, out.begin() + 4);
+      return out;
+   }
+
+   std::optional<Cid> cidOf(const Handle& handle)
+   {
+      if (handle[0] != 1 || (handle[1] != codecRaw && handle[1] != codecDagPb) ||
+          handle[2] != 0x12 || handle[3] != 32)
+         return std::nullopt;
+      Cid cid{.codec = handle[1]};
+      std::copy(handle.begin() + 4, handle.end(), cid.digest.begin());
+      return cid;
+   }
+
+   std::string handleToString(const Handle& handle)
+   {
+      if (auto cid = cidOf(handle))
+         return cidToString(*cid);
+      static constexpr std::string_view digits = "0123456789abcdef";
+      std::string                       out;
+      for (auto b : handle)
+      {
+         out += digits[b >> 4];
+         out += digits[b & 15];
+      }
+      return out;
+   }
+
    std::string cidToString(const Cid& cid)
    {
       static constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyz234567";
@@ -260,6 +291,11 @@ namespace psibase::site_files
       auto list          = chunksOf(bytes);
       auto [root, nodes] = buildTree(list);
       return {root, nodes.empty() ? list[0].second : nodes.back().tsize};
+   }
+
+   Handle fileHandle(std::span<const char> bytes)
+   {
+      return handleOf(fileLink(bytes).first);
    }
 
    std::vector<unsigned char> folderNode(std::span<const Entry> entries)

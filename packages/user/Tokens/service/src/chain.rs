@@ -64,11 +64,11 @@ fn block_seconds() -> u32 {
         return 0;
     };
     let time = psio::PsszView::<StatusRow>::trusted(&row).current().time();
-    let mut micros = [0u8; 8];
-    for (to, from) in micros.iter_mut().zip(time.bytes()) {
+    let mut seconds = [0u8; 4];
+    for (to, from) in seconds.iter_mut().zip(time.bytes()) {
         *to = *from;
     }
-    (i64::from_le_bytes(micros) / 1_000_000) as u32
+    u32::from_le_bytes(seconds)
 }
 
 /// The service that owns symbols and says which token each is on.

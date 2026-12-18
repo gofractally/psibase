@@ -354,7 +354,7 @@ pub mod service {
         let root = ended.tree.root();
         let leaf = range_root_leaf(block, &root);
         let hash = leaf_hash(&leaf);
-        let now = status.current.time.floor::<psio::time::Seconds>().ticks();
+        let now = psibase::seconds_of(status.current.time).ticks();
         // First in this block's tree: `events` has just emptied it.
         keep(
             block,
@@ -412,7 +412,7 @@ pub mod service {
             .unwrap()
             .current;
         let block = current.blockNum;
-        let now = current.time.floor::<psio::time::Seconds>().ticks();
+        let now = psibase::seconds_of(current.time).ticks();
 
         // The range this block is in now holds an event that is not a
         // range-root leaf: its checkpoint gets one.

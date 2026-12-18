@@ -1,6 +1,7 @@
-# The `verify-384` service (gofractally/psibase#2554): a signature key type
-# that nothing uses yet. The package is in no default set and no package
-# names it as a dependency.
+# The `verify-384` service (gofractally/psibase#2554): the verifier of P-384
+# account keys. No package names it as a dependency; the DevDefault and
+# ProdDefault sets name it (top-level CMakeLists.txt), and a chain without
+# it has no P-384 keys (auth-sig refuses them there).
 [package]
 name = "verify-p384-pkg"
 description = "Verifies signatures made with secp384r1 (P-384) keys"

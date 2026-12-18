@@ -42,6 +42,7 @@ pub mod card;
 pub mod command;
 pub mod envelope;
 pub mod host;
+pub mod live;
 mod macros;
 pub mod message;
 pub mod message_calls;
@@ -71,6 +72,16 @@ pub use envelope::Envelope;
 /// "no such method", which the asker handles), a new failure kind is one
 /// more word. `Frame::hits` was added that way.
 pub const CONTRACT: u32 = 1;
+/// The contract of a module that answers a request more than once, or is
+/// answered so by another module (`export!` with `contract: 2`): everything
+/// of [`CONTRACT`], and
+/// - [`rt::next`]: one more answer to the request a task is serving;
+/// - a notification `cancel` from the host, whose body is the number of a
+///   request the module is serving: its asker let go of it. The runtime
+///   drops the tasks that serve it ([`live::withdrawn`]).
+/// A client carries a stream only from a module of this contract and only
+/// to one; a module of [`CONTRACT`] is run as before.
+pub const CONTRACT_STREAMS: u32 = 2;
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
 pub use table::{Batch, Row, Table};
@@ -142,12 +153,6 @@ pub mod kind {
     /// leads the user to sign in again; a view need only say it.
     pub const KEY_REPLACED: &str = "key-replaced";
 
-    /// A plugin took a standing permission back (its row is gone: nothing
-    /// can be done under it any more) but could not have the host forget
-    /// its note of it ([`crate::host::unvouch`]). Not "could not remove":
-    /// the removal stands. Saying the same command again tells the host
-    /// again, and succeeds when the host has heard.
-    pub const UNVOUCH_FAILED: &str = "unvouch-failed";
     /// A request to a host outside the network was refused because that
     /// host is not on the user's list for this app and plugin
     /// ([`crate::host::outside`]). The text names the app, the plugin and
@@ -182,7 +187,6 @@ pub mod kind {
         REFUSED,
         KEY_REPLACED,
         OUT_OF_FUEL,
-        UNVOUCH_FAILED,
         NOT_ALLOWED,
         VAULT_LOCKED,
         VAULT_APART,
@@ -281,9 +285,9 @@ impl From<psio::pssz::PsszError> for Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-// (What follows was added after the rest of this file and is kept BELOW it
-// on purpose: nothing above moved, so a module that does not use it is
-// built to the same bytes as before.)
+// (What follows was added after the rest of this file and is kept below
+// it. A module that does not use it behaves as it did; the bytes it is
+// built to may differ from an earlier build's.)
 
 /// The first word of the text of the refusal a module gets when the user
 /// would have to be asked and NOBODY IS THERE TO ASK (a host with no
@@ -313,9 +317,9 @@ impl Error {
     /// nothing declined and uses nothing up; what it was about to ask stays
     /// to be asked.
     ///
-    /// (`inline`, and [`no_terminal`] generic, so that this crate itself is
-    /// compiled to exactly what it was before they were added: a module
-    /// that uses neither is built to the same bytes.)
+    /// (`inline`, and [`no_terminal`] generic: each is built only into a
+    /// module that uses it. A module that uses neither behaves as it did;
+    /// the bytes it is built to may differ from an earlier build's.)
     #[inline]
     pub fn is_no_terminal(&self) -> bool {
         self.kind() == kind::NEEDS_USER

@@ -17,7 +17,10 @@ export interface PackageMeta {
 
 export interface PackageInfo extends PackageMeta {
     file: string;
+    /** The SHA-256 of the file: a check of a download, and nothing else. */
     sha256: string;
+    /** The IPFS handle of the file, as text: what names the file. */
+    ipfs: string;
     scope?: string;
 }
 
@@ -73,6 +76,7 @@ export const PackageInfoSchema = z.object({
     file: z.string(),
     name: z.string(),
     sha256: z.string(),
+    ipfs: z.string(),
     version: z.string(),
     scope: z.string().optional(),
 });

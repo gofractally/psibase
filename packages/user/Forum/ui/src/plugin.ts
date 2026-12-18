@@ -212,6 +212,12 @@ export type Methods = {
     staff_log: Read<{ community: number; page: Page }, Connection<LogEntry>>;
     person: Read<{ account: string }, Person>;
 
+    /**
+     * Each text as HTML this page may put into its document: read and cleaned in the plugin, in the order asked.
+     * `topic_link`: the address in Home of the topic's posts; `authors`: who wrote each post of it the page has.
+     */
+    render: Read<{ texts: { text: string; mentions: string[] }[]; topic_link: string; authors: { number: number; author: string }[] }, string[]>;
+
     // on the device: no transaction
     mark_read: Read<OnPost, null>;
     mark_seen: Read<{ community: number }, null>;

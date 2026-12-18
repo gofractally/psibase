@@ -233,7 +233,7 @@ namespace psibase
    PackagedService::PackagedService(std::vector<char> buf)
        : buf(std::move(buf)),
          archive(this->buf),
-         sha256(psibase::sha256(this->buf.data(), this->buf.size()))
+         handle(site_files::fileHandle(this->buf))
    {
       std::map<AccountNumber, FileHeader>               info_files;
       std::vector<std::pair<AccountNumber, FileHeader>> service_files;
@@ -576,7 +576,7 @@ namespace psibase
    void PackagedService::commitInstall(std::vector<Action>& actions, AccountNumber sender) const
    {
       actions.push_back(transactor<Packages>{sender, Packages::service}.postinstall(
-          meta, gzip(std::move(manifest()))));
+          meta, handle, gzip(std::move(manifest()))));
    }
 
    const ServiceSchema* PackageSchemas::operator()(AccountNumber service) const

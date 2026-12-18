@@ -259,6 +259,15 @@ fn micros_since_epoch(t: SystemTime) -> i64 {
 }
 
 /// C++ `floor2`: round toward negative infinity to a multiple of `d`.
+/// The time of a block started at `micros` (a boundary of the block
+/// interval, whole seconds). A start that 32 bits of seconds cannot hold
+/// becomes the one time no block may have, so that the start is refused
+/// with the words of that rule and nothing is cut to fit.
+fn block_time_at(micros: i64) -> psibase::BlockTime {
+    psibase::block_time_from_seconds(micros.div_euclid(1_000_000))
+        .unwrap_or(psibase::BlockTime::from_ticks(u32::MAX))
+}
+
 fn floor2(micros: i64, d: i64) -> i64 {
     let mut rem = micros % d;
     if rem < 0 {
@@ -595,14 +604,14 @@ impl Node {
         // The next block production time is the later of:
         // - The last block interval boundary before the current time
         // - The head block time + the block interval
-        let head_time = floor2(self.chain.get_head().time.ticks(), 1_000_000);
+        let head_time = psinode_native::block_context::block_micros(self.chain.get_head().time);
         let now = micros_since_epoch(crate::clock::system_now());
         let block_start = (head_time + interval).max(floor2(now, interval));
         self.production.block_timer =
             Some(UNIX_EPOCH + Duration::from_micros((block_start + interval).max(0) as u64));
         let commit_index = self.chain.commit_index();
         if let Err(e) = self.chain.start_block(
-            psibase::BlockTime::from_ticks(block_start),
+            block_time_at(block_start),
             self.self_,
             self.current_term,
             commit_index,
@@ -834,7 +843,7 @@ impl Node {
         let commit_index = self.chain.commit_index();
         self.chain
             .start_block(
-                psibase::BlockTime::from_ticks(block_start),
+                block_time_at(block_start),
                 self.self_,
                 self.current_term,
                 commit_index,
@@ -1373,6 +1382,22 @@ impl crate::node::Node {
     }
 }
 
+/// Whether the node can make and hold a key for `service`'s claims
+/// (`POST /native/admin/keys`): a verify service of a 256-bit curve. P-384
+/// is an account key type, but the node's prover does not sign with it yet,
+/// so a producer's key stays secp256k1 or P-256 and is refused here by
+/// name, before a key that could sign nothing is made
+/// (gofractally/psibase#2554).
+fn new_key_service_supported(service: psibase::AccountNumber) -> Result<(), String> {
+    match psibase::verified_key_type(service) {
+        Some(psibase::KeyType::Secp256k1 | psibase::KeyType::Secp256r1) => Ok(()),
+        Some(psibase::KeyType::Secp384r1) => Err(format!(
+            "The node does not sign with P-384 keys yet: {service} cannot verify for a producer's key"
+        )),
+        None => Err(format!("Not implemented for native signing: {service}")),
+    }
+}
+
 /// C++ `NewKeyRequest`.
 #[derive(Debug, Clone, Default, psio::JsonText)]
 #[allow(non_snake_case)]
@@ -1550,12 +1575,7 @@ pub fn install_native_endpoints(
         use psinode_prover::Prover;
         let text = std::str::from_utf8(&json).map_err(|e| e.to_string())?;
         let key: NewKeyRequest = psio::from_ijson(text).map_err(|e| e.to_string())?;
-        if psibase::verified_key_type(key.service).is_none() {
-            return Err(format!(
-                "Not implemented for native signing: {}",
-                key.service
-            ));
-        }
+        new_key_service_supported(key.service)?;
         if key.device.as_ref().is_some_and(|d| !d.is_empty()) {
             // (C++: `getPKCS11Slot(*key.device)`; this node loads no module.)
             return Err("Device locked".to_string());
@@ -1669,6 +1689,28 @@ mod unrouted_tests {
         assert_eq!(
             unrouted.note(&[], &[b, c], 2, at(70_000)),
             Some((vec![b, c], 3))
+        );
+    }
+}
+
+#[cfg(test)]
+mod new_key_tests {
+    use super::new_key_service_supported;
+
+    /// A producer's key is made for a verifier of a 256-bit curve only:
+    /// P-384 is refused by name, anything else as before.
+    #[test]
+    fn the_node_makes_keys_for_256_bit_verifiers_only() {
+        for service in [psibase::VERIFY_K1, psibase::VERIFY_R1, psibase::VERIFY_BR1] {
+            assert_eq!(new_key_service_supported(service), Ok(()));
+        }
+        assert_eq!(
+            new_key_service_supported(psibase::VERIFY_384),
+            Err("The node does not sign with P-384 keys yet: verify-384 cannot verify for a producer's key".to_string())
+        );
+        assert_eq!(
+            new_key_service_supported(psibase::VERIFY_BLS),
+            Err("Not implemented for native signing: verify-bls".to_string())
         );
     }
 }

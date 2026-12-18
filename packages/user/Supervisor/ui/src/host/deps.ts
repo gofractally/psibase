@@ -13,7 +13,6 @@ import { createPql } from "./pql";
 import { refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
-import { idbVouches, memoryVouches } from "./vouches";
 import { idbOutside, memoryOutside } from "./outside-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
@@ -179,8 +178,6 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             connect: () => new WebSocket(env.sibling("x-events", "/subscribe").replace(/^http/, "ws")) as any,
         },
         tables,
-        // (No IndexedDB: nothing is vouched in this context, and nothing under a standing permission is signed.)
-        vouches: typeof indexedDB !== "undefined" ? idbVouches(indexedDB) : memoryVouches(),
         subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
         // (No IndexedDB: no host is on the list in this context, and none is contacted.)
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),

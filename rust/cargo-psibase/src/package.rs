@@ -2,12 +2,11 @@ use crate::{build, build_plugins, Args, AsyncJobServer, PackageArtifact};
 use anyhow::anyhow;
 use cargo_metadata::{Metadata, Node, Package, PackageId};
 use psibase::{
-    AccountNumber, Checksum256, Meta, PackageExport, PackageInfo, PackageRef, PackagedService,
+    AccountNumber, Meta, PackageExport, PackageIndexEntry, PackageRef, PackagedService,
     PrettyAction, ServiceInfo, ServiceSchema,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Seek, Write};
@@ -246,8 +245,12 @@ fn add_files<'a>(
     if src.is_file() {
         out.push((service, dest.to_string(), src.to_path_buf()));
     } else if src.is_dir() {
-        for entry in src.read_dir()? {
-            let entry = entry?;
+        // In the order of the names, not the order the file system gives
+        // them in: the archive's bytes, and so the package's handle, must
+        // not depend on where it was built.
+        let mut entries = src.read_dir()?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
             add_files(
                 service,
                 &entry.path(),
@@ -521,7 +524,7 @@ impl<'a> PackageBuilder<'a> {
         args: &Args,
         metadata: &MetadataIndex<'_>,
         root: &PackageId,
-    ) -> Result<PackageInfo, anyhow::Error> {
+    ) -> Result<PackageIndexEntry, anyhow::Error> {
         let PackageBuilder {
             service_crates,
             plugin_crates: _,
@@ -721,11 +724,13 @@ impl<'a> PackageBuilder<'a> {
         } else {
             File::open(out_path)?
         };
-        // Calculate the package checksum
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut file, &mut hasher)?;
-        let hash: [u8; 32] = hasher.finalize().into();
-        Ok(meta.info(Checksum256::from(hash), package_name.clone() + ".psi"))
+        // The entry of a package index for the file: its IPFS handle (what
+        // names it) and its SHA-256 (the check of a download).
+        Ok(PackageIndexEntry::of_file(
+            &meta,
+            package_name.clone() + ".psi",
+            &mut file,
+        )?)
     }
 }
 
@@ -822,7 +827,7 @@ pub async fn build_packages(
     args: &Args,
     metadata: &MetadataIndex<'_>,
     roots: &[&PackageId],
-) -> Result<Vec<PackageInfo>, anyhow::Error> {
+) -> Result<Vec<PackageIndexEntry>, anyhow::Error> {
     let mut result = Vec::new();
     for root in roots {
         result.extend(
@@ -839,7 +844,7 @@ async fn build_packages_together(
     args: &Args,
     metadata: &MetadataIndex<'_>,
     roots: &[&PackageId],
-) -> Result<Vec<PackageInfo>, anyhow::Error> {
+) -> Result<Vec<PackageIndexEntry>, anyhow::Error> {
     let mut builders = Vec::new();
     let mut all_crates = HashSet::new();
 
@@ -930,6 +935,26 @@ async fn build_packages_together(
 
 #[cfg(test)]
 mod tests {
+
+    // A folder's files are listed in the order of their names at every
+    // depth, whatever order they were made in.
+    #[test]
+    fn data_files_are_listed_in_the_order_of_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("site");
+        for name in ["z.txt", "b/2", "a.txt", "b/10", "Q", "b/1", "c/x/y", "aa"] {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, name).unwrap();
+        }
+        let mut out = Vec::new();
+        super::add_files(psibase::AccountNumber::new(0), &root, "", &mut out).unwrap();
+        let names: Vec<&str> = out.iter().map(|(_, dest, _)| dest.as_str()).collect();
+        assert_eq!(
+            names,
+            ["/Q", "/a.txt", "/aa", "/b/1", "/b/10", "/b/2", "/c/x/y", "/z.txt"]
+        );
+    }
 
     // A `_csp-paths` key that names no file of the site stops the package
     // being built; one that names a file, a folder or a compressed file does not.

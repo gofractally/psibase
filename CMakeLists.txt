@@ -650,10 +650,41 @@ ExternalProject_Add(SupervisorWasm
     INSTALL_COMMAND     ""
 )
 
+# The signer module of the verify-384 key type (gofractally/psibase#2554):
+# `signer.wasm`, the one program that makes a P-384 public key and proof, in
+# a browser's Vault and on the command line. A crate with a workspace and a
+# lock file of its own (it has no import, and nothing of the system
+# workspace may reach it); the module is put where its package takes it
+# from, packages/system/VerifyP384/signer/dist/signer.wasm.
+set(VERIFY_P384_SIGNER_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/signer)
+set(VERIFY_P384_SIGNER_WASM ${VERIFY_P384_SIGNER_SOURCE}/dist/signer.wasm)
+set(VERIFY_P384_SIGNER_VECTORS ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing/signer-vectors.json)
+set(VERIFY_P384_SIGNER_SHARE ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/signers/verify-384)
+ExternalProject_Add(VerifyP384Signer
+    SOURCE_DIR          ${VERIFY_P384_SIGNER_SOURCE}
+    DEPENDS             cargo-psibase
+    CONFIGURE_COMMAND   ""
+    # Built by `cargo psibase module`, as a service is built: the module is
+    # published, and it is then the same file whatever directory or machine
+    # builds it (with the same compiler), with no path of this machine in it.
+    BUILD_COMMAND       ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer module --target wasm32-unknown-unknown -- --locked
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${VERIFY_P384_SIGNER_SOURCE}/dist
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer/wasm32-unknown-unknown/release/verify_p384_signer.wasm ${VERIFY_P384_SIGNER_WASM}
+    # And with the tools: the `psibase` program uses a P-384 key FILE through
+    # the module in its share directory, after checking it against the
+    # vectors beside it (rust/psibase_signer, `shipped`).
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${VERIFY_P384_SIGNER_SHARE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${VERIFY_P384_SIGNER_WASM} ${VERIFY_P384_SIGNER_SHARE}/signer.wasm
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${VERIFY_P384_SIGNER_VECTORS} ${VERIFY_P384_SIGNER_SHARE}/signer-vectors.json
+    BUILD_BYPRODUCTS    ${VERIFY_P384_SIGNER_WASM} ${VERIFY_P384_SIGNER_SHARE}/signer.wasm ${VERIFY_P384_SIGNER_SHARE}/signer-vectors.json
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -691,7 +722,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail)
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -834,6 +865,23 @@ include(GNUInstallDirs)
 # where their packages take them from (ROLES_UI_*).
 include(packages/system/MultiAuth/ui/roles-ui.cmake)
 
+# auth-delg's `/client/client-plugin.wasm` (packages/system/AuthDelegate/client-plugin: an account owned by the
+# person in use, for Home's "New account"). No chain crate in it, so a plain wasm32-unknown-unknown module of
+# packages/user's workspace, put where the AuthDelegate package takes it from.
+set(AUTH_DELG_CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/client-plugin/dist/client/client-plugin.wasm)
+ExternalProject_Add(AuthDelegateClientPlugin
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p auth-delg-client-plugin
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/client-plugin/dist/client
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_delg_client_plugin.wasm ${AUTH_DELG_CLIENT_PLUGIN_FILE}
+    BUILD_BYPRODUCTS    ${AUTH_DELG_CLIENT_PLUGIN_FILE}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+# (One cargo at a time in packages/user's target directory.)
+add_dependencies(AuthDelegateClientPlugin UnionVoteUi)
+
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
 
@@ -900,7 +948,16 @@ psibase_package(
     SERVICE accounts
         SITE ${Plugins_OUTPUT_FILE_accounts} /plugin.wasm
         SITE ${Plugins_OUTPUT_FILE_accounts_query} /query.wasm
-    DEPENDS ${Plugins_DEP}
+        # accounts' client plugin (packages/system/Accounts/client-plugin): the front of setcode. It builds
+        # setcode's `setCode` and asks the person which apps may have it added (one of `ClientPlugins`).
+        SITE ${ClientPlugin_FILE_accounts} /client/client-plugin.wasm
+        # The account's page (accounts.<network>/, packages/system/Accounts/ui: a view of the client plugin) and
+        # its terminal view (packages/system/Accounts/cli-view, one of `ClientPlugins`), kept in Files with the
+        # rest of the site. The page's policy is a file of the folder (site-settings/_csp).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/ui/dist/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/client-plugin/dist/cli/cli.wasm /cli/cli.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/site-settings/_csp /_csp
+    DEPENDS ${Plugins_DEP} ${Accounts_js_DEP} ClientPlugins
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
@@ -1387,14 +1444,19 @@ cargo_psibase_package(
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
 
-# More signature key types (gofractally/psibase#2554), verify services only:
-# nothing names these packages as a dependency, and they are in no default
-# set and not in the package index.
+# More signature key types (gofractally/psibase#2554). P-384 is an account
+# key type (psibase/verifier.hpp) that a chain has only if it installs this
+# package: no package names it as a dependency, so the Minimal set is
+# without it, and the DevDefault and ProdDefault sets name it themselves, as
+# the example of a key type added to a chain. auth-sig refuses a P-384 key
+# on a chain that has no verify-384.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyP384.psi
     PATH packages/system/VerifyP384
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
+# The next two are verify services only: nothing names these packages as a
+# dependency, and they are in no default set and not in the package index.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyFalcon.psi
     PATH packages/system/VerifyFalcon
@@ -1429,8 +1491,9 @@ psibase_package(
 )
 
 # The verifier services. psibase/verifier.hpp says which of them a key may
-# use. auth-sig depends on all of them, so that an account can choose any
-# verifier allowed for its key.
+# use. auth-sig depends on those of the two 256-bit curves, so that an
+# account can choose any verifier allowed for such a key. (VerifyP384 is
+# not one of its dependencies: above.)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyK1.psi
     NAME VerifyK1
@@ -1567,11 +1630,12 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthDelegate.psi
     NAME AuthDelegate
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Auth service that delegates authorization to another account"
+    DESCRIPTION "Auth service that delegates authorization to another account. The owned-account role pieces are an example of how an auth service joins the role system; they are not meant for everyday use."
     SERVICE auth-delg
         SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
+        SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm
         EXPORT auth-delegate
-    DEPENDS ${Plugins_DEP}
+    DEPENDS ${Plugins_DEP} AuthDelegateClientPlugin
     PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2400,10 +2464,11 @@ psibase_package(
     # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
+    # VerifyP384: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum
+                    Chat Teams Mail Forum VerifyP384
 )
 
 psibase_package(
@@ -2429,11 +2494,15 @@ psibase_package(
     # the four declare (Accounts AppStore CommonApi Contacts Home Host
     # HttpServer Ipfs KeyRoots Profiles Supervisor Transact) is in this set
     # already.
+    # VerifyP384 (P-384 account keys, gofractally/psibase#2554) is named here
+    # and in DevDefault and by no package: it shows how a chain takes one
+    # more key type. A chain without it (Minimal, PrivDefault) has no
+    # verify-384, and auth-sig refuses a P-384 key there.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum
+                    Chat Teams Mail Forum VerifyP384
 )
 
 psibase_package(
@@ -2490,7 +2559,10 @@ psibase_package(
 )
 
 function(write_package_index target dir reserve)
-    set(deps ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh)
+    # The index states each file's IPFS handle, which the command line
+    # computes (`psibase files id`): the one rule, not a second one here.
+    set(psibase-cli ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase)
+    set(deps ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh rust ${psibase-cli})
     set(package-files)
     foreach(service IN LISTS ARGN)
         list(APPEND deps ${service} ${dir}/${service}.psi)
@@ -2507,7 +2579,7 @@ function(write_package_index target dir reserve)
         OUTPUT ${dir}/index.json
         DEPENDS ${deps}
         ${extra-commands}
-        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh ${CMAKE_COMMAND} ${dir} ${ARGN} ${extra-packages} >${dir}/index.json
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/make_package_index.sh ${CMAKE_COMMAND} ${psibase-cli} ${dir} ${ARGN} ${extra-packages} >${dir}/index.json
     )
     add_custom_target(${target} ALL DEPENDS ${dir}/index.json)
 endfunction()
@@ -2515,7 +2587,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2608,6 +2680,7 @@ install(
           ${SERVICE_DIR}/VerifyBls.psi
           ${SERVICE_DIR}/VerifyBr1.psi
           ${SERVICE_DIR}/VerifyK1.psi
+          ${SERVICE_DIR}/VerifyP384.psi
           ${SERVICE_DIR}/VerifyR1.psi
           ${SERVICE_DIR}/VirtualServer.psi
           ${SERVICE_DIR}/WebCrypto.psi
@@ -2917,6 +2990,8 @@ ExternalProject_Add(
     INSTALL_COMMAND ""
 )
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase TYPE BIN COMPONENT Client)
+install(FILES ${VERIFY_P384_SIGNER_SHARE}/signer.wasm ${VERIFY_P384_SIGNER_SHARE}/signer-vectors.json
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/signers/verify-384 COMPONENT Client)
 
 option(BUILD_EXAMPLES "Build examples" ON)
 if(BUILD_EXAMPLES)

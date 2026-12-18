@@ -95,7 +95,7 @@ describe("the bar's account button", () => {
 describe("the Roles section and who pays", () => {
     it("a row says how the account is reached, the level and what waits", () => {
         expect(roleRowWords({ name: "Acme Treasury", level: "approve", public: false, owned: false }, "", 2)).toEqual({ name: "Acme Treasury", small: "as yourself", level: "Approve", waits: "2 waiting" });
-        expect(roleRowWords({ name: "Payroll", level: "approve", public: false, owned: true, via: "acme-treasury" }, "Acme Treasury", 0)).toEqual({ name: "Payroll", small: "Owned by Acme Treasury", level: "Approve", waits: "" });
+        expect(roleRowWords({ name: "Payroll", level: "approve", public: false, owned: true, via: "acme-treasury" }, "Acme Treasury", 0)).toEqual({ name: "Payroll", small: "Owned by Acme Treasury", level: "", waits: "" });
         expect(roleRowWords({ name: "psibase-news", level: "view", public: true, owned: false }, "", 0).small).toBe("Public");
     });
     it("ready to send is said beside waiting", () => {

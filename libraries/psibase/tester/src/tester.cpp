@@ -253,7 +253,7 @@ namespace
          requests.push_back(HttpRequest{
              .host        = XPackages::service.str() + "." + rootHost,
              .method      = "PUT",
-             .target      = "/manifest/" + psio::to_hex(package.sha256.begin(), package.sha256.end()),
+             .target      = "/manifest/" + site_files::handleToString(package.handle),
              .contentType = "application/json",
              .body        = package.manifest(),
          });
@@ -271,7 +271,7 @@ namespace
                  .depends     = package.meta.depends,
                  .accounts    = package.meta.accounts,
                  .services    = package.meta.services,
-                 .sha256      = package.sha256,
+                 .handle      = package.handle,
              },
              postinstall.body);
          requests.push_back(std::move(postinstall));
@@ -319,10 +319,10 @@ namespace
       expect(tester::runAction(self.nativeHandle(), RunMode::rpc, true, xhttp.startSession()));
    }
 
-   psibase::SignedTransaction makeStartBlock(psibase::TimePointUSec expiration)
+   psibase::SignedTransaction makeStartBlock(psibase::TimePointSec expiration)
    {
       return {.transaction{{
-          .tapos   = {.expiration = std::chrono::ceil<psibase::Seconds>(expiration)},
+          .tapos   = {.expiration = expiration},
           .actions = {{
               .sender  = {},
               .service = psibase::transactionServiceNum,
@@ -423,16 +423,29 @@ void psibase::TestChain::startBlock(int64_t skip_miliseconds)
 {
    if (producing)
       finishBlock();
-   auto time = status ? status->head->header.time : TimePointSec{};
-   startBlock(time + MicroSeconds{(1000 + skip_miliseconds) * 1000});
+   // The skip is in milliseconds, as it always was, and is a whole number
+   // of seconds: a block's time has no part of a second (issues 2580, 2581).
+   // A part is refused here, with the rule's text, and not rounded.
+   check(skip_miliseconds % 1000 == 0, "a block's time must be a whole number of seconds");
+   auto time = status ? status->head->header.time : BlockTime{};
+   startBlock(blockTimeFromSeconds(secondsOf(time) + 1 + skip_miliseconds / 1000));
 }
 
 void psibase::TestChain::startBlock(std::string_view time)
 {
+   // Read in microseconds, so that a part of a second is refused with the
+   // rule's own text (and not as a text that is no time at all).
    auto tp = psio::from_rfc3339<TimePointUSec>(time);
    if (!tp)
       abortMessage("bad time");
-   startBlock(*tp);
+   auto us = tp->time_since_epoch().count();
+   check(us % 1'000'000 == 0, "a block's time must be a whole number of seconds");
+   startBlock(blockTimeFromSeconds(us / 1'000'000));
+}
+
+void psibase::TestChain::startBlock(TimePointSec tp)
+{
+   startBlock(blockTimeFrom(tp));
 }
 
 void psibase::TestChain::startBlock(BlockTime tp)
@@ -460,19 +473,23 @@ void psibase::TestChain::startBlock(BlockTime tp)
    auto commitNum = status ? status->head.value().header.blockNum : 0;
 
    // Guarantee that there is a recent block for fillTapos to use.
-   if (status && status->head->header.time + Seconds(1) < tp)
+   // (sums and differences of block times in 64 bits: the type's own are
+   // unsigned)
+   const std::int64_t seconds = secondsOf(tp);
+   if (status && secondsOf(status->head->header.time) + 1 < seconds)
    {
-      tester::raw::startBlock(id, (tp - Seconds(1)).time_since_epoch().count(), producer.value,
-                              term, commitNum);
-      expect(tester::pushTransaction(id, makeStartBlock(tp)));
+      tester::raw::startBlock(id, static_cast<std::uint32_t>(seconds - 1), producer.value, term,
+                              commitNum);
+      expect(tester::pushTransaction(id, makeStartBlock(TimePointSec{Seconds{seconds}})));
       finishBlock();
       commitNum = status->head.value().header.blockNum;
    }
-   tester::raw::startBlock(id, tp.time_since_epoch().count(), producer.value, term, commitNum);
+   tester::raw::startBlock(id, static_cast<std::uint32_t>(seconds), producer.value, term,
+                           commitNum);
    status = kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
    if (status && status->head)
    {
-      expect(tester::pushTransaction(id, makeStartBlock(tp + Seconds(1))));
+      expect(tester::pushTransaction(id, makeStartBlock(TimePointSec{Seconds{seconds + 1}})));
    }
    producing = true;
 }
@@ -745,8 +762,8 @@ void psibase::TestChain::pushBlock(const SignedBlock& block)
 {
    auto& header = block.block.header;
    tester::raw::getFork(id, block.block.header.previous);
-   tester::raw::startBlock(id, header.time.time_since_epoch().count(), header.producer.value,
-                           header.term, header.commitNum);
+   tester::raw::startBlock(id, static_cast<std::uint32_t>(secondsOf(header.time)),
+                           header.producer.value, header.term, header.commitNum);
    status    = kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
    producing = true;
    for (std::size_t i = 0; i < block.block.transactions.size(); ++i)

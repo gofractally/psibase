@@ -16,6 +16,7 @@
 //      the next transaction carries the row.
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
 import { launch, newDevice, signUp, openApp, dockAccount, testName, originOf, sleep, until } from "./walk-lib.mjs";
+import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -175,8 +176,9 @@ try {
 
     // 6. Remove holds; Publish again lifts it.
     const press = async (device, state) => {
-        await device.page.evaluate(() => document.getElementById("me")?.click());
-        const row = device.page.locator(`[data-key-row="notes-x"][data-key-state="${state}"]`);
+        // (The published keys are in the dock's Settings > Published keys.)
+        await openSettingsAt(device.page, "keys");
+        const row = device.page.locator(`#settings [data-key-row="notes-x"][data-key-state="${state}"]`);
         await until(`the row (${state})`, () => row.isVisible(), 30000);
         await row.click();
     };
@@ -186,7 +188,7 @@ try {
             const said = await A.page.evaluate(() => window.__home?.keyRows ?? null);
             return said && !said.busy && JSON.stringify(said.rows) === JSON.stringify([{ app: "notes-x", kind: 0 }]) ? said : said?.said ? (() => { throw new Error(said.said); })() : undefined;
         }, 60000);
-        await A.page.keyboard.press("Escape").catch(() => undefined);
+        await leaveSettings(A.page);
         return JSON.stringify(list.rows);
     });
     await step(`notes-x is told "removed", and ${alice}'s next transaction there carries NO row`, async () => {
@@ -214,7 +216,7 @@ try {
             const said = await A.page.evaluate(() => window.__home?.keyRows ?? null);
             return said && !said.busy && (said.rows ?? []).length === 0;
         }, 30000);
-        await A.page.keyboard.press("Escape").catch(() => undefined);
+        await leaveSettings(A.page);
         const said = await published(A, "notes-x");
         ax = said.frame;
         if (said.published !== "1") throw new Error(`published ${said.published}`);

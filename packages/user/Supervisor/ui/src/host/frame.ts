@@ -43,7 +43,7 @@
 // behind `transact`, and a client plugin's transaction is handed to it
 // (`legacy.submit`). The host never sees a key. (The design's vault, its
 // own origin running vault.wasm, replaces this; it is not built.)
-import { type WireAction, actionsOf, isAccount, saidOf } from "./roles-wire";
+import { type WireAction, actionsOf, isAccount, saidOf, whyNotCounted, whyNotTheDocks } from "./roles-wire";
 import {
     CLIENT_PLUGIN_MESSAGE,
     type ClientPluginRequest,
@@ -133,6 +133,8 @@ export type Legacy = {
     rolesSend?(origin: string, person: string, account: string, actions: WireAction[]): Promise<void>;
     /** What an action says, by the plugin of the service that owns it; undefined: it has no line for it. */
     rolesRender?(origin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined>;
+    /** Whether `account` keeps an action waiting, by its own auth plugin's `working-on`; undefined: it could not be asked. */
+    rolesWorking?(origin: string, account: string, action: WireAction): Promise<{ service: string; state: string; headline: string; link: string | null } | undefined>;
     /** The level `person` has in `account`, by that account's own auth plugin, asked now (./acting.ts `mayBeTold`). */
     rolesLevel?(origin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined>;
     /** The auth service of an account, as the chain says it now. */
@@ -237,7 +239,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
-        await checkSubmit(transaction, page, user, await chainIdPromise, await stores(origin, user), shell);
+        await checkSubmit(transaction, page, user, await stores(origin, user), shell);
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
@@ -261,8 +263,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ idbVouches }, { readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
-            import("./vouches"),
+        const [{ readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
             import("./consent"),
             import("./verifiers"),
             import("./tables"),
@@ -292,7 +293,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 // legacy key store; another app's session cannot be established, and is not assumed.
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
-            vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
             // The vault's frame beside this one, asked again here: nothing of what the host compared is taken over.
             ownKeys: async (u, app) => {
                 const door = legacy.appKeys;
@@ -499,6 +499,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
                 },
                 event.origin,
+                // (A live query's answer is bytes: handed over to the page's window, not copied.)
+                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : [],
             );
         if (request.action === "open") {
             if (pages.has(key)) return;
@@ -682,24 +684,29 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // (Said back: the services that are a rung's own, so that the dock answers the same for a legacy page.)
             return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, stack: [...acting.stack], auth: [...acting.auth] } : null });
         }
-        if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render") {
+        if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render" || request.action === "roles-working") {
             // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and
             // the sending of what the bottom layer signs. TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it
             // is signed in as.
             const fail = (message: string) => post({ kind: "roles", id: request.id, ok: false, message: message.slice(0, 300) });
             const user = page.host ? page.user : undefined;
-            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true) return fail("only the dock unwinds a send");
-            if (!user || request.as !== user) return fail("this page is not signed in as that account");
+            // (WHO MAY ASK, for all four: ./roles-wire.ts `whyNotTheDocks`.)
+            const notTheDocks = whyNotTheDocks(DOCK_APP, { app, channel: page.channel, user }, request.as);
+            if (notTheDocks || !user) return fail(notTheDocks ?? "this page is not signed in as that account");
             const actions = actionsOf(request.actions);
             if (!isAccount(request.account) || !actions) return fail("not a send the host can read");
             const account = request.account;
             // (`roles-render`: one action, described by the plugin of the service that owns it, for a layer's ask page.)
-            if (request.action === "roles-render" && actions.length !== 1) return fail("one action is described at a time");
+            // (`roles-working`: one action, asked of the auth plugin of `account`, after a send: does it keep it waiting.)
+            const miscounted = whyNotCounted(request.action, actions.length);
+            if (miscounted) return fail(miscounted);
             const doing =
                 request.action === "roles-wrap"
                     ? legacy.rolesWrap?.(page.origin, account, isAccount(request.parent) ? request.parent : undefined, actions, saidOf(request.said))
                     : request.action === "roles-render"
                       ? legacy.rolesRender?.(page.origin, actions[0]).then((said) => said ?? null)
+                      : request.action === "roles-working"
+                        ? legacy.rolesWorking?.(page.origin, account, actions[0]).then((said) => said ?? null)
                       : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
             if (!doing) return fail("this frame does not unwind sends");
             const said = await doing.then(
@@ -717,6 +724,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const found = user && legacy.preferences ? await legacy.preferences(user, tokenOf(page.origin, user)).catch(() => undefined) : undefined;
             if (page.closed || page.user !== user) return;
             return post(found ? { kind: "user-preferences", id: request.id, ok: true, preferences: found } : { kind: "user-preferences", id: request.id, ok: false });
+        }
+        if (request.action === "live") {
+            // A LIVE QUERY ON THE PAGE'S OWN APP'S PLUGIN: which app is this frame's word (the channel it made from
+            // the origin that posted), as for a call; the message names none. The query is bytes, passed as they are.
+            if (page.host) page.host.live(page.channel, request.id, request.query);
+            else post({ kind: "live-end", id: request.id, message: "the host could not start" });
+            return;
+        }
+        if (request.action === "live-stop") {
+            page.host?.liveStop(page.channel, request.id);
+            return;
         }
         if (request.action === "network-name") {
             if (page.host) page.host.networkName(page.channel, request.id);

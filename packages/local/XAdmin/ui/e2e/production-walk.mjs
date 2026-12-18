@@ -1550,8 +1550,8 @@ export const partOne = async (options = {}) => {
         expect(file, `this step needs the dock's list of names, the tree's rust/psibase_client_plugin/apps.txt: it is neither beside this walk as apps.txt (${path.join(here, "apps.txt")}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree`);
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
-        // (Shared accounts, Config, Mail, Teams and Union Vote are not in the dock's list either: each is called what its own listing says.)
-        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "config", "mail", "teams", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
+        // (Shared accounts, Config and Union Vote are not in the dock's list either: each is called what its own listing says.)
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "config", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
         same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
         for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
         console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);

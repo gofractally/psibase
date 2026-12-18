@@ -161,7 +161,7 @@ mod tests {
     /// here are the same bytes.
     #[test]
     fn the_shapes_are_the_lists_the_node_packs() {
-        let time = BlockTime::from_ticks(1_700_000_000_000_000);
+        let time = BlockTime::from_ticks(1_700_000_000);
         for value in [Some(b"hello".to_vec()), None] {
             let args = IndexArgs {
                 emitter: AccountNumber::new(7),

@@ -47,8 +47,29 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
+
+/**
+ * LIVE QUERIES (`live`, `live-stop`; `live`, `live-end` back). The query and every answer are BYTES: a
+ * `Uint8Array` in the message itself, at every hop; never text. The most a query may be, and the most one answer.
+ */
+export const LIVE_QUERY_MAX_BYTES = 64 * 1024;
+export const LIVE_ITEM_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Whether `value` is bytes (a `Uint8Array`, of whichever window made it) of at most `most`. */
+export const isBytes = (value: unknown, most: number): value is Uint8Array =>
+    Object.prototype.toString.call(value) === "[object Uint8Array]" && (value as Uint8Array).byteLength <= most;
+
+/** Whether `payload` is one answer of a live query as it is carried: a block, whether it is pending, and bytes of at most `LIVE_ITEM_MAX_BYTES`. */
+export const isLiveItem = (payload: any): payload is { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array } =>
+    !!payload &&
+    payload.kind === "live" &&
+    typeof payload.id === "number" &&
+    Number.isInteger(payload.block) &&
+    payload.block >= 0 &&
+    typeof payload.pending === "boolean" &&
+    isBytes(payload.answer, LIVE_ITEM_MAX_BYTES);
 
 export const isClientHostReady = (
     data: any,
@@ -89,7 +110,16 @@ export const isClientHostReady = (
  *   that posted; the switching page goes on without its question (where
  *   the visitor set "Don't ask again" for the app) only for a switch so
  *   noted. Answered by a `switch-intent` with the same `id`.
- * The last five are sent only to a frame that said it answers them.
+ * - `live`: open a live query on THIS app's plugin (it names no app: the
+ *   frame takes it from the origin of the window that posted, as for a
+ *   call). `query`: the prepared query, BYTES; `id`: the page's number for
+ *   it. Answered by a `live` with the same `id` for every answer, now and
+ *   whenever what the query reads changes, until a `live-end` with that
+ *   `id` (with `message`: why, in words; without: the plugin ended it);
+ * - `live-stop`: the page lets go of the live query `id`: nothing more
+ *   comes for it, and the plugin stops evaluating it. A `close` stops all
+ *   of the channel's.
+ * The last seven are sent only to a frame that said it answers them.
  */
 export type ClientPluginRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
@@ -124,6 +154,8 @@ export type ClientPluginRequest = {
     /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
     | { action: "proceed"; hop: string }
     | { action: "close" }
+    | { action: "live"; id: number; query: Uint8Array }
+    | { action: "live-stop"; id: number }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
     | { action: "accounts"; id: number }
@@ -164,6 +196,7 @@ export type ClientPluginRequest = {
     | { action: "roles-send"; id: number; as: string; account: string; actions: unknown }
     /** One action described by the plugin of the service that owns it (its `render`), for a layer's ask page the dock frames. */
     | { action: "roles-render"; id: number; as: string; account: string; actions: unknown }
+    | { action: "roles-working"; id: number; as: string; account: string; actions: unknown }
     /** THE DOCK SAYS WHICH ROLE IS IN USE (Supervisor host/acting.ts): the role account and the auth services of the stack; no `account`: none. */
     /** `atLeast`: the dock asks because of an event of that block; the levels are read at it or after. */
     | { action: "roles-use"; id: number; as: string; account?: string; stack?: string[]; auth?: string[]; atLeast?: number }
@@ -183,6 +216,10 @@ export type ClientPluginPayload =
           /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
           needsUser?: { app: string; hop: string };
       }
+    /** One answer of the live query `id`, as of `block`; `pending`: it includes what the user did and the chain has not yet said. `answer`: BYTES. */
+    | { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array }
+    /** The live query `id` is over. `message`: why, in words; none: its plugin ended it. */
+    | { kind: "live-end"; id: number; message?: string }
     /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
     | { kind: "go"; to: string }
     /** `block`: where the host says it, the block the event is of: a read made because of it is of that block or after. */
@@ -256,10 +293,12 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
-        ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
+        ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render" || data.action === "roles-working") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
+        (data.action === "live" && typeof data.id === "number" && isBytes(data.query, LIVE_QUERY_MAX_BYTES)) ||
+        (data.action === "live-stop" && typeof data.id === "number") ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

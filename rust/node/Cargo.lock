@@ -11,7 +11,7 @@ checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
 [[package]]
 name = "adb"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=6f595f5a#6f595f5a79d1a34ee05eee9ecc28fed3a1ef2b17"
+source = "git+https://github.com/gofractally/psitri.git?rev=1392ce1f#1392ce1fd434f465a66e00f8260f4e696bd61758"
 
 [[package]]
 name = "addr2line"
@@ -61,19 +61,6 @@ dependencies = [
  "ctr",
  "ghash",
  "subtle",
-]
-
-[[package]]
-name = "ahash"
-version = "0.8.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
-dependencies = [
- "cfg-if",
- "getrandom 0.4.3",
- "once_cell",
- "version_check",
- "zerocopy",
 ]
 
 [[package]]
@@ -1302,12 +1289,6 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -1526,26 +1507,6 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
-dependencies = [
- "ahash",
-]
-
-[[package]]
-name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "allocator-api2",
- "equivalent",
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
@@ -1556,7 +1517,7 @@ version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
  "serde",
  "serde_core",
 ]
@@ -1917,15 +1878,6 @@ name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba291022dbbd398a455acf126c1e341954079855bc60dfdda641363bd6922569"
 dependencies = [
  "either",
 ]
@@ -2718,13 +2670,11 @@ dependencies = [
  "aho-corasick",
  "async-graphql",
  "bitflags 2.13.2",
- "bumpalo",
  "bytes",
  "cc",
  "chrono",
  "clap",
  "clap_builder",
- "crossbeam-utils",
  "crypto-common 0.1.7",
  "darling_core 0.20.11",
  "der",
@@ -2737,13 +2687,10 @@ dependencies = [
  "futures-util",
  "generic-array",
  "getrandom 0.2.17",
- "hashbrown 0.14.5",
- "hashbrown 0.15.5",
  "hyper",
  "hyper-util",
  "indexmap",
  "itertools 0.10.5",
- "itertools 0.12.1",
  "k256",
  "libc",
  "log",
@@ -2753,6 +2700,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "p256",
+ "p384",
  "pbkdf2",
  "percent-encoding",
  "phf_shared",
@@ -2777,7 +2725,6 @@ dependencies = [
  "stable_deref_trait",
  "syn 1.0.109",
  "syn 2.0.119",
- "thiserror 2.0.21",
  "toml_datetime 0.6.11",
  "tower",
  "zeroize",
@@ -3061,7 +3008,7 @@ dependencies = [
 [[package]]
 name = "psitri"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=6f595f5a#6f595f5a79d1a34ee05eee9ecc28fed3a1ef2b17"
+source = "git+https://github.com/gofractally/psitri.git?rev=1392ce1f#1392ce1fd434f465a66e00f8260f4e696bd61758"
 dependencies = [
  "adb",
  "sal",
@@ -3581,7 +3528,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "sal"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=6f595f5a#6f595f5a79d1a34ee05eee9ecc28fed3a1ef2b17"
+source = "git+https://github.com/gofractally/psitri.git?rev=1392ce1f#1392ce1fd434f465a66e00f8260f4e696bd61758"
 dependencies = [
  "libc",
  "xxhash-rust",
@@ -3590,7 +3537,7 @@ dependencies = [
 [[package]]
 name = "sal_art_ref"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=6f595f5a#6f595f5a79d1a34ee05eee9ecc28fed3a1ef2b17"
+source = "git+https://github.com/gofractally/psitri.git?rev=1392ce1f#1392ce1fd434f465a66e00f8260f4e696bd61758"
 dependencies = [
  "sal",
 ]
@@ -3778,7 +3725,7 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
  "indexmap",
  "itoa 1.0.19",
  "memchr",

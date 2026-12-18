@@ -149,7 +149,7 @@ fn slots() -> Vec<(AccountNumber, AccountNumber)> {
 /// chain's first blocks.
 const T0: u32 = 2_000_000_000;
 fn at(chain: &Chain, seconds: u32) {
-    chain.start_block_at(TimePointUSec::from_ticks(seconds as i64 * 1_000_000));
+    chain.start_block_at(psibase::BlockTime::from_ticks(seconds));
 }
 
 /// THE PACKED BYTES ARE PINNED: the page, the terminal and any second implementation write exactly

@@ -147,6 +147,11 @@ fn one(sent: Vec<Envelope>) -> Envelope {
 }
 
 #[test]
+fn a_module_exported_without_a_contract_is_of_contract_1() {
+    assert_eq!(__CONTRACT, 1);
+}
+
+#[test]
 fn login_says_who_where_and_which_instance() {
     start();
     assert_eq!(broker::user(), "alice");

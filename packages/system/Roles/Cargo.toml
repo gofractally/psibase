@@ -16,6 +16,8 @@ services = ["roles"]
 Accounts = "0.29.0"
 Transact = "0.29.0"
 HttpServer = "0.29.0"
+# The query service asks auth-delg which accounts an account owns.
+AuthDelegateService = "0.29.0"
 # (A client plugin carried in this package imports the host's interfaces,
 # which the supervisor finds through the package's dependencies.)
 Host = "0.29.0"

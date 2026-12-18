@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <concepts>
+#include <psibase/Table.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
@@ -62,8 +63,26 @@ namespace SystemService
             return std::chrono::time_point_cast<Seconds>(getStatus().current.time);
          }
 
-         // A key is stored only with a verifier that accepts it; otherwise
-         // nothing could ever authorize with it.
+         // The name of a key type in the words of a refusal
+         const char* keyTypeName(KeyType type)
+         {
+            switch (type)
+            {
+               case KeyType::secp256k1:
+                  return "secp256k1";
+               case KeyType::secp256r1:
+                  return "P-256";
+               case KeyType::secp384r1:
+                  return "P-384";
+            }
+            return "";
+         }
+
+         // A key is stored only with a verifier that accepts it, and only
+         // if that verifier is a verify service of this chain; otherwise
+         // nothing could ever authorize with it. The table of verifiers
+         // (psibase/verifier.hpp) says which services may verify a type of
+         // key; which of them a chain has is the chain's choice of packages.
          AuthKey resolve(KeySpec spec)
          {
             auto defaultVerifier = verifierFor(spec.key.data);
@@ -71,6 +90,11 @@ namespace SystemService
             auto verifier = spec.verifier.value_or(*defaultVerifier);
             check(isAllowedVerifier(verifier, spec.key.data),
                   "verifier is not allowed for this type of key");
+            auto code = Native::tables(KvMode::read).open<CodeTable>().get(verifier);
+            if (!code || code->codeHash == Checksum256{} || !(code->flags & CodeRow::isVerify))
+               abortMessage("this chain has no " + verifier.str() + " service: " +
+                            keyTypeName(*verifiedKeyType(verifier)) +
+                            " keys cannot be used here");
             return AuthKey{.verifier = verifier, .key = std::move(spec.key), .seq = spec.seq};
          }
 

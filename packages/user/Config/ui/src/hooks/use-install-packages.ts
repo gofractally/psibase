@@ -18,12 +18,12 @@ import { toast } from "@shared/shadcn/ui/sonner";
 import {
     PackageRepo,
     getPackageIndex,
-    zPackageSchemaWithSha,
+    zOfferedPackage,
 } from "./use-available-packages";
 
 const zPackageOp = z.object({
     old: z.unknown().optional(),
-    new: zPackageSchemaWithSha.nullish(),
+    new: zOfferedPackage.nullish(),
 });
 
 type PackageOp = z.infer<typeof zPackageOp>;

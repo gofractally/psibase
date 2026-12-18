@@ -437,60 +437,64 @@ fn load_revision(
     top_root: &SharedRoot,
     block_id: &Checksum256,
 ) -> Result<Option<Revision>> {
-    let Some(objective) = s.get_tree(
-        top_root,
-        &layout::block_part_key(block_id, BlockPart::Objective),
-    )?
-    else {
+    load_revision_parts(s, top_root, block_id, |part| {
+        layout::block_part_key(block_id, part)
+    })
+}
+
+// The replay copy beside the head and a normal block entry differ only
+// in how their parts are keyed. Replay needs every index, even when the
+// only work in the block is removing expired rows.
+fn load_revision_parts<const N: usize>(
+    s: &storage::ReadSession,
+    top_root: &SharedRoot,
+    block_id: &Checksum256,
+    key: impl Fn(BlockPart) -> [u8; N],
+) -> Result<Option<Revision>> {
+    let Some(objective) = s.get_tree(top_root, &key(BlockPart::Objective))? else {
         return Ok(None);
     };
     let mut revision = Revision::default();
     revision.trees[OBJECTIVE_TREE] = objective;
     // (a reader treats a part that is not there as an empty tree)
-    revision.trees[EVENT_TREE] = s
-        .get_tree(
-            top_root,
-            &layout::block_part_key(block_id, BlockPart::EventIndex(0)),
-        )?
-        .unwrap_or_default();
     revision.trees[LIGHT_TREE] = s
-        .get_tree(
-            top_root,
-            &layout::block_part_key(block_id, BlockPart::Light),
-        )?
+        .get_tree(top_root, &key(BlockPart::Light))?
         .unwrap_or_default();
-    for thread in 1..DbId::NUM_INDEX_THREADS {
+    for thread in 0..DbId::NUM_INDEX_THREADS {
         revision.trees[events_tree(thread)] = s
-            .get_tree(
-                top_root,
-                &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)),
-            )?
+            .get_tree(top_root, &key(BlockPart::EventIndex(thread as u8)))?
             .unwrap_or_default();
     }
     revision.block_id = Some(*block_id);
     Ok(Some(revision))
 }
-/// Links the three trees of `r` as the entry of `block_id` in `top_root`.
-/// All three are written, an empty tree for one that is null.
+/// Links the trees of `r` as the entry of `block_id` in `top_root`.
 fn link_entry(
     session: &Writer,
     top_root: &mut SharedRoot,
     block_id: &Checksum256,
     r: &Revision,
 ) -> Result<()> {
+    link_revision_parts(session, top_root, r, |part| {
+        layout::block_part_key(block_id, part)
+    })
+}
+
+fn link_revision_parts<const N: usize>(
+    session: &Writer,
+    top_root: &mut SharedRoot,
+    r: &Revision,
+    key: impl Fn(BlockPart) -> [u8; N],
+) -> Result<()> {
+    session.upsert_tree(top_root, &key(BlockPart::Light), &r.trees[LIGHT_TREE])?;
     session.upsert_tree(
         top_root,
-        &layout::block_part_key(block_id, BlockPart::Light),
-        &r.trees[LIGHT_TREE],
-    )?;
-    session.upsert_tree(
-        top_root,
-        &layout::block_part_key(block_id, BlockPart::Objective),
+        &key(BlockPart::Objective),
         &r.trees[OBJECTIVE_TREE],
     )?;
     session.upsert_tree(
         top_root,
-        &layout::block_part_key(block_id, BlockPart::EventIndex(0)),
+        &key(BlockPart::EventIndex(0)),
         &r.trees[EVENT_TREE],
     )?;
     // The `events` databases of index threads 1 and up: a part is written
@@ -505,7 +509,7 @@ fn link_entry(
     // or its old rows would be read under the block's id.
     for thread in 1..DbId::NUM_INDEX_THREADS {
         let tree = &r.trees[events_tree(thread)];
-        let key = layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8));
+        let key = key(BlockPart::EventIndex(thread as u8));
         if !tree.is_null() {
             session.upsert_tree(top_root, &key, tree)?;
         } else if session.get_tree(&*top_root, &key)?.is_some() {
@@ -523,44 +527,24 @@ fn delta_ref_bytes(delta: &psibase::StateDeltaRef) -> [u8; 40] {
     bytes
 }
 
-/// State deltas: the state the head was produced on, kept in the fork
-/// database beside the head (`layout::BEFORE_HEAD_TAG`).
-fn link_before_head(session: &Writer, top_root: &mut SharedRoot, r: &Revision) -> Result<()> {
-    for (part, tree) in [
-        (BlockPart::Light, LIGHT_TREE),
-        (BlockPart::Objective, OBJECTIVE_TREE),
-        (BlockPart::EventIndex(0), EVENT_TREE),
-    ] {
-        session.upsert_tree(
-            top_root,
-            &layout::before_head_part_key(part),
-            &r.trees[tree],
-        )?;
-    }
-    Ok(())
-}
-
-/// See [`link_before_head`]. `None`: none is kept.
-fn load_before_head(s: &storage::ReadSession, top_root: &SharedRoot) -> Result<Option<Revision>> {
-    let Some(objective) = s.get_tree(
-        top_root,
-        &layout::before_head_part_key(BlockPart::Objective),
-    )?
-    else {
+fn load_delta_reference(
+    s: &storage::ReadSession,
+    top: &SharedRoot,
+    key: &[u8],
+) -> Result<Option<psibase::StateDeltaRef>> {
+    let Some(bytes) = s.get(top, key)? else {
         return Ok(None);
     };
-    let mut revision = Revision::default();
-    revision.trees[OBJECTIVE_TREE] = objective;
-    revision.trees[EVENT_TREE] = s
-        .get_tree(
-            top_root,
-            &layout::before_head_part_key(BlockPart::EventIndex(0)),
-        )?
-        .unwrap_or_default();
-    revision.trees[LIGHT_TREE] = s
-        .get_tree(top_root, &layout::before_head_part_key(BlockPart::Light))?
-        .unwrap_or_default();
-    Ok(Some(revision))
+    let (Ok(id), Ok(size)) = (
+        <[u8; 32]>::try_from(&bytes[..bytes.len().min(32)]),
+        <[u8; 8]>::try_from(bytes.get(32..).unwrap_or(&[])),
+    ) else {
+        return fail("the reference of a block's state delta in the fork database is not 40 bytes");
+    };
+    Ok(Some(psibase::StateDeltaRef {
+        id,
+        size: u64::from_le_bytes(size),
+    }))
 }
 
 /// Checks a `HostConfigRow`'s JSON before it is stored; the error is the
@@ -912,9 +896,9 @@ impl SharedDatabaseImpl {
     /// sync level. (The entry is written here whether or not it was stored
     /// before: the head never names a block without one.)
     ///
-    /// `before` (state deltas): the state the block was produced on, kept
-    /// in the same publication until the head moves again; `None` removes
-    /// what was kept.
+    /// `before` (state deltas): the state the block was produced on and
+    /// its delta reference, kept until the head moves again; `None`
+    /// removes what was kept.
     ///
     /// `delta` (state deltas): what names the delta of the block, written
     /// as a part of its entry in the same publication; `None` leaves what
@@ -923,7 +907,7 @@ impl SharedDatabaseImpl {
         &self,
         session: &Writer,
         r: ConstRevisionPtr,
-        before: Option<&Revision>,
+        before: Option<(&Revision, Option<psibase::StateDeltaRef>)>,
         delta: Option<&psibase::StateDeltaRef>,
     ) -> Result<()> {
         self.owns(session)?;
@@ -942,7 +926,15 @@ impl SharedDatabaseImpl {
                 )?;
             }
             match before {
-                Some(before) => link_before_head(session, top, before)?,
+                Some((before, previous)) => {
+                    link_revision_parts(session, top, before, layout::before_head_part_key)?;
+                    let key = layout::before_head_part_key(BlockPart::DeltaRef);
+                    if let Some(previous) = previous {
+                        session.upsert(top, &key, &delta_ref_bytes(&previous))?;
+                    } else {
+                        session.remove(top, &key)?;
+                    }
+                }
                 None => {
                     if session.get_into(
                         &*top,
@@ -1009,25 +1001,11 @@ impl SharedDatabaseImpl {
         block_id: &Checksum256,
     ) -> Result<Option<psibase::StateDeltaRef>> {
         self.owns(session)?;
-        let Some(bytes) = session.get(
+        load_delta_reference(
+            session,
             &session.get_top_root()?,
             &layout::block_part_key(block_id, BlockPart::DeltaRef),
-        )?
-        else {
-            return Ok(None);
-        };
-        let (Ok(id), Ok(size)) = (
-            <[u8; 32]>::try_from(&bytes[..bytes.len().min(32)]),
-            <[u8; 8]>::try_from(bytes.get(32..).unwrap_or(&[])),
-        ) else {
-            return fail(
-                "the reference of a block's state delta in the fork database is not 40 bytes",
-            );
-        };
-        Ok(Some(psibase::StateDeltaRef {
-            id,
-            size: u64::from_le_bytes(size),
-        }))
+        )
     }
 
     /// Publishes the node-local databases and gives up the node-local
@@ -1558,16 +1536,17 @@ impl SharedDatabase {
         self.imp.get_delta_reference(writer, block_id)
     }
     /// State deltas: [`Self::set_head`] for a block this node produced on
-    /// the state `before`, which is kept beside the head, in the same
-    /// publication, until the head moves again
-    /// ([`Self::get_before_head`]).
+    /// the state `before`. Keep the parent's state and the delta reference
+    /// established at block start together, even if its entry is pruned.
     pub fn set_head_produced(
         &self,
         writer: &Writer,
         revision: ConstRevisionPtr,
         before: &Revision,
+        previous: Option<psibase::StateDeltaRef>,
     ) -> Result<()> {
-        self.imp.set_head(writer, revision, Some(before), None)
+        self.imp
+            .set_head(writer, revision, Some((before, previous)), None)
     }
     /// The state the head was produced on, if the head is a block this
     /// node produced. `block_id`: the block it is the state of, which the
@@ -1576,14 +1555,20 @@ impl SharedDatabase {
         &self,
         writer: &Writer,
         block_id: &Checksum256,
-    ) -> Result<Option<ConstRevisionPtr>> {
+    ) -> Result<Option<(ConstRevisionPtr, Option<psibase::StateDeltaRef>)>> {
         self.imp.owns(writer)?;
-        Ok(
-            load_before_head(writer, &writer.get_top_root()?)?.map(|mut revision| {
-                revision.block_id = Some(*block_id);
-                Arc::new(revision)
-            }),
-        )
+        let top = writer.get_top_root()?;
+        let Some(revision) =
+            load_revision_parts(writer, &top, block_id, layout::before_head_part_key)?
+        else {
+            return Ok(None);
+        };
+        let previous = load_delta_reference(
+            writer,
+            &top,
+            &layout::before_head_part_key(BlockPart::DeltaRef),
+        )?;
+        Ok(Some((Arc::new(revision), previous)))
     }
     /// Stores `revision` under `block_id`, as the session that made it
     /// would have (`Session::write_revision`): for a revision that was
