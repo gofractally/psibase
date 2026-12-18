@@ -43,6 +43,10 @@ pub mod tier {
 /// The most bytes of one file of an app's folder, today.
 pub const MAX_FILE: usize = 1_048_576;
 
+/// The bytes of a content id in binary: CID version 1, the codec (0x55 a
+/// file of one chunk), sha2-256 (0x12), 32, the digest. Fixed.
+pub const ID_BYTES: usize = 36;
+
 /// What an app may store and does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Usage {
@@ -117,6 +121,19 @@ interface! {
         fn app_write(path: String, bytes: Vec<u8>);
         /// Takes a file or folder out of the app's folder.
         fn app_remove(path: String);
+        /// As `app_write`, AS PART OF A TRANSACTION THE CALLING PLUGIN
+        /// OPENED (`tx`: `SharedTransaction::handle`): the write's actions
+        /// are added to it and nothing is submitted here, so the file is
+        /// stored if and only if the caller's transaction is applied.
+        /// Who may call and what is checked are `app_write`'s, exactly;
+        /// with no grant the user is asked and nothing is added. Answers
+        /// the file's content id in binary (`ID_BYTES`: what
+        /// `ipfs_core::Cid::to_bytes` gives and `Cid::from_bytes` reads).
+        fn app_write_into(tx: u64, path: String, bytes: Vec<u8>) -> [u8; 36];
+        /// As `app_remove`, as part of a transaction the calling plugin
+        /// opened. Refused, with nothing added, where the app has no grant
+        /// (the chain would refuse the action, and the transaction with it).
+        fn app_remove_from(tx: u64, path: String);
         /// A file of the SAME app's folder in another account's files.
         fn app_read_of(account: String, path: String) -> Option<Vec<u8>>;
 

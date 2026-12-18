@@ -2,7 +2,8 @@
 // section 2). Fixed-width binary throughout, as in #2275.
 //
 //   From the passkey (passkey/account-keys.ts, suite 3; this module has none of it):
-//   root      = H(1, W[64])                                        64 bytes; W: the passkey's secret
+//   root      = H(1, W[64])                                        64 bytes; W: the passkey's secret (a secret key
+//                                                                  typed in a passkey's place IS the root)
 //   wrap key  = H(7, root[64], account u64le)[0..32]     unlocks V; changes with the passkey
 //   P         = H(8, root[64], account u64le)[0..32]     THE VAULT SECRET FROM THE PASSKEY (2026-12-10):
 //                                                        the V of every vault made since; the same on

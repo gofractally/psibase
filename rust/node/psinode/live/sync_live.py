@@ -5833,15 +5833,32 @@ class Live(cc.Capture):
             lines.append(line)
         return lines
 
+    # What a load-snapshot program says about the SNAPSHOT: the lines the
+    # two programs are held to. Whatever else is on the same stream (what
+    # a storage library says about the machine it runs on, say) is not the
+    # program's result and is not compared: two programs are not expected
+    # to log alike.
+    LOAD_RESULT_LINES = ('Verified signature', 'Good signature from ', 'Signature verification failed',
+                         'Snapshot successfully loaded', 'Chain: ', 'Head: ')
+
+    def load_result(self, code, lines):
+        """The result of a load-snapshot run from the lines it wrote: the
+        named lines, in order, and for a refusal the sentence it ended
+        with (its last line)."""
+        result = [line for line in lines if line.startswith(self.LOAD_RESULT_LINES)]
+        if code != 0 and lines and not lines[-1].startswith(self.LOAD_RESULT_LINES):
+            result.append(lines[-1])
+        return result
+
     def cpp_load(self, directory, path):
         r = subprocess.run([self.psibase, 'load-snapshot', directory, path], capture_output=True, text=True, timeout=300)
-        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+        return r.returncode, self.load_result(r.returncode, self.tool_lines(r.stdout + r.stderr))
 
     def rs_load(self, directory, path):
         tool = os.path.join(os.path.dirname(self.psinode_rs), 'psinode-rs-load-snapshot')
         r = subprocess.run([tool, '--artifacts', self.rs_artifacts, directory, path],
                            capture_output=True, text=True, timeout=300)
-        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+        return r.returncode, self.load_result(r.returncode, self.tool_lines(r.stdout + r.stderr))
 
     def rs_dump_dir(self, directory, path, dbs='0,2'):
         """--dump-state of a directory no node runs on. Returns the line it prints."""
@@ -5992,7 +6009,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
         self.check(code == 0 and lines == lines_e,
-                   'file: psinode-rs-load-snapshot loads the C++ snapshot (block %s) and writes what the C++ tool writes: %s' % (snap_head, ' / '.join(lines)[:300]))
+                   'file: psinode-rs-load-snapshot loads the C++ snapshot (block %s) with the result lines of the C++ tool: %s' % (snap_head, ' / '.join(lines)[:300]))
         dump_f = os.path.join(out, 'rsf-loaded.statedump')
         line = self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4')
         self.note(line)
@@ -6472,7 +6489,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
         self.check(code == 0 and lines == lines_e,
-                   'file: psinode-rs-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) and writes what the C++ tool writes: %s'
+                   'file: psinode-rs-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) with the result lines of the C++ tool: %s'
                    % (counts.get(3, 0), ' / '.join(lines)[:300]))
         dump_f = os.path.join(out, 'rsf-loaded.statedump')
         self.note(self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4'))
@@ -6876,7 +6893,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, rs_snap)
         self.check(code == 0 and lines == lines_e,
-                   'load: psinode-rs-load-snapshot loads it and writes what the C++ tool writes: %s' % ' / '.join(lines)[:300])
+                   'load: psinode-rs-load-snapshot loads it with the result lines of the C++ tool: %s' % ' / '.join(lines)[:300])
         dump_e, dump_f = os.path.join(out, 'e-loaded.statedump'), os.path.join(out, 'rsf-loaded.statedump')
         try:
             self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))

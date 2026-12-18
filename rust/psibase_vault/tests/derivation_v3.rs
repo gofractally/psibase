@@ -133,9 +133,25 @@ fn each_case_the_root_the_seeds_and_each_seeds_key_of_each_type() {
             "{name}"
         );
         let secret: [u8; 64] = fixed(&case["secret"]);
-        let root = d::root(&chain, &secret);
+        let root = d::passkey_root(&chain, &secret);
         assert_eq!(hex(&root), case["root"], "{name}: root");
+        // The secret key shown for the root is the root; typed back, it is
+        // that root. W is in neither.
+        let shown = d::exported_secret_key(&root);
+        assert_eq!(shown, case["secretKey"].as_str().unwrap(), "{name}");
+        assert_ne!(shown, case["secret"].as_str().unwrap(), "{name}");
+        assert_eq!(d::typed_secret_key(&shown), Some(root), "{name}");
+        check_below(name, case, &chain, &root);
+    }
+}
 
+/// What a root makes on one network, against one of the file's `cases` or
+/// `secretKeys`.
+fn check_below(name: &str, case: &Value, chain: &[u8; 32], root: &[u8; 64]) {
+    let account = number(&case["accountNumber"]);
+    {
+        let chain = *chain;
+        let root = *root;
         let owner = d::owner_seed(&chain, &root, account, number(&case["ownerSeq"]));
         assert_eq!(hex(&owner), case["ownerSeed"], "{name}: owner seed");
         let active = d::active_seed(&chain, &owner, account, number(&case["activeSeq"]));
@@ -197,6 +213,80 @@ fn each_case_the_root_the_seeds_and_each_seeds_key_of_each_type() {
             "{name}"
         );
     }
+}
+
+/// A SECRET KEY TYPED IN PLACE OF A PASSKEY IS THE ROOT of the network it is
+/// typed on: the file's `secretKeys`, each a key as a person types it and
+/// what its 64 bytes, used as the root as they are, make there.
+#[test]
+fn a_secret_key_typed_is_the_root_of_the_network_it_is_typed_on() {
+    let v = vectors();
+    let keys = v["secretKeys"].as_array().unwrap();
+    assert!(keys.len() >= 3);
+    let mut pasted = 0;
+    for case in keys {
+        let name = case["name"].as_str().unwrap();
+        let chain: [u8; 32] = fixed(&case["chainId"]);
+        let typed = case["typed"].as_str().unwrap();
+        let root = d::typed_secret_key(typed).unwrap_or_else(|| panic!("{name}: a secret key"));
+        assert_eq!(
+            hex(&root),
+            case["root"],
+            "{name}: the typed bytes are the root"
+        );
+        assert_eq!(case["root"], case["secretKey"], "{name}");
+        // Shown again, it is the key that was typed, as a key is written.
+        assert_eq!(
+            d::exported_secret_key(&root),
+            case["secretKey"].as_str().unwrap(),
+            "{name}"
+        );
+        pasted += usize::from(typed != case["secretKey"].as_str().unwrap());
+        assert_eq!(
+            psibase_names::account_number_from_str(case["account"].as_str().unwrap()),
+            number(&case["accountNumber"]),
+            "{name}"
+        );
+        check_below(name, case, &chain, &root);
+    }
+    assert!(pasted >= 1, "no key is as a person pastes it");
+
+    // The same key typed on two networks: the same root (it is the root),
+    // and other keys on each.
+    let (here, there) = (&keys[0], &keys[1]);
+    assert_eq!(here["typed"], there["typed"]);
+    assert_ne!(here["chainId"], there["chainId"]);
+    assert_eq!(
+        d::typed_secret_key(here["typed"].as_str().unwrap()),
+        d::typed_secret_key(there["typed"].as_str().unwrap())
+    );
+    assert_eq!(here["root"], there["root"]);
+    assert_ne!(here["ownerSeed"], there["ownerSeed"]);
+}
+
+/// A passkey's answer on two networks is two different roots, so two
+/// different secret keys: the key shown on one is not the passkey's root on
+/// the other.
+#[test]
+fn a_passkeys_secret_key_is_of_one_network() {
+    let v = vectors();
+    let keys = v["secretKeys"].as_array().unwrap();
+    let here: [u8; 32] = fixed(&keys[0]["chainId"]);
+    let there: [u8; 32] = fixed(&keys[1]["chainId"]);
+    assert_ne!(here, there);
+    let secret = d::passkey_secret(&[0xa1; 32]);
+    let shown_here = d::exported_secret_key(&d::passkey_root(&here, &secret));
+    let shown_there = d::exported_secret_key(&d::passkey_root(&there, &secret));
+    assert_ne!(shown_here, shown_there);
+    assert_ne!(shown_here, hex(&secret));
+    assert_ne!(shown_there, hex(&secret));
+    // The key shown here, typed there, is a root there: not the passkey's.
+    let strayed = d::typed_secret_key(&shown_here).unwrap();
+    assert_ne!(strayed, d::passkey_root(&there, &secret));
+    assert_ne!(
+        d::owner_seed(&there, &strayed, 1, 0),
+        d::owner_seed(&there, &d::passkey_root(&there, &secret), 1, 0)
+    );
 }
 
 /// The verify-384 signer module's vectors (what a loader holds a fetched
@@ -329,11 +419,11 @@ fn a_private_key_is_never_zero_and_always_below_the_order_over_many_seeds() {
     assert_eq!(seen.len(), 6000);
 }
 
-/// A passkey's answer, the W it is made into, that W written as a secret
-/// key and typed back, and what W makes on one network: the file's
-/// `passkeys`, which the browser vault's code wrote.
+/// A passkey's answer, the W it is made into, W's root on one network, that
+/// root written as a secret key and typed back, and what the root makes: the
+/// file's `passkeys`, which the browser vault's code wrote.
 #[test]
-fn a_passkeys_answer_its_secret_and_the_secret_typed_back_are_one_root_and_keys() {
+fn a_passkeys_answer_its_root_and_the_root_typed_back_as_a_secret_key_are_one_root_and_keys() {
     let v = vectors();
     let passkeys = v["passkeys"].as_array().unwrap();
     assert!(passkeys.len() >= 2);
@@ -355,16 +445,17 @@ fn a_passkeys_answer_its_secret_and_the_secret_typed_back_are_one_root_and_keys(
         // By the passkey.
         let secret = d::passkey_secret(&answer);
         assert_eq!(hex(&secret), p["secret"], "{name}: W");
-        let root = d::root(&chain, &secret);
+        let root = d::passkey_root(&chain, &secret);
         assert_eq!(hex(&root), p["root"], "{name}: root");
 
-        // W, shown; then typed back, as a person pastes it.
-        let shown = d::exported_secret_key(&secret);
+        // The root, shown (it is not W); then typed back, as a person
+        // pastes it: the root itself, with nothing done to it.
+        let shown = d::exported_secret_key(&root);
         assert_eq!(shown, p["secretKeyText"].as_str().unwrap(), "{name}");
+        assert_eq!(p["secretKeyText"], p["root"], "{name}");
+        assert_ne!(p["secretKeyText"], p["secret"], "{name}");
         let pasted = format!(" 0x{}\n", shown.to_uppercase().replace("AB", "A B"));
-        let typed = d::typed_secret_key(&pasted).expect("a secret key");
-        assert_eq!(typed, secret, "{name}: typed back");
-        let typed_root = d::root(&chain, &typed);
+        let typed_root = d::typed_secret_key(&pasted).expect("a secret key");
         assert_eq!(typed_root, root, "{name}: the root of the key typed back");
 
         for (root, way) in [(&root, "passkey"), (&typed_root, "typed")] {

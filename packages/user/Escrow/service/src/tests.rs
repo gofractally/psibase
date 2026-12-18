@@ -1209,11 +1209,24 @@ fn two_buyers_with_one_seller_and_one_seed_get_two_numbers_and_each_finds_its_ow
         found["opened"],
         serde_json::json!([{ "id": his.to_string(), "buyer": "dave", "seller": "bob", "seed": SEED, "held": "300" }])
     );
-    // Nobody asks for another account's, and the seller has none of its own.
-    assert!(ask(&chain, Some(dave), &opened("alice"))
-        .get("errors")
-        .is_some());
-    assert!(ask(&chain, None, &opened("alice")).get("errors").is_some());
+    // NOBODY ASKS FOR ANOTHER ACCOUNT'S: another buyer with a ticket of its
+    // own under the same seed, the ticket's own seller and its agent, and
+    // a request with no session are each REFUSED, in the query's words for
+    // it, and given nothing: no ticket, and no empty list either (which
+    // would say "none" of an account that has one).
+    for asker in [Some(dave), Some(bob), Some(carol), None] {
+        let reply = ask(&chain, asker, &opened("alice"));
+        let said = reply["errors"][0]["message"].as_str().unwrap_or_default();
+        assert!(
+            said.starts_with("permission denied: 'alice' must authorize"),
+            "{asker:?}: {reply}"
+        );
+        assert!(
+            reply["data"].is_null() || reply["data"]["opened"].is_null(),
+            "{asker:?}: {reply}"
+        );
+    }
+    // The seller has none of its own.
     assert_eq!(
         answer(&chain, Some(bob), &opened("bob"))["opened"],
         serde_json::json!([])

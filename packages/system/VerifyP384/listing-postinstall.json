@@ -1,0 +1,13 @@
+[
+    {
+        "sender": "verify-384",
+        "service": "appstore",
+        "method": "listIfReady",
+        "data": {
+            "folder": "/site",
+            "name": "P-384 keys",
+            "line": "Sign with a P-384 key. Signatures are larger, so a transaction costs a little more.",
+            "category": "network"
+        }
+    }
+]

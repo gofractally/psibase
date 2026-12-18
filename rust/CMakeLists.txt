@@ -276,8 +276,17 @@ add_test(
     NAME Accounts-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p accounts-client-plugin -p accounts-cli-view
 )
-# The three build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests PROPERTIES
+# profiles' client plugin with a played host (packages/user/Profiles/client-plugin: its live queries, what it
+# packs and sends, the picture, who may read) and its terminal view with a played plugin
+# (packages/user/Profiles/cli-view).
+# With them, the declarations both sides share (packages/user/Profiles/core): every UI event declares a
+# bound on its data within the node's limit.
+add_test(
+    NAME Profiles-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p profiles-core -p profiles-client-plugin -p profiles-client-api -p profiles-cli-view
+)
+# The four build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
@@ -288,6 +297,15 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Accounts/ui
 )
 set_tests_properties(Accounts-ui-tests PROPERTIES TIMEOUT 600)
+
+# The Profile page (packages/user/Profiles/ui): its unit tests, with the project's installed packages (nothing
+# is fetched).
+add_test(
+    NAME Profiles-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Profiles/ui
+)
+set_tests_properties(Profiles-ui-tests PROPERTIES TIMEOUT 600)
 
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
