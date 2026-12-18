@@ -68,7 +68,7 @@ fn set_of(spec: &str) -> Vec<u32> {
     set
 }
 
-const TIME: i64 = 1_700_000_000_000_000;
+const TIME: u32 = 1_700_000_000;
 
 #[test]
 fn index_bytes_vectors() {
@@ -86,7 +86,7 @@ fn index_bytes_vectors() {
         "#   A record a node refuses (\"the block's record of failed events is not valid\").",
         "# failed-key <blockNum> <eventNum> <key>",
         "#   The key of a row of the table of failed events in an events database.",
-        "# failed-row <blockNum> <blockTime, microseconds> <eventNum> <service> <emitter> <request key> <request value, \"none\" for a tombstone> <gas> <value>",
+        "# failed-row <blockNum> <blockTime, seconds> <eventNum> <service> <emitter> <request key> <request value, \"none\" for a tombstone> <gas> <value>",
         "#   The value of that row.",
         "# index-config-key <key>",
         "# index-config <maxCannotFailEventsPerTransaction> <maxCannotFailEventsPerBlock> <eventRootService> <value>",
@@ -1758,7 +1758,7 @@ fn index_event_vectors() {
         "#   used      the gas the event used when it ends",
         "#",
         "# Every case: the service is the account idxvec, the emitter the account emitter, the block number 7,",
-        "# the block time 1700000000000000 microseconds, and every events database is empty when the block begins.",
+        "# the block time 1700000000 seconds, and every events database is empty when the block begins.",
         "# The node gives the service the action index (index-bytes-vectors.txt, index-action) as sender 0.",
         "# A case named X/least states the least gas with which the event of case X ends, and X/short one less.",
         "# The chain has no configuration row: maxKeySize is 128.",

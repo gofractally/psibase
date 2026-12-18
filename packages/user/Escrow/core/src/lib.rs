@@ -5,7 +5,9 @@
 //! The escrow keeps NO amount. What a ticket holds is what the token
 //! ledger has at `{escrow, seller, HELD, ticket}`, read when a step needs
 //! it; every payout is a transfer from there to `{escrow, party, PAYOUT,
-//! ticket}`, which only the party can withdraw.
+//! ticket}`, which only the party can withdraw. `ticket` there is the
+//! ticket's NUMBER, which the escrow counts (`take_number`): a
+//! tag of the token ledger is one 64-bit number.
 
 pub mod envelope;
 #[cfg(test)]
@@ -60,10 +62,18 @@ pub mod step {
 /// A ticket: all the escrow stores of a deal. No amount, no memo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
-    /// Its id, which is the tag of its addresses in the token ledger.
-    pub id: u128,
+    /// Its number, which is the tag of its addresses in the token
+    /// ledger: the escrow's own count (`take_number`), never 0,
+    /// never given twice.
+    pub id: u64,
     pub token: Tid,
+    /// The buyer, who is also WHO CREATED THE TICKET: only a buyer opens.
     pub buyer: Account,
+    /// The creator's seed: the tag of the FUNDING address the opening
+    /// pulled from, and what the creator finds its ticket by before it
+    /// knows the number (the display index by creator and seed, written
+    /// with the ticket). Not part of the number, not unique.
+    pub seed: u32,
     pub seller: Account,
     pub agent: Account,
     /// The time (seconds) from which the seller may claim what is held.
@@ -88,7 +98,7 @@ impl Ticket {
         Addr::tagged(escrow, party, KIND_RELEASED, self.id)
     }
     pub fn funding(&self, escrow: Account) -> Addr {
-        funding(self.buyer, escrow, id_parts(self.id).2)
+        funding(self.buyer, escrow, self.seed)
     }
     pub fn parties(&self) -> [Account; 3] {
         [self.buyer, self.seller, self.agent]
@@ -105,26 +115,12 @@ impl Ticket {
     }
 }
 
-/// A TICKET'S ID, made by the escrow at opening (the owner: "blocktime +
-/// creator + unique u32 provided by creator of ticket, 128 bit"): the
-/// block's time in seconds (32 bits), the creator's account number (64
-/// bits), the creator's seed (32 bits), most significant first. As the
-/// 32 hex digits of a tag: 8 of time, 16 of creator, 8 of seed. It binds
-/// its creator, cannot collide across creators, and is never 0.
-pub const fn ticket_id(time: u32, creator: Account, seed: u32) -> u128 {
-    ((time as u128) << 96) | ((creator as u128) << 32) | seed as u128
-}
-
-/// (time, creator, seed) of an id.
-pub const fn id_parts(id: u128) -> (u32, Account, u32) {
-    ((id >> 96) as u32, (id >> 32) as u64, id as u32)
-}
-
 /// Where a buyer sets funds aside for a deal it is about to open: in
-/// its own namespace, for the escrow, under its seed (the ticket's id
-/// is not known before the block). Seed 0 is the address with no tag.
+/// its own namespace, for the escrow, under its seed (the ticket's
+/// number is not known before the opening runs). Seed 0 is the address
+/// with no tag.
 pub const fn funding(buyer: Account, escrow: Account, seed: u32) -> Addr {
-    Addr::tagged(buyer, escrow, KIND_FUNDING, seed as u128)
+    Addr::tagged(buyer, escrow, KIND_FUNDING, seed as u64)
 }
 
 /// What the token ledger answers about an address.
@@ -140,8 +136,6 @@ pub enum Error {
     /// The token ledger refused: its own reason.
     Token(tokens_core::Error),
     NoTicket,
-    TicketExists,
-    IdInUse,
     NotAgent,
     AlreadyAgent,
     SameParty,
@@ -178,8 +172,6 @@ impl Error {
         match self {
             Error::Token(e) => e.message(),
             Error::NoTicket => "no such ticket",
-            Error::TicketExists => "this ticket exists",
-            Error::IdInUse => "funds of an earlier deal are still at this id",
             Error::NotAgent => "not a registered agent",
             Error::AlreadyAgent => "already registered",
             Error::SameParty => "buyer, seller and agent must be three accounts",
@@ -231,7 +223,7 @@ pub enum Event {
     },
     /// UI only, to the ticket's readers: a step moved funds; the
     /// token ledger's transfer is its record.
-    Changed { ticket: u128, readers: Vec<Account> },
+    Changed { ticket: u64, readers: Vec<Account> },
     /// HISTORY and UI, public.
     AgentSet {
         agent: Account,
@@ -247,10 +239,16 @@ pub trait Chain {
     fn escrow(&self) -> Account;
     fn now(&self) -> u32;
 
-    fn ticket(&self, id: u128) -> Option<Ticket>;
-    /// `opened`: the ticket is new (its display index is written).
+    /// THE ESCROW'S COUNT of the tickets it ever opened: 0 before the
+    /// first. One row of the escrow's own, read and written by an
+    /// opening and by nothing else (`take_number`).
+    fn count(&self) -> u64;
+    fn set_count(&mut self, count: u64);
+    fn ticket(&self, id: u64) -> Option<Ticket>;
+    /// `opened`: the ticket is new (its display indexes are written: by
+    /// party, and by creator and seed).
     fn put_ticket(&mut self, ticket: &Ticket, opened: bool);
-    /// Removes the ticket and its display index.
+    /// Removes the ticket and its display indexes.
     fn remove_ticket(&mut self, ticket: &Ticket);
     fn is_agent(&self, account: Account) -> bool;
     /// `Some`: registers, with the description (which is display only).
@@ -291,13 +289,14 @@ pub enum Action {
     },
     Unregister,
     /// The buyer opens a deal: the escrow pulls `amount` out of
-    /// `{buyer, escrow, FUNDING, ticket}`, which the buyer funded, into
+    /// `{buyer, escrow, FUNDING, seed}`, which the buyer funded, into
     /// `{escrow, seller, HELD, ticket}`. `term`: seconds until the seller
     /// may claim what is held, and the time the seller then has to
     /// collect what was released to it; 0 for the default. `seed`: a
     /// number of the buyer's choosing, which tags its FUNDING address
-    /// and is part of the ticket's id (`ticket_id`); two openings by one
-    /// buyer in one second need different seeds. Answers the id.
+    /// and is kept in the ticket. ANSWERS THE TICKET'S NUMBER, which the
+    /// escrow counts: the opener learns its ticket's addresses from the
+    /// answer, in the same transaction.
     Open {
         seed: u32,
         agent: Account,
@@ -310,45 +309,45 @@ pub enum Action {
     },
     /// The buyer releases `amount` of what is held to the seller; 0 for all.
     Release {
-        ticket: u128,
+        ticket: u64,
         amount: Amount,
         memo: String,
         data: Vec<u8>,
     },
     /// The seller pays the buyer back `amount` of what is held; 0 for all.
     Refund {
-        ticket: u128,
+        ticket: u64,
         amount: Amount,
         memo: String,
         data: Vec<u8>,
     },
     Dispute {
-        ticket: u128,
+        ticket: u64,
         memo: String,
         data: Vec<u8>,
     },
     /// The agent divides what is held of a disputed ticket.
     Resolve {
-        ticket: u128,
+        ticket: u64,
         to_seller: Amount,
         to_buyer: Amount,
         memo: String,
         data: Vec<u8>,
     },
     Propose {
-        ticket: u128,
+        ticket: u64,
         to_seller: Amount,
         to_buyer: Amount,
         memo: String,
         data: Vec<u8>,
     },
     Withdraw {
-        ticket: u128,
+        ticket: u64,
         memo: String,
         data: Vec<u8>,
     },
     Accept {
-        ticket: u128,
+        ticket: u64,
         to_seller: Amount,
         to_buyer: Amount,
         memo: String,
@@ -356,7 +355,7 @@ pub enum Action {
     },
     /// The seller has what is held released to it, after the expiry.
     Claim {
-        ticket: u128,
+        ticket: u64,
         memo: String,
         data: Vec<u8>,
     },
@@ -364,21 +363,41 @@ pub enum Action {
     /// seller did not collect within its time. THE ONLY WAY THE ESCROW
     /// EVER WITHDRAWS FROM A RELEASED ADDRESS.
     Reclaim {
-        ticket: u128,
+        ticket: u64,
         memo: String,
         data: Vec<u8>,
     },
     /// Removes a ticket of which nothing is held and nothing released
     /// to the seller is uncollected. Anyone.
     Finish {
-        ticket: u128,
+        ticket: u64,
     },
     /// Closes a ticket whose token is cancelled or gone.
     Abandon {
-        ticket: u128,
+        ticket: u64,
         memo: String,
         data: Vec<u8>,
     },
+}
+
+/// THE NUMBER OF A NEW TICKET: the escrow's own count, one more at each
+/// opening, starting at 1. Never 0 (0 is "no tag"), and never given
+/// twice: a number is not free again when its ticket is removed, because
+/// what was released under it may still wait at `{escrow, party,
+/// RELEASED, number}` to be collected. Unique by construction: nothing is
+/// hashed and no opening is refused for its number. It is the whole of
+/// the ticket's name; who opened it and under what seed are members of
+/// the ticket (`Ticket::buyer`, `Ticket::seed`), not parts of its number.
+///
+/// A LATER STEP REPLACES THIS COUNT by the chain's transfer sequence
+/// number (gofractally/psibase#2580): the number of the transfer that
+/// opens HELD. Its high half is the block's time, which is what the first
+/// 32 bits of the 128-bit id were that a ticket had while a tag was 128
+/// bits.
+fn take_number<C: Chain>(c: &mut C) -> u64 {
+    let number = c.count() + 1;
+    c.set_count(number);
+    number
 }
 
 fn require(ok: bool, error: Error) -> Result<()> {
@@ -533,19 +552,21 @@ fn split<C: Chain>(
     Ok(())
 }
 
-/// Runs one action as `sender`; answers the id of a ticket it opened.
-/// On `Err` everything the chain was told is discarded: on chain the
-/// transaction aborts.
-pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<Option<u128>> {
-    let opened = match action {
-        Action::Open { seed, .. } => Some(ticket_id(c.now(), sender, *seed)),
-        _ => None,
-    };
-    run(c, sender, action).map(|()| opened)
+/// Runs one action as `sender`; answers the number of a ticket it
+/// opened. On `Err` everything the chain was told is discarded: on chain
+/// the transaction aborts.
+pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<Option<u64>> {
+    let mut opened = None;
+    run(c, sender, action, &mut opened).map(|()| opened)
 }
 
-fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
-    let get = |c: &C, id: u128| c.ticket(id).ok_or(Error::NoTicket);
+fn run<C: Chain>(
+    c: &mut C,
+    sender: Account,
+    action: &Action,
+    opened: &mut Option<u64>,
+) -> Result<()> {
+    let get = |c: &C, id: u64| c.ticket(id).ok_or(Error::NoTicket);
     match action {
         Action::Register { description } => {
             require(
@@ -589,13 +610,16 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             )?;
             require(*term <= MAX_EXPIRY, Error::BadExpiry)?;
             require(c.is_agent(*agent), Error::NotAgent)?;
-            let id = ticket_id(c.now(), sender, *seed);
-            require(c.ticket(id).is_none(), Error::TicketExists)?;
+            // The ticket's number: the escrow's count, taken once all
+            // that needs no number is checked. (A refusal below discards
+            // it with everything else: the transaction aborts.)
+            let id = take_number(c);
             let window = if *term == 0 { DEFAULT_EXPIRY } else { *term };
             let t = Ticket {
                 id,
                 token: *token,
                 buyer: sender,
+                seed: *seed,
                 seller: *seller,
                 agent: *agent,
                 expires: c.now().saturating_add(window),
@@ -608,16 +632,9 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             };
             let escrow = c.escrow();
             let held = t.held(escrow);
-            // AN ID IS NOT REUSED WHILE FUNDS OF AN EARLIER DEAL ARE AT
-            // ITS ADDRESSES. A finished ticket's row is gone, but what
-            // was released or refunded under it waits in RELEASED rows
-            // until collected; a new ticket under the same id naming
-            // that party as its SELLER would make those funds
-            // reclaimable by the new buyer.
-            require(
-                c.held(*token, &held)? == 0 && c.held(*token, &t.released(escrow, *seller))? == 0,
-                Error::IdInUse,
-            )?;
+            // (No number is given twice, so nothing of an earlier deal
+            // is at this ticket's addresses: what was released under a
+            // finished ticket waits under ITS number until collected.)
             // The escrow holds the token as a trustee: it must have
             // accepted it. Then ONE transfer, the escrow's own
             // withdrawal from the buyer's FUNDING row, opens HELD on
@@ -651,6 +668,7 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
                 ticket: t.id,
                 readers: t.readers(),
             });
+            *opened = Some(t.id);
             Ok(())
         }
         Action::Release {

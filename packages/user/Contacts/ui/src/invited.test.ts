@@ -6,7 +6,7 @@ describe("who invited an account", () => {
     afterEach(() => vi.unstubAllGlobals());
     // The record as the invite service gives it to who is not the inviter: it names no account
     // (gofractally/psibase#2532). Whether the invite made THIS account is the plugin's word (`made_by_invite`).
-    const record = { state: "used", inviter: "dan", fuel: "100.0000", gift: "100.0000", favor: "200.00000000", favorSymbol: "PSI", label: "PSI" };
+    const record = { state: "used", inviter: "dan", fuel: "100.0000", gift: "100.0000", favor: "200.00000000", favorSymbol: "PSI", label: "psi" };
     /** The invite service's answer to the page's own request; what was asked is kept. */
     const answering = (data: unknown) => {
         const asked: string[] = [];
@@ -29,7 +29,7 @@ describe("who invited an account", () => {
     it("is the payer of a used invite the plugin says made this account (fault caught: the plugin is not asked, or about another invite)", async () => {
         const asked = answering({ giftInvite: record });
         const { ids, made } = plugin(true);
-        expect(await invitedBy("dan", "7", "sat", made)).toEqual({ inviter: "dan", fuel: "100 PSI", gift: "100 PSI", favor: "200 PSI" });
+        expect(await invitedBy("dan", "7", "sat", made)).toEqual({ inviter: "dan", fuel: "100 psi", gift: "100 psi", favor: "200 PSI" });
         expect(ids).toEqual([7]);
         expect(asked.length).toEqual(1);
     });

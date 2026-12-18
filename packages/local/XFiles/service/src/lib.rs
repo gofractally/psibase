@@ -970,8 +970,7 @@ pub mod service {
         let Some(head) = status.head else {
             return Err((wire::state::NO_CHAIN, "this node has no chain yet"));
         };
-        let micros = head.header.time.ticks() as i64;
-        let block_ms = (micros / 1000).max(0) as u64;
+        let block_ms = u64::from(head.header.time.ticks()) * 1000;
         if now.saturating_sub(block_ms) > wire::MAX_LAG_MS {
             return Err((
                 wire::state::CATCHING_UP,
@@ -1434,7 +1433,7 @@ pub mod service {
             .get_index_pk()
             .get(&())?
             .token;
-        let key = tokens::address_key(token, &hosts::deposits::address(HOSTS, account, me))?;
+        let key = tokens::address_key(token, &hosts::deposits::address(HOSTS, account, me));
         let ledger = KvHandle::open_direct(
             DbId::Service,
             &psio::to_key(&(tokens::Wrapper::SERVICE, tokens::ADDRESS_TABLE)),

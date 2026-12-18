@@ -1,20 +1,13 @@
 package transact:plugin;
 
 interface types {
+    use host:types/types.{claim};
+
     /// Minimal signed action scope passed to optional publication guards. No
     /// action arguments, methods, memos or private transaction data are exposed.
     record action-scope {
         sender: string,
         service: string,
-    }
-    /// A list of `claim` objects is added to every submitted transaction.
-    /// A claim is something the submitter of a transaction claims to know (e.g. a public key)
-    record claim {
-        /// The name of the service used to verify the claim is valid
-        verify-service: string,
-        /// The raw claim data (typically the DER-encoded public key
-        /// whose matching private key produces the proof)
-        raw-data: list<u8>,
     }
 
     /// The verify-service specified in the claim is the service that knows how to verify that
@@ -53,8 +46,8 @@ interface hooks {
 }
 
 interface api {
-    use host:types/types.{error};
-    use types.{action, claim};
+    use host:types/types.{error, claim};
+    use types.{action};
 
     /// Adds the specified service action to the current transaction.
     ///
@@ -156,8 +149,8 @@ world imports {
 // All user auth service plugins must include this world.
 world hook-user-auth {
     export transact-hook-user-auth: interface {
-        use host:types/types.{error};
-        use types.{claim, proof, action};
+        use host:types/types.{error, claim};
+        use types.{proof, action};
 
         /// Gets the claim needed to satisfy the authorization of the logged-in user
         on-user-auth-claim: func(account-name: string) -> result<option<claim>, error>;

@@ -16,7 +16,7 @@ type WireWork = {
     commitment: string;
     pot: number | string;
     precision: number;
-    token_name: string;
+    token_label: string;
     window_blocks: number;
     proof_blocks: number;
 };
@@ -24,7 +24,7 @@ type WireWork = {
 type WireProof = { header: string; state: "waiting" | "credited" | "gone"; amount: number | string };
 
 /** What the account has earned and not claimed, as the plugin holds it (its `Earned`). */
-export type WireEarned = { known: boolean; amount: number | string; token: number; precision: number; token_name: string; claiming: boolean };
+export type WireEarned = { known: boolean; amount: number | string; token: number; precision: number; token_label: string; claiming: boolean };
 
 export type Methods = {
     work: { args: Record<string, never>; result: WireWork };
@@ -64,7 +64,7 @@ export type Work = {
     commitment: Uint8Array;
     pot: bigint;
     precision: number;
-    tokenName: string;
+    tokenLabel: string;
     windowBlocks: number;
     proofBlocks: number;
 };
@@ -84,7 +84,7 @@ export const readWork = async (plugin: MiningPlugin): Promise<Work> => {
         commitment: fromWire(w.commitment),
         pot: BigInt(w.pot),
         precision: w.precision,
-        tokenName: w.token_name,
+        tokenLabel: w.token_label,
         windowBlocks: w.window_blocks,
         proofBlocks: w.proof_blocks,
     };

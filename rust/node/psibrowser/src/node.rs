@@ -81,7 +81,7 @@ impl Progress {
             head_time: if status.head_num == 0 {
                 0
             } else {
-                head.time.ticks() / 1_000_000
+                i64::from(head.time.ticks())
             },
         }
     }

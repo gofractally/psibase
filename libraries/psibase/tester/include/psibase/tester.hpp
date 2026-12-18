@@ -439,6 +439,7 @@ namespace psibase
       std::vector<HttpHeader> _headers;
    };
    class HttpClient;
+   struct PackagedService;
 
    /**
     * Manages a chain.
@@ -498,6 +499,13 @@ namespace psibase
       void boot(const std::vector<std::string>& names, bool installUI);
 
       /**
+       * Installs a package on a booted chain. The chain must be the selected
+       * chain: the package's postinstall actions are packed with the schemas
+       * installed on the selected chain.
+       */
+      void install(const PackagedService& package, bool installUI = true);
+
+      /**
        * By default, the TestChain will automatically advance blocks.
        * When autoBlockStart is disabled, the the chain will only advance blocks manually.
        * To manually advance a block, you must call startBlock.
@@ -518,14 +526,24 @@ namespace psibase
        * Start a new pending block.  If a block is currently pending, finishes it first.
        * May push additional blocks if any time is skipped.
        *
-       * @param skip_milliseconds The amount of time to skip in addition to the 1s block time.
-       * truncated to a multiple of 1s.
+       * @param skip_milliseconds The amount of time to skip in addition to the 1s block time,
+       * in milliseconds. It must be a multiple of 1000: a block's time is a whole number of
+       * seconds, and a part of a second is refused ("a block's time must be a whole number of
+       * seconds"), not rounded.
        */
       void startBlock(int64_t skip_miliseconds = 0);
 
+      /// The time as RFC 3339 text. A fraction of zeros is taken; a part of a second of up
+      /// to six digits is refused with the same text; a text that is no time, or one with a
+      /// non-zero digit after the sixth, with "bad time".
       void startBlock(std::string_view time);
 
       void startBlock(BlockTime tp);
+
+      /// A time that counts seconds in 64 bits (a transaction's expiration, or a block time
+      /// plus some seconds). Outside what a block's time can hold it is refused ("a block's
+      /// time must be within 1970 to 2106"); it is never wrapped into the range.
+      void startBlock(TimePointSec tp);
 
       /**
        * Finish the current pending block.  If no block is pending, creates an empty block.

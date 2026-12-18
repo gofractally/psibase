@@ -70,11 +70,9 @@ a different native subaccount, so an old phantom withdrawal cannot draw from
 the new book's relay, lending cash or collateral. This isolation is required
 even when two books trade identical token IDs.
 
-NFT burn is viable for the demo: mint the intended supply, map the desired
-symbol, then burn the token administrator NFT. `Nft` records burned IDs and
-does not allow those NFTs to be minted again. Burning before symbol mapping
-would prevent the mapping because the symbol service requires token-admin
-NFT ownership. A token with a currently living administrator cannot satisfy
+NFT burn is viable for the demo: mint the intended supply, name the token,
+then burn the token administrator NFT. `Nft` records burned IDs and
+does not allow those NFTs to be minted again. A token with a currently living administrator cannot satisfy
 the perpetual no-freeze guarantee merely because its administrator promises
 not to use its powers.
 
@@ -109,24 +107,23 @@ duplicate tuple rows. This change does not claim to provide that migration.
 The legacy `getSharedBal` action still constructs a temporary balance when a
 tuple does not exist; read-only exchange RPCs should use the direct index.
 
-## Reserved symbols and market identity
+## Token names and market identity
 
-`packages/user/Symbol/service/src/lib.rs` binds a symbol to a token through
-NFT ownership. Mapping requires ownership of the token-admin NFT and the
-symbol NFT, then burns the symbol NFT and creates the mapping. A market must
-resolve symbols through `getMapBySym`/`getByToken`; a caller-provided text
-ticker or matching token description is not identity.
+There is no symbol service and no chain-wide registry of short names. A token
+is identified by its number. It is called by its issuer's name of it: the
+label the Tokens service gives (`token(tokenId){ label }`), which begins with
+the issuer's account, so one issuer cannot take another's name. A market must
+identify its tokens by number; a caller-provided text ticker or matching token
+description is not identity.
 
-`symbol.admin_create` is service-authorized. A local bootstrap may use that
-authority to reserve `btc` and `usd`, but an ordinary exchange user cannot
-take an existing reservation. On a deployed network its legitimate symbol
-owner must authorize the mapping. The `ReservedNames` package protects
-account names and confusable spellings; it is distinct from token-symbol
-ownership and does not itself prove that a token is BTC or USD.
+Two issuers may each name a token `BTC`; the labels differ by the issuer's
+account and a reader must look at the whole label. The `ReservedNames` package
+protects account names and confusable spellings; it does not itself prove that
+a token is BTC or USD.
 
-Permissionless market creation accepts verified native token IDs or verified
-symbol mappings, rejects identical assets, and derives display symbols
-from native mappings. Multiple independent books may use the same pair: an
+Permissionless market creation accepts verified native token IDs, rejects
+identical assets, and shows each token by the label the wallet gives for its
+number. Multiple independent books may use the same pair: an
 initial funder cannot capture that pair permanently with an unusable lot grid.
 Each book has its own committed relay and credit schedule. Seed amounts must be actual committed balances before
 the market becomes live. No creator receives authority to mint either asset,
@@ -270,7 +267,7 @@ preservation by each mutation/withdrawal.
   and setup/admin changes even if that wallet name appears in action data.
 * Initialize once under service authority. Reinitialization cannot reset
   counters, ownership, native token flags, cash, prices or debt.
-* Verify external token/NFT/symbol records. Do not accept forged asset
+* Verify external token/NFT records. Do not accept forged asset
   settings, fake tickers, mutable admin NFTs, or duplicate pairs under
   reversed naming conventions unless those are intentional separate markets.
 * Every commitment, swap, repayment, cancellation and native credit is part
@@ -288,7 +285,7 @@ preservation by each mutation/withdrawal.
   cannot spend a stale exchange balance. Test alternate recipient auto-debit
   settings for outputs and unsolicited native credits.
 * Test margin rejection for recallable tokens, a live token-admin NFT,
-  frozen tokens, symbol spoofing, and administration changes after admission.
+  frozen tokens, look-alike token names, and administration changes after admission.
 * Test a thin relay, joint depth exhaustion, multiple same-price borrowers,
   closely spaced cascading prices, both debt directions, partial repayments,
   liquidity removal near the solvency boundary, pending-event checkpoints,
@@ -420,7 +417,7 @@ prefix, including from a query service. `Table::with_service(tokens)` does
 not grant permission merely because a query is read-only. Accordingly, only
 `exchange+1` (the RPC service) has the native `isPrivileged` flag. Its fixed
 foreign-table helper opens `KvHandle::open_direct` with **Read mode only** for
-the specific token/symbol tables needed by these endpoints. All private HTTP
+the specific token tables needed by these endpoints. All private HTTP
 requests still require the native HTTP server and its authenticated owner;
 forged direct `serveSys` calls are rejected before any database access.
 No generic database path, caller-supplied table number, arbitrary action, or

@@ -35,7 +35,7 @@ use core::ops::Bound;
 use exchange::custody::{book_of, funds_of, STATE_CANCELLED, STATE_FIRM};
 use exchange::tables::tables::*;
 use exchange_core::claims;
-use psibase::services::tokens::{Wrapper as Tokens, FROZEN};
+use psibase::services::tokens::{Orders, Wrapper as Tokens};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -51,8 +51,6 @@ pub const DEFAULT_MARKETS: i32 = 20;
 pub struct Token {
     pub id: u32,
     pub precision: u8,
-    /// The symbol on the token; empty for none.
-    pub symbol: String,
     /// The account that issues the token; its site has the token's terms.
     pub issuer: String,
     /// Nobody but the parties of an address can ever change what is at
@@ -298,16 +296,11 @@ fn token_lookup(id: u32) -> Option<Token> {
     let found = Tokens::call().getToken(id).map(|t| Token {
         id: t.id,
         precision: t.precision,
-        symbol: if t.symbol.value == 0 {
-            String::new()
-        } else {
-            t.symbol.to_string()
-        },
         issuer: t.issuer.to_string(),
         firm: exchange::custody::is_firm(&t),
-        settings: t.flags,
-        proxies: t.proxies,
-        may_proxy: t.may_proxy,
+        settings: t.flags.bits(),
+        proxies: t.proxies.bits(),
+        may_proxy: t.may_proxy.bits(),
         refused: exchange::custody::not_held(&t).unwrap_or("").to_string(),
         cancelled: t.cancelled != 0,
     });
@@ -337,7 +330,7 @@ fn looked(market: u64, token: u32) -> (u64, u64, u8, u64, bool) {
         short,
         state,
         row.amount.value,
-        row.orders & FROZEN != 0,
+        row.orders.has(Orders::FROZEN),
     )
 }
 
@@ -364,7 +357,10 @@ fn collect_now(o: &Owed) -> u64 {
         return 0;
     }
     if state & STATE_FIRM == 0
-        && Tokens::call().getEscrow(o.token, funds_of(o.owner)).orders & FROZEN != 0
+        && Tokens::call()
+            .getEscrow(o.token, funds_of(o.owner))
+            .orders
+            .has(Orders::FROZEN)
     {
         return 0;
     }
@@ -1126,7 +1122,7 @@ impl Query {
                     token,
                     held: row.amount.value.to_string(),
                     opened: row.exists,
-                    frozen: row.orders & FROZEN != 0,
+                    frozen: row.orders.has(Orders::FROZEN),
                     owed: owed.to_string(),
                     short: short.to_string(),
                 }

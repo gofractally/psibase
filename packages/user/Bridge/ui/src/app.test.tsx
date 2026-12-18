@@ -142,12 +142,12 @@ const red = (within: Element | null = document.body) => Array.from(within?.query
 /** Somebody with something in every section. */
 const full = (user = "bob") => {
     const plugin = new FakePlugin(user);
-    plugin.deposits = [deposit(12, "2.00", "CFE")];
-    plugin.waitingRows = [waiting(42, STATE.ready), waiting(40, STATE.expired, { amount: "4.00", token_name: "TEA" })];
+    plugin.deposits = [deposit(12, "2.00", "cfe")];
+    plugin.waitingRows = [waiting(42, STATE.ready), waiting(40, STATE.expired, { amount: "4.00", token_name: "tea" })];
     plugin.sentRows = [progress(0, STATE.sent), progress(1, STATE.canTakeBack)];
     plugin.held = {
-        wrapped: [{ token: 12, token_name: "CFE", home_chain: THERE, home_token: 7 }],
-        locked: [{ token: 7, token_name: "CFE", chain: THERE, amount: "1240.00", units: 124000 }],
+        wrapped: [{ token: 12, token_name: "cfe", home_chain: THERE, home_token: 7 }],
+        locked: [{ token: 7, token_name: "cfe", chain: THERE, amount: "1240.00", units: 124000 }],
     };
     plugin.providers[THERE] = "chain-b.example";
     return plugin;
@@ -189,29 +189,29 @@ describe("the page", () => {
 
     it("draws each section from what the plugin answers", async () => {
         await show(full());
-        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
         const rows = all("waiting-row");
         expect(rows.map((row) => [row.dataset.seq, row.dataset.state])).toEqual([["42", "ready"], ["40", "expired"]]);
-        expect(words(rows[0])).toContain("10.00 CFE for bob");
+        expect(words(rows[0])).toContain("10.00 cfe for bob");
         expect(words(rows[0])).toContain("number 42, from name not confirmed yet · chain-b.example");
         expect(words(one("waiting-note", rows[0]))).toBe("Ready to receive.");
         expect(words(one("waiting-note", rows[1]))).toBe("Too late: it was not received in time. Cancel it here, and its sender can take it back.");
         const sent = all("sent-row");
-        expect(words(sent[0])).toContain("10.00 CFE to bob");
+        expect(words(sent[0])).toContain("10.00 cfe to bob");
         expect(words(sent[0])).toContain("number 0, to name not confirmed yet · chain-b.example");
         expect(all("chain-row").map((row) => row.dataset.chain)).toEqual([THERE]);
-        expect(words(one("wrapped-row"))).toContain("CFE token 7 at home. Home: name not confirmed yet · chain-b.example");
-        expect(words(one("locked-row"))).toContain("1240.00 CFE For name not confirmed yet · chain-b.example");
+        expect(words(one("wrapped-row"))).toContain("cfe token 7 at home. Home: name not confirmed yet · chain-b.example");
+        expect(words(one("locked-row"))).toContain("1240.00 cfe For name not confirmed yet · chain-b.example");
     });
 
     it("reads everything again when the plugin says something changed", async () => {
         const plugin = full();
         await show(plugin);
         expect(all("deposit")).toHaveLength(1);
-        plugin.deposits.push(deposit(8, "7.00", "TEA"));
+        plugin.deposits.push(deposit(8, "7.00", "tea"));
         plugin.changed();
         await settle();
-        expect(all("deposit").map((row) => words(row.querySelector("p")))).toEqual(["2.00 CFE", "7.00 TEA"]);
+        expect(all("deposit").map((row) => words(row.querySelector("p")))).toEqual(["2.00 cfe", "7.00 tea"]);
     });
 
     it("signed out, shows what anybody may see and says to sign in", async () => {
@@ -223,7 +223,7 @@ describe("the page", () => {
         expect(section("received")).toBeNull();
         expect(section("send")).toBeNull();
         expect(section("sent")).toBeNull();
-        expect(words(one("wrapped-row"))).toContain("CFE");
+        expect(words(one("wrapped-row"))).toContain("cfe");
         expect(one("send-back")).toBeNull();
         expect(words(section("waiting"))).toContain("No transfer is waiting to be opened. Paste a transfer's link to open one.");
         // Nothing of an account's own was asked for.
@@ -245,7 +245,7 @@ describe("received, not yet in your balance", () => {
         await show(plugin);
         await press(one("take"));
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
-        expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
+        expect(notes(section("received"))).toEqual([["2.00 cfe is in your balance.", false]]);
         expect(words(section("received"))).toContain("Nothing.");
     });
     it("shows a refusal in red, in its own words", async () => {
@@ -269,7 +269,7 @@ describe("waiting for you", () => {
         expect(plugin.acts()).toEqual([{ method: "receive", args: { from_chain: THERE, seq: 42, body: "" } }]);
         expect(all("waiting-row").map((r) => r.dataset.seq)).toEqual(["40"]);
         // Its row is gone: what became of it is said under the list.
-        expect(notes(section("waiting"))).toEqual([["Received: 10.00 CFE is in your balance.", false]]);
+        expect(notes(section("waiting"))).toEqual([["Received: 10.00 cfe is in your balance.", false]]);
     });
     it("voids an expired one, and says what happens next", async () => {
         const plugin = full();
@@ -367,7 +367,7 @@ describe("a link", () => {
         await submit(section("waiting"));
         expect(plugin.acts()).toEqual([{ method: "transfer", args: { from_chain: THERE, seq: 9, body: SAID } }]);
         expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
-        expect(words(all("waiting-row")[0])).toContain("10.00 CFE for bob");
+        expect(words(all("waiting-row")[0])).toContain("10.00 cfe for bob");
         expect(notes(section("waiting"))).toEqual([["Sign in to keep it in this list, and to receive it.", false]]);
         await press(one("forget"));
         expect(plugin.acts()).toHaveLength(1);
@@ -380,7 +380,7 @@ describe("a link", () => {
         expect(plugin.made("add_link")).toEqual([]);
         expect(plugin.acts()).toEqual([{ method: "transfer", args: { from_chain: THERE, seq: 9, body: SAID } }]);
         expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
-        expect(words(all("waiting-row")[0])).toContain("10.00 CFE for bob");
+        expect(words(all("waiting-row")[0])).toContain("10.00 cfe for bob");
         expect(notes(section("waiting"))).toEqual([["A link brought you this transfer. It is not in your list yet.", false]]);
         // Shown, not kept: it cannot be received yet, and the address is still the link's.
         expect(one("receive", all("waiting-row")[0])).toBeNull();
@@ -459,8 +459,8 @@ describe("another app's link names the token by its name", () => {
     it("with the balances seen, the token handed over by its name is the one chosen in the list", async () => {
         const plugin = new FakePlugin("alice");
         plugin.tokens = [
-            { token: 7, token_name: "CFE", balance: "100.00", can_send: true, why: "", home_chain: "" },
-            { token: 8, token_name: "TEA", balance: "3.00", can_send: true, why: "", home_chain: "" },
+            { token: 7, token_name: "cfe", balance: "100.00", can_send: true, why: "", home_chain: "" },
+            { token: 8, token_name: "tea", balance: "3.00", can_send: true, why: "", home_chain: "" },
         ];
         await show(plugin, "/?to=bob%40chain-b.example&token=cfe&amount=2");
         const chosenOnes = all("token-choice", section("send")).filter((row) => (row.querySelector("input") as HTMLInputElement).checked);
@@ -477,9 +477,9 @@ describe("the Token Bridge's front page", () => {
     };
     const withNetworks = () => {
         const plugin = new FakePlugin("alice");
-        const token = { token: 7, token_name: "CFE", received_here: false, home_name: "", home_issuer: "", standing: "60.00", sent: "3", sent_amount: "155.00", received: "1", received_amount: "40.00", returned: "0", returned_amount: "0.00", sent_today: "0", sent_amount_today: "0.00", received_today: "0", received_amount_today: "0.00" };
+        const token = { token: 7, token_name: "cfe", received_here: false, home_name: "", home_issuer: "", standing: "60.00", sent: "3", sent_amount: "155.00", received: "1", received_amount: "40.00", returned: "0", returned_amount: "0.00", sent_today: "0", sent_amount_today: "0.00", received_today: "0", received_amount_today: "0.00" };
         plugin.networkRows = [
-            { chain: THERE, name: "closed-net", name_time: 1, same_name: false, provider: PROVIDER, status: "connected", logo: "ab".repeat(20), display_name: "", changes: 0, last_update: 0, tokens: [token, { ...token, token: 12, token_name: "bridge.closed.TEA", received_here: true, standing: "2.50", sent: "0", received: "2", received_amount: "2.50" }], sent: "3", received: "3" },
+            { chain: THERE, name: "closed-net", name_time: 1, same_name: false, provider: PROVIDER, status: "connected", logo: "ab".repeat(20), display_name: "", changes: 0, last_update: 0, tokens: [token, { ...token, token: 12, token_name: "bridge.closed-tea", received_here: true, standing: "2.50", sent: "0", received: "2", received_amount: "2.50" }], sent: "3", received: "3" },
             { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", logo: "", display_name: "", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" },
         ];
         return plugin;
@@ -504,7 +504,7 @@ describe("the Token Bridge's front page", () => {
     it("the tokens it bridges are tiles: the token, where it is from or goes to, and three figures", async () => {
         await show(withNetworks());
         const tiles = all("token-tile");
-        expect(tiles.map((tile) => [words(one("tile-name", tile)), words(one("tile-where", tile))])).toEqual([["CFE", "to closed-net"], ["bridge.closed.TEA", "from closed-net"]]);
+        expect(tiles.map((tile) => [words(one("tile-name", tile)), words(one("tile-where", tile))])).toEqual([["cfe", "to closed-net"], ["bridge.closed-tea", "from closed-net"]]);
         expect(Array.from(tiles[0].querySelectorAll("dl > div"), words)).toEqual(["60.00 Held here", "4 Transfers", "155.00 Moved"]);
         expect(Array.from(tiles[1].querySelectorAll("dl > div"), words)).toEqual(["2.50 Issued here", "2 Transfers", "2.50 Moved"]);
         // Nothing crossed yet: one inviting line.
@@ -632,7 +632,7 @@ describe("the Token Bridge's front page", () => {
 describe("History has no form", () => {
     it("“Send back” there goes to Send's own page with the token and where it goes filled in; nothing is sent", async () => {
         const plugin = new FakePlugin("alice");
-        plugin.held = { wrapped: [{ token: 12, token_name: "bridge.chainb.TEA", home_chain: THERE, home_token: 3 }], locked: [] };
+        plugin.held = { wrapped: [{ token: 12, token_name: "bridge.chainb-tea", home_chain: THERE, home_token: 3 }], locked: [] };
         plugin.providers[THERE] = "chain-b.example";
         const went: string[] = [];
         const host = document.createElement("div");
@@ -685,8 +685,8 @@ describe("send to another chain", () => {
         expect(said).toHaveLength(2);
         expect(said[0][1]).toBe(false);
         // Said plainly; the plugin's own account of it is under "Details", with the link.
-        expect(said[0][0]).toBe("Sent 10 CFE to bob@chain-b.example.");
-        expect(words(one("send-receipt"))).toContain("10 CFE is locked here. bob receives 10 CFE");
+        expect(said[0][0]).toBe("Sent 10 cfe to bob@chain-b.example.");
+        expect(words(one("send-receipt"))).toContain("10 cfe is locked here. bob receives 10 cfe");
         // The window that checked is still open: it is handed the transfer, its proof to follow.
         expect(said[1]).toEqual(["It arrives in a few seconds.", false]);
         // THE LINK, whole, and "Copy link".
@@ -1037,7 +1037,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(win.last("post")).toBeUndefined();
         // Said: what was sent, and what to press since the window is gone.
         expect(notes(section("send"))).toEqual([
-            ["Sent 10 CFE to bob@chain-b.example.", false],
+            ["Sent 10 cfe to bob@chain-b.example.", false],
             ["To finish, press “Finish on chain-b.example” on the transfer below: the window of chain-b.example is closed.", false],
         ]);
         const row = all("sent-row")[0];
@@ -1063,9 +1063,9 @@ describe("where a transfer goes: the other chain's window", () => {
 
 describe("the token to send", () => {
     const TOKENS = [
-        { token: 7, token_name: "CFE", balance: "120.00", can_send: true, why: "", home_chain: "" },
+        { token: 7, token_name: "cfe", balance: "120.00", can_send: true, why: "", home_chain: "" },
         { token: 9, token_name: "#9", balance: "5.00", can_send: false, why: "only a token its issuer can no longer take back (unrecallable) can be sent to another chain", home_chain: "" },
-        { token: 12, token_name: "TEA", balance: "3.00", can_send: true, why: "", home_chain: THIRD },
+        { token: 12, token_name: "tea", balance: "3.00", can_send: true, why: "", home_chain: THIRD },
     ];
     const withTokens = () => {
         const plugin = full("alice");
@@ -1076,7 +1076,7 @@ describe("the token to send", () => {
         const plugin = withTokens();
         await show(plugin);
         const choices = all("token-choice", section("send"));
-        expect(choices.map((choice) => words(choice.querySelector("label")))).toEqual(["CFE you have 120.00", "#9 you have 5.00", "TEA you have 3.00"]);
+        expect(choices.map((choice) => words(choice.querySelector("label")))).toEqual(["cfe you have 120.00", "#9 you have 5.00", "tea you have 3.00"]);
         // No text field for the token where there is a list.
         expect(one("send-token")).toBeNull();
         expect(one("balances-not-seen")).toBeNull();
@@ -1113,7 +1113,7 @@ describe("the token to send", () => {
     });
     it("is chosen by “Send back”, with its home chain", async () => {
         const plugin = withTokens();
-        plugin.held.wrapped = [{ token: 12, token_name: "TEA", home_chain: THIRD, home_token: 1 }];
+        plugin.held.wrapped = [{ token: 12, token_name: "tea", home_chain: THIRD, home_token: 1 }];
         await show(plugin);
         await press(one("send-back"));
         const choices = all("token-choice", section("send"));
@@ -1122,7 +1122,8 @@ describe("the token to send", () => {
         expect((one("send-to") as HTMLInputElement).value).toBe("");
     });
     it("is paid from the balance unless the person chooses another place the wallet lists: asked only where there is more than the balance", async () => {
-        const rent = { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" };
+        // (A tag above 2^53 crosses as its decimal digits, and is handed back as it came.)
+        const rent = { trustee: "alice", kind: 16, tag: "8243122538396811264" };
         const plugin = withTokens();
         plugin.tokens = [
             {
@@ -1130,8 +1131,8 @@ describe("the token to send", () => {
                 sources: [
                     { what: "balance", from: OWN, name: "", amount: "120.00", whole_only: false },
                     { what: "sub-account", from: rent, name: "rent", amount: "40.00", whole_only: false },
-                    { what: "holding", from: { trustee: "shop", kind: 20, tag: "" }, name: "", amount: "2.50", whole_only: true },
-                    { what: "bridge", from: { trustee: "bridge", kind: 16, tag: "" }, name: "", amount: "3.00", whole_only: false },
+                    { what: "holding", from: { trustee: "shop", kind: 20, tag: 0 }, name: "", amount: "2.50", whole_only: true },
+                    { what: "bridge", from: { trustee: "bridge", kind: 16, tag: 0 }, name: "", amount: "3.00", whole_only: false },
                 ],
             },
             TOKENS[2],
@@ -1185,7 +1186,7 @@ describe("the token to send", () => {
         plugin.answer = "refused";
         await show(plugin);
         await press(one("ask-balances"));
-        expect(notes(section("send"))).toEqual([["You did not let the bridge see your balances: name the token by its symbol or its number.", false]]);
+        expect(notes(section("send"))).toEqual([["You did not let the bridge see your balances: name the token by its name or its number.", false]]);
         expect(one("send-token")).toBeTruthy();
         expect(one("balances-not-seen")).toBeTruthy();
         // Anything else that stands in the way: its sentence, in red.
@@ -1236,7 +1237,7 @@ describe("the token to send", () => {
         const plugin = full("alice");
         plugin.tokens = [];
         await show(plugin);
-        expect(words(section("send"))).toContain("You hold no token here. Name one by its symbol or its number if that is wrong.");
+        expect(words(section("send"))).toContain("You hold no token here. Name one by its name or its number if that is wrong.");
         expect(one("send-token")).toBeTruthy();
     });
 });
@@ -1251,7 +1252,7 @@ describe("on its way", () => {
             progress(3, STATE.takenBack),
             progress(4, STATE.notSent),
             progress(5, STATE.unknown, { problem: "no such app: relay" }),
-            progress(6, STATE.sent, { locked: false, token_name: "CFE" }),
+            progress(6, STATE.sent, { locked: false, token_name: "cfe" }),
         ];
         plugin.providers[THERE] = "chain-b.example";
         return plugin;
@@ -1294,7 +1295,7 @@ describe("on its way", () => {
         await press(one("take-back"));
         expect(plugin.acts()).toEqual([{ method: "take_back", args: { to_chain: THERE, seq: 1 } }]);
         const row = all("sent-row")[1];
-        expect(notes(row)).toEqual([["Taken back: 10.00 CFE is in your balance again.", false]]);
+        expect(notes(row)).toEqual([["Taken back: 10.00 cfe is in your balance again.", false]]);
         expect(words(one("sent-note", row))).toBe("It did not arrive in time, and you took it back.");
         expect(one("take-back")).toBeNull();
     });
@@ -1489,7 +1490,7 @@ describe("a chain, wherever it is shown", () => {
     });
     it("is asked of the plugin's list, and one by one only for a chain the list does not have", async () => {
         const plugin = full();
-        plugin.held.wrapped.push({ token: 8, token_name: "TEA", home_chain: THIRD, home_token: 1 });
+        plugin.held.wrapped.push({ token: 8, token_name: "tea", home_chain: THIRD, home_token: 1 });
         await show(plugin);
         expect(plugin.made("chains").length).toBeGreaterThan(0);
         // THERE is in the list (sent to, and a link from); THIRD is only a token's home.
@@ -1528,14 +1529,14 @@ describe("the words on the page", () => {
             progress(6, STATE.sent, { locked: false, to_chain: THIRD }),
         ];
         plugin.held = {
-            wrapped: [{ token: 12, token_name: "CFE", home_chain: THERE, home_token: 7 }],
-            locked: [{ token: 7, token_name: "CFE", chain: THERE, amount: "1240.00", units: 124000 }],
+            wrapped: [{ token: 12, token_name: "cfe", home_chain: THERE, home_token: 7 }],
+            locked: [{ token: 7, token_name: "cfe", chain: THERE, amount: "1240.00", units: 124000 }],
         };
         plugin.sentRows.push(progress(7, STATE.sent, { expires: 1_797_000_000 }), progress(8, STATE.sent, { expires: 1_797_000_000, expired: true }));
         plugin.tokens = [
-            { token: 7, token_name: "CFE", balance: "120.00", can_send: true, why: "", home_chain: "" },
+            { token: 7, token_name: "cfe", balance: "120.00", can_send: true, why: "", home_chain: "" },
             { token: 9, token_name: "#9", balance: "5.00", can_send: false, why: "only a token its issuer can no longer cancel (uncancellable) can be sent to another chain", home_chain: "" },
-            { token: 12, token_name: "CFE", balance: "3.00", can_send: true, why: "", home_chain: THERE },
+            { token: 12, token_name: "cfe", balance: "3.00", can_send: true, why: "", home_chain: THERE },
         ];
         plugin.providers[THERE] = "chain-b.example";
         plugin.names[THIRD] = { name: "ChainC", name_time: 1_797_000_000, same_name: true };
@@ -1660,8 +1661,8 @@ describe("a narrow screen", () => {
 // ---- ASKING THE WALLET (the project's "Asking another app for something") ----
 
 describe("a send the wallet has to ask the person about", () => {
-    const NEEDS = "needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 CFE: that is yours to decide, in tokens";
-    const WALLETS = "bridge asks to move 10.00 CFE: that is yours to decide, in tokens";
+    const NEEDS = "needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 cfe: that is yours to decide, in tokens";
+    const WALLETS = "bridge asks to move 10.00 cfe: that is yours to decide, in tokens";
     const APPROVAL = "https://tokens.chain-a.example/approve.html?request=Zq3_k-81AbCdEfGh&user=alice";
     const HOSTS = "declined: this needs your confirmation, which this client cannot ask for yet";
     const SEND = { method: "send", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 3, from: OWN } };
@@ -1707,7 +1708,7 @@ describe("a send the wallet has to ask the person about", () => {
         expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // (With when it was kept: one kept long ago is not sent by itself.)
-        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "CFE", again: false, at: expect.any(Number) });
+        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "cfe", again: false, at: expect.any(Number) });
         expect(one("send-receipt")).toBeNull();
     });
 
@@ -1732,7 +1733,7 @@ describe("a send the wallet has to ask the person about", () => {
         // Sent; and since this page did not open the other network's window itself (it came back from the
         // wallet), it waits for that window to say it is there: none does here, so what to press is said.
         expect(notes(section("send"))).toEqual([
-            ["Sent 10 CFE to bob@chain-b.example.", false],
+            ["Sent 10 cfe to bob@chain-b.example.", false],
             ["To finish, press “Finish on chain-b.example” on the transfer below: the window of chain-b.example is closed.", false],
         ]);
         expect(words(one("link", one("send-receipt")))).toBe(linkOf(HERE, 0));
@@ -1840,7 +1841,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
     it("take, take back and receive are one call each, and nothing leaves for the wallet's pages", async () => {
         const plugin = full("alice");
         await show(plugin);
-        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
         await press(one("take"));
         await press(one("take-back"));
         await press(one("receive"));
@@ -1862,7 +1863,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await press(one("decide-in-wallet", section("received")));
         expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=Acc3pt_0123456789&user=alice"]);
         // What is held stays listed.
-        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
     });
     const TAKE = "bridge:take:alice";
     /** The person pressed Take and the wallet asks: what the page then keeps. */
@@ -1882,7 +1883,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         expect(plugin.acts()).toEqual([]);
         expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(notes(section("received"))).toEqual([]);
-        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
     });
     it("BACK FROM THE WALLET after the person's own press: the take THEY pressed is asked again ONCE by itself, whatever token the address names; the address is the page's own, and a second return takes nothing", async () => {
         await pressedTake();
@@ -1892,7 +1893,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await show(plugin, "/?back=take-999&status=approved");
         expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
-        expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
+        expect(notes(section("received"))).toEqual([["2.00 cfe is in your balance.", false]]);
         expect(window.sessionStorage.getItem(TAKE)).toBeNull();
         await again();
         const second = full("alice");
@@ -1920,7 +1921,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
             expect(plugin.acts()).toEqual([]);
             expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
             expect(window.sessionStorage.getItem(TAKE)).toBeNull();
-            expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+            expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
         } finally {
             later.mockRestore();
         }
@@ -1948,7 +1949,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await press(one("take"));
         expect(notes(section("received"))).toEqual([["You declined it in your wallet. It stays held for you by the bridge.", true]]);
         expect(one("decide-in-wallet", section("received"))).toBeNull();
-        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
     });
     it("has no link to the wallet's deposit or withdraw pages, no step buttons and none of their words", async () => {
         const plugin = full("alice");

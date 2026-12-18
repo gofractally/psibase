@@ -36,12 +36,12 @@ export const useToken = (tokenId: number | undefined, enabled = true) =>
     });
 
 /**
- * The token a person named, by its symbol ("cfe") or its number ("3",
- * "#3"); `null` if there is none. Nothing is asked until the text has the
- * form of one or the other.
+ * The token a person named, by its number ("3", "#3") or by what it is
+ * called ("psi", "alice.gold", "alice.#7"); `null` if there is none.
+ * Nothing is asked until the text has one of the forms.
  */
 export const useFoundToken = (name: string) => {
-    // (As typed: an issuer's name of a token has capitals in it.)
+    // (As typed: the plugin reads capitals as small letters.)
     const text = name.trim();
     return useQuery({
         queryKey: QueryKey.tokenNamed(text),
@@ -59,11 +59,11 @@ export const useFoundToken = (name: string) => {
 };
 
 /**
- * Reads the symbols of tokens the wallet does not mention (a history
+ * Reads the labels of tokens the wallet does not mention (a history
  * entry of a token the user no longer holds), so that they are named as
- * every other token is. They are read each time: a symbol can be taken
- * off a token and put on another, and nothing tells this page when that
- * happens to a token outside the wallet. A token that cannot be read
+ * every other token is. They are read each time: an issuer can name a
+ * token it had not named, and nothing tells this page when that happens
+ * to a token outside the wallet. A token that cannot be read
  * keeps the name it had.
  */
 export const nameTokens = async (tokenIds: readonly number[]) => {

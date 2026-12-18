@@ -30,7 +30,7 @@ The vectors are `vectors/block-header-v2.json`.
 BlockHeader {
     previous:        Checksum256
     blockNum:        BlockNum                          // u32
-    time:            BlockTime                         // i64, microseconds
+    time:            BlockTime                         // u32, seconds since 1970 (gofractally/psibase#2581)
     producer:        AccountNumber                     // u64
     term:            TermNum                           // u32
     commitNum:       BlockNum
@@ -49,9 +49,9 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
 ```
 
 1. The members before `newConsensus` are the ones the header had, in the
-   order and of the sizes they had: 156 bytes of fixed part. `trxHash` is
-   where `trxMerkleRoot` was (bytes 92 to 124 of the fixed part) and as
-   long.
+   order they had: 152 bytes of fixed part (156 while `time` was 8
+   bytes; it is 4 since gofractally/psibase#2581). `trxHash` is where
+   `trxMerkleRoot` was (bytes 88 to 120 of the fixed part) and as long.
 2. `trxHash = SHA-256(executionHash ‖ proofHash)`, 64 bytes hashed
    (`block-sections.md`, section 2).
 3. `previousDelta` names the state delta of the block before
@@ -65,10 +65,10 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
 
    | `newConsensus` | `authCode` | `previousDelta` | Fixed part |
    |---|---|---|---|
-   | absent | absent | absent | 156 (`9c 00 00 00`): the bytes of a header before either change, with `trxHash` in the place of the root |
-   | present | absent | absent | 160 |
-   | any | present | absent | 164 |
-   | any | any | present | 168 |
+   | absent | absent | absent | 152 (`98 00 00 00`): the members every header has, with `trxHash` in the place of the root |
+   | present | absent | absent | 156 |
+   | any | present | absent | 160 |
+   | any | any | present | 164 |
 
    With `previousDelta` present, an absent `authCode` is no longer at the
    end: its place is in the fixed part and one byte `00` is written for it
@@ -130,7 +130,7 @@ the id is the hash of) and `id`:
 | Case | Block | `newConsensus` | `authCode` | `previousDelta` | |
 |---|---|---|---|---|---|
 | `neither` | 2 | | | | a first block; `hashed` is `header` |
-| `authCode` | 7 | | yes | | `hashed` is 160 bytes: no place for either |
+| `authCode` | 7 | | yes | | `hashed` is 156 bytes: no place for either |
 | `previousDelta` | 7 | | | yes | `hashed` is `header`, with `00` for `authCode` |
 | `both` | 7 | | yes | yes | the id and `hashed` of `previousDelta` |
 | `newConsensus` | 7 | yes | | | |
@@ -490,9 +490,26 @@ where the header lies in a row; no host function was added, so the C++
 tester needs none either. A test does not read a row of the block log as
 a `Block`.
 
-A reader that takes members by their place in the first 156 bytes of the
+A reader that takes members by their place in the first 152 bytes of the
 fixed part (the `Relay` service's `read_header`) reads every form above
 unchanged.
+
+**A database of before the 4-byte time is refused.** No row of a database
+says which version wrote it, and nothing converts one. A header or a
+status row written while `time` was 8 bytes is not read as one of now by
+any of PSIO's readers, the one that trusts its input included (C++:
+`libraries/psibase/common/tests/block_time.cpp`). The first row a node
+reads when it opens a database is the status row, and a node that cannot
+read it does not start and says:
+
+    the status row of this database cannot be read (<the reader's words>): it was not written by a node of this version
+
+The C++ node reads the row through a read-only opening of the store
+before it opens it to write (`psinode`, `checkStatusAtOpen`), so a
+database it refuses is left as it was, byte for byte, and the node that
+wrote it still runs it. One that was not closed cleanly is first
+recovered by the storage engine, which writes; the check comes after
+that, and before anything of the node's is written.
 
 ## 5. What a node does with the two members
 
@@ -673,7 +690,7 @@ branches, as expected.
 3. **C++ services and tests decode `BlockHeader` and `Block` with the
    C++ `block.hpp`**, which has neither member: `Explorer.cpp`
    (`psio::from_pssz<BlockHeader>` of what `db` returns; a header with
-   `previousDelta` has a fixed part of 168 bytes), `Db.cpp` (`idOf`'s last
+   `previousDelta` has a fixed part of 164 bytes), `Db.cpp` (`idOf`'s last
    resort), `Explorer-test.cpp`, `Db-test.cpp` and
    `packages/psibase_tests/test/test_subjective.cpp` (`kvGet<Block>` of
    the block log, which is a stored row). They follow the C++ twin.

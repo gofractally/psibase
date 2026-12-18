@@ -15,7 +15,10 @@ namespace SystemService
       uint32_t               id;
       psibase::Checksum256   txid;
       uint32_t               propose_block;
-      psibase::TimePointUSec propose_date;
+      // The time of the block it was proposed in, as the service's row has
+      // it (service/src/db.rs): a block's time, so it changes with the
+      // header's (gofractally/psibase#2581) and with the Rust service.
+      psibase::BlockTime     propose_date;
       psibase::AccountNumber proposer;
       ActionList             action_list;
       bool                   auto_exec;
@@ -100,7 +103,7 @@ namespace SystemService
             void updated(
                 psibase::Checksum256   txid,       // The txid of the staged transaction
                 psibase::AccountNumber actor,      // The sender of the action causing the event
-                psibase::TimePointUSec datetime,   // The time of the event emission
+                psibase::BlockTime     datetime,   // The time of the event emission (its block's)
                 std::string            event_type  // The type of event
             );
          };

@@ -194,8 +194,8 @@ if run.returncode != 0 and 'exists' not in (run.stdout + run.stderr):
 if os.path.exists(f'{DIR}/psi-token'):
     token = int(open(f'{DIR}/psi-token').read().strip())
     push('prod', 'tokens', ('transfer', {
-        'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-        'to': {'trustee': 'vserver', 'beneficiary': ACCOUNT, 'kind': 31, 'tag': ''},
+        'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
+        'to': {'trustee': 'vserver', 'beneficiary': ACCOUNT, 'kind': 31, 'tag': '0'},
         'amount': {'value': 100000000}, 'memo': 'fuel from the treasury', 'data': '', 'flags': 0, 'terms': 0}))
 
 five, three = pattern(5 * CHUNK + 1), pattern(3 * CHUNK, 0x5a)

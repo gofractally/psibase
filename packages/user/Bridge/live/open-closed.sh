@@ -6,7 +6,7 @@
 #     closed   https://closed.localhost:8843
 #
 # each with the home page and its dock, the wallet, the bridge, the
-# symbol app, the exchange and the Terminal app (all of them are in the
+# exchange and the Terminal app (all of them are in the
 # default packages; Merkle, Relay and Bridge are named beside them),
 # named "open-net" and "closed-net" (a network's name is an account's
 # name: eight characters or more; the bridge calls their tokens by the
@@ -16,9 +16,9 @@
 # person makes an account in the browser and is given the network's
 # token to send. DEMO-OPEN-CLOSED.md is the guide for a person.
 #
-# THE SCRIPT MAKES NO TOKEN OF ITS OWN: each network has its PSI, which
-# has its symbol from the start, and that is the name a transfer of it
-# carries (bridge.open.PSI on closed, bridge.closed.PSI on open).
+# THE SCRIPT MAKES NO TOKEN OF ITS OWN: each network has its psi, which
+# its issuer named so from the start, and that is the name a transfer of it
+# carries (bridge.open-psi on closed, bridge.closed-psi on open).
 #
 #     open-closed.sh <build-dir> [work-dir]
 #     open-closed.sh <build-dir> --resume <work-dir>

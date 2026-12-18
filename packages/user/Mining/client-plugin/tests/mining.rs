@@ -91,7 +91,7 @@ impl Host {
             return r#"{"data":{"rules":null,"noteDue":false,"work":null}}"#.to_string();
         }
         if self.none {
-            return r#"{"data":{"rules":{"pot":"5000","precision":4,"tokenName":"PSI","windowBlocks":600,"proofBlocks":60},"noteDue":true,"work":null}}"#.to_string();
+            return r#"{"data":{"rules":{"pot":"5000","precision":4,"tokenLabel":"psi","windowBlocks":600,"proofBlocks":60},"noteDue":true,"work":null}}"#.to_string();
         }
         let (block, number) = if self
             .submitted
@@ -105,7 +105,7 @@ impl Host {
         let asked = query.split('"').nth(1).unwrap();
         let account = AccountNumber::from_exact(self.answers_for.unwrap_or(asked)).unwrap();
         format!(
-            r#"{{"data":{{"rules":{{"pot":"5000","precision":4,"tokenName":"PSI","windowBlocks":600,"proofBlocks":60}},"noteDue":{},"work":{{"chainId":"{}","blockId":"{}","blockNum":{number},"window":0,"target":"{}","commitment":"{}","freshThrough":{}}}}}}}"#,
+            r#"{{"data":{{"rules":{{"pot":"5000","precision":4,"tokenLabel":"psi","windowBlocks":600,"proofBlocks":60}},"noteDue":{},"work":{{"chainId":"{}","blockId":"{}","blockNum":{number},"window":0,"target":"{}","commitment":"{}","freshThrough":{}}}}}}}"#,
             self.due && number == 100,
             hex(&CHAIN),
             hex(&block),
@@ -227,11 +227,11 @@ impl Host {
         self.serve(None);
     }
 
-    /// The subscription's answer: `earned` of `token` (0: nothing), on a chain that pays in token 7, "PSI".
+    /// The subscription's answer: `earned` of `token` (0: nothing), on a chain that pays in token 7, "psi".
     fn answer_subscription(&mut self, token: u32, earned: u64) {
         let answer = format!(
-            r#"{{"data":{{"earned":{{"token":{token},"amount":"{earned}","precision":4,"tokenName":"{}"}},"rules":{{"token":7,"precision":4,"tokenName":"PSI"}}}}}}"#,
-            if token == 0 { "" } else { "PSI" }
+            r#"{{"data":{{"earned":{{"token":{token},"amount":"{earned}","precision":4,"tokenLabel":"{}"}},"rules":{{"token":7,"precision":4,"tokenLabel":"psi"}}}}}}"#,
+            if token == 0 { "" } else { "psi" }
         );
         self.update(Update {
             block: 40,
@@ -296,7 +296,7 @@ fn psi(amount: u64, claiming: bool) -> Earned {
         amount,
         token: 7,
         precision: 4,
-        token_name: "PSI".into(),
+        token_label: "psi".into(),
         claiming,
     }
 }
@@ -311,7 +311,7 @@ fn what_is_earned_follows_the_services_event_and_nothing_is_asked() {
     assert_eq!(host.subscriptions.len(), 1);
     assert_eq!(
         host.subscriptions[0].1,
-        r#"query { earned(account: "alice") { token amount precision tokenName } rules { token precision tokenName } }"#
+        r#"query { earned(account: "alice") { token amount precision tokenLabel } rules { token precision tokenLabel } }"#
     );
     assert_eq!(host.earned().unwrap(), Earned::default());
     assert_eq!(
@@ -439,11 +439,11 @@ fn the_work_is_for_the_account_signed_in_and_its_commitment_is_computed() {
             work.target,
             work.pot,
             work.precision,
-            work.token_name.as_str(),
+            work.token_label.as_str(),
             work.window_blocks,
             work.proof_blocks
         ),
-        (easy(), 5000, 4, "PSI", 600, 60)
+        (easy(), 5000, 4, "psi", 600, 60)
     );
     assert!(host.queries[0].contains(r#"work(account: "alice")"#));
 

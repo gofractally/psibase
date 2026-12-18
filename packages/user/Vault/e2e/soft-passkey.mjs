@@ -6,7 +6,7 @@
 // context), so that a passkey made on one page is there on another, as a device's is. What it does as a device
 // does: one passkey per site and user id (a second one made for the same user id REPLACES the first, as a password
 // manager does), a P-256 key that really signs (authenticator data and client data as the standard lays them out),
-// a secret per passkey and input (`prf`: both inputs of one request, `first` and `second`), and the user handle with each use. What it does not do: any dialog, any
+// a secret per passkey and input (`prf`: one answer per input asked; the vault asks one, `first`), and the user handle with each use. What it does not do: any dialog, any
 // choice by a person (the passkey made last for the site is "chosen"), attestation (the attestation object is
 // empty), large blobs, any rule of the browser about who may ask (a frame, a page without a press), and anything
 // Safari's own password manager decides. A walk that passes with it says the PAGES do their part; it says nothing

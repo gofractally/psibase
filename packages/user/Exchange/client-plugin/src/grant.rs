@@ -52,7 +52,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OwnBalance {
     pub token_id: u32,
-    pub symbol: String,
+    pub label: String,
     pub precision: u8,
     /// Decimal text with the token's precision ("55.5444").
     pub balance: String,
@@ -386,7 +386,7 @@ pub async fn mark(markets: &mut Vec<Market>, trading: &dyn Fn(u32) -> bool) {
             .into_iter()
             .find(|t| rejected(t))
         {
-            market.mark = format!("You rejected {}'s terms", token.symbol);
+            market.mark = format!("You rejected {}'s terms", token.label);
         } else if [&market.base, &market.quote]
             .into_iter()
             .any(|t| mine(t) || trading(t.id))

@@ -44,13 +44,15 @@ fn id_of(block: &SignedBlock) -> Checksum256 {
 }
 
 /// A block of `producer` on `previous`; `salt` tells siblings apart.
+/// (Its time is `100 * num + salt` seconds: every salt is below 100, so a
+/// block is later than every block of a lower number whatever the salts.)
 fn block(previous: &Checksum256, num: u32, term: u32, producer: &str, salt: i64) -> SignedBlock {
     SignedBlock {
         block: Block {
             header: BlockHeader {
                 previous: *previous,
                 blockNum: num,
-                time: psibase::BlockTime::from_ticks(1_000_000 * i64::from(num) + salt),
+                time: psibase::block_time_from_seconds(100 * i64::from(num) + salt).unwrap(),
                 producer: account(producer),
                 term,
                 commitNum: 1,

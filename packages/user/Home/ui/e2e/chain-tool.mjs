@@ -25,8 +25,8 @@ export const chainTool = ({ cli, chainDir, host }) => {
      */
     const fuel = (account) => {
         const token = Number(fs.readFileSync(path.join(chainDir, "psi-token"), "utf8").trim() || 1);
-        const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-        P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: account, kind: 31, tag: "" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
+        const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "0" };
+        P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: account, kind: 31, tag: "0" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
     };
     /** The network's pre-added apps, set as the store's own account (which pays for it: `fuel("appstore")` first). */
     const setPreAdded = (apps) => P(["push", "-"], JSON.stringify([{ sender: "appstore", service: "appstore", method: "setPreAdded", data: { apps } }]));

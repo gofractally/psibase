@@ -37,7 +37,7 @@ export const Unread = ({ problem }: { problem: string }) => (
 
 /** One of the figures across the top. */
 export const Tile = ({ id, label, text, below }: { id: string; label: string; text: string; below: string }) => {
-    // "16.8200 PSI / MB": the figure, and what it is in.
+    // "16.8200 psi / MB": the figure, and what it is in.
     const cut = text.indexOf(" ");
     const [figure, unit] = cut < 0 ? [text, ""] : [text.slice(0, cut), text.slice(cut + 1)];
     return (

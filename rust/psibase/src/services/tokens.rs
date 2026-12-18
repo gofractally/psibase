@@ -11,7 +11,14 @@
 //! that transfer from the issuer's unissued address and to its retired
 //! address. The service knows no caller: a service that holds funds for
 //! others does so in escrows of kinds of its own, from
-//! [`KIND_FIRST_FREE`] up, on terms it offers ([`setOffer`](Actions)).
+//! [`Kind::FIRST_FREE`] up, on terms it offers ([`setOffer`](Actions)).
+//!
+//! THE BYTES OF THE INTERFACE HAVE NAMES: an address's type is a [`Kind`]
+//! (the four the service owns are also [`KindName`]), a transfer's flags
+//! [`TransferFlags`], a row's terms and orders [`Terms`] and [`Orders`], a
+//! token's settings [`TokenSettings`] and what it routes to its issuer
+//! [`Proxies`]. Each is one byte on the chain and a number in JSON; its
+//! values and bits are documented on the type.
 //!
 //! Amounts are [`Quantity`](crate::services::token_types::Quantity), a token's
 //! decimal places a [`Precision`](crate::services::token_types::Precision) (at
@@ -19,15 +26,24 @@
 //! no token of the network's here: a service that takes payment names the
 //! token it takes in its own settings.
 
+use crate::services::token_types::TokenName;
 use crate::AccountNumber;
 
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
 /// them for the beneficiary.
+///
+/// FIXED AND FINAL: two accounts, one byte and one 64-bit number, 25
+/// bytes in PSSZ with nothing before or between them (trustee 8,
+/// beneficiary 8, kind 1, tag 8, each little-endian), and no member is
+/// ever added (`definition_will_not_change`). It is what actions take,
+/// what events carry and what other services put in their own rows.
 #[derive(
     Debug,
     Clone,
+    Copy,
     PartialEq,
     Eq,
+    Hash,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -35,14 +51,21 @@ use crate::AccountNumber;
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct Address {
+    /// The account that holds the funds.
     pub trustee: AccountNumber,
+    /// The account the funds are held for; the same account as
+    /// `trustee` for an account's own balance.
     pub beneficiary: AccountNumber,
-    /// The escrow's type: one of the `KIND_` values, or from
-    /// [`KIND_FIRST_FREE`] up whatever the trustee means by it.
-    pub kind: u8,
-    /// Empty, or the 32 hex digits of a 16-byte tag.
-    pub tag: String,
+    /// The address's type: one of the four the token service owns
+    /// ([`Kind::NONE`], [`Kind::WAITING`], [`Kind::UNISSUED`],
+    /// [`Kind::RETIRED`]), or from [`Kind::FIRST_FREE`] up whatever the
+    /// trustee means by it.
+    pub kind: Kind,
+    /// Tells apart several addresses of one trustee, beneficiary and
+    /// kind: [`Tag::NONE`] (0) for none, else the trustee's own number.
+    pub tag: Tag,
 }
 
 impl Address {
@@ -51,19 +74,141 @@ impl Address {
         Address {
             trustee: account,
             beneficiary: account,
-            kind: KIND_NONE,
-            tag: String::new(),
+            kind: Kind::NONE,
+            tag: Tag::NONE,
         }
     }
 
     /// What `trustee` holds for `beneficiary` under `kind`, with no tag.
-    pub fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8) -> Address {
+    /// (`kind`: a [`Kind`], or the byte a service declared its own as.)
+    pub fn held(
+        trustee: AccountNumber,
+        beneficiary: AccountNumber,
+        kind: impl Into<Kind>,
+    ) -> Address {
         Address {
             trustee,
             beneficiary,
-            kind,
-            tag: String::new(),
+            kind: kind.into(),
+            tag: Tag::NONE,
         }
+    }
+
+    /// What `trustee` holds for `beneficiary` under `kind` and `tag`.
+    pub fn tagged(
+        trustee: AccountNumber,
+        beneficiary: AccountNumber,
+        kind: impl Into<Kind>,
+        tag: impl Into<Tag>,
+    ) -> Address {
+        Address {
+            trustee,
+            beneficiary,
+            kind: kind.into(),
+            tag: tag.into(),
+        }
+    }
+}
+
+// An address is also what a query names one by (the query service's
+// `addresses`): in a query sent as pql its 25 bytes, in one written as
+// text the object `{trustee: "alice", beneficiary: "bob", kind: 16,
+// tag: "7"}`.
+psio::graphql_scalar!(Address as "Address");
+
+/// THE TAG OF AN ADDRESS (`Address::tag`): one 64-bit number that tells
+/// apart several addresses of one trustee, beneficiary and kind. 0
+/// ([`Tag::NONE`]) is "no tag", and there is no other "none". A tag
+/// needs a kind other than 0.
+///
+/// The number is the trustee's to choose and the token service gives it
+/// no meaning: a counter, an id of the trustee's own, the code of a name
+/// ([`Tag::of_name`]: the wallet's named pockets), eight bytes of a hash.
+/// The one tag the token service makes itself is that of a transfer that
+/// waits (`Kind::WAITING`).
+///
+/// ITS FORMS. Binary (PSSZ, pql): 8 bytes, little-endian. In a key: 8
+/// bytes, big-endian. As text (JSON, a GraphQL query or answer written
+/// as text): its DECIMAL DIGITS IN A STRING, always (`"0"`,
+/// `"17293822569102704647"`), as an amount is written: most tags are
+/// above 2^53 (a name's code, a hash), which a JSON number does not hold
+/// for every reader, and a reader is never given sometimes a number and
+/// sometimes a string. Read from such a string (digits only, no sign, no
+/// leading zero but `"0"` itself). Never hex, and never a name: a page
+/// that shows a tag decides how. (A node that does not know this
+/// scalar's text form writes the bare number, with every digit.)
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Tag")]
+pub struct Tag(pub u64);
+
+impl psio::json::TextForm for Tag {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Tag)
+    }
+}
+psio::json_text_form!(Tag);
+psio::async_graphql_scalar!(Tag, "Tag", pql);
+
+impl Tag {
+    /// No tag.
+    pub const NONE: Tag = Tag(0);
+
+    /// The number.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+    /// Whether this is "no tag" (0).
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+    /// The tag that is the 64-bit code of a name: a text of at most 18
+    /// characters `a`-`z`, `0`-`9` and `-`, a letter first, no two
+    /// hyphens together (`psio::compress_name::name_to_number`, the coder
+    /// of a token's name). `None`: the text is not such a name.
+    pub const fn of_name(name: &str) -> Option<Tag> {
+        match psio::compress_name::name_to_number(name) {
+            0 => None,
+            value => Some(Tag(value)),
+        }
+    }
+    /// The name this tag is the code of. `None`: it is no name's code
+    /// (0 among them): it is then shown as its number.
+    pub fn name(self) -> Option<String> {
+        let text = psio::compress_name::number_to_name(self.0);
+        (self.0 != 0 && psio::compress_name::name_to_number(&text) == self.0).then_some(text)
+    }
+}
+
+impl From<u64> for Tag {
+    fn from(value: u64) -> Tag {
+        Tag(value)
+    }
+}
+impl From<Tag> for u64 {
+    fn from(tag: Tag) -> u64 {
+        tag.0
     }
 }
 
@@ -79,23 +224,27 @@ impl Address {
     psio::Serde,
 )]
 pub struct TokenRow {
+    /// The token's number.
     pub id: u32,
+    /// How many decimal places an amount of the token is shown with.
     pub precision: u8,
-    pub flags: u8,
+    /// The token's settings.
+    pub flags: TokenSettings,
     /// The groups of actions the token routes to its issuer's service
-    /// now (`PROXY_` bits), and those it may still come to route.
-    pub proxies: u8,
-    pub may_proxy: u8,
+    /// now, and those it may still come to route.
+    pub proxies: Proxies,
+    /// The groups of actions the token may still come to route to its
+    /// issuer's service; `proxies` is always within it.
+    pub may_proxy: Proxies,
     /// The token's issuer: the account that created it, for good.
     pub issuer: AccountNumber,
     /// Issued, retired (destroyed) and authorized. In circulation:
     /// `issued - retired`.
     pub issued: u64,
+    /// Everything ever destroyed (burned), in the token's smallest unit.
     pub retired: u64,
+    /// The most that may ever be issued, in the token's smallest unit.
     pub max_issued: u64,
-    /// The symbol the symbol service has put on the token; the account
-    /// number 0 for none.
-    pub symbol: AccountNumber,
     /// 0, or the issuance is cancelled and this is the time (seconds)
     /// from which anyone may sweep what is left of it.
     pub cancelled: u32,
@@ -115,16 +264,31 @@ pub struct TokenRow {
     psio::Serde,
 )]
 pub struct Escrow {
+    /// What is held at the address, in the token's smallest unit.
     pub amount: crate::services::token_types::Quantity,
     /// The row's terms and its orders.
-    pub terms: u8,
-    pub orders: u8,
+    pub terms: Terms,
+    /// The row's orders: what its trustee, its beneficiary and the
+    /// token's issuer have set on it.
+    pub orders: Orders,
     /// Whether a row is stored at the address at all.
     pub exists: bool,
 }
 
-/// A token's name as `getName` answers it: its issuer, and the group and
-/// the name the issuer gave it.
+/// WHAT A TOKEN IS CALLED, read from the token service by a service that
+/// shows one (one call of `getName`): the rule is
+/// [`label`](crate::services::token_types::label). `issuer` is the
+/// token's issuer, which the caller has from `getToken`.
+pub fn label_of(token: u32, issuer: AccountNumber) -> String {
+    use crate::ServiceWrapper;
+    let name = Wrapper::call().getName(token).map(|named| named.name);
+    crate::services::token_types::label(issuer, name, token)
+}
+
+/// A token's whole name as `getName` answers it: its issuer, and the name
+/// the issuer gave it. Shown as `issuer.name`, and as the name alone
+/// where the name is the issuer's account name. Fixed and final: 16
+/// bytes in PSSZ (the issuer's number, then the name's).
 #[derive(
     Debug,
     Clone,
@@ -137,16 +301,23 @@ pub struct Escrow {
     psio::JsonText,
     psio::Serde,
 )]
-pub struct TokenName {
+#[psio(definition_will_not_change)]
+pub struct IssuerName {
+    /// The account that issues the token and gave it the name.
     pub issuer: AccountNumber,
-    pub group: String,
-    pub name: String,
+    /// The name the issuer gave the token; unique for the issuer.
+    pub name: TokenName,
 }
+// (What a query names a token by: `tokensByName`. In text the object
+// `{issuer: "mybank", name: "usd-savings"}`.)
+psio::graphql_scalar!(IssuerName as "IssuerName");
 
-/// The key of an offer, as `sweep` takes it.
+/// The key of an offer, as `sweep` takes it. Fixed and final: 9 bytes in
+/// PSSZ (the trustee's number, then the kind).
 #[derive(
     Debug,
     Clone,
+    Copy,
     PartialEq,
     Eq,
     psio::PsszPack,
@@ -156,91 +327,394 @@ pub struct TokenName {
     psio::JsonText,
     psio::Serde,
 )]
+#[psio(definition_will_not_change)]
 pub struct OfferKey {
+    /// The account that offers to hold funds for others.
     pub trustee: AccountNumber,
-    pub kind: u8,
+    /// The address type the offer is for: [`Kind::NONE`], or a trustee's
+    /// own ([`Kind::FIRST_FREE`] and up).
+    pub kind: Kind,
 }
 
-/// An address's kind (`Address::kind`). Below [`KIND_FIRST_FREE`] are only
-/// the kinds the token rule itself needs.
-pub const KIND_NONE: u8 = 0;
-/// The temporary escrow of a transfer that waits for its receiver.
-pub const KIND_PENDING: u8 = 1;
-/// `{issuer, issuer, KIND_UNISSUED}`: what may still be issued.
-pub const KIND_UNISSUED: u8 = 2;
-/// `{issuer, issuer, KIND_RETIRED}`: what was destroyed.
-pub const KIND_RETIRED: u8 = 3;
-/// The first kind a trustee may give a meaning of its own.
-pub const KIND_FIRST_FREE: u8 = 16;
+/// Declares one of the token service's NAMED ONE-BYTE TYPES: a byte that
+/// has a name in the service's schema and in the query schema. In every
+/// binary format, and in a key, it is its one byte (`transparent`); in
+/// JSON and in a GraphQL answer it is its number.
+macro_rules! named_byte {
+    ($(#[$doc:meta])* $name:ident, $text:literal) => {
+        $(#[$doc])*
+        #[derive(
+            Debug,
+            Default,
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Hash,
+            psio::PsszPack,
+            psio::PsszUnpack,
+            psio::PsszView,
+            psio::ToPsszSchema,
+            psio::Key,
+            psio::JsonText,
+            psio::Serde,
+        )]
+        #[psio(transparent)]
+        pub struct $name(pub u8);
 
-/// The terms of an escrow (`setOffer`, `setOrder`), as bits.
-/// The trustee may take funds out.
-pub const TRUSTEE_WITHDRAWS: u8 = 0x01;
-/// The beneficiary may take funds out.
-pub const BENEFICIARY_WITHDRAWS: u8 = 0x02;
-/// Somebody other than the trustee and the beneficiary may deposit.
-pub const ANYONE_DEPOSITS: u8 = 0x04;
-/// The escrow stays when it is empty.
-pub const KEEP_ZERO: u8 = 0x20;
-/// Funds leave it only as the whole amount.
-pub const ALL_OR_NOTHING: u8 = 0x40;
+        impl From<u8> for $name {
+            fn from(byte: u8) -> Self {
+                $name(byte)
+            }
+        }
+        impl From<$name> for u8 {
+            fn from(value: $name) -> u8 {
+                value.0
+            }
+        }
+        // One scalar for both doors of a query service: its number.
+        psio::async_graphql_scalar!($name, $text, pql);
+    };
+}
 
-/// The orders of a row.
-/// The trustee's standing order: every transfer out is proven.
-pub const TRUSTEE_PROVES: u8 = 0x01;
-/// The beneficiary's, likewise.
-pub const BENEFICIARY_PROVES: u8 = 0x02;
-/// Frozen by the token's issuer.
-pub const FROZEN: u8 = 0x04;
+/// A [`named_byte`] whose value is a set of bits.
+macro_rules! named_bits {
+    ($(#[$doc:meta])* $name:ident, $text:literal) => {
+        named_byte! { $(#[$doc])* $name, $text }
 
-/// A transfer's flags.
-/// A merkle event for this transfer.
-pub const FLAG_PROVE: u8 = 0x01;
-/// Wait for the receiver's acknowledgement.
-pub const FLAG_WAIT: u8 = 0x02;
+        impl $name {
+            /// No bit.
+            pub const NONE: $name = $name(0);
+            /// The byte.
+            pub const fn bits(self) -> u8 {
+                self.0
+            }
+            /// Whether every bit of `bits` is set here.
+            pub const fn has(self, bits: $name) -> bool {
+                self.0 & bits.0 == bits.0
+            }
+            /// Whether any bit of `bits` is set here.
+            pub const fn any(self, bits: $name) -> bool {
+                self.0 & bits.0 != 0
+            }
+            /// These bits and those (usable in a constant).
+            pub const fn with(self, bits: $name) -> $name {
+                $name(self.0 | bits.0)
+            }
+            /// These bits less those.
+            pub const fn without(self, bits: $name) -> $name {
+                $name(self.0 & !bits.0)
+            }
+            /// Whether no bit is set.
+            pub const fn is_empty(self) -> bool {
+                self.0 == 0
+            }
+        }
+        impl core::ops::BitOr for $name {
+            type Output = $name;
+            fn bitor(self, other: $name) -> $name {
+                $name(self.0 | other.0)
+            }
+        }
+        impl core::ops::BitOrAssign for $name {
+            fn bitor_assign(&mut self, other: $name) {
+                self.0 |= other.0;
+            }
+        }
+        impl core::ops::BitAnd for $name {
+            type Output = $name;
+            fn bitand(self, other: $name) -> $name {
+                $name(self.0 & other.0)
+            }
+        }
+    };
+}
 
-/// A token's settings (`TokenRow::flags`), as bits; `setTokenConf` takes
-/// the bit's number.
-/// The issuer gave up taking funds by its right.
-pub const TOKEN_UNRECALLABLE: u8 = 1 << 0;
-/// The issuer gave up freezing.
-pub const TOKEN_UNFREEZABLE: u8 = 1 << 1;
-/// The issuer gave up cancelling the issuance.
-pub const TOKEN_UNCANCELLABLE: u8 = 1 << 2;
-/// The issuer may read every balance and transfer of the token. Given
-/// when the token is created (`createWith`) or never; never taken off.
-pub const TOKEN_ISSUER_SEES_ALL: u8 = 1 << 4;
+named_byte! {
+    /// THE ADDRESS TYPE (`Address::kind`): one byte, which says what an
+    /// address is. One byte on the chain and in a key; a number in JSON.
+    ///
+    /// - 0 [`Kind::NONE`]: no type. With trustee and beneficiary the same
+    ///   account and no tag, an account's own balance; with two accounts,
+    ///   an escrow with no type.
+    /// - 1 [`Kind::WAITING`]: the temporary escrow of a transfer that
+    ///   waits for its receiver. Made only by such a transfer; never
+    ///   accepted as a destination.
+    /// - 2 [`Kind::UNISSUED`]: `{issuer, issuer, 2}`, what the issuer may
+    ///   still mint. Not a stored row.
+    /// - 3 [`Kind::RETIRED`]: `{issuer, issuer, 3}`, what was destroyed.
+    ///   Not a stored row.
+    /// - 4 to 15: reserved; refused as an address ("not an address").
+    /// - 16 ([`Kind::FIRST_FREE`]) to 255: the trustee's own numbers. The
+    ///   token service gives these no meaning: a service that holds funds
+    ///   for others declares its kinds from here up.
+    ///
+    /// The four values the token service owns have names
+    /// ([`KindName`], [`Kind::name`]); a trustee's have none here.
+    Kind, "Kind"
+}
 
-/// ISSUER OVERRIDES: the groups of actions a token routes to its issuer's
-/// service (`TokenRow::proxies`, `TokenRow::may_proxy`, `setProxies`).
-/// `transfer` and `burn`.
-pub const PROXY_TRANSFER: u8 = 0x01;
-/// `accept` (the issuer approves its holders). A token without this bit
-/// in `may_proxy` is open to all.
-pub const PROXY_ACCEPT: u8 = 0x02;
-/// `setOrder` and `setOffer`.
-pub const PROXY_SET_UP: u8 = 0x04;
-/// `getBalance` and `getEscrow`.
-pub const PROXY_READ: u8 = 0x08;
-/// On a transfer EVENT only: the issuer's own account of a movement
-/// (`issuerEvent`), not one the token service made.
-pub const FLAG_BY_ISSUER: u8 = 0x80;
+impl Kind {
+    /// No type: an own balance, or an escrow with no type.
+    pub const NONE: Kind = Kind(0);
+    /// The temporary escrow of a transfer that waits for its receiver.
+    pub const WAITING: Kind = Kind(1);
+    /// `{issuer, issuer, Kind::UNISSUED}`: what may still be issued.
+    pub const UNISSUED: Kind = Kind(2);
+    /// `{issuer, issuer, Kind::RETIRED}`: what was destroyed.
+    pub const RETIRED: Kind = Kind(3);
+    /// The first kind a trustee may give a meaning of its own (16). The
+    /// kinds below are only what the token rule itself needs.
+    pub const FIRST_FREE: Kind = Kind(16);
 
-/// What a token's issuer has recorded for an account (`setHolder`).
+    /// The `n`th kind of a trustee's own: `FIRST_FREE + n` (a service
+    /// declares its kinds with this; `n` at most 239).
+    pub const fn own(n: u8) -> Kind {
+        Kind(Self::FIRST_FREE.0 + n)
+    }
+    /// The byte.
+    pub const fn value(self) -> u8 {
+        self.0
+    }
+    /// 4 to 15: reserved, refused as an address.
+    pub const fn is_reserved(self) -> bool {
+        self.0 > Self::RETIRED.0 && self.0 < Self::FIRST_FREE.0
+    }
+    /// 16 to 255: a trustee's own number.
+    pub const fn is_trustees(self) -> bool {
+        self.0 >= Self::FIRST_FREE.0
+    }
+    /// The name of a kind the token service owns (0 to 3). `None`: a
+    /// reserved number, or a trustee's own.
+    pub const fn name(self) -> Option<KindName> {
+        match self.0 {
+            0 => Some(KindName::None),
+            1 => Some(KindName::Waiting),
+            2 => Some(KindName::Unissued),
+            3 => Some(KindName::Retired),
+            _ => None,
+        }
+    }
+}
+
+impl From<KindName> for Kind {
+    fn from(name: KindName) -> Kind {
+        Kind(name as u8)
+    }
+}
+
+/// THE FOUR ADDRESS TYPES THE TOKEN SERVICE OWNS, by name: the values 0
+/// to 3 of [`Kind`]. A kind is an open byte (16 to 255 are each
+/// trustee's own numbers), so it cannot be this enum; this is what a
+/// reader is told beside the byte where the byte is one of the four (the
+/// query service's `kindName`, null for a trustee's kind).
+///
+/// Its number in PSSZ and in a key; its name in JSON and in GraphQL
+/// (`"none"`, `"waiting"`, `"unissued"`, `"retired"`). Any other number
+/// is refused wherever one is read.
+#[repr(u8)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum KindName {
+    /// 0: no type. `{account, account, 0}` with no tag is the account's
+    /// own balance; with two accounts it is an escrow with no type.
+    None = 0,
+    /// 1: the temporary escrow `{sender, receiver, 1, tag}` of a transfer
+    /// that waits for its receiver, until the receiver takes it or
+    /// either side sends it back.
+    Waiting = 1,
+    /// 2: `{issuer, issuer, 2}`, what the issuer may still mint
+    /// (`max_issued` less `issued`). Not a stored row.
+    Unissued = 2,
+    /// 3: `{issuer, issuer, 3}`, what was destroyed (a burn arrives
+    /// here; nothing leaves). Not a stored row.
+    Retired = 3,
+}
+psio::async_graphql_scalar!(KindName, "KindName", pql);
+
+named_bits! {
+    /// A TRANSFER'S FLAGS (`transfer`, `baseTransfer`; the `flags` of the
+    /// transfer event), as bits:
+    ///
+    /// - 1 [`TransferFlags::PROVE`]: a merkle event for this transfer (it
+    ///   makes the transfer public and provable to another chain).
+    /// - 2 [`TransferFlags::WAIT`]: wait for the receiver's
+    ///   acknowledgement even where the transfer would have landed.
+    /// - 128 [`TransferFlags::BY_ISSUER`]: ON AN EVENT ONLY, never taken
+    ///   from a caller: the movement is the issuer's own account of it
+    ///   (`issuerEvent`), not one the token service made.
+    ///
+    /// Any other bit from a caller is refused ("no such transfer flags").
+    TransferFlags, "TransferFlags"
+}
+
+impl TransferFlags {
+    /// A merkle event for this transfer.
+    pub const PROVE: TransferFlags = TransferFlags(0x01);
+    /// Wait for the receiver's acknowledgement.
+    pub const WAIT: TransferFlags = TransferFlags(0x02);
+    /// On a transfer EVENT only: the issuer's own account of a movement
+    /// (`issuerEvent`).
+    pub const BY_ISSUER: TransferFlags = TransferFlags(0x80);
+}
+
+named_bits! {
+    /// THE TERMS OF A ROW (`Escrow::terms`; `setOffer`, `setOrder`, the
+    /// `terms` of `transfer`): what an address is, fixed when it opens,
+    /// as bits:
+    ///
+    /// - 1 [`Terms::TRUSTEE_WITHDRAWS`]: the trustee may take funds out.
+    /// - 2 [`Terms::BENEFICIARY_WITHDRAWS`]: the beneficiary may.
+    /// - 4 [`Terms::ANYONE_DEPOSITS`]: somebody other than the two may
+    ///   deposit. On an account's own balance: "accept".
+    /// - 16 [`Terms::REFUSES`]: an own balance only: deposits by others
+    ///   are refused ("reject"). Never offered.
+    /// - 32 [`Terms::KEEP_ZERO`]: the row stays when it is empty.
+    /// - 64 [`Terms::ALL_OR_NOTHING`]: funds leave only as the whole
+    ///   amount.
+    ///
+    /// An offer or a set-up takes at least one of 1 and 2, and no bit but
+    /// 1, 2, 4, 32, 64 ("no such escrow terms"). 0 as an argument states
+    /// nothing; 0 in an answer means there is no row. (Bit 8 is unused.)
+    Terms, "Terms"
+}
+
+impl Terms {
+    /// The trustee may take funds out.
+    pub const TRUSTEE_WITHDRAWS: Terms = Terms(0x01);
+    /// The beneficiary may take funds out.
+    pub const BENEFICIARY_WITHDRAWS: Terms = Terms(0x02);
+    /// Somebody other than the trustee and the beneficiary may deposit.
+    pub const ANYONE_DEPOSITS: Terms = Terms(0x04);
+    /// An account's own balance only: deposits by others are refused.
+    pub const REFUSES: Terms = Terms(0x10);
+    /// The escrow stays when it is empty.
+    pub const KEEP_ZERO: Terms = Terms(0x20);
+    /// Funds leave it only as the whole amount.
+    pub const ALL_OR_NOTHING: Terms = Terms(0x40);
+}
+
+named_bits! {
+    /// THE ORDERS OF A ROW (`Escrow::orders`): the bits that change
+    /// during its life, each by one party:
+    ///
+    /// - 1 [`Orders::TRUSTEE_PROVES`]: the trustee's standing order:
+    ///   every transfer out of the address emits a merkle event.
+    /// - 2 [`Orders::BENEFICIARY_PROVES`]: the beneficiary's, likewise
+    ///   (both by `setOrder`).
+    /// - 4 [`Orders::FROZEN`]: frozen by the token's issuer (`freeze`):
+    ///   nothing arrives and nothing leaves, for everybody but the issuer.
+    Orders, "Orders"
+}
+
+impl Orders {
+    /// The trustee's standing order: every transfer out is proven.
+    pub const TRUSTEE_PROVES: Orders = Orders(0x01);
+    /// The beneficiary's, likewise.
+    pub const BENEFICIARY_PROVES: Orders = Orders(0x02);
+    /// Frozen by the token's issuer.
+    pub const FROZEN: Orders = Orders(0x04);
+}
+
+named_bits! {
+    /// A TOKEN'S SETTINGS (`TokenRow::flags`; `createWith`,
+    /// `setTokenConf`), as bits. The first three are rights the issuer
+    /// gives up, each for good: they are turned on (`setTokenConf`) and
+    /// never off.
+    ///
+    /// - 1 [`TokenSettings::UNRECALLABLE`]: the issuer gave up taking
+    ///   funds from others' addresses by its right.
+    /// - 2 [`TokenSettings::UNFREEZABLE`]: it gave up freezing.
+    /// - 4 [`TokenSettings::UNCANCELLABLE`]: it gave up cancelling the
+    ///   issuance.
+    /// - 16 [`TokenSettings::ISSUER_SEES_ALL`]: the issuer may read every
+    ///   balance and transfer of the token. Given when the token is
+    ///   created (`createWith`) or never; never taken off.
+    ///
+    /// Any other bit is refused ("no such setting"). (Bit 8 is unused.)
+    TokenSettings, "TokenSettings"
+}
+
+impl TokenSettings {
+    /// The issuer gave up taking funds by its right.
+    pub const UNRECALLABLE: TokenSettings = TokenSettings(1 << 0);
+    /// The issuer gave up freezing.
+    pub const UNFREEZABLE: TokenSettings = TokenSettings(1 << 1);
+    /// The issuer gave up cancelling the issuance.
+    pub const UNCANCELLABLE: TokenSettings = TokenSettings(1 << 2);
+    /// The issuer may read every balance and transfer of the token.
+    pub const ISSUER_SEES_ALL: TokenSettings = TokenSettings(1 << 4);
+}
+
+named_bits! {
+    /// ISSUER OVERRIDES: the groups of a token's actions that are routed
+    /// to its issuer's service (`TokenRow::proxies`: now;
+    /// `TokenRow::may_proxy`: may still come to be; `setProxies`,
+    /// `giveUpProxy`, `createWith`), as bits:
+    ///
+    /// - 1 [`Proxies::TRANSFER`]: `transfer` and `burn`.
+    /// - 2 [`Proxies::ACCEPT`]: `accept` (the issuer approves its
+    ///   holders). A token without this bit in `may_proxy` is open to all.
+    /// - 4 [`Proxies::SET_UP`]: `setOrder` and `setOffer`.
+    /// - 8 [`Proxies::READ`]: `getBalance` and `getEscrow`.
+    ///
+    /// Any other bit is refused ("the token may not proxy this").
+    Proxies, "Proxies"
+}
+
+impl Proxies {
+    /// `transfer` and `burn`.
+    pub const TRANSFER: Proxies = Proxies(0x01);
+    /// `accept`. A token without this bit in `may_proxy` is open to all.
+    pub const ACCEPT: Proxies = Proxies(0x02);
+    /// `setOrder` and `setOffer`.
+    pub const SET_UP: Proxies = Proxies(0x04);
+    /// `getBalance` and `getEscrow`.
+    pub const READ: Proxies = Proxies(0x08);
+}
+
+/// What a token's issuer has recorded for an account, as the event
+/// `HolderSet`, the stored row and the query `holder` say it: nothing
+/// (`forgetHolder`, or never recorded), approved (`allowHolder`),
+/// rejected (`denyHolder`).
 pub const HOLDER_NONE: u8 = 0;
+/// The issuer approved the account (`allowHolder`): its `accept`
+/// succeeds.
 pub const HOLDER_APPROVED: u8 = 1;
+/// The issuer rejected the account (`denyHolder`): its `accept` fails.
 pub const HOLDER_REJECTED: u8 = 2;
 
-/// What happens to strangers' deposits of a token into an account's
-/// balance (`setState`).
 /// What `canReceive` answers: the transfer would fail on arriving, land,
 /// or wait for the receiver to take it.
 pub const RECEIVE_FAILS: u8 = 0;
+/// `canReceive`: the transfer would land at the address it is sent to.
 pub const RECEIVE_LANDS: u8 = 1;
+/// `canReceive`: the transfer would wait, held under its sender, for
+/// the receiver to take it.
 pub const RECEIVE_WAITS: u8 = 2;
 
+/// What happens to strangers' deposits of a token into an account's
+/// balance, as the account set it (`setState`'s `state`): they wait, held
+/// under their sender, until the account takes them ([`STATE_ASK`]); they
+/// land ([`STATE_ACCEPT`]); they fail ([`STATE_REJECT`]).
 pub const STATE_ASK: u8 = 0;
+/// `setState`: strangers' deposits of the token land in the account's
+/// balance.
 pub const STATE_ACCEPT: u8 = 1;
+/// `setState`: strangers' deposits of the token fail.
 pub const STATE_REJECT: u8 = 2;
 
 /// The row of an address, as the service stores it: its `AddressTable`,
@@ -257,14 +731,23 @@ pub const STATE_REJECT: u8 = 2;
     psio::Serde,
 )]
 pub struct AddressRow {
+    /// The account the funds are held for.
     pub beneficiary: AccountNumber,
+    /// The account that holds the funds; the same account as
+    /// `beneficiary` for an account's own balance.
     pub trustee: AccountNumber,
+    /// The address's type, as a bare byte (the number of a [`Kind`]).
     pub kind: u8,
+    /// The number of the token the row is of.
     pub token: u32,
-    pub tag_hi: u64,
-    pub tag_lo: u64,
+    /// The address's tag, as a bare number (that of a [`Tag`]); 0 for
+    /// none.
+    pub tag: u64,
+    /// What is held at the address, in the token's smallest unit.
     pub amount: u64,
+    /// The row's terms, as a bare byte (the bits of [`Terms`]).
     pub terms: u8,
+    /// The row's orders, as a bare byte (the bits of [`Orders`]).
     pub orders: u8,
 }
 
@@ -273,7 +756,6 @@ pub const ADDRESS_TABLE: u16 = 3;
 
 /// The key of an address's row within the service's table of address
 /// rows (the primary index, then beneficiary, token, trustee, kind, tag).
-/// `None`: the tag is not empty and not 32 hex digits.
 ///
 /// For a PRIVILEGED service that is a party of the address and reads the
 /// row itself, without entering the token service (billing reads a
@@ -284,32 +766,27 @@ pub const ADDRESS_TABLE: u16 = 3;
 /// copy of it against the service's when either is built: the billing
 /// service's chain tests are what hold it (they buy fuel through the
 /// service and read it back through this; a wrong key reads nothing).
-pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
-    let tag = if address.tag.is_empty() {
-        0
-    } else if address.tag.len() == 32 {
-        u128::from_str_radix(&address.tag, 16).ok()?
-    } else {
-        return None;
-    };
+pub fn address_key(token_id: u32, address: &Address) -> Vec<u8> {
     let mut key = psio::to_key(&0u8);
     key.extend_from_slice(&psio::to_key(&(
         address.beneficiary,
         token_id,
         address.trustee,
-        address.kind,
-        (tag >> 64) as u64,
-        tag as u64,
+        address.kind.0,
+        address.tag.0,
     )));
-    Some(key)
+    key
 }
 
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, Escrow, OfferKey, TokenName, TokenRow};
+    use super::{
+        Address, Escrow, IssuerName, Kind, OfferKey, Proxies, Tag, Terms, TokenName, TokenRow,
+        TokenSettings, TransferFlags,
+    };
     use crate::services::token_types::{Precision, Quantity};
-    use crate::{AccountNumber, Checksum256, Memo};
+    use crate::{AccountNumber, Memo, PackageHandle};
 
     /// Declares the indexes of the stored history. Run once at install.
     #[action]
@@ -326,11 +803,17 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// `create`, with the settings the token starts with (`TOKEN_` bits).
-    /// [`TOKEN_ISSUER_SEES_ALL`](super::TOKEN_ISSUER_SEES_ALL) is given
-    /// here or never.
+    /// `create`, with the settings the token starts with and the groups
+    /// of actions it may come to route to its issuer's service.
+    /// [`TokenSettings::ISSUER_SEES_ALL`] and `may_proxy` are given here
+    /// or never.
     #[action]
-    fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
+    fn createWith(
+        precision: Precision,
+        max_issued: Quantity,
+        settings: TokenSettings,
+        may_proxy: Proxies,
+    ) -> u32 {
         unimplemented!()
     }
 
@@ -340,10 +823,9 @@ pub mod Service {
     fn createNamed(
         precision: Precision,
         max_issued: Quantity,
-        settings: u8,
-        may_proxy: u8,
-        group: String,
-        name: String,
+        settings: TokenSettings,
+        may_proxy: Proxies,
+        name: TokenName,
     ) -> u32 {
         unimplemented!()
     }
@@ -383,8 +865,9 @@ pub mod Service {
     /// sent them, if it takes deposits from anyone, or if the trustee's
     /// offer opens it; anything else fails.
     ///
-    /// `flags`: [`FLAG_PROVE`](super::FLAG_PROVE),
-    /// [`FLAG_WAIT`](super::FLAG_WAIT). `memo` is text for people, at
+    /// `flags`: [`TransferFlags::PROVE`], [`TransferFlags::WAIT`].
+    /// `terms`: the terms the sender expects of the escrow it pays into
+    /// (0 states nothing). `memo` is text for people, at
     /// most 80 bytes; `data` at most 256 bytes of pjson. Both are in the
     /// transfer's events and in no row.
     #[action]
@@ -395,8 +878,8 @@ pub mod Service {
         amount: Quantity,
         memo: Memo,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) {
         unimplemented!()
     }
@@ -409,19 +892,19 @@ pub mod Service {
         amount: Quantity,
         memo: Memo,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) {
         unimplemented!()
     }
 
     #[action]
-    fn baseSetOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+    fn baseSetOrder(token_id: u32, address: Address, on: bool, terms: Option<Terms>) {
         unimplemented!()
     }
 
     #[action]
-    fn baseSetOffer(token_id: u32, kind: u8, terms: Option<u8>) {
+    fn baseSetOffer(token_id: u32, kind: Kind, terms: Option<Terms>) {
         unimplemented!()
     }
 
@@ -443,12 +926,12 @@ pub mod Service {
     }
 
     #[action]
-    fn setProxies(token_id: u32, proxies: u8) {
+    fn setProxies(token_id: u32, proxies: Proxies) {
         unimplemented!()
     }
 
     #[action]
-    fn giveUpProxy(token_id: u32, bits: u8) {
+    fn giveUpProxy(token_id: u32, bits: Proxies) {
         unimplemented!()
     }
 
@@ -469,7 +952,7 @@ pub mod Service {
     }
 
     #[action]
-    fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+    fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<Terms>) {
         unimplemented!()
     }
 
@@ -490,11 +973,26 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// The token's issuer records, in advance of an account's accepting
-    /// the token, that it is approved or rejected, or takes the record
-    /// away (`HOLDER_` values).
+    /// The token's issuer approves `account` in advance of its accepting
+    /// the token: its `accept` then succeeds without the issuer's service
+    /// being asked. Refused once the token is open to all.
     #[action]
-    fn setHolder(token_id: u32, account: AccountNumber, holder: u8) {
+    fn allowHolder(token_id: u32, account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The token's issuer rejects `account` in advance of its accepting
+    /// the token: its `accept` then fails. It does nothing to what the
+    /// account already holds. Refused once the token is open to all.
+    #[action]
+    fn denyHolder(token_id: u32, account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The token's issuer takes away what it recorded for `account`
+    /// (`allowHolder`, `denyHolder`). Never refused for an open token.
+    #[action]
+    fn forgetHolder(token_id: u32, account: AccountNumber) {
         unimplemented!()
     }
 
@@ -511,58 +1009,56 @@ pub mod Service {
     /// to anyone, for any beneficiary, on these terms. No terms
     /// withdraws the offer. Escrows already open keep theirs.
     #[action]
-    fn setOffer(token_id: u32, kind: u8, terms: Option<u8>) {
+    fn setOffer(token_id: u32, kind: Kind, terms: Option<Terms>) {
         unimplemented!()
     }
 
-    /// Turns one of a token's settings on or off, by number: 0
-    /// unrecallable and 1 unfreezable (neither can be turned off), 2 the
-    /// issuer approves its holders, 3 open to all (cannot be turned
-    /// off). Issuer only.
+    /// Turns settings of a token on, for good: `setting` is the bits to
+    /// turn on, any of [`TokenSettings::UNRECALLABLE`],
+    /// [`TokenSettings::UNFREEZABLE`], [`TokenSettings::UNCANCELLABLE`]
+    /// (the same values `createWith` takes). A setting that is on already
+    /// is nothing new; nothing turns one off.
+    /// [`TokenSettings::ISSUER_SEES_ALL`] is fixed when the token is
+    /// created and refused here. Issuer only.
     #[action]
-    fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
+    fn setTokenConf(token_id: u32, setting: TokenSettings) {
         unimplemented!()
     }
 
-    /// Sets the token's icon to a file already stored in `sites`, named by
-    /// its sha-256. `kind`: 0 png, 1 jpeg, 2 webp. At most 32 KiB.
+    /// Sets the token's icon, or puts another in its place: `handle` is
+    /// the 36 bytes of the content id of an image file in the content
+    /// store (the Files app, `ipfs`; [`PackageHandle`](crate::PackageHandle)).
+    /// Issuer only. The service checks only that the bytes are a content
+    /// id's ("not a content id"); the handle the token has already
+    /// changes nothing. A page asks for the image through its own host,
+    /// at `/proxy/ipfs/ipfs/<the handle as text>`.
     #[action]
-    fn setIcon(token_id: u32, hash: Checksum256, kind: u8) {
+    fn setIcon(token_id: u32, handle: PackageHandle) {
         unimplemented!()
     }
 
+    /// Takes the token's icon away. Issuer only.
     #[action]
     fn removeIcon(token_id: u32) {
         unimplemented!()
     }
 
-    /// Says which symbol a token has; none takes it off. The `symbol`
-    /// service only: it owns symbols, sells them, and decides which token
-    /// each is on. This service keeps what it is told, so that a token's
-    /// symbol is read with the token and reported like every other change.
+    /// The issuer names its token, once and for good: `name` is unique
+    /// for the issuer. The token is called `issuer.name`.
     #[action]
-    fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
-        unimplemented!()
-    }
-
-    /// The issuer names its token, once: `name` 1 to 6 of `A-Z` and
-    /// `0-9`, a letter first; `group` empty or 1 to 12 of `a-z` and
-    /// `0-9`, a letter first. Unique for the issuer. The token is called
-    /// `issuer.group.name`, or `issuer.name` with no group.
-    #[action]
-    fn setName(token_id: u32, group: String, name: String) {
+    fn setName(token_id: u32, name: TokenName) {
         unimplemented!()
     }
 
     /// The name a token's issuer gave it, or nothing.
     #[action]
-    fn getName(token_id: u32) -> Option<TokenName> {
+    fn getName(token_id: u32) -> Option<IssuerName> {
         unimplemented!()
     }
 
     /// The token an issuer gave this name to, or nothing.
     #[action]
-    fn getNamed(issuer: AccountNumber, group: String, name: String) -> Option<u32> {
+    fn getNamed(issuer: AccountNumber, name: TokenName) -> Option<u32> {
         unimplemented!()
     }
 
@@ -587,15 +1083,17 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// What `account` offers as a trustee for a type of escrow in a
-    /// token: its settings, or nothing. Public.
+    /// `getEscrow` asked for `asker`, by the token service's own query
+    /// service and by nobody else.
     #[action]
     fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> Escrow {
         unimplemented!()
     }
 
+    /// What `account` offers as a trustee for a type of escrow in a
+    /// token: the terms such an escrow opens with, or nothing. Public.
     #[action]
-    fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
+    fn getOffer(token_id: u32, account: AccountNumber, kind: Kind) -> Option<Terms> {
         unimplemented!()
     }
 
@@ -616,7 +1114,9 @@ pub mod Service {
     /// One movement of funds, with its memo and data. `a` and `b` are the
     /// trustee and the beneficiary of the address the funds left, `c` and
     /// `d` of the address they are at now, with the kind and the tag of
-    /// each (a tag empty for none).
+    /// each. The two tags are written as SIGNED 64-bit numbers with the
+    /// tag's bits (see the service's own declaration for why): a reader
+    /// takes the tag back with `as u64`.
     #[event(history)]
     pub fn transferred(
         token_id: u32,
@@ -626,8 +1126,8 @@ pub mod Service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        from_tag: String,
-        to_tag: String,
+        from_tag: i64,
+        to_tag: i64,
         amount: u64,
         flags: u8,
         memo: String,
@@ -640,12 +1140,6 @@ pub mod Service {
     /// One change to a token itself: created, settings.
     #[event(history)]
     pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {
-        unimplemented!()
-    }
-
-    /// `account` accepted the token.
-    #[event(history)]
-    pub fn accepted(token_id: u32, account: AccountNumber) {
         unimplemented!()
     }
 
@@ -678,8 +1172,8 @@ pub mod Service {
         d: AccountNumber,
         from_kind: u8,
         to_kind: u8,
-        from_tag: String,
-        to_tag: String,
+        from_tag: Tag,
+        to_tag: Tag,
         amount: u64,
         memo: String,
         data: Vec<u8>,
@@ -693,27 +1187,6 @@ fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
 }
 
-/// WHAT A TOKEN'S ISSUER IMPLEMENTS, if it is a service and its token has
-/// the setting that the issuer approves its holders
-/// ([`TOKEN_APPROVES_HOLDERS`]). It is the only call the token service
-/// makes to an issuer: a transfer calls nobody.
-///
-/// For an issuer's author:
-/// - `holderAsks(token_id, account)`: `account` asks to hold the token
-///   and the issuer has recorded nothing for it (`setHolder`). RETURN to
-///   approve; ABORT to reject, with a message for the account (the
-///   acceptance fails with it). The token's number is given: one account
-///   may issue several tokens.
-/// - CHECK THE CALLER: anybody can call this action. Only a call whose
-///   sender is the token service means that an account is asking.
-/// - The token service cannot be entered again while it asks (no
-///   `setHolder` from inside the answer); record what you decide in a
-///   later action if you want it kept.
-/// - An issuer account with no service, or one whose service aborts
-///   every call, approves nobody: with the setting on, only accounts it
-///   approved in advance can accept. It stops NEW acceptances and nothing
-///   else: transfers, the issuer's settings and what accounts hold do
-///   not depend on the issuer's service.
 /// WHAT A TOKEN'S ISSUER SERVICE IMPLEMENTS for the groups of actions its
 /// token proxies (`setProxies`). The token service calls these on the
 /// issuer's ACCOUNT, with the token's number (one account may issue
@@ -731,7 +1204,7 @@ pub mod issuer {
     #[crate::service(name = "issuer", dispatch = false, psibase_mod = "crate")]
     #[allow(unused_variables)]
     pub mod Service {
-        use super::super::{Address, Escrow};
+        use super::super::{Address, Escrow, Kind, Terms, TransferFlags};
         use crate::services::token_types::Quantity;
         use crate::AccountNumber;
 
@@ -746,8 +1219,8 @@ pub mod issuer {
             amount: Quantity,
             memo: String,
             data: Vec<u8>,
-            flags: u8,
-            terms: u8,
+            flags: TransferFlags,
+            terms: Terms,
         ) -> bool {
             unimplemented!()
         }
@@ -765,13 +1238,18 @@ pub mod issuer {
             sender: AccountNumber,
             address: Address,
             on: bool,
-            terms: Option<u8>,
+            terms: Option<Terms>,
         ) -> bool {
             unimplemented!()
         }
 
         #[action]
-        fn onSetOffer(token_id: u32, sender: AccountNumber, kind: u8, terms: Option<u8>) -> bool {
+        fn onSetOffer(
+            token_id: u32,
+            sender: AccountNumber,
+            kind: Kind,
+            terms: Option<Terms>,
+        ) -> bool {
             unimplemented!()
         }
 
@@ -783,5 +1261,470 @@ pub mod issuer {
         fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Escrow> {
             unimplemented!()
         }
+    }
+}
+
+// ---------------------------------------------------------------------
+// THE NAMED VALUES OF THE QUERY SCHEMA (the query service `tokens+1` and
+// the wallet's client plugin, which answers the same schema): each has a
+// name in the schema, a meaning, a text form (JSON; a GraphQL query or
+// answer written as text) and a binary form (PSSZ; a query sent as pql).
+
+/// A TOKEN'S NUMBER: given by the token service when the token is
+/// created, counted up from 1, never changed and never used again. It is
+/// how every action, row and event names a token.
+///
+/// Text: the number (`7`). Binary: 4 bytes, little-endian; in a key, 4
+/// bytes big-endian.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct TokenId(pub u32);
+psio::async_graphql_scalar!(TokenId, "TokenId", pql);
+
+impl From<u32> for TokenId {
+    fn from(id: u32) -> TokenId {
+        TokenId(id)
+    }
+}
+impl From<TokenId> for u32 {
+    fn from(id: TokenId) -> u32 {
+        id.0
+    }
+}
+
+/// AN AMOUNT OF A TOKEN, as the ledger stores it: a whole number of the
+/// token's smallest unit. The token's `precision` says where the decimal
+/// point is shown (the amount 12345 of a token of precision 2 is shown
+/// as 123.45); it changes no stored number.
+///
+/// Text: its DECIMAL DIGITS IN A STRING, always (`"12345"`, `"0"`): a
+/// JSON number does not hold 64 bits, and a reader is never given
+/// sometimes a number and sometimes a string. Read from such a string
+/// (digits only, no sign, no leading zero but `"0"` itself) and from
+/// nothing else. Binary: 8 bytes, little-endian. (A node that does not
+/// know this scalar's text form writes the bare number, with every
+/// digit.)
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Amount")]
+pub struct Amount(pub u64);
+
+impl Amount {
+    /// The amount this number is, in a token's smallest unit.
+    pub const fn new(value: u64) -> Amount {
+        Amount(value)
+    }
+    /// The number.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for Amount {
+    fn from(value: u64) -> Amount {
+        Amount(value)
+    }
+}
+
+/// Decimal digits as a number is written once: no sign, no space, no
+/// leading zero but "0" itself.
+fn plain_digits(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text.len() == 1 || !text.starts_with('0'))
+}
+
+impl psio::json::TextForm for Amount {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Amount::new)
+    }
+}
+psio::json_text_form!(Amount);
+psio::async_graphql_scalar!(Amount, "Amount", pql);
+
+/// A SUM OF AMOUNTS that can pass 64 bits: a token's volume since it was
+/// created (every transfer's amount, added up), in the token's smallest
+/// unit.
+///
+/// Text: its DECIMAL DIGITS IN A STRING, always (`"2600"`,
+/// `"340282366920938463463374607431768211455"`), read from such a
+/// string and from nothing else. Binary: 16 bytes, little-endian. (A
+/// node that does not know this scalar's text form writes a JSON number,
+/// which does not keep the digits of a volume above 2^53.)
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Volume")]
+pub struct Volume(pub u128);
+
+impl psio::json::TextForm for Volume {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.0.to_string());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        plain_digits(text)
+            .then(|| text.parse().ok())
+            .flatten()
+            .map(Volume)
+    }
+}
+psio::json_text_form!(Volume);
+psio::async_graphql_scalar!(Volume, "Volume", pql);
+
+/// A DAY: the number of days since 1 January 1970 (UTC), which is how
+/// the ledger dates a token's daily totals (a block's time in seconds,
+/// divided by 86,400).
+///
+/// Text: the number (`20804`). Binary: 4 bytes, little-endian.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct Day(pub u32);
+psio::async_graphql_scalar!(Day, "Day", pql);
+
+/// WHAT A TOKEN'S ISSUER HAS RECORDED FOR AN ACCOUNT in advance of its
+/// accepting the token (`allowHolder`, `denyHolder`, `forgetHolder`): the
+/// values [`HOLDER_NONE`], [`HOLDER_APPROVED`], [`HOLDER_REJECTED`] by
+/// name.
+///
+/// Text: its name (`"none"`, `"approved"`, `"rejected"`). Binary: one
+/// byte, its number (0, 1, 2); any other number is refused wherever one
+/// is read.
+#[repr(u8)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum HolderState {
+    /// 0: the issuer has recorded nothing for the account.
+    None = 0,
+    /// 1: approved (`allowHolder`): the account may accept the token.
+    Approved = 1,
+    /// 2: rejected (`denyHolder`): the account's `accept` is refused.
+    Rejected = 2,
+}
+psio::async_graphql_scalar!(HolderState, "HolderState", pql);
+
+impl HolderState {
+    /// The state a stored number is ([`HOLDER_NONE`] and the two
+    /// others). `None`: no state has that number.
+    pub const fn of(number: u8) -> Option<HolderState> {
+        match number {
+            HOLDER_NONE => Some(HolderState::None),
+            HOLDER_APPROVED => Some(HolderState::Approved),
+            HOLDER_REJECTED => Some(HolderState::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// THE PJSON A TRANSFER CARRIED (`transfer`'s `data`): at most 256
+/// bytes, for the services and pages involved; the token service checks
+/// only that it is well formed, and keeps it in the transfer's event and
+/// in no row. Empty for none.
+///
+/// Text: as bytes are written in JSON. The node's text door answers
+/// the list of the bytes' numbers (`[10, 31]`; `[]` for none); psio's
+/// interoperable JSON (`psio::to_ijson`) writes their hex digits
+/// (`"0a1f"`). Binary: the bytes, as a list of bytes is packed.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(transparent)]
+pub struct TransferData(pub Vec<u8>);
+psio::async_graphql_scalar!(TransferData, "TransferData", pql);
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+
+    #[test]
+    fn an_amount_is_its_digits_in_text_always_and_eight_bytes_in_binary() {
+        for (amount, text) in [
+            (0u64, "\"0\""),
+            (12345, "\"12345\""),
+            // What a JSON number holds exactly, one above it, and the most.
+            (9007199254740991, "\"9007199254740991\""),
+            (9007199254740992, "\"9007199254740992\""),
+            (u64::MAX, "\"18446744073709551615\""),
+        ] {
+            assert_eq!(psio::to_json(&Amount::new(amount)), text);
+            assert_eq!(psio::to_ijson(&Amount::new(amount)), text);
+            assert_eq!(
+                psio::from_json::<Amount>(text).unwrap(),
+                Amount::new(amount)
+            );
+            assert_eq!(psio::to_pssz(&Amount::new(amount)), amount.to_le_bytes());
+        }
+        // Never a number, a sign, a space, a leading zero, a decimal
+        // point, hex, nothing, or more than 64 bits hold.
+        for bad in [
+            "7",
+            "\"+7\"",
+            "\"-7\"",
+            "\" 7\"",
+            "\"007\"",
+            "\"1.5\"",
+            "\"0x10\"",
+            "\"\"",
+            "\"18446744073709551616\"",
+        ] {
+            assert!(psio::from_json::<Amount>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_other_named_values_have_their_text_and_their_bytes() {
+        assert_eq!(psio::to_json(&TokenId(7)), "7");
+        assert_eq!(psio::to_pssz(&TokenId(7)), 7u32.to_le_bytes());
+        assert_eq!(psio::from_json::<TokenId>("7").unwrap(), TokenId(7));
+        // A volume: digits in a string whatever its size; 16 bytes.
+        for (volume, text) in [
+            (0u128, "\"0\""),
+            (2600, "\"2600\""),
+            (55340232221128654846, "\"55340232221128654846\""),
+            (u128::MAX, "\"340282366920938463463374607431768211455\""),
+        ] {
+            assert_eq!(psio::to_json(&Volume(volume)), text);
+            assert_eq!(psio::from_json::<Volume>(text).unwrap(), Volume(volume));
+            assert_eq!(psio::to_pssz(&Volume(volume)), volume.to_le_bytes());
+        }
+        for bad in ["2600", "\"2.6e3\"", "\"-1\"", "\"\"", "\"0x10\""] {
+            assert!(psio::from_json::<Volume>(bad).is_err(), "{bad}");
+        }
+        assert_eq!(psio::to_json(&Day(20804)), "20804");
+        assert_eq!(psio::to_pssz(&Day(20804)), 20804u32.to_le_bytes());
+        // A holder's state: its name in text, its number in binary.
+        for (state, text, number) in [
+            (HolderState::None, "\"none\"", HOLDER_NONE),
+            (HolderState::Approved, "\"approved\"", HOLDER_APPROVED),
+            (HolderState::Rejected, "\"rejected\"", HOLDER_REJECTED),
+        ] {
+            assert_eq!(psio::to_json(&state), text);
+            assert_eq!(psio::to_pssz(&state), [number]);
+            assert_eq!(HolderState::of(number), Some(state));
+            assert_eq!(psio::from_json::<HolderState>(text).unwrap(), state);
+        }
+        assert_eq!(HolderState::of(3), None);
+        assert!(psio::from_pssz::<HolderState>(&[3]).is_err());
+        // A transfer's data: hex in text.
+        let data = TransferData(vec![0x0a, 0x1f]);
+        // (In the interoperable JSON, which is what a query's answer is
+        // written in; psio's strict JSON writes bytes as a list.)
+        assert_eq!(psio::to_ijson(&data).to_lowercase(), "\"0a1f\"");
+        assert_eq!(psio::from_ijson::<TransferData>("\"0a1f\"").unwrap(), data);
+        assert_eq!(psio::to_ijson(&TransferData::default()), "\"\"");
+        assert_eq!(psio::to_pssz(&data), psio::to_pssz(&vec![0x0au8, 0x1f]));
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn account(text: &str) -> AccountNumber {
+        text.parse().unwrap()
+    }
+
+    /// The bytes every twin of `Address` must pack to: this type, and the
+    /// service's own (held to the same vector in the service's tests,
+    /// `an_address_packs_to_its_25_bytes_and_the_final_records_to_theirs`).
+    /// (The wallet's client API has no such twin: its `Address` is what a
+    /// view is shown, with its accounts as text, and is not these bytes.)
+    pub const VECTOR: [u8; 25] = [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // trustee
+        0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, // beneficiary
+        0x21, // kind
+        0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0xf8, // tag
+    ];
+
+    #[test]
+    fn an_address_is_25_bytes_fixed_and_reads_back() {
+        let address = Address {
+            trustee: AccountNumber::new(0x0807060504030201),
+            beneficiary: AccountNumber::new(0x1817161514131211),
+            kind: Kind(0x21),
+            tag: Tag(0xf837363534333231),
+        };
+        let packed = psio::to_pssz(&address);
+        // Two accounts, one byte, one number: nothing before or between.
+        assert_eq!(packed, VECTOR);
+        assert_eq!(psio::from_pssz::<Address>(&packed).unwrap(), address);
+        // The same size whatever it holds: an own balance too.
+        assert_eq!(psio::to_pssz(&Address::own(account("alice"))).len(), 25);
+        // One byte short or long is not an address.
+        assert!(psio::from_pssz::<Address>(&packed[..24]).is_err());
+        // In a list each takes exactly its 25 bytes (no offset, no size).
+        let list = psio::to_pssz(&vec![address, address]);
+        assert_eq!(list.len() - psio::to_pssz(&Vec::<Address>::new()).len(), 50);
+    }
+
+    #[test]
+    fn the_small_final_records_have_only_their_members_bytes() {
+        let key = OfferKey {
+            trustee: account("alice"),
+            kind: Kind::own(1),
+        };
+        assert_eq!(psio::to_pssz(&key).len(), 9);
+        let name = IssuerName {
+            issuer: account("alice"),
+            name: TokenName::from_exact("usd").unwrap(),
+        };
+        assert_eq!(psio::to_pssz(&name).len(), 16);
+    }
+
+    #[test]
+    fn a_tag_is_its_number_in_binary_and_its_digits_in_text() {
+        assert_eq!(psio::to_pssz(&Tag(7)), 7u64.to_le_bytes());
+        assert_eq!(psio::to_key(&Tag(7)), 7u64.to_be_bytes());
+        // In text: its decimal digits in a string, whatever its size.
+        for (tag, text) in [
+            (0u64, "\"0\""),
+            (7, "\"7\""),
+            (9007199254740993, "\"9007199254740993\""),
+            (u64::MAX, "\"18446744073709551615\""),
+        ] {
+            assert_eq!(psio::to_json(&Tag(tag)), text);
+            assert_eq!(psio::to_ijson(&Tag(tag)), text);
+            assert_eq!(psio::from_json::<Tag>(text).unwrap(), Tag(tag));
+        }
+        // No hex, no name, no empty text, no sign, no leading zero, no
+        // bare number, nothing above 64 bits: a tag in text is its digits.
+        for bad in [
+            "\"\"",
+            "\"ff\"",
+            "\"0x7\"",
+            "\"savings\"",
+            "\"-1\"",
+            "\"007\"",
+            "7",
+            "\"18446744073709551616\"",
+        ] {
+            assert!(psio::from_json::<Tag>(bad).is_err(), "{bad}");
+        }
+        // 0 is "none", and the only one.
+        assert!(Tag::NONE.is_none() && Tag::default() == Tag::NONE && !Tag(1).is_none());
+        assert_eq!(Address::own(account("alice")).tag, Tag::NONE);
+    }
+
+    #[test]
+    fn a_tag_of_a_name_is_the_names_code_and_shows_as_the_name() {
+        let savings = Tag::of_name("savings").unwrap();
+        assert_eq!(savings.0, psio::compress_name::name_to_number("savings"));
+        assert_eq!(savings.name().as_deref(), Some("savings"));
+        // Not names: capitals, a space, a digit first, 19 characters, nothing.
+        for bad in ["Savings", "my savings", "1st", "abcdefghijklmnopqrs", ""] {
+            assert_eq!(Tag::of_name(bad), None, "{bad}");
+        }
+        // A number that is no name's code has no name.
+        assert_eq!(Tag(1).name(), None);
+        assert_eq!(Tag::NONE.name(), None);
+    }
+
+    #[test]
+    fn the_key_of_an_address_row_ends_with_the_tag() {
+        // (What `vserver` holds for `alice` under its type 16, the first
+        // a trustee gives a meaning of its own, with the tag 9.)
+        let address = Address::tagged(
+            account("vserver"),
+            account("alice"),
+            Kind::FIRST_FREE,
+            Tag(9),
+        );
+        let key = address_key(3, &address);
+        // table index, beneficiary, token, trustee, kind, tag.
+        assert_eq!(key.len(), 1 + 8 + 4 + 8 + 1 + 8);
+        assert_eq!(&key[key.len() - 8..], &9u64.to_be_bytes());
+        assert_ne!(
+            key,
+            address_key(
+                3,
+                &Address {
+                    tag: Tag(10),
+                    ..address
+                }
+            )
+        );
     }
 }

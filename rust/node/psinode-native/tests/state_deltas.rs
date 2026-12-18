@@ -153,7 +153,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
 }
 
 fn time(n: u32) -> BlockTime {
-    BlockTime::from_ticks(1_800_000_000_000_000 + 1_000_000 * n as i64)
+    BlockTime::from_ticks(1_800_000_000 + n)
 }
 
 type State = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
@@ -664,6 +664,111 @@ fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
     drop(db);
     drop(system_context);
     drop(shared);
+}
+
+#[test]
+fn a_producer_replays_its_head_after_pruning_the_parent() {
+    use psinode_native::index_threads::{IndexThreads, Spawn};
+
+    fn enable_indexes(sc: &SystemContext) {
+        let shared = sc.shared_database.clone();
+        let spawn = Spawn::Inline(Box::new(move |metered| {
+            let cache = if metered {
+                WasmCache::metered(16, None)?
+            } else {
+                WasmCache::new(16, None)?
+            };
+            Ok(SystemContext::new(shared.clone(), cache))
+        }));
+        *sc.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::new(spawn)));
+    }
+
+    for missing_file in [false, true] {
+        let mut node = Node::new("pruned-parent");
+        node.produce(Vec::new());
+        let producer = "prod".parse().unwrap();
+        node.db.start_block(time(2), producer, 1, 2).unwrap();
+        // Seed a failed event in the parent. Its expiry in the head must
+        // produce the same removal when the head is replayed.
+        let row = psibase::FailedIndexEventRow {
+            blockNum: 3,
+            blockTime: time(2),
+            eventNum: 0,
+            service: "idxfail".parse().unwrap(),
+            emitter: psibase::TRANSACTION_SERVICE,
+            key: vec![],
+            value: None,
+            gas: 1,
+        };
+        let db = psibase::DbId::Events1;
+        node.db
+            .get_block_context()
+            .unwrap()
+            .db
+            .kv_put(db, &row.key(), &row)
+            .unwrap();
+        node.db.finish_block().unwrap();
+        let parent = node.head();
+        enable_indexes(&node.system_context);
+        node.db.start_block(time(3603), producer, 1, 3).unwrap();
+        let height = node.db.finish_block().unwrap().block_num();
+        let head = node.head();
+        let bytes = node.deltas().bytes(&head).unwrap().unwrap();
+        assert_eq!(
+            kinds(&bytes, state_delta::number_of(db).unwrap()).get(&psio::to_key(&row.key())),
+            Some(&"remove")
+        );
+        let reference = state_delta::reference(&bytes);
+        let file = delta_file(&node, &head);
+        node.db.commit(height).unwrap();
+        node.db.gc().unwrap();
+        {
+            let writer = node.shared.create_writer();
+            assert!(node
+                .shared
+                .get_revision(&writer, &parent)
+                .unwrap()
+                .is_none());
+            assert!(node
+                .shared
+                .get_delta_reference(&writer, &parent)
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                node.shared.get_delta_reference(&writer, &head).unwrap(),
+                None
+            );
+            if missing_file {
+                assert!(node
+                    .shared
+                    .set_delta_reference(&writer, &head, &reference)
+                    .unwrap());
+            }
+        }
+        let Node {
+            scratch,
+            shared,
+            system_context,
+            db,
+        } = node;
+        drop(db);
+        drop(system_context);
+        drop(shared);
+        if missing_file {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let (shared, sc) = context(&scratch, OpenMode::Resize);
+        enable_indexes(&sc);
+        let db = ForkDb::new(sc).unwrap();
+        assert_eq!(*db.get_head_state().block_id(), head);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert_eq!(
+            shared
+                .get_delta_reference(&shared.create_writer(), &head)
+                .unwrap(),
+            Some(reference)
+        );
+    }
 }
 
 /// `block` with a header that names another delta of the block before:
@@ -1718,10 +1823,10 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     };
     let packed = psio::to_pssz(&status);
     let plain = psio::to_pssz(&header);
-    let mut more = (156u32 + 8 + 12).to_le_bytes().to_vec();
-    more.extend_from_slice(&plain[4..4 + 156]);
+    let mut more = (152u32 + 8 + 12).to_le_bytes().to_vec();
+    more.extend_from_slice(&plain[4..4 + 152]);
     for place in 0..2 {
-        let at = 4 + 156 + 4 * place;
+        let at = 4 + 152 + 4 * place;
         more.extend_from_slice(
             &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes(),
         );
@@ -1729,7 +1834,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     for _ in 0..3 {
         more.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
     }
-    more.extend_from_slice(&plain[4 + 156 + 8..]);
+    more.extend_from_slice(&plain[4 + 152 + 8..]);
     let at = |n: usize| u32::from_le_bytes(packed[n..n + 4].try_into().unwrap()) as usize;
     let (head, consensus) = (4 + at(4 + 36), 4 + at(4 + 40));
     let mut other_row = packed[..4 + 40].to_vec();

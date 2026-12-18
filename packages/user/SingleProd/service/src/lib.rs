@@ -2,7 +2,7 @@
 //! of every booted network (the `Genesis` package, which this one brings in),
 //! and a producer set capped at 3.
 //!
-//! There is one token, PSI, and it is transferable: a token that cannot be
+//! There is one token, psi, and it is transferable: a token that cannot be
 //! passed on needs a token policy, which the token service does not have yet.
 
 #[psibase::service(name = "singleprod")]

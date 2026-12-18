@@ -1868,11 +1868,36 @@ void run(const std::string&              db_path,
    const psibase::storage::database_config storeConfig{
        db_conf.hot_bytes,  db_conf.warm_bytes, db_conf.cool_bytes,    db_conf.cold_bytes,
        db_conf.sync,       db_conf.max_bytes,  db_conf.min_free_bytes};
+   // A database that was not written by a node of this version is refused
+   // by its status row, the first row a node reads, and before the node
+   // writes anything to it: the row is read through a read-only opening of
+   // the store, which changes no file of it.
+   //
+   // Three directories cannot be opened that way, and the same check comes
+   // after the opening below instead (which is always made: it is one read):
+   // one that holds no database yet, one that was not closed cleanly (the
+   // storage engine recovers it when it is opened to write, and nothing can
+   // be read through it before), and one that holds a join by deltas that
+   // did not finish. What has been written to those by then is the storage
+   // engine's opening of the store, and nothing of the node's.
+   {
+      std::optional<SharedDatabase> unwritten;
+      try
+      {
+         unwritten.emplace(db_path, storeConfig, psibase::storage::open_mode::read_only);
+      }
+      catch (std::exception&)
+      {
+      }
+      if (unwritten)
+         psibase::checkStatusAtOpen(*unwritten);
+   }
    // TODO: configurable WasmCache size
    SharedDatabase database =
        delta_sync.from ? SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize,
                                         SharedDatabase::ToJoin{}}
                        : SharedDatabase{db_path, storeConfig, psibase::storage::open_mode::resize};
+   psibase::checkStatusAtOpen(database);
    // A node that joins by state deltas itself (--delta-sync-from, with
    // --trusted-genesis or --trusted-head; psibase/deltaJoin.hpp): its
    // database is brought to the block before the trusted one (the

@@ -456,16 +456,17 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
 
     let pruned = &sim.node(0).chain;
     let whole = &sim.node(1).chain;
+    // (in microseconds, as the retention is)
     let time_of = |chain: &psinode_native::fork_db::ForkDb, num: u32| {
-        chain
+        let time = chain
             .get_block_by_num(num)
             .unwrap()
             .expect("the block")
             .block
             .block
             .header
-            .time
-            .ticks()
+            .time;
+        psinode_native::block_context::block_micros(time)
     };
 
     let changes = pruned.light_records(DbId::ProducerChange).unwrap();

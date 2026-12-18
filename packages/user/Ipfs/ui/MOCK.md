@@ -80,7 +80,7 @@ already has) and before anything is sent.
 |                                                              |
 |  Already stored on the network:       17.4 MB  (not sent)    |
 |  New storage:                         20.8 MB                |
-|  Estimated cost:                about 12.4830 PSI            |
+|  Estimated cost:                about 12.4830 psi            |
 |                                                              |
 |  You get this back when you unpin the files, at the price    |
 |  of storage on that day.                                     |
@@ -110,7 +110,7 @@ already has) and before anything is sent.
 |  Files that nobody else keeps are removed from the network.  |
 |                                                              |
 |  Storage released:                    at least 310 MB        |
-|  Estimated refund:                    at least 180.2 PSI     |
+|  Estimated refund:                    at least 180.2 psi     |
 |                                                              |
 |                              [ Keep ]   [ Unpin ]            |
 +--------------------------------------------------------------+

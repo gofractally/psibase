@@ -220,8 +220,8 @@ impl Apps {
 /// [`Apps::candidates`], of the names given with `--dev`.
 fn candidates_with<'a>(dev: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut names: Vec<String> = [
-        "www", "tokens", "bridge", "profiles", "symbol", "vserver", "nft", "sites", "exchange",
-        "contacts", "ipfs", "invite",
+        "www", "tokens", "bridge", "profiles", "vserver", "nft", "sites", "exchange", "contacts",
+        "ipfs", "invite",
     ]
     .iter()
     .map(|s| s.to_string())

@@ -232,14 +232,7 @@ pub mod service {
         let Some(status) = kv_get::<StatusRow, _>(&native, &status_key()).unwrap() else {
             abort_message("missing status record")
         };
-        TimePointSec::from_ticks(
-            status
-                .current
-                .time
-                .since_epoch()
-                .ticks()
-                .div_euclid(1_000_000) as _,
-        )
+        psibase::seconds_of(status.current.time)
     }
 
     // The name of a key type in the words of a refusal

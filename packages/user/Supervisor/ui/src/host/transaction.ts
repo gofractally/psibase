@@ -168,7 +168,9 @@ export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Arra
 
 // ---- the arguments of the two fuel actions ----
 
-const Address = record("Address", { trustee: account, beneficiary: account, kind: u8, tag: utf8 });
+// tokens's `Address` is FIXED AND FINAL (`definition_will_not_change`): 25 bytes, in line. The tag is a 64-bit
+// number, 0 for none.
+const Address = record("Address", { trustee: account, beneficiary: account, kind: u8, tag: u64 }, { fixed: true });
 const Quantity = record("Quantity", { value: u64 });
 /**
  * tokens `transfer(token_id, from, to, amount, memo, data, flags, terms)` (packages/user/Tokens/service/src/lib.rs).
@@ -188,8 +190,8 @@ const TransferArgs = record("transfer", {
 
 export type Transfer = {
     token: number;
-    from: { trustee: bigint; beneficiary: bigint; kind: number; tag: string };
-    to: { trustee: bigint; beneficiary: bigint; kind: number; tag: string };
+    from: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint };
+    to: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint };
     amount: bigint;
     memo: string;
     data: Uint8Array;
@@ -205,7 +207,7 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
         // Canonical only: bytes that read as these arguments but are not what packing them gives are refused.
         const again = TransferArgs.encodeChecked(a);
         if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
-        const address = (x: { trustee: bigint; beneficiary: bigint; kind: number; tag: string }) => ({
+        const address = (x: { trustee: bigint; beneficiary: bigint; kind: number; tag: bigint }) => ({
             trustee: x.trustee,
             beneficiary: x.beneficiary,
             kind: x.kind,

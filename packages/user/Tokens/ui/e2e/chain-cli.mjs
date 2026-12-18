@@ -10,7 +10,7 @@
 //              a chain booted with a key (boot-chain.sh's BOOT_KEY). It
 //              signs what is sent as `prod` and what is sent as the
 //              producers': `root` and the services' own accounts
-//              (`symbol` ...) end at the producers' authority, which the
+//              (`tokens` ...) end at the producers' authority, which the
 //              producers' ACCOUNTS prove, and `psibase create` sends as
 //              `root`. A chain booted without a key needs none.
 //   BOOT_BLOCK_KEY  the producer's BLOCK-SIGNING key file (default:
@@ -251,7 +251,8 @@ export function findCli(port) {
         }
         return networkToken;
     };
-    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+    // (A tag is a number of 64 bits, which an action's JSON carries as its decimal digits in a text; "0": none.)
+    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
     /**
      * Fuel for an account a script drives, from the treasury: far more than
      * the buffer a sign-up starts with, so that a script that sends hundreds
@@ -268,7 +269,7 @@ export function findCli(port) {
                 sender: "prod",
                 service: "tokens",
                 method: "transfer",
-                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
+                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "0" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
             },
         ]);
     };

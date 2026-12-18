@@ -27,7 +27,7 @@ export const Reserve = ({
     user,
     holding,
     fuel,
-    symbol,
+    tokenLabel,
     onSignIn,
 }: {
     plugin: ResourcesPlugin;
@@ -35,8 +35,8 @@ export const Reserve = ({
     user: string;
     holding: Holding | null;
     fuel: Fuel | null;
-    /** The billing token's symbol; empty: it has none. */
-    symbol: string;
+    /** What the billing token is called; empty: the network does not bill. */
+    tokenLabel: string;
     onSignIn: () => void;
 }) => {
     const [mode, setMode] = useState<Mode>("reserve");
@@ -142,7 +142,7 @@ export const Reserve = ({
                         </p>
                         {user && fuel && (
                             <p className="text-muted-foreground text-xs" data-testid="fuel-note">
-                                Paid from your fuel ({`${fuel.balance_text} ${symbol}`.trim()}).
+                                Paid from your fuel ({`${fuel.balance_text} ${tokenLabel}`.trim()}).
                                 {short ? " That is less than this costs: what is missing is moved from your balance in the same transaction, and you are asked first." : ""}
                             </p>
                         )}

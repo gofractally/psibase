@@ -16,6 +16,8 @@ import {
     memoBytes,
     statesOf,
     stepsOf,
+    ticketName,
+    ticketNumber,
     tokenLabel,
     walletRowsUrl,
 } from "@/lib/deal";
@@ -105,33 +107,36 @@ export const TicketCard = ({ ticket: t, link = true }: { ticket: Ticket; link?: 
 
     const send = (s: Step) => {
         const d = escrow.deals;
+        // The plugin takes the ticket's number; the query gave its digits.
+        const number = ticketNumber(t.id);
+        if (number === null) return;
         const words = (doing: string, done: string) => ({ doing, done, failed: `${STEP_WORDS[s]}: refused` });
         switch (s) {
             case "release":
-                return mutate(act(d.release, [t.id, amount, memo], words("Releasing", "Released")));
+                return mutate(act(d.release, [number, amount, memo], words("Releasing", "Released")));
             case "refund":
-                return mutate(act(d.refund, [t.id, amount, memo], words("Refunding", "Refunded")));
+                return mutate(act(d.refund, [number, amount, memo], words("Refunding", "Refunded")));
             case "dispute":
-                return mutate(act(d.dispute, [t.id, memo], words("Filing the dispute", "Disputed")));
+                return mutate(act(d.dispute, [number, memo], words("Filing the dispute", "Disputed")));
             case "propose":
-                return mutate(act(d.propose, [t.id, toSeller, toBuyer, memo], words("Proposing", "Proposed")));
+                return mutate(act(d.propose, [number, toSeller, toBuyer, memo], words("Proposing", "Proposed")));
             case "resolve":
-                return mutate(act(d.resolve, [t.id, toSeller, toBuyer, memo], words("Resolving", "Resolved")));
+                return mutate(act(d.resolve, [number, toSeller, toBuyer, memo], words("Resolving", "Resolved")));
             case "accept":
                 if (!proposal) return;
-                return mutate(act(d.accept, [t.id, proposal.toSeller, proposal.toBuyer, memo], words("Accepting", "Settled")));
+                return mutate(act(d.accept, [number, proposal.toSeller, proposal.toBuyer, memo], words("Accepting", "Settled")));
             case "withdraw":
-                return mutate(act(d.withdrawProposal, [t.id, memo], words("Withdrawing", "Withdrawn")));
+                return mutate(act(d.withdrawProposal, [number, memo], words("Withdrawing", "Withdrawn")));
             case "claim":
-                return mutate(act(d.claim, [t.id, memo], words("Claiming", "Claimed")));
+                return mutate(act(d.claim, [number, memo], words("Claiming", "Claimed")));
             case "reclaim":
-                return mutate(act(d.reclaim, [t.id, memo], words("Taking it back", "Taken back")));
+                return mutate(act(d.reclaim, [number, memo], words("Taking it back", "Taken back")));
             case "collect":
-                return mutate(act(d.collect, [t.id], words("Collecting", "Collected")));
+                return mutate(act(d.collect, [number], words("Collecting", "Collected")));
             case "finish":
-                return mutate(act(d.finish, [t.id], words("Finishing", "Finished")));
+                return mutate(act(d.finish, [number], words("Finishing", "Finished")));
             case "abandon":
-                return mutate(act(d.abandon, [t.id, memo], words("Closing", "Closed")));
+                return mutate(act(d.abandon, [number, memo], words("Closing", "Closed")));
         }
     };
     const press = (s: Step) => {
@@ -148,10 +153,10 @@ export const TicketCard = ({ ticket: t, link = true }: { ticket: Ticket; link?: 
                 <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
                     {link ? (
                         <Link to={`/ticket/${t.id}`} className="font-mono text-sm underline-offset-2 hover:underline" data-testid="ticket-link">
-                            {t.id.slice(0, 8)}…
+                            {ticketName(t.id)}
                         </Link>
                     ) : (
-                        <span className="font-mono text-sm">{t.id}</span>
+                        <span className="font-mono text-sm">{ticketName(t.id)}</span>
                     )}
                     <span className="flex flex-wrap gap-1" data-testid="state">
                         {statesOf(t).map((s) => (

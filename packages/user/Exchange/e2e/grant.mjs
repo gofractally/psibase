@@ -18,7 +18,7 @@
 // it needs with accounts of fresh random names: a maker (by the command
 // line), three tokens, and two markets:
 //   NOT   <t1> / <t2>    the person holds and accepted neither
-//   YOURS <t3> / PSI     the person holds PSI (they accept it and claim the welcome payment: G1.1)
+//   YOURS <t3> / psi     the person holds psi (they accept it and claim the welcome payment: G1.1)
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   PSIBASE_HOST=<host> PSIBASE=<build>/rust/release/psibase CHAIN_DIR=<chain dir> \
@@ -254,13 +254,13 @@ const toast = () => text("#toast");
 // ---------------------------------------------------------------------
 // G0: what the chain needs (the command line; no page)
 
-const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
-const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "" });
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
+const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "0" });
 const q = (value) => ({ value });
 const tokens = (sender, method, data) => ({ sender, service: "tokens", method, data });
 const transfer = (sender, token, from, to, units, memo = "test") => tokens(sender, "transfer", { token_id: token, from, to, amount: q(units), memo, data: "", flags: 0, terms: 0 });
 const exchange = (sender, method, data) => ({ sender, service: "exchange", method, data });
-/** What the person is given beyond a sign-up's own PSI, so that their balance is a figure nothing else is: 23.4567 PSI. */
+/** What the person is given beyond a sign-up's own psi, so that their balance is a figure nothing else is: 23.4567 psi. */
 const EXTRA = 234_567;
 
 let PSI = 0;
@@ -268,7 +268,7 @@ let t1 = 0, t2 = 0, t3 = 0;
 let NOT = 0, YOURS = 0;
 /** The token of the example issuer `fee-issuer` (TestIssuers): no market has it; 0 where the package is not there. */
 let FEE = 0;
-const set = await step("G0", "the chain has what the walk needs: a maker, three tokens, a market of two the person has nothing of and a market of PSI", async () => {
+const set = await step("G0", "the chain has what the walk needs: a maker, three tokens, a market of two the person has nothing of and a market of psi", async () => {
     PSI = cli.networkToken();
     must(PSI > 0, "the chain has no network token (not booted with Genesis)");
     cli.account(MAKER);
@@ -279,7 +279,8 @@ const set = await step("G0", "the chain has what the walk needs: a maker, three 
     must(t1 > 0 && t2 > 0 && t3 > 0, `the tokens were not made: ${t1}, ${t2}, ${t3}`);
     cli.push([t1, t2, t3].map((token) => tokens(MAKER, "mint", { token_id: token, amount: q(10 ** 12), memo: "test" })));
     // Firm tokens (the issuer gives up taking, freezing and cancelling), as the exchange's own test makes them.
-    cli.push([t1, t2, t3].flatMap((token) => [0, 1, 2].map((index) => tokens(MAKER, "setTokenConf", { token_id: token, index, enabled: true }))));
+    // (The three settings by their bit values, 1 | 2 | 4, in one action a token.)
+    cli.push([t1, t2, t3].map((token) => tokens(MAKER, "setTokenConf", { token_id: token, setting: 7 })));
     cli.push([t1, t2, t3, PSI].map((token) => exchange(MAKER, "offer", { token })));
     cli.push([
         transfer(MAKER, t1, own(MAKER), trading(MAKER), 5 * 10 ** 9, "deposit"),
@@ -297,7 +298,7 @@ const set = await step("G0", "the chain has what the walk needs: a maker, three 
     } catch {
         FEE = 0;
     }
-    return `maker ${MAKER}; tokens #${t1}, #${t2}, #${t3}, PSI is #${PSI}; markets #${NOT} (#${t1}/#${t2}) and #${YOURS} (#${t3}/PSI); fee-issuer's token: ${FEE || "none (TestIssuers not installed or issuers.mjs not run)"}`;
+    return `maker ${MAKER}; tokens #${t1}, #${t2}, #${t3}, psi is #${PSI}; markets #${NOT} (#${t1}/#${t2}) and #${YOURS} (#${t3}/psi); fee-issuer's token: ${FEE || "none (TestIssuers not installed or issuers.mjs not run)"}`;
 });
 if (!set) await finish(1);
 
@@ -348,11 +349,11 @@ const signed = await step("G1", "a new person signs up from the exchange's own a
 if (!signed) await finish(1);
 // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
 // window, accepts the network's token and takes the invite's 100.0000, so they are the person's own before they see
-// a page. (Before, the 100.0000 waited, held by genesis, and the person accepted PSI and claimed them here through
+// a page. (Before, the 100.0000 waited, held by genesis, and the person accepted psi and claimed them here through
 // welcome.mjs's claimWelcome, which has nothing left to claim.) A deposit is paid from the balance: this says the
-// person has it, and, once they choose to take PSI in automatically, that what the maker sends them lands.
-const claimed = await step("G1.1", "the person opens the wallet: the invite's gift is their own, 100.0000 of PSI, accepted and taken by the sign-up, and nothing waits; they choose to take PSI in automatically; then the maker's 23.4567 PSI lands", async () => {
-    // (The sign-up does not choose that later payments land: the person does, in the wallet, as "Always accept PSI"
+// person has it, and, once they choose to take psi in automatically, that what the maker sends them lands.
+const claimed = await step("G1.1", "the person opens the wallet: the invite's gift is their own, 100.0000 of psi, accepted and taken by the sign-up, and nothing waits; they choose to take psi in automatically; then the maker's 23.4567 psi lands", async () => {
+    // (The sign-up does not choose that later payments land: the person does, in the wallet, as "Always accept psi"
     // did before.)
     const said = await giftIsOwn(page, { root, psi: PSI, always: true });
     // A balance nothing else is: the welcome payment and 23.4567 more.
@@ -366,7 +367,7 @@ if (!claimed) await finish(1);
 // D1: a deposit, as a person makes one: the exchange's ticket leads to the
 // wallet's /deposit page, the person confirms there, and is brought back.
 
-await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of PSI with an amount is SENT from the exchange's page; the wallet must ask, so the page shows the wallet's sentence and one button; approved on the wallet's approval page, the wallet leads back and the same deposit goes through by itself; the exchange shows the trading balance", async () => {
+await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of psi with an amount is SENT from the exchange's page; the wallet must ask, so the page shows the wallet's sentence and one button; approved on the wallet's approval page, the wallet leads back and the same deposit goes through by itself; the exchange shows the trading balance", async () => {
     await open(YOURS);
     await page.click('[data-ticket="deposit"]');
     await page.waitForSelector('#ticket-content form[data-kind="deposit"]', { timeout: T });
@@ -420,8 +421,8 @@ await step("D2", "a TRANSACTION from the exchange's own page (what a deposit of 
 let reached = false;
 const ASK = "Let the exchange read your balances to show your markets";
 /** How a token is called on the exchange's page: the exchange's plugin's word for it, which is the wallet's label. */
-const called = async (id) => (await plugin("token", { id })).value.symbol;
-await step("G2", "THE CALL ARRIVES: the exchange's plugin asks the wallet's plugin, which no page has opened, for the person's balance of PSI, and the WALLET answers that the exchange has no grant (`not-granted: …`)", async () => {
+const called = async (id) => (await plugin("token", { id })).value.label;
+await step("G2", "THE CALL ARRIVES: the exchange's plugin asks the wallet's plugin, which no page has opened, for the person's balance of psi, and the WALLET answers that the exchange has no grant (`not-granted: …`)", async () => {
     await open(NOT);
     const got = await plugin("wallet_balance", { token: PSI });
     const said = got.ok ? `a value: ${JSON.stringify(got.value)}` : got.error;
@@ -558,7 +559,7 @@ await step("G7", "asked again (the wallet forgot the refusal): the approval page
     return `${said.slice(0, 160)}; ${file}`;
 });
 
-await step("G8", "back at the exchange the line is gone (its button pressed where it still shows), and the list of markets leads with \"Your market\" (the market of PSI, which the person holds), ahead of an older market they have nothing of", async () => {
+await step("G8", "back at the exchange the line is gone (its button pressed where it still shows), and the list of markets leads with \"Your market\" (the market of psi, which the person holds), ahead of an older market they have nothing of", async () => {
     // (The person came back by loading the exchange's page: it asked the plugin, which asked the wallet, and the
     // grant is there. Where the line still shows, its button is pressed, as before.)
     await page.waitForFunction(() => document.querySelector("#market-select")?.options.length > 0, null, { timeout: T });
@@ -582,15 +583,15 @@ await step("G8", "back at the exchange the line is gone (its button pressed wher
     return `rows: ${rows.map((r) => `${r.name.split(" · ")[1]?.split(" ")[0]}${r.yours ? "*" : ""}`).join(" ")}; ${file}`;
 });
 
-/** The person's wallet balance of PSI as the wallet's plugin says it, read through the grant. */
+/** The person's wallet balance of psi as the wallet's plugin says it, read through the grant. */
 let balanceText = "";
 let balanceUnits = "";
-await step("G9", "the Deposit ticket of PSI shows the wallet's balance, offers it as its maximum (100%), and refuses more than it (\"Your wallet has ...\")", async () => {
+await step("G9", "the Deposit ticket of psi shows the wallet's balance, offers it as its maximum (100%), and refuses more than it (\"Your wallet has ...\")", async () => {
     const got = await plugin("wallet_balance", { token: PSI });
     must(got.ok, `wallet_balance: ${got.error}`);
     balanceText = String(got.value.text);
     balanceUnits = String(got.value.units);
-    must(Number(balanceUnits) > EXTRA && balanceUnits.endsWith("4567"), `the balance is ${balanceText} (${balanceUnits} units): not a sign-up's PSI and 23.4567 more`);
+    must(Number(balanceUnits) > EXTRA && balanceUnits.endsWith("4567"), `the balance is ${balanceText} (${balanceUnits} units): not a sign-up's psi and 23.4567 more`);
     await open(YOURS);
     await page.click('[data-ticket="deposit"]');
     await page.waitForSelector('#ticket-content form[data-kind="deposit"]', { timeout: T });
@@ -623,7 +624,7 @@ await step("G10", "THE ACCEPTANCE GATE reads through the grant: a market of a to
     await page.waitForSelector('#ticket-content form[data-kind="withdraw"]', { timeout: T });
     must(!(await ticket()).includes("terms to trade it"), "Withdraw is held back too");
     await page.click('[data-ticket="spot"]');
-    // The market of PSI: its other token is not accepted either; PSI itself is.
+    // The market of psi: its other token is not accepted either; psi itself is.
     return `${said.slice(0, 120)}; ${link}; ${file}`;
 });
 

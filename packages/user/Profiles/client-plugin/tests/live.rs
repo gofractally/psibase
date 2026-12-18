@@ -417,13 +417,15 @@ fn the_profiles_of_a_page_are_one_stream_read_in_one_query_and_sent_again_when_o
         people.request(&accounts(&["carol", "Not A Name", "bob", "dave"])),
     );
     let item = host.item(page);
+    // One entry for each name asked, in the order asked. "Not A Name" is no account's name and dave has
+    // made no profile: each is null at its place.
     assert_eq!(
         people.read(&item.answer)["data"]["profiles"],
         json!([
             {"account": "carol", "displayName": "Carol", "bio": "", "picture": "/avatar/carol", "pictureBlock": 0},
-            {"account": "Not A Name", "displayName": "", "bio": "", "picture": "", "pictureBlock": 0},
+            null,
             {"account": "bob", "displayName": "Bob", "bio": "b", "picture": "", "pictureBlock": 0},
-            {"account": "dave", "displayName": "", "bio": "", "picture": "", "pictureBlock": 0},
+            null,
         ])
     );
     assert_eq!(
@@ -475,8 +477,13 @@ fn the_profiles_of_a_page_are_one_stream_read_in_one_query_and_sent_again_when_o
         rows[0],
         json!({"account": "carol", "displayName": "Carol", "bio": "", "picture": "", "pictureBlock": 44})
     );
+    assert_eq!(rows[1], Value::Null);
     assert_eq!(rows[2]["displayName"], "Robert");
-    assert_eq!(rows[3]["displayName"], "Dave");
+    assert_eq!(
+        rows[3],
+        json!({"account": "dave", "displayName": "Dave", "bio": "", "picture": "", "pictureBlock": 0})
+    );
+    assert_eq!(rows.as_array().unwrap().len(), 4);
     assert_eq!(
         people.read(&host.item(second).answer)["data"]["profiles"][0]["displayName"],
         "Robert"

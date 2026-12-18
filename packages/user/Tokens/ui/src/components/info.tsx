@@ -1,7 +1,7 @@
 import { Info as InfoIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { tokenIssuerName, tokenName } from "@/lib/wallet";
+import { tokenName } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
 import {
@@ -52,9 +52,8 @@ export const Info = ({
 );
 
 /**
- * A TOKEN'S NAME, as every screen shows it: what the plugin calls it,
- * and where that is a symbol of this network an (i) that shows the
- * issuer's own name of the token ("bridge.open.PSI").
+ * A TOKEN'S NAME, as every screen shows it: its label, exactly as the
+ * plugin gives it ("alice.gold").
  */
 export const TokenName = ({
     tokenId,
@@ -70,27 +69,6 @@ export const TokenName = ({
     return (
         <span className={cn("inline-flex items-center gap-1", className)}>
             <span data-testid="token-name">{shown}</span>
-            <TokenNote tokenId={tokenId} name={shown} />
         </span>
-    );
-};
-
-/** The (i) beside a token called by a symbol; nothing beside any other. */
-export const TokenNote = ({
-    tokenId,
-    name,
-}: {
-    tokenId: number;
-    name: string;
-}) => {
-    const issuerName = tokenIssuerName(tokenId);
-    if (!issuerName) return null;
-    return (
-        <Info about={`About ${name}`}>
-            <span data-testid="token-issuer-name">
-                <b>{name}</b> is the short name registered on this network for
-                the token its issuer calls <b>{issuerName}</b>.
-            </span>
-        </Info>
     );
 };

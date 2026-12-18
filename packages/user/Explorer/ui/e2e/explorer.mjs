@@ -313,7 +313,7 @@ if (haveCli) {
         };
         walk(trace);
         check(token > 0, "the chain has no network token");
-        const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+        const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
         for (const [i, value] of AMOUNTS.entries()) {
             const before = (await data("{ head { blockNum } }")).head.blockNum;
             cli(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own("prod"), to: own(A), amount: { value }, memo: `${MEMO} ${i}`, data: "", flags: i === 1 ? 1 : 0, terms: 0 } }]));

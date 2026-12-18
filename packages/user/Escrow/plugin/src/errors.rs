@@ -18,8 +18,8 @@ pub enum ErrorType {
     MemoTooLong,
     #[error("A description may be at most 80 bytes")]
     DescriptionTooLong,
-    #[error("Not a ticket's id: {0}")]
-    InvalidTicket(String),
+    #[error("Not a ticket's number: a ticket's number is never 0")]
+    InvalidTicket,
     #[error("No such ticket, or it is not yours to read")]
     NoTicket,
     #[error("A term is at most 365 days")]

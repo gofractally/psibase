@@ -15,12 +15,12 @@
 //! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
-use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
+use crate::ledger::{claimable, Addr, Ask, Ledger, Reply, Row, Token, Totals};
 use crate::name::TokenName;
 use crate::stats::{self, Stats};
 use crate::{
-    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result,
-    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
+    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Handle, Holder, Result,
+    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
 };
 
 /// One thing a `Sweep` removes of a cancelled token.
@@ -112,13 +112,13 @@ pub enum Action {
     /// the sender's own balance row, which is never removed and is the
     /// record of it. Where the token's issuer chooses its holders, the
     /// issuer must have approved the sender in advance or approve now.
-    Accept {
-        token: Tid,
-    },
+    Accept { token: Tid },
     /// THE ISSUER'S SAY OVER WHO HOLDS ITS TOKEN, IN ADVANCE: the issuer
     /// records that `account` is approved or rejected, or (`None`) takes
     /// the record away. It binds an account that has not yet accepted
     /// the token and does nothing to what an account already holds.
+    /// The service has a verb for each: `allowHolder` (approved),
+    /// `denyHolder` (rejected), `forgetHolder` (`None`).
     SetHolder {
         token: Tid,
         account: Account,
@@ -128,10 +128,7 @@ pub enum Action {
     /// into the sender's balance from now on (held under their sender,
     /// landing, refused): the arrival bits of its own address. For an
     /// account that has accepted the token.
-    SetState {
-        token: Tid,
-        state: State,
-    },
+    SetState { token: Tid, state: State },
     /// Not a transfer. The sender, as a trustee, offers escrows of a
     /// kind in this token to anyone, on these terms; `None` withdraws the
     /// offer. Escrows already opened keep the terms they opened with.
@@ -160,34 +157,25 @@ pub enum Action {
         addr: Addr,
         frozen: bool,
     },
-    /// One of a token's `token_flag` settings, by bit number. Issuer only.
-    SetTokenConf {
-        token: Tid,
-        index: u8,
-        enabled: bool,
-    },
-    /// The token's icon: a file already stored, by its hash. Issuer only.
-    SetIcon {
-        token: Tid,
-        hash: Hash,
-        kind: IconType,
-    },
-    RemoveIcon {
-        token: Tid,
-    },
-    /// The symbol on a token; 0 for none. The symbol service only: it
-    /// owns symbols and says which token each is on.
-    SetSymbol {
-        token: Tid,
-        symbol: Account,
-    },
+    /// THE ISSUER GIVES RIGHTS UP, FOR GOOD: turns settings of the token
+    /// on. `setting`: the `token_flag` bits to turn on (their VALUES, as
+    /// `Create` takes them): any of `UNRECALLABLE`, `UNFREEZABLE`,
+    /// `UNCANCELLABLE`, one or several. A bit that is on already is
+    /// nothing new. Nothing turns a setting off: there is no such
+    /// argument. Issuer only.
+    SetTokenConf { token: Tid, setting: u8 },
+    /// THE TOKEN'S ICON: the handle of an image in the content store
+    /// (`crate::Handle`). Issuer only; it sets the first icon and
+    /// replaces one. Refused where the 36 bytes are no content id. The
+    /// handle the token has already changes nothing.
+    SetIcon { token: Tid, handle: Handle },
+    /// Takes the token's icon away. Issuer only; refused where it has
+    /// none.
+    RemoveIcon { token: Tid },
     /// THE ISSUER'S NAME OF ITS TOKEN (`crate::name`): given once, by
     /// the issuer, at any time after the token is created; unique for
     /// the issuer; never changed. Never proxied.
-    SetName {
-        token: Tid,
-        name: TokenName,
-    },
+    SetName { token: Tid, name: TokenName },
     /// `Create` and `SetName` as one act: a token that has its name from
     /// the start. All of it or none.
     CreateNamed {
@@ -200,15 +188,9 @@ pub enum Action {
     /// ISSUER OVERRIDES. The groups of actions (`proxy` bits) routed to
     /// the issuer's service from now on; within what the token may proxy.
     /// Issuer only.
-    SetProxies {
-        token: Tid,
-        proxies: u8,
-    },
+    SetProxies { token: Tid, proxies: u8 },
     /// The issuer gives up, for good, the right to proxy these groups.
-    GiveUpProxy {
-        token: Tid,
-        bits: u8,
-    },
+    GiveUpProxy { token: Tid, bits: u8 },
     /// THE BASE ACTIONS: the built-in rule, never proxied, run as the
     /// token's issuer. Authenticated only as sender == the token's
     /// issuer, and refused unless the token proxies the action's group.
@@ -222,12 +204,15 @@ pub enum Action {
         flags: u8,
         terms: u8,
     },
+    /// `SetOrder` as a base action: the built-in, as the issuer, while
+    /// the token proxies `SET_UP`.
     BaseSetOrder {
         token: Tid,
         addr: Addr,
         on: bool,
         terms: Option<u8>,
     },
+    /// `SetOffer` as a base action, likewise.
     BaseSetOffer {
         token: Tid,
         kind: u8,
@@ -247,15 +232,9 @@ pub enum Action {
     /// CANCELLING THE ISSUANCE, for good: from now on every action of
     /// the token is refused, for everybody, and what is stored of it is
     /// swept: by the issuer at once, by anyone after `days` (0 to 30).
-    Cancel {
-        token: Tid,
-        days: u8,
-    },
+    Cancel { token: Tid, days: u8 },
     /// Removes what is stored of a cancelled token, the items named.
-    Sweep {
-        token: Tid,
-        items: Vec<SweepItem>,
-    },
+    Sweep { token: Tid, items: Vec<SweepItem> },
 }
 
 /// Runs one action as `sender`. (`_service`, the token service's own
@@ -373,14 +352,9 @@ pub fn execute<L: Ledger>(
             addr,
             frozen,
         } => freeze(l, sender, *token, addr, *frozen),
-        Action::SetTokenConf {
-            token,
-            index,
-            enabled,
-        } => set_token_conf(l, sender, *token, *index, *enabled),
-        Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
+        Action::SetTokenConf { token, setting } => set_token_conf(l, sender, *token, *setting),
+        Action::SetIcon { token, handle } => set_icon(l, sender, *token, handle),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
-        Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
         Action::SetName { token, name } => set_name(l, sender, *token, name),
         Action::CreateNamed {
             precision,
@@ -723,7 +697,6 @@ fn create<L: Ledger>(
         may_proxy,
         issuer: sender,
         max_issued,
-        symbol: 0,
         cancelled: 0,
         stats: Stats::default(),
     });
@@ -876,7 +849,7 @@ fn arrive<L: Ledger>(
     about.extend_from_slice(memo.as_bytes());
     about.extend_from_slice(data);
     let tag = w.l.pending_tag(&about);
-    let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
+    let waiting = Addr::tagged(sender, account, kind::WAITING, tag);
     let j = w.slot(&waiting);
     // (One alike in everything in this transaction, frozen since.)
     if slot_at(&mut w.rows, j)
@@ -890,8 +863,13 @@ fn arrive<L: Ledger>(
 
 /// WHAT `canReceive` ANSWERS.
 pub mod receive {
+    /// The transfer would be refused on arriving (or the question is
+    /// malformed, or the token does not exist or is cancelled).
     pub const FAILS: u8 = 0;
+    /// The funds would be at `to` at once.
     pub const LANDS: u8 = 1;
+    /// The funds would wait in a temporary escrow under the sender until
+    /// the receiver takes them.
     pub const WAITS: u8 = 2;
 }
 
@@ -1199,14 +1177,16 @@ fn transfer<L: Ledger>(
 /// zero, and never removed. Accepting again is nothing. (The token row
 /// is read: no row is made for a token that does not exist.)
 ///
-/// THE ISSUER'S SAY. Unless the token is open to all: an account the
-/// issuer rejected in advance is refused; and where the issuer chooses
-/// its holders (`APPROVES_HOLDERS`), an account is accepted only if the
-/// issuer approved it in advance or, with nothing recorded for it, the
-/// issuer's service approves now ([`Ledger::holder_asks`], the one call
-/// this service makes to an issuer). THE ROW IS WRITTEN AFTER THE CALL
-/// RETURNS: whatever the issuer's service does while it is asked, the
-/// account holds nothing yet.
+/// THE ISSUER'S SAY. Unless the token is open to all (`proxy::ACCEPT`
+/// is not in its `may_proxy`): an account the issuer rejected in advance
+/// is refused; one it approved is accepted; and with nothing recorded
+/// for it, where the token proxies `ACCEPT` now, the issuer's service is
+/// asked ([`Ledger::ask`] with `Ask::Accept`) and aborts, lets the
+/// built-in go on, or handles it (no row is then opened here). With
+/// nothing recorded and `ACCEPT` not proxied now, the account is
+/// accepted. THE ROW IS WRITTEN AFTER THE CALL RETURNS: whatever the
+/// issuer's service does while it is asked, the account holds nothing
+/// yet.
 fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     if l.row(token, &Addr::own(sender)).is_some() {
@@ -1393,8 +1373,10 @@ fn check_terms(offered: u8) -> Result<()> {
 /// trustee `TRUSTEE_PROVES`, the beneficiary `BENEFICIARY_PROVES`; an
 /// account that is both, both), without moving funds. Anybody else is
 /// refused, the issuer too: it has no bit, and uses `PROVE` on its own
-/// transfers. It never changes an amount or the freeze bit. One get,
-/// one put; the token row is read only to open a row.
+/// transfers. It never changes an amount or the freeze bit. On a row
+/// that exists: two gets (the token's record, which every action reads
+/// first, and the row), one put. Opening a row reads more (the
+/// trustee's own balance, the offer).
 ///
 /// SETTING UP AN ESCROW BEFORE IT IS FUNDED. Where the address has no
 /// row, setting the order opens one, empty, with the sender's bit (the
@@ -1572,37 +1554,35 @@ fn freeze<L: Ledger>(
 
 // ---- a token's settings ----
 
+/// THE SETTINGS AN ISSUER TURNS ON are the rights it gives up
+/// (`token_flag::ONE_WAY`), named by their bit values, one or several in
+/// one call. Each is for good: no action clears a bit. Refused: no bit, or
+/// a bit that is no setting; the setting that is fixed at creation; and
+/// any of them while the token may still proxy anything (a proxied token
+/// promises none of these: the issuer gives up every proxy right first).
+/// The record is written, and `TokenFlagsSet` emitted, only where the
+/// byte changed.
 fn set_token_conf<L: Ledger>(
     l: &mut L,
     sender: Account,
     token: Tid,
-    index: u8,
-    enabled: bool,
+    setting: u8,
 ) -> Result<Option<Tid>> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(
-        index < 8 && (1u8 << index) & token_flag::ALL != 0,
+        setting != 0 && setting & !token_flag::ALL == 0,
         Error::BadFlag,
     )?;
-    let bit = 1u8 << index;
     // Given when the token was created, or never; and never taken off.
-    require(bit & token_flag::AT_CREATION == 0, Error::FixedAtCreation)?;
-    let flags = if enabled {
-        t.flags | bit
-    } else {
-        t.flags & !bit
-    };
     require(
-        t.flags & !flags & token_flag::ONE_WAY == 0,
-        Error::OneWayFlag,
+        setting & token_flag::AT_CREATION == 0,
+        Error::FixedAtCreation,
     )?;
     // A token that may still be proxied keeps its issuer's rights: the
     // issuer first gives up every proxy right, then these.
-    require(
-        t.may_proxy == 0 || flags & token_flag::DENIED_TO_PROXIED == 0,
-        Error::GiveUpProxyFirst,
-    )?;
+    require(t.may_proxy == 0, Error::GiveUpProxyFirst)?;
+    let flags = t.flags | setting;
     if flags != t.flags {
         t.flags = flags;
         l.set_token(&t);
@@ -1611,20 +1591,31 @@ fn set_token_conf<L: Ledger>(
     Ok(None)
 }
 
+/// THE ICON is the issuer's: only the token's issuer sets, replaces and
+/// removes it, at any time while the token is live. What is kept is the
+/// handle alone, in a row of its own that no transfer reads. Nothing is
+/// asked of the content store: this service does not know whether the
+/// file is there, how large it is or what kind of image it is (whoever
+/// stores it checks that; a reader that finds no image shows none).
 fn set_icon<L: Ledger>(
     l: &mut L,
     sender: Account,
     token: Tid,
-    hash: &Hash,
-    kind: IconType,
+    handle: &Handle,
 ) -> Result<Option<Tid>> {
+    require(crate::is_content_id(handle), Error::NotContentId)?;
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
-    let size = l.file_size(hash).ok_or(Error::IconMissing)?;
-    require(size <= MAX_ICON_SIZE, Error::IconTooLarge)?;
-    l.link_icon(token, kind, hash);
-    l.set_icon(token, Some(*hash));
-    l.emit(Audience::Public, Event::IconSet { token, hash: *hash });
+    if l.icon(token) != Some(*handle) {
+        l.set_icon(token, Some(*handle));
+        l.emit(
+            Audience::Public,
+            Event::IconSet {
+                token,
+                handle: *handle,
+            },
+        );
+    }
     Ok(None)
 }
 
@@ -1632,27 +1623,8 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Opti
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(l.icon(token).is_some(), Error::NoIcon)?;
-    l.unlink_icon(token);
     l.set_icon(token, None);
     l.emit(Audience::Public, Event::IconRemoved { token });
-    Ok(None)
-}
-
-fn set_symbol<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    symbol: Account,
-) -> Result<Option<Tid>> {
-    require(sender == l.symbol_service(), Error::Unauthorized)?;
-    // (A cancelled token takes no symbol; the one it has may be taken off.)
-    let mut t = l.token(token).ok_or(Error::TokenNotFound)?;
-    require(t.live() || symbol == 0, Error::Cancelled)?;
-    if t.symbol != symbol {
-        t.symbol = symbol;
-        l.set_token(&t);
-        l.emit(Audience::Public, Event::SymbolSet { token, symbol });
-    }
     Ok(None)
 }
 
@@ -1937,7 +1909,6 @@ fn sweep<L: Ledger>(
                 let left = totals.take().unwrap_or_default();
                 require(left.issued == left.retired, Error::FundsLeft)?;
                 if l.icon(token).is_some() {
-                    l.unlink_icon(token);
                     l.set_icon(token, None);
                 }
                 // (Its name is the issuer's to give again.)

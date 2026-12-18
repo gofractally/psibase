@@ -38,10 +38,13 @@ what you have already decided is there and in gofractally/psibase#2410.
 10. **The live notice after a funded step goes to all the ticket's readers**, not only
     to those the token service's own event missed. Alternative: only to those, with the
     escrow's pages also listening to the token service.
-11. **The ticket id's 32 bits of time** are the block's time in whole seconds (the low
-    32 bits; good until 2106). Built as you said (time, creator, seed); the check that
-    nothing of an earlier deal is still at the id stays. Nothing to answer unless the
-    seconds are wrong.
+11. **The ticket's id is a number the escrow counts** (decided: a tag is 64 bits, and
+    the 128-bit id of time, creator and seed does not fit one). Built: one row holds the
+    count; a ticket's number is never 0 and never given twice, so the check that nothing
+    of an earlier deal is at the id is gone; the creator (`buyer`) and the seed are
+    members of the ticket, found by the display index (creator, seed); the block's time
+    is kept nowhere. To follow: the count is replaced by the chain's transfer sequence
+    number (gofractally/psibase#2580), whose high half is the block's time.
 12. **A token whose issuer takes a fee out of the address funds leave**: "release all"
     fails (all is no longer there), a part that leaves room works. Built: nothing
     special. Alternative: on such a failure retry with what is left (needs a way to

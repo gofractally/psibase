@@ -103,8 +103,8 @@ describe("tokens's transfer arguments", () => {
     it("are read from the bytes the Rust types packed", () => {
         expect(transferOf(fromHex(fixture.transfer))).toEqual({
             token: 1,
-            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
+            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
@@ -113,7 +113,7 @@ describe("tokens's transfer arguments", () => {
         });
         expect(transferOf(fromHex(fixture.transfer_big))).toMatchObject({ amount: 2n ** 64n - 2n, memo: "", from: { trustee: n("bob-2") } });
         expect(transferOf(fromHex(fixture.transfer_data))).toMatchObject({
-            to: { kind: 16, tag: "00112233445566778899aabbccddeeff" },
+            to: { kind: 16, tag: 0x0011223344556677n },
             data: Uint8Array.of(1, 2),
             flags: 1,
             memo: "m",

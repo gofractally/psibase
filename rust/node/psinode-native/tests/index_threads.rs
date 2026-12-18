@@ -2215,8 +2215,19 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     assert_eq!(before.eventsRoots, None);
     assert_eq!(psio::to_pssz(&before).len(), 65);
 
-    node.produce(3);
-    inline.produce(3);
+    // (at a time that has two hours before it: a block's time is a whole
+    // number of seconds from 0, and the chain's first blocks are at its
+    // first seconds)
+    let at = psibase::block_time_from_seconds(1_700_000_000).unwrap();
+    for node in [&mut node, &mut inline] {
+        let transactions = (0..3)
+            .map(|_| {
+                node.next += 1;
+                transaction(node.next)
+            })
+            .collect();
+        node.produce_at(at, transactions);
+    }
     let with = checksum(&node);
     assert_eq!(with, checksum(&inline));
     let root = |node: &Node, db: DbId| {
@@ -2247,7 +2258,7 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
         .expect("a failed event");
     let old = psibase::FailedIndexEventRow {
         blockNum: 1,
-        blockTime: time - psibase::MicroSeconds::from_ticks(2 * 3_600_000_000),
+        blockTime: time - psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(2 * 3_600),
         eventNum: 0,
         service: account("idxfail"),
         emitter: psibase::TRANSACTION_SERVICE,
@@ -3297,7 +3308,9 @@ fn a_service_is_what_it_was_when_the_block_began() {
 /// reads the same and a node that follows reaches the same blocks.
 #[test]
 fn a_failed_event_is_read_for_an_hour() {
-    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
+    let minutes = |n: i64| {
+        psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(u32::try_from(n * 60).unwrap())
+    };
     let mut producer = Node::new("expiry", Mode::Threads);
     let mut inline = Node::new("expiry-inline", Mode::Inline);
     let mut follower = Node::new("expiry-follower", Mode::Threads);
@@ -3537,7 +3550,7 @@ fn recorded_blocks_vectors() {
 # Lines, fields separated by a tab (\"-\": no bytes), in the order of the blocks:
 #   block     number, the block's id, the block (psibase::Block, packed) in hexadecimal. A node that starts
 #             empty and applies the blocks in order holds what the lines after each say.
-#   header    number, time in microseconds, previous, trxHash, eventMerkleRoot (the root the chain's
+#   header    number, time in seconds, previous, trxHash, eventMerkleRoot (the root the chain's
 #             root service reported; zeros while the chain names none)
 #   record    number, the count of index requests of the block, the numbers of the events that failed
 #             (\"none\": the block has no record: it made no index request)
@@ -3558,7 +3571,7 @@ fn recorded_blocks_vectors() {
 #   block 6  61 minutes after block 5, one transaction: the five rows of failed events of blocks 3 and 4
 #            are erased and the block removes them; it adds its own
 ";
-    let time = |seconds: i64| BlockTime::from_ticks(1_700_000_000_000_000 + seconds * 1_000_000);
+    let time = |seconds: i64| psibase::block_time_from_seconds(1_700_000_000 + seconds).unwrap();
     let plan: Vec<(BlockTime, Vec<SignedTransaction>)> = vec![
         (
             time(0),
@@ -3684,7 +3697,9 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
         ),
         (64, 2)
     );
-    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
+    let minutes = |n: i64| {
+        psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(u32::try_from(n * 60).unwrap())
+    };
     let mut producer = Node::new("removal", Mode::Threads);
     let mut inline = Node::new("removal-inline", Mode::Inline);
     let mut follower = Node::new("removal-follower", Mode::Threads);
@@ -4441,8 +4456,10 @@ fn built_from_deltas(
 
 #[test]
 fn a_node_built_from_deltas_has_the_same_events_databases() {
-    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
-    let t0 = psibase::BlockTime::from_ticks(1_800_000_000_000_000);
+    let minutes = |n: i64| {
+        psio::time::Duration::<psio::time::Seconds, u32>::from_ticks(u32::try_from(n * 60).unwrap())
+    };
+    let t0 = psibase::BlockTime::from_ticks(1_800_000_000);
     let failing = |from: u32, count: u32| {
         (from..from + count)
             .map(failing_transaction)

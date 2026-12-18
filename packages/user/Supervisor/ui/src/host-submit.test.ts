@@ -247,8 +247,8 @@ const refill = [
         method: "transfer",
         data: packTransfer({
             token: 1,
-            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
+            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
@@ -634,7 +634,7 @@ describe("Supervisor.hostSubmit", () => {
             json: async () => ({ data: { depsFor: null } }),
             text: async () =>
                 String(init?.body).includes("history(")
-                    ? JSON.stringify({ data: { history: { edges: [{ node: { tokenId: 1, c: "vserver", d: "alice", toKind: 31, toTag: "", amount: first } }] } } })
+                    ? JSON.stringify({ data: { history: { edges: [{ node: { tokenId: 1, c: "vserver", d: "alice", toKind: 31, toTag: "0", amount: first } }] } } })
                     : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 } } }),
         }));
         vi.stubGlobal("fetch", fetched);

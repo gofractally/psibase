@@ -85,7 +85,7 @@ namespace
    // nothing: every offset is four further, and the new one is the end
    std::vector<char> withEmptyLastPlace(const std::vector<char>& packed)
    {
-      const std::size_t fixedMembers = 156;
+      const std::size_t fixedMembers = 152;
       std::uint32_t     fixed;
       std::memcpy(&fixed, packed.data(), 4);
       const auto        places = (fixed - fixedMembers) / 4;

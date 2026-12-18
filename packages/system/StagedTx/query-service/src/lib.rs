@@ -12,7 +12,7 @@ mod service {
         #[graphql(skip)]
         txid: Checksum256,
         actor: AccountNumber,
-        datetime: TimePointUSec,
+        datetime: BlockTime,
         event_type: String,
     }
 

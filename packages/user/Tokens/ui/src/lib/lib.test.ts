@@ -44,10 +44,10 @@ import {
     listedBalances,
     noteTokens,
     noteWalletTokens,
+    tokenCalled,
     spendable,
     stateOf,
     tokenInitial,
-    tokenIssuerName,
     tokenName,
     waitingToClaim,
     withFuelCredit,
@@ -194,13 +194,13 @@ describe("payment request links", () => {
         expect(parseRequest(new URLSearchParams({ token: "0" }))).toEqual({});
     });
 
-    it("takes a token named by its symbol", () => {
-        expect(parseRequest(new URLSearchParams({ token: "CFE" }))).toEqual({
-            symbol: "cfe",
+    it("takes a token by its number only: a name in a link is dropped", () => {
+        expect(parseRequest(new URLSearchParams({ token: "7" }))).toEqual({
+            token: 7,
         });
-        // Not a symbol (two letters, or a digit in it) and not a number.
-        expect(parseRequest(new URLSearchParams({ token: "ab" }))).toEqual({});
-        expect(parseRequest(new URLSearchParams({ token: "cf3" }))).toEqual({});
+        for (const token of ["alice.gold", "psi", "#7", "7x", "4294967296"]) {
+            expect(parseRequest(new URLSearchParams({ token })), token).toEqual({});
+        }
     });
 });
 
@@ -568,16 +568,13 @@ describe("activityChanged", () => {
 });
 
 describe("the wallet a plugin answers with", () => {
-    const token = (id: number, symbol: string) => ({
+    const token = (id: number, name: string) => ({
         id,
         precision: 4,
-        symbol,
-        // (As the plugin answers: the issuer's name of the token, and
-        // what it is called, its symbol or else that name.)
-        name: "",
-        group: "",
-        issuerName: `carol.#${id}`,
-        label: symbol ? symbol.toUpperCase() : `carol.#${id}`,
+        // (As the plugin answers: what its issuer named it, and what it
+        // is called.)
+        name,
+        label: name ? `carol.${name}` : `carol.#${id}`,
         issuer: "carol",
         unrecallable: false,
         unfreezable: false,
@@ -591,7 +588,7 @@ describe("the wallet a plugin answers with", () => {
         issued: "100.0000",
         retired: "0.0000",
         maxIssued: "1000.0000",
-        iconHash: "",
+        icon: "",
     });
     const balance = (tokenId: number, amount: string, state: string) => ({
         tokenId,
@@ -766,61 +763,54 @@ describe("the wallet a plugin answers with", () => {
         expect(rights(gone).cancel.text).toContain("has cancelled this token");
     });
 
-    it("builds a token's terms address on its issuer's host, by symbol or number, keeping the port", () => {
-        // genesis.network/token/psi/terms: the convention.
+    it("builds a token's terms address on its issuer's host, by the token's own name or else its number, keeping the port", () => {
+        // The network's token: `psi`, issued by the account `psi`.
         expect(
             termsUrl(
-                "genesis",
-                { id: 1, symbol: "psi" },
+                "psi",
+                { id: 1, name: "psi" },
                 "https://tokens.psibase.localhost:8080/token/1",
             ),
-        ).toBe("https://genesis.psibase.localhost:8080/token/psi/terms");
-        // A token without a symbol is named by its number.
+        ).toBe("https://psi.psibase.localhost:8080/token/psi/terms");
+        // The token's own name, not what it is called (its label).
+        const savings = {
+            ...parse([]).tokens[0],
+            id: 5,
+            name: "usd-savings",
+            label: "mybank.usd-savings",
+        };
+        expect(termsUrl("mybank", savings, "https://tokens.net.test/")).toBe(
+            "https://mybank.net.test/token/usd-savings/terms",
+        );
+        // A token its issuer has not named: by its number. Nothing of the
+        // page it is built on is carried along.
         expect(
-            termsUrl("carol", { id: 3, symbol: "" }, "https://tokens.example.org/"),
+            termsUrl("carol", { id: 3, name: "" }, "https://tokens.example.org/send?to=x#y"),
         ).toBe("https://carol.example.org/token/3/terms");
         expect(
-            termsUrl("carol", { id: 3 }, "https://tokens.example.org/send?to=x#y"),
-        ).toBe("https://carol.example.org/token/3/terms");
-        // A symbol is written in small letters, whatever case it came in.
-        expect(
-            termsUrl("fee-issuer", { id: 9, symbol: "CFE" }, "https://tokens.net.test/"),
-        ).toBe("https://fee-issuer.net.test/token/cfe/terms");
-        // Nothing of the page it is built on is carried along, and
-        // nothing a name could hold changes the path.
-        expect(
-            termsUrl("carol", { id: 3, symbol: "a/b?c" }, "https://tokens.net.test/"),
-        ).toBe("https://carol.net.test/token/a%2Fb%3Fc/terms");
+            termsUrl("fee-issuer", { ...parse([]).tokens[1], id: 9 }, "https://tokens.net.test/"),
+        ).toBe("https://fee-issuer.net.test/token/9/terms");
     });
 
-    it("names a token as the plugin does: by its symbol where it has one, else by its issuer's name of it", () => {
+    it("names a token as the plugin does: by its label, exactly as given", () => {
         noteTokens(parse([]).tokens);
-        expect(tokenName(1)).toBe("CFE");
+        expect(tokenName(1)).toBe("carol.cfe");
         expect(tokenName(2)).toBe("carol.#2");
-        // Behind the (i): the issuer's name, where a symbol is shown.
-        expect(tokenIssuerName(1)).toBe("carol.#1");
-        expect(tokenIssuerName(2)).toBe("");
-        expect([tokenInitial(1), tokenInitial(2)]).toEqual(["C", ""]);
+        // (The disc's letter is the name's first, as written: nothing is
+        // put in capitals. A token with no name has none.)
+        expect([tokenInitial(1), tokenInitial(2)]).toEqual(["c", ""]);
         noteTokens([
-            {
-                ...parse([]).tokens[1],
-                id: 5,
-                name: "PSI",
-                group: "open",
-                issuerName: "bridge.open.PSI",
-                label: "bridge.open.PSI",
-            },
+            { ...parse([]).tokens[1], id: 5, name: "usd-savings", label: "mybank.usd-savings" },
+            // (The token `psi` of the account `psi` is called `psi`.)
+            { ...parse([]).tokens[1], id: 6, name: "psi", label: "psi", issuer: "psi" },
         ]);
-        expect([tokenName(5), tokenIssuerName(5), tokenInitial(5)]).toEqual([
-            "bridge.open.PSI",
-            "",
-            "P",
-        ]);
+        expect([tokenName(5), tokenInitial(5)]).toEqual(["mybank.usd-savings", "u"]);
+        expect([tokenName(6), tokenInitial(6)]).toEqual(["psi", "p"]);
         // Never told about it.
         expect(tokenName(77)).toBe("Token #77");
     });
 
-    it("follows the symbols of the wallet's own tokens, and of no others", () => {
+    it("follows the labels of the wallet's own tokens, and of no others", () => {
         noteWalletTokens(parse([]).tokens);
         expect([followsToken(1), followsToken(2), followsToken(9)]).toEqual([
             true,
@@ -830,9 +820,9 @@ describe("the wallet a plugin answers with", () => {
         // A token read on its own is named, and has to be read again to
         // know that it is still called that.
         noteTokens([
-            { ...parse([]).tokens[0], id: 9, symbol: "tea", label: "TEA" },
+            { ...parse([]).tokens[0], id: 9, name: "tea", label: "dave.tea" },
         ]);
-        expect(tokenName(9)).toBe("TEA");
+        expect(tokenName(9)).toBe("dave.tea");
         expect(followsToken(9)).toBe(false);
         // The next wallet no longer mentions token 2.
         noteWalletTokens([parse([]).tokens[0]]);
@@ -843,33 +833,67 @@ describe("the wallet a plugin answers with", () => {
         for (const ok of [
             "3",
             "#3",
-            "cfe",
-            "CFE",
-            "abcdefg",
-            "alice.GOLD",
-            "bridge.open.PSI",
+            // One word: the token of that name issued by the account of
+            // that name. Capitals are the plugin's to read as small.
+            "psi",
+            "PSI",
+            "alice.gold",
+            "mybank.usd-savings",
+            "bridge-a.btc-main",
             "alice.#7",
+            // (The longest name: 18 characters.)
+            "alice.abcdefghijklmnopqr",
         ]) {
-            expect(TOKEN_NAME_PATTERN.test(ok)).toBe(true);
+            expect(TOKEN_NAME_PATTERN.test(ok), ok).toBe(true);
         }
-        for (const bad of ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "]) {
-            expect(TOKEN_NAME_PATTERN.test(bad)).toBe(false);
+        for (const bad of [
+            "",
+            "0",
+            "#0",
+            "#cfe",
+            "3 ",
+            "alice.",
+            ".gold",
+            "alice.gold!",
+            "not a name",
+            "alice.#0",
+            "alice.1gold",
+            "a.b.c",
+            // (19 characters.)
+            "alice.abcdefghijklmnopqrs",
+        ]) {
+            expect(TOKEN_NAME_PATTERN.test(bad), bad).toBe(false);
         }
+    });
+
+    it("an address names a token by what it is called in the query only: a path names it by its number", () => {
+        // /token?token=<label>: the label, as written.
+        expect(tokenCalled("", "alice.gold")).toBe("alice.gold");
+        expect(tokenCalled("", " psi ")).toBe("psi");
+        expect(tokenCalled("", "alice.#7")).toBe("alice.#7");
+        // (A number there is found like a label, and goes on to its screen.)
+        expect(tokenCalled("", "3")).toBe("3");
+        // /token/<anything>: the path is a number's place. A label there
+        // is not read (the site would answer "Not found" for a dotted one
+        // opened as a document, so no address is made that way).
+        expect(tokenCalled("alice.gold", "")).toBe("");
+        expect(tokenCalled("psi", "")).toBe("");
+        expect(tokenCalled("3", "alice.gold")).toBe("");
+        // Nothing named, or no token's form.
+        expect(tokenCalled("", "")).toBe("");
+        expect(tokenCalled("", "not a name")).toBe("");
     });
 });
 
 describe("a new account's welcome payment: it waits until the token is accepted", () => {
     // gofractally/psibase#2404: the sign-up accepts nothing for the
-    // account. Its 100 PSI wait under genesis; its own balance is 0.
+    // account. Its 100 psi wait under genesis; its own balance is 0.
     const psi = {
         id: 1,
         precision: 4,
-        symbol: "psi",
-        name: "PSI",
-        group: "",
-        issuerName: "genesis.PSI",
-        label: "PSI",
-        issuer: "genesis",
+        name: "psi",
+        label: "psi",
+        issuer: "psi",
         unrecallable: true,
         unfreezable: true,
         approvesHolders: false,
@@ -882,7 +906,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         issued: "1000000000.0000",
         retired: "0.0000",
         maxIssued: "1000000000.0000",
-        iconHash: "",
+        icon: "",
     };
     const waits = (creditor: string, amount: string, tag: string) => ({
         tokenId: 1,
@@ -919,29 +943,29 @@ describe("a new account's welcome payment: it waits until the token is accepted"
 
     it("says what waits, from whom, and what claims it", () => {
         noteTokens([psi]);
-        const welcome = waits("genesis", "100.0000", "aa");
-        // No line of PSI at all, or a line that says not accepted.
+        const welcome = waits("genesis", "100.0000", "170");
+        // No line of psi at all, or a line that says not accepted.
         for (const balances of [[], [line(false)]]) {
             const w = wallet(balances, [welcome]);
             expect(acceptedIn(w, 1)).toBe(false);
             expect(spendable(w)).toEqual([]);
             expect(waitingToClaim(w, "alice", 1)).toBe(
-                "100.0000 waiting from @genesis: accept PSI's terms to claim it",
+                "100.0000 waiting from @genesis: accept psi's terms to claim it",
             );
         }
         // From two senders: the total, and no one name.
         expect(
             waitingToClaim(
-                wallet([], [welcome, waits("bob", "2.5000", "bb")]),
+                wallet([], [welcome, waits("bob", "2.5000", "18369338455114121223")]),
                 "alice",
                 1,
             ),
-        ).toBe("102.5000 waiting: accept PSI's terms to claim it");
+        ).toBe("102.5000 waiting: accept psi's terms to claim it");
     });
 
     it("says nothing once the token is accepted, of what the user sent, or with nothing waiting", () => {
         noteTokens([psi]);
-        const welcome = waits("genesis", "100.0000", "aa");
+        const welcome = waits("genesis", "100.0000", "170");
         // Accepted: what waits is taken with a plain Accept.
         expect(
             waitingToClaim(wallet([line(true)], [welcome]), "alice", 1),
@@ -964,14 +988,14 @@ describe("an invoice from another app", () => {
             invoice: {
                 to: "storeapp",
                 token: 3,
-                symbol: undefined,
                 amount: "12.50",
                 memo: "order 17",
             },
         });
-        // A token by its symbol.
-        const bySymbol = read("to=storeapp&token=CFE&amount=1");
-        expect("invoice" in bySymbol && bySymbol.invoice.symbol).toBe("cfe");
+        // A token is named by its number: a name is not one.
+        expect(read("to=storeapp&token=alice.gold&amount=1")).toEqual({
+            problem: "It does not say which token.",
+        });
     });
 
     it("is not an invoice without a payee, a token and an amount", () => {
@@ -1049,17 +1073,10 @@ describe("an app's request to take payments without asking", () => {
                 user: "alice",
             },
         });
-        // A token by its symbol, either way of naming it.
-        for (const query of [
-            "app=storeapp&token=CFE&each=1&total=2&days=1",
-            "app=storeapp&symbol=CFE&each=1&total=2&days=1",
-        ]) {
-            const got = read(query);
-            expect("request" in got && got.request.symbol, query).toBe("cfe");
-            expect("request" in got && got.request.token, query).toBe(
-                undefined,
-            );
-        }
+        // A token is named by its number: a name is not one.
+        expect(read("app=storeapp&token=alice.gold&each=1&total=2&days=1")).toEqual({
+            problem: "It does not say which token.",
+        });
     });
 
     it("is not a request unless it says everything", () => {
@@ -1207,19 +1224,21 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
                     custodian: "exchange",
                     kind: 16,
                     token: 3,
-                    symbol: undefined,
                     amount: "12.50",
                 },
             },
         );
-        // Without an amount the user types one; a token by its symbol.
-        const bare = read("custodian=exchange&kind=255&token=CFE");
+        // Without an amount the user types one.
+        const bare = read("custodian=exchange&kind=255&token=3");
         expect("request" in bare && bare.request).toEqual({
             custodian: "exchange",
             kind: 255,
-            token: undefined,
-            symbol: "cfe",
+            token: 3,
             amount: undefined,
+        });
+        // A token is named by its number: a name is not one.
+        expect(read("custodian=exchange&kind=255&token=alice.gold")).toEqual({
+            problem: "It does not say which token.",
         });
         // An amount that is not one is dropped, not shown.
         const odd = read("custodian=exchange&kind=16&token=3&amount=1e9");
@@ -1228,14 +1247,13 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
 
     it("reads nothing else from the address: no memo, no tag, nobody else to hold it for", () => {
         const got = read(
-            "custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory",
+            "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory",
         );
         expect(got).toEqual({
             request: {
                 custodian: "exchange",
                 kind: 16,
                 token: 3,
-                symbol: undefined,
                 amount: undefined,
             },
         });
@@ -1306,7 +1324,6 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
                 custodian: "exchange",
                 kind: 16,
                 token: 3,
-                symbol: undefined,
                 amount: undefined,
             },
         });
@@ -1336,7 +1353,7 @@ describe("the fuel the billing service holds", () => {
         tokenId,
         amount,
         kind: 31,
-        tag: "",
+        tag: "0",
         withdrawable: false,
         wholeOnly: false,
         frozen: false,

@@ -40,10 +40,30 @@ fn texts(parts: &[&String]) -> Vec<String> {
         .collect()
 }
 
-fn token(id: u32, symbol: &str, precision: u8) -> api::TokenInfo {
+/// A token by what it is called (`label`, the one rule: "psi" is the
+/// token `psi` of the account `psi`, "alice.gold" is alice's `gold`,
+/// "alice.#9" is one alice has not named).
+fn token(id: u32, label: &str, precision: u8) -> api::TokenInfo {
+    let (issuer, name) = match label.rsplit_once('.') {
+        Some((issuer, number)) if number.starts_with('#') => (issuer, ""),
+        Some((issuer, name)) => (issuer, name),
+        None => (label, label),
+    };
+    // (No label: a token the wallet has no record of.)
+    assert!(
+        label.is_empty()
+            || tokens_core::name::label(
+                issuer,
+                tokens_core::name::TokenName::parse(name).as_ref(),
+                id
+            ) == label,
+        "a case's token is called by the rule: {label}"
+    );
     api::TokenInfo {
         id,
-        symbol: symbol.to_string(),
+        name: name.to_string(),
+        label: label.to_string(),
+        issuer: issuer.to_string(),
         precision,
         issued: "1000000.0000".into(),
         max_issued: "1000000000.0000".into(),
@@ -113,7 +133,6 @@ fn form_says(form: &api::Form) -> Vec<String> {
         &form.action,
         &decline,
     ]));
-    says.extend(form.confirm.iter().filter(|line| !line.is_empty()).cloned());
     says.extend(form.offers.iter().map(|o| o.label.clone()));
     says
 }
@@ -171,7 +190,6 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
         waiting: "",
         held_for_others: "",
         name: "",
-        named: false,
         withdrawable: false,
         whole_only: false,
         frozen: false,
@@ -219,14 +237,13 @@ fn rows() -> Vec<Value> {
         }),
     );
     add(
-        "a token without a symbol",
+        "a token the wallet has no record of",
         show::account_row(account(own.clone(), &token(3, "", 0), "7")),
     );
     add(
         "a sub-account that stays when empty",
         show::account_row(AccountFacts {
             name: "savings",
-            named: true,
             ..account(sub("savings", api::sub_account::KEPT), &psi(), "250.0000")
         }),
     );
@@ -234,18 +251,16 @@ fn rows() -> Vec<Value> {
         "an empty sub-account",
         show::account_row(AccountFacts {
             name: "spare",
-            named: true,
             ..account(sub("spare", api::sub_account::KEPT), &psi(), "0.0000")
         }),
     );
     add(
-        "a sub-account an older wallet made, its tag not a name",
+        "a sub-account whose tag is not a name",
         show::account_row(AccountFacts {
-            name: "9f86d081…",
-            named: false,
+            name: "11495104353665842533",
             ..account(
                 Address {
-                    tag: "9f86d081884c7d659a2feaa0c55ad015".into(),
+                    tag: group_cases::NO_NAME_TAG,
                     name: String::new(),
                     ..sub("x", api::sub_account::PASSING)
                 },
@@ -306,12 +321,12 @@ fn rows() -> Vec<Value> {
 fn waiting() -> Vec<Value> {
     let transfer = |incoming: bool| api::PendingTransfer {
         token_id: 1,
-        token: "PSI".into(),
+        token: "psi".into(),
         creditor: if incoming { "bob" } else { "alice" }.into(),
         debitor: if incoming { "alice" } else { "bob" }.into(),
         amount: "5.0000".into(),
         memo: "for lunch, thanks @carol".into(),
-        tag: "000000000000000000000000000000a7".into(),
+        tag: 0xa1,
         incoming,
         frozen: false,
         settling: None,
@@ -349,10 +364,10 @@ fn waiting() -> Vec<Value> {
             ..transfer(incoming)
         };
         let row = api::WaitingRow {
-            shown: show::waiting_shown(&t, "PSI", first, from_now_on),
+            shown: show::waiting_shown(&t, "psi", first, from_now_on),
             transfer: t,
         };
-        let mut lists = row_says(&row.shown, "PSI", false);
+        let mut lists = row_says(&row.shown, "psi", false);
         // The memo as it was written: shown, and never a name.
         lists["says"]
             .as_array_mut()
@@ -379,7 +394,7 @@ fn movement(kind_: &str, from: Place, to: Place, effect: &str, me: &str) -> api:
     let activity = api::Activity {
         kind: kind_.into(),
         token_id: 1,
-        token: "PSI".into(),
+        token: "psi".into(),
         from_holder: from.0.into(),
         from_owner: from.1.into(),
         to_holder: to.0.into(),
@@ -867,7 +882,7 @@ fn activity() -> Vec<Value> {
         .map(|(kind_, from, to, effect, me, sentence)| {
             let row = movement(kind_, *from, *to, effect, me);
             assert_eq!(&row.title, sentence, "{kind_} {from:?} {to:?} as {me}");
-            assert_eq!((row.figure.clone(), row.amount.clone()), (format!("{}5.0000", row.sign), "5.0000 PSI".to_string()));
+            assert_eq!((row.figure.clone(), row.amount.clone()), (format!("{}5.0000", row.sign), "5.0000 psi".to_string()));
             json!({ "name": format!("{kind_}: {sentence}"), "me": me, "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] })
         })
         .collect();
@@ -883,7 +898,7 @@ fn activity() -> Vec<Value> {
         memo: "thanks".into(),
         sent_memo: "for lunch".into(),
         from_kind: 1,
-        waiting_tag: "000000000000000000000000000000a7".into(),
+        waiting_tag: 0xa1,
         by: "alice".into(),
         ..movement(
             "debited",
@@ -900,7 +915,7 @@ fn activity() -> Vec<Value> {
         ("thanks", "for lunch")
     );
     out.push(json!({ "name": "a transfer that waited, accepted: both memos", "me": "alice", "row": record(&row), "says": [row.title, row.figure, row.sent_memo, row.memo], "says_among_tokens": [row.token_name] }));
-    // A large amount is grouped; a token without a symbol is named by its number.
+    // A large amount is grouped; a token the wallet has no record of is named by its number.
     let big = api::Activity {
         amount: "1234567".into(),
         token_id: 3,
@@ -908,7 +923,7 @@ fn activity() -> Vec<Value> {
         ..movement("minted", own("alice"), own("alice"), "incoming", "alice").activity
     };
     let row = show::activity_row(big, &token(3, "", 0), "alice");
-    out.push(json!({ "name": "a large amount of a token without a symbol", "me": "alice", "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] }));
+    out.push(json!({ "name": "a large amount of a token the wallet has no record of", "me": "alice", "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] }));
     out
 }
 
@@ -1109,7 +1124,7 @@ fn forms() -> Vec<Value> {
     );
     add(
         "a send of a token that does not exist",
-        send("bob", "5", "nope", ""),
+        send("bob", "5", "alice.nope", ""),
         &Context {
             token: None,
             balance: None,
@@ -1133,7 +1148,7 @@ fn forms() -> Vec<Value> {
     // Every refusal of a typed amount, said in a form.
     for (text, places, amount) in TYPED {
         if let (Some(places), None, false) = (places, amount, text.trim().is_empty()) {
-            let t = token(9, "tst", *places);
+            let t = token(9, "alice.tst", *places);
             let ctx = Context {
                 token: Some(t),
                 balance: Some(show::largest_amount(*places)),
@@ -1141,7 +1156,7 @@ fn forms() -> Vec<Value> {
             };
             add(
                 &format!("a send of {text:?} of a token with {places} places"),
-                send("bob", text, "tst", ""),
+                send("bob", text, "alice.tst", ""),
                 &ctx,
             );
         }
@@ -1334,6 +1349,30 @@ fn forms() -> Vec<Value> {
             ..a.clone()
         },
     );
+    // A tag is a number: a word typed is refused (a word is a tag only at
+    // the user's own sub-accounts, where it is the sub-account's name).
+    add(
+        "a withdrawal with a word typed as the tag: refused, a tag here is a number",
+        Draft {
+            tag: "demo".into(),
+            ..keeper(kind::WITHDRAW, "1")
+        },
+        &Context {
+            custody: terms(true, true, false, "12.5000"),
+            ..a.clone()
+        },
+    );
+    add(
+        "a withdrawal with a number typed as the tag",
+        Draft {
+            tag: "8".into(),
+            ..keeper(kind::WITHDRAW, "1")
+        },
+        &Context {
+            custody: terms(true, true, false, "12.5000"),
+            ..a.clone()
+        },
+    );
     // Sub-accounts, and moving between the user's own accounts.
     let named = |kind_: &str, name: &str, amount: &str| Draft {
         name: name.into(),
@@ -1349,9 +1388,31 @@ fn forms() -> Vec<Value> {
         },
         &a,
     );
+    // The name rule, said by the form before anything is sent (the API's
+    // two sentences); capitals are not a problem: the name is lower-cased.
     add(
-        "a new sub-account whose name is too long",
-        named(kind::NEW_ACCOUNT, "a name that is far too long", "1"),
+        "a new sub-account whose name has a space",
+        named(kind::NEW_ACCOUNT, "my savings", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name is in another script",
+        named(kind::NEW_ACCOUNT, "épargne", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name has 19 characters",
+        named(kind::NEW_ACCOUNT, "abcdefghijklmnopqrs", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name does not fit 64 bits",
+        named(kind::NEW_ACCOUNT, "q9q9q9q9q9q9q9q9q9", "1"),
+        &a,
+    );
+    add(
+        "a new sub-account whose name was typed with capitals",
+        named(kind::NEW_ACCOUNT, "Savings", "1"),
         &a,
     );
     add(
@@ -1435,16 +1496,11 @@ fn forms() -> Vec<Value> {
         between(Address::own("alice"), Address::own("bob")),
         &a,
     );
-    add(
-        "the name of a sub-account made elsewhere",
-        named(kind::NAME_ACCOUNT, "old savings", ""),
-        &a,
-    );
     // A waiting transfer's own, and what may be offered beside it.
     let row = |kind_: &str, from_now_on: bool| Draft {
         token: 1,
         account: "bob".into(),
-        tag: "000000000000000000000000000000a7".into(),
+        tag: "161".into(),
         from_now_on,
         ..Draft::of(kind_)
     };
@@ -1457,17 +1513,10 @@ fn forms() -> Vec<Value> {
     // Everything that waits and can be accepted as it is, in one transaction.
     let taken = |rows: usize, eligible: u32| ticket::Claimable {
         rows: (0..rows)
-            .map(|i| {
-                (
-                    1,
-                    "bob".to_string(),
-                    format!("{i:032x}"),
-                    "1.0000".to_string(),
-                )
-            })
+            .map(|i| (1, "bob".to_string(), i as u64 + 1, "1.0000".to_string()))
             .collect(),
         eligible,
-        sums: vec![format!("{rows}.0000 PSI"), "3.00 CAT".to_string()],
+        sums: vec![format!("{rows}.0000 psi"), "3.00 alice.cat".to_string()],
     };
     add(
         "accepting every transfer that waits",
@@ -1524,8 +1573,39 @@ fn forms() -> Vec<Value> {
     add(
         "a new token",
         Draft {
+            name: "gold".into(),
             option: "4".into(),
             second: "1,000,000".into(),
+            ..Draft::of(kind::CREATE)
+        },
+        &none,
+    );
+    add(
+        "a new token whose name is typed in capitals: kept in small letters",
+        Draft {
+            name: "USD-Savings".into(),
+            option: "2".into(),
+            second: "1000".into(),
+            ..Draft::of(kind::CREATE)
+        },
+        &none,
+    );
+    add(
+        "a new token whose name is not a name",
+        Draft {
+            name: "my gold".into(),
+            option: "4".into(),
+            second: "1000".into(),
+            ..Draft::of(kind::CREATE)
+        },
+        &none,
+    );
+    add(
+        "a new token whose name is too long to store",
+        Draft {
+            name: "q9q9q9q9q9q9q9q9q9".into(),
+            option: "4".into(),
+            second: "1000".into(),
             ..Draft::of(kind::CREATE)
         },
         &none,
@@ -1709,7 +1789,7 @@ fn forms() -> Vec<Value> {
         },
         &a,
     );
-    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_TOKEN, kind::UNNAME_TOKEN] {
+    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_TOKEN] {
         add(
             &format!("{kind_} of a token"),
             Draft {
@@ -1719,75 +1799,6 @@ fn forms() -> Vec<Value> {
             &a,
         );
     }
-    add(
-        "a symbol's price",
-        Draft {
-            option: "cat".into(),
-            ..Draft::of(kind::PRICE)
-        },
-        &none,
-    );
-    let price = |taken: bool, for_sale: bool| {
-        Some(Ok(api::Price {
-            symbol: "cat".into(),
-            taken,
-            for_sale,
-            token_id: 1,
-            token: "PSI".into(),
-            price: "1250.0000".into(),
-        }))
-    };
-    let buy = Draft {
-        option: "cat".into(),
-        token_text: "3".into(),
-        ..Draft::of(kind::BUY_SYMBOL)
-    };
-    let third = Context {
-        token: Some(token(3, "", 0)),
-        balance: Some("7".into()),
-        ..a.clone()
-    };
-    add(
-        "buying a symbol: the price to confirm",
-        buy.clone(),
-        &Context {
-            price: price(false, true),
-            ..third.clone()
-        },
-    );
-    add(
-        "buying a symbol that is taken",
-        buy.clone(),
-        &Context {
-            price: price(true, false),
-            ..third.clone()
-        },
-    );
-    add(
-        "buying a symbol that is not for sale",
-        buy.clone(),
-        &Context {
-            price: price(false, false),
-            ..third.clone()
-        },
-    );
-    add(
-        "buying a symbol for at most a price",
-        Draft {
-            second: "1300".into(),
-            ..buy
-        },
-        &third,
-    );
-    add(
-        "putting a symbol on a token",
-        Draft {
-            token_text: "3".into(),
-            option: "cat".into(),
-            ..Draft::of(kind::NAME_TOKEN)
-        },
-        &third,
-    );
     add(
         "what the user offers as a keeper",
         Draft {
@@ -1875,7 +1886,7 @@ fn forms() -> Vec<Value> {
     );
     add(
         "an invoice for a token that does not exist",
-        asked("/invoice", "to=storeapp&token=nope&amount=1"),
+        asked("/invoice", "to=storeapp&token=99&amount=1"),
         &none,
     );
     add(
@@ -1937,7 +1948,7 @@ fn forms() -> Vec<Value> {
     // THE ACTIONS OF A ROW OF A TOKEN'S GROUPS, each as the row gives its
     // draft (tests/group_cases): what it does in a sentence, the memo or
     // the amount it asks, and its own words on the button.
-    let genesis = Context {
+    let network = Context {
         token: Some(group_cases::psi()),
         ..a.clone()
     };
@@ -1969,7 +1980,7 @@ fn forms() -> Vec<Value> {
                     "a row's action: {} ({}, {})",
                     action.label, row.name, case.name
                 );
-                add(&name, action.draft.clone(), &genesis);
+                add(&name, action.draft.clone(), &network);
             }
         }
     }
@@ -2115,41 +2126,98 @@ const ROOT: &str = "psibase.localhost:8080";
 fn links() -> Vec<Value> {
     let back = |address: &str| show::percent_encode(address);
     let mut cases: Vec<(String, String)> = vec![
-        ("/send".into(), "to=alice&token=3&amount=1.50&memo=lunch+%26+coffee".into()),
+        (
+            "/send".into(),
+            "to=alice&token=3&amount=1.50&memo=lunch+%26+coffee".into(),
+        ),
         ("/send".into(), "amount=.1".into()),
         ("/send".into(), "amount=.0500".into()),
         ("/send".into(), "amount=1.".into()),
         ("/send".into(), "amount=1..2".into()),
-        ("/send".into(), format!("to=Not+An+Account&token=-1&amount=lots&memo={}", "x".repeat(81))),
+        (
+            "/send".into(),
+            format!(
+                "to=Not+An+Account&token=-1&amount=lots&memo={}",
+                "x".repeat(81)
+            ),
+        ),
         ("/send".into(), "token=0".into()),
-        ("/send".into(), "token=CFE".into()),
+        ("/send".into(), "token=psi".into()),
         ("/send".into(), "token=ab".into()),
         ("/send".into(), "token=cf3".into()),
-        ("/invoice".into(), "to=storeapp&token=3&amount=12.50&memo=order+17".into()),
-        ("/invoice".into(), "to=storeapp&token=CFE&amount=1".into()),
+        (
+            "/invoice".into(),
+            "to=storeapp&token=3&amount=12.50&memo=order+17".into(),
+        ),
+        ("/invoice".into(), "to=storeapp&token=psi&amount=1".into()),
         ("/invoice".into(), "token=3&amount=1".into()),
-        ("/invoice".into(), "to=NOT+AN+ACCOUNT&token=3&amount=1".into()),
+        (
+            "/invoice".into(),
+            "to=NOT+AN+ACCOUNT&token=3&amount=1".into(),
+        ),
         ("/invoice".into(), "to=storeapp&amount=1".into()),
         ("/invoice".into(), "to=storeapp&token=3".into()),
         ("/invoice".into(), "to=storeapp&token=3&amount=0.00".into()),
         ("/invoice".into(), "to=storeapp&token=3&amount=-5".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=12.50".into()),
-        ("/withdraw".into(), "custodian=exchange&kind=255&token=CFE".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&amount=1e9".into()),
-        ("/deposit".into(), "custodian=exchange&kind=16&token=3&memo=hello&tag=000000000000000000000000000000a7&beneficiary=mallory&to=mallory".into()),
+        (
+            "/deposit".into(),
+            "custodian=exchange&kind=16&token=3&amount=12.50".into(),
+        ),
+        (
+            "/withdraw".into(),
+            "custodian=exchange&kind=255&token=psi".into(),
+        ),
+        (
+            "/deposit".into(),
+            "custodian=exchange&kind=16&token=3&amount=1e9".into(),
+        ),
+        (
+            "/deposit".into(),
+            "custodian=exchange&kind=16&token=3&memo=hello&tag=161&beneficiary=mallory&to=mallory"
+                .into(),
+        ),
         ("/deposit".into(), "kind=16&token=3".into()),
-        ("/deposit".into(), "custodian=NOT+AN+ACCOUNT&kind=16&token=3".into()),
+        (
+            "/deposit".into(),
+            "custodian=NOT+AN+ACCOUNT&kind=16&token=3".into(),
+        ),
         ("/deposit".into(), "custodian=exchange&kind=16".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice".into()),
-        ("/permission-request".into(), "app=storeapp&token=CFE&each=1&total=2&days=1".into()),
-        ("/permission-request".into(), "app=storeapp&symbol=CFE&each=1&total=2&days=1".into()),
-        ("/permission-request".into(), "token=3&each=5.00&total=50&days=30".into()),
-        ("/permission-request".into(), "app=Store+App&token=3&each=5.00&total=50&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&each=5.00&total=50&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&total=50&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&days=30".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=366".into()),
-        ("/permission-request".into(), "app=storeapp&token=3&each=5.00&total=50&days=30&user=NOT+ONE".into()),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=psi&each=1&total=2&days=1".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "token=3&each=5.00&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=Store+App&token=3&each=5.00&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&each=5.00&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&total=50&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&days=30".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&total=50&days=366".into(),
+        ),
+        (
+            "/permission-request".into(),
+            "app=storeapp&token=3&each=5.00&total=50&days=30&user=NOT+ONE".into(),
+        ),
         // Every page of the wallet's (ui/src/router.tsx) is an address it
         // reads; one that is no page's is not.
         ("/".into(), String::new()),
@@ -2160,7 +2228,12 @@ fn links() -> Vec<Value> {
         ("/issuer".into(), String::new()),
         ("/token/3".into(), String::new()),
         ("/token/3/exchange/16".into(), String::new()),
-        ("/token/CFE".into(), String::new()),
+        ("/token".into(), "token=psi".into()),
+        ("/token".into(), "token=mybank.usd-savings".into()),
+        ("/token".into(), "token=a--b".into()),
+        ("/token/mybank.usd-savings".into(), String::new()),
+        ("/send".into(), "to=bob&token=alice.%233".into()),
+        ("/send".into(), "to=bob&token=a--b".into()),
         ("/nowhere".into(), String::new()),
     ];
     for kind_ in [
@@ -2283,7 +2356,7 @@ fn said() -> Vec<Value> {
         creditor: "bob",
         amount: "1250.0000",
         token: 1,
-        token_name: "PSI",
+        token_name: "psi",
         memo: "for the bike, @carol says hi",
     };
     for (name, home) in [
@@ -2324,9 +2397,9 @@ fn said() -> Vec<Value> {
         say("home", json!(name), record(&home), says);
     }
     for (done, block) in [
-        ("Sent 5.0000 PSI to @bob", Some(12)),
+        ("Sent 5.0000 psi to @bob", Some(12)),
         (
-            "It is in your balance, 12.5000 PSI from @exchange",
+            "It is in your balance, 12.5000 psi from @exchange",
             Some(40),
         ),
         (
@@ -2353,8 +2426,8 @@ fn said() -> Vec<Value> {
     // `unknown-outcome` whose sentence is the plugin's (never a receipt).
     // Its ending is the verb's: a send's own, every other's "trying again".
     for (done, send) in [
-        ("Sent 5.0000 PSI to @bob", true),
-        ("Accepted 1.0000 PSI from @carol", false),
+        ("Sent 5.0000 psi to @bob", true),
+        ("Accepted 1.0000 psi from @carol", false),
     ] {
         let text = show::not_known_text(done, send);
         say(
@@ -2414,5 +2487,94 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
                 .any(|f| f["form"]["kind"] == kind_),
             "no case of the form {kind_}"
         );
+    }
+}
+
+/// A TAG IS A NUMBER, AND A WORD TYPED AS ONE IS REFUSED: a tag is shown
+/// as a name only at one of the user's own sub-accounts
+/// (`api::tag_name`), so a word typed anywhere else is not turned into
+/// the number it is the code of: the form refuses it in one plain
+/// sentence, and nothing is sent. The user's own sub-account is still
+/// typed by its name.
+#[test]
+fn a_form_refuses_a_word_typed_as_a_tag_but_at_the_users_own_sub_account() {
+    let a = alice();
+    let withdraw = |from: &str, kind_: &str, tag: &str| {
+        ticket::form(
+            &Draft {
+                amount: "1".into(),
+                token_text: "psi".into(),
+                account: from.into(),
+                type_text: kind_.into(),
+                tag: tag.into(),
+                ..Draft::of(kind::WITHDRAW)
+            },
+            &Context {
+                custody: terms(true, true, false, "12.5000"),
+                ..a.clone()
+            },
+        )
+    };
+    const NOTE: &str = "From: the account that keeps it for you. It comes back into your balance.";
+    const REFUSED: &str =
+        "A tag here is a number. A word is only the name of one of your own sub-accounts.";
+    assert_eq!(api::TAG_IS_NOT_A_WORD, REFUSED);
+    let field = |form: &api::Form| {
+        form.fields
+            .iter()
+            .find(|f| f.name == "tag")
+            .cloned()
+            .unwrap()
+    };
+    // At a keeper that is not the user: refused, in capitals too, and
+    // whatever the word's shape. The form cannot be sent (`place` sends
+    // nothing of a form that `refusal` refuses), and no number is said
+    // for the word anywhere on it.
+    for word in ["demo", " Demo ", "DEMO", "two words", "0xff"] {
+        let form = withdraw("exchange", "20", word);
+        assert_eq!(field(&form).problem, REFUSED, "{word}");
+        assert_eq!(
+            ticket::refusal(&form),
+            Some(format!("Tag: {REFUSED}")),
+            "{word}"
+        );
+        assert_eq!(form.note, NOTE, "{word}");
+        let all = format!("{form:?}");
+        assert!(!all.contains("8422771"), "{word}: {all}");
+    }
+    // So is a word at the user's own address of a type that is no
+    // sub-account's, and at somebody else's address of a sub-account's type.
+    let kept = api::sub_account::KEPT.to_string();
+    assert_eq!(field(&withdraw(&a.user, "20", "demo")).problem, REFUSED);
+    assert_eq!(field(&withdraw("exchange", &kept, "demo")).problem, REFUSED);
+    // A number, or nothing, passes; the empty field says what a tag is.
+    for number in ["8", "8422771", "18446744073709551615", ""] {
+        let form = withdraw("exchange", "20", number);
+        assert_eq!(field(&form).problem, "", "{number}");
+        assert_eq!(field(&form).placeholder, "a number");
+        assert_eq!(ticket::refusal(&form), None, "{number}");
+        assert_eq!(form.note, NOTE);
+    }
+    // Digits that are no tag's number: their own sentence.
+    assert_eq!(
+        field(&withdraw("exchange", "20", "007")).problem,
+        ticket::NOT_A_TAGS_NUMBER
+    );
+    // THE USER'S OWN SUB-ACCOUNT IS TYPED BY ITS NAME (the keeper is the
+    // user, the type a sub-account's), in capitals too: the tag's field
+    // takes the word, and it is the tag the sub-account's row shows as
+    // that name. (This form still refuses the user's own account as a
+    // keeper, in the account's field: a sub-account is moved by its own
+    // forms, which take its name.)
+    for kind_ in [api::sub_account::KEPT, api::sub_account::PASSING] {
+        for word in ["demo", " Demo "] {
+            let own = withdraw(&a.user, &kind_.to_string(), word);
+            assert_eq!(field(&own).problem, "", "{word}");
+            let tag = api::typed_tag(&own.draft.tag, kind_, true).unwrap();
+            assert_eq!(api::tag_text(tag, kind_, true), "demo");
+        }
+        // What is no name there is refused as neither.
+        let bad = withdraw(&a.user, &kind_.to_string(), "two words");
+        assert_eq!(field(&bad).problem, ticket::NOT_A_TAG);
     }
 }

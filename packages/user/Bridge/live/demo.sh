@@ -159,8 +159,8 @@ returned() {
     tool "$1" push --trace json - <<<"$2" 2>/dev/null |
         jq -r 'try (.actionTraces[0].rawRetval | if length >= 8 then (.[-8:] | to_entries | map(.value * pow(256; .key)) | add) else "?" end) catch "?"' 2>/dev/null || echo "?"
 }
-own() { printf '{"trustee":"%s","beneficiary":"%s","kind":0,"tag":""}' "$1" "$1"; }
-deposit() { printf '{"trustee":"bridge","beneficiary":"%s","kind":16,"tag":""}' "$1"; }
+own() { printf '{"trustee":"%s","beneficiary":"%s","kind":0,"tag":"0"}' "$1" "$1"; }
+deposit() { printf '{"trustee":"bridge","beneficiary":"%s","kind":16,"tag":"0"}' "$1"; }
 balance() { returned "$1" "[{\"sender\":\"$2\",\"service\":\"tokens\",\"method\":\"getBalance\",\"data\":{\"token_id\":$3,\"account\":\"$2\"}}]"; }
 in_deposit() { returned "$1" "[{\"sender\":\"$2\",\"service\":\"tokens\",\"method\":\"getEscrow\",\"data\":{\"token_id\":$3,\"address\":$(deposit "$2")}}]"; }
 transfer() { # sender token from to amount memo

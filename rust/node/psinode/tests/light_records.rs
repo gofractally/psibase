@@ -220,7 +220,7 @@ impl Script {
                 header: BlockHeader {
                     previous: self.previous,
                     blockNum: self.num,
-                    time: psibase::BlockTime::from_ticks(1_000_000 * i64::from(self.num)),
+                    time: psibase::BlockTime::from_ticks(self.num),
                     producer: account("a"),
                     term: 0,
                     commitNum: next.commit,
@@ -1752,7 +1752,7 @@ fn the_worked_examples_of_the_write_up() {
     let header = BlockHeader {
         previous: Checksum256::default(),
         blockNum: 2,
-        time: psibase::BlockTime::from_ticks(1_000_000),
+        time: psibase::BlockTime::from_ticks(1),
         producer: account("a"),
         term: 0,
         commitNum: 2,
@@ -1768,7 +1768,7 @@ fn the_worked_examples_of_the_write_up() {
     assert_eq!(
         hex(&header_bytes),
         format!(
-            "9c000000{}0200000040420f0000000000005bb9fde21e98040000000002000000{}{}{}",
+            "98000000{}0200000001000000005bb9fde21e98040000000002000000{}{}{}",
             "00".repeat(32),
             "11".repeat(32),
             "22".repeat(32),
@@ -1777,17 +1777,17 @@ fn the_worked_examples_of_the_write_up() {
     );
     assert_eq!(
         hex(&psibase::sha256(&header_bytes)),
-        "aa70636286fe8b16db958648382e05593dd8df5678cf4bca5a503526ae531e66"
+        "a060b0f824e005be9eb8694678d7cebc2f8780aea73364d57f9adf9205733c69"
     );
     assert_eq!(
         hex(&psibase::block_id(&header)),
-        "0000000286fe8b16db958648382e05593dd8df5678cf4bca5a503526ae531e66"
+        "0000000224e005be9eb8694678d7cebc2f8780aea73364d57f9adf9205733c69"
     );
     // A header that announces a consensus has one more place in its fixed
     // part.
     let mut announcing = header.clone();
     announcing.newConsensus = Some(consensus(true, &["a"]));
-    assert_eq!(&light_header_bytes(&announcing)[..4], [0xa0, 0, 0, 0]);
+    assert_eq!(&light_header_bytes(&announcing)[..4], [0x9c, 0, 0, 0]);
     let mut with_code = header.clone();
     with_code.authCode = Some(vec![psibase::BlockHeaderCode {
         vmType: 0,
@@ -1795,6 +1795,8 @@ fn the_worked_examples_of_the_write_up() {
         code: vec![1, 2, 3],
     }]);
     assert_eq!(light_header_bytes(&with_code), header_bytes);
+    // (the sizes the write-up gives)
+    assert_eq!(header_bytes.len(), 156);
     assert_eq!(psibase::block_id(&with_code), psibase::block_id(&header));
     let mut id = psibase::sha256(&header_bytes);
     id[..4].copy_from_slice(&2u32.to_be_bytes());

@@ -142,8 +142,8 @@ fn an_event_for_an_account_that_is_not_held_changes_nothing() {
     let people = Prepared::new(PEOPLE);
     let other = host.open("profiles", VIEW, people.request(&accounts(&["erin"])));
     assert_eq!(
-        people.read(&host.item(other).answer)["data"]["profiles"][0],
-        json!({"account": "erin", "displayName": "", "bio": "", "picture": "", "pictureBlock": 0})
+        people.read(&host.item(other).answer)["data"]["profiles"],
+        json!([null])
     );
     assert_eq!(host.reads.len(), 2);
     assert!(host.reads[1].contains("erin"), "{}", host.reads[1]);

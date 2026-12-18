@@ -11,12 +11,13 @@ type Query {
   """
   profile(account: String!): Profile
   """
-  The profiles of several accounts in one answer: one for each, in
-  the order given. An account that has made none (or a name that is no
-  account) has its `account` and the rest empty. At most 200 accounts.
-  Who may select it, and how it fails, is as for `profile`.
+  The profiles of several accounts in one answer: one entry for each,
+  in the order given. An account that has made none (or a name that
+  is no account) is null at its place. At most 200 accounts; more is
+  this field's failure, not a shorter answer. Who may select it, and
+  how it fails, is as for `profile`.
   """
-  profiles(accounts: [String!]!): [Profile!]
+  profiles(accounts: [String!]!): [Profile]
   """
   An account's preferred provider (a node's origin, such as
   `https://node.example`); empty if it has named none. Who may select

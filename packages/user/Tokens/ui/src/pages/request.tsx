@@ -46,8 +46,8 @@ export const Request = () => {
     const [tokenId, setTokenId] = useState<number | undefined>(
         listed ? preset : undefined,
     );
-    // A token the user does not hold yet is named by its symbol or its
-    // number, and looked up: the link carries the number.
+    // A token the user does not hold yet is named by its number or by
+    // what it is called, and looked up: the link carries the number.
     const [otherToken, setOtherToken] = useState(
         preset !== undefined && !listed ? `#${preset}` : "",
     );
@@ -66,7 +66,7 @@ export const Request = () => {
         tokenId !== undefined || other === ""
             ? null
             : !otherOk
-              ? "Enter a token's symbol or its number."
+              ? "Enter a token's number, or what it is called, like psi or alice.gold."
               : found.isError
                 ? "That token could not be looked up."
                 : found.data === null
@@ -123,10 +123,10 @@ export const Request = () => {
                         />
                         {tokenId === undefined && (
                             <Input
-                                aria-label="Token symbol or number"
+                                aria-label="Token name or number"
                                 value={otherToken}
                                 onChange={(e) => setOtherToken(e.target.value)}
-                                placeholder="Token symbol or number (optional)"
+                                placeholder="Token name or number (optional)"
                                 autoComplete="off"
                                 autoCapitalize="none"
                                 spellCheck={false}
@@ -143,9 +143,6 @@ export const Request = () => {
                                 data-testid="request-token-found"
                             >
                                 {tokenName(found.data.id)}
-                                {found.data.symbol && found.data.issuerName
-                                    ? `, which its issuer calls ${found.data.issuerName}`
-                                    : ""}
                             </p>
                         )}
                     </div>

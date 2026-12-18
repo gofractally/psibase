@@ -59,6 +59,7 @@ export const router = createBrowserRouter([
                 element: <PermissionRequestPage />,
             },
             { path: "history", element: <History /> },
+            { path: "token", element: <TokenPage /> },
             { path: "token/:id", element: <TokenPage /> },
             { path: "token/:id/addresses", element: <AddressesPage /> },
             { path: "settings", element: <SettingsPage /> },
