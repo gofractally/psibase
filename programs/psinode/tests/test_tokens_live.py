@@ -554,12 +554,24 @@ class TestTokensLive(unittest.TestCase):
             return a.graphql(SERVICE, text, token=tokens[user])
         seen = asked('bob', '{ holders(user: "bob", tokenId: 3, first: 10) { edges { node { trustee amount } } pageInfo { hasNextPage } } }')
         self.assertEqual(sorted(e['node']['trustee'] for e in seen['holders']['edges']), ['alice', 'bob'])
-        asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { node { amount } } } }')
+        # A token's whole history is kept for its issuer only from the
+        # moment the issuer turns it on (`setHistory`): refused before, in
+        # these words; and then it lists what happened from then on.
+        with self.assertRaises(Exception) as off:
+            asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { node { seq } } } }')
+        self.assertIn('this token keeps no history for its issuer: its issuer turns that on with setHistory',
+                      str(off.exception))
+        await push('bob', 'setHistory', {**third, 'on': True})
+        listed = asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { cursor node { seq change { whatName by } transfer { amount } } } } }')
+        # (The one entry so far: the change that turned it on.)
+        self.assertEqual([(e['node']['change']['whatName'], e['node']['change']['by'], e['node']['transfer'])
+                          for e in listed['tokenHistory']['edges']], [('historyOn', 'bob', None)])
+        self.assertEqual(listed['tokenHistory']['edges'][0]['cursor'], listed['tokenHistory']['edges'][0]['node']['seq'])
         self.assertEqual(asked('bob', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
         self.assertEqual(asked('alice', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
         self.assertEqual(asked('bob', '{ address(tokenId: 3, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }')['address']['amount'], '0')
         for hidden in ('{ holders(user: "bob", tokenId: 2, first: 10) { edges { node { trustee } } } }',
-                       '{ tokenHistory(user: "bob", tokenId: 2, last: 10) { edges { node { amount } } } }',
+                       '{ tokenHistory(user: "bob", tokenId: 2, last: 10) { edges { node { seq } } } }',
                        '{ address(tokenId: 2, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }'):
             with self.assertRaises(Exception):
                 asked('bob', hidden)
@@ -639,7 +651,7 @@ class TestTokensLive(unittest.TestCase):
         for reader in readers:
             self.assertEqual(reader.events().count(SUPPLY), 5)
             self.assertEqual(reader.events().count(CREATED), 2)
-            self.assertEqual(reader.events().count(FLAGS), 2)
+            self.assertEqual(reader.events().count(FLAGS), 3)
             self.assertEqual(reader.events().count(PROXIES), 2)
         # An account's query lists the rows it is the beneficiary of (its
         # own balances, what is held for it, what waits for it) and the

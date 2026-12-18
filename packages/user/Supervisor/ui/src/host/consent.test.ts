@@ -864,7 +864,10 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
     const OFF = "13000023082e0600000000007bf2ec40a2010000";
     /** The same row with no level of the user's own (top_up 0): on, below 35%, up to the first fuel. */
     const NO_LEVEL = "1300012300000000000000007bf2ec40a2010000";
-    const first = (fields: Record<string, unknown> = {}) => ({ data: { history: { edges: [{ node: { tokenId: 1, c: "vserver", d: "alice", toKind: 31, toTag: "0", amount: "1000000", ...fields } }] } } });
+    /** The account's oldest entry of its fuel address: a transfer INTO it. `to`: what the address it went to differs in. */
+    const first = (fields: Record<string, unknown> = {}, to: Record<string, unknown> = {}) => ({
+        data: { history: { edges: [{ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0", ...to }, amount: "1000000", ...fields } } }] } },
+    });
     const NONE = { data: { history: { edges: [] } } };
     /** A node: its answer to the billing query and to the first-fuel query. What is asked is recorded. */
     const node = (answers: { billing?: unknown; first?: unknown } = {}) => {
@@ -893,7 +896,7 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         expect(await readAutoFill("alice", ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
         expect(asked).toEqual([
             "vserver query { getBillingConfig { enabled token } }",
-            'tokens query { history(trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0", user: "alice", first: 1, tokenId: 1) { edges { node { tokenId c d toKind toTag amount } } } }',
+            'tokens query { history(address: {trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0"}, user: "alice", first: 1, tokenId: 1) { edges { node { transfer { tokenId to amount } } } } }',
         ]);
         expect(wholeUnits("0")).toBe(0n);
         expect(wholeUnits("18446744073709551615")).toBe(2n ** 64n - 1n);
@@ -928,7 +931,9 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         }
     });
     it("a history with no movement into THIS account's fuel is no first fuel: there is nothing to fill to", async () => {
-        for (const answer of [NONE, first({ d: "bob" }), first({ c: "exchange" }), first({ toKind: 0 }), first({ tokenId: 2 }), first({ toTag: "7" }), first({ toTag: 0 }), first({ toTag: "" }), first({ toTag: null })]) {
+        // (And an entry that is no transfer at all: a change of a token, a sweep.)
+        const noTransfer = { data: { history: { edges: [{ node: { transfer: null } }] } } };
+        for (const answer of [NONE, noTransfer, first({}, { beneficiary: "bob" }), first({}, { trustee: "exchange" }), first({}, { kind: 0 }), first({ tokenId: 2 }), first({}, { tag: "7" }), first({}, { tag: 0 }), first({}, { tag: "" }), first({}, { tag: null }), first({ to: null })]) {
             const read = await readAutoFill("alice", node({ first: answer }).ask, kept(null));
             expect(!read.ok && read.why, JSON.stringify(answer)).toMatch(/keeps no first fuel for this account/);
         }

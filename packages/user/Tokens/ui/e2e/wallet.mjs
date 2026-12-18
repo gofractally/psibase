@@ -1423,15 +1423,16 @@ const cliAccount = (name) => cli.account(name);
         // Where an action would stand, the words for who may move it.
         await held(page).locator('[data-testid="row-note"]').getByText(`only @${custodian} moves it`).waitFor({ timeout: T });
         if (await held(page).getByRole("button", { name: /Withdraw|Take back|Claim/ }).count()) throw new Error("there is a button for what B may not take");
-        // Memo and data are in no row: the transfer that opened the escrow
-        // carries them in its history event, which the service gives B, the
-        // bytes as they were sent, by the escrow's address.
-        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "0") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
+        // Memo and data are in no row of an address: the transfer that
+        // opened the escrow carries them in its entry of the history log,
+        // which the service gives B, the bytes as they were sent, by the
+        // escrow's address.
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, address: {trustee: "${custodian}", beneficiary: "${B}", kind: ${LOCKED}, tag: "0"}) { edges { node { transfer { to data } } } } }`, await b.context.cookies(`${APP}/`));
         // (A transfer's data in an answer written as text: the list of its bytes' numbers.)
         const carried = JSON.stringify(ORDER_PJSON.match(/../g).map((pair) => parseInt(pair, 16)));
         let stored = [];
         try {
-            stored = JSON.parse(kept.whole).data.history.edges.map((edge) => JSON.stringify(edge.node.data));
+            stored = JSON.parse(kept.whole).data.history.edges.map((edge) => JSON.stringify(edge.node.transfer?.data));
         } catch {}
         if (!stored.includes(carried)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.whole.replace(/\s+/g, " ").slice(0, 400));
         await balanceIs(page, amount(bal.b));
@@ -1906,7 +1907,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
     const w = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`);
-    const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
+    const h = await askService(`{ history(user: "${B}") { edges { node { transfer { amount memo } } } } }`);
     for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
     // And it is refused for what it asks, not for how it is written: by
     // the node, which asks a visitor with no session to sign in before

@@ -2297,22 +2297,15 @@ impl ApiHandler for Tokens {
     ) -> Result<Connection<api::ActivityRow>> {
         own_view_only()?;
         let user = host::user();
-        // One account's, of one token: the service reads it from its index
-        // of addresses (`history(... trustee, beneficiary, kind, tag)`), a
-        // full page of that account's own movements. A service that does
-        // not know those arguments (an older one), or all tokens at once
-        // (the index is by token): a page of the whole history, of which
+        // One account's, of one token: the service answers the movements
+        // in and out of that address (`history(address: ..)`); what it
+        // refuses is refused here. Of all tokens at once (the service's
+        // filter is of one token): a page of the whole history, of which
         // the rows that touch the account are kept, so that a page may be
         // short or empty with more to follow.
-        let indexed = match (&address, token) {
-            (Some(address), 1..) => history_page(token, page.clone(), fuel_use, Some(address))
-                .await
-                .ok(),
-            _ => None,
-        };
-        let (rows, tokens, places) = match indexed {
-            Some(found) => found,
-            None => history_page(token, page, fuel_use, None).await?,
+        let (rows, tokens, places) = match (&address, token) {
+            (Some(address), 1..) => history_page(token, page, fuel_use, Some(address)).await?,
+            _ => history_page(token, page, fuel_use, None).await?,
         };
         let mut out = Connection {
             edges: Vec::new(),
@@ -2320,8 +2313,8 @@ impl ApiHandler for Tokens {
             block: rows.block,
         };
         for edge in rows.edges {
-            // One account's: the rows of this page that touch it (the
-            // node has no index by address yet), so a page may be short.
+            // One account's: the rows of this page that touch it, so a
+            // page may be short.
             if let Some(address) = &address {
                 let (kinds, tags) = places.get(&edge.cursor).cloned().unwrap_or_default();
                 if !show::touches(&edge.node, address, kinds, tags) {
