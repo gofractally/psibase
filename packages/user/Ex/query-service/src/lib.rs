@@ -693,7 +693,9 @@ mod service {
                     let resting = at.map_or(0, |g| math::quote_ceil(rests, g).unwrap_or(u64::MAX));
                     quote.saturating_add(fee).saturating_add(resting)
                 } else {
-                    base.saturating_add(rests)
+                    // (A sell pays its fee in base, beside what it sells: actions.md rule 9,
+                    // "a sell `amount + fee(amount)` base".)
+                    base.saturating_add(fee).saturating_add(rests)
                 }
             };
             if let Some(at_least) = at_least {
