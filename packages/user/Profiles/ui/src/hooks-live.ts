@@ -6,7 +6,7 @@ import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { ProfilesHooks, Session } from "./hooks";
 import { choosePicture } from "./picture-file";
-import { plugin, watchDecisions, watchMine } from "./plugin-live";
+import { plugin, retry, watchDecisions, watchMine } from "./plugin-live";
 
 const sessionOf = (state: ClientPluginState): Session => ({
     ready: state.status !== "starting",
@@ -27,6 +27,7 @@ export const hooks: ProfilesHooks = {
 
     watchMine,
     watchDecisions,
+    retry,
 
     save: ({ words, provider }) => done(plugin.call("save", { profile: words && { display_name: words.displayName, bio: words.bio }, provider })),
     choosePicture,

@@ -33,6 +33,8 @@ todo-1/
 | `appstore/img/icon.svg` | The icon: a full square of hand-written SVG, which the store cuts to its one shape (`ICONS.md`) | 3,072 bytes |
 | `appstore/img/banner.svg` | A wide SVG, shown at the top of the front page when the network features the app | 6,144 bytes |
 | `appstore/img/screenshot-<n>.webp`, `.png` or `.jpg` | Screenshots `1` to `6`: real captures. The first number that is missing ends them | 262,144 bytes each |
+| `signer.wasm` | Only in the listing of a key type (a verify service, gofractally/psibase#2554): the module that makes its keys and signatures | 1 MiB (one chunk of the file store), stored and decompressed |
+| `signer-vectors.json` | Beside `signer.wasm`: the known answers a loader checks the module against | 64 KiB |
 
 Everything but `profile.json` may be left out: the card then shows the
 app's first letter for an icon, and the page has no section for what is
@@ -191,6 +193,13 @@ words in `listing.md`) is not shown until AppStore is installed again or
 the app's account sends `list`; until then the app is out of the store.
 The six that list themselves do not have this: their own postinstall
 lists the new site in the same install.
+
+A key type lists itself the same way, from a package of its own beside
+its verify service's: VerifyP384Listing gives `verify-384` a site that is
+the listing, with `signer.wasm` and `signer-vectors.json` at its top, and
+names VerifyP384, Ipfs and AppStore. VerifyP384 names none of them, so a
+chain may have the verifier with no store. `verify-384` serves no pages:
+its site is read through the store's door only.
 
 Profiles has a listing folder and is NOT listed:
 its pages are kept in `sites`, and the store lists an app whose site is
@@ -362,6 +371,14 @@ store is a public app: "A visitor", below):
   a listing that is true, from the listed folder, by the fixed names above
   only. Sent as the picture the name says, with `nosniff` and a sandbox
   policy, so that one opened in a tab of its own runs nothing.
+- `GET /listing/<app>/signer` and `/listing/<app>/signer-vectors`: a key type's `signer.wasm`
+  (`application/wasm`) and `signer-vectors.json` (`application/json`), by the same door and the same
+  rules: of a listing that is true, the two fixed names at the top of the listed folder and nothing
+  the address names, the same headers, the file's id as the `ETag` (304 to who has it). A file
+  stored compressed is sent decompressed, and only for a 200: who has the file already is answered
+  304 from its id alone. 404 where the folder has no such file or it is over its bound. The two are
+  not readable by another origin's script yet: the door sends no CORS header, so a page of another
+  host can load them and cannot read them.
 
 An app's files are otherwise served only at the app's own host; this door
 is what lets a page of the store show a listing without a session there.
@@ -391,7 +408,7 @@ not by the node:
 |---|---|
 | the page and its files, `/pql-schema` | yes |
 | `categories`, `featured`, `apps`, `app(account)`, `rating`, `reviews`, `preAdded` | yes: the same to everybody |
-| `/listing/<app>/icon`, `/banner`, `/shot/<n>` | yes |
+| `/listing/<app>/icon`, `/banner`, `/shot/<n>`, `/signer`, `/signer-vectors` | yes |
 | `myApps`, `myCards` (the asker's apps) | an error, in words: "sign in to see your apps" |
 | `myAppsStamp(account)` (when a named account's list last changed) | an error, in words |
 | `app(account) { mine myReview }`, `myReview(app)` | `false` and none, whoever has the app or reviewed it |

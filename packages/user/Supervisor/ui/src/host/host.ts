@@ -549,12 +549,15 @@ export class ClientHost {
 
     /** How often each attached page has been served: what an earlier serving of a page finds out is not told after a later one began. */
     private served = new Map<Channel, number>();
+    /** The attached pages last told that their app's plugin could not be started: told anew when a later start of it succeeds. */
+    private unstarted = new Set<Channel>();
 
     /** Starts the plugin of an attached page's app, if it is not started, and tells the page what came of it. */
     private serve(channel: Channel) {
         const turn = (this.served.get(channel) ?? 0) + 1;
         this.served.set(channel, turn);
         const mine = () => this.channels.has(channel) && this.served.get(channel) === turn;
+        this.unstarted.delete(channel);
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
         void this.plugin(channel.app).then((there) => {
             if (!mine()) return;
@@ -563,9 +566,11 @@ export class ClientHost {
                     kind: "state",
                     state: { ...this.stateFor(channel.app, false), status: "stale", reason: `${channel.app} has no client plugin` },
                 });
+            this.unstarted.delete(channel);
             this.broker!.listen(channel.app);
             channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
         }, (e) => {
+            if (mine()) this.unstarted.add(channel);
             // The plugin could not be started (its file could not be had, or it
             // was refused: not a client plugin, or of a contract this host does
             // not run). The page is told why; the next page that asks tries again.
@@ -588,6 +593,7 @@ export class ClientHost {
     detach(channel: Channel) {
         this.channels.delete(channel);
         this.served.delete(channel);
+        this.unstarted.delete(channel);
         this.floors.delete(channel);
         // THE PAGE'S LIVE QUERIES ARE STOPPED AT THEIR PLUGIN: nobody is there to be answered.
         const lives = this.lives.get(channel);
@@ -843,6 +849,15 @@ export class ClientHost {
             this.plugins.set(app, started);
             // A load that failed is tried again by the next page that asks.
             started.catch(() => this.plugins.delete(app));
+            // A page of the app that was told its plugin could not be started (an earlier start failed; this one was
+            // asked for by a call or a live query of a page: "try again") is told what came of this start: it is
+            // not left "stale" with the old reason when the plugin now runs.
+            void started.then(
+                () => {
+                    for (const channel of [...this.unstarted]) if (channel.app === app && this.channels.has(channel)) this.serve(channel);
+                },
+                () => undefined,
+            );
         }
         return started;
     }
