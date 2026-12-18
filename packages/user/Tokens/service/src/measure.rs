@@ -149,7 +149,7 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         .get()?;
     a.setIcon(
         token,
-        psibase::files_format::Cid::of_chunk(b"an icon, say").to_bytes(),
+        crate::tests::store_file(&chain, alice, b"an icon, say").to_bytes(),
     )
     .get()?;
     chain.finish_block();

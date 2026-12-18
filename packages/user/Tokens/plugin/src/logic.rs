@@ -99,10 +99,11 @@ pub fn check_precision(precision: u8) -> Result<()> {
 // ---------------------------------------------------------------------
 // Icons
 
-/// The largest image the wallet takes as an icon, in bytes. THE PLUGIN'S
-/// RULE, with the two below: the token service keeps an icon's handle and
-/// knows neither its size nor its type.
-pub const MAX_ICON_SIZE: usize = 32 * 1024;
+/// The largest image the wallet takes as an icon, in bytes: the token
+/// service's own limit (`tokens_core::MAX_ICON_BYTES`, held on chain by
+/// what the content store says the file's size is), said here before
+/// anything is stored. The type rule below is the plugin's alone.
+pub const MAX_ICON_SIZE: usize = tokens_core::MAX_ICON_BYTES as usize;
 
 /// The kinds of image the wallet takes as an icon.
 pub fn check_icon_type(mime: &str) -> Result<()> {

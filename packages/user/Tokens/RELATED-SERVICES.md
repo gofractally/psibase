@@ -52,9 +52,9 @@ The Genesis package makes a plain account, `psi`, with no code and no key (`acco
 A token's icon is a file in the content store (the Files app, service `ipfs`). `tokens` keeps only its handle and never sees the image.
 
 - The wallet's plugin stores the image in the wallet's folder of the user's own files (`apps/tokens/icons/<token>`, through the Files app's client plugin, `ipfs.apps`: `app_usage`, `app_request` where room was not granted yet, `app_write`), then sends `setIcon(token, handle)`.
-- `tokens` checks only that the 36 bytes are a content id's. It does not ask the store whether the file is there.
+- `tokens` checks that the 36 bytes are a content id's, and asks the store's query service for the file's size in the transaction (`ipfs+1`: `fileSize(handle)`): a handle the store has no file under, or a file over 32 KiB, is refused.
 - A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`; anything outside a page reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id text>`.
-- The file is the issuer's own: if they delete it, the token shows no icon. Nothing in `tokens` keeps it stored. (Before, an icon was a file in `sites` that `tokens` linked on its own site as `/icon/<token>`; that link, the 32 KiB limit and the icon type are gone.)
+- The file is the issuer's own: if they delete it, the token shows no icon. Nothing in `tokens` keeps it stored. (Before, an icon was a file in `sites` that `tokens` linked on its own site as `/icon/<token>`; that link and the icon type are gone; the 32 KiB limit is held on the stored file's size.)
 
 ## The terms service
 

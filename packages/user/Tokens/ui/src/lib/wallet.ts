@@ -28,6 +28,17 @@ export const acceptedIn = (wallet: Wallet, tokenId: number) =>
     wallet.balances.find((b) => b.tokenId === tokenId)?.accepted ?? false;
 
 /**
+ * WHETHER THE PAGE ASKS FOR A TOKEN'S ICON: the user has accepted the
+ * token, or is its issuer. A token somebody sent that still waits to be
+ * accepted, or one a link names, is drawn with the lettered disc: its
+ * image is a file of its issuer's choosing, and nothing of it is fetched
+ * for a user who has not taken the token.
+ */
+export const iconShownFor = (wallet: Wallet, user: string, tokenId: number) =>
+    acceptedIn(wallet, tokenId) ||
+    (user !== "" && tokenOf(wallet, tokenId)?.issuer === user);
+
+/**
  * WHAT WAITS OF A TOKEN THE USER HAS NOT ACCEPTED, in one line: "100.0000
  * waiting from @genesis: accept psi's terms to claim it". Nothing of a
  * token is the user's own before they accept it (a new account's welcome

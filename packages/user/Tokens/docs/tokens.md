@@ -204,8 +204,9 @@ settings.
 
 **A token's icon.** The icon is the 36 bytes of a content id (`psibase::PackageHandle`: the
 version, the codec, the hash's code and length, the 32 bytes of the hash), kept in a row of
-its own (`IconTable`). The service checks only that the bytes are a content id's ("not a
-content id"); it does not know whether the store has the file. A page asks for the image
+its own (`IconTable`). The service checks that the bytes are a content id's ("not a
+content id") and asks the content store for the file's size: a handle the store has no file
+under, or a file over 32 KiB, is refused. A page asks for the image
 through its own host, at `/proxy/ipfs/ipfs/<content id as text>` (the text is 59 characters,
 `b` and then base32 in lower case); anything outside a page (a script, the command line)
 reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id as text>`. If
@@ -2673,18 +2674,22 @@ what `psibase::files_format::Cid::to_bytes` gives: version 1, codec 0x55 or 0x70
 0x20, then the 32 bytes of the sha-256). Whoever sends this stored the file first and has
 its handle from the store. The image itself is never given to this service.
 
-**Details.** The service checks only the form of the handle. It asks the store nothing: not
-whether the file is there, not its size, not what kind of image it is (the wallet's plugin
-checks what a person uploads: png, jpeg or webp, at most 32 KiB). The handle is kept in a
-row of its own (`IconTable`), which no transfer reads. A page asks for the image through
-its own host, at `/proxy/ipfs/ipfs/<the handle as text>`; an icon whose file the store does
-not have is shown as no icon. Setting the handle the token has already changes nothing and
-emits nothing.
+**Details.** The file must be in the store and at most 32 KiB (32,768 stored bytes): the
+service asks the store for the file's size (the Files app's query service, `ipfs+1`:
+`fileSize(handle)`, which answers inside a transaction for a file every node has a record
+of) and refuses a handle the store has no file under, or a larger file. It does not know
+what kind of image the bytes are (the wallet's plugin checks what a person uploads: png,
+jpeg or webp). The handle is kept in a row of its own (`IconTable`), which no transfer
+reads. A page asks for the image through its own host, at
+`/proxy/ipfs/ipfs/<the handle as text>`; the file is asked for when the icon is set, and
+one taken out of the store later is shown as no icon. Setting the handle the token has
+already changes nothing, emits nothing and asks the store nothing.
 
 **Who may call.** The token's issuer, at any time while the token is live.
 **Emits.** `IconSet` (token, handle), public, where the handle changed.
 **Refused when.** "not a content id"; "token not found"; "this token is cancelled"; "only
-the token's owner may do this".
+the token's owner may do this"; "the icon's file is not in the file store: store it first";
+"an icon's file is at most 32,768 bytes".
 **See also.** `removeIcon`; the query field `Token.icon`; the plugin method `set_icon`.
 
 Source: `service/src/lib.rs:1248`, `core/src/actions.rs:1628`, `core/src/lib.rs:55`

@@ -36,6 +36,7 @@ import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
 import {
     acceptedIn,
+    iconShownFor,
     notIssuersToken,
     stateOf,
     tokenCalled,
@@ -456,6 +457,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                         />
                         <div className="min-w-0">

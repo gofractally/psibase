@@ -51,14 +51,19 @@ pub type Handle = [u8; 36];
 
 /// Whether 36 bytes are a content id's ([`Handle`]): the rule of
 /// `psibase::files_format::Cid::from_bytes`, which the service's tests hold
-/// this to. What the bytes name is not looked up: an icon whose file is
-/// not in the store is shown as no icon.
+/// this to. This is the form alone; whether the store has the file, and
+/// how large it is, is asked of the store (`Ledger::file_size`).
 pub const fn is_content_id(handle: &Handle) -> bool {
     handle[0] == 1
         && (handle[1] == 0x55 || handle[1] == 0x70)
         && handle[2] == 0x12
         && handle[3] == 0x20
 }
+
+/// THE LARGEST FILE A TOKEN'S ICON MAY BE, in stored bytes (32 KiB): a
+/// page that lists tokens loads every icon it shows. Held where the icon
+/// is set (`SetIcon`), by what the content store says the file's size is.
+pub const MAX_ICON_BYTES: u64 = 32 * 1024;
 
 /// The longest memo, in bytes of UTF-8 (which may be fewer characters).
 pub const MAX_MEMO: usize = 80;
@@ -378,6 +383,8 @@ errors! {
     BadData => "data is not valid pjson",
     NotContentId => "not a content id",
     NoIcon => "token has no icon",
+    IconNotStored => "the icon's file is not in the file store: store it first",
+    IconTooLarge => "an icon's file is at most 32,768 bytes",
     Unauthorized => "not authorized",
     TooManyTokens => "no token numbers left",
     BadAddress => "not an address",

@@ -54,6 +54,10 @@ pub struct MemLedger {
     pub service: Account,
     pub state: State,
     pub accounts: BTreeSet<Account>,
+    /// THE CONTENT STORE, in the model: the files it has, each with its
+    /// stored bytes. By default the few of [`stored_files`]. A test that
+    /// plays against a real chain puts the chain's files here.
+    pub files: BTreeMap<Handle, u64>,
     /// Events of the block being built, in the order emitted.
     pub events: Vec<(Audience, Event)>,
     /// The merkle events, in the order emitted.
@@ -94,11 +98,34 @@ pub struct MemLedger {
 }
 
 /// A well-formed handle for a test: the content id of a file of one
-/// chunk whose hash is 32 bytes of `n`. No file need be behind it.
+/// chunk whose hash is 32 bytes of `n`. Whether a file is behind it is
+/// the model's store's to say ([`MemLedger::files`]).
 pub const fn icon_handle(n: u8) -> Handle {
     let mut handle = [n; 36];
     (handle[0], handle[1], handle[2], handle[3]) = (1, 0x55, 0x12, 0x20);
     handle
+}
+
+/// The handle of a file of several chunks (the other codec) whose hash is
+/// 32 bytes of `n`.
+pub const fn several_handle(n: u8) -> Handle {
+    let mut handle = icon_handle(n);
+    handle[1] = 0x70;
+    handle
+}
+
+/// WHAT THE MODEL'S CONTENT STORE HOLDS unless a test says otherwise:
+/// `icon_handle(0)`, `(1)` and `(2)` (small; the second exactly the most
+/// an icon may be), `several_handle(2)` (small) and `several_handle(1)`
+/// (one byte more than an icon may be). Every other handle names nothing.
+pub fn stored_files() -> [(Handle, u64); 5] {
+    [
+        (icon_handle(0), 1),
+        (icon_handle(1), crate::MAX_ICON_BYTES),
+        (icon_handle(2), 1_000),
+        (several_handle(2), 20_000),
+        (several_handle(1), crate::MAX_ICON_BYTES + 1),
+    ]
 }
 
 /// The node's call depth, in the model.
@@ -130,6 +157,7 @@ impl Default for MemLedger {
             service: SERVICE,
             state: State::default(),
             accounts: BTreeSet::new(),
+            files: stored_files().into_iter().collect(),
             events: Vec::new(),
             proofs: Vec::new(),
             transaction: 0,
@@ -432,6 +460,9 @@ impl Ledger for MemLedger {
             None => self.state.icons.remove(&token),
         };
     }
+    fn file_size(&self, handle: &Handle) -> Option<u64> {
+        self.files.get(handle).copied()
+    }
     fn name(&self, token: Tid) -> Option<TokenName> {
         self.state.names.get(&token).copied()
     }
@@ -693,6 +724,9 @@ pub mod fuzz {
         pub nobody: Account,
         /// Some `data` that is valid.
         pub data: &'static [u8],
+        /// The handles an icon is set from: files the store has, or some
+        /// of them (one too large for an icon, say).
+        pub icons: [crate::Handle; 3],
     }
 
     /// The kind the model's exchange offers, and its terms: both
@@ -723,10 +757,11 @@ pub mod fuzz {
         }
     }
 
-    /// An icon's handle: one of a few, of both codecs; now and then 36
-    /// bytes that are no content id.
-    fn icon(r: &mut Rng) -> crate::Handle {
-        let mut handle = super::icon_handle(r.below(3) as u8);
+    /// An icon's handle: one of the cast's few; now and then the same
+    /// hash under the other codec (another file, which the store may not
+    /// have), or 36 bytes that are no content id.
+    fn icon(r: &mut Rng, c: &Cast) -> crate::Handle {
+        let mut handle = r.pick(&c.icons);
         match r.below(8) {
             0 => handle[0] = 0,
             1 => handle[1] = 0x71,
@@ -951,7 +986,7 @@ pub mod fuzz {
             13 => Action::Accept { token },
             9 => Action::SetIcon {
                 token,
-                handle: icon(r),
+                handle: icon(r, c),
             },
             11 if r.below(5) == 0 => Action::SetName {
                 token,

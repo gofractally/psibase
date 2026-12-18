@@ -38,6 +38,11 @@ const CAST: Cast = Cast {
     vserver: VSERVER,
     nobody: NOBODY,
     data: &[1, 2, 3],
+    icons: [
+        crate::model::icon_handle(0),
+        crate::model::icon_handle(1),
+        crate::model::icon_handle(2),
+    ],
 };
 
 fn ledger() -> MemLedger {
@@ -225,8 +230,7 @@ fn an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes() {
     assert!(events(&mut l).is_empty());
 
     // Another in its place (a file of several chunks: the other codec).
-    let mut several = icon_handle(2);
-    several[1] = 0x70;
+    let several = crate::model::several_handle(2);
     l.push(ALICE, &set(several)).unwrap();
     assert_eq!(l.icon(t), Some(several));
     assert_eq!(
@@ -247,8 +251,45 @@ fn an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes() {
     );
     assert!(events(&mut l).is_empty());
 
+    // THE FILE IS IN THE CONTENT STORE, AND SMALL (`Ledger::file_size`):
+    // a handle the store has nothing under is refused, and so is a file
+    // of one byte more than an icon may be; one of exactly that many is
+    // taken. Each refusal leaves the icon as it was, with no event.
+    let absent = icon_handle(9);
+    assert_eq!(l.files.get(&absent), None);
+    assert_eq!(l.push(ALICE, &set(absent)), Err(Error::IconNotStored));
+    let large = icon_handle(8);
+    l.files.insert(large, crate::MAX_ICON_BYTES + 1);
+    assert_eq!(l.push(ALICE, &set(large)), Err(Error::IconTooLarge));
+    assert_eq!(l.icon(t), None);
+    assert!(events(&mut l).is_empty());
+    l.files.insert(large, crate::MAX_ICON_BYTES);
+    l.push(ALICE, &set(large)).unwrap();
+    assert_eq!(l.icon(t), Some(large));
+    assert_eq!(crate::MAX_ICON_BYTES, 32_768);
+    assert_eq!(
+        Error::IconNotStored.message(),
+        "the icon's file is not in the file store: store it first"
+    );
+    assert_eq!(
+        Error::IconTooLarge.message(),
+        "an icon's file is at most 32,768 bytes"
+    );
+    // The file is asked for where the icon is set: one that leaves the
+    // store afterwards is still the token's icon (a reader that finds no
+    // image shows none), and setting the same handle again is nothing.
+    l.files.remove(&large);
+    events(&mut l);
+    l.push(ALICE, &set(large)).unwrap();
+    assert!(events(&mut l).is_empty());
+    assert_eq!(l.icon(t), Some(large));
+    // Whoever is not the issuer learns nothing of the store: refused first.
+    assert_eq!(l.push(BOB, &set(absent)), Err(Error::NotOwner));
+    l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
+    events(&mut l);
+
     // The icon is no part of the record a transfer reads.
-    l.push(ALICE, &set(icon_handle(3))).unwrap();
+    l.push(ALICE, &set(icon_handle(2))).unwrap();
     let record = l.token(t);
     l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
     assert_eq!(l.token(t), record);

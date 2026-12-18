@@ -307,6 +307,11 @@ pub trait Ledger {
     fn icon(&self, token: Tid) -> Option<Handle>;
     /// `None` removes the row.
     fn set_icon(&mut self, token: Tid, handle: Option<Handle>);
+    /// A QUESTION TO THE CONTENT STORE: the stored bytes of the file this
+    /// handle names. `None`: the store does not have that file (nothing
+    /// is stored under the handle, or what is there is a folder). Asked
+    /// once by `SetIcon`, where the icon changes; by nothing else.
+    fn file_size(&self, handle: &Handle) -> Option<u64>;
     /// The name the token's issuer gave it. Read by `SetName` and by
     /// queries; by no transfer. THE NAME OUTLIVES THE TOKEN: it is
     /// answered for a token whose record was swept too, so whoever asks

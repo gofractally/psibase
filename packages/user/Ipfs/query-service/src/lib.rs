@@ -1338,6 +1338,29 @@ mod service {
         read::resolve(account, &folder, &path)
     }
 
+    /// The stored bytes of the FILE a content id names (of a compressed
+    /// file: the compressed bytes), for a service that keeps a file's
+    /// handle and has a rule about its size.
+    ///
+    /// - `handle`: the 36 bytes of the content id (`psibase::PackageHandle`).
+    ///
+    /// None: the store does not have that file whole: nothing is stored
+    /// under the id, it is being released, the id is a folder's, or the
+    /// bytes are no content id. One read (two for a file of several
+    /// chunks that is not there).
+    ///
+    /// ANSWERED INSIDE A TRANSACTION FOR BOTH TIERS OF THIS SERVICE: the
+    /// size is in a row every node has, also where the bytes themselves
+    /// are replicated and no transaction reads them. A file kept only at
+    /// one node (`x-ipfs`) is not this service's, and is not answered.
+    #[action]
+    fn fileSize(handle: psibase::PackageHandle) -> Option<u64> {
+        let cid = Cid::from_bytes(&handle)?;
+        read::stat(&cid)
+            .filter(|(entry, _)| entry.kind == ipfs::FILE)
+            .map(|(_, size)| size)
+    }
+
     /// `request` answered from `folder` of `account`'s files, as that
     /// account's website: for the http service (`<account>.<host>` of an
     /// account with no server of its own: the folder `site`) and, through

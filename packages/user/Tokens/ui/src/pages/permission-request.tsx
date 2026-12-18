@@ -16,7 +16,7 @@ import {
     invoiceReturn,
     parsePermissionRequest,
 } from "@/lib/request-link";
-import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import { balanceOf, iconShownFor, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 
@@ -127,6 +127,7 @@ export const PermissionRequestPage = () => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token?.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="size-10 text-sm"
                         />
                     )}

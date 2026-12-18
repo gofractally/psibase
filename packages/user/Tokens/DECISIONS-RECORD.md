@@ -698,6 +698,9 @@ icon as a content reference) are his and are not repeated.
     chain's. Alternative: the token service pins the file (a call to the store on the
     issuer's action). Replaces: a file in `sites` linked as `/icon/<token>` on the
     tokens site, at most 32 KiB, with an icon type. Reverse: medium.
+    CHANGED SINCE: the service does ask the store, for the file's size (`ipfs+1`:
+    `fileSize`): a file the store does not have, or one over 32 KiB, is refused. It still
+    pins nothing.
 100. **Three verbs for the issuer's record of a holder:** `allowHolder`, `denyHolder`,
     `forgetHolder`, in place of `setHolder(token, account, n)`. Why: an action whose
     argument is a bare number says nothing in a schema. The stored row, the event

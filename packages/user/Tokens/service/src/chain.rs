@@ -315,6 +315,12 @@ impl Ledger for Chain {
             })
             .unwrap();
     }
+    fn file_size(&self, handle: &Handle) -> Option<u64> {
+        // THE CALL TO THE CONTENT STORE (the Files app's query service,
+        // `ipfs+1`): the size is in a row every node has, so it is
+        // answered inside a transaction.
+        psibase::services::r_ipfs::Wrapper::call().fileSize(*handle)
+    }
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))
     }

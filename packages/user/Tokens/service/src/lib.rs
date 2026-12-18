@@ -1266,11 +1266,15 @@ pub mod service {
     ///   Whoever sends this stored the file first and has its handle from
     ///   the store.
     ///
-    /// THIS SERVICE CHECKS ONLY THE FORM of the handle. It asks the store
-    /// nothing: not whether the file is there, not its size, not what
-    /// kind of image it is (the wallet's plugin checks what a person
-    /// uploads: png, jpeg or webp, at most 32 KiB). An icon whose file
-    /// the store does not have is shown as no icon.
+    /// THE FILE MUST BE IN THE STORE, AND AT MOST 32 KiB (32,768 stored
+    /// bytes): this service asks the store for the file's size (the
+    /// Files app's query service, `ipfs+1`: `fileSize(handle)`, which
+    /// answers for a file every node has a record of) and refuses a
+    /// handle the store has no file under, or a larger file. What kind
+    /// of image the bytes are is not known here (the wallet's plugin
+    /// checks what a person uploads: png, jpeg or webp). The file is
+    /// asked for when the icon is set: one that is taken out of the
+    /// store later is shown as no icon.
     ///
     /// Who: the token's issuer, at any time; the icon may change. After:
     /// the handle is the token's icon (`IconTable`; the query service's
@@ -1281,7 +1285,9 @@ pub mod service {
     /// Emits: `IconSet` with the handle (public) where it changed.
     ///
     /// Refused: "not a content id"; "token not found"; "this token is
-    /// cancelled"; "only the token's owner may do this".
+    /// cancelled"; "only the token's owner may do this"; "the icon's file
+    /// is not in the file store: store it first"; "an icon's file is at
+    /// most 32,768 bytes".
     #[action]
     fn setIcon(token_id: u32, handle: PackageHandle) {
         run(Action::SetIcon {

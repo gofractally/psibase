@@ -4,9 +4,11 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { iconOf } from "../lib/host";
+import type { Wallet } from "../lib/schemas";
+import { iconShownFor } from "../lib/wallet";
 import { figuresOf, piecesOf, rowsOf, withTyped, zForm, zGroups, zPluginToken } from "../lib/groups";
 import { BalanceGroups, GroupNotes, GroupTitle } from "./balance-groups";
-import { TokenIcon } from "./token-icon";
+import { ICON_BOX, TokenIcon } from "./token-icon";
 import { TokenList } from "./token-list";
 
 // THE CASES, AS A PAGE IS GIVEN THEM. The file is the plugin's records in
@@ -54,6 +56,9 @@ const words = (markup: string) =>
         .replace(/&gt;/g, ">")
         .replace(/\s+/g, " ")
         .trim();
+
+/** A wallet that holds nothing, for a list whose icons are not the point. */
+const NO_WALLET = { tokens: [], balances: [] } as unknown as Wallet;
 
 const HANDLERS = { busy: false, onToggle: () => {}, onAct: () => {} };
 
@@ -218,7 +223,7 @@ describe("a token's icon", () => {
 
     it("is no icon where the plugin wrote none, and the lettered disc is drawn", () => {
         expect(token("").icon).toBe("");
-        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon="" />);
+        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon="" accepted />);
         expect(markup).not.toContain("<img");
         expect(markup).toContain("aria-hidden");
         // Every token of the cases has none.
@@ -236,12 +241,77 @@ describe("a token's icon", () => {
         expect(icon).toMatch(/^b[a-z2-7]{58}$/);
         expect(icon).toBe(iconOf(HANDLE.toLowerCase()));
         g.window = { location: { href: "https://tokens.open.localhost:8080/token/7" } };
-        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon={icon} />);
+        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon={icon} accepted />);
         expect(markup).toContain(`<img src="https://tokens.open.localhost:8080/proxy/ipfs/ipfs/${icon}"`);
         expect(markup).not.toContain("/icon/");
         expect(markup).not.toContain("//ipfs.");
         // Another image is another address.
         expect(iconOf(`01551220${"cd".repeat(32)}`)).not.toBe(icon);
+    });
+
+    // FAULT: the image drawn at its file's own pixel size (a small file
+    // can say it is very large), or decoded in the way of the page's
+    // first paint.
+    it("is drawn in a box of fixed width and height, and decoded off the page's own work", () => {
+        g.window = { location: { href: "https://tokens.open.localhost:8080/token/7" } };
+        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon={token(HANDLE).icon} accepted />);
+        const img = markup.match(/<img[^>]*>/)?.[0] ?? "";
+        expect(img).toContain(`width="${ICON_BOX}"`);
+        expect(img).toContain(`height="${ICON_BOX}"`);
+        expect(img).toContain('decoding="async"');
+        expect(ICON_BOX).toBe(36);
+    });
+
+    // FAULT: an image fetched for a token the user has not accepted.
+    // Anybody can send anybody a token; its icon is a file its issuer
+    // chose. Until the user accepts it nothing of it is asked for.
+    it("is not asked for of a token that only waits to be accepted: the lettered disc is drawn", () => {
+        g.window = { location: { href: "https://tokens.open.localhost:8080/token/7" } };
+        const icon = token(HANDLE).icon;
+        const markup = renderToStaticMarkup(<TokenIcon tokenId={7} icon={icon} accepted={false} />);
+        expect(markup).not.toContain("<img");
+        expect(markup).not.toContain(icon);
+        expect(markup).toContain("aria-hidden");
+
+        // Which tokens that is: one the user has a balance of (which may
+        // be empty), or one the user issues. Not one that waits, not one
+        // only held for the user, not one the wallet does not know, and
+        // nobody's when nobody is signed in.
+        const info = (id: number, issuer: string) => ({ id, issuer });
+        const wallet = {
+            tokens: [info(7, "mallory"), info(8, "bob"), info(9, "alice"), info(10, "mallory")],
+            balances: [
+                { tokenId: 7, accepted: false },
+                { tokenId: 8, accepted: true },
+            ],
+        } as unknown as Wallet;
+        expect(iconShownFor(wallet, "alice", 7)).toBe(false);
+        expect(iconShownFor(wallet, "alice", 8)).toBe(true);
+        expect(iconShownFor(wallet, "alice", 9)).toBe(true);
+        expect(iconShownFor(wallet, "alice", 10)).toBe(false);
+        expect(iconShownFor(wallet, "alice", 11)).toBe(false);
+        expect(iconShownFor(wallet, "", 9)).toBe(false);
+    });
+
+    // FAULT: the list of the user's tokens fetching the icon of a row
+    // that is there only because something waits.
+    it("is the lettered disc on the list's row of a token that waits, and the image on an accepted one's", () => {
+        g.window = { location: { href: "https://tokens.open.localhost:8080/" } };
+        const c = FIGURES[0];
+        const { rows } = figuresOf({ edges: [{ node: c.row }], pageInfo: { hasNextPage: false } });
+        const row = { ...rows[0], token: { ...rows[0].token, icon: token(HANDLE).icon, issuer: "mallory" } };
+        const list = (accepted: boolean) =>
+            renderToStaticMarkup(
+                <MemoryRouter>
+                    <TokenList
+                        wallet={{ tokens: [row.token], balances: [{ tokenId: row.token.id, accepted }] } as unknown as Wallet}
+                        user="alice"
+                        rows={[row]}
+                    />
+                </MemoryRouter>,
+            );
+        expect(list(false)).not.toContain("<img");
+        expect(list(true)).toContain(`<img src="https://tokens.open.localhost:8080/proxy/ipfs/ipfs/${row.token.icon}"`);
     });
 
     it("is none where what was written is not a handle's 36 bytes", () => {
@@ -255,7 +325,7 @@ describe("the list of tokens, as the plugin answers it", () => {
         const { rows } = figuresOf({ edges: [{ node: c.row }], pageInfo: { hasNextPage: false } });
         const markup = renderToStaticMarkup(
             <MemoryRouter>
-                <TokenList user="alice" rows={rows} />
+                <TokenList wallet={NO_WALLET} user="alice" rows={rows} />
             </MemoryRouter>,
         );
         const text = words(markup);
