@@ -635,15 +635,26 @@ warm: the same plugin instances, the same subscription at the node.
   signs nothing for it" therefore holds only for passphrases that are TYPED or given
   (`$CLPSI_PASSPHRASE`); for a key under a passphrase clpsi keeps, no terminal of this user
   is asked.
-- NOBODY TO ASK is not "no". What no terminal's view asked for (a plugin acting on an
-  event or a timer), or what was asked for by a terminal that has left, is never put
+- A TRANSACTION NO VIEW ASKED FOR IS NOT SIGNED (`driver.rs` `view_that_asked`; the
+  browser host's `pageThatAsked`). A transaction is signed for the terminal whose view's
+  own request, still open, is at the root of the chain of requests it belongs to (the
+  broker's `root`). With none (a plugin acting on an event, a timer or its login; or the
+  view's request has ended, its view or its terminal gone) it is refused before anything
+  else is looked at, whatever it was sent with: asked about or not, under a standing
+  permission (`submit_under`), with other plugins' word, with `--yes`. The plugin gets
+  `host: no view asked for this transaction`; where the process's own record of the
+  views' requests says the request is over, `host: the request of a view that this
+  transaction answers is no longer open`. Nothing is packed, approved, kept or signed.
+- NOBODY TO ASK is not "no". A question no terminal's view asked for (a plugin acting on
+  an event or a timer), or one asked for by a terminal that has left, is never put
   before another terminal. The plugin gets the host's OWN refusal, `needs-user:
   no-terminal: <sentence>` (kind `needs-user`; `Error::needed()` is none for it, which
   tells it from a decision that waits in an app's view), never `declined`: nobody was
   asked, so nobody said no. It consumes nothing (no question was shown, nothing was
-  approved or signed, the transaction is forgotten as if never submitted), and the same
+  approved or signed), and the same
   call made again for a terminal that is there is asked there. A terminal that leaves
-  with a question open is answered the same way. The word is ONE constant, the library's
+  with a question open is answered the same way (also the question of a transaction
+  that waits to be confirmed, and the passphrase of its key). The word is ONE constant, the library's
   `psibase_client_plugin::NO_TERMINAL`: clpsi builds the refusal with
   `psibase_client_plugin::no_terminal(..)` and a plugin reads it with
   `Error::is_no_terminal()`; neither spells it. It is a prefix of the text today and
