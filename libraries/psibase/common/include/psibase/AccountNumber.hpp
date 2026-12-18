@@ -16,7 +16,7 @@ namespace psibase
    ///
    /// A base name has 1 to 24 lowercase ASCII letters, digits and single
    /// internal hyphens. The empty name `""` is reserved for value 0.
-   /// Bits 8..62 hold its arithmetic code or the low 55 bits of SeaHash
+   /// Bits 8..62 hold its arithmetic code or the low 55 bits of XXH64
    /// when the code does not fit. Bit 63 marks hashes. The low byte is
    /// zero for the primary account and 1..255 for numbered subaccounts.
    ///

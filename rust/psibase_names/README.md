@@ -10,7 +10,7 @@ hyphens allowed between characters. A numbered subaccount appends `+1`
 through `+255`. The low byte holds the subaccount number.
 
 An arithmetic code that fits in 55 bits can be read back directly. Otherwise
-bit 63 is set and those 55 bits hold the low bits of SeaHash. Without the
+bit 63 is set and those 55 bits hold the low bits of XXH64 (xxHash, seed 0). Without the
 account table, hashed IDs print as `#` and 13 lower-case base32 characters (a-z, 2-7) of the
 tagged primary ID, with the usual subaccount suffix. This diagnostic form
 is accepted as an ID. Register a new account with the original spelling.

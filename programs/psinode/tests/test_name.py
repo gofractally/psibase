@@ -14,8 +14,8 @@ class TestName(unittest.TestCase):
             ("abc123", 0x0c13948400000000),
             ("alice", 0x09178f0000000000),
             ("spiderman", 0x2c998346a4000000),
-            ("abcdefghijk", 0xa1be8b7143eea400),
-            ("0123456789abcdefghijklmn", 0xd9a27b319e8f2c00),
+            ("abcdefghijk", 0xce257441cf78e000),
+            ("0123456789abcdefghijklmn", 0x91307085f8fabd00),
         ]:
             text = base if expected < (1 << 63) else "#" + "".join("abcdefghijklmnopqrstuvwxyz234567"[(expected >> (60 - 5 * i)) & 31] for i in range(13))
             for sub in (range(256) if base else [0]):

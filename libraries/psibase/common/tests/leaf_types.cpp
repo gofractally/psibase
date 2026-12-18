@@ -220,8 +220,8 @@ TEST_CASE("AccountNumber: I-JSON is the name")
 {
    CHECK(ijson(AccountNumber{"alice"}) == R"("alice")");
    CHECK(ijson(AccountNumber{}) == R"("")");
-   CHECK(ijson(AccountNumber{"abcdefghijk"}) == R"("#kdpulofb65jaa")");
-   CHECK(fromIjson<AccountNumber>(R"("abcdefghijk+255")") == AccountNumber{"#kdpulofb65jaa+255"});
+   CHECK(ijson(AccountNumber{"abcdefghijk"}) == R"("#m4jluihhxryaa")");
+   CHECK(fromIjson<AccountNumber>(R"("abcdefghijk+255")") == AccountNumber{"#m4jluihhxryaa+255"});
    CHECK(ijson(AccountNumber{"a-b-c"}) == R"("a-b-c")");
    CHECK(ijson(AccountNumber{"0"}) == R"("0")");
    CHECK(ijson(AccountNumber{"zzzzzzzzzz"}) == R"("zzzzzzzzzz")");

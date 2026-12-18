@@ -51,12 +51,12 @@ fn signed_session(s: Session, secret: &[u8; 32]) -> SessionRequest {
 #[test]
 fn session_names_are_primary_spellings() {
     let name = "abcdefghijklmnopqrstuvwx";
-    assert_eq!(number_of(name), Some(0x866c01c5bde3a700));
+    assert_eq!(number_of(name), Some(0xec95e34669983b00));
     for bad in [
         "",
         "abc--def",
         "alice+1",
-        "#im3abyw66hjya",
+        "#ozfpdizuzqoya",
         "abcdefghijklmnopqrstuvwxy",
     ] {
         assert_eq!(number_of(bad), None);
