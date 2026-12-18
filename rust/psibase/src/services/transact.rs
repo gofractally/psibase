@@ -341,6 +341,15 @@ mod service {
         unimplemented!()
     }
 
+    /// Runs `action` as its sender if `authorizers` stand behind the
+    /// sender for it, as `isAuth` says of them, and aborts if they do not.
+    /// For a service that collects approvals and runs what was approved.
+    /// Only a privileged service may call this.
+    #[action]
+    fn runAsAuthorized(action: Action, authorizers: Vec<AccountNumber>) -> Vec<u8> {
+        unimplemented!()
+    }
+
     /// Checks authorization for the sender of the first action
     #[action]
     fn checkFirstAuth(id: Checksum256, transaction: Transaction) -> bool {
