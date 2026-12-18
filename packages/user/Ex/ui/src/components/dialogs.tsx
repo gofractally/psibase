@@ -31,7 +31,7 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
  * An intent sent from INSIDE a sheet other than by its own button (the deposit's "Show"): what it answers is said in
  * the sheet, where the person is. A sheet is modal: the word at the foot of the page is under it and takes no press.
  */
-const SheetSend = createContext<(intent: Promise<Receipt>, done: string) => void>(() => undefined);
+const SheetSend = createContext<(answer: Promise<{ refused: string | null; ask: string | null }>) => void>(() => undefined);
 
 /**
  * The frame of a sheet. `send` gives the intent, or the words of why not; on an applied receipt the sheet closes.
@@ -61,14 +61,14 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
         props.after?.();
         props.close();
     };
-    const tell = (intent: Promise<Receipt>, done: string) =>
-        void page.send(intent, done).then(({ refused, ask }) => {
+    const tell = (answer: Promise<{ refused: string | null; ask: string | null }>) =>
+        void answer.then(({ refused, ask }) => {
             setAsk(ask);
             setMsg(refused ?? "");
         });
     const toWallet = (ask: string) => {
         if (props.draft) keepDraft(props.draft());
-        page.hooks.open_wallet(ask);
+        page.wallet(ask);
     };
     return (
         <SheetSend.Provider value={tell}>
@@ -90,7 +90,7 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
 /** "Show" in a sheet: the wallet is asked to let this app read the balances, and what it answers is said in the sheet. */
 function Show() {
     const page = usePage(), tell = useContext(SheetSend); // prettier-ignore
-    return <button type="button" className="mini" id="d-read" onClick={() => tell(page.hooks.request_read(), "Wallet shown")}>Show</button>;
+    return <button type="button" className="mini" id="d-read" onClick={() => tell(page.read())}>Show</button>;
 }
 
 function AmountField(props: { id: string; label: string; unit: string; dec: number; value: string; set: (v: string) => void }) {

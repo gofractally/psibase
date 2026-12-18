@@ -213,6 +213,46 @@ describe("the page", () => {
         doc = await page("state=needs-user&show=nowallet");
         expect(doc.querySelector("#dlg")).toBeNull();
     });
+    it("back from the wallet's page for the read the page asks again by itself, once: the figures show with no second press; no other load asks, nor one after a visit for a payment", async () => {
+        const tick = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+        const under = (doc: Document) => [...doc.querySelectorAll("#toast button")] as HTMLButtonElement[];
+        const show = async (doc: Document) => {
+            await act(async () => (doc.querySelector("#readwallet") as HTMLButtonElement).click());
+            await tick();
+        };
+        let doc = await page("state=needs-user&show=nowallet&atab=balances");
+        await tick();
+        // (Nothing was asked by the page itself: the first press is the wallet's first asking, answered with its page.)
+        await show(doc);
+        expect(under(doc).map((b) => b.textContent)).toEqual(["Open wallet"]);
+        // The person goes to the wallet's page (the mock takes the read as allowed there) ...
+        await act(async () => under(doc)[0].click());
+        await act(async () => root?.unmount());
+        // ... and back, the page loaded anew shows what is in the wallet: nothing to press, nothing said.
+        doc = await page("state=needs-user&show=nowallet&atab=balances");
+        await tick();
+        expect(doc.querySelector("#acct tr[data-token]")).not.toBeNull();
+        expect(doc.querySelector("#readwallet")).toBeNull();
+        expect(doc.querySelector("#toast")).toBeNull();
+        await act(async () => root?.unmount());
+        // ONCE: loaded again the page asks nothing, so a press is again the wallet's first asking.
+        doc = await page("state=needs-user&show=nowallet&atab=balances");
+        await tick();
+        await show(doc);
+        expect(under(doc).map((b) => b.textContent)).toEqual(["Open wallet"]);
+        // A VISIT FOR A PAYMENT is no reason to ask for the read: back from it the page asks nothing.
+        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
+        await type(doc.querySelector("#d-amt") as HTMLInputElement, "5");
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await tick();
+        await act(async () => (doc.querySelector("#dmsg button") as HTMLButtonElement).click());
+        await act(async () => root?.unmount());
+        doc = await page("state=needs-user&show=nowallet&atab=balances");
+        await tick();
+        expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
+        await show(doc);
+        expect(under(doc).map((b) => b.textContent)).toEqual(["Open wallet"]);
+    });
     it("a history that could not be read is marked Not available with the one way to ask again, and why is behind Details; an answer with no rows says none", async () => {
         const { UNREAD_WORDS } = await import("./hooks-dummy");
         let doc = await page("show=unread&atab=history");

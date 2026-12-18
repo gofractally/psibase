@@ -220,8 +220,9 @@ export type Permission = { read: boolean; deposit: boolean };
 /**
  * APPLIED: in a block. REFUSED: `refused` is the service's or the wallet's text. NEEDS_USER: the wallet must ask the
  * person first, on a page of its own: `refused` is the wallet's own sentence, shown beside ONE button whose press
- * hands `ask` to `open_wallet`; back on this page the person sends the intent again. (In Home's frame the wallet's
- * page is shown over this one and the intent simply waits: no NEEDS_USER is seen there.)
+ * hands `ask` to `open_wallet`; back on this page the person sends the intent again (a payment is never sent by a
+ * page load), and the read alone is asked again by the page itself, once (view.ts `keepRead`). (In Home's frame the
+ * wallet's page is shown over this one and the intent simply waits: no NEEDS_USER is seen there.)
  */
 export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; ask: string | null };
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;

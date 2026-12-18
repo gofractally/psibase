@@ -230,7 +230,7 @@ function Positions(props: { positions: Position[]; marginBalances: MarginBalance
 
 // --------------------------------------------------------------- balances
 function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] }) {
-    const page = usePage(), { hooks, features } = page; // prettier-ignore
+    const page = usePage(), { features } = page; // prettier-ignore
     const unread = props.balances.some((b) => b.wallet === null);
     if (!props.balances.length) {
         return (
@@ -243,7 +243,7 @@ function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] 
         <>
             {unread && (
                 <div className="toolbar">
-                    <button className="mini" id="readwallet" onClick={() => void page.act(hooks.request_read(), "Wallet shown")}>Show wallet</button>
+                    <button className="mini" id="readwallet" onClick={() => void page.read()}>Show wallet</button>
                 </div>
             )}
             <table>

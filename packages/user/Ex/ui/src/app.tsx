@@ -15,7 +15,7 @@ import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./comp
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
-import { type Page, PageContext, type Pending, type Sheet, takeDraft, words } from "./view";
+import { type Page, PageContext, type Pending, type Sheet, keepRead, takeDraft, takeRead, words } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
@@ -103,6 +103,15 @@ export function App() {
         if (hide.current) clearTimeout(hide.current);
         hide.current = setTimeout(() => setToast(null), ask ? 8000 : 2200);
     }, []);
+    // Back from the wallet's page, where the person went to let this app read: asked again, once, by the page (the
+    // dock's rule for an app at its own address). Nothing is said of the answer: the figures show, or "Show wallet" stays.
+    const readAsk = useRef<string | null>(null);
+    const [again, setAgain] = useState(takeRead);
+    useEffect(() => {
+        if (!again || !user) return;
+        setAgain(false);
+        void hooks.request_read().catch(() => undefined);
+    }, [again, user]);
     const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before)).then(rowsOf)), []);
 
     const page = useMemo<Page>(
@@ -124,6 +133,15 @@ export function App() {
             async act(intent: Promise<Receipt>, done: string) {
                 return (await this.send(intent, done)).refused;
             },
+            async read() {
+                const answer = await this.send(hooks.request_read(), "Wallet shown");
+                readAsk.current = answer.ask;
+                return answer;
+            },
+            wallet(ask: string) {
+                if (ask === readAsk.current) keepRead();
+                hooks.open_wallet(ask);
+            },
             go(m: MarketId) {
                 setMarketId(m);
                 setMarkedId(null);
@@ -137,7 +155,7 @@ export function App() {
     const toasted = toast && (
         <div id="toast" role="status" key={toast.n}>
             {toast.text}
-            {toast.ask && <> <button type="button" className="mini" onClick={() => hooks.open_wallet(toast.ask!)}>Open wallet</button></>}
+            {toast.ask && <> <button type="button" className="mini" onClick={() => page.wallet(toast.ask!)}>Open wallet</button></>}
         </div>
     ); // prettier-ignore
     // (No answer yet: nothing is said of the markets.)

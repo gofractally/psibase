@@ -20,6 +20,10 @@ export type Page = {
     act(intent: Promise<Receipt>, done: string): Promise<string | null>;
     /** The same, and with the words the wallet's page to open when the wallet must ask first (`ask`); the intent is then sent again. */
     send(intent: Promise<Receipt>, done: string): Promise<{ refused: string | null; ask: string | null }>;
+    /** The wallet is asked to let this app read the balances: `send`, which says "Wallet shown". */
+    read(): Promise<{ refused: string | null; ask: string | null }>;
+    /** The person pressed "Open wallet": `ask` is what the receipt carried. A read is asked again when the page is loaded again. */
+    wallet(ask: string): void;
     /** The market shown is changed. */
     go(market: MarketId): void;
     /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */
@@ -55,6 +59,28 @@ export const takeDraft = (): Sheet | null => {
         return sheet && sheet.kind === "fund" && (sheet.what === "deposit" || sheet.what === "withdraw") && Number.isInteger(sheet.token) && (sheet.amount === undefined || typeof sheet.amount === "string") ? sheet : null;
     } catch {
         return null;
+    }
+};
+/**
+ * THE READ, ASKED AGAIN WHEN THE PAGE LOADS AGAIN (Supervisor/DOCK-APPS.md 5). At the app's own address the person
+ * goes to the wallet's page to let this app read; back, this page is loaded anew and asks once more by itself.
+ * Marked for this tab only, when they press "Open wallet" for the read, and taken once.
+ */
+const READ = "ex.read";
+export const keepRead = (): void => {
+    try {
+        sessionStorage.setItem(READ, "1");
+    } catch {
+        // (no storage: the person presses "Show wallet" again)
+    }
+};
+export const takeRead = (): boolean => {
+    try {
+        const kept = sessionStorage.getItem(READ) !== null;
+        sessionStorage.removeItem(READ);
+        return kept;
+    } catch {
+        return false;
     }
 };
 export const PageContext = createContext<Page | null>(null);

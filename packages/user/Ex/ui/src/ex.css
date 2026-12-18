@@ -234,7 +234,7 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #app[data-ntab=book]>.panel:not(#strip):not(#book),
   #app[data-ntab=trades]>.panel:not(#strip):not(#trades),
   #app[data-ntab=order]>.panel:not(#strip):not(#form),
-  #app[data-ntab=account]>.panel:not(#strip):not(#account){display:none}
+  #app[data-ntab=account]>.panel:not(#strip):not(#account):not(#details){display:none}
   #chart{height:440px}
   #book{height:auto} #bookrows{overflow:visible} .side{overflow:visible}
   .lv{min-height:44px;font-size:15px} .tr{min-height:32px;font-size:14px}

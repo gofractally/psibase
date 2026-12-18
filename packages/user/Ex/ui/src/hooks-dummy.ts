@@ -203,7 +203,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let nextTx = 1;
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
     const asked = { history: [] as string[] };
+    // (The person sent to the wallet's page for the read is taken to have allowed it there: the page loaded again
+    // in this tab finds it allowed, once. `open_wallet` below.)
+    const ALLOWED = "ex.mock.read";
     let reads = show !== "nowallet", readAsked = false; // prettier-ignore
+    try {
+        readAsked = sessionStorage.getItem(ALLOWED) !== null;
+        sessionStorage.removeItem(ALLOWED);
+    } catch {
+        // (no storage)
+    }
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
     const add = (map: Map<TokenId, bigint>, id: TokenId, v: bigint) => {
@@ -787,7 +796,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
         // ---------------------------------------------- plugin.schema: intents
         // (No wallet to go to here: what was asked is taken as allowed, and the intent sent again is applied.)
-        open_wallet: () => undefined,
+        open_wallet: (ask) => {
+            if (!ask.endsWith("&read")) return;
+            try {
+                sessionStorage.setItem(ALLOWED, "1");
+            } catch {
+                // (no storage)
+            }
+        },
         // (`show=nowallet`: the wallet has not let this app read yet; with `needsUser` it names its page first, once.)
         request_read: () => {
             if (!reads && options.needsUser && !readAsked) {
