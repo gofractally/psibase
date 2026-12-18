@@ -12,11 +12,10 @@ use crate::{
     self as psibase, account, actions::login_action, create_boot_transactions, fetch_packages,
     services, status_key, tester_raw, AccountNumber, Action, ActionFormatter, BlockTime, Caller,
     Checksum256, CodeByHashRow, CodeRow, DbId, DirectoryRegistry, Error, EssentialServices,
-    HostConfigRow, HttpBody, HttpHeader, HttpReply, HttpRequest, InnerTraceEnum, JointRegistry,
-    KvHandle, KvMode, PackageOpFull, PackageRegistry, RunMode, SchemaFetcher, SchemaMap, Seconds,
-    SequenceMemory, ServiceSchema, ServiceWrapper, SignedTransaction, StatusRow, Table,
-    TableRecord, Tapos, TimePointSec, TimePointUSec, Transaction, TransactionBuilder,
-    TransactionTrace,
+    HostConfigRow, HttpBody, HttpHeader, HttpReply, HttpRequest, JointRegistry, KvHandle, KvMode,
+    PackageOpFull, PackageRegistry, RunMode, SchemaFetcher, SchemaMap, Seconds, SequenceMemory,
+    ServiceSchema, ServiceWrapper, SignedTransaction, StatusRow, Table, TableRecord, Tapos,
+    TimePointSec, Transaction, TransactionBuilder, TransactionTrace,
 };
 #[cfg(target_family = "wasm")]
 use crate::{MicroSeconds, PackageList};
@@ -54,7 +53,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::{marker::PhantomData, ptr::null_mut};
+use std::ptr::null_mut;
 
 /// Execute a shell command
 ///

@@ -1,5 +1,3 @@
-use crate as psibase;
-
 #[derive(
     Debug,
     Clone,

@@ -1,4 +1,4 @@
-use crate::{self as psibase, AccountNumber};
+use crate::AccountNumber;
 
 /// Identify a service and method
 ///

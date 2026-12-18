@@ -14,18 +14,17 @@ use psibase::services::{
     accounts, auth_delegate, packages, sites, staged_tx, transact, x_packages,
 };
 use psibase::{
-    account, apply_proxy, as_json, compress_content, create_boot_transactions, fetch_packages,
-    get_installed_manifest, get_local_manifest, get_manifest, get_package_sources, get_schemas,
-    login_action, new_account_action, new_account_key_action, new_account_owned_action,
-    preapprove_action, push_at_head, push_transaction_optimistic, reg_server,
-    set_auth_service_action, set_code_action, set_key_action, set_owner_action, sign_transaction,
-    AccountNumber, Action, ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl,
-    DirectoryRegistry, EssentialServices, FileSetRegistry, FilteredRegistry, HTTPRegistry,
-    HttpSchemaFetcher, JointRegistry, LocalPackageInfo, Meta, NullSchemaFetcher, PackageDataFile,
-    PackageList, PackageOp, PackageOpFull, PackageOrigin, PackagePreference, PackageRef,
-    PackageRegistry, PackagedService, PrettyAction, ReplayMode, SchemaFetcher, SchemaMap,
-    ServiceInfo, ServiceWrapper, StagedUpload, Tapos, TimePointSec, TraceFormat, Transaction,
-    TransactionBuilder, TransactionTrace, Version,
+    account, apply_proxy, as_json, compress_content, fetch_packages, get_installed_manifest,
+    get_local_manifest, get_manifest, get_package_sources, get_schemas, login_action,
+    new_account_action, new_account_key_action, new_account_owned_action, preapprove_action,
+    push_at_head, push_transaction_optimistic, reg_server, set_auth_service_action,
+    set_code_action, set_key_action, set_owner_action, sign_transaction, AccountNumber, Action,
+    ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl, DirectoryRegistry, EssentialServices,
+    FileSetRegistry, FilteredRegistry, HTTPRegistry, HttpSchemaFetcher, JointRegistry,
+    LocalPackageInfo, Meta, NullSchemaFetcher, PackageDataFile, PackageList, PackageOp,
+    PackageOpFull, PackageOrigin, PackagePreference, PackageRef, PackageRegistry, PackagedService,
+    PrettyAction, ReplayMode, SchemaFetcher, SchemaMap, ServiceInfo, ServiceWrapper, StagedUpload,
+    Tapos, TimePointSec, TraceFormat, Transaction, TransactionBuilder, TransactionTrace, Version,
 };
 use regex::Regex;
 use reqwest::Url;
@@ -1768,7 +1767,6 @@ struct LocalFolder {
 }
 
 fn local_folder(args: &FilesArgs) -> Result<LocalFolder, anyhow::Error> {
-    use psibase::app_folder::{AppManifest, APP_MANIFEST};
     let Some(given) = &args.dir else {
         return Err(anyhow!("say which directory of this computer"));
     };
@@ -2260,7 +2258,7 @@ async fn local_app_folder(
 }
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
-    use psibase::app_folder::{code_account, deploy_actions, CodeState, APP_MANIFEST};
+    use psibase::app_folder::{code_account, CodeState, APP_MANIFEST};
     let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let account = args.sender;
