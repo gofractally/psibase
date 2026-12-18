@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, makeAccountWays, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -160,7 +160,7 @@ const storeKnown = new Map<string, App>();
 /** The accounts the store was asked about by name, for an address that names an app outside the dock (`show`). */
 const storeAskedOf = new Set<string>();
 /** The requests that wait for the store's answer about an app it was asked of by name (arrive.ts `askedOnce`): the newest per app. */
-const storeAsking = askedOnce<{ path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] }>();
+const storeAsking = askedOnce<{ path: string | undefined; push: boolean; how?: Carried["how"] } & AskedFrom>();
 /** The app in front; undefined: the desktop. */
 let active: string | undefined;
 /** Whether `app` is one of this network's apps the dock lists. The dock frames no other account's site, whatever its address names. */
@@ -698,16 +698,16 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         // WHETHER THE STORE LISTS IT is asked of the store's own plugin, about that one account, once.
         // (A SECOND REQUEST WHILE THE ANSWER IS ON ITS WAY takes the first one's place and waits with it: it is not
         // taken for "the store does not list it". arrive.ts `askedOnce`.)
-        if (!storeKnown.has(app) && carry && storeAsking.waits(app)) return void storeAsking.want(app, { path, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) });
+        if (!storeKnown.has(app) && carry && storeAsking.waits(app)) return void storeAsking.want(app, { path, push, ...askedFrom({ asker, how }, active), ...(how ? { how } : {}) });
         if (!storeKnown.has(app) && carry && !storeAskedOf.has(app)) {
             storeAskedOf.add(app);
-            storeAsking.want(app, { path, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) });
+            storeAsking.want(app, { path, push, ...askedFrom({ asker, how }, active), ...(how ? { how } : {}) });
             const as = who;
             const again = () => {
                 if (who !== as) return;
                 const wanted = storeAsking.take(app);
-                // (Only if the person is still where they asked from: the asking app in front, or no app.)
-                if (wanted && (wanted.asker ? active === wanted.asker : !active)) show(app, wanted.path, wanted.push, wanted.asker, wanted.how);
+                // (Only if the person is still where they asked from: arrive.ts `stillWhereAsked`.)
+                if (wanted && stillWhereAsked(wanted, active)) show(app, wanted.path, wanted.push, wanted.asker, wanted.how);
             };
             // THE STORE'S ANSWER, which may be "not listed". WHERE IT COULD NOT BE ASKED (the channel's session ended
             // under the question; no answer) that is NOT "the store does not list it": it is asked again, a few times
@@ -728,7 +728,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
                 }
                 storeAskedOf.delete(app);
                 const wanted = storeAsking.take(app);
-                if (!wanted || !(wanted.asker ? active === wanted.asker : !active)) return;
+                if (!wanted || !stillWhereAsked(wanted, active)) return;
                 carried = undefined;
                 stray = { app, path: wanted.path ?? "/", kind: "unasked" };
                 active = undefined;

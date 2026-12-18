@@ -105,7 +105,7 @@ export const SPEC: SpecRow[] = [
     {
         id: "profile.access.self",
         screen: "Profile",
-        item: "\"You can act as this account because you are signed in as it\"",
+        item: "\"Signed in\"",
         class: "a",
         where: "",
         needs: "",
@@ -115,7 +115,7 @@ export const SPEC: SpecRow[] = [
     {
         id: "profile.access.other",
         screen: "Profile",
-        item: "\"You can act as this account because you own it / manage it / are one of its owners / one of its managers\"",
+        item: "\"Your passkey\" / \"Owner · Manager\" / \"Owner\" / \"Manager\" / \"One of its owners\" / \"One of its managers\" / \"View only\"",
         class: "c",
         where: SLOTS,
         needs: "The two slots and a query of them. Until then only what the roles registry knows can be said: accounts plugin -> roles `roles_of` (class b).",
