@@ -1304,6 +1304,60 @@ TEST_CASE("auth-sig: the active key cannot reach a control action of an account 
    }
 }
 
+// The same account in the other arrangement: app has keys of its own at its
+// MANAGER, auth-sig, for what it does every day, and its OWNER is auth-delg,
+// where alice owns it. WHO OWNS app is then a setting app has with its
+// owner's service. The manager's yes is not enough for it (the guard), and
+// the owner's yes is alice's owner key's to give: an action an account
+// sends to the service in its OWNER slot is its owner's, as one it sends to
+// its manager is.
+// (Read of the level design for gofractally/psibase#2613, point 1: the
+// first two checks of the last section fail at c08a564fdc. The transaction
+// service tells an action's level by the manager alone, so auth-sig, asked
+// about alice with this action, answers for her active key.)
+TEST_CASE("auth-sig: the active key cannot change who owns an account it owns through auth-delg "
+          "as the account's owner")
+{
+   Fixture f;
+   Key     appOwner, appActive;
+   auto    app = AccountNumber{"ownedapp"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<Accounts>     asApp{app, Accounts::service};
+   transactor<AuthService>  sigApp{app, AuthService::service};
+   transactor<AuthDelegate> delg{app, AuthDelegate::service};
+   // With alice's owner key: keys of app's own at auth-sig, auth-delg into
+   // the owner slot, auth-sig into the manager slot.
+   REQUIRE(f.push(sigApp.setKeys(appOwner.spec(1), appActive.spec(2)), f.owner).succeeded());
+   REQUIRE(f.push(asApp.setOwner(AuthDelegate::service), f.owner).succeeded());
+   REQUIRE(f.push(asApp.setManager(AuthService::service), f.owner).succeeded());
+   REQUIRE(f.t.from(f.other).to<Accounts>().getAuthOf(app).returnVal() == AuthService::service);
+   REQUIRE(f.t.from(f.other).to<Accounts>().getOwnerOf(app).returnVal() == AuthDelegate::service);
+
+   auto rehome     = delg.setOwner(f.other);
+   auto ownerOfApp = [&]
+   { return f.t.from(f.other).to<AuthDelegate>().getOwner(app).returnVal(); };
+   REQUIRE(ownerOfApp() == f.alice);
+
+   SECTION("app's own keys run its everyday actions and do not change who owns it")
+   {
+      CHECK(f.push(f.nop(app), appActive).succeeded());
+      for (const Key* key : {&appActive, &appOwner})
+         CHECK(f.push(rehome, *key).failed("this action needs the authority of the owner of"));
+      CHECK(ownerOfApp() == f.alice);
+   }
+   SECTION("who owns it, after the manager's no: the owning account's owner key, not its "
+           "active key")
+   {
+      CHECK(f.push(rehome, f.active).failed(denied));
+      CHECK(ownerOfApp() == f.alice);
+      CHECK(f.push(rehome, f.owner).succeeded());
+      CHECK(ownerOfApp() == f.other);
+   }
+}
+
 TEST_CASE("auth-sig: the active key cannot reach a control action through another route")
 {
    Fixture f;

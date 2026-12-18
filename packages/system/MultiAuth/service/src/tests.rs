@@ -524,6 +524,82 @@ fn an_action_sent_to_another_manager_needs_the_control_approvals(
     Ok(())
 }
 
+// FAULT: where this service is an account's OWNER beside another manager,
+// the record the account has here is changed by a member at its LOWER
+// level. The record is a setting the account has with its owner's service:
+// an action an account sends to the service in its owner slot is its
+// owner's, as one it sends to its manager is, and each member's yes to it
+// is that member's owner's to give (gofractally/psibase#2593).
+// (Read of the level design for gofractally/psibase#2613, point 1: the
+// line marked RED fails at c08a564fdc. The transaction service tells an
+// action's level by the manager alone, so a member on auth-sig, asked
+// about itself with this action, answers for its active key.)
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_record_of_an_account_this_service_owns_needs_its_members_owner_keys(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    // alice has an owner key and another, active key.
+    let (owner, active) = (key(61), key(62));
+    let spec = |key: &SigningKey| auth_sig::KeySpec::of(public(key).into());
+    chain.new_account(ALICE).unwrap();
+    ok(push(
+        &chain,
+        vec![
+            auth_sig::Wrapper::pack_from(ALICE).setKeys(spec(&owner), spec(&active)),
+            accounts::Wrapper::pack_from(ALICE).setManager(auth_sig::SERVICE),
+        ],
+        &[],
+    ));
+    open_account(&chain, BOB);
+    open_account(&chain, ASKER);
+    // The account has a key of its own at its manager, auth-sig. Its owner
+    // is this service: alice alone, to send and for control.
+    let own = key(63);
+    let held = account!("ownedbyteam");
+    keyed_account(&chain, held, &own);
+    let record_with = |who: AccountNumber, public: bool| {
+        set_record(held, vec![member(who, APPROVE)], 1, 1, public)
+    };
+    ok(push(
+        &chain,
+        vec![
+            record_with(ALICE, false),
+            accounts::Wrapper::pack_from(held).setOwner(Wrapper::SERVICE),
+        ],
+        &[&own],
+    ));
+    assert_eq!(
+        accounts::Wrapper::push(&chain).getAuthOf(held).get()?,
+        auth_sig::SERVICE
+    );
+    assert_eq!(
+        accounts::Wrapper::push(&chain).getOwnerRow(held).get()?,
+        Some(Wrapper::SERVICE)
+    );
+    let members_of = || -> Vec<Option<AccountNumber>> {
+        let record = record_of(&chain, held).unwrap();
+        record.members.iter().map(|member| member.account).collect()
+    };
+
+    // The manager's yes is not the owner's: the account's own key does not
+    // change the record.
+    refused(
+        push(&chain, vec![record_with(BOB, false)], &[&own]),
+        "this action needs the authority of the owner of",
+    );
+    // alice's owner key does.
+    ok(push(&chain, vec![record_with(ALICE, true)], &[&owner]));
+    assert!(record_of(&chain, held).unwrap().public);
+    assert_eq!(members_of(), [Some(ALICE)]);
+    // Her active key does not hand the account to bob. RED at c08a564fdc.
+    refused(
+        push(&chain, vec![record_with(BOB, false)], &[&active]),
+        &no_authority(held),
+    );
+    assert_eq!(members_of(), [Some(ALICE)]);
+    Ok(())
+}
+
 // FAULT: the account's code, which speaks for the account, is set at
 // `needed`; or the record is changed with the manager's authority where
 // this service is the account's owner (gofractally/psibase#2593).
