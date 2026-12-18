@@ -1,9 +1,29 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import vectors from "../../../../../doc/consensus/vectors/account-names.json";
 import { accountResolver } from "../../../../shared-ui/lib/account-resolver";
 import { accountName, accountNumber, accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 
 describe("AccountNumber", () => {
+    // The rows every coder reads (written by rust/psibase_names; the C++ and Python readers check the same file).
+    // THE FAULT this keeps out: this coder giving another number than the node's for some class of name.
+    it("agrees with the shared vector file: names, numbers with no spelling, and refused texts", () => {
+        expect(vectors.names.length).toBeGreaterThan(400);
+        for (const row of vectors.names) {
+            const id = BigInt(row.number);
+            expect(accountNumberFromString(row.name), row.name).toBe(id);
+            expect(accountName(id), row.name).toBe(row.text);
+            expect(accountNumberFromString(row.text), row.text).toBe(id);
+            expect(id >> 63n === 1n, row.name).toBe(row.hashed);
+            if (!row.name.includes("+")) expect(accountNumber(row.name), row.name).toBe(id);
+        }
+        for (const row of vectors.numbers) {
+            expect(accountName(BigInt(row.number)), row.hex).toBe(row.text);
+            expect(accountNumberFromString(row.text), row.text).toBe(BigInt(row.number));
+        }
+        for (const text of vectors.refused) expect(accountNumberFromString(text), JSON.stringify(text)).toBe(0n);
+    });
+
     it("shares the arithmetic and raw SeaHash wire vectors, through all 255 subaccounts", () => {
         const cases: [string, bigint][] = [
             ["0", 0x73f0000000000000n],
