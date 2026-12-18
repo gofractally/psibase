@@ -801,6 +801,116 @@ fn what_a_slice_cannot_split_goes_one_share_each_to_the_oldest() {
     );
 }
 
+/// timeless-2: the two `timeless-2-…-apart` vectors as the model answers
+/// them under `faults`, with the times and C1's own events (7, 8) taken
+/// out: the first step whose result, refusal, transfers or other events
+/// differ, if any.
+fn apart(faults: Faults) -> Option<usize> {
+    fn strip(v: &mut serde_json::Value) {
+        use serde_json::Value;
+        match v {
+            Value::Object(o) => {
+                o.remove("time");
+                o.remove("queries");
+                match o.get("name").and_then(Value::as_str) {
+                    // (market, side, base, quote, fee, poolBase, levels, px, time, seq)
+                    Some("traded") => drop(o["fields"].as_array_mut().unwrap().remove(8)),
+                    // (market, X, Y, T, FX, FY, time)
+                    Some("poolChanged") => drop(o["fields"].as_array_mut().unwrap().remove(6)),
+                    _ => {}
+                }
+                o.values_mut().for_each(strip);
+            }
+            Value::Array(a) => {
+                a.retain(|e| !matches!(e["name"].as_str(), Some("clockChanged" | "debtChanged")));
+                a.iter_mut().for_each(strip);
+            }
+            _ => {}
+        }
+    }
+    let play = |name: &str| {
+        let mut v = vector::write(&file(name), faults).unwrap_or_else(|t| panic!("{name}: {t}"));
+        strip(&mut v);
+        v["steps"].as_array().unwrap().clone()
+    };
+    let (a, b) = (
+        play("timeless-2-a-second-apart"),
+        play("timeless-2-five-years-apart"),
+    );
+    assert_eq!(a.len(), b.len());
+    (0..a.len()).find(|i| a[*i] != b[*i])
+}
+
+/// T0 for stage 2: with margin, the band, borrowing, covers and the queue
+/// open, the same steps a second and five years apart differ only by what
+/// C1 does.
+#[test]
+fn nothing_but_the_clock_depends_on_the_time() {
+    assert_eq!(apart(Faults::NONE), None);
+    // No vanity: a fill that depends on the block time (planted: levels are
+    // hidden from the year 2033 on) parts the two at carol's last sale.
+    assert_eq!(apart(Faults::one(Fault::TimeMatters)), Some(18));
+}
+
+/// shares-2: `shares-2-on-share-token` and `shares-2-on-plain-token` as the
+/// model answers them under `faults`, with the token numbers taken out
+/// (the base of market 2 is token 3 in one and 5 in the other): the first
+/// step whose result, refusal, transfers or events differ, if any.
+fn twins(faults: Faults) -> Option<usize> {
+    fn strip(v: &mut serde_json::Value) {
+        use serde_json::Value;
+        match v {
+            Value::Object(o) => {
+                o.remove("queries");
+                if o.contains_key("from") {
+                    o.remove("token");
+                }
+                let names_a_token = matches!(
+                    o.get("name").and_then(Value::as_str),
+                    Some("debtChanged" | "covered" | "lossBooked")
+                );
+                if names_a_token && o["fields"][1] != 2 {
+                    // (market, token, ...): the base, whatever its number.
+                    o["fields"][1] = Value::from("base");
+                }
+                o.values_mut().for_each(strip);
+            }
+            Value::Array(a) => {
+                // Event 0 names the three tokens of a market.
+                a.retain(|e| e["name"].as_str() != Some("marketCreated"));
+                a.iter_mut().for_each(strip);
+            }
+            _ => {}
+        }
+    }
+    let play = |name: &str| {
+        let mut v = vector::write(&file(name), faults).unwrap_or_else(|t| panic!("{name}: {t}"));
+        strip(&mut v);
+        v["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["expect"].clone())
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (
+        play("shares-2-on-share-token"),
+        play("shares-2-on-plain-token"),
+    );
+    assert_eq!(a.len(), b.len());
+    (0..a.len()).find(|i| a[*i] != b[*i])
+}
+
+/// D 1.11 for stage 2: a market on a share token is a market like any
+/// other, through a borrow, a cover step, the queue and a `payBack`.
+#[test]
+fn a_market_on_a_share_token_is_a_market() {
+    assert_eq!(twins(Faults::NONE), None);
+    // No vanity: a test of what a token is (planted: no borrowing on a share
+    // token's market) parts the twins at bob's margin take.
+    assert_eq!(twins(Faults::one(Fault::ShareTokenNotLent)), Some(6));
+}
+
 fn check_invariants_of(m: &Model) -> Result<(), String> {
     ex_model::check::check_state(m)
 }

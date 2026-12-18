@@ -1602,3 +1602,62 @@ counted; `toSpot` repays the counted deposit first, then moves.
 
 After this piece: `ex-vec check` 156 vectors, 0 failed; `ex-vec faults` 134 caught, 0 still
 passing, 10 with no family, 1 waits; suite (logged) 102 tests pass, 124.4 s.
+
+### The vector families run 3 left
+
+Eleven vectors, each with a planted fault that turns it red; no vector that existed changed.
+
+| vector | what it holds | how |
+|---|---|---|
+| `cover-step-levels` | K4's bound on levels: a cover step takes from at most `cover_levels_max` levels and ends there even if its target is not raised | `coverLevelsMax` 1: the step takes ONE resting bid and stops with 65,523,847 raised of a target of about 200,000,000; the next step starts where it ended |
+| `cover-penalty-capped` | K5's cap: the penalty is never more than the collateral left | penalty 30%, a step of the whole debt: 5,301,861 base sold, the penalty is the 1,556,167 left (three tenths would be 1,590,558); the debt is paid, nothing is lost, the borrower holds 0 base |
+| `line-weakest-order` | the weakest index is by collateral per debt SHARE | rate 100% a year, 30 days charged at once: a later borrower with 4% less collateral per atom BORROWED is not the weakest, because the first one's debt grew 8% |
+| `timeless-2-a-second-apart`, `timeless-2-five-years-apart` | nothing but the clock's own events depends on the time | the same 21 steps a second apart and five years apart, on a market with everything of this build open, nothing owed, nobody leaving; `hand2::nothing_but_the_clock_depends_on_the_time` compares the two as the model answers them |
+| `timeless-2-untouched` | nothing of a market changes without an action that names it | two markets; two days of actions in market 1 move no figure of market 2, where a position owes and a leaver waits; one `poke` then applies the gap, bounded as C1 says |
+| `shares-2-on-share-token`, `shares-2-on-plain-token` | stage 2 has no test of what a token is | ONE script (a long, a fall, a cover step, a leaver paid by the queue, a `payBack`) on a market whose base is market 1's share token and on a twin whose base is a plain token of the same precision; `hand2::a_market_on_a_share_token_is_a_market` compares them step by step |
+| `rounding-2-wide-line` | the line needs more than 128 bits | a pool of 50,000,000,000 / 5,000,000,000,000: the line's product is about 2^135; 959,553,420 may be taken back, 959,553,421 is `over the margin limit` |
+| `rounding-2-one-atom` | debts and repayments of one atom | see below |
+| `rounding-2-precision` | precisions 0 and 8 | one base atom is one whole unit; the boundary is 388 / 389 atoms |
+
+**What the one-atom vector found (M2, not decided).** A repayment burns
+`floor(amount * shares / owed)` debt shares and lowers what is lent by what those shares are
+worth, rounded down; the atoms of rounding go to the pot. With a debt of an atom or two that
+can be ALL of the repayment: carol owes 2 atoms on 1 share-worth each of a little under one
+atom, repays 1, and still owes 2; her atom is in the pot. The repayment of 109 before it
+lowered what is lent by 108. Nobody but the payer loses, and only an atom a repayment; a
+person repaying what `debt(t)` says always clears the debt. The question written at M2 in
+`actions-2.md`: is a repayment that would lower the debt by nothing refused (`nothing
+repaid`), or left as it is? The model leaves it as the text has it.
+
+**What is not written, and why.**
+
+- `line`'s "nothing is inside when the reserve is gone" (`z <= 0`) has no vector of its own:
+  it is held by the crate's `nothing_is_inside_a_line_with_no_reserve_left` and by
+  `adv::the_reserve_against_what_is_lent`.
+- `timeless-2`'s "a notice's end applied by a sweep" waits for the notices (2e).
+- `shares-2` is one script with a twin, not every family replayed on a share token.
+- `rounding-2`: the family table says precision 18; Tokens allows at most 8, so 18 cannot be
+  played. The largest `u64` amounts of stage 2's own figures (a debt, a reserve near 2^64) are
+  not written: stage 1's `rounding-u64-max` holds the trade's. C6's product belongs to 2e.
+
+**Fault -> red** (what this piece added):
+
+| planted fault | red in |
+|---|---|
+| `CoverLevelsUnbounded` (a cover step takes from more than `cover_levels_max` levels) | vector `cover-step-levels` |
+| `PenaltyUncapped` (the penalty not capped by what is left of the collateral) | vector `cover-penalty-capped` and 2 more |
+| `WeakestByBorrowed` (the weakest chosen by collateral over the atoms borrowed, so interest before a later borrow is not counted) | vector `line-weakest-order` |
+| `ClockSweep` (an action steps the clock of every market) | vector `timeless-2-untouched` and 15 more |
+| `TimeMatters` (a fill that depends on the block time; a fault of stage 1) | `hand2::nothing_but_the_clock_depends_on_the_time`: the two files part at step 18 |
+| `ShareTokenNotLent` (a market on a share token refuses borrowing) | vector `shares-2-on-share-token`; `hand2::a_market_on_a_share_token_is_a_market`: the twins part at step 6 |
+| `LineProduct128` (the line's two sides kept to their low 128 bits) | vector `rounding-2-wide-line` |
+| `RepayBurnRoundsUp` (a repayment burns debt shares rounded up) | vector `rounding-2-one-atom` and 20 more |
+
+`rounding-2-precision` has no fault of its own. Replayed alone it is red under 19 of the
+planted faults (among them `ToSpotByCreation`, which moves its boundary, and
+`PoolBuyRoundsDown`, the pool's price of a buy rounded down), each of which another vector
+holds too: it adds a place (precisions 0 and 8), not a promise. No fault of the `line` family
+turns it red.
+
+After this piece: `ex-vec check` 167 vectors, 0 failed; `ex-vec faults` 141 caught, 0 still
+passing, 10 with no family, 1 waits; suite (logged) 104 tests pass, 111.6 s.

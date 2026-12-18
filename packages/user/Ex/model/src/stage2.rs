@@ -195,6 +195,9 @@ pub struct State {
     /// borrow that made it owe: for the planted fault that covers the oldest.
     pub owing: BTreeMap<(String, u32), u64>,
     pub borrows: u64,
+    /// (Model only; kept only under the planted fault `WeakestByBorrowed`.)
+    /// The atoms each position borrowed, by token place.
+    pub borrowed: BTreeMap<(String, u32), [u64; 2]>,
     /// (Model only; not the contract.) The candidate's switch, and, kept
     /// only under `Opening`, each market's average as its last clock step
     /// left it.
@@ -242,6 +245,7 @@ impl State {
             lend: BTreeMap::new(),
             lend_orders: BTreeMap::new(),
             owing: BTreeMap::new(),
+            borrowed: BTreeMap::new(),
             borrows: 0,
             cover_worst: CoverWorst::Off,
             opening: BTreeMap::new(),
@@ -265,7 +269,15 @@ impl State {
         self.positions
             .iter()
             .filter(|((a, mk), p)| *mk == market && p.ds[t] > 0 && Some(a.as_str()) != skip)
-            .min_by_key(|((a, _), p)| (crate::debt::rkey(p.held[1 - t], p.ds[t]), a.clone()))
+            .min_by_key(|((a, mk), p)| {
+                // PLANTED (WeakestByBorrowed): the atoms borrowed stand for the shares.
+                let shares = self
+                    .borrowed
+                    .get(&(a.to_string(), *mk))
+                    .filter(|b| b[t] > 0)
+                    .map_or(p.ds[t], |b| (b[t] as u128) << 32);
+                (crate::debt::rkey(p.held[1 - t], shares), a.clone())
+            })
             .map(|((a, _), p)| (a, p))
     }
 
@@ -583,6 +595,8 @@ pub struct Scratch {
     pub(crate) take: Option<TakeMore>,
     pub(crate) pool_legs: Vec<PoolLeg>,
     pub(crate) slices: Vec<SliceLeg>,
+    /// (For the planted fault `ClockSweep` only.) The sweep is running.
+    pub(crate) sweeping: bool,
     /// Markets whose clock step advanced the clock, or whose average a cover moved.
     pub(crate) clock: Vec<u32>,
     /// Queue generations touched, in order.
@@ -936,6 +950,15 @@ impl Run {
     pub(crate) fn clock_step(&mut self, mk: u32) -> R<()> {
         let now = self.time;
         let f = self.f();
+        // PLANTED (ClockSweep): every other market's clock is stepped too.
+        if f.has(Fault::ClockSweep) && !self.x2.sweeping {
+            self.x2.sweeping = true;
+            let others: Vec<u32> = self.m.s2.markets.keys().copied().collect();
+            for other in others.into_iter().filter(|o| *o != mk) {
+                self.clock_step(other)?;
+            }
+            self.x2.sweeping = false;
+        }
         let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
         let borrow = self.m.s2.is_open(bit::BORROW) && !f.has(Fault::RateBeforeBorrow);
         let since = self.m.s2.borrow_since;

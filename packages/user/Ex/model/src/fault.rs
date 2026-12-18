@@ -168,7 +168,10 @@ faults! {
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
     EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";
     AverageNotCarried = "cover-step", "the average not moved by the cover";
+    CoverLevelsUnbounded = "cover-step", "a cover step takes from more than cover_levels_max levels";
     RewardFromPool = "cover-penalty", "the reward paid out of the pool's row";
+    PenaltyUncapped = "cover-penalty", "the penalty not capped by what is left of the collateral";
+    WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossFromOwed = "later:loss", "the loss taken from OWED";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
@@ -178,6 +181,11 @@ faults! {
     InterestAfterStep = "interest", "interest charged at the rate after the step";
     InterestWholeGap = "interest", "interest charged for the whole gap, not for at most accrue_max";
     ToSpotByCreation = "m-move", "toSpot tested by the creation test";
+    // Stage 2, run 4: the families `timeless-2`, `shares-2`, `rounding-2`.
+    LineProduct128 = "rounding-2", "a 128-bit product in M3 (both sides of the line kept to their low 128 bits)";
+    RepayBurnRoundsUp = "rounding-2", "a repayment burns debt shares rounded up";
+    ShareTokenNotLent = "shares-2", "a market on a share token refuses borrowing (a test of what a token is)";
+    ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (interest and a queue slice applied by a sweep)";
 }
 
 /// A set of planted faults (the enum has more than 128 of them).

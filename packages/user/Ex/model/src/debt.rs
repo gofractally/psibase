@@ -122,6 +122,8 @@ pub struct Line {
     pub sd: u64,
     /// `FF = maintenance_margin_ppm + fee_ppm + penalty_ppm`.
     pub ff: u64,
+    /// PLANTED (LineProduct128): the test's products are kept to 128 bits.
+    pub narrow: bool,
 }
 
 impl Line {
@@ -148,7 +150,15 @@ impl Line {
             return false;
         }
         let z = w(have - self.sd as u128);
-        w(c).mul(z).mul(z).mul(w(PPM)) >= w(d).mul(self.kr).mul(w(self.ff))
+        let (left, right) = (
+            w(c).mul(z).mul(z).mul(w(PPM)),
+            w(d).mul(self.kr).mul(w(self.ff)),
+        );
+        if self.narrow {
+            let low = |v: W| (v.0[1] as u128) << 64 | v.0[0] as u128;
+            return low(left) >= low(right);
+        }
+        left >= right
     }
 }
 
@@ -192,6 +202,7 @@ impl Model {
             kr: w(rr[0]).mul(w(rr[1])),
             sd: m2.debt[t].sd,
             ff: p.maintenance_margin_ppm as u64 + m.fee_ppm as u64 + p.penalty_ppm as u64,
+            narrow: self.faults.has(Fault::LineProduct128),
         }
     }
 
@@ -425,6 +436,14 @@ impl Run {
         let owes = debt_of(*ds, d.sd, d.ds);
         let burn = if r >= owes {
             *ds
+        } else if f.has(Fault::RepayBurnRoundsUp) {
+            // PLANTED: ceil.
+            w(*ds)
+                .mul(w(r))
+                .div_ceil(w(owes))
+                .to_u128()
+                .expect("under ds")
+                .min(*ds)
         } else {
             w(*ds)
                 .mul(w(r))
@@ -494,6 +513,16 @@ impl Run {
     pub(crate) fn borrow(&mut self, mk: u32, t: usize, p: &mut Position, b: u64) -> R<()> {
         let f = self.f();
         let token = [self.m.markets[&mk].base, self.m.markets[&mk].quote][t];
+        // PLANTED (ShareTokenNotLent): a test of what the market's tokens are.
+        if f.has(Fault::ShareTokenNotLent) {
+            let m = &self.m.markets[&mk];
+            if [m.base, m.quote]
+                .iter()
+                .any(|t| self.m.share_of(*t).is_some())
+            {
+                return no("not lendable");
+            }
+        }
         let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
         // PLANTED (SharesAfterDebt): the shares are worked out after `SD` was raised.
         let sd = if f.has(Fault::SharesAfterDebt) {
@@ -513,6 +542,11 @@ impl Run {
         d.ds = d.ds.checked_add(shares).ok_or("overflow")?;
         d.sd = add(d.sd, b)?;
         p.held[t] = add(p.held[t], b)?;
+        if f.has(Fault::WeakestByBorrowed) {
+            let key = (self.sender.clone(), mk);
+            let was = self.m.s2.borrowed.entry(key).or_default();
+            was[t] = was[t].saturating_add(b);
+        }
         let me = Address::margin(&self.sender, mk);
         self.send(token, Address::pool(mk), me, b, Data::new("borrow", mk))
     }
@@ -1001,7 +1035,12 @@ impl Run {
             &SaleOpts {
                 cover: true,
                 bounded: false,
-                levels: par.cover_levels_max,
+                // PLANTED (CoverLevelsUnbounded): K4's `Lc` not applied.
+                levels: if f.has(Fault::CoverLevelsUnbounded) {
+                    u32::MAX
+                } else {
+                    par.cover_levels_max
+                },
                 limit: None,
                 worst,
             },
@@ -1031,9 +1070,15 @@ impl Run {
         p.held[t] = add(p.held[t], excess)?;
         p.held[c] -= s.sold + s.fee;
         // K5.
-        let penalty = (mul_div_floor(s.sold, par.penalty_ppm as u64, PPM) as u64).min(p.held[c]);
+        let uncapped = mul_div_floor(s.sold, par.penalty_ppm as u64, PPM) as u64;
+        // PLANTED (PenaltyUncapped): more than is left is asked of the margin row.
+        let penalty = if f.has(Fault::PenaltyUncapped) {
+            uncapped
+        } else {
+            uncapped.min(p.held[c])
+        };
         let reward = mul_div_floor(penalty, par.cover_reward_ppm as u64, PPM) as u64;
-        p.held[c] -= penalty;
+        p.held[c] = p.held[c].saturating_sub(penalty);
         // K6: nothing is left that could pay for another atom, and it still owes.
         let (mut dust, mut loss) = (0, 0);
         if p.ds[t] > 0 && (p.held[c] == 0 || s.out_of_collateral) {

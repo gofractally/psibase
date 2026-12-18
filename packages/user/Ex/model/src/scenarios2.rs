@@ -44,7 +44,11 @@ impl V {
     }
     /// `config.params`: the defaults new markets start with.
     fn defaults(mut self, fields: &[(&str, u64)]) -> V {
-        let mut o = serde_json::Map::new();
+        // Added to what an earlier call set (`wide` after a script's own fields).
+        let mut o = match self.v["config"].get("params") {
+            Some(Value::Object(o)) => o.clone(),
+            _ => serde_json::Map::new(),
+        };
         for (name, v) in fields {
             o.insert((*name).into(), json!(v));
         }
@@ -1292,8 +1296,167 @@ fn queue() -> Vec<(String, Value)> {
 
 // ----- all sub-stages --------------------------------------------------------------------
 
+/// The same steps with `gap` seconds between blocks, on a market where
+/// nothing is owed and nobody is leaving: C1 has only the average to move.
+fn timeless2(name: &str, gap: u32) -> (String, Value) {
+    let steps: Vec<(&str, Step)> = vec![
+        ("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000)),
+        ("carol", take(1, BUY, 624_414, p(801), 0)),
+        ("bob", post(1, SELL, 1001, p(801))),
+        ("bob", post(1, BUY, 1000, p(799))),
+        ("dave", limit(1, BUY, 2_000_000, p(802))),
+        ("carol", take(1, SELL, 3_000_000, p(799), 0)),
+        ("dave", open_margin(1, 1)),
+        ("dave", open_margin(1, 2)),
+        ("dave", to_margin(1, 2, 1_000_000_000)),
+        ("dave", take_m(1, BUY, 1_000_000, ANY_BUY, 0)),
+        ("dave", to_spot(1, 1, 500_000)),
+        ("dave", withdraw(1, 2, 1_000)),
+        ("dave", enter(1, 1_000_000, 0, 0)),
+        ("bob", claim(1)),
+        ("bob", claim(2)),
+        ("dave", cancel_all(1)),
+        ("erin", cover(1, 1)),
+        ("dave", pay_back(1, 0, ANY_SELL)),
+        ("carol", take(1, SELL, 3_000_000, p(799), 0)),
+        ("bob", claim(2)),
+        ("bob", cancel(2)),
+    ];
+    let mut v = s2(name, &["T0", "C1", "C2", "9", "9m", "12", "4", "6", "7", "8", "14", "15"], "timeless-2: the same twenty-one steps as the other `timeless-2-…-apart` vector with a different gap between blocks (a second, five years), on a market with margin, the band, borrowing, covers and the queue open, where nothing is owed and nobody is leaving. Results, refusals, transfers and every event but C1's own (8, and 7 when a rate steps) are the same in both; only the times and the average differ (tests/hand2.rs compares the two files as the model answers them). The trades are small enough to stay inside the band whether the average has followed the pool (five years) or not (a second).", DEBT).people();
+    for (i, (who, s)) in steps.into_iter().enumerate() {
+        if i > 0 {
+            v = v.wait(gap);
+        }
+        v = v.step(who, s);
+    }
+    v.done()
+}
+
+/// shares-2: a long, a fall, a cover step, a leaver and a `payBack` in
+/// market 2, whose base is token `base`: market 1's share token (3), or a
+/// plain token of the same precision (5).
+fn shares2(name: &str, base: u32, note: &str) -> (String, Value) {
+    let mut v = s2(
+        name,
+        &[
+            "3", "9m", "12", "14", "15", "18", "18b", "K3", "M3", "M4", "D 1.11",
+        ],
+        note,
+        DEBT,
+    )
+    .usual();
+    if base != 3 {
+        v = v.token(base, 4).fund("alice", base, 1_000_000_000);
+    }
+    v.step("alice", create(base, 2, 500_000_000, 100_000_000_000, 3000))
+        .step("bob", take(2, BUY, 2_000_000, ANY_BUY, 0))
+        .step("bob", open_margin(2, base))
+        .step("bob", open_margin(2, 2))
+        .step("bob", to_margin(2, base, 2_000_000))
+        .step("bob", take_m(2, BUY, 1_000_000, ANY_BUY, 0))
+        .then(|v| {
+            let n = v.most("bob", 1, 3_000_000, |n| to_spot(2, base, n));
+            vec![("bob", to_spot(2, base, n))]
+        })
+        .step("alice", take(2, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("dave", cover(2, 1))
+        .step("alice", exit(2, 100_000_000, (0, 0)))
+        .wait(600)
+        .step("carol", poke(2))
+        .step("alice", claim_exit(2))
+        .step("bob", pay_back(2, 0, ANY_SELL))
+        .done()
+}
+
+/// rounding-2: the numbers at their edges.
+fn rounding2() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        long(
+            s2("rounding-2-wide-line", &["M3", "M4", "12", "N2"], "rounding-2: M3 and M4 (b) need more than 128 bits. A pool of 50,000,000,000 base and 5,000,000,000,000 quote; bob owes the price of 500,000,000 base against 1,500,000,000: `C * z^2 * PPM` is about 2^135. The most collateral he may take back is found by asking the model; one atom more is `over the margin limit`, the amount itself is accepted. (Planted: the two sides of the line kept to their low 128 bits put the boundary elsewhere.)", DEBT)
+                .people()
+                .step("alice", create(1, 2, 50_000_000_000, 5_000_000_000_000, 1000))
+                .step("alice", post(1, SELL, 10_000_000_000, p(801))),
+            "bob",
+            1_000_000_000,
+            500_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 1_500_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
+        })
+        .done(),
+    );
+    out.push(
+        margins(
+            s2("rounding-2-one-atom", &["M2", "C4", "9m", "12", "I7", "21"], "rounding-2: debts and repayments of one atom, as M2's two floors make them. A market with no least debt and a rate of 100% a year that may charge 30 days at once (`minDebtPpm` 0, the three rate figures 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Carol holds 100,000 quote in her margin account and buys 1,000 base from the pool: the 102 atoms she is short are borrowed. Thirty days later she owes 111 (a share is no longer one atom's worth). She repays ONE atom: 110 are owed. She repays 109: the shares burnt are worth a little under 109, `SD` falls by 108 and the atom of rounding goes to the pot; 2 are owed. She repays ONE atom of the 2: half her shares are burnt, they are worth a little under one atom, `SD` falls by 0 and the atom goes to the pot: she still owes 2 (a repayment smaller than the debt can be lost to rounding whole when the debt is an atom or two; actions-2.md, M2, the run 4 line). She repays 2, what `debt(t)` says: her shares go and nothing is owed. Then collateral leaves freely. (Planted: a repayment burns shares rounded up.)", DEBT)
+                .defaults(&[("minDebtPpm", 0), ("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000)])
+                .usual()
+                .step("alice", post(1, SELL, 100_000_000, p(801))),
+            "carol",
+        )
+        .step("carol", to_margin(1, 2, 100_000))
+        .step("carol", take_m(1, BUY, 1_000, ANY_BUY, 0))
+        .wait(2_592_000)
+        .step("carol", to_margin(1, 2, 1))
+        .then(|v| {
+            let m = v.model();
+            let owes = m.debt(1, 1, m.s2.positions[&("carol".to_string(), 1)].ds[1]);
+            vec![("carol", to_margin(1, 2, owes - 1)), ("carol", to_margin(1, 2, 1)), ("carol", to_margin(1, 2, 2)), ("carol", to_spot(1, 1, 1_000))]
+        })
+        .done(),
+    );
+    out.push(
+        margins(
+            s2("rounding-2-precision", &["M3", "M4", "9m", "12", "N5", "N6"], "rounding-2: Tokens' smallest and largest precisions, 0 for the base and 8 for the quote (the contract's family table says 18; Tokens allows at most 8). One whole base unit is one atom, so the pool's base floor is the 2,048 atoms of the least pool. Bob puts 400 base in his margin account and buys 200 more with borrowed quote; the most he may take back is found by asking the model, one atom either side of his line; then he repays all with one deposit.", DEBT)
+                .token(1, 0)
+                .token(2, 8)
+                .fund("alice", 1, 10_000_000_000_000)
+                .fund("alice", 2, 10_000_000_000_000)
+                .fund("bob", 1, 10_000_000_000_000)
+                .fund("bob", 2, 10_000_000_000_000)
+                .step("alice", create(1, 2, 1_000_000, 10_000_000_000_000, 1000)),
+            "bob",
+        )
+        .step("bob", to_margin(1, 1, 400))
+        .step("bob", take_m(1, BUY, 200, ANY_BUY, 0))
+        .then(|v| {
+            let n = v.most("bob", 1, 600, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
+        })
+        .step("bob", to_margin(1, 2, 1_000_000_000_000))
+        .done(),
+    );
+    out
+}
+
 fn across() -> Vec<(String, Value)> {
     let mut out = vec![];
+    out.extend(rounding2());
+    out.push(shares2("shares-2-on-share-token", 3, "shares-2: stage 2 on a market whose base is another market's share token (token 3, market 1's): the same rules, no test of what a token is. Bob buys shares of market 1 in market 2, puts them in his margin account there, borrows quote against them and buys more; he takes collateral back to his line; alice sells into the pool and a day later dave's `cover` makes one step; alice asks to leave market 2 and is paid by the queue; bob pays back by selling shares. `shares-2-on-plain-token` is the same steps on a market whose base is a plain token of the same precision: tests/hand2.rs compares the two step by step (results, refusals, transfers, events). (Planted: a market on a share token refuses borrowing.)"));
+    out.push(shares2("shares-2-on-plain-token", 5, "shares-2, the twin of `shares-2-on-share-token`: the same steps on a market whose base is a plain token (5) of the same precision. Every result, refusal, transfer amount and event is the same in both (tests/hand2.rs)."));
+    out.push(timeless2("timeless-2-a-second-apart", 1));
+    out.push(timeless2("timeless-2-five-years-apart", 157_680_000));
+    out.push(
+        s2("timeless-2-untouched", &["T0", "C1", "C4", "C5", "18s", "19"], "timeless-2: nothing of a market changes without an action that names it. Markets 1 and 2 are two pools of the same pair. In market 2 bob owes quote and alice has asked to leave with a fifth of the pool (the queue). Two days pass in which every action names market 1: carol's trades and dave's `poke`. None of them sends an event of market 2 or moves a figure of it: its clock, its debt and its queue stand as they were (no interest charged, no slice paid). Then one `poke` of market 2: its clock step runs for the whole gap at once, bounded as C1 says: the average takes the two days, interest is charged for `accrue_max` (an hour) and the queue is paid `exit_gap_cap` (ten minutes) of slices. (Planted: an action steps the clock of every market, a sweep: market 2's events come with carol's first trade in market 1.)", DEBT)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 2000))
+            .step("bob", open_margin(2, 1))
+            .step("bob", open_margin(2, 2))
+            .step("bob", to_margin(2, 1, 10_000_000))
+            .step("bob", take_m(2, BUY, 5_000_000, ANY_BUY, 0))
+            .step("alice", exit(2, 200_000_000, (0, 0)))
+            .wait(86_400)
+            .step("carol", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .step("dave", poke(1))
+            .wait(86_400)
+            .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
+            .step("dave", poke(2))
+            .step("alice", claim_exit(2))
+            .done(),
+    );
     out.push(
         s2("events-2-every-event", &["3", "12", "9m", "18", "18s", "18b", "18c", "4n", "19", "20", "21", "23", "C1"], "live-2.md over the events this build sends (8, 10, 12, 14, 16, 17), in the fixed order among stage 1's: a picture built from one read and then only events equals a fresh read after every step (tests/live2.rs plays every stage 2 vector so; this one holds each event at least twice). 17 at `setOpen`; 0, 16, 8 at `createMarket`; 8 at the first action of a block, also when the average did not move; 10 for a move, a credit and a margin take; 12 and 14 at a request to leave; 12 alone at each slice (no personal event: derivation 7); 12 and 14 at a claim and at a cancel; 16 at `setParams`.", 0)
             .queue_market()
@@ -1570,6 +1733,18 @@ fn lines() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
+        long(
+            long(s2("line-weakest-order", &["M3", "C4", "I7", "14"], "The weakest index's order under interest: it is kept by collateral per DEBT SHARE, so two positions stand in it as their collateral per atom owed NOW, whenever each borrowed, and interest never moves one past another. A market whose rate is 100% a year and may charge 30 days at once (`rateFloorPpm`, `rateInitialPpm`, `rateCeilingPpm` 1,000,000 and `accrueMax` 2,592,000 in this vector's config). Bob borrows the price of 5,000,000 base against 15,000,000 base. Thirty days later carol borrows the same against 14,400,000 base: 4% less collateral per atom BORROWED than bob, but bob's debt has grown 8% since, so bob is the weaker of the two: `weakest` in the debt figures stays bob's (15,000,000 and his shares). (Planted: the index is kept by collateral over the atoms borrowed, and says carol.)", DEBT)
+                .defaults(&[("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000)])
+                .usual()
+                .step("alice", post(1, SELL, 100_000_000, p(801))),
+                "bob", 10_000_000, 5_000_000)
+            .wait(2_592_000),
+            "carol", 9_400_000, 5_000_000)
+        .step("dave", poke(1))
+        .done(),
+    );
+    out.push(
         lend_build(long(
             long(
                 s2("line-levels", &["M3", "W", "6L", "12", "I8"], "M3 with lend levels: depth counts from a level the position REACHES and from no other. Carol owes 9% of the pool's quote (bought from alice's ask), so the pool alone holds a new position only with much collateral. Dave lends two bids: 50,000,000 base at 99 and 50,000,000 at 80. Bob owes quote; the collateral he must keep is found by asking the model, one atom either side. At that collateral he reaches the bid at 99 (`C * p * PPM >= D * FF`), and its depth is what holds him (the same position without the bid is `m-move-line`'s, which must keep more per unit of debt); he does not reach the bid at 80, and it adds nothing.", LENDS)
@@ -1712,6 +1887,25 @@ fn covers() -> Vec<(String, Value)> {
             .step("dave", cover(1, 1))
             .step("dave", cover(1, 1))
             .step("bob", to_spot(1, 1, 1_000))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-step-levels", &["K4", "K3", "14", "21"], "K4's bound `Lc`: a cover step takes from at most `cover_levels_max` levels (1 in this vector's config; the default is 8), and ends there even if `T` is not raised. Bob owes about 2,000,000,000 quote and is outside his line. Dave rests three bids of 100,000 base on the three grid prices just under the pool's. Erin's `cover` makes one step: `T` is a tenth of the debt, about 200,000,000; the sale runs the pool down to the first bid, takes it, and STOPS: one level (`levels` 1 in the cover's event 3), far less than `T` raised (event 13). The next step starts where it ended and stops at the second bid. (Planted: the step goes on through the pool and the next bid until `T` is raised.)", DEBT).defaults(&[("coverLevelsMax", 1)]), 20_000_000, 20_000_000, 86_400)
+            .then(|v| {
+                let m = v.model();
+                let mk = &m.markets[&1];
+                // The pool's price in eighths of a quote atom a base atom, rounded down.
+                let top = (mk.y as u128 * 8 / mk.x as u128) as u64;
+                vec![("dave", post(1, BUY, 100_000, p(top))), ("dave", post(1, BUY, 100_000, p(top - 1))), ("dave", post(1, BUY, 100_000, p(top - 2)))]
+            })
+            .step("erin", cover(1, 1))
+            .step("erin", cover(1, 1))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-penalty-capped", &["K5", "K3", "K4", "14"], "K5's cap: the penalty is `penalty_ppm` of the collateral sold, but never more than is left. A market whose penalty is 30% and whose cover step is the whole debt (`penaltyPpm` 300,000, `coverStepPpm` 1,000,000 in this vector's config; a penalty that large so that one fall of the band's 5% is enough). Bob is outside his line. Dave's `cover` sells what raises the whole debt; three tenths of what was sold is more than the base left, so the penalty is ALL that is left (event 13's `penalty`; event 10: bob holds no base and owes nothing), half of it dave's reward. Nothing is lost (no event 15): the debt was paid. Bob's `toSpot` of one base atom is `insufficient funds`. (Planted: the whole three tenths are asked of bob's margin row, which does not hold them.)", DEBT).defaults(&[("penaltyPpm", 300_000), ("coverStepPpm", 1_000_000)]), 5_000_000, 40_000_000, 86_400)
+            .step("dave", cover(1, 1))
+            .step("bob", to_spot(1, 1, 1))
             .done(),
     );
     out.push(
