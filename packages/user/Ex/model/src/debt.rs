@@ -105,9 +105,7 @@ use crate::ledger::Address;
 use crate::math::*;
 use crate::model::{add, narrow, no, Data, Event, Legs, LevelKey, Model, Run, TakeResult, R};
 use crate::params::bit;
-use crate::stage2::{
-    CoverLeg, CoverWorst, Event2, LendGen, LendOrder, PoolLeg, Position, TakeMore,
-};
+use crate::stage2::{CoverLeg, CoverWorst, Event2, LendGen, PoolLeg, Position, TakeMore};
 use crate::wide::W;
 
 /// What M3 reads of a market for a token `t`.
@@ -208,11 +206,12 @@ impl Model {
 
     /// W(t): the first `edge_walk_max` entries of the lend index on the
     /// lender side of `t` (bids for quote, asks for base), best first, each
-    /// with its counted size `floor(counted * R / S)`. (No order is under
-    /// notice in this build: the counted shares are `SL`.)
+    /// with its counted size `floor(counted * R / S)`. `now` is the market's
+    /// clock: every action that reads W has stepped it.
     pub fn walk_w(&self, mk: u32, t: usize) -> Vec<(LevelKey, u32, u64)> {
         let side = if t == 1 { BID } else { ASK };
-        let most = self.s2.markets[&mk].params.edge_walk_max as usize;
+        let m2 = &self.s2.markets[&mk];
+        let most = m2.params.edge_walk_max as usize;
         let size = |key: &LevelKey, g: &u32, lg: &LendGen| {
             let gen = self
                 .levels
@@ -220,7 +219,21 @@ impl Model {
                 .gens
                 .get(g)
                 .filter(|gen| gen.open && gen.s > 0)?;
-            let counted = lg.sl - lg.sn.min(lg.sl);
+            // W: `(SL - SN) + clamp(floor((E - now * SN) / notice_secs), 0, SN)`.
+            let (now, secs) = (m2.time, m2.params.notice_secs.max(1));
+            let spent = w(lg.sn).mul(w(now));
+            let left = if lg.e <= spent {
+                0
+            } else if self.faults.has(Fault::NoticeNotThinned) {
+                // PLANTED: the whole commitment until the end.
+                lg.sn
+            } else {
+                lg.e.sub(spent)
+                    .div_floor(w(secs))
+                    .to_u128()
+                    .map_or(lg.sn, |v| v.min(lg.sn))
+            };
+            let counted = lg.sl - lg.sn.min(lg.sl) + left;
             Some((
                 *key,
                 *g,
@@ -245,7 +258,13 @@ impl Model {
     }
 
     /// The levels of W(t) a position `(c, d)` reaches, and `B`, their counted sizes together.
-    fn reached(&self, line: &Line, mk: u32, c: u64, d: u64) -> (Vec<(LevelKey, u32, u64)>, u128) {
+    pub(crate) fn reached(
+        &self,
+        line: &Line,
+        mk: u32,
+        c: u64,
+        d: u64,
+    ) -> (Vec<(LevelKey, u32, u64)>, u128) {
         let f = self.faults;
         let counted: Vec<_> = self
             .walk_w(mk, line.t)
@@ -414,7 +433,7 @@ struct Sale {
 }
 
 impl Run {
-    fn par(&self, mk: u32) -> crate::params::MarginParams {
+    pub(crate) fn par(&self, mk: u32) -> crate::params::MarginParams {
         self.m.s2.markets[&mk].params
     }
 
@@ -1374,150 +1393,6 @@ impl Run {
             fee: s.fee,
             levels: s.levels,
         })
-    }
-
-    // ----- lend orders, as far as a trade needs them (6L, 7L, L2) ----------------
-
-    /// The kinds `placeLimit` knows: LEND (2) once the build has the part.
-    pub(crate) fn kinds2(&self) -> u8 {
-        if self.m.s2.built & bit::LEND != 0 {
-            2
-        } else {
-            1
-        }
-    }
-
-    /// 6L's checks, after stage 1's and before `would cross`.
-    pub(crate) fn lend_checks2(&self, mk: u32, book: u8, offered: u64) -> R<()> {
-        if !self.m.s2.is_open(bit::LEND) {
-            return no("lending not open");
-        }
-        if self.position_of(&self.sender, mk).ds != [0, 0] {
-            return no("borrower cannot lend");
-        }
-        let (m, par) = (&self.m.markets[&mk], self.par(mk));
-        // A bid offers quote, an ask base.
-        let r = if book == BID { m.y } else { m.x };
-        if (offered as u128) < mul_div_ceil(r, par.min_lend_ppm as u64, PPM) {
-            return no("lend too small");
-        }
-        Ok(())
-    }
-
-    /// 6L's effects on the generation the order joined.
-    pub(crate) fn lent2(&mut self, id: u64) -> R<()> {
-        let o = self.m.orders[&id].clone();
-        let key = (o.market, o.side, o.price.rank());
-        let lg = self.m.s2.lend.entry((key, o.g)).or_default();
-        lg.sl += o.s;
-        let gacc0 = lg.gacc;
-        self.m.s2.lend_orders.insert(
-            id,
-            LendOrder {
-                owner: o.owner.clone(),
-                key,
-                g: o.g,
-                sl: o.s,
-                gacc0,
-                ifix: 0,
-                itaken: 0,
-                notice_ends: 0,
-            },
-        );
-        let mut p = self.position_of(&o.owner, o.market);
-        p.lend_orders += 1;
-        self.put_position_of(&o.owner, o.market, p);
-        Ok(())
-    }
-
-    /// L2: whether an order may leave now. An order that is not lendable is free.
-    pub(crate) fn free2(&self, id: u64) -> bool {
-        let Some(lo) = self.m.s2.lend_orders.get(&id) else {
-            return true;
-        };
-        let mk = lo.key.0;
-        let t = if lo.key.1 == BID { 1 } else { 0 };
-        if self.m.s2.markets[&mk].debt[t].sd == 0 || !self.m.s2.lend.contains_key(&(lo.key, lo.g)) {
-            // Nothing is owed of what it backs, or its generation is closed.
-            return true;
-        }
-        let Some((_, weak)) = self.m.s2.weakest(mk, t, None) else {
-            return true;
-        };
-        let (c, d) = (weak.held[1 - t], self.m.debt(mk, t, weak.ds[t]));
-        let line = self.m.line(mk, t);
-        let (counted, b) = self.m.reached(&line, mk, c, d);
-        // The order's counted size, if the weakest counts its level.
-        let mine = if counted
-            .iter()
-            .any(|(key, g, _)| *key == lo.key && *g == lo.g)
-        {
-            let gen = &self.m.levels[&lo.key].gens[&lo.g];
-            w(lo.sl)
-                .mul(w(gen.r))
-                .div_ceil(w(gen.s.max(1)))
-                .to_u128()
-                .unwrap_or(u128::MAX)
-        } else {
-            0
-        };
-        line.inside(c, d, b.saturating_sub(mine))
-    }
-
-    /// 7L: `cancel` of a lendable order.
-    pub(crate) fn leave2(&self, id: u64) -> R<()> {
-        if !self.free2(id) {
-            return no("notice needed");
-        }
-        Ok(())
-    }
-
-    /// 7L: `cancelAll` does C1 when the sender has a lendable order in the market.
-    pub(crate) fn lenders_clock2(&mut self, mk: u32) -> R<()> {
-        if self
-            .m
-            .s2
-            .lend_orders
-            .values()
-            .any(|lo| lo.key.0 == mk && lo.owner == self.sender)
-        {
-            self.clock_step(mk)?;
-        }
-        Ok(())
-    }
-
-    /// After an action: lend orders that went leave their generation's `SL`
-    /// and their owner's count; a generation that closed or went leaves the
-    /// lend index.
-    pub(crate) fn lend_follow(&mut self) {
-        if self.m.s2.lend.is_empty() && self.m.s2.lend_orders.is_empty() {
-            return;
-        }
-        let gone: Vec<u64> = self
-            .m
-            .s2
-            .lend_orders
-            .keys()
-            .filter(|id| !self.m.orders.contains_key(id))
-            .copied()
-            .collect();
-        for id in gone {
-            let lo = self.m.s2.lend_orders.remove(&id).expect("lend order");
-            if let Some(lg) = self.m.s2.lend.get_mut(&(lo.key, lo.g)) {
-                lg.sl = lg.sl.saturating_sub(lo.sl);
-            }
-            let mut p = self.position_of(&lo.owner, lo.key.0);
-            p.lend_orders = p.lend_orders.saturating_sub(1);
-            self.put_position_of(&lo.owner, lo.key.0, p);
-        }
-        let levels = &self.m.levels;
-        self.m.s2.lend.retain(|(key, g), lg| {
-            lg.sl > 0
-                && levels
-                    .get(key)
-                    .and_then(|l| l.gens.get(g))
-                    .is_some_and(|gen| gen.open)
-        });
     }
 }
 

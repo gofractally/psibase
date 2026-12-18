@@ -1434,6 +1434,7 @@ fn rounding2() -> Vec<(String, Value)> {
 fn across() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.extend(rounding2());
+    out.extend(lenders());
     out.push(shares2("shares-2-on-share-token", 3, "shares-2: stage 2 on a market whose base is another market's share token (token 3, market 1's): the same rules, no test of what a token is. Bob buys shares of market 1 in market 2, puts them in his margin account there, borrows quote against them and buys more; he takes collateral back to his line; alice sells into the pool and a day later dave's `cover` makes one step; alice asks to leave market 2 and is paid by the queue; bob pays back by selling shares. `shares-2-on-plain-token` is the same steps on a market whose base is a plain token of the same precision: tests/hand2.rs compares the two step by step (results, refusals, transfers, events). (Planted: a market on a share token refuses borrowing.)"));
     out.push(shares2("shares-2-on-plain-token", 5, "shares-2, the twin of `shares-2-on-share-token`: the same steps on a market whose base is a plain token (5) of the same precision. Every result, refusal, transfer amount and event is the same in both (tests/hand2.rs)."));
     out.push(timeless2("timeless-2-a-second-apart", 1));
@@ -2090,6 +2091,208 @@ fn covers() -> Vec<(String, Value)> {
         .step("carol", take_m(1, SELL, 30_000_000, ANY_SELL, 0))
         .same()
         .step("carol", pay_back(1, 0, ANY_SELL))
+        .done(),
+    );
+    out
+}
+
+// ----- 2e: lending by people ---------------------------------------------------------------
+
+fn give_notice(id: u64) -> Step {
+    ("giveNotice", json!({ "order": n(id) }))
+}
+fn end_notice(id: u64) -> Step {
+    ("endNotice", json!({ "order": n(id) }))
+}
+
+fn lenders() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        long(
+            lend_build(s2("lend-place-refusals", &["6L", "6m", "20", "I11", "I15"], "6L: a lend order (`kind` 2) and every refusal of its own, in order. While LEND is closed: `lending not open`. Carol borrows; LEND opens. In margin mode a lend order is `margin cannot rest` like any order (planted: it rests). Carol, who owes: `borrower cannot lend`. `lend too small` is judged in the token offered against the pool's reserve of it as it stands (0.1%): the least bid at 99 and the least ask at 101 are found by asking the model; one atom less is refused, and a bid that is too small AND would cross is `lend too small` (the order of the checks); the least bid at 101 `would cross`. An accepted lend order sends stage 1's events and transfer and, with them, 9 (the level's `SL`), 11 (its `sl`, `gacc0`) and 10 (`lendOrders`); a second order on the level adds to `SL`; the lend book in the final answers has one entry a level.", DEBT))
+            .usual()
+            .step("dave", lend(1, BUY, 2_000_000, p(792))),
+            "carol",
+            100_000_000,
+            10_000_000,
+        )
+        .step("ex", set_open(LENDS))
+        .step("dave", order(1, 1, BUY, 2_000_000, p(792), 2))
+        .step("carol", lend(1, BUY, 2_000_000, p(792)))
+        .then(|v| {
+            let bid = v.least("dave", 1, 2_000_000, |n| lend(1, BUY, n, p(792)));
+            vec![
+                ("dave", lend(1, BUY, bid - 1, p(792))),
+                ("dave", lend(1, BUY, 500_000, p(900))),
+                ("dave", lend(1, BUY, bid, p(900))),
+                ("dave", lend(1, BUY, bid, p(792))),
+                ("alice", lend(1, BUY, bid, p(792))),
+            ]
+        })
+        .then(|v| {
+            let ask = v.least("dave", 1, 2_000_000, |n| lend(1, SELL, n, p(840)));
+            vec![
+                ("dave", lend(1, SELL, ask - 1, p(840))),
+                ("dave", lend(1, SELL, ask, p(840))),
+            ]
+        })
+        .done(),
+    );
+    out.push(
+        lend_build(s2("role-one-at-a-time", &["I15", "6L", "9m", "7L", "L2", "15"], "I15: in one market an account lends or borrows, never both, and is free to change sides once the order or the debt is gone. Dave lends a bid. His margin take that needs a borrow is `lender cannot borrow` (planted: accepted); a margin take he can pay for from his margin account is accepted (it borrows nothing). He cancels the lend order (nobody owes: it is free), `lendOrders` is 0 (planted: the count is not lowered, and the next step is refused), and now the same take borrows. Owing, his lend order is `borrower cannot lend`. He pays all back and lends again.", LENDS))
+        .usual()
+        .step("dave", lend(1, BUY, 2_000_000, p(792)))
+        .step("dave", open_margin(1, 1))
+        .step("dave", open_margin(1, 2))
+        .step("dave", to_margin(1, 1, 50_000_000))
+        .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+        .step("dave", to_margin(1, 2, 200_000_000))
+        .step("dave", take_m(1, BUY, 1_000_000, ANY_BUY, 0))
+        .step("dave", cancel(1))
+        .step("dave", take_m(1, BUY, 5_000_000, ANY_BUY, 0))
+        .step("dave", lend(1, BUY, 2_000_000, p(792)))
+        .step("dave", pay_back(1, 0, ANY_SELL))
+        .step("dave", lend(1, BUY, 2_000_000, p(792)))
+        .done(),
+    );
+    let six = |v: V| {
+        [792u64, 784, 776, 768, 760, 752]
+            .into_iter()
+            .fold(v, |v, at| v.step("dave", lend(1, BUY, 2_000_000, p(at))))
+    };
+    out.push(
+        long(
+            six(lend_build(s2("threshold-walk", &["C6", "W", "L1", "I11", "C1", "C2"], "C6: who earns, and how the earning set follows the threshold. `earnStep` is 1 in this vector's config (the default is 4), so the lag shows. Dave lends six bids, at 99 down to 94. Bob borrows about 1.2% of the pool's quote; his buy pushes the pool to the band's edge, 102.5. THE THRESHOLD is taken at the REFERENCE reserves (the average, still near 100 a second later): the pool's part down to 99 and to 98 is less than the debt, so those two levels earn; with them the pool's part down to 97 covers the debt, so 97 and the three behind it do not. The edge moves ONE level a clock step: 99, then 98, then it rests (event 7's `earnM`, `earnX` and `lendIn`; event 9 for the level that flips, settled first). (Planted: the pool's part taken at the pool's own price, 102.5: the pool alone covers the debt before 99 and nobody earns. Planted: no `earn_step`: the edge is at 98 at once.) An hour later the average has followed the pool to 102.5 and the pool's part alone covers the debt: the edge goes back a level a clock step, 99, then none, and each level is settled as it stops earning (event 9's `gacc`). Carol sells the price back to 100; an hour later the two levels earn again. Bob repays all: nothing is owed, so nobody earns: back a level a clock step.", LENDS))
+            .defaults(&[("earnStep", 1)])
+            .usual()),
+            "bob",
+            300_000_000,
+            20_000_000,
+        )
+        .step("carol", poke(1))
+        .step("carol", poke(1))
+        .step("carol", poke(1))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("carol", poke(1))
+        .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("carol", poke(1))
+        .step("bob", to_margin(1, 2, 2_100_000_000))
+        .step("carol", poke(1))
+        .step("carol", poke(1))
+        .done(),
+    );
+    out.push(
+        long(
+            lend_build(s2("lend-earn-settle", &["L1", "C4", "C6", "7L", "8", "I11", "I1'"], "Lenders' earnings: C4's split, L1 at a join, at a fill and at a closing generation, interest by size, and `claim` paying it. Dave lends a bid at 99. Bob borrows about 1.2% of the pool's quote and carol sells the price back to 100, so the level earns. An hour: C4 charges the debt and splits it: a quarter to the pool, and of the rest the part of the debt that stands on earning lend orders (`min(LIN, SD) / SD`) to `OWED`, counted per lendable atom in `A` (event 7's `acc`, `owed`); the rest to the pot. Carol joins the level: L1 settles it FIRST (event 9's `gacc` and `snapA`), so her `gacc0` is the level's `gacc` and she earns nothing of the hour before. An hour. Alice sells into the level: L1 settles it at the size it had BEFORE the fill (planted: at the size the fill left). An hour. Dave claims: his proceeds as stage 1, and his interest POOL -> SPOT (`interest`), `itaken` and `OWED` follow (planted: `itaken` not raised, and the second claim pays again; planted: `OWED` not lowered; planted: the pool takes no cut); a second claim is `nothing done`. Alice sells the rest of the level: the generation CLOSES: it is settled, leaves the lend index and `LIN` (planted: its size stays in `LIN`), and its orders keep what they earned. An hour later nothing more is theirs. Each claims: proceeds and interest, two parts to dave for one to carol over the time both lent; the orders go and `lendOrders` is 0.", LENDS))
+            .usual()
+            .step("dave", lend(1, BUY, 3_000_000, p(792))),
+            "bob",
+            300_000_000,
+            20_000_000,
+        )
+        .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("carol", lend(1, BUY, 1_500_000, p(792)))
+        .wait(3_600)
+        .step("alice", take(1, SELL, 7_000_000, ANY_SELL, 0))
+        .wait(3_600)
+        .step("dave", claim(1))
+        .step("dave", claim(1))
+        .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("carol", claim(2))
+        .step("dave", claim(1))
+        .done(),
+    );
+    out.push(
+        long(
+            lend_build(s2("lend-earn-pool-short", &["7L", "8", "18s", "C4", "I1'", "I8"], "7L's `pool is lent out`: a lender's interest is a figure (`OWED`) until somebody repays; it is paid out of the POOL row, and the row can be short of it. A market whose queue may pay a whole pool in ten minutes and whose rate is 500% a year, charged for up to 30 days at once (`exitRatePpm` 1,000,000, `exitDay` 600, the three rate figures 5,000,000, `accrueMax` 2,592,000 in this vector's config), so that a few steps show it. Dave lends a bid at 99; bob borrows 1.2% of the pool's quote. Alice, the only member, asks to leave with 999 of every 1,000 of her shares: ten minutes later the slice has paid the pool out down to what is lent and no further (18b's floor), and she claims it. The POOL row now holds little more than the pot. Thirty days of interest are charged: the lenders' part is in `OWED`, far more than the row holds. Dave's `claim` is `pool is lent out` (planted: not asked, and the transfer fails in Tokens). Bob repays a part with a deposit: the row holds it, and dave's claim is paid.", LENDS))
+            .defaults(&[
+                ("exitRatePpm", 1_000_000),
+                ("exitDay", 600),
+                ("rateFloorPpm", 5_000_000),
+                ("rateInitialPpm", 5_000_000),
+                ("rateCeilingPpm", 5_000_000),
+                ("accrueMax", 2_592_000),
+            ])
+            .usual()
+            .step("dave", lend(1, BUY, 3_000_000, p(792))),
+            "bob",
+            300_000_000,
+            20_000_000,
+        )
+        .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
+        .step("alice", exit(1, 999_000_000, (0, 0)))
+        .wait(600)
+        .step("carol", poke(1))
+        .step("alice", claim_exit(1))
+        .wait(2_592_000)
+        .step("carol", poke(1))
+        .step("dave", claim(1))
+        .step("bob", to_margin(1, 2, 200_000_000))
+        .step("dave", claim(1))
+        .done(),
+    );
+    // A position that stands on a lend level: carol owes 9% of the pool's
+    // quote, so the pool alone holds little; bob takes his collateral back
+    // to `slack` atoms inside his line, which counts dave's bid at 99.
+    let needed = |v: V, slack: u64| {
+        long(
+            long(
+                v.usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801)))
+                    .step("dave", lend(1, BUY, 50_000_000, p(792)))
+                    .step("dave", lend(1, BUY, 50_000_000, p(640))),
+                "carol",
+                500_000_000,
+                90_000_000,
+            ),
+            "bob",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n - slack))]
+        })
+    };
+    out.push(
+        needed(lend_build(s2("lend-leave-free", &["L2", "7L", "7", "M3", "W", "I11"], "L2 and 7L: when a lend order may leave, and what it is paid. Dave lends a bid at 99 and one at 80. Carol owes 9% of the pool's quote; bob's position is at its line and stands on the bid at 99 (it does not reach the one at 80). Dave's `cancel` of the bid at 99 is `notice needed`: the weakest position would be outside its line without it (planted: accepted). `cancelAll` cancels his free order, the bid at 80, and SKIPS the locked one: it answers 1 (planted: 2). An hour passes and the level earns. Bob repays with a deposit; the weakest is now carol, who is inside her line without the bid: dave's `cancel` is accepted and pays what remains of the order as stage 1 and its interest POOL -> SPOT (planted: no interest); nothing is charged. (L2's other cases: nothing owed, in `role-one-at-a-time`; a closed generation, in `lend-earn-settle`; a notice that has ended, in `notice-thins`.)", LENDS)), 0)
+        .step("dave", cancel(2))
+        .step("dave", cancel_all(1))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .step("bob", to_margin(1, 2, 600_000_000))
+        .step("dave", cancel(2))
+        .done(),
+    );
+    out.push(
+        needed(lend_build(s2("notice-thins", &["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "14", "I11"], "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (alice): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest.", LENDS)), 0)
+        .step("carol", give_notice(2))
+        .step("dave", give_notice(9))
+        .step("alice", give_notice(1))
+        .step("dave", give_notice(3))
+        .step("dave", give_notice(2))
+        .step("dave", give_notice(2))
+        .step("bob", end_notice(2))
+        .step("bob", end_notice(9))
+        .step("bob", to_margin(1, 1, 2_000_000))
+        .wait(43_200)
+        .step("carol", poke(1))
+        .then(|v| {
+            let n = v.most("bob", 1, 2_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n + 1)), ("bob", to_spot(1, 1, n))]
+        })
+        .wait(21_600)
+        .step("carol", cover(1, 1))
+        .wait(21_600)
+        .step("alice", end_notice(2))
+        .step("dave", cancel(2))
         .done(),
     );
     out

@@ -146,8 +146,16 @@
             "fields": [1, 0, 792, -3, 1, "4950000000", "4950000000", "0", true]
           },
           {
+            "name": "lendChanged",
+            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "0", "0", "0"]
+          },
+          {
             "name": "orderChanged",
             "fields": ["dave", "2", 1, 0, 792, -3, 1, "4950000000", "0", "0", 2, true]
+          },
+          {
+            "name": "lendOrderChanged",
+            "fields": ["dave", "2", "4950000000", "0", "0", "0", 0]
           },
           {
             "name": "positionChanged",
@@ -179,8 +187,16 @@
             "fields": [1, 0, 640, -3, 2, "4000000000", "4000000000", "0", true]
           },
           {
+            "name": "lendChanged",
+            "fields": [1, 0, 640, -3, 2, "4000000000", "0", "0", "0", "0"]
+          },
+          {
             "name": "orderChanged",
             "fields": ["dave", "3", 1, 0, 640, -3, 2, "4000000000", "0", "0", 2, true]
+          },
+          {
+            "name": "lendOrderChanged",
+            "fields": ["dave", "3", "4000000000", "0", "0", "0", 0]
           },
           {
             "name": "positionChanged",
@@ -336,7 +352,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9020222217", "38741559244278988800", 50000, 1000, 0, "0", "0", "0", 0, 0, "590000000", "38741559244278988800", 1010]
+            "fields": [1, 2, "9020222217", "38741559244278988800", 50000, 1000, 0, "0", "4950000000", "0", 792, -3, "590000000", "38741559244278988800", 1010]
           },
           {
             "name": "positionChanged",
@@ -366,11 +382,11 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511894", 1011]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511888", 1011]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9521347857", "40893877401240760198", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152318156961771398", 1011]
+            "fields": [1, 2, "9521347857", "40893877401240760198", 50000, 1000, 0, "22359689786", "4950000000", "6", 792, -3, "15000000", "2152318156961771398", 1011]
           },
           {
             "name": "levelChanged",
@@ -417,11 +433,11 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511909", 1012]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511898", 1012]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9521347872", "40893877401240760198", 50000, 1000, 0, "0", "0", "0", 0, 0, "5816468", "2152318156961771398", 1012]
+            "fields": [1, 2, "9521347872", "40893877401240760198", 50000, 1000, 0, "40992764607", "4950000000", "11", 792, -3, "5816468", "2152318156961771398", 1012]
           },
           {
             "name": "positionChanged",
@@ -459,7 +475,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "9511909", "shares": "1000000000" } }
+            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "9511898", "shares": "1000000000" } }
           }
         }
       },
@@ -564,7 +580,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "9521347872", "shares": "40893877401240760198", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "5816468", "shares": "2152318156961771398" } }
+                { "token": 2, "debt": "9521347872", "shares": "40893877401240760198", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "40992764607", "lendIn": "4950000000", "owed": "11", "lost": "0", "earning": { "m": 792, "x": -3 }, "weakest": { "collateral": "5816468", "shares": "2152318156961771398" } }
               ]
             }
           }
@@ -582,6 +598,36 @@
                 "paidAt": 0,
                 "live": []
               }
+            }
+          }
+        }
+      },
+      {
+        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight interestAcc snap lendable earning } } } }",
+        "answer": {
+          "public": {
+            "lendBook": {
+              "edges": [
+                {
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "4950000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "0", "snap": "0", "lendable": "4950000000", "earning": true }
+                },
+                {
+                  "node": { "price": { "m": 640, "x": -3 }, "generation": 2, "lendShares": "4000000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "0", "snap": "0", "lendable": "4000000000", "earning": false }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"dave\") { orders { edges { node { id lendShares interestAcc0 interestFixed interestTaken noticeEnds interest earning free } } } }",
+        "answer": {
+          "me": {
+            "orders": {
+              "edges": [
+                { "node": { "id": "2", "lendShares": "4950000000", "interestAcc0": "0", "interestFixed": "0", "interestTaken": "0", "noticeEnds": null, "interest": "0", "earning": true, "free": false } },
+                { "node": { "id": "3", "lendShares": "4000000000", "interestAcc0": "0", "interestFixed": "0", "interestTaken": "0", "noticeEnds": null, "interest": "0", "earning": false, "free": true } }
+              ]
             }
           }
         }

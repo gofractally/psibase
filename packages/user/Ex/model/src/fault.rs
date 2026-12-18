@@ -186,6 +186,26 @@ faults! {
     RepayBurnRoundsUp = "rounding-2", "a repayment burns debt shares rounded up";
     ShareTokenNotLent = "shares-2", "a market on a share token refuses borrowing (a test of what a token is)";
     ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (interest and a queue slice applied by a sweep)";
+    // Stage 2, run 4: lending by people (2e).
+    LendInMargin = "lend-place", "a lend order accepted in margin mode";
+    LendTooSmallOff = "lend-place", "6L's least lend order not tested";
+    LendCountKept = "role", "the count of lend orders not lowered at a cancel";
+    LenderBorrows = "role", "a lender may borrow (9m's `lender cannot borrow` not tested)";
+    ThresholdAtPool = "threshold", "the pool's part taken at the pool's price instead of the reference";
+    EarnStepUnbounded = "threshold", "the earning set jumps to the threshold at once (earn_step not applied)";
+    FillNotSettled = "lend-earn", "a fill that does not settle the generation first (L1 at the size the change left)";
+    EquityCutOff = "lend-earn", "the pool's cut of the interest not taken: the lenders get all of it";
+    InterestNotTaken = "lend-earn", "a claim does not record the interest it paid (it is paid again)";
+    OwedKept = "lend-earn", "OWED not lowered by the interest paid";
+    InterestPoolUnchecked = "lend-earn", "the interest paid without asking whether the POOL row holds it";
+    LinKeepsClosed = "lend-earn", "a generation that closed keeps its size in LIN";
+    LeaveNotFree = "lend-leave", "a cancel accepted when not free";
+    CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
+    CancelAllTakesLocked = "lend-leave", "cancelAll cancels lendable orders that are not free";
+    NoticeNotThinned = "notice", "the whole commitment kept until the notice's end and dropped at once";
+    NoticeRateOff = "notice", "notice_until not kept: the rate does not climb under a notice";
+    EndNoticeEarly = "notice", "endNotice accepted before the notice has ended";
+    LendEventsMissing = "lend-place", "events 9 and 11 not sent";
 }
 
 /// A set of planted faults (the enum has more than 128 of them).

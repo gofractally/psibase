@@ -112,6 +112,14 @@ pub fn setup(v: &Value, m: &mut Model) -> R<()> {
     Ok(())
 }
 
+fn order(a: &Value) -> R<u64> {
+    match a.get("order") {
+        Some(Value::String(t)) => t.parse().map_err(|_| format!("`order`: not a u64: {t}")),
+        Some(Value::Number(n)) => n.as_u64().ok_or("`order`: not a u64".to_string()),
+        _ => Err("missing `order`".to_string()),
+    }
+}
+
 /// The actions actions-2.md adds; `None`: not one of them.
 pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
     let market = || small(a, "market");
@@ -154,6 +162,8 @@ pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
                 },
             }
         }
+        "giveNotice" => Action2::GiveNotice { order: order(a)? },
+        "endNotice" => Action2::EndNotice { order: order(a)? },
         "setParams" => Action2::SetParams {
             market: market()?,
             params: params(
@@ -178,6 +188,9 @@ pub fn action_json(a: &Action2) -> (&'static str, Value) {
             json!({ "market": market, "params": params_json(params) })
         }
         Action2::Cover { market, max } => json!({ "market": market, "max": max }),
+        Action2::GiveNotice { order } | Action2::EndNotice { order } => {
+            json!({ "order": s(order) })
+        }
         Action2::PayBack {
             market,
             amount,
@@ -294,6 +307,51 @@ pub fn event2(e: &Event2) -> Value {
                 s(owed[1]),
                 s(shares_in),
                 s(burnt)
+            ]),
+        ),
+        Event2::LendChanged {
+            market,
+            side,
+            price,
+            generation,
+            sl,
+            sn,
+            e,
+            gacc,
+            snap_a,
+        } => (
+            "lendChanged",
+            json!([
+                market,
+                side,
+                price.0,
+                price.1,
+                generation,
+                s(sl),
+                s(sn),
+                s(e),
+                s(gacc),
+                s(snap_a)
+            ]),
+        ),
+        Event2::LendOrderChanged {
+            account,
+            order,
+            sl,
+            gacc0,
+            ifix,
+            itaken,
+            notice_ends,
+        } => (
+            "lendOrderChanged",
+            json!([
+                account,
+                s(order),
+                s(sl),
+                s(gacc0),
+                s(ifix),
+                s(itaken),
+                notice_ends
             ]),
         ),
         Event2::ParamsChanged { market, params } => {
@@ -436,6 +494,44 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
             "answer": { "public": { "market": { "queue": { "generation": q.qg, "waiting": s(q.waiting()), "retired": s(q.retired), "paidAt": q.paid_at, "live": live } } } }
         }));
     }
+    // The lend index of each side that has one, best first; and what each
+    // person's orders of kind LEND gained.
+    for id in st.markets.keys() {
+        for (side, name) in [(crate::math::BID, "BID"), (crate::math::ASK, "ASK")] {
+            let index = m.lend_index(*id, side);
+            if index.is_empty() {
+                continue;
+            }
+            let walked = m.walk_w(*id, crate::lend::lent_token(side));
+            let edges: Vec<Value> = index.iter().map(|(key, g)| {
+                let lg = &st.lend[&(*key, *g)];
+                let p = crate::math::Price::from_rank(key.2);
+                let lendable = walked.iter().find(|(k, gen, _)| k == key && gen == g).map_or(0, |x| x.2);
+                json!({ "node": { "price": { "m": p.m, "x": p.x }, "generation": g, "lendShares": s(lg.sl), "noticedShares": s(lg.sn), "noticeWeight": s(lg.e), "interestAcc": s(lg.gacc), "snap": s(lg.snap_a), "lendable": s(lendable), "earning": m.earns(*key) } })
+            }).collect();
+            queries.push(json!({
+                "query": format!("public {{ lendBook(market: {id}, side: {name}) {{ edges {{ node {{ price {{ m x }} generation lendShares noticedShares noticeWeight interestAcc snap lendable earning }} }} }} }}"),
+                "answer": { "public": { "lendBook": { "edges": edges } } }
+            }));
+        }
+    }
+    let mut lenders: Vec<&String> = st.lend_orders.values().map(|lo| &lo.owner).collect();
+    lenders.sort();
+    lenders.dedup();
+    for account in lenders {
+        // Every order of the person (the schema's `orders`); one that is not of kind LEND answers zeros.
+        let edges: Vec<Value> = m.orders.iter().filter(|(_, o)| &o.owner == account).map(|(order, _)| {
+            let Some(lo) = st.lend_orders.get(order) else {
+                return json!({ "node": { "id": s(order), "lendShares": "0", "interestAcc0": "0", "interestFixed": "0", "interestTaken": "0", "noticeEnds": Value::Null, "interest": "0", "earning": false, "free": true } });
+            };
+            let ends = if lo.notice_ends == 0 { Value::Null } else { json!(lo.notice_ends) };
+            json!({ "node": { "id": s(order), "lendShares": s(lo.sl), "interestAcc0": s(lo.gacc0), "interestFixed": s(lo.ifix), "interestTaken": s(lo.itaken), "noticeEnds": ends, "interest": s(m.interest_of(*order)), "earning": lo.sl > 0 && m.lend_size(lo.key, lo.g) > 0 && m.earns(lo.key), "free": m.free_order(*order) } })
+        }).collect();
+        queries.push(json!({
+            "query": format!("me(user: \"{account}\") {{ orders {{ edges {{ node {{ id lendShares interestAcc0 interestFixed interestTaken noticeEnds interest earning free }} }} }} }}"),
+            "answer": { "me": { "orders": { "edges": edges } } }
+        }));
+    }
     for ((account, market), p) in &st.positions {
         queries.push(json!({
             "query": format!("me(user: \"{account}\") {{ position(market: {market}) {{ held {{ base quote }} debtShares lendOrders }} }}"),
@@ -480,7 +576,8 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
 pub const RULES2: &[&str] = &[
     "P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19",
     "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2",
-    "M3", "M4", "15", "I7", "I8", "K1", "K2", "K3", "K4", "K5", "K6", "14",
+    "M3", "M4", "15", "I7", "I8", "K1", "K2", "K3", "K4", "K5", "K6", "14", "C6", "W", "L1", "L2",
+    "6L", "7L", "16", "16b", "I11", "I15",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each
@@ -544,6 +641,19 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("cancelExit", "not open"),
     ("cancelExit", "no exit"),
     ("poke", "no market"),
+    ("placeLimit", "lending not open"),
+    ("placeLimit", "borrower cannot lend"),
+    ("placeLimit", "lend too small"),
+    ("take(margin)", "lender cannot borrow"),
+    ("cancel", "notice needed"),
+    ("claim", "pool is lent out"),
+    ("giveNotice", "no order"),
+    ("giveNotice", "not owner"),
+    ("giveNotice", "not lendable"),
+    ("giveNotice", "notice given"),
+    ("giveNotice", "not needed"),
+    ("endNotice", "no order"),
+    ("endNotice", "no notice"),
     ("setOpen", "not owner"),
     ("setOpen", "not built"),
     ("setOpen", "missing part"),
@@ -555,37 +665,12 @@ pub const REFUSALS2: &[(&str, &str)] = &[
 /// Texts of rules these sub-stages hold that NO action can reach until a
 /// later sub-stage is built, and why. Reported, never counted as covered.
 pub const UNREACHABLE2: &[(&str, &str)] = &[
-    ("pool is lent out", "rule 18b: the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it"),
-    ("lending not open", "rule 20's text for LEND closed: the only rule that says it is 6L (2e); until then kind 2 is stage 1's `bad kind`"),
+    ("pool is lent out", "rule 18b (`claimExit`): the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it. (7L's, at a lender's `claim`, is reached: `lend-earn-pool-short`.)"),
 ];
 
-/// The rule names and texts not looked for yet: 2d (built, its families
-/// are written next), 2e and 2g (not built).
-pub const LATER2: &[&str] = &[
-    "C6",
-    "W",
-    "L1",
-    "L2",
-    "6L",
-    "7L",
-    "16",
-    "16b",
-    "17",
-    "29",
-    "30",
-    "31",
-    "32",
-    "I11",
-    "I15",
-    "lender cannot borrow",
-    "borrower cannot lend",
-    "lend too small",
-    "notice needed",
-    "not needed",
-    "notice given",
-    "no notice",
-    "not lendable",
-];
+/// The rule names not looked for yet: rule 17 (2e's `moveLendOrder`, not
+/// built) and 2g.
+pub const LATER2: &[&str] = &["17", "29", "30", "31", "32"];
 
 fn name(v: &Value) -> String {
     v["name"].as_str().unwrap_or("?").to_string()

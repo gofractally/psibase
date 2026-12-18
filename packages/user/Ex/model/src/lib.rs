@@ -16,6 +16,7 @@ pub mod wide;
 pub mod check2;
 pub mod clock;
 pub mod debt;
+pub mod lend;
 pub mod params;
 pub mod stage2;
 

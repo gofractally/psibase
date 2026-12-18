@@ -90,6 +90,12 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
             "loss-reaches-lost",
             "lost: 0 }, read Some(",
         ),
+        // 2e: a level's lend figures are pictured from event 9, an order's from event 11.
+        (
+            Fault::LendEventsMissing,
+            "lend-earn-settle",
+            "(event 9): pictured None",
+        ),
     ] {
         let trouble = play(&common::file(name), Faults::one(fault)).expect_err(name);
         assert!(trouble.contains(expected), "{fault:?}: {trouble}");

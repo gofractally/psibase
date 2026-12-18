@@ -1661,3 +1661,128 @@ turns it red.
 
 After this piece: `ex-vec check` 167 vectors, 0 failed; `ex-vec faults` 141 caught, 0 still
 passing, 10 with no family, 1 waits; suite (logged) 104 tests pass, 111.6 s.
+
+### 2e, lending by people: built in the model, all but rule 17
+
+**What is built** (`src/lend.rs`; the clock's C4 and C6 in `stage2.rs`; 7L's hooks in
+`model.rs`): a lend order and its refusals (6L); one role an account and market (I15); the
+earning threshold and the edge that follows it (C6, W); settling a level's interest before
+any change of it (L1); the split of interest between the pool and the lenders (C4); `claim`
+and `cancel` paying interest (7L); when an order may leave (L2); notices and their thinning
+(16, 16b, W); events 9 and 11; the lend book and the orders' lend figures in the final
+answers; I11 as a check of its own in `check2.rs`. It is behind the bit LEND of `built`: a
+vector asks for it (`config.built` 63, `modelOnly`). `bit::BUILT` does NOT hold LEND: rule 17
+is not built, and stage 1's vector `place-refusals` changes the day it does (kind 2 there is
+`bad kind` today and would be `lending not open`), which would part stage 1's files from the
+exchange's. One line (`params.rs`) when the coordinator says so.
+
+**The two open questions, and every place their answer would change the code** (the list is
+at the head of `src/lend.rs`):
+
+| question | built on | the places |
+|---|---|---|
+| Whose money is lent | A: the pool lends; a lend order's funds stay in its own level row; it earns a part of the interest and bears no loss | `lent2` (no transfer but stage 1's); `interest_due2` and `pay_interest2` (interest out of `OWED`, from the POOL row); `debt.rs` `lose` (a loss never touches `OWED` or an order) |
+| One margin account per market, or one for all | per market | `lend_checks2`, `lent2`, `lend_follow`: the role and `lend_orders` are read and kept by (account, market); `stage2.rs` `lender cannot borrow` reads the same row |
+
+**The threshold, by the step** (vector `threshold-walk`; six lend bids at 99 down to 94, a
+debt of 1.2% of the pool's quote, `earnStep` 1 so that the lag shows):
+
+| when | reference price | levels that should earn | the edge after the clock step | atoms that earn |
+|---|---|---|---|---|
+| 1 s after the borrower's buy (pool at 102.5) | near 100 | 99, 98 | 99 | 198,000,000 |
+| 1 s later | near 100 | 99, 98 | 98 | 394,000,000 |
+| 1 s later | near 100 | 99, 98 | 98 (rests) | 394,000,000 |
+| an hour later | 102.5 | none | 99 | 198,000,000 |
+| 1 s later | 102.5 | none | none | 0 |
+| price sold back to 100, an hour later | 100 | 99, 98 | 99, then 98 | 198,000,000, then 394,000,000 |
+| the debt repaid, next two clock steps | 100 | none | 99, then none | 198,000,000, then 0 |
+
+The fourth and fifth lines are the rule as written and worth knowing: the same debt and the
+same orders, and nobody earns, because the pool's own depth between the reference price and
+the first lend level covers the debt once the average has followed the price up.
+
+**Earnings, by the step** (vector `lend-earn-settle`; debt 1,243,5xx,xxx quote at 5% a year
+falling by the hour; dave lends 297,000,000 at 99, carol joins with 148,500,000):
+
+| step | what happens | figures |
+|---|---|---|
+| an hour | 7,098 charged; the lenders' part 1,271 = 75% x 297,000,000 / 1,243,525,906 of it | `OWED` 1,271 |
+| carol joins | the level is settled first; her `gacc0` is the level's `gacc` | she earns nothing of that hour |
+| an hour, then a sale fills 194,256,315 of the level | settled at 445,500,000 (the size before the fill); 1,811 more | `OWED` 3,082; 251,243,685 earn from here |
+| an hour, dave claims | his proceeds and 3,124 interest | `OWED` 928; a second claim: `nothing done` |
+| a sale fills the rest | the generation closes, settled; nothing earns | `LIN` 0 |
+| an hour later, both claim | carol 926; dave nothing more | over the time both lent: dave 1,853, carol 926; `OWED` keeps 2 atoms of rounding |
+
+**A notice, by the hour** (vector `notice-thins`; a position at its line standing on a lend
+bid of 4,950,000,000 quote at 99):
+
+| when | what counts of the order | what happens |
+|---|---|---|
+| notice given | all | `noticeEnds` a day on; the rate will climb 5% a period until then |
+| 12 h | half | of 2,000,000 base the borrower had added he may take 1,694,222 back; one atom more is refused; the rate is 89,788 (it was 50,000) |
+| 18 h | a quarter | the position is outside its line; a cover makes a step (500,759 base sold, 50,113,384 paid) into the pool and the order still on the book; rate 120,320 |
+| 24 h and 5 s | nothing | a stranger ends the notice: the order is an ordinary order, its interest fixed at 110,304; its owner cancels and is paid the 4,950,000,000 and the 110,304; rate 161,238 |
+
+**What the text did not decide** (each is a dated line in `actions-2.md` at its rule):
+
+1. Rule 17 (`moveLendOrder`) is NOT built. "`amount` is not less than what remains" compares
+   base with quote for a bid; and "not further from the pool's price" has no meaning stated
+   for a move across the pool's price, which can stand on the far side of a lend order (K2
+   and K2a end trades before lend levels). Shapes and costs at rule 17.
+2. `pool is lent out` at `cancel`: read to hold as at `claim`, so a lender who is free to
+   leave cannot take even his own funds out while the POOL row is short of his interest
+   (vector `lend-earn-pool-short`: interest 91,562,459, the row holds about 38,000, refused
+   until 200,000,000 is repaid). Three shapes at 7L.
+3. Section 6 says a cancel of a lend order sends 3 transfers. It sends up to 4 (what
+   remains, the proceeds, stage 1's sweep of the generation's dust, the interest): seen in
+   the streams. The checker holds 4; the table's figure is not changed by this run.
+4. W as written counts an order whose notice has ended and that nobody has ended yet as
+   NEGATIVE against the other noticed orders of its level. Not seen in a vector; read off
+   the formula. Safe for covers, and `endNotice` mends it.
+5. Lenders' rounding dust stays in `OWED` for ever (1 or 2 atoms a level in the vectors).
+
+**The streams** (`tests/lend.rs`, `LEND_SEEDS`, default 24 streams of 400 actions, 8 s):
+lenders place bids and asks, cancel, claim, give notice; a keeper ends notices, covers and
+pokes; six accounts borrow, repay and take collateral back to their line; a taker walks the
+price through the levels; gaps of a second to a day. Every accepted step is held by the
+invariants and by the picture folded from the events. At the default: 356 lend orders
+placed, 913 borrows, 116 payments of interest (53,546 atoms), 26 cancels refused `notice
+needed`, 15 notices given, 2 ended by the keeper, 315 times a level left the lend index, 230
+moves of the edge. The test fails if a stream reaches none of these.
+
+**Fault -> red** (what this piece added):
+
+| planted fault | red in |
+|---|---|
+| `LendInMargin` (a lend order accepted in margin mode) | vector `lend-place-refusals` |
+| `LendTooSmallOff` (the least lend order not tested) | vector `lend-place-refusals` |
+| `LendEventsMissing` (events 9 and 11 not sent) | vector `lend-place-refusals` and every vector with a lend order; `live2` (the picture has no level); `lend::the_streams_find_what_is_planted` |
+| `LendCountKept` (the count of lend orders not lowered at a cancel) | vector `role-one-at-a-time`; the streams (I15) |
+| `LenderBorrows` (a lender may borrow) | vector `role-one-at-a-time`; the streams (I15) |
+| `ThresholdAtPool` (the pool's part taken at the pool's price) | vector `threshold-walk` |
+| `EarnStepUnbounded` (the edge jumps to the threshold) | vector `threshold-walk` |
+| `FillNotSettled` (a fill that does not settle the generation first) | vector `lend-earn-settle` |
+| `EquityCutOff` (the pool takes no cut) | vectors `lend-earn-settle`, `lend-earn-pool-short` and 6 more |
+| `InterestNotTaken` (a claim does not record what it paid) | vector `lend-earn-settle`; the streams (I11) |
+| `OwedKept` (`OWED` not lowered by the interest paid) | vector `lend-earn-settle`; the streams (I1') |
+| `LinKeepsClosed` (a closed generation keeps its size in `LIN`) | vector `lend-earn-settle`; the streams (I11) |
+| `InterestPoolUnchecked` (interest paid without asking the POOL row) | vector `lend-earn-pool-short` |
+| `LeaveNotFree` (a cancel accepted when not free) | vector `lend-leave-free` |
+| `CancelKeepsInterest` (a cancel does not pay the interest) | vector `lend-leave-free` and 1 more |
+| `CancelAllTakesLocked` (`cancelAll` cancels locked orders) | vector `lend-leave-free` |
+| `NoticeNotThinned` (the whole commitment until the end) | vector `notice-thins` |
+| `NoticeRateOff` (`notice_until` not kept) | vector `notice-thins` |
+| `EndNoticeEarly` (`endNotice` before the end) | vector `notice-thins` |
+
+**Not done, plainly.** Rule 17 and its family `lend-move`. `BUILT` does not hold LEND. The
+planted fault "the loss taken from OWED" still waits for a vector (a loss while lenders are
+owed interest); the crate's hand test holds it. No vector for the walk's end
+(`edge_walk_max`), for C6's product at its largest, or for the clamp after a notice's end as
+a figure of its own. The page's derivation of an order's claimable interest from events 4, 9
+and 11 is not written. The K2 measures of run 3 and run 4 (`tests/k2.rs`, `tests/adv.rs`)
+were made before lenders earned; their streams pass with 2e on, their tables were not
+measured again.
+
+After this piece: `ex-vec check` 174 vectors, 0 failed; `ex-vec coverage` 0 not covered
+(rule 17 and 2g not looked for); `ex-vec faults` 160 caught, 0 still passing, 10 with
+no family, 1 waits; suite (logged) 106 tests pass, 138.8 s.

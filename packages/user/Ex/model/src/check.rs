@@ -208,7 +208,10 @@ pub fn check_step(
         | Action::CancelAll { market }
         | Action::Take { market, .. } => Some(*market),
         Action::PlaceLimit(o) => Some(o.market),
-        Action::Cancel { order } | Action::Claim { order } => {
+        Action::Cancel { order }
+        | Action::Claim { order }
+        | Action::Two(crate::stage2::Action2::GiveNotice { order })
+        | Action::Two(crate::stage2::Action2::EndNotice { order }) => {
             before.orders.get(order).map(|o| o.market)
         }
         Action::CreateMarket { .. } => Some(before.next_market),

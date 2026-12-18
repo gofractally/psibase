@@ -680,6 +680,8 @@ impl Run {
     fn act(&mut self, action: &Action) -> R<Answer> {
         // Stage 2: the clock step first (C1) and the actions actions-2.md
         // adds or replaces; then what it does after stage 1's effects.
+        // 2e (L1): the lend generations as the action found them.
+        self.lend_start();
         let answer = match self.before2(action) {
             Some(answer) => answer?,
             None => self.act1(action)?,
@@ -1490,7 +1492,7 @@ impl Run {
         if !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
-        if o.mode != 0 {
+        if o.mode != 0 && !(o.kind == 2 && f.has(Fault::LendInMargin)) {
             return no("margin not open");
         }
         if o.side > 1 {
@@ -1749,9 +1751,14 @@ impl Run {
     // Rule 7.
     fn cancel(&mut self, id: u64) -> R<()> {
         self.owned(id, self.f().has(Fault::CancelAnyOwner))?;
-        // 7L (stage 2): a lendable order leaves only when free.
+        // 7L (stage 2): a lendable order leaves only when free; it is paid as stage 1 plus its interest.
         self.leave2(id)?;
-        self.settle(id, true).map(|_| ())
+        let interest = self.interest_due2(id)?;
+        self.settle(id, true)?;
+        if !self.f().has(Fault::CancelKeepsInterest) {
+            self.pay_interest2(id, interest)?;
+        }
+        Ok(())
     }
 
     // Rule 7b.
@@ -1765,7 +1772,11 @@ impl Run {
             .m
             .orders
             .iter()
-            .filter(|(id, o)| o.market == mk && o.owner == self.sender && self.free2(**id))
+            .filter(|(id, o)| {
+                o.market == mk
+                    && o.owner == self.sender
+                    && (self.free2(**id) || self.f().has(Fault::CancelAllTakesLocked))
+            })
             .map(|(id, _)| *id)
             .take(most)
             .collect();
@@ -1773,7 +1784,9 @@ impl Run {
             return no("nothing done");
         }
         for id in &mine {
+            let interest = self.interest_due2(*id)?;
             self.settle(*id, true)?;
+            self.pay_interest2(*id, interest)?;
         }
         Ok(mine.len() as u32)
     }
@@ -1781,11 +1794,13 @@ impl Run {
     // Rule 8.
     fn claim(&mut self, id: u64) -> R<()> {
         self.owned(id, false)?;
-        if !self.settle(id, false)? {
+        // 7L (stage 2): `claim` also pays an order of kind LEND its interest.
+        let interest = self.interest_due2(id)?;
+        if !self.settle(id, false)? && interest == 0 {
             // TS A6: it would pay nothing and remove nothing.
             return no("nothing done");
         }
-        Ok(())
+        self.pay_interest2(id, interest)
     }
 
     // Rule 4.

@@ -98,7 +98,13 @@ pub struct Picture2 {
     pub derived: [u32; 2],
     /// The trades of cover steps (event 13's 3), by `seq`.
     pub cover_tape: BTreeMap<u64, (u32, u8, u64, u64)>,
+    /// Event 9, by (market, side, price, generation): `SL`, `SN`, `E`, `gacc`, `snapA`.
+    pub lend: BTreeMap<(u32, u8, (u16, i8), u32), LendPic>,
+    /// Event 11, by order: the account, `sl`, `gacc0`, `ifix`, `itaken`, `noticeEnds`.
+    pub lend_orders: BTreeMap<u64, (String, u128, u128, u64, u64, u32)>,
 }
+
+pub type LendPic = (u128, u128, ex_model::wide::W, u128, u128);
 
 /// floor(a * b / den) with a product of up to 256 bits, for den <= 2^127:
 /// the plugin's own arithmetic, bit by bit of `b` (value = value * 2 +
@@ -144,6 +150,34 @@ impl Picture2 {
             applied: BTreeMap::new(),
             derived: [0, 0],
             cover_tape: BTreeMap::new(),
+            lend: s
+                .lend
+                .iter()
+                .map(|((key, g), lg)| {
+                    let price = ex_model::Price::from_rank(key.2);
+                    (
+                        (key.0, key.1, (price.m, price.x), *g),
+                        (lg.sl, lg.sn, lg.e, lg.gacc, lg.snap_a),
+                    )
+                })
+                .collect(),
+            lend_orders: s
+                .lend_orders
+                .iter()
+                .map(|(id, lo)| {
+                    (
+                        *id,
+                        (
+                            lo.owner.clone(),
+                            lo.sl,
+                            lo.gacc0,
+                            lo.ifix,
+                            lo.itaken,
+                            lo.notice_ends,
+                        ),
+                    )
+                })
+                .collect(),
         };
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
@@ -331,6 +365,32 @@ impl Picture2 {
                 } => {
                     self.debts.entry((market, token)).or_default().lost = lost;
                 }
+                Event2::LendChanged {
+                    market,
+                    side,
+                    price,
+                    generation,
+                    sl,
+                    sn,
+                    e,
+                    gacc,
+                    snap_a,
+                } => {
+                    self.lend
+                        .insert((market, side, price, generation), (sl, sn, e, gacc, snap_a));
+                }
+                Event2::LendOrderChanged {
+                    account,
+                    order,
+                    sl,
+                    gacc0,
+                    ifix,
+                    itaken,
+                    notice_ends,
+                } => {
+                    self.lend_orders
+                        .insert(order, (account, sl, gacc0, ifix, itaken, notice_ends));
+                }
                 // 13 is a history, not a state: counted; a cover's trade is
                 // on the tape by its `seq` (a repeat is dropped).
                 Event2::Covered { .. } => {}
@@ -449,6 +509,45 @@ impl Picture2 {
                 self.exits, fresh.exits
             ));
         }
+        // Events 9 and 11: what the service keeps is pictured; what it has
+        // dropped (a generation or an order that went) was said with `SL` / `sl` 0.
+        for (k, read) in &fresh.lend {
+            if self.lend.get(k) != Some(read) {
+                return Err(format!(
+                    "lend generation {k:?} (event 9): pictured {:?}, read {read:?}",
+                    self.lend.get(k)
+                ));
+            }
+        }
+        if let Some((k, pic)) = self
+            .lend
+            .iter()
+            .find(|(k, pic)| !fresh.lend.contains_key(*k) && (pic.0, pic.1) != (0, 0))
+        {
+            return Err(format!(
+                "lend generation {k:?} (event 9): pictured {pic:?}, and the service keeps none"
+            ));
+        }
+        self.lend.retain(|k, _| fresh.lend.contains_key(k));
+        for (k, read) in &fresh.lend_orders {
+            if self.lend_orders.get(k) != Some(read) {
+                return Err(format!(
+                    "lend order {k} (event 11): pictured {:?}, read {read:?}",
+                    self.lend_orders.get(k)
+                ));
+            }
+        }
+        if let Some((k, pic)) = self
+            .lend_orders
+            .iter()
+            .find(|(k, pic)| !fresh.lend_orders.contains_key(*k) && pic.1 != 0)
+        {
+            return Err(format!(
+                "lend order {k} (event 11): pictured {pic:?}, and the service keeps none"
+            ));
+        }
+        self.lend_orders
+            .retain(|k, _| fresh.lend_orders.contains_key(k));
         for (account, market) in self.exits.keys() {
             let (ours, theirs) = (
                 self.exit(account, *market),

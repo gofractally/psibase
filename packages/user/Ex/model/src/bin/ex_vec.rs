@@ -152,7 +152,7 @@ fn main() -> ExitCode {
                 println!("stage 2 `{text}`: NO VECTOR CAN REACH IT in this build: {why}");
             }
             println!(
-                "stage 2, not looked for yet (2e, 2g: not built): {}",
+                "stage 2, not looked for yet (rule 17 of 2e, and 2g: not built): {}",
                 ex_model::vector2::LATER2.join(", ")
             );
             bad = missing.len();

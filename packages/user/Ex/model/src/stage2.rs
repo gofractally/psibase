@@ -4,9 +4,8 @@
 //! THIS FILE holds the sub-stages 2a (the margin account and the moves), 2b
 //! (the clock and the band) and 2f (the gradual pool exit), and the places
 //! where 2c and 2d (src/debt.rs: borrowing, the line, covers) come into an
-//! action. Of 2e only what a trade needs to know of a lend order is here:
-//! its lendable shares and the lend index; nothing is paid to a lender yet
-//! (`LIN`, `A`, `OWED`, `earn_edge` stay 0). `params::bit::BUILT` tells
+//! action. 2e (lending by people) is in `lend.rs`, behind the bit LEND of
+//! `built` (a vector asks for it; rule 17 is not built). `params::bit::BUILT` tells
 //! rule 20 what the build has.
 //!
 //! Stage 1's code calls in here at a handful of marked places (`*2` in
@@ -187,7 +186,7 @@ pub struct State {
     pub positions: BTreeMap<(String, u32), Position>,
     /// By (account, market).
     pub exits: BTreeMap<(String, u32), Exit>,
-    /// THE LEND INDEX and what a level's open generation gains: by (level, generation), while `SL > 0`.
+    /// THE LEND INDEX (the entries with `SL > 0`) and what a level's open generation gains: by (level, generation).
     pub lend: BTreeMap<(LevelKey, u32), LendGen>,
     /// What an order of kind LEND gains, by order.
     pub lend_orders: BTreeMap<u64, LendOrder>,
@@ -205,7 +204,8 @@ pub struct State {
     pub opening: BTreeMap<u32, i64>,
 }
 
-/// What a level's OPEN generation gains (section 2). Only `sl` moves in this build.
+/// What a level's OPEN generation gains (section 2). Kept while an order of
+/// kind LEND rests in the generation; in THE LEND INDEX while `sl > 0`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct LendGen {
     /// `SL`: shares of its lendable orders.
@@ -351,6 +351,10 @@ pub enum Action2 {
         amount: u64,
         worst_price: Ratio,
     },
+    /// Rule 16.
+    GiveNotice { order: u64 },
+    /// Rule 16b.
+    EndNotice { order: u64 },
 }
 
 impl Action2 {
@@ -365,6 +369,8 @@ impl Action2 {
             Action2::SetParams { .. } => "setParams",
             Action2::Cover { .. } => "cover",
             Action2::PayBack { .. } => "payBack",
+            Action2::GiveNotice { .. } => "giveNotice",
+            Action2::EndNotice { .. } => "endNotice",
         }
     }
     /// The market the action names.
@@ -378,7 +384,10 @@ impl Action2 {
             | Action2::Cover { market, .. }
             | Action2::PayBack { market, .. } => Some(*market),
             Action2::SetParams { market, .. } => (*market != 0).then_some(*market),
-            Action2::SetOpen { .. } => None,
+            // (They name an order; its market is the order's.)
+            Action2::SetOpen { .. } | Action2::GiveNotice { .. } | Action2::EndNotice { .. } => {
+                None
+            }
         }
     }
 }
@@ -459,6 +468,28 @@ pub enum Event2 {
         to_lost: u64,
         lost: u64,
     },
+    /// 9: once per generation whose lend figures changed.
+    LendChanged {
+        market: u32,
+        side: u8,
+        price: (u16, i8),
+        generation: u32,
+        sl: u128,
+        sn: u128,
+        e: W,
+        gacc: u128,
+        snap_a: u128,
+    },
+    /// 11: to the account only.
+    LendOrderChanged {
+        account: String,
+        order: u64,
+        sl: u128,
+        gacc0: u128,
+        ifix: u64,
+        itaken: u64,
+        notice_ends: u32,
+    },
     /// 17.
     /// `borrow_since`: the time BORROW was last opened (C3's gate).
     OpenChanged {
@@ -482,6 +513,8 @@ impl Event2 {
             Event2::Covered { .. } => 13,
             Event2::CoverTraded(_) => 3,
             Event2::LossBooked { .. } => 15,
+            Event2::LendChanged { .. } => 9,
+            Event2::LendOrderChanged { .. } => 11,
         }
     }
     /// Its place in the fixed order of one action: a cover step's 3 goes with its 13.
@@ -619,6 +652,11 @@ pub struct Scratch {
     pub(crate) losses: Vec<(u32, usize, u64, u64, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
+    /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
+    pub(crate) lend0: BTreeMap<(LevelKey, u32), (u64, u128, u128)>,
+    /// 2e: the lend figures of generations and orders that went in this action, as they last were.
+    pub(crate) lend_gone: Vec<((LevelKey, u32), LendGen)>,
+    pub(crate) lend_orders_gone: Vec<(u64, LendOrder)>,
 }
 
 /// Which of rule 12's three moves.
@@ -699,7 +737,9 @@ impl Run {
                 if !known(self, &o.market) {
                     return None;
                 }
-                if o.mode != 0 && self.is_open(bit::MARGIN) {
+                // PLANTED (LendInMargin): a lend order rests whatever its mode.
+                let planted = o.kind == 2 && self.f().has(Fault::LendInMargin);
+                if o.mode != 0 && self.is_open(bit::MARGIN) && !planted {
                     // 6m (D17).
                     return Some(no("margin cannot rest"));
                 }
@@ -1012,7 +1052,13 @@ impl Run {
             d.icarry = carry;
             if i > 0 {
                 if let Some(sd) = d.sd.checked_add(i) {
-                    let il = crate::debt::lenders_part(i, p.equity_cut_ppm, d.lin, d.sd);
+                    // PLANTED (EquityCutOff): the pool takes no cut.
+                    let cut = if f.has(Fault::EquityCutOff) {
+                        0
+                    } else {
+                        p.equity_cut_ppm
+                    };
+                    let il = crate::debt::lenders_part(i, cut, d.lin, d.sd);
                     d.sd = sd;
                     if il > 0 {
                         d.a += ((il as u128) << 64) / d.lin as u128;
@@ -1043,6 +1089,8 @@ impl Run {
         self.x2.clock.push(mk);
         // C5.
         self.slice(mk, None)?;
+        // C6.
+        self.c6(mk);
         Ok(())
     }
 
@@ -1383,6 +1431,9 @@ impl Run {
             } => self
                 .pay_back(*market, *amount, *worst_price)
                 .map(Answer::Take),
+            Action2::GiveNotice { .. } | Action2::EndNotice { .. } => {
+                self.notice2(a).map(|_| Answer::None)
+            }
         }
     }
 
@@ -1561,7 +1612,7 @@ impl Run {
             if !self.is_open(bit::BORROW) {
                 return no("borrowing not open");
             }
-            if p.lend_orders > 0 {
+            if p.lend_orders > 0 && !self.f().has(Fault::LenderBorrows) {
                 return no("lender cannot borrow");
             }
             borrowed = pay - p.held[pays];
@@ -2116,6 +2167,58 @@ impl Run {
                     earn,
                     weak,
                     time: m2.time,
+                });
+            }
+        }
+        // 9: every generation whose lend figures changed (one that went: its last figures, `SL` 0).
+        // 11: every order of kind LEND whose figures changed (one that went: `sl` 0).
+        if !f.has(Fault::LendEventsMissing) {
+            let mut keys: Vec<&(LevelKey, u32)> = was.lend.keys().chain(is.lend.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for k in keys {
+                let gone = self.x2.lend_gone.iter().find(|(key, _)| key == k);
+                let (old, new) = (was.lend.get(k), is.lend.get(k).or(gone.map(|(_, lg)| lg)));
+                let Some(lg) = new.filter(|lg| Some(*lg) != old) else {
+                    continue;
+                };
+                let p = crate::math::Price::from_rank(k.0 .2);
+                events.push(Event2::LendChanged {
+                    market: k.0 .0,
+                    side: k.0 .1,
+                    price: (p.m, p.x),
+                    generation: k.1,
+                    sl: lg.sl,
+                    sn: lg.sn,
+                    e: lg.e,
+                    gacc: lg.gacc,
+                    snap_a: lg.snap_a,
+                });
+            }
+            let mut ids: Vec<&u64> = was
+                .lend_orders
+                .keys()
+                .chain(is.lend_orders.keys())
+                .collect();
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let gone = self.x2.lend_orders_gone.iter().find(|(o, _)| o == id);
+                let (old, new) = (
+                    was.lend_orders.get(id),
+                    is.lend_orders.get(id).or(gone.map(|(_, lo)| lo)),
+                );
+                let Some(lo) = new.filter(|lo| Some(*lo) != old) else {
+                    continue;
+                };
+                events.push(Event2::LendOrderChanged {
+                    account: lo.owner.clone(),
+                    order: *id,
+                    sl: lo.sl,
+                    gacc0: lo.gacc0,
+                    ifix: lo.ifix,
+                    itaken: lo.itaken,
+                    notice_ends: lo.notice_ends,
                 });
             }
         }

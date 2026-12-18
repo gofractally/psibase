@@ -154,8 +154,98 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                     d.sd, d.ds
                 ));
             }
-            if (d.owed, d.a, d.lin, d.earn_edge, d.notice_until) != (0, 0, 0, 0, 0) {
-                return fail(format!("I11: market {id} token {t}: a figure of the lenders' interest moved, and this build pays no lender"));
+            // I11, written apart from the engine: LIN from the levels and the edge.
+            let side = if t == 1 {
+                crate::math::BID
+            } else {
+                crate::math::ASK
+            };
+            let mut lin = 0u128;
+            let mut unclaimed = 0u128;
+            for ((key, g), lg) in s
+                .lend
+                .range(((*id, side, 0), 0)..=((*id, side, u32::MAX), u32::MAX))
+            {
+                let gen = m.levels.get(key).and_then(|l| l.gens.get(g));
+                let open = gen.is_some_and(|gen| gen.open);
+                let mine: Vec<&crate::stage2::LendOrder> = s
+                    .lend_orders
+                    .values()
+                    .filter(|lo| lo.key == *key && lo.g == *g)
+                    .collect();
+                if mine.is_empty() {
+                    return fail(format!("I11: market {id} level {key:?} generation {g}: lend figures kept with no order of kind LEND in it"));
+                }
+                let mut size = 0u128;
+                if open {
+                    let sl: u128 = mine.iter().map(|lo| lo.sl).sum();
+                    let noticed = mine.iter().filter(|lo| lo.notice_ends != 0);
+                    let sn: u128 = noticed.clone().map(|lo| lo.sl).sum();
+                    let e = noticed.fold(crate::wide::W::ZERO, |a, lo| {
+                        a.add(w(lo.sl).mul(w(lo.notice_ends)))
+                    });
+                    if (sl, sn, e) != (lg.sl, lg.sn, lg.e) {
+                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {}, its orders say {sl}, {sn}, {e}", lg.sl, lg.sn, lg.e));
+                    }
+                    let gen = gen.expect("open");
+                    if lg.sl > gen.s {
+                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} over the generation's shares {}", lg.sl, gen.s));
+                    }
+                    if lg.sl > 0 {
+                        size = w(lg.sl)
+                            .mul(w(gen.r))
+                            .div_floor(w(gen.s))
+                            .to_u128()
+                            .unwrap_or(u128::MAX);
+                    }
+                } else if (lg.sl, lg.sn) != (0, 0) {
+                    return fail(format!("I11: market {id} level {key:?} generation {g}: closed, and still in the lend index (SL {})", lg.sl));
+                }
+                let earns = d.earn_edge != 0
+                    && if t == 1 {
+                        key.2 >= d.earn_edge
+                    } else {
+                        key.2 <= d.earn_edge
+                    };
+                if earns {
+                    lin += size;
+                }
+                // What its orders may claim once it is settled at `A` as it stands.
+                let mut gacc = lg.gacc;
+                if earns && lg.sl > 0 && d.a > lg.snap_a {
+                    gacc += w(d.a - lg.snap_a)
+                        .mul(w(size))
+                        .div_floor(w(lg.sl))
+                        .to_u128()
+                        .unwrap_or(0);
+                }
+                if lg.snap_a > d.a {
+                    return fail(format!("I11: market {id} level {key:?} generation {g}: its snapshot {} is ahead of A {}", lg.snap_a, d.a));
+                }
+                for lo in mine {
+                    if lo.gacc0 > gacc {
+                        return fail(format!("I11: market {id}: an order's gacc0 {} is ahead of its generation's {gacc}", lo.gacc0));
+                    }
+                    let earned = lo.ifix as u128
+                        + w(lo.sl)
+                            .mul(w(gacc - lo.gacc0))
+                            .shr(64)
+                            .to_u128()
+                            .unwrap_or(u128::MAX);
+                    if earned < lo.itaken as u128 {
+                        return fail(format!("I11: market {id}: an order has taken {} of interest and earned {earned}", lo.itaken));
+                    }
+                    unclaimed += earned - lo.itaken as u128;
+                }
+            }
+            if lin != d.lin as u128 {
+                return fail(format!(
+                    "I11: market {id} token {t}: LIN is {}, the earning levels hold {lin}",
+                    d.lin
+                ));
+            }
+            if unclaimed > d.owed as u128 {
+                return fail(format!("I11: market {id} token {t}: the lend orders may claim {unclaimed} of interest, OWED is {}", d.owed));
             }
             // (I8's first sentence, `R[t] >= SD[t]`, is checked by the step: `check_step`.)
         }
@@ -303,7 +393,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         let lends = s
             .lend_orders
             .values()
-            .filter(|lo| lo.owner == *account && lo.key.0 == *market)
+            .filter(|lo| lo.owner == *account && lo.key.0 == *market && lo.sl > 0)
             .count();
         if lends != p.lend_orders as usize {
             return fail(format!(
@@ -314,26 +404,6 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         if p.ds != [0, 0] && p.lend_orders > 0 {
             return fail(format!(
                 "I15: {account} both owes and lends in market {market}"
-            ));
-        }
-    }
-    // I11: `SL` is the sum of `sl` over a generation's lendable orders; the lend index holds open generations only.
-    for ((key, g), lg) in &s.lend {
-        let open = m
-            .levels
-            .get(key)
-            .and_then(|l| l.gens.get(g))
-            .is_some_and(|gen| gen.open);
-        let sl: u128 = s
-            .lend_orders
-            .values()
-            .filter(|lo| lo.key == *key && lo.g == *g)
-            .map(|lo| lo.sl)
-            .sum();
-        if !open || lg.sl == 0 || sl != lg.sl {
-            return fail(format!(
-                "I11: level {key:?} generation {g}: SL {}, its lend orders hold {sl}, open: {open}",
-                lg.sl
             ));
         }
     }
@@ -373,10 +443,22 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
         Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
         Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,
+        // 7L: stage 1's transfers and the interest. Section 6 says 3; SEEN
+        // (the streams of tests/k2.rs): 4, when the order is the last of its
+        // generation and stage 1 sweeps the generation's dust (what remains,
+        // the proceeds, the dust, the interest). The checker holds 4; the
+        // figure of section 6 is MEASURED, NOT DECIDED (actions-2.md).
+        Action::Cancel { order } | Action::Claim { order }
+            if before.s2.lend_orders.contains_key(order) =>
+        {
+            4
+        }
         Action::Two(a) => match a {
             Action2::OpenMargin { .. }
             | Action2::Poke { .. }
             | Action2::SetOpen { .. }
+            | Action2::GiveNotice { .. }
+            | Action2::EndNotice { .. }
             | Action2::SetParams { .. } => 0,
             Action2::Credit { .. } => 2,
             Action2::ClaimExit { .. } => 3,
@@ -526,8 +608,26 @@ pub fn check_step(
     // Nothing is done for another's position or exit, nor for a market the action does not name.
     for (key, p) in before.s2.positions.iter().chain(after.s2.positions.iter()) {
         let seen = Some(key.1) == named && out.more.looked.contains(key);
+        // 16b: anybody ends a notice that has ended; the owner's count of lendable orders falls by one, and nothing else of the position moves.
+        let ended = match action {
+            Action::Two(Action2::EndNotice { order }) => {
+                let (was, is) = (
+                    before.s2.positions.get(key).cloned().unwrap_or_default(),
+                    after.s2.positions.get(key).cloned().unwrap_or_default(),
+                );
+                before
+                    .s2
+                    .lend_orders
+                    .get(order)
+                    .is_some_and(|lo| lo.owner == key.0 && lo.key.0 == key.1)
+                    && (was.held, was.ds) == (is.held, is.ds)
+                    && was.lend_orders == is.lend_orders + 1
+            }
+            _ => false,
+        };
         if (key.0 != sender || Some(key.1) != named)
             && !seen
+            && !ended
             && before.s2.positions.get(key) != after.s2.positions.get(key)
         {
             return fail(format!(
