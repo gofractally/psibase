@@ -508,6 +508,10 @@ fn the_pages_queries_are_the_bytes_and_answers_its_tests_read() {
     let (item, read) = nobody.now_item(PAGE_LIST, WINDOW);
     assert_eq!(read["errors"][0]["message"], "not-signed-in");
     kept("list.nobody.answer", &item.answer);
+    let (item, read) = nobody.now_item(PAGE_CONTACT, r#"{"account":"carol"}"#);
+    assert_eq!(read["data"]["contact"], Value::Null);
+    assert_eq!(read["errors"][0]["message"], "not-signed-in");
+    kept("contact.nobody.answer", &item.answer);
 }
 
 #[test]
