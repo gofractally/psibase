@@ -107,6 +107,19 @@ pub trait UiEvents: Sized {
     }
 }
 
+/// `accounts` in the order given, each once, without the null account:
+/// the audience of an event that concerns several accounts, some of which
+/// may be one account or nobody (C++ `psibase::eachOnce`).
+pub fn each_once(accounts: &[AccountNumber]) -> Vec<AccountNumber> {
+    let mut result: Vec<AccountNumber> = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        if account.value != 0 && !result.contains(account) {
+            result.push(*account);
+        }
+    }
+    result
+}
+
 /// The events of a service's `UiEventsSchema`.
 pub trait ToUiEventsSchema {
     fn to_schema(builder: &mut SchemaBuilder) -> Option<Vec<UiEventInfo>>;
@@ -194,6 +207,16 @@ pub fn unpack_event(event: &[u8]) -> Option<UnpackedEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_audience_names_each_account_once_and_never_the_null_account() {
+        let a = AccountNumber::new(0x04dfae831b2ab800);
+        let b = AccountNumber::new(0x055e340b1ba42900);
+        let none = AccountNumber::new(0);
+        assert_eq!(each_once(&[a, b, a, none, b]), vec![a, b]);
+        assert_eq!(each_once(&[none]), vec![]);
+        assert_eq!(each_once(&[b, a]), vec![b, a]);
+    }
 
     #[test]
     fn a_packed_event_is_taken_apart() {
