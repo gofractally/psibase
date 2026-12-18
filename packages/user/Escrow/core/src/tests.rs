@@ -18,8 +18,12 @@ const TOKENS: Account = tokens_core::model::SERVICE;
 
 struct World {
     l: MemLedger,
-    tickets: BTreeMap<u128, Ticket>,
-    index: BTreeSet<(Account, u128)>,
+    tickets: BTreeMap<u64, Ticket>,
+    index: BTreeSet<(Account, u64)>,
+    /// The display index by creator and seed, as the service writes it.
+    by_seed: BTreeSet<(Account, u32, u64)>,
+    /// The escrow's count of the tickets it ever opened.
+    count: u64,
     agents: BTreeMap<Account, String>,
     events: Vec<Event>,
 }
@@ -31,7 +35,13 @@ impl Chain for World {
     fn now(&self) -> u32 {
         self.l.time
     }
-    fn ticket(&self, id: u128) -> Option<Ticket> {
+    fn count(&self) -> u64 {
+        self.count
+    }
+    fn set_count(&mut self, count: u64) {
+        self.count = count;
+    }
+    fn ticket(&self, id: u64) -> Option<Ticket> {
         self.tickets.get(&id).cloned()
     }
     fn put_ticket(&mut self, t: &Ticket, opened: bool) {
@@ -39,6 +49,7 @@ impl Chain for World {
         self.tickets.insert(t.id, t.clone());
         if opened {
             self.index.extend(t.parties().map(|a| (a, t.id)));
+            self.by_seed.insert((t.buyer, t.seed, t.id));
         }
     }
     fn remove_ticket(&mut self, t: &Ticket) {
@@ -46,6 +57,7 @@ impl Chain for World {
         for a in t.parties() {
             self.index.remove(&(a, t.id));
         }
+        assert!(self.by_seed.remove(&(t.buyer, t.seed, t.id)));
     }
     fn is_agent(&self, account: Account) -> bool {
         self.agents.contains_key(&account)
@@ -108,29 +120,40 @@ impl World {
     fn act(&mut self, sender: Account, action: Action) -> Result<()> {
         self.run(sender, action).map(drop)
     }
-    fn run(&mut self, sender: Account, action: Action) -> Result<Option<u128>> {
+    fn run(&mut self, sender: Account, action: Action) -> Result<Option<u64>> {
         let before = (
             self.l.clone(),
             self.tickets.clone(),
             self.index.clone(),
             self.agents.clone(),
             self.events.len(),
+            self.by_seed.clone(),
+            self.count,
         );
         let done = execute(self, sender, &action);
         if done.is_err() {
             (self.l, self.tickets, self.index, self.agents) =
                 (before.0, before.1, before.2, before.3);
             self.events.truncate(before.4);
+            (self.by_seed, self.count) = (before.5, before.6);
         }
         done
+    }
+    /// The open tickets `creator` opened under `seed`, oldest first: how
+    /// an opener that has no answer to read finds its ticket.
+    fn mine(&self, creator: Account, seed: u32) -> Vec<u64> {
+        self.by_seed
+            .range((creator, seed, 0)..=(creator, seed, u64::MAX))
+            .map(|(_, _, id)| *id)
+            .collect()
     }
     fn at(&self, token: Tid, addr: &Addr) -> Amount {
         self.l.at(token, addr)
     }
-    fn held(&self, token: Tid, id: u128) -> Amount {
+    fn held(&self, token: Tid, id: u64) -> Amount {
         self.at(token, &Addr::tagged(EC, N, KIND_HELD, id))
     }
-    fn paid(&self, token: Tid, party: Account, id: u128) -> Amount {
+    fn paid(&self, token: Tid, party: Account, id: u64) -> Amount {
         self.at(token, &Addr::tagged(EC, party, KIND_RELEASED, id))
     }
     /// The buyer sets `amount` aside for the escrow, in its own namespace, under a seed.
@@ -150,7 +173,7 @@ impl World {
             },
         )
     }
-    fn open(&mut self, token: Tid, seed: u64, amount: Amount, term: u32) -> Result<u128> {
+    fn open(&mut self, token: Tid, seed: u64, amount: Amount, term: u32) -> Result<u64> {
         let open = Action::Open {
             seed: seed as u32,
             agent: EA,
@@ -164,12 +187,12 @@ impl World {
         self.run(M, open).map(|id| id.unwrap())
     }
     /// The buyer's two actions of an opening; the ticket's id.
-    fn deal(&mut self, token: Tid, seed: u64, amount: Amount, term: u32) -> u128 {
+    fn deal(&mut self, token: Tid, seed: u64, amount: Amount, term: u32) -> u64 {
         self.fund(token, seed, amount).unwrap();
         self.open(token, seed, amount, term).unwrap()
     }
     /// A party takes what was released to it into its own balance.
-    fn collect(&mut self, party: Account, token: Tid, id: u128) -> Amount {
+    fn collect(&mut self, party: Account, token: Tid, id: u64) -> Amount {
         let from = Addr::tagged(EC, party, KIND_RELEASED, id);
         let amount = self.at(token, &from);
         let _ = self.l.push(party, &T::Accept { token });
@@ -231,8 +254,7 @@ fn s(text: &str) -> String {
 
 fn world() -> (World, Tid) {
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([TOKENS, tokens_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, EC, ISSUER, M, N, EA, X]);
     l.valid_data = |data| psio::pjson::lazy::validate(data).is_ok();
     let token = l
         .push(
@@ -284,6 +306,8 @@ fn world() -> (World, Tid) {
         l,
         tickets: BTreeMap::new(),
         index: BTreeSet::new(),
+        by_seed: BTreeSet::new(),
+        count: 0,
         agents: BTreeMap::new(),
         events: vec![],
     };
@@ -301,7 +325,7 @@ fn none() -> (String, Vec<u8>) {
     (String::new(), Vec::new())
 }
 
-fn release(id: u128, amount: Amount) -> Action {
+fn release(id: u64, amount: Amount) -> Action {
     Action::Release {
         ticket: id,
         amount,
@@ -309,7 +333,7 @@ fn release(id: u128, amount: Amount) -> Action {
         data: vec![7],
     }
 }
-fn refund(id: u128, amount: Amount) -> Action {
+fn refund(id: u64, amount: Amount) -> Action {
     Action::Refund {
         ticket: id,
         amount,
@@ -317,14 +341,14 @@ fn refund(id: u128, amount: Amount) -> Action {
         data: vec![],
     }
 }
-fn dispute(id: u128) -> Action {
+fn dispute(id: u64) -> Action {
     Action::Dispute {
         ticket: id,
         memo: s("it never came"),
         data: vec![],
     }
 }
-fn resolve(id: u128, a: Amount, b: Amount) -> Action {
+fn resolve(id: u64, a: Amount, b: Amount) -> Action {
     Action::Resolve {
         ticket: id,
         to_seller: a,
@@ -333,7 +357,7 @@ fn resolve(id: u128, a: Amount, b: Amount) -> Action {
         data: vec![],
     }
 }
-fn propose(id: u128, a: Amount, b: Amount) -> Action {
+fn propose(id: u64, a: Amount, b: Amount) -> Action {
     Action::Propose {
         ticket: id,
         to_seller: a,
@@ -342,7 +366,7 @@ fn propose(id: u128, a: Amount, b: Amount) -> Action {
         data: vec![],
     }
 }
-fn accept(id: u128, a: Amount, b: Amount) -> Action {
+fn accept(id: u64, a: Amount, b: Amount) -> Action {
     Action::Accept {
         ticket: id,
         to_seller: a,
@@ -351,7 +375,7 @@ fn accept(id: u128, a: Amount, b: Amount) -> Action {
         data: vec![],
     }
 }
-fn claim(id: u128) -> Action {
+fn claim(id: u64) -> Action {
     let (memo, data) = none();
     Action::Claim {
         ticket: id,
@@ -359,14 +383,14 @@ fn claim(id: u128) -> Action {
         data,
     }
 }
-fn reclaim(id: u128) -> Action {
+fn reclaim(id: u64) -> Action {
     Action::Reclaim {
         ticket: id,
         memo: s("never collected"),
         data: vec![],
     }
 }
-fn withdraw(id: u128) -> Action {
+fn withdraw(id: u64) -> Action {
     let (memo, data) = none();
     Action::Withdraw {
         ticket: id,
@@ -379,9 +403,11 @@ const TERM: u32 = DEFAULT_EXPIRY;
 
 /// Nothing of a ticket is left in the escrow's state, nothing is held,
 /// and every unit that was funded is in a RELEASED row or was collected.
-fn gone(w: &World, token: Tid, id: u128) {
+fn gone(w: &World, token: Tid, id: u64) {
     assert!(
-        !w.tickets.contains_key(&id) && !w.index.iter().any(|(_, t)| *t == id),
+        !w.tickets.contains_key(&id)
+            && !w.index.iter().any(|(_, t)| *t == id)
+            && !w.by_seed.iter().any(|(_, _, t)| *t == id),
         "a finished ticket leaves nothing"
     );
     assert_eq!(w.held(token, id), 0);
@@ -399,7 +425,8 @@ fn gone(w: &World, token: Tid, id: u128) {
 fn opening_pulls_the_amount_from_the_buyers_own_row_into_a_row_only_the_escrow_withdraws() {
     let (mut w, token) = world();
     use tokens_core::ledger::Ledger;
-    let id = ticket_id(w.l.time, M, 1);
+    // The first ticket's number: an opening that is refused takes none.
+    let id = 1;
     let funding = funding(M, EC, 1);
     let held = Addr::tagged(EC, N, KIND_HELD, id);
     // REVERSIBLE until the escrow pulls: the buyer takes it back.
@@ -553,52 +580,38 @@ fn opening_checks_the_agent_the_parties_the_term_and_the_token_and_makes_the_id(
     );
     assert_eq!(w.index.len(), 3);
 
-    // THE ID: the block's time, the creator, the creator's seed; it decodes back.
-    assert_eq!(id, ticket_id(w.l.time, M, 1));
-    assert_eq!(id_parts(id), (w.l.time, M, 1));
+    // THE NUMBER is the escrow's count, and what the opening answers;
+    // who created the ticket and under what seed are its members.
+    assert_eq!((id, w.count), (1, 1));
+    assert_eq!((t.id, t.buyer, t.seed), (id, M, 1));
+    assert_eq!(w.mine(M, 1), vec![id]);
+    // The same creator, the same second, the same seed: another ticket
+    // (no opening is refused for its number), paid out of the same
+    // funding address if the buyer funded it again.
     assert_eq!(
-        format!("{id:032x}"),
-        format!("{:08x}{:016x}{:08x}", w.l.time, M, 1)
+        w.act(M, open(EA, N, 1, 0)),
+        Err(Error::Token(tokens_core::Error::Insufficient)),
+        "the first opening took what was set aside under seed 1"
     );
-    assert_eq!(
-        id_parts(ticket_id(u32::MAX, u64::MAX, u32::MAX)),
-        (u32::MAX, u64::MAX, u32::MAX)
-    );
-    // The same creator, the same second, the same seed: refused, and the funds set aside stay the buyer's.
+    assert_eq!(w.count, 1, "a refused opening takes no number");
     w.fund(token, 1, 10).unwrap();
-    assert_eq!(w.act(M, open(EA, N, 1, 0)), Err(Error::TicketExists));
-    assert_eq!(w.at(token, &funding(M, EC, 1)), 10);
+    let again = w.run(M, open(EA, N, 1, 0)).unwrap().unwrap();
+    assert_eq!(w.at(token, &funding(M, EC, 1)), 0);
+    assert_eq!(w.mine(M, 1), vec![id, again]);
     // Another seed in the same second, and the same seed a second later, are other tickets.
     w.fund(token, 2, 10).unwrap();
     let second = w.run(M, open(EA, N, 2, 0)).unwrap().unwrap();
     w.l.time += 1;
+    w.fund(token, 1, 10).unwrap();
     let later = w.run(M, open(EA, N, 1, 0)).unwrap().unwrap();
-    assert!(id != second && id != later && second != later);
-    // ANOTHER CREATOR with the same seed in the same second does not collide,
-    // and nobody opens a deal out of another buyer's funding: the escrow pulls from the SENDER's own row.
+    assert_eq!((again, second, later), (2, 3, 4));
+    // Nobody opens a deal out of another buyer's funding: the escrow pulls from the SENDER's own row.
     w.fund(token, 7, 10).unwrap();
     assert_eq!(
         w.act(X, open(EA, N, 7, 0)),
         Err(Error::Token(tokens_core::Error::Insufficient))
     );
-    w.l.push(
-        X,
-        &T::Transfer {
-            token,
-            from: Addr::own(X),
-            to: funding(X, EC, 7),
-            amount: 10,
-            memo: s(""),
-            data: vec![],
-            flags: 0,
-            terms: 0,
-        },
-    )
-    .unwrap();
-    let theirs = w.run(X, open(EA, N, 7, 0)).unwrap().unwrap();
-    let mine = w.run(M, open(EA, N, 7, 0)).unwrap().unwrap();
-    assert_ne!(theirs, mine);
-    assert_eq!((id_parts(theirs).1, id_parts(mine).1), (X, M));
+    assert_eq!(w.at(token, &funding(M, EC, 7)), 10);
     // Seed 0 is the funding address with no tag.
     w.l.push(
         M,
@@ -1137,8 +1150,7 @@ fn the_issuer_taking_the_funds_leaves_a_ticket_that_anyone_finishes() {
 #[test]
 fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_up() {
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([TOKENS, tokens_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, EC, ISSUER, M, N, EA, X]);
     l.valid_data = |data| psio::pjson::lazy::validate(data).is_ok();
     let flags = tokens_core::token_flag::ISSUER_SEES_ALL;
     let token = l
@@ -1216,6 +1228,8 @@ fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_
         l,
         tickets: BTreeMap::new(),
         index: BTreeSet::new(),
+        by_seed: BTreeSet::new(),
+        count: 0,
         agents: BTreeMap::new(),
         events: vec![],
     };
@@ -1805,27 +1819,22 @@ fn agents_register_once_and_unregister() {
     assert!(!w.is_agent(X));
 }
 
-#[test]
-fn nobody_but_its_creator_can_make_a_tickets_id_again_and_not_while_funds_wait_under_it() {
-    // THE THEFT THIS STOPS (possible while ids were the client's own):
-    // the buyer's refund waits uncollected in its RELEASED row and the
-    // ticket's row is gone; somebody opens a new deal under the same id
-    // with the old buyer as SELLER and a short term, releases one unit,
-    // and reclaims the whole row. An id now holds its creator, so only M
-    // could make this id again, and M cannot be its own seller.
-    let (mut w, token) = world();
-    let id = w.deal(token, 1, 1000, 0);
-    w.act(N, refund(id, 0)).unwrap();
-    assert!(w.tickets.is_empty());
-    assert_eq!(w.paid(token, M, id), 1000);
-    // Anybody else's opening in the same second with the same seed is another id.
+/// X funds `{X, escrow, FUNDING, seed}` and opens a deal with `seller`.
+fn open_as_x(
+    w: &mut World,
+    token: Tid,
+    seed: u32,
+    seller: Account,
+    amount: Amount,
+    term: u32,
+) -> u64 {
     w.l.push(
         X,
         &T::Transfer {
             token,
             from: Addr::own(X),
-            to: funding(X, EC, 1),
-            amount: 1,
+            to: funding(X, EC, seed),
+            amount,
             memo: s(""),
             data: vec![],
             flags: 0,
@@ -1833,47 +1842,109 @@ fn nobody_but_its_creator_can_make_a_tickets_id_again_and_not_while_funds_wait_u
         },
     )
     .unwrap();
-    let other = w
-        .run(
-            X,
-            Action::Open {
-                seed: 1,
-                agent: EA,
-                seller: M,
-                token,
-                amount: 1,
-                term: 1,
-                memo: s(""),
-                data: vec![],
-            },
-        )
-        .unwrap()
-        .unwrap();
-    assert_ne!(other, id);
+    w.run(
+        X,
+        Action::Open {
+            seed,
+            agent: EA,
+            seller,
+            token,
+            amount,
+            term,
+            memo: s(""),
+            data: vec![],
+        },
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn two_buyers_with_one_seller_one_second_and_one_seed_get_two_tickets_and_each_finds_its_own() {
+    // WHAT A NUMBER MADE OF THE TIME AND THE SEED WOULD GET WRONG: the
+    // buyer is no party of `{escrow, seller, HELD, tag}`, so two buyers
+    // of one seller in one block under one seed would share one row.
+    let (mut w, token) = world();
+    let time = w.l.time;
+    let mine = w.deal(token, 7, 1000, 0);
+    let theirs = open_as_x(&mut w, token, 7, N, 300, 0);
+    assert_eq!(w.l.time, time, "the same second");
+    assert_ne!(mine, theirs);
+    let (a, b) = (w.tickets[&mine].clone(), w.tickets[&theirs].clone());
+    assert_eq!((a.seller, a.seed, b.seller, b.seed), (N, 7, N, 7));
+    assert_ne!(a.held(EC), b.held(EC), "two HELD addresses");
+    assert_ne!(a.released(EC, N), b.released(EC, N));
+    assert_eq!((w.held(token, mine), w.held(token, theirs)), (1000, 300));
+    // Each was paid out of its OWN buyer's funding address under the seed.
+    assert_eq!(
+        (a.funding(EC), b.funding(EC)),
+        (funding(M, EC, 7), funding(X, EC, 7))
+    );
+    assert_eq!(
+        (
+            w.at(token, &funding(M, EC, 7)),
+            w.at(token, &funding(X, EC, 7))
+        ),
+        (0, 0)
+    );
+    // EACH FINDS ITS OWN, by who created it and under what seed.
+    assert_eq!((w.mine(M, 7), w.mine(X, 7)), (vec![mine], vec![theirs]));
+    assert_eq!((a.buyer, b.buyer), (M, X));
+    assert!(w.mine(M, 8).is_empty() && w.mine(N, 7).is_empty());
+    // A step of one is no step of the other.
+    w.act(M, release(mine, 0)).unwrap();
+    assert_eq!(w.act(M, release(theirs, 0)), Err(Error::NotBuyer));
+    assert_eq!(
+        (w.paid(token, N, mine), w.paid(token, N, theirs)),
+        (1000, 0)
+    );
+    assert_eq!(w.held(token, theirs), 300);
+    w.l.check(token);
+}
+
+#[test]
+fn a_tickets_number_is_never_zero_and_never_given_twice() {
+    // THE THEFT A NUMBER GIVEN TWICE WOULD ALLOW: the buyer's refund
+    // waits uncollected in its RELEASED row and the ticket's row is gone;
+    // somebody opens a new deal under the same number with the old buyer
+    // as SELLER and a short term, releases one unit, and reclaims the
+    // whole row.
+    let (mut w, token) = world();
+    assert_eq!(w.count, 0);
+    let id = w.deal(token, 1, 1000, 0);
+    assert_ne!(id, 0, "0 is the address with no tag");
+    w.act(N, refund(id, 0)).unwrap();
+    assert!(w.tickets.is_empty(), "the ticket is gone");
+    assert_eq!(w.paid(token, M, id), 1000, "and its refund waits");
+    // The next opening, with the old buyer as its seller, has another
+    // number although no ticket is left: it reclaims its own row only.
+    let other = open_as_x(&mut w, token, 1, M, 1, 1);
+    assert!(other != id && other != 0);
     w.act(X, release(other, 0)).unwrap();
     w.l.time += 1;
     w.act(X, reclaim(other)).unwrap();
+    assert_eq!(w.paid(token, X, other), 1);
     assert_eq!(
         w.paid(token, M, id),
         1000,
         "the earlier deal's refund is untouched"
     );
-    // The creator itself, same second and seed, while the seller's part of the earlier deal waits: refused.
-    w.l.time -= 1;
-    let id = w.deal(token, 2, 100, 0);
-    w.act(M, release(id, 0)).unwrap();
-    w.l.time += DEFAULT_EXPIRY;
-    w.act(M, reclaim(id)).unwrap();
-    assert!(!w.tickets.contains_key(&id));
-    w.l.time -= DEFAULT_EXPIRY;
-    // (The seller adds to nothing: its row is gone. Put funds back under the id the only way left.)
-    let id3 = w.deal(token, 3, 100, 0);
-    w.act(M, release(id3, 40)).unwrap();
-    w.act(N, refund(id3, 0)).unwrap();
-    assert!(w.tickets.contains_key(&id3), "the seller has 40 to collect");
-    w.tickets.remove(&id3);
-    w.fund(token, 3, 5).unwrap();
-    assert_eq!(w.open(token, 3, 5, 0), Err(Error::IdInUse));
+    // Every opening, whoever makes it and whatever was removed before:
+    // a number that was never given.
+    let mut given = BTreeSet::from([id, other]);
+    for round in 0..20u32 {
+        let id = if round % 2 == 0 {
+            w.deal(token, u64::from(round % 3), 10, 0)
+        } else {
+            open_as_x(&mut w, token, round % 3, N, 10, 0)
+        };
+        assert!(id != 0 && given.insert(id), "{id} was given before");
+        if round % 3 != 0 {
+            w.act(N, refund(id, 0)).unwrap();
+            assert!(!w.tickets.contains_key(&id));
+        }
+    }
+    assert_eq!(w.count, 22);
     w.l.check(token);
 }
 
@@ -1882,8 +1953,7 @@ fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise
     // The issuer's service answers every transfer "handled" and moves
     // nothing: the ledger then has no HELD row on the escrow's terms.
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([TOKENS, tokens_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, EC, ISSUER, M, N, EA, X]);
     let flags = tokens_core::token_flag::ISSUER_SEES_ALL;
     let token = l
         .push(
@@ -1933,6 +2003,8 @@ fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise
         l,
         tickets: BTreeMap::new(),
         index: BTreeSet::new(),
+        by_seed: BTreeSet::new(),
+        count: 0,
         agents: BTreeMap::new(),
         events: vec![],
     };

@@ -118,26 +118,25 @@ export const issuerRights = (token: TokenInfo): IssuerRight[] => [
 /**
  * THE TERMS ADDRESS OF A TOKEN, the one every issuer serves
  * (gofractally/psibase#2404, decision 33; `../../../TERMS-PAGE.md`):
- * `https://<issuer>.<network>/token/<symbol or number>/terms`, on this
+ * `https://<issuer>.<network>/token/<name or number>/terms`, on this
  * network: this page's address with the app's name replaced by the
- * issuer's, the scheme and the port kept. The token is named by its
- * symbol where it has one, else by its number. THE ONE PLACE the wallet
- * builds it. `from` is this page's address.
+ * issuer's, the scheme and the port kept. The token is named by ITS OWN
+ * NAME where its issuer gave it one (`TokenInfo.name`, as the plugin
+ * gives it: the network's token is `//psi.<network>/token/psi/terms`),
+ * else by its number. THE ONE PLACE the wallet builds it. `from` is this
+ * page's address.
  *
  * It is where the token's terms are, with Accept and Reject: a link the
  * user opens; the wallet never loads it.
  */
 export const termsUrl = (
     issuer: string,
-    token: { id: number; symbol?: string | null },
+    token: { id: number; name: string },
     from: string = window.location.href,
 ) => {
     const url = new URL(from);
     const labels = url.hostname.split(".");
     labels[0] = issuer;
     url.hostname = labels.join(".");
-    const name = token.symbol
-        ? encodeURIComponent(token.symbol.toLowerCase())
-        : String(token.id);
-    return `${url.origin}/token/${name}/terms`;
+    return `${url.origin}/token/${token.name || token.id}/terms`;
 };

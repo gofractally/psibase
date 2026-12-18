@@ -7,8 +7,8 @@ import { callPluginFunction, config } from "@shared/lib/plugins";
 
 export interface BillingToken {
     id: number;
-    /** The token's symbol; empty if it has none. */
-    symbol: string;
+    /** What the token is called; empty if the tokens service has no such token. */
+    label: string;
 }
 
 /** The tokens token resources are billed in; `null` before billing is initialized. */
@@ -24,6 +24,6 @@ export const useBillingToken = () =>
             const token = await callPluginFunction(config.tokens.getToken, [
                 id,
             ]);
-            return { id, symbol: token?.symbol ?? "" };
+            return { id, label: token?.label ?? "" };
         },
     });

@@ -87,17 +87,17 @@ test("the choices are checked before anything is sent, and a refusal names the f
     for (const bad of ["ten", "1,000", "1e3", "1.", ".5", "0x10"]) assert.match(refusal({ pot: bad }), /^Paid into the miner's pot: .* is not an amount\./, bad);
     assert.equal(refusal({ gift: "1.00001" }), 'Gift to each new person: "1.00001" has more than 4 decimal places, which is all the network\'s token has.');
     assert.equal(refusal({ gift: "90000000" }), undefined);
-    assert.equal(refusal({ gift: "90000000.0001" }), "Gift to each new person: a gift can be 90,000,000 PSI at most.");
+    assert.equal(refusal({ gift: "90000000.0001" }), "Gift to each new person: a gift can be 90,000,000 psi at most.");
     assert.match(refusal({ fund: "99999999999999999999999" }), /more than the network's token can hold/);
     // Together, to the last unit.
     assert.equal(refusal({ fund: "497000000", pot: "1000000" }), undefined);
     assert.equal(
         refusal({ fund: "497000000", pot: "1000000.0001" }),
-        "The sign-up account and the miner's pot together can be paid 498,000,000 PSI at most: your account starts with 500,000,000 PSI and pays both.",
+        "The sign-up account and the miner's pot together can be paid 498,000,000 psi at most: your account starts with 500,000,000 psi and pays both.",
     );
     // (Where the boot pays no pot, the pot's field is not read.)
     assert.equal(refusal({ fund: "498000000", pot: "nothing" }, false), undefined);
-    assert.equal(refusal({ fund: "498000000.0001" }, false), "The sign-up account can be paid 498,000,000 PSI at most: your account starts with 500,000,000 PSI and pays it.");
+    assert.equal(refusal({ fund: "498000000.0001" }, false), "The sign-up account can be paid 498,000,000 psi at most: your account starts with 500,000,000 psi and pays it.");
     // The gift is kept as typed, without zeros that say nothing.
     assert.equal(signupChoices({ ...CHOICE_DEFAULTS, gift: "0100.50" }, true).choices.gift, "100.5");
     assert.equal(signupChoices({ ...CHOICE_DEFAULTS, gift: "0.0" }, true).choices.gift, "0");
@@ -107,7 +107,7 @@ test("the choices are checked before anything is sent, and a refusal names the f
 // raised with nothing said of why.)
 test("the line under the fields: about how many, 0 said plainly, and the fuel's limit said when it is the limit", () => {
     const words = (fields) => coversWords(signupChoices({ ...CHOICE_DEFAULTS, ...fields }, true).choices.covers);
-    assert.deepEqual(words({}), { line: "Enough for about 902 new people." });
+    assert.deepEqual(words({}), { line: "Enough for about 909 new people." });
     assert.deepEqual(words({ gift: "10000", fund: "1001100" }), { line: "Enough for about 100 new people." });
     assert.deepEqual(words({ gift: "10000", fund: "10011" }), { line: "Enough for about 1 new person." });
     assert.deepEqual(words({ gift: "10000", fund: "5000" }), { line: "Enough for 0 new people." });

@@ -1,15 +1,14 @@
 //! How a token is called: THE WALLET'S WORD, never worked out here.
 //!
 //! The wallet's plugin answers anybody `token(id)`: its record of the
-//! token, whose `label()` is the one rule for every view (the registered
-//! symbol, or else the issuer's name of the token). This plugin asks it
+//! token, whose `label` is what every view shows for it (the issuer's
+//! name of the token). This plugin asks it
 //! once for each token it meets, when a read of the exchange's own service
 //! brings one, and keeps the answer for the session (a label follows what
 //! the wallet says the next time the plugin starts).
 //!
 //! Where the wallet cannot be asked (its plugin is not there, or does not
-//! answer), a token is shown as the exchange's own service names it: its
-//! symbol, or its number.
+//! answer), a token is shown by its number.
 
 use psibase_client_plugin::{interface, Remote};
 use serde_json::Value;
@@ -23,39 +22,23 @@ interface! {
 }
 
 thread_local! {
-    /// The wallet's label of each token asked about, and the note the
-    /// wallet says stands beside it on request (its (i)); `None`: the
-    /// wallet was asked and had no answer (it is not asked again this
-    /// session).
-    static NAMES: RefCell<BTreeMap<u32, Option<(String, String)>>> = const { RefCell::new(BTreeMap::new()) };
+    /// The wallet's label of each token asked about; `None`: the wallet
+    /// was asked and had no answer (it is not asked again this session).
+    static NAMES: RefCell<BTreeMap<u32, Option<String>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// The wallet's label of `id`, where it was learned.
 pub fn known(id: u32) -> Option<String> {
-    NAMES
-        .with(|n| n.borrow().get(&id).cloned().flatten())
-        .map(|(label, _)| label)
-}
-
-/// What the wallet says stands beside the label of `id` on request: the
-/// issuer's name of the token where the label is a symbol. Empty where
-/// the wallet gives none, or was not asked.
-pub fn note(id: u32) -> String {
-    NAMES
-        .with(|n| n.borrow().get(&id).cloned().flatten())
-        .map_or(String::new(), |(_, note)| note)
+    NAMES.with(|n| n.borrow().get(&id).cloned().flatten())
 }
 
 /// The numbers of the tokens a read's answer carries: every object that
-/// has a token's shape (`id`, `precision`, `symbol`, `issuer`).
+/// has a token's shape (`id`, `precision`, `issuer`).
 pub fn tokens_in(data: &Value) -> Vec<u32> {
     fn walk(v: &Value, found: &mut Vec<u32>) {
         match v {
             Value::Object(o) => {
-                if o.contains_key("precision")
-                    && o.contains_key("symbol")
-                    && o.contains_key("issuer")
-                {
+                if o.contains_key("precision") && o.contains_key("issuer") {
                     let id = crate::query::n64(&o.get("id").cloned().unwrap_or(Value::Null)) as u32;
                     if id > 0 && !found.contains(&id) {
                         found.push(id);
@@ -80,7 +63,7 @@ pub async fn learn(ids: Vec<u32>) {
             continue;
         }
         let label = match wallet::Proxy(Remote::new("tokens")).token(id).await {
-            Ok(Some(info)) => Some((info.label(), info.label_note().to_string())),
+            Ok(Some(info)) => Some(info.label),
             _ => None,
         };
         NAMES.with(|n| n.borrow_mut().insert(id, label));

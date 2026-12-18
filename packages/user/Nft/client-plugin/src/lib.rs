@@ -223,9 +223,8 @@ impl ApiHandler for Nft {
         signed_in()?;
         let to_account = AccountNumber::from_exact(&to)
             .map_err(|_| Error::new(format!("{to} is not an account")))?;
-        // Offering gives something away. The app that issued the NFT (a
-        // symbol's NFT is the symbol service's, a token's the token
-        // service's) asks unasked; from any other app the user is asked
+        // Offering gives something away. The app that issued the NFT
+        // asks unasked; from any other app the user is asked
         // here, by the client, besides what the transaction shows.
         let (issuer, _) = details(id).await?;
         if sender != issuer {

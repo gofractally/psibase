@@ -1,0 +1,18 @@
+# The service of the page-queries example (../README.md is not needed: see
+# doc/src/development/front-ends/README.md, "Prepared queries"). It is what
+# publishes ../schema.bin and ../schema.graphql and what answered the
+# recorded request of ../recorded. Not a package of the tree: a workspace of
+# its own, built into the build directory by its test.
+[package]
+name = "page-queries-example-service"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+psio = { path = "../../../external/psio/rust/psio" }
+
+[dev-dependencies]
+psio-pql-macros = { path = "../../../external/psio/rust/psio-pql-macros" }
+
+[workspace]

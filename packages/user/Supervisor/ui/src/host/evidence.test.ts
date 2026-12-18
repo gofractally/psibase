@@ -214,8 +214,8 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
     it("a fuel prefix of the pinned shape may lead it, as it may any own transaction", async () => {
         const refill: Transfer = {
             token: 1,
-            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
+            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),

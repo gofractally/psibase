@@ -3,8 +3,8 @@
 //! account's reservation and what giving it back pays, a quote, and the
 //! account's history. The service's answers (`../../INTERFACE.md`,
 //! "Queries") are read here and said as a view shows them: disk in MB or
-//! GB, never bytes; an amount with the billing token's symbol
-//! ("1,076.7300 PSI"); a price per MB of 1,000,000 bytes.
+//! GB, never bytes; an amount with the billing token's label
+//! ("1,076.7300 psi"); a price per MB of 1,000,000 bytes.
 //!
 //! Everything here is a function of an answer: no call of the host. The
 //! plugin (`lib.rs`) asks, and hands the answer to these.
@@ -92,27 +92,28 @@ pub fn decimal(units: i128, decimals: u32) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Token {
     pub decimals: u32,
-    /// In capitals; empty: the token has no symbol.
-    pub symbol: String,
+    /// What the token is called, as the service's `billingToken` says
+    /// it; empty: no token is known (the network does not bill).
+    pub label: String,
 }
 
 impl Token {
-    /// "1,076.7300 PSI"; the amount alone where the token has no symbol.
+    /// "1,076.7300 psi"; the amount alone where no token is known.
     pub fn amount(&self, units: i128) -> String {
         let written = group(&decimal(units, self.decimals));
-        match self.symbol.is_empty() {
+        match self.label.is_empty() {
             true => written,
-            false => format!("{written} {}", self.symbol),
+            false => format!("{written} {}", self.label),
         }
     }
-    /// An amount the account is paid ("+753.2200 PSI") or pays ("-2,191.9900 PSI").
+    /// An amount the account is paid ("+753.2200 psi") or pays ("-2,191.9900 psi").
     pub fn signed(&self, units: i128) -> String {
         match units > 0 {
             true => format!("+{}", self.amount(units)),
             false => self.amount(units),
         }
     }
-    /// "16.8200 PSI / MB".
+    /// "16.8200 psi / MB".
     pub fn per(&self, units: i128, of: &str) -> String {
         format!("{} / {of}", self.amount(units))
     }
@@ -120,7 +121,7 @@ impl Token {
         let token = &data["billingToken"];
         Token {
             decimals: number(&token["precision"]) as u32,
-            symbol: token["symbol"].as_str().unwrap_or("").to_uppercase(),
+            label: token["label"].as_str().unwrap_or("").to_string(),
         }
     }
 }
@@ -233,9 +234,10 @@ pub struct Overview {
     /// Whether the network bills. Where it does not, the rest is empty:
     /// nothing has a price.
     pub billing: bool,
-    /// The billing token's symbol; empty: it has none.
-    pub symbol: String,
-    /// CPU time: the price of a millisecond ("8.1000 PSI / ms"), and how
+    /// What the billing token is called; empty: the network does not
+    /// bill.
+    pub token_label: String,
+    /// CPU time: the price of a millisecond ("8.1000 psi / ms"), and how
     /// much of the network's CPU is in use of late, a percentage.
     pub cpu_text: String,
     pub cpu_usage_pct: String,
@@ -265,7 +267,7 @@ pub struct Overview {
     /// How much of the capacity is stored, reserved or in the pool: a whole percentage.
     pub allocated_pct: u32,
     /// The curve's price of a megabyte now, as a decimal ("16.8200") and
-    /// as a view says it ("16.8200 PSI / MB").
+    /// as a view says it ("16.8200 psi / MB").
     pub spot: String,
     pub spot_text: String,
     /// The network's surge fee on a megabyte now: on top of the curve's
@@ -293,9 +295,9 @@ fn rate(price: u64, unit: u64, per: u64, token: &Token, of: &str) -> String {
         per,
         token.decimals,
     ));
-    match token.symbol.is_empty() {
+    match token.label.is_empty() {
         true => format!("{written} / {of}"),
-        false => format!("{written} {} / {of}", token.symbol),
+        false => format!("{written} {} / {of}", token.label),
     }
 }
 
@@ -318,7 +320,7 @@ fn rate_decimal(price_hundredths: u128, unit: u64, per: u64, decimals: u32) -> S
 pub const MS: u64 = 1_000_000;
 pub const KB: u64 = 8_000;
 
-pub const OVERVIEW_QUERY: &str = "query { billingToken { precision symbol } networkPricing { billableUnit pricePerUnit avgUsagePct } cpuPricing { billableUnit pricePerUnit avgUsagePct } diskState { capacity used reserved poolBytes unpaid left spotPrice surgeFee surgePpm index indexWindowBlocks block } }";
+pub const OVERVIEW_QUERY: &str = "query { billingToken { precision label } networkPricing { billableUnit pricePerUnit avgUsagePct } cpuPricing { billableUnit pricePerUnit avgUsagePct } diskState { capacity used reserved poolBytes unpaid left spotPrice surgeFee surgePpm index indexWindowBlocks block } }";
 
 /// What the network's figures are said in: the billing token, the billable
 /// units of CPU (ns) and network (bits), and the index's window in words.
@@ -367,7 +369,7 @@ pub fn overview_from(
         .saturating_sub(f.pool);
     Overview {
         billing: true,
-        symbol: token.symbol.clone(),
+        token_label: token.label.clone(),
         cpu_text: rate(f.cpu_price, scale.cpu_unit, MS, token, "ms"),
         cpu_usage_pct: cpu_usage_pct.to_string(),
         net_text: rate(f.net_price, scale.net_unit, KB, token, "kB"),
@@ -536,7 +538,7 @@ const BAR_FIELDS: &str = "time complete spotOpen spotHigh spotLow spotClose surg
 
 pub fn bars_query(days: u32) -> String {
     let (interval, first) = range_of(days);
-    format!("query {{ billingToken {{ precision symbol }} cpuPricing {{ billableUnit }} networkPricing {{ billableUnit }} candles(interval: {interval}, first: {first}) {{ edges {{ node {{ {BAR_FIELDS} }} }} }} }}")
+    format!("query {{ billingToken {{ precision label }} cpuPricing {{ billableUnit }} networkPricing {{ billableUnit }} candles(interval: {interval}, first: {first}) {{ edges {{ node {{ {BAR_FIELDS} }} }} }} }}")
 }
 
 /// The bars of the answer, oldest first (the service answers newest first).
@@ -613,7 +615,7 @@ pub struct Holding {
     /// transaction makes reserved, by itself; 0: none waits.
     pub waiting: u64,
     pub waiting_text: String,
-    /// What the reservation cost, on average, per MB ("8.3700 PSI / MB");
+    /// What the reservation cost, on average, per MB ("8.3700 psi / MB");
     /// empty: nothing is reserved.
     pub avg_cost_text: String,
     /// What giving all of the reservation back pays now: its value. Never
@@ -624,7 +626,7 @@ pub struct Holding {
     /// The network's fee on giving back ("10%").
     pub give_back_fee_pct: String,
     /// What the account's disk in use cost it, and that per MB ("8.5600
-    /// PSI / MB"; empty: none is in use): what a megabyte it frees returns
+    /// psi / MB"; empty: none is in use): what a megabyte it frees returns
     /// to its reservation at.
     pub cost_in_use_text: String,
     pub cost_in_use_per_mb_text: String,
@@ -642,13 +644,13 @@ pub struct Holding {
     /// transactions cost and did to its disk: the account's own choice.
     /// Without it there is no history to show.
     pub history_on: bool,
-    /// What each kept record costs ("0.0100 PSI"); empty: nothing.
+    /// What each kept record costs ("0.0100 psi"); empty: nothing.
     pub history_price_text: String,
 }
 
 pub fn holding_query(account: &str) -> String {
     format!(
-        r#"query {{ billingToken {{ precision symbol }} diskAccount(account: "{account}") {{ reserved paid redeemable costBasis costInUse avgCost taken allowance surgePpm giveBackValue }} diskState {{ spotPrice }} diskParams {{ giveBackFeePpm }} userResources(account: "{account}") {{ billingEvents }} getBillingConfig {{ historyPrice }} }}"#
+        r#"query {{ billingToken {{ precision label }} diskAccount(account: "{account}") {{ reserved paid redeemable costBasis costInUse avgCost taken allowance surgePpm giveBackValue }} diskState {{ spotPrice }} diskParams {{ giveBackFeePpm }} userResources(account: "{account}") {{ billingEvents }} getBillingConfig {{ historyPrice }} }}"#
     )
 }
 
@@ -753,7 +755,7 @@ pub fn quote_query(bytes: u64, account: &str) -> String {
             ),
         ),
     };
-    format!("query {{ billingToken {{ precision symbol }} diskQuote(bytes: {bytes}{who}) {{ reserve {{ curve networkSurge accountSurge total }} giveBackBytes giveBack giveBackFee }}{own} }}")
+    format!("query {{ billingToken {{ precision label }} diskQuote(bytes: {bytes}{who}) {{ reserve {{ curve networkSurge accountSurge total }} giveBackBytes giveBack giveBackFee }}{own} }}")
 }
 
 /// What giving `bytes` back straight after reserving them for `curve`
@@ -871,8 +873,8 @@ pub struct Move {
     /// The reservation's change ("+256.0 MB", "-23.4 MB"); where it did
     /// not change, the bytes used from the market or put in the pool.
     pub disk_text: String,
-    /// What the account paid for disk ("-2,191.9900 PSI") or was paid
-    /// ("+753.2200 PSI"); empty: no tokens moved for disk.
+    /// What the account paid for disk ("-2,191.9900 psi") or was paid
+    /// ("+753.2200 psi"); empty: no tokens moved for disk.
     pub tokens_text: String,
     /// The reservation, the disk in use and the reservation's average cost
     /// per MB after it; the cost is empty where nothing is reserved.
@@ -901,7 +903,7 @@ pub fn history_query(account: &str, count: u32, before: &str) -> String {
         false => format!(r#", before: "{}""#, before.replace(['"', '\\'], "")),
     };
     format!(
-        r#"query {{ billingToken {{ precision symbol }} diskHistory(account: "{account}", last: {count}{before}) {{ pageInfo {{ hasPreviousPage startCursor }} edges {{ cursor node {{ block time diskAdded diskRemoved diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed diskCurve diskSurge diskCost reserved paid costBasis costInUse }} }} }} }}"#
+        r#"query {{ billingToken {{ precision label }} diskHistory(account: "{account}", last: {count}{before}) {{ pageInfo {{ hasPreviousPage startCursor }} edges {{ cursor node {{ block time diskAdded diskRemoved diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed diskCurve diskSurge diskCost reserved paid costBasis costInUse }} }} }} }}"#
     )
 }
 
@@ -938,7 +940,7 @@ pub fn seconds_of(value: &Value) -> u64 {
 
 /// What the transaction did, in a sentence: what it stored and removed,
 /// then what became of it. "Stored 1,870 B, removed 256 B: 1,614 B bought,
-/// 0.2023 PSI"; "Stored 1,024 B, removed 1,614 B: 590 B returned to your
+/// 0.2023 psi"; "Stored 1,024 B, removed 1,614 B: 590 B returned to your
 /// reserved disk". The surge is said apart from the curve's price.
 pub fn sentence(r: &Record, token: &Token) -> String {
     // It removed as many billed bytes as it wrote: the account's disk is as it was.
@@ -1233,7 +1235,7 @@ pub struct Param {
     pub value: String,
 }
 
-pub const PARAMS_QUERY: &str = "query { billingToken { precision symbol } getBillingConfig { historyPrice quietDiscountPpm } getNetworkVariables { blockReplayFactor perBlockSysCpuNs objStorageBytes } storageCost { base divisor cap } cpuPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } networkPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }";
+pub const PARAMS_QUERY: &str = "query { billingToken { precision label } getBillingConfig { historyPrice quietDiscountPpm } getNetworkVariables { blockReplayFactor perBlockSysCpuNs objStorageBytes } storageCost { base divisor cap } cpuPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } networkPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }";
 
 pub fn params_of(data: &Value) -> Vec<Param> {
     let mut out = Vec::new();
@@ -1362,7 +1364,7 @@ mod tests {
     use serde_json::json;
 
     fn psi() -> Value {
-        json!({ "precision": 4, "symbol": "psi" })
+        json!({ "precision": 4, "label": "psi" })
     }
 
     #[test]
@@ -1402,16 +1404,16 @@ mod tests {
     }
 
     #[test]
-    fn an_amount_is_grouped_and_carries_the_tokens_symbol() {
+    fn an_amount_is_grouped_and_carries_the_tokens_label() {
         let token = Token {
             decimals: 4,
-            symbol: "PSI".to_string(),
+            label: "psi".to_string(),
         };
-        assert_eq!(token.amount(10_767_300), "1,076.7300 PSI");
-        assert_eq!(token.amount(153), "0.0153 PSI");
-        assert_eq!(token.signed(7_532_200), "+753.2200 PSI");
-        assert_eq!(token.signed(-21_919_900), "-2,191.9900 PSI");
-        assert_eq!(token.per(168_200, "MB"), "16.8200 PSI / MB");
+        assert_eq!(token.amount(10_767_300), "1,076.7300 psi");
+        assert_eq!(token.amount(153), "0.0153 psi");
+        assert_eq!(token.signed(7_532_200), "+753.2200 psi");
+        assert_eq!(token.signed(-21_919_900), "-2,191.9900 psi");
+        assert_eq!(token.per(168_200, "MB"), "16.8200 psi / MB");
         assert_eq!(Token::default().amount(1_234_567), "1,234,567");
         assert_eq!(group("-1234567.5"), "-1,234,567.5");
         assert_eq!(percent(100_000), "10%");
@@ -1446,8 +1448,8 @@ mod tests {
             "diskState": state() });
         let o = overview_of(&data).unwrap().0;
         assert!(o.billing);
-        assert_eq!(o.cpu_text, "8.1000 PSI / ms");
-        assert_eq!(o.net_text, "0.9000 PSI / kB");
+        assert_eq!(o.cpu_text, "8.1000 psi / ms");
+        assert_eq!(o.net_text, "0.9000 psi / kB");
         assert_eq!(
             (
                 o.in_use_text.as_str(),
@@ -1460,12 +1462,12 @@ mod tests {
         assert_eq!(o.allocated_pct, 60);
         assert_eq!(
             (o.spot.as_str(), o.spot_text.as_str()),
-            ("16.8200", "16.8200 PSI / MB")
+            ("16.8200", "16.8200 psi / MB")
         );
         assert!(!o.surge_on);
         assert_eq!(
             (o.index_text.as_str(), o.index_window.as_str(), o.block),
-            ("16.4400 PSI / MB", "1 day", 1234)
+            ("16.4400 psi / MB", "1 day", 1234)
         );
         // A surge in progress.
         let mut surging = data.clone();
@@ -1475,7 +1477,7 @@ mod tests {
         assert!(o.surge_on);
         assert_eq!(
             (o.surge_text.as_str(), o.surge_pct.as_str()),
-            ("2.1025 PSI / MB", "12.5%")
+            ("2.1025 psi / MB", "12.5%")
         );
         // Freed disk waiting in the pool is allocated too.
         let mut pooled = data.clone();
@@ -1486,7 +1488,7 @@ mod tests {
         let mut cheap = data.clone();
         cheap["cpuPricing"] =
             json!({ "billableUnit": 100_000_000u64, "pricePerUnit": 5, "avgUsagePct": "0" });
-        assert_eq!(overview_of(&cheap).unwrap().0.cpu_text, "0.000005 PSI / ms");
+        assert_eq!(overview_of(&cheap).unwrap().0.cpu_text, "0.000005 psi / ms");
         // A service that does not answer the disk's state is not read as zeros.
         let mut none = data.clone();
         none["diskState"] = Value::Null;
@@ -1530,7 +1532,7 @@ mod tests {
                 now.surge_text.as_str(),
                 now.surge_pct.as_str()
             ),
-            (1235, "17.0000 PSI / MB", "2.1250 PSI / MB", "12.5%")
+            (1235, "17.0000 psi / MB", "2.1250 psi / MB", "12.5%")
         );
         assert!(now.surge_on);
         assert_eq!(
@@ -1539,7 +1541,7 @@ mod tests {
                 now.net_text.as_str(),
                 now.cpu_usage_pct.as_str()
             ),
-            ("8.2000 PSI / ms", "0.9000 PSI / kB", "42.0000")
+            ("8.2000 psi / ms", "0.9000 psi / kB", "42.0000")
         );
         assert_eq!(
             (
@@ -1552,7 +1554,7 @@ mod tests {
         );
         assert_eq!(
             (now.index_text.as_str(), now.index_window.as_str()),
-            ("16.4500 PSI / MB", "1 day")
+            ("16.4500 psi / MB", "1 day")
         );
         // Anything of another size is not one.
         assert_eq!(summary(&bytes[..95]), None);
@@ -1624,7 +1626,7 @@ mod tests {
             "diskState": { "spotPrice": "16.8200" }, "diskParams": { "giveBackFeePpm": 100_000 }, "userResources": { "billingEvents": 1 }, "getBillingConfig": { "historyPrice": 100 } });
         let h = holding_of("alice", &data).unwrap();
         assert!(h.history_on);
-        assert_eq!(h.history_price_text, "0.0100 PSI");
+        assert_eq!(h.history_price_text, "0.0100 psi");
         assert_eq!(
             (h.reserved_text.as_str(), h.in_use_text.as_str()),
             ("109.8 MB", "277.9 MB")
@@ -1633,10 +1635,10 @@ mod tests {
             (h.waiting, h.waiting_text.as_str()),
             (12_000_000, "12.0 MB")
         );
-        assert_eq!(h.avg_cost_text, "8.3700 PSI / MB");
+        assert_eq!(h.avg_cost_text, "8.3700 psi / MB");
         // Not 109.8 MB at 16.82.
-        assert_eq!(h.give_back_text, "827.1234 PSI");
-        assert_eq!(h.give_back_per_mb_text, "7.5330 PSI / MB");
+        assert_eq!(h.give_back_text, "827.1234 psi");
+        assert_eq!(h.give_back_per_mb_text, "7.5330 psi / MB");
         assert_eq!(h.give_back_fee_pct, "10%");
         // What the 277.9 MB in use cost: what a megabyte of it returns to the reservation at when freed.
         assert_eq!(
@@ -1644,7 +1646,7 @@ mod tests {
                 h.cost_in_use_text.as_str(),
                 h.cost_in_use_per_mb_text.as_str()
             ),
-            ("2,378.8240 PSI", "8.5600 PSI / MB")
+            ("2,378.8240 psi", "8.5600 psi / MB")
         );
         assert!(!h.surge_on);
         assert_eq!(
@@ -1666,7 +1668,7 @@ mod tests {
                 h.give_back_text.as_str(),
                 h.cost_in_use_per_mb_text.as_str()
             ),
-            ("", "", "0.0000 PSI", "")
+            ("", "", "0.0000 psi", "")
         );
         assert!(h.surge_on);
         assert_eq!(h.surge_pct, "25%");
@@ -1690,11 +1692,11 @@ mod tests {
                 q.network_surge_text.as_str(),
                 q.account_surge_text.as_str()
             ),
-            ("1,076.7300 PSI", "134.5913 PSI", "10.0000 PSI")
+            ("1,076.7300 psi", "134.5913 psi", "10.0000 psi")
         );
         assert_eq!(
             (q.total_text.as_str(), q.total.as_str()),
-            ("1,221.3213 PSI", "12213213")
+            ("1,221.3213 psi", "12213213")
         );
         assert_eq!(
             (
@@ -1703,10 +1705,10 @@ mod tests {
                 q.give_back_fee_text.as_str(),
                 q.give_back.as_str()
             ),
-            (64_000_000, "482.1120 PSI", "53.5680 PSI", "4821120")
+            (64_000_000, "482.1120 psi", "53.5680 psi", "4821120")
         );
         // 64 of 173.8 MB whose basis is 919.0260 + 1076.7300, less a tenth: no surge in it.
-        assert_eq!(q.back_text, "661.4244 PSI");
+        assert_eq!(q.back_text, "661.4244 psi");
         assert!(q.estimate.starts_with("An estimate"));
         // Nobody signed in: nothing of an account.
         let mut anyone = data.clone();
@@ -1780,11 +1782,11 @@ mod tests {
                     "",
                     "pooled redeemed"
                 ),
-                ("Use", "5.0 MB", "-75.0000 PSI", "useMarket"),
-                ("Give back", "-100.0 MB", "+753.2200 PSI", "giveBack"),
+                ("Use", "5.0 MB", "-75.0000 psi", "useMarket"),
+                ("Give back", "-100.0 MB", "+753.2200 psi", "giveBack"),
                 ("Free", "+40.0 MB", "", "free"),
                 ("Use", "-22.8 MB", "", "useReserved"),
-                ("Reserve", "+256.0 MB", "-2,203.9900 PSI", "reserve"),
+                ("Reserve", "+256.0 MB", "-2,203.9900 psi", "reserve"),
             ]
         );
         let reserve = &h.rows[6];
@@ -1794,12 +1796,12 @@ mod tests {
                 reserve.in_use_text.as_str(),
                 reserve.avg_cost_text.as_str()
             ),
-            ("256.0 MB", "0.0 MB", "8.5624 PSI / MB")
+            ("256.0 MB", "0.0 MB", "8.5624 psi / MB")
         );
         // The surge is said apart from the curve's price.
         assert_eq!(
             reserve.detail,
-            "Reserved 256.0 MB: 2,203.9900 PSI (curve 2,191.9900 PSI + surge 12.0000 PSI)"
+            "Reserved 256.0 MB: 2,203.9900 psi (curve 2,191.9900 psi + surge 12.0000 psi)"
         );
         assert_eq!(
             h.rows[5].detail,
@@ -1812,11 +1814,11 @@ mod tests {
         );
         assert_eq!(
             h.rows[3].detail,
-            "Gave back 100.0 MB: 753.2200 PSI paid into your fuel"
+            "Gave back 100.0 MB: 753.2200 psi paid into your fuel"
         );
         assert_eq!(
             h.rows[2].detail,
-            "Stored 5.0 MB: 5.0 MB bought, 75.0000 PSI (curve 74.0000 PSI + surge 1.0000 PSI)"
+            "Stored 5.0 MB: 5.0 MB bought, 75.0000 psi (curve 74.0000 psi + surge 1.0000 psi)"
         );
         assert_eq!(h.rows[2].avg_cost_text, "");
         // Two things in one transaction: each is said.
@@ -1831,7 +1833,7 @@ mod tests {
     fn a_row_of_small_writes_says_the_sum_it_is() {
         let token = Token {
             decimals: 4,
-            symbol: "PSI".to_string(),
+            label: "psi".to_string(),
         };
         // The net of what was stored and removed is what was bought, or what returned.
         let bought = Record {
@@ -1842,7 +1844,7 @@ mod tests {
             cost: 2_023,
             ..Record::default()
         };
-        assert_eq!(sentence(&bought, &token), "Stored 1,870 B, removed 256 B: 1,614 B bought, 0.2023 PSI (curve 0.2023 PSI + surge 0.0000 PSI)");
+        assert_eq!(sentence(&bought, &token), "Stored 1,870 B, removed 256 B: 1,614 B bought, 0.2023 psi (curve 0.2023 psi + surge 0.0000 psi)");
         let returned = Record {
             added: 1_024,
             removed: 1_614,
@@ -1975,7 +1977,7 @@ mod tests {
     fn a_billing_event_gives_the_figures_a_view_shows_without_a_query() {
         let token = Token {
             decimals: 4,
-            symbol: "PSI".to_string(),
+            label: "psi".to_string(),
         };
         let record = Record {
             block: 77,
@@ -1998,7 +2000,7 @@ mod tests {
                 live.row.disk_text.as_str(),
                 live.row.tokens_text.as_str()
             ),
-            ("Reserve", "+2.0 MB", "-250.5306 PSI")
+            ("Reserve", "+2.0 MB", "-250.5306 psi")
         );
         assert_eq!(
             (
@@ -2006,14 +2008,14 @@ mod tests {
                 live.in_use_text.as_str(),
                 live.avg_cost_text.as_str()
             ),
-            ("2.0 MB", "0.000512 MB", "125.2653 PSI / MB")
+            ("2.0 MB", "0.000512 MB", "125.2653 psi / MB")
         );
         assert_eq!(
             (
                 live.cost_in_use_text.as_str(),
                 live.cost_in_use_per_mb_text.as_str()
             ),
-            ("0.0642 PSI", "125.3906 PSI / MB")
+            ("0.0642 psi", "125.3906 psi / MB")
         );
         // The cost basis less a tenth: what giving it back pays, as far as the event says.
         assert_eq!(
@@ -2022,7 +2024,7 @@ mod tests {
                 live.give_back_per_mb_text.as_str(),
                 live.fuel_text.as_str()
             ),
-            ("225.4775 PSI", "112.7387 PSI / MB", "99760.6795")
+            ("225.4775 psi", "112.7387 psi / MB", "99760.6795")
         );
         // A transaction that only spent fuel moved no disk.
         let plain = Record {
@@ -2063,7 +2065,7 @@ mod tests {
         assert_eq!(value("Replay factor"), "5");
         assert_eq!(
             value("Billing: a kept record of a transaction"),
-            "0.0100 PSI"
+            "0.0100 psi"
         );
         assert_eq!(
             value("Billing: discount for an account sent no billing event"),

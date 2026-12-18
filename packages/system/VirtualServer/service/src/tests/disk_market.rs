@@ -58,8 +58,8 @@ fn transfer(token: TID, from: AccountNumber, to: AccountNumber, amount: u64) -> 
         amount.into(),
         "".into(),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     )
 }
 

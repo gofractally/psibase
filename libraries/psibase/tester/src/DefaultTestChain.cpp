@@ -8,6 +8,7 @@
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Producers.hpp>
 #include <services/system/SetCode.hpp>
+#include "TestChainSchemas.hpp"
 
 #include <utility>
 #include <vector>
@@ -184,7 +185,8 @@ namespace
       return actions;
    }
 
-   std::vector<SignedTransaction> makeTransactions(TestChain& chain, std::vector<Action>&& actions)
+   // The actions in groups of about 1 MiB of action data, each to be one transaction
+   std::vector<std::vector<Action>> groupActions(std::vector<Action>&& actions)
    {
       std::vector<std::vector<Action>> groups;
       std::vector<Action>              group;
@@ -212,6 +214,12 @@ namespace
       }
       if (!group.empty())
          flush();
+      return groups;
+   }
+
+   std::vector<SignedTransaction> makeTransactions(TestChain& chain, std::vector<Action>&& actions)
+   {
+      auto groups = groupActions(std::move(actions));
       // Boot pushes one of these per block, a second apart: the last one must
       // not have expired when its turn comes.
       auto expireSeconds = static_cast<int>(groups.size()) + 30;
@@ -271,12 +279,72 @@ void TestChain::boot(const std::vector<std::string>& names, bool installUI)
    startBlock();
 }
 
+void TestChain::install(const PackagedService& package, bool installUI)
+{
+   TestChainSchemas oldSchemas;
+   PackageSchemas   newSchemas{{&package, 1}};
+
+   AccountNumber root{"root"};
+
+   std::vector<Action> actions;
+
+   transactor<AuthDelegate> auth(root, AuthDelegate::service);
+
+   // A subaccount is preapproved by its base account, which must exist by then
+   for (bool subaccounts : {false, true})
+   {
+      for (auto account : package.accounts())
+      {
+         if ((account.subaccount() != 0) != subaccounts)
+            continue;
+         auto approver = subaccounts ? account.base() : Accounts::service;
+         actions.push_back(
+             transactor<Accounts>(approver, Accounts::service).preapproveAcc(account));
+         actions.push_back(auth.newAccount(account, root, NewAccountMode::matchExisting));
+      }
+   }
+
+   package.installCode(actions);
+   package.setSchema(actions);
+
+   package.regServer(actions);
+
+   if (installUI || package.needsUI())
+   {
+      package.storeData(actions);
+      package.storeSite(actions);
+   }
+
+   package.postinstall(actions,
+                       [&](AccountNumber service)
+                       {
+                          if (auto result = newSchemas(service))
+                             return result;
+                          return oldSchemas(service);
+                       });
+   package.commitInstall(actions, root);
+
+   // One transaction per block, as boot does, and each made when its turn
+   // comes. Boot's are all made beforehand, to expire after their number in
+   // seconds and 30 more, and are held to no limit while a chain boots. On
+   // a booted chain a transaction may expire at most Transact's hashWindow
+   // after its block's time, and one made that way is refused ("submitted
+   // too early").
+   for (auto& group : groupActions(std::move(actions)))
+   {
+      startBlock();
+      auto trace = pushTransaction(makeTransaction(std::move(group)));
+      if (auto error = psibase::show(false, trace); error != "")
+         abortMessage("Failed to install: " + error);
+   }
+}
+
 std::vector<std::string> DefaultTestChain::defaultPackages()
 {
    return {"Accounts", "AuthAny",     "AuthDelegate", "AuthNone",   "AuthSig", "CommonApi",
            "CpuLimit", "Credentials", "Events",       "Explorer",   "Invite",
            "Nft",      "Packages",    "Producers",    "HttpServer", "Sites",
-           "SetCode",  "StagedTx",    "Symbol",       "Tokens",    "Transact"};
+           "SetCode",  "StagedTx",    "Tokens",       "Transact"};
 }
 
 // A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as

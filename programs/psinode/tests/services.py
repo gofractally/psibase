@@ -5,7 +5,7 @@ import psio
 
 def own(account):
     """an account's own balance, as an address of the token service"""
-    return {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
+    return {"trustee": account, "beneficiary": account, "kind": 0, "tag": "0"}
 
 def transfer_args(sender, receiver, token, amount, memo=""):
     """the arguments of a transfer between two accounts' own balances"""
@@ -18,7 +18,7 @@ class Tokens(Service):
         self.push_action(sender, 'transfer', transfer_args(sender, receiver, token, amount, memo))
     def balance(self, account, token, token_auth=None):
         # An own balance is read by the account itself: token_auth is its login token.
-        result = self.graphql('query { address(tokenId: %d, trustee: "%s", beneficiary: "%s", kind: 0, tag: "") { amount } }' % (token, account, account), token=token_auth)
+        result = self.graphql('query { address(tokenId: %d, trustee: "%s", beneficiary: "%s", kind: 0, tag: "0") { amount } }' % (token, account, account), token=token_auth)
         row = result['address']
         return int(row['amount']) if row is not None else 0
 

@@ -1,0 +1,41 @@
+scalar UInt64
+
+type Query {
+  """
+  The table, by pages. The cursor of a row is its id: a number, not
+  text.
+  """
+  rows(
+    "how many rows (2 unless said)."
+    first: Int
+    "the cursor of the row before the first one wanted."
+    after: UInt64
+  ): RowConnectionByUInt64!
+}
+
+type RowConnectionByUInt64 {
+  edges: [RowEdgeByUInt64!]!
+  pageInfo: PageInfoByUInt64!
+  nodes: [Row!]!
+}
+
+type RowEdgeByUInt64 {
+  node: Row!
+  cursor: UInt64!
+}
+
+"A row of the table."
+type Row {
+  "The row's key, and its cursor: beyond 2^53."
+  id: UInt64!
+  name: String!
+  "The row's bytes; empty for the first."
+  payload: [Int!]!
+}
+
+type PageInfoByUInt64 {
+  hasPreviousPage: Boolean!
+  hasNextPage: Boolean!
+  startCursor: UInt64
+  endCursor: UInt64
+}

@@ -110,7 +110,7 @@ TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":
 if [ -n "$TOKEN" ] && [ "$TOKEN" != None ]; then
     step "fuel (token $TOKEN)"
     for a in alice bob carol dave acme; do
-        printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},"to":{"trustee":"vserver","beneficiary":"%s","kind":31,"tag":""},"amount":{"value":%s},"memo":"fuel for the roles demo","data":"","flags":0,"terms":0}}]' \
+        printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"%s","kind":31,"tag":"0"},"amount":{"value":%s},"memo":"fuel for the roles demo","data":"","flags":0,"terms":0}}]' \
             "$TOKEN" "$a" "${DEMO_FUEL:-10000000}" | push
     done
 else

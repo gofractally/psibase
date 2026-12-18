@@ -121,7 +121,7 @@ TEST_CASE("guest: it is sent tokens like any account, and cannot take or spend t
    {
       return from.transfer(token, TokensAddress::own(sender), TokensAddress::own(receiver),
                            Quantity{amount}, psibase::Memo{""}, std::vector<std::uint8_t>{},
-                           std::uint8_t{0}, std::uint8_t{0});
+                           Tokens::TransferFlags{}, Tokens::Terms{});
    };
 
    // An account that has not accepted a token does not hold what it is

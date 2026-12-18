@@ -1433,7 +1433,7 @@ pub mod service {
             .get_index_pk()
             .get(&())?
             .token;
-        let key = tokens::address_key(token, &hosts::deposits::address(HOSTS, account, me))?;
+        let key = tokens::address_key(token, &hosts::deposits::address(HOSTS, account, me));
         let ledger = KvHandle::open_direct(
             DbId::Service,
             &psio::to_key(&(tokens::Wrapper::SERVICE, tokens::ADDRESS_TABLE)),

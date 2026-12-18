@@ -55,15 +55,15 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The apps of the production set whose packages carry a listing, each
 /// under the name the dock gives it (rust/psibase_client_plugin/apps.txt:
-/// `ipfs` is "Files", `tokens` is "Wallet"). `tokens`, `ipfs`, `vserver`
-/// and `symbol` are listed by the AppStore package's scripts, sent as
+/// `ipfs` is "Files", `tokens` is "Wallet"). `tokens`, `ipfs` and `vserver`
+/// are listed by the AppStore package's scripts, sent as
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
 /// `chat`, `teams`, `mail` and `forum`: the four apps a network made by
 /// Create has from its boot (top-level CMakeLists.txt, ProdDefault), each
 /// listed by its own package's postboot.
-const PRODUCTION: [(&str, &str); 16] = [
+const PRODUCTION: [(&str, &str); 15] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
     ("chat", "Chat"),
@@ -76,7 +76,6 @@ const PRODUCTION: [(&str, &str); 16] = [
     ("ipfs", "Files"),
     ("mail", "Mail"),
     ("mining", "Mining"),
-    ("symbol", "Symbols"),
     ("teams", "Teams"),
     ("tokens", "Wallet"),
     ("vserver", "Resources"),

@@ -52,8 +52,8 @@ callers' use of it), **large** (the storage layout or every caller).
    freeze; unfreezing stays possible). Alternative: one setting for both. Why: a holder may
    rely on one without the other. Shows: the issuer's page. Reverse: small.
 10. **No kind of address is exempt from the issuer's rights.** So a network's billing token
-    should be one whose issuer gave them up; today the network token's issuer (`genesis`)
-    has not, and nothing in `genesis` freezes or takes. Alternative: exempt some kind. Why:
+    should be one whose issuer gave them up. (Enforced since: entry 45. The network token's
+    issuer is the account `psi` now; it was `genesis`.) Alternative: exempt some kind. Why:
     an exemption by kind is a shelter anyone could use. Reverse: small.
 11. **The issuer's rights do not override an account's accept / ask / reject on its own
     balance:** the issuer's payment to a balance lands, waits or is refused like anybody's.
@@ -168,7 +168,8 @@ callers' use of it), **large** (the storage layout or every caller).
     balance with the flag `WAIT` and the memo "Welcome": it sits at `{genesis, account,
     waiting, tag}` on the waiting terms (either party takes the whole of it). The
     account's own PSI is 0 and it has no balance row until it accepts PSI (the issuer's
-    terms page `https://genesis.<network>/token/psi/terms`, or the wallet's accept step)
+    terms page, then `https://genesis.<network>/token/psi/terms` and now
+    `https://psi.<network>/token/psi/terms`, or the wallet's accept step)
     and claims the payment by its own transfer. `WAIT` is set so that a welcome never
     lands by itself, whatever the account has set (a second welcome to an account that
     takes PSI in automatically waits too). Fuel is as it was: `{vserver, account, 31}`,
@@ -178,13 +179,11 @@ callers' use of it), **large** (the storage layout or every caller).
     left genesis's balance, so `get_remaining` falls by the same amount).
     *Held by:* Genesis `a_new_account_is_funded_and_can_act`; the wallet's
     `waitingToClaim` tests; browser steps `wallet.mjs` 0c and 0d, `terms.mjs` T3.
-    *Left as they are, and why:* the boot's treasury payment still accepts PSI as the
+    *Left as they are, and why:* the boot's treasury payment still accepts the network's token as the
     first producer (entry 62): the producers and `root` are the network's own accounts,
     set up by the boot before anybody exists. `init_billing` (vserver), `Invite::
-    openDeposits`, the exchange's `list_token`, the escrow and the symbol service accept
-    for THEMSELVES, which is right. `Symbol.create` calls `tokens.create` as its caller
-    (`call_as(sender)`), at that caller's own request in the same action: creating a
-    token opens its issuer's balance; reported, not changed.
+    openDeposits`, the exchange's `list_token` and the escrow accept
+    for THEMSELVES, which is right. (The symbol service stood in this list; it is removed.)
     *Open question (not built):* genesis is the trustee of every unclaimed welcome row,
     and the rule lets a waiting transfer's sender take it back, whole, at any time until
     it is claimed. No action of genesis does. Whether the network should take back
@@ -232,14 +231,14 @@ callers' use of it), **large** (the storage layout or every caller).
 ## From the review of 16c1b1bbe
 
 45. **B1, fixed. The billing token's issuer could halt the chain for good**: freezing
-    `{vserver, vserver}` failed every settlement, the unfreeze among them, and PSI's issuer
-    (`genesis`) had both rights. Now `genesis.create_token` sets `unrecallable` and
+    `{vserver, vserver}` failed every settlement, the unfreeze among them, and the network token's issuer
+    (`genesis` then; the account `psi` now) had both rights. Now `genesis.create_token` sets `unrecallable` and
     `unfreezable` on the network's token, and `init_billing` refuses a token whose issuer
     kept either. (The new tests were written with the fix and were not run against the
     code before it; before it nothing checked the token's settings.) Tests:
     `billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking` (VirtualServer),
     and Genesis's boot test. This replaces decision 10's "should be": it is enforced.
-    Consequence for the demo: on PSI nobody can freeze or take; the issuer's freeze and
+    Consequence for the demo: on the network's token nobody can freeze or take; the issuer's freeze and
     take are shown on a token the user issues.
 46. **B2, fixed. A trustee could open a row on terms its public offer denies** and take a
     depositor's funds. Chosen: where the trustee offers the kind, terms given to `setOrder`
@@ -338,8 +337,8 @@ cancel an issuance. What follows are the choices made in building and designing 
     table, the `OwnedSet` event and the query `ownedTokens` are gone; "tokens I issue" is a
     write-only list (issuer, token) written once at `create` (query `issuedTokens`).
     Alternative: an objective index by issuer on the token row. Why: nothing reads it but
-    queries. The `nft` service's notify mask, built for tokens, is left in `nft` and
-    still used by `symbol`. Shows: the issuer's page. Reverse: medium.
+    queries. The `nft` service's notify mask, built for tokens, is left in `nft`
+    (`symbol`, which used it, is removed). Shows: the issuer's page. Reverse: medium.
 55. **`create(precision, max_issued)` stays, and `createWith(precision, max_issued,
     settings)` is new**, taking the settings a token starts with. Alternative: one
     `create` with a third argument (every typed caller changes). Why: the right to read
@@ -363,23 +362,24 @@ cancel an issuance. What follows are the choices made in building and designing 
     be the BENEFICIARY of what another account holds (fuel). Reverse: small each.
 59. **`Accepted` is told to the account, and to the issuer only where the token lets its
     issuer see all** (the design first said "public"). Why: the chain's content is private
-    by default. It is stored as history (`accepted`), indexed by token and by account.
-    NOT VERIFIED on a chain: that the stored `accepted` event is read back (the chain test
-    checks the live event's audience only). Reverse: small.
+    by default. (It was also stored as the history event `accepted`, indexed by token and
+    by account; that event, its indexes and the query `accepted` are removed: entry 109.)
+    Reverse: small.
 60. **`setState` no longer reads the token row** (1 get, 1 put): it is set on the balance
     row, which exists only if the account accepted an existing token. So `setState` of a
     token that does not exist says "the account has not accepted this token". Reverse:
     small.
 61. **The issuer's say (to become the proxy of `accept`):** records in a `Holder` table by
-    `setHolder(token, account, 0 | 1 | 2)`; UI event `HolderSet` to the account and the
+    `allowHolder`, `denyHolder` and `forgetHolder` (three actions since 17 December, entry
+    100; one action `setHolder(token, account, 0 | 1 | 2)` before); UI event `HolderSet` to the account and the
     issuer (event number 9, which `OwnedSet` had); with `approves-holders` off anyone
     accepts unless rejected in advance; on, approved in advance or the one call
     `holderAsks(token, account)` to the issuer's account, the balance row written after
     it returns; a plain-account issuer runs an allow-list (the call cannot be made: the
     refusal's text is then the node's, not this service's). `open-to-all` is irreversible:
-    recorded rejections stop binding and `setHolder` only takes records away (one action
+    recorded rejections stop binding and only `forgetHolder` is taken, which takes records away (one action
     cannot sweep a table, so the issuer removes them one by one, or leaves them).
-    Alternative for the last: rejections bind for ever. `setHolder` needs the account to
+    Alternative for the last: rejections bind for ever. `allowHolder` and `denyHolder` need the account to
     exist. NOT VERIFIED on a chain: an issuer that IS a service answering `holderAsks`
     (tested in the core with a mock; on the chain only the plain-account issuer).
     Shows: the issuer's holder screen, the wallet's accept step. Reverse: small.
@@ -389,22 +389,22 @@ cancel an issuance. What follows are the choices made in building and designing 
     service is one of the example issuers of this branch (`TESTS.md`).
 62. **Callers:** the boot's treasury payment calls `accept` then `setState` as the first
     producer; `init_billing` and `Invite::openDeposits` call `accept` before their offers;
-    `symbol` asks `getToken(token).issuer` where it asked `nft`. Reverse: small.
+    (`symbol`, which asked `getToken(token).issuer` where it had asked `nft`, is removed.) Reverse: small.
     **AMENDED on 6 December 2026: `genesis.welcome` is no longer one of them.** It
     called `accept` then `setState` as the NEW ACCOUNT; the owner reversed that (his
     words and what is built: entry 36). A service accepting for itself stays; a service
     accepting for a user is the fault that was removed. The treasury payment's
     acceptance as the first producer is left: a network's own account, set up at boot.
 63. **The issuer's right to read (`issuer-sees-all`, 16):** given by `createWith` or
-    never; `setTokenConf` refuses index 4 both ways ("this setting is fixed when the token
-    is created"). To confirm: it cannot even be given up later (his word: non-revokable).
+    never; `setTokenConf` refuses the bit 16 ("this setting is fixed when the token
+    is created"; it took an index, 4, and an `enabled` flag before entry 101). To confirm: it cannot even be given up later (his word: non-revokable).
     Set: `getBalance`, `getEscrow` and the query `address` answer the issuer for any
     address; queries `holders` (from a write-only list (token, account) written at
     acceptance) and `tokenHistory`; the issuer is in the audience of the token's
     `Accepted` and `Transferred` events. Clear: none of those; `holders` lists own
     balances only (escrows are reached through `address` or the trustee's own list).
     An issuer with it clear still learns a balance by trying to take it, while it kept
-    that right. PSI on the demo: clear. Shows: the accept step ("the issuer can see your
+    that right. The network's token on the demo: clear. Shows: the accept step ("the issuer can see your
     balance and transfers" / "cannot"), the issuer's page. Reverse: medium.
 64. **The issuer of a token that sees all is in the audience of its live transfer
     events.** (For some hours this was decided the other way, to keep the token row off
@@ -541,19 +541,20 @@ damage confined to the one token) are his and are in the design, not here.
     wants to approve holders must also see all. Reverse: small (two bits of one check).
 78. **What is a plain `create` token, now that open-to-all is "no `ACCEPT` in
     `may_proxy`"?** Chosen: `create` gives `may_proxy` 0, so the token is open to all
-    for good and `setHolder` records nothing for it ("the token is open to all").
+    for good and `allowHolder` and `denyHolder` record nothing for it ("the token is open to all").
     Before, a default token took rejections in advance. Alternative: keep a separate
     setting for advance rejections. Why: one mechanism; a say over holders is a proxy
     right with what it requires (77). Shows: issuers' holder screens only for tokens
     with `ACCEPT` in `may_proxy`. Reverse: medium.
-79. **The settings byte renumbered:** `unrecallable` 1 (index 0), `unfreezable` 2 (1),
-    `uncancellable` 4 (2), `issuer-sees-all` 16 (4); `approves-holders` (was 4) and
+79. **The settings byte renumbered:** `unrecallable` 1, `unfreezable` 2,
+    `uncancellable` 4, `issuer-sees-all` 16 (`setTokenConf` takes these bit values since
+    entry 101; it took the indexes 0, 1, 2, 4 before); `approves-holders` (was 4) and
     `open-to-all` (was 8) are gone, 8 is refused. No existing chains. Shows:
-    `setTokenConf` indexes, the declarations' constants, the wallet. Reverse: small.
+    `setTokenConf`, the declarations' constants, the wallet. Reverse: small.
 80. **The totals row (built; was "recommended" in 65).** `issued` and `retired` are a
     row keyed by the token; the record every transfer reads holds `max_issued` and is
     written only by settings and `cancel`. `getToken` answers both together.
-    Alternative: one row, rewritten with its symbol index by every mint and burn
+    Alternative: one row, rewritten (with the symbol index it had then) by every mint and burn
     (entry 41). Expected mint / burn: 3 gets, 2 puts (to measure). Reverse: medium
     (layout).
 81. **Whom does `cancel` bind?** Chosen: everybody, the issuer and its base actions
@@ -564,10 +565,9 @@ damage confined to the one token) are his and are in the design, not here.
     record. Alternative: let `setState` through on a cancelled token (harmless) and
     keep 1 get. Reverse: small.
 83. **What still answers on a cancelled token:** `getToken` (with the mark and the
-    deadline), `getBalance` / `getEscrow` (the wallet shows what is to be removed);
-    and `setSymbol(token, none)`, so that the symbol service can take its symbol off
-    (setting one is refused). Open: the symbol service must free its own row itself.
-    Reverse: small.
+    deadline), `getBalance` / `getEscrow` (the wallet shows what is to be removed).
+    (`setSymbol(token, none)` was a third, with an open point about the symbol service's
+    own row; both went with the symbol service.) Reverse: small.
 84. **What `sweep` takes:** a list of at most 32 items, each named by the caller: a
     row by its address, an offer by trustee and kind, a holder record by account, or
     the record. An item that is not there is skipped (two sweepers may race). By the
@@ -588,10 +588,12 @@ damage confined to the one token) are his and are in the design, not here.
 87. **No tombstone.** Numbers come from a counter that only grows; after the record
     is gone `getToken` says there is no such token. Alternative: a one-byte record
     kept for ever. Reverse: small.
-88. **The sweeper's refund** is billing's existing rule: the freed bytes are credited
-    to the account the transaction is billed to, less billing's fee share (half). A
-    chain test pins what a stranger receives. The owner has been asked whether that
-    is the incentive he intends (review item 9). Reverse: n/a here (billing's).
+88. **What a sweeper is paid** is billing's rule, and today it is nothing: the freed
+    bytes go to the pool of the accounts that paid for disk, and the sweeper pays its
+    transaction (`VirtualServer`:
+    `whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for`). It
+    replaced a credit of the freed bytes less billing's half. Whether sweeping should
+    be rewarded is review item 9. Reverse: n/a here (billing's).
 89. **An issuer account with no service** cannot be called: a proxied action of its
     token is refused with the node's message (in the model: "the issuer has not
     approved this account" for `accept`, "the issuer's service refused" otherwise).
@@ -670,6 +672,104 @@ damage confined to the one token) are his and are in the design, not here.
     of an escrow it is the trustee of, `{user, beneficiary, kind, tag}`, into its
     balance; `authorized(High)` like the other transfers. Before, only `cancel` (a
     waiting transfer) and `withdraw` (what somebody else holds for the user) existed.
+
+## The names, the icon, the holder verbs, the named bytes (17 December)
+
+What this step built where the owner's rule left room. His rules themselves (a token is
+`issuer.name`, one 64-bit name, no symbol service, `psi` issues the network's token, the
+icon as a content reference) are his and are not repeated.
+
+97. **The service checks a name only for 0** ("not a token name"), not that the number
+    is a text's code. Why: the coder's tables are about 3 KB of data and the action
+    service's data is limited by a test (`footprint::DATA`, 23,000 bytes), a limit that
+    is the owner's and is not raised. Whoever sends a name makes it from text
+    (`TokenName::from_exact`). Consequence: a number that is no name's code can be
+    stored; such a token is shown as an unnamed one (`issuer.#number`), and since a
+    name is given once it cannot be named again. Alternative: validate on chain.
+    Reverse: small (one check), at the cost of the memory.
+98. **A name's code is not an account's number** (another coder), so "the name is the
+    issuer's account name" compares TEXTS (`label`). Why: an account's name has at most
+    10 characters; a token's 18. Reverse: none wanted.
+99. **The icon is a row holding a content id; the service does not ask the store.**
+    `setIcon(token, handle)` checks only that the 36 bytes are a content id's ("not a
+    content id"). The wallet stores the image in the user's own files in the Files app
+    (`apps/tokens/icons/<token>`) and nothing keeps it stored: if the user deletes the
+    file, the token shows no icon. The size and type rules are the wallet's, not the
+    chain's. Alternative: the token service pins the file (a call to the store on the
+    issuer's action). Replaces: a file in `sites` linked as `/icon/<token>` on the
+    tokens site, at most 32 KiB, with an icon type. Reverse: medium.
+100. **Three verbs for the issuer's record of a holder:** `allowHolder`, `denyHolder`,
+    `forgetHolder`, in place of `setHolder(token, account, n)`. Why: an action whose
+    argument is a bare number says nothing in a schema. The stored row, the event
+    `HolderSet` and the query `holder` still carry 0, 1 or 2. Reverse: small.
+101. **`setTokenConf(token, setting)` takes bit values** (any of 1, 2, 4, several at
+    once), the values `createWith` takes, and has no `enabled`: a setting is never
+    turned off. 16 is refused ("this setting is fixed when the token is created"); 0 or
+    an unknown bit is "no such setting". Replaces an index (0, 1, 2) and a flag.
+    Reverse: small.
+102. **The interface's bytes are named types** (`Kind`, `TransferFlags`, `Terms`,
+    `Orders`, `TokenSettings`, `Proxies`): one byte each on the chain, a number in JSON.
+    `Kind` stays an open byte (16 to 255 are each trustee's own), with `KindName` for the
+    four the service owns; the kind of a transfer that waits is `WAITING` (it was
+    `PENDING`). The client API crate keeps plain `u8` for these (it depends on psio
+    only). Reverse: small.
+103. **A volume is one 128-bit member** of the token's record (`volume`, `moved`), in
+    place of two 64-bit halves each. Reverse: small (layout).
+104. **`Form.confirm` is removed** from the client API.
+
+## The final address, the tag, the query's types (17 December)
+
+105. **An address is 25 fixed bytes, declared final:** `{trustee, beneficiary, kind:
+    Kind, tag: Tag}`, two accounts, one byte and one 64-bit number, nothing before or
+    between them (`definition_will_not_change`; a test holds the bytes). It replaced a
+    tag of 16 bytes carried as 32 hex digits of text. An address row is a stored key
+    of 40 bytes and a value of 40, billed 117 (`the_disk_a_transfer_uses_is_what_it_was`);
+    it was 48 + 48, billed 144. Reverse: hard once other services store addresses.
+106. **A tag is never text.** `Tag(u64)`, 0 for none and no other "none"; 8 bytes
+    little-endian in PSSZ, big-endian in a key; as text its decimal digits (bare up to
+    2^53 - 1, in quotes above), in JSON, in a query sent as text and in a cursor
+    (`7/alice/16/0`). Never hex and never a name on the chain's side. Reverse: medium.
+107. **The tag of a transfer that waits is the first 8 bytes of the hash** of the
+    transaction's id and the transfer's particulars, 0 made 1 (it was the first 16).
+    Temporary: the transfer's sequence number (gofractally/psibase#2580) replaces it.
+    Cost meanwhile: odds of 1 in 2^64 that two waiting transfers of one sender to one
+    receiver in one token share a row. Reverse: easy.
+108. **A sub-account's name is a name's 64-bit code.** The wallet's rule, no change on
+    the chain: 1 to 18 of `a`-`z`, `0`-`9`, `-`, a letter first, no two hyphens
+    together, lower-cased as typed; the tag is `name_to_number(name)`, the coder of a
+    token's name. A tag is shown as nothing (0), as a name only at the user's own
+    sub-account (types 16 and 17, the tag a name's code), and everywhere else as its
+    decimal number (`tag_name`, `tag_text`): an app's tag is that app's number, whatever
+    word it happens to be the code of. It replaced the name's bytes as the tag (up to 16
+    bytes of any text). Reverse: small (the wallet's).
+109. **The stored `accepted` history event is removed**, with its two indexes and the
+    query `accepted`. Why: who accepted is state (the balance row; the display index
+    behind `holders` for an issuer that sees all), and nothing read the event. The UI
+    event `Accepted` (11) stays. `HISTORY` is 0, 1, 2, 12, 13, 17. Reverse: small.
+110. **The stored `transferred` event's tag columns are signed** (`from_tag`, `to_tag`:
+    `i64` with the tag's bits). Why: the stored history is read through SQLite, which
+    has no unsigned 64-bit number; an unsigned column from 2^63 up reads back as a
+    rounded floating-point number and cannot be sought by its value, and half of all
+    tags are that large. The query service answers `Tag` unsigned; `eventsOf` gives the
+    stored rows as they are. Alternative: text columns. Goes with the stored history's
+    move to tables of the service's own. Reverse: small.
+111. **The query schema's values have named scalars:** `TokenId`, `Amount`, `Volume`,
+    `Day`, `Tag`, `Kind`, `Terms`, `Orders`, `TransferFlags`, `TokenSettings`, `Proxies`,
+    `HolderState`, `TransferData`, `TokenName`, `ContentId`; a token's `cancelled` is a
+    nullable time (null: live). Why: a bare number or text says nothing in a schema.
+    Reverse: small.
+112. **By-key query fields have list forms:** `addresses(tokenId, keys)`,
+    `tokensStats(ids)`, `tokensByName(names)`, `holderStates(tokenId, accounts)`: at
+    most 100 keys, answered in the order asked, each entry by the single form's own
+    permission rule
+    (`the_list_forms_answer_in_the_order_asked_and_refuse_what_the_single_form_refuses`).
+    Reverse: small.
+113. **The client API's `Address` stays a view's record**, not the 25-byte twin: account
+    names as text, `kind: u8`, `tag: u64`, and `name` (the tag as the name it is, written
+    by the plugin). `accept`, `decline`, `cancel`, `withdraw` and `set_up_escrow` take
+    `tag: u64`; `Draft.tag` stays typed text, read by `typed_tag`, which takes a number
+    anywhere and a word only at the user's own sub-account (a word typed anywhere else is
+    refused, not turned into its number). Reverse: small.
 
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 

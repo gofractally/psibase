@@ -129,7 +129,7 @@ describe("present, for a request another app's page started", () => {
             // What is not the broker's record of who asked is not carried, wherever it came from.
             origin: "tokens",
             title: "Pay the shop",
-            text: "the shop asks 5 PSI",
+            text: "the shop asks 5 psi",
             back: "https://evil.example/",
             memo: "m",
         });
@@ -239,7 +239,7 @@ describe("present, for a request made through THE DOCK (gofractally/psibase#2444
 
 describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and back (WHO-NAVIGATES.md)", () => {
     const outside = (inReplyTo: number, text: string): Outcome => ({ log: [], outside: [{ to: "shop/view", inReplyTo, method: "error", json: JSON.stringify(text) }], hostCalls: [], error: null, request: 0 }) as unknown as Outcome;
-    const refusal = `needs-user: tokens ${ID}: shop asks to move 1.0000 PSI: that is yours to decide, in tokens`;
+    const refusal = `needs-user: tokens ${ID}: shop asks to move 1.0000 psi: that is yours to decide, in tokens`;
     const asking = () => {
         const h = made();
         const shop = h.page("shop");

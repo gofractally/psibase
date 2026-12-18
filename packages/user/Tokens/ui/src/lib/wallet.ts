@@ -1,5 +1,6 @@
 import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
+import { type Tag, NO_TAG } from "./addresses";
 import { formatAmount, fromUnits, sumAmounts } from "./decimal";
 
 export const tokenOf = (wallet: Wallet, tokenId: number) =>
@@ -23,7 +24,7 @@ export const acceptedIn = (wallet: Wallet, tokenId: number) =>
 
 /**
  * WHAT WAITS OF A TOKEN THE USER HAS NOT ACCEPTED, in one line: "100.0000
- * waiting from @genesis: accept PSI's terms to claim it". Nothing of a
+ * waiting from @genesis: accept psi's terms to claim it". Nothing of a
  * token is the user's own before they accept it (a new account's welcome
  * payment of the network's token is the first such case anybody meets:
  * gofractally/psibase#2404), so wherever a balance of 0 is shown or is in
@@ -53,27 +54,20 @@ export const waitingToClaim = (
 };
 
 // What the tokens this page has been told about are called. THE RULE IS
-// THE PLUGIN'S (`TokenInfo.label`): a token is called by the symbol this
-// network registered for it ("PSI"), or else by its issuer's name of it
-// ("bridge.open.PSI"; "alice.#7" while its issuer has not named it).
+// THE PLUGIN'S (`TokenInfo.label`): a token is called by its label
+// ("psi", "mybank.usd-savings"; "alice.#7" while its issuer has not
+// named it), shown exactly as the plugin gives it: in small letters.
 // Every answer of the plugin that carries token details is noted here,
 // so that a token can be named from its number alone. A token nothing
 // was told of is "Token #3".
-const symbols = new Map<number, string>();
-const labels = new Map<number, { label: string; issuerName: string }>();
+const labels = new Map<number, string>();
 
 export const noteTokens = (tokens: readonly TokenInfo[]) => {
-    for (const token of tokens) {
-        symbols.set(token.id, token.symbol);
-        labels.set(token.id, {
-            label: token.label,
-            issuerName: token.issuerName,
-        });
-    }
+    for (const token of tokens) labels.set(token.id, token.label);
 };
 
-// The tokens the live wallet mentions. Their symbols are kept current by
-// the wallet's events; the symbol of any other token is only as fresh as
+// The tokens the live wallet mentions. Their labels are kept current by
+// the wallet's events; the label of any other token is only as fresh as
 // the last time it was read.
 let followed = new Set<number>();
 
@@ -83,43 +77,50 @@ export const noteWalletTokens = (tokens: readonly TokenInfo[]) => {
     noteTokens(tokens);
 };
 
-/** Whether the live wallet keeps this token's symbol current. */
+/** Whether the live wallet keeps this token's label current. */
 export const followsToken = (tokenId: number) => followed.has(tokenId);
 
-/** The token's symbol as this page knows it; empty if it has none. */
-export const tokenSymbol = (tokenId: number) => symbols.get(tokenId) ?? "";
-
-/** The first letter of what the token is called, for its disc; empty for a token with no name. */
+/**
+ * The first letter of what the token is called, for its disc, as it is
+ * written (nothing is put in capitals); empty for a token with no name.
+ */
 export const tokenInitial = (tokenId: number) => {
-    const symbol = symbols.get(tokenId);
-    if (symbol) return symbol.charAt(0).toUpperCase();
-    // (Of the issuer's name, the token's own part: the last one.)
-    const last = labels.get(tokenId)?.label.split(".").pop() ?? "";
-    return /^[A-Za-z]/.test(last) ? last.charAt(0).toUpperCase() : "";
+    // (Of the label, the token's own part: the last one.)
+    const last = labels.get(tokenId)?.split(".").pop() ?? "";
+    return /^[a-z]/.test(last) ? last.charAt(0) : "";
 };
 
 export const tokenName = (tokenId: number) =>
-    labels.get(tokenId)?.label || `Token #${tokenId}`;
+    labels.get(tokenId) || `Token #${tokenId}`;
 
 /**
- * What stands behind the (i) beside a token's name: its issuer's name of
- * it, where the token is called by a symbol. Empty where the name shown
- * already is the issuer's.
- */
-export const tokenIssuerName = (tokenId: number) => {
-    const known = labels.get(tokenId);
-    return known && known.issuerName !== known.label ? known.issuerName : "";
-};
-
-/**
- * A token as a person may name it: its symbol, its number ("3", "#3"),
- * or its issuer's name of it ("alice.GOLD", "bridge.open.PSI").
+ * WHAT MAY BE A TOKEN, as a person types one: its number ("3", "#3") or
+ * what it is called: one word ("psi": the token of that name issued by
+ * the account of that name), `issuer.name` ("mybank.usd-savings") or
+ * `issuer.#number` ("alice.#7"). Capitals are let through: the plugin
+ * reads them as small letters.
+ *
+ * THIS DECIDES NOTHING: it only keeps the page from asking the plugin
+ * about a text that has none of the forms (`find_token` says whether
+ * there is such a token, and the plugin's rule for a name is its own).
  */
 export const TOKEN_NAME_PATTERN =
-    /^(#?[1-9]\d{0,9}|[A-Za-z]{3,7}|[a-z0-9][a-z0-9.-]{0,30}\.([A-Za-z][A-Za-z0-9]{0,5}|#[1-9]\d{0,9}))$/;
+    /^(#?[1-9]\d{0,9}|[a-z][a-z0-9-]{0,17}|[a-z0-9][a-z0-9-]{0,17}\.([a-z][a-z0-9-]{0,17}|#[1-9]\d{0,9}))$/i;
 
-/** What an issuer may call its token: 1 to 6 letters and digits, a letter first. */
-export const ISSUER_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,5}$/;
+/**
+ * THE TOKEN AN ADDRESS OF A TOKEN'S SCREEN NAMES BY WHAT IT IS CALLED:
+ * `/token?token=alice.gold` (`asked`: the query's `token`). Empty where
+ * the path has a name after `/token/` (`id`: a path names a token by its
+ * NUMBER and by nothing else: a label has a dot wherever it is
+ * `issuer.name`, and the site answers a path whose last name has a dot as
+ * a file's, so such an address could never be opened), and where the
+ * query's text has none of a token's forms.
+ */
+export const tokenCalled = (id: string, asked: string): string => {
+    if (id !== "") return "";
+    const text = asked.trim();
+    return TOKEN_NAME_PATTERN.test(text) ? text : "";
+};
 
 const nonZero = (amount: string) => /[1-9]/.test(amount);
 
@@ -165,8 +166,8 @@ export const isFuel = (held: { custodian: string; kind: number }) =>
 export const withFuelCredit = (wallet: Wallet, fuel: Fuel | undefined): Wallet => {
     if (!fuel) return wallet;
     const precision = fuel.credit.split(".")[1]?.length ?? 0;
-    const isIt = (h: { custodian: string; kind: number; tag: string; tokenId: number }) =>
-        isFuel(h) && h.tag === "" && h.tokenId === fuel.token;
+    const isIt = (h: { custodian: string; kind: number; tag: Tag; tokenId: number }) =>
+        isFuel(h) && h.tag === NO_TAG && h.tokenId === fuel.token;
     const escrow = wallet.heldForMe.find(isIt);
     const waiting = escrow?.amount ?? fuel.waiting;
     const entry = {
@@ -174,7 +175,7 @@ export const withFuelCredit = (wallet: Wallet, fuel: Fuel | undefined): Wallet =
         account: wallet.user,
         tokenId: fuel.token,
         kind: FUEL_KIND,
-        tag: "",
+        tag: NO_TAG,
         withdrawable: false,
         wholeOnly: false,
         frozen: false,

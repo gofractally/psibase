@@ -307,8 +307,8 @@ fn transfer(token: TID, from: AccountNumber, to: Address, amount: u64) -> psibas
         amount.into(),
         "".into(),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     )
 }
 
@@ -427,8 +427,8 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
                 500_0000u64.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .trace,
         None,
@@ -483,8 +483,8 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
                 500_0000u64.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .trace,
         None,

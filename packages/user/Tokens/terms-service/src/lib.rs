@@ -2,7 +2,7 @@
 //! decision 33; `../TERMS-PAGE.md`).
 //!
 //! Every issuer serves its token's terms at
-//! `https://<issuer>.<network>/token/<symbol or number>/terms`. An issuer
+//! `https://<issuer>.<network>/token/<name or number>/terms`. An issuer
 //! whose account runs a service answers that address from its own
 //! `serveSys` (`tokens_terms::serve`). An issuer that is a plain account
 //! has no code to answer with: it names THIS service as the server of
@@ -14,7 +14,7 @@
 //!
 //! and from then on its host answers the terms pages of its tokens, and
 //! everything else as before, from its site. The issuer's own text is a
-//! file of its site (`/token/terms.txt`, or `/token/<number>/terms.txt`).
+//! file of its site (`/token/terms.txt`, or `/token/<name or number>/terms.txt`).
 //!
 //! This service holds nothing and decides nothing: the issuer is the
 //! account of the host that was asked, and a token that is not that

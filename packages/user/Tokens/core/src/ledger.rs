@@ -1,6 +1,6 @@
 //! What the rules need: the service's own tables, a few questions to other
 //! services, and somewhere to put events. On chain this is the database
-//! and calls to `accounts`, `sites` and (one, when an account accepts a
+//! and calls to `accounts` and (one, when an account accepts a
 //! token whose issuer chooses its holders) the issuer; in tests a few maps.
 //!
 //! Storage (gofractally/psibase#2404, `ONE-TRANSFER-DESIGN.md` section
@@ -17,7 +17,7 @@
 use crate::events::{Audience, Event};
 use crate::name::TokenName;
 use crate::stats::Stats;
-use crate::{kind, orders, terms, Account, Amount, Hash, Holder, Tid};
+use crate::{kind, orders, terms, Account, Amount, Handle, Holder, Tid};
 use core::ops::Bound;
 
 /// The one row of service-wide settings.
@@ -28,10 +28,12 @@ pub struct Config {
 }
 
 /// A token's record. Everything here is public. EVERY ACTION OF A TOKEN
-/// READS IT, once, first; it is written only when a setting changes
-/// (never by a mint or a burn: the totals are a row of their own).
+/// READS IT, once, first. It is written when a setting changes and when
+/// a movement changes the public totals kept in it (`stats`); what is
+/// issued and retired is a row of its own ([`Totals`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
+    /// The token's number.
     pub id: Tid,
     /// Decimal places shown; amounts are stored as integers.
     pub precision: u8,
@@ -52,10 +54,6 @@ pub struct Token {
     pub issuer: Account,
     /// What is authorized: the most that may ever be issued.
     pub max_issued: Amount,
-    /// The symbol the symbol service has put on the token, as an account
-    /// number; 0 for none. This service keeps what it is told and decides
-    /// nothing about symbols.
-    pub symbol: Account,
     /// 0: the token is live. Otherwise THE ISSUANCE IS CANCELLED, for
     /// good, and this is the time (seconds) from which anyone may sweep
     /// what is left of it; until then only its issuer.
@@ -79,7 +77,10 @@ impl Token {
 /// which is the sum of every row of the token: `issued - retired`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Totals {
+    /// Everything ever minted, in the smallest unit. Lowered only when a
+    /// cancelled token's rows are swept.
     pub issued: Amount,
+    /// Everything ever burned. It only grows.
     pub retired: Amount,
 }
 
@@ -99,12 +100,16 @@ pub enum Ask {
     },
     /// `account` asks to hold the token.
     Accept { account: Account },
+    /// `sender` sets or clears its standing order on `addr`, or sets an
+    /// escrow up there (the arguments of `Action::SetOrder`).
     SetOrder {
         sender: Account,
         addr: Addr,
         on: bool,
         terms: Option<u8>,
     },
+    /// `sender` offers escrows of `kind` on `terms`, or withdraws the
+    /// offer (the arguments of `Action::SetOffer`).
     SetOffer {
         sender: Account,
         kind: u8,
@@ -136,13 +141,15 @@ pub enum Reply {
 /// escrow holds one token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Addr {
+    /// The account that keeps the funds; only it opens the address.
     pub trustee: Account,
+    /// The account the funds are kept for.
     pub beneficiary: Account,
     /// `kind`: the escrow's type; 0 for none.
     pub kind: u8,
-    /// 16 bytes that tell escrows of one trustee, beneficiary and type
-    /// apart; 0 for none.
-    pub tag: u128,
+    /// One 64-bit number that tells escrows of one trustee, beneficiary
+    /// and type apart; 0 for none (there is no other "none").
+    pub tag: u64,
 }
 
 impl Addr {
@@ -163,7 +170,7 @@ impl Addr {
             tag: 0,
         }
     }
-    pub const fn tagged(trustee: Account, beneficiary: Account, kind: u8, tag: u128) -> Addr {
+    pub const fn tagged(trustee: Account, beneficiary: Account, kind: u8, tag: u64) -> Addr {
         Addr {
             trustee,
             beneficiary,
@@ -175,7 +182,7 @@ impl Addr {
         self.trustee == self.beneficiary && self.kind == kind::NONE && self.tag == 0
     }
     pub const fn is_pending(&self) -> bool {
-        self.kind == kind::PENDING
+        self.kind == kind::WAITING
     }
     /// Unissued or retired: an address of the token itself, which is no
     /// row but the token row's numbers.
@@ -220,6 +227,7 @@ pub const fn claimable(terms: u8) -> bool {
 /// The row of an address: all that objective state holds of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Row {
+    /// What is at the address, in the token's smallest unit.
     pub amount: Amount,
     /// `terms` bits.
     pub terms: u8,
@@ -280,36 +288,8 @@ pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
     l.row(token, addr)
 }
 
-/// The kinds of image an icon may be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IconType {
-    Png = 0,
-    Jpeg = 1,
-    Webp = 2,
-}
-
-impl IconType {
-    pub fn from_u8(v: u8) -> Option<IconType> {
-        match v {
-            0 => Some(IconType::Png),
-            1 => Some(IconType::Jpeg),
-            2 => Some(IconType::Webp),
-            _ => None,
-        }
-    }
-    pub const fn mime(self) -> &'static str {
-        match self {
-            IconType::Png => "image/png",
-            IconType::Jpeg => "image/jpeg",
-            IconType::Webp => "image/webp",
-        }
-    }
-}
-
 pub trait Ledger {
     // The service's tables.
-    /// The account of the service that says which symbol a token has.
-    fn symbol_service(&self) -> Account;
     fn config(&self) -> Config;
     fn set_config(&mut self, config: &Config);
     fn token(&self, id: Tid) -> Option<Token>;
@@ -321,8 +301,12 @@ pub trait Ledger {
     fn totals(&self, token: Tid) -> Totals;
     /// `None` removes the row.
     fn set_totals(&mut self, token: Tid, totals: Option<&Totals>);
-    fn icon(&self, token: Tid) -> Option<Hash>;
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>);
+    /// The token's icon: the handle of its image in the content store. A
+    /// row of its own: read by `SetIcon`, `RemoveIcon`, by sweeping the
+    /// token's record and by queries; by no transfer.
+    fn icon(&self, token: Tid) -> Option<Handle>;
+    /// `None` removes the row.
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>);
     /// The name the token's issuer gave it. Read by `SetName`, by
     /// sweeping the token's record and by queries; by no transfer.
     fn name(&self, token: Tid) -> Option<TokenName>;
@@ -346,7 +330,9 @@ pub trait Ledger {
     fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>);
 
     /// What the token's issuer has recorded for `account` in advance of
-    /// its accepting the token. Read by `Accept` and `SetHolder` only.
+    /// its accepting the token. Read by `Accept`, and by `SetHolder` (the
+    /// service's `allowHolder`, `denyHolder`, `forgetHolder`) and
+    /// `Sweep` to know what to change.
     fn holder(&self, token: Tid, account: Account) -> Option<Holder>;
     /// `None` removes the record.
     fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>);
@@ -378,18 +364,15 @@ pub trait Ledger {
     /// SERVICE AGAIN and change anything it has the right to: the caller
     /// has written nothing yet, and uses nothing it read before.
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> crate::Result<Reply>;
-    /// The size of the stored file with this hash, if there is one.
-    fn file_size(&self, hash: &Hash) -> Option<u32>;
-    /// Names the file `/icon/<token>` on this service's own site, which
-    /// keeps it stored whatever its uploader does.
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash);
-    fn unlink_icon(&mut self, token: Tid);
     /// Whether `data` is valid pjson.
     fn data_ok(&self, data: &[u8]) -> bool;
-    /// The tag of a transfer that waits: 16 bytes of a hash of the id of
-    /// the transaction being run and `about`, never 0. The same for the
-    /// same transaction and the same `about`, different otherwise.
-    fn pending_tag(&mut self, about: &[u8]) -> u128;
+    /// The tag of a transfer that waits: the first 8 bytes of a hash of
+    /// the id of the transaction being run and `about`, never 0. The same
+    /// for the same transaction and the same `about`; otherwise different
+    /// but for a collision of 64 bits. (A LATER STEP REPLACES THE SOURCE:
+    /// every transfer is then given a sequence number by the chain, and
+    /// a waiting transfer's tag is that number.)
+    fn pending_tag(&mut self, about: &[u8]) -> u64;
 
     /// Emits an event to its readers.
     fn emit(&mut self, audience: Audience, event: Event);
@@ -480,7 +463,7 @@ pub fn take_rows<K, T>(
 
 /// The key of a row in one of its two accounts' lists: token, the OTHER
 /// account of the address, kind, tag.
-pub type RowKey = (Tid, Account, u8, u128);
+pub type RowKey = (Tid, Account, u8, u64);
 
 /// Where a row is in its beneficiary's list.
 pub const fn mine_key(token: Tid, addr: &Addr) -> RowKey {

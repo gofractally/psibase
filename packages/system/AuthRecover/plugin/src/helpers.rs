@@ -1,7 +1,7 @@
-use crate::bindings::exports::transact_hook_user_auth::Claim;
 use crate::errors::ErrorType::*;
 use psibase_plugin::host::{client, server};
 use psibase_plugin::types as CommonTypes;
+use psibase_plugin::types::Claim;
 use psibase_plugin::types::Pem;
 use serde::Deserialize;
 

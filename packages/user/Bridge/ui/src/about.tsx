@@ -1,5 +1,5 @@
 // WHAT THE BRIDGE SAYS OF A TOKEN: the page the wallet links as "the
-// issuer's terms for this token" (`/token/<number or symbol>/terms` on the
+// issuer's terms for this token" (`/token/<number or name>/terms` on the
 // issuer's own site; for a bridge token the issuer is the bridge).
 //
 // It says only what this chain holds or has proven, as the plugin's
@@ -23,7 +23,7 @@ import {
     aboutPowers,
     aboutSameName,
     aboutStandsFor,
-    aboutSymbolThere,
+    aboutNameThere,
     aboutTitle,
 } from "@/lib/words";
 
@@ -76,7 +76,7 @@ export const AboutPage = ({ plugin, token }: { plugin: BridgePlugin; token: stri
                             <span>{aboutStandsFor(about)}</span>
                             <ChainName chain={about.home.chain} seen={about.home} />
                         </p>
-                        <p className="text-sm" data-testid="about-symbol-there">{aboutSymbolThere(about)}</p>
+                        <p className="text-sm" data-testid="about-name-there">{aboutNameThere(about)}</p>
                         <p className="text-sm" data-testid="about-issuer-there">{aboutIssuerThere(about)}</p>
                         {aboutSameName(about) && <p className="text-sm font-medium" data-testid="about-same-name">{aboutSameName(about)}</p>}
                         <p className="text-sm" data-testid="about-here">{aboutHere(about)}</p>

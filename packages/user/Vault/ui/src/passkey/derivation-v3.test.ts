@@ -2,14 +2,15 @@
 // THE SUITE-3 DERIVATION (account-keys.ts, signer-rules.ts; gofractally/psibase#2554) AGAINST VECTORS MADE APART FROM
 // IT: `packages/user/Vault/vectors/derivation-v3.json`, written by a script of Python's standard library alone
 // (hashlib and plain big-integer curve arithmetic), and read by the Rust tests too
-// (rust/psibase_vault/tests/derivation_v3.rs). Every public key here is made with this page's curve library from the
+// (rust/psibase_vault/tests/derivation_v3.rs). Its `passkeys` alone are written from THIS side (the test that says
+// so, run with VAULT_WRITE_VECTORS=1), and the Rust tests hold the Rust code to them. Every public key here is made with this page's curve library from the
 // private key this code derives, so a vector that matches holds the hash chain, the reduction and the curve.
 import { p256 } from "@noble/curves/p256";
 import { p384 } from "@noble/curves/p384";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { sha512 } from "@noble/hashes/sha512";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -24,7 +25,7 @@ import {
     listLocator,
     ownerSecret,
     ownerSeed,
-    prfInputs,
+    prfInput,
     privateKeyPem,
     publicKeyHex,
     rootFrom,
@@ -32,10 +33,10 @@ import {
     typeSeed,
     vaultSecretOf,
     vaultWrapKey,
+    widened,
 } from "./account-keys";
-import { combine } from "./fallback";
-import { OnlyOneOutput, Unsupported, bothOutputs, createPasskey, readPasskey, unlockWith, unlockWithSecretKey } from "./passkey";
-import { inPlaceOfPasskey, secretKeyOf } from "./secret-key";
+import { createPasskey, passkeySecret, readPasskey, unlockWith, unlockWithSecretKey } from "./passkey";
+import { exportedSecretKey, inPlaceOfPasskey, secretKeyOf } from "./secret-key";
 import { ORDER, p256PrivateKey, p384PrivateKey, reduceWide, secp256k1PrivateKey } from "./signer-rules";
 
 type Key = { curve: string; typeSeed: string; privateKey: string; publicKey: string };
@@ -43,9 +44,7 @@ type Keys = Record<string, Key>;
 interface Case {
     name: string;
     chainId: string;
-    out1: string;
-    out2: string;
-    typedSecret: string;
+    secret: string;
     account: string;
     accountNumber: string;
     ownerSeq: string;
@@ -62,9 +61,27 @@ interface Case {
     vaultWrapKey: string;
     vaultSecret: string;
 }
-const VECTORS = JSON.parse(readFileSync(new URL("../../../vectors/derivation-v3.json", import.meta.url), "utf8")) as {
+/** A passkey's answer, the W it is made into, that W written as a secret key, and what the W makes on one network. */
+interface PasskeyCase {
+    name: string;
+    chainId: string;
+    answer: string;
+    account: string;
+    ownerSeq: string;
+    activeSeq: string;
+    secret?: string;
+    secretKeyText?: string;
+    root?: string;
+    ownerPublicKey?: string;
+    activePublicKey?: string;
+    guestPublicKey?: string;
+}
+const VECTORS_AT = new URL("../../../vectors/derivation-v3.json", import.meta.url);
+const VECTORS = JSON.parse(readFileSync(VECTORS_AT, "utf8")) as {
     suite: number;
-    prfInputs: { first: string; second: string };
+    prfInput: string;
+    passkeySecretLabel: string;
+    passkeys: PasskeyCase[];
     verifiers: Record<string, { number: string; curve: string }>;
     cases: Case[];
     reductions: { curve: string; what: string; wide: string; privateKey: string }[];
@@ -82,13 +99,12 @@ const SPKI_K1 = "3036301006072a8648ce3d020106052b8104000a032200";
 const big = (bytes: Uint8Array) => BigInt("0x" + bytesToHex(bytes));
 
 describe("suite 3: the vectors", () => {
-    it("are of this suite, these two inputs of the passkey, and these key types by their services' account numbers", () => {
+    it("are of this suite, the one input of the passkey, and these key types by their services' account numbers", () => {
         expect(SUITE).toBe(3);
         expect(VECTORS.suite).toBe(3);
-        const inputs = prfInputs();
-        expect(Object.keys(inputs)).toEqual(["first", "second"]);
-        expect(new TextDecoder().decode(inputs.first)).toBe(VECTORS.prfInputs.first);
-        expect(new TextDecoder().decode(inputs.second)).toBe(VECTORS.prfInputs.second);
+        expect(new TextDecoder().decode(prfInput())).toBe(VECTORS.prfInput);
+        expect(VECTORS.prfInput).toBe("psibase/prf/application-key/v1");
+        expect(VECTORS.passkeySecretLabel).toBe("psibase/vault/passkey-secret/v1\n");
         expect(Object.keys(VECTORS.verifiers).sort()).toEqual(Object.keys(TYPES).sort());
         for (const [name, type] of Object.entries(TYPES)) {
             expect(accountNumber(name).toString(), name).toBe(VECTORS.verifiers[name].number);
@@ -103,7 +119,7 @@ describe("suite 3: the vectors", () => {
         const account = BigInt(v.accountNumber);
         const ownerSeq = BigInt(v.ownerSeq);
         const activeSeq = BigInt(v.activeSeq);
-        const secret = () => Uint8Array.from([...hexToBytes(v.out1), ...hexToBytes(v.out2)]);
+        const secret = () => hexToBytes(v.secret);
 
         it(`${v.name}: the root, the two seeds, and each seed's key of each type`, () => {
             expect(accountNumber(v.account).toString()).toBe(v.accountNumber);
@@ -155,25 +171,104 @@ describe("suite 3: the vectors", () => {
             expect(new Set([...all, v.root.slice(0, 64), v.guestSeed.slice(0, 64), v.ownerSeed.slice(0, 64)]).size).toBe(7);
         });
 
-        it(`${v.name}: the secret typed in place of the passkey is the two answers it stands for`, async () => {
-            expect(v.typedSecret).toBe(v.out1 + v.out2);
+        it(`${v.name}: the secret typed in place of the passkey is W itself`, async () => {
+            expect(v.secret).toHaveLength(128);
             // (As a person pastes it: capitals, spaces, line ends, 0x.)
-            const pasted = `0x ${v.typedSecret.toUpperCase().match(/.{8}/g)!.join(" ")}\n`.replace(/ (?=.{60}$)/, "\n");
-            expect(pasted).not.toBe(v.typedSecret);
+            const pasted = `0x ${v.secret.toUpperCase().match(/.{8}/g)!.join(" ")}\n`.replace(/ (?=.{60}$)/, "\n");
+            expect(pasted).not.toBe(v.secret);
             expect(bytesToHex(rootFromSecretKey(chain, secretKeyOf(pasted)!))).toBe(v.root);
-            expect(bytesToHex(rootFrom(chain, bothOutputs({ first: hexToBytes(v.out1).buffer as ArrayBuffer, second: hexToBytes(v.out2).buffer as ArrayBuffer })!))).toBe(v.root);
-            // (And by the page's own two ways in, on the network the page is on: it asks its host once, so the cases of one network.)
+            // (And by the page's way in, on the network the page is on: it asks its host once, so the cases of one network.)
             if (v.chainId !== VECTORS.cases[0].chainId) return;
             vi.stubGlobal("fetch", async () => new Response(JSON.stringify(v.chainId)));
             const byKey = await unlockWithSecretKey(inPlaceOfPasskey(secretKeyOf(pasted)!));
-            const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: bothOutputs({ first: hexToBytes(v.out1).buffer as ArrayBuffer, second: hexToBytes(v.out2).buffer as ArrayBuffer })! });
             expect(bytesToHex(byKey.root)).toBe(v.root);
-            expect(bytesToHex(byPasskey.root)).toBe(v.root);
             expect(byKey.guest.publicKey).toBe(SPKI_K1 + v.guest["verify-k1"].publicKey);
-            expect(byPasskey.guest.publicKey).toBe(byKey.guest.publicKey);
             vi.unstubAllGlobals();
         });
     }
+});
+
+/** What `p` gives by this code: W of its answer, W as a secret key is written, and what W makes on its network. */
+const madeOf = (p: PasskeyCase): Required<PasskeyCase> => {
+    const chain = hexToBytes(p.chainId);
+    const secret = widened(hexToBytes(p.answer));
+    const root = rootFrom(chain, secret);
+    const keys = accountKeys(chain, root, p.account, BigInt(p.ownerSeq), BigInt(p.activeSeq));
+    return {
+        name: p.name,
+        chainId: p.chainId,
+        answer: p.answer,
+        account: p.account,
+        ownerSeq: p.ownerSeq,
+        activeSeq: p.activeSeq,
+        secret: bytesToHex(secret),
+        secretKeyText: exportedSecretKey(secret),
+        root: bytesToHex(root),
+        ownerPublicKey: keys.owner.key.slice(SPKI_K1.length),
+        activePublicKey: keys.active.key.slice(SPKI_K1.length),
+        guestPublicKey: publicKeyHex(guestSecret(chain, root)).slice(SPKI_K1.length),
+    };
+};
+
+describe("suite 3: a passkey's answer, the secret W it is made into, and W written as a secret key", () => {
+    // THE `passkeys` OF THE FILE ARE WRITTEN HERE AND NOWHERE ELSE: `VAULT_WRITE_VECTORS=1 yarn vitest run
+    // src/passkey/derivation-v3.test.ts`. What each is OF (its name, network, answer, account, sequence numbers) is
+    // kept; what is made of them is made again by this code. Nothing else of the file is touched.
+    it.runIf(process.env.VAULT_WRITE_VECTORS === "1")("writes what this code makes of each passkey's answer", () => {
+        writeFileSync(VECTORS_AT, JSON.stringify({ ...JSON.parse(readFileSync(VECTORS_AT, "utf8")), passkeys: VECTORS.passkeys.map(madeOf) }, null, 2) + "\n");
+    });
+
+    it("W is SHA-512 of the label and the 32 bytes, written out: no network is in it", () => {
+        const answer = new Uint8Array(32).fill(0x5a);
+        expect(bytesToHex(widened(answer))).toBe(bytesToHex(sha512(Uint8Array.from([...new TextEncoder().encode("psibase/vault/passkey-secret/v1\n"), ...answer]))));
+        expect(widened(answer)).toHaveLength(64);
+        for (const length of [0, 31, 33, 64]) expect(() => widened(new Uint8Array(length))).toThrow("32 bytes");
+    });
+
+    it("has at least two passkeys, on two networks", () => {
+        expect(VECTORS.passkeys.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(VECTORS.passkeys.map((p) => p.chainId)).size).toBeGreaterThanOrEqual(2);
+    });
+
+    for (const p of VECTORS.passkeys) {
+        it(`${p.name}: the answer makes this W, this root and these keys`, () => {
+            expect(madeOf(p)).toEqual(p);
+            expect(p.secret).toHaveLength(128);
+            expect(p.root).toHaveLength(128);
+        });
+
+        it(`${p.name}: W shown as a secret key and typed back is the SAME root and the same owner and active keys`, async () => {
+            const chain = hexToBytes(p.chainId);
+            vi.stubGlobal("fetch", async () => new Response(JSON.stringify(p.chainId)));
+            vi.resetModules();
+            const page = await import("./passkey");
+            // By the passkey: what the device answered, as the page reads it.
+            const byPasskey = await page.unlockWith({ credentialId: Uint8Array.of(1), secret: page.passkeySecret({ first: hexToBytes(p.answer).buffer as ArrayBuffer })! });
+            // The same W, shown: the text a person keeps.
+            const shown = exportedSecretKey(page.passkeySecret({ first: hexToBytes(p.answer).buffer as ArrayBuffer })!);
+            expect(shown).toBe(p.secretKeyText);
+            expect(shown).toMatch(/^[0-9a-f]{128}$/);
+            // Typed back under "Other options", with no passkey.
+            const byKey = await page.unlockWithSecretKey(inPlaceOfPasskey(secretKeyOf(shown)!));
+            expect(bytesToHex(byKey.root)).toBe(bytesToHex(byPasskey.root));
+            expect(bytesToHex(byKey.root)).toBe(p.root);
+            const [n, o, a] = [p.account, BigInt(p.ownerSeq), BigInt(p.activeSeq)];
+            const keys = accountKeys(chain, byKey.root, n, o, a);
+            const passkeys = accountKeys(chain, byPasskey.root, n, o, a);
+            expect(keys.owner).toEqual(passkeys.owner);
+            expect(keys.active).toEqual(passkeys.active);
+            expect(keys.activePem).toBe(passkeys.activePem);
+            expect(keys.owner.key).toBe(SPKI_K1 + p.ownerPublicKey);
+            expect(keys.active.key).toBe(SPKI_K1 + p.activePublicKey);
+            expect(byKey.guest.publicKey).toBe(byPasskey.guest.publicKey);
+            vi.unstubAllGlobals();
+        });
+    }
+
+    it("exports only a W: 64 bytes, as 128 small hex characters", () => {
+        expect(exportedSecretKey(new Uint8Array(64).fill(0xab))).toBe("ab".repeat(64));
+        for (const length of [0, 32, 63, 65]) expect(() => exportedSecretKey(new Uint8Array(length))).toThrow("64 bytes");
+    });
 });
 
 describe("suite 3: a private key from a type seed", () => {
@@ -210,7 +305,7 @@ describe("suite 3: a private key from a type seed", () => {
     });
 });
 
-describe("suite 3: what is 64 bytes and what is refused", () => {
+describe("suite 3: what is 64 bytes, and what a passkey gives", () => {
     const chain = new Uint8Array(32).fill(7);
     it("a root is made of 64 bytes and of nothing shorter, and every use of a root takes 64", () => {
         expect(() => rootFrom(chain, new Uint8Array(32))).toThrow("64 bytes");
@@ -226,69 +321,85 @@ describe("suite 3: what is 64 bytes and what is refused", () => {
         expect(() => activeSeed(chain, ownerSecret(chain, root, n, 0n), n, 0n)).toThrow("64 bytes");
     });
 
-    it("the passkey's secret is its first answer then its second; a passkey that gives neither gives nothing", () => {
+    it("the passkey's secret is its first answer made 64 bytes, whatever else it reports; a passkey that gives none gives nothing", () => {
         const first = new Uint8Array(32).fill(0xa1);
         const second = new Uint8Array(32).fill(0xb2);
-        expect(bytesToHex(bothOutputs({ first, second })!)).toBe("a1".repeat(32) + "b2".repeat(32));
-        expect(bytesToHex(bothOutputs({ first: first.buffer, second: new Uint8Array([9, ...second, 9]).subarray(1, 33) })!)).toBe("a1".repeat(32) + "b2".repeat(32));
-        expect(bothOutputs(undefined)).toBeUndefined();
-        expect(bothOutputs({})).toBeUndefined();
-    });
-
-    it("a passkey that answers only the first input is REFUSED, in a person's words, and nothing is made of the one answer", () => {
-        const first = new Uint8Array(32).fill(0xa1);
-        for (const results of [{ first }, { first, second: new Uint8Array(31) }, { first: new Uint8Array(31), second: new Uint8Array(32) }]) {
-            expect(() => bothOutputs(results)).toThrow(OnlyOneOutput);
-            expect(() => bothOutputs(results)).toThrow(Unsupported);
-            expect(() => bothOutputs(results)).toThrow("This passkey gave only part of the secret your keys are made from, so it can't be used here. Use a passkey kept by another device or password manager.");
-        }
+        const want = bytesToHex(widened(first));
+        expect(bytesToHex(passkeySecret({ first })!)).toBe(want);
+        expect(bytesToHex(passkeySecret({ first, second })!)).toBe(want);
+        expect(bytesToHex(passkeySecret({ first: new Uint8Array([9, ...first, 9]).subarray(1, 33) })!)).toBe(want);
+        expect(bytesToHex(passkeySecret({ first: first.buffer })!)).toBe(want);
+        expect(passkeySecret(undefined)).toBeUndefined();
+        expect(passkeySecret({})).toBeUndefined();
+        expect(passkeySecret({ second })).toBeUndefined();
     });
 
     describe("at the device", () => {
         const first = new Uint8Array(32).fill(0xa1);
-        let noPrfAsked: number;
+        const asked: { made: unknown[]; used: unknown[] } = { made: [], used: [] };
         beforeEach(() => {
-            noPrfAsked = 0;
+            asked.made = [];
+            asked.used = [];
+            vi.stubGlobal("fetch", async () => new Response(JSON.stringify("07".repeat(32))));
         });
-        const device = (results: Record<string, unknown>, discarded: string[] = []) => {
-            vi.stubGlobal("window", { location: { hostname: "vault.example" }, PublicKeyCredential: { signalUnknownCredential: async (o: { credentialId: string }) => void discarded.push(o.credentialId) } });
+        const device = (results: Record<string, unknown>) => {
+            vi.stubGlobal("window", { location: { hostname: "vault.example" }, PublicKeyCredential: {} });
             const credential = { rawId: Uint8Array.of(9, 9).buffer, response: { userHandle: new ArrayBuffer(0) }, getClientExtensionResults: () => ({ prf: { enabled: true, results } }) };
-            vi.stubGlobal("navigator", { credentials: { get: async () => credential, create: async () => credential } });
-        };
-
-        it("a use of a passkey that gives one answer is refused, and is not taken for a passkey with no secret", async () => {
-            device({ first: first.buffer });
-            const { onPasskeyWithoutSecret } = await import("./passkey");
-            onPasskeyWithoutSecret(async () => {
-                noPrfAsked++;
-                return new Uint8Array(64);
+            vi.stubGlobal("navigator", {
+                credentials: {
+                    get: async (o: unknown) => (asked.used.push(o), credential),
+                    create: async (o: unknown) => (asked.made.push(o), credential),
+                },
             });
-            await expect(readPasskey()).rejects.toBeInstanceOf(OnlyOneOutput);
-            expect(noPrfAsked).toBe(0);
-            onPasskeyWithoutSecret(undefined);
+        };
+        const evalOf = (o: unknown) => (o as { publicKey: { extensions: { prf: { eval: Record<string, Uint8Array> } } } }).publicKey.extensions.prf.eval;
+        const make = () => createPasskey("example", { name: "alice@07", displayName: "alice" }, () => undefined);
+
+        it("asks the passkey ONE input, where it is made and where it is used", async () => {
+            device({ first: first.buffer });
+            await make();
+            await readPasskey();
+            expect(asked.made).toHaveLength(1);
+            expect(asked.used).toHaveLength(1);
+            for (const o of [...asked.made, ...asked.used]) {
+                expect(Object.keys(evalOf(o))).toEqual(["first"]);
+                expect(new TextDecoder().decode(evalOf(o).first)).toBe("psibase/prf/application-key/v1");
+            }
         });
 
-        it("a passkey just made that gives one answer is refused and not left in the password manager", async () => {
-            const discarded: string[] = [];
-            device({ first: first.buffer }, discarded);
-            await expect(createPasskey("example", { name: "alice@07", displayName: "alice" }, () => undefined)).rejects.toBeInstanceOf(OnlyOneOutput);
-            expect(discarded).toEqual(["CQk"]);
+        it("a passkey that gives ONLY the first answer makes an account's keys and opens them again: one request each", async () => {
+            device({ first: first.buffer });
+            const made = await make();
+            expect(bytesToHex(made.secret)).toBe(bytesToHex(widened(first)));
+            const atMaking = await unlockWith(made);
+            const keysAtMaking = accountKeys(atMaking.chainId, atMaking.root, "alice", 0n, 0n);
+            const atUse = await unlockWith(await readPasskey());
+            // (The page asks its host for the network once: whichever it is, the root is that network's root of W.)
+            expect(bytesToHex(atUse.root)).toBe(bytesToHex(rootFrom(atUse.chainId, widened(first))));
+            expect(bytesToHex(atUse.root)).toBe(bytesToHex(atMaking.root));
+            const keysAtUse = accountKeys(atUse.chainId, atUse.root, "alice", 0n, 0n);
+            expect(keysAtUse.owner).toEqual(keysAtMaking.owner);
+            expect(keysAtUse.active).toEqual(keysAtMaking.active);
+            expect(atUse.guest.publicKey).toBe(atMaking.guest.publicKey);
+            expect(asked.made).toHaveLength(1);
+            expect(asked.used).toHaveLength(1);
         });
 
-        it("a passkey that gives both is used: 64 bytes at the making and at a use", async () => {
+        it("a passkey that gives a first AND a second answer reaches the root of one that gives only the first", async () => {
+            device({ first: first.buffer });
+            const one = await unlockWith(await readPasskey());
+            const oneMade = await unlockWith(await make());
             device({ first: first.buffer, second: new Uint8Array(32).fill(0xb2).buffer });
-            const want = "a1".repeat(32) + "b2".repeat(32);
-            expect(bytesToHex((await readPasskey()).secret)).toBe(want);
-            expect(bytesToHex((await createPasskey("example", { name: "alice@07", displayName: "alice" }, () => undefined)).secret)).toBe(want);
+            const two = await unlockWith(await readPasskey());
+            const twoMade = await unlockWith(await make());
+            expect(bytesToHex(two.root)).toBe(bytesToHex(one.root));
+            expect(bytesToHex(twoMade.root)).toBe(bytesToHex(one.root));
+            expect(bytesToHex(oneMade.root)).toBe(bytesToHex(one.root));
+            expect(two.guest.publicKey).toBe(one.guest.publicKey);
+            // (And a different first answer is a different root: the first answer is what decides it.)
+            device({ first: new Uint8Array(32).fill(0xa2).buffer, second: new Uint8Array(32).fill(0xb2).buffer });
+            expect(bytesToHex((await unlockWith(await readPasskey())).root)).not.toBe(bytesToHex(one.root));
         });
-    });
-
-    it("a passkey with no secret at all stands in 64 bytes for the two answers (its password's keyed hash)", () => {
-        const secret = combine("credential-id", Uint8Array.of(1, 2, 3), new Uint8Array(32).fill(5));
-        expect(secret).toHaveLength(64);
-        // (HMAC-SHA-512, key 05 x32, message "psibase/passkey-fallback/credential-id/v1" || 01 02 03: worked out with Python's hmac.)
-        expect(bytesToHex(secret)).toBe("1c5cd4ed371dc3a020a54ab964494f47a6e3ee4aedced526c3dbc25be67c363abccafaf410923aad8a70824b6670077a8260729902a59f8e6d02e3b291f30162");
-        expect(rootFrom(chain, secret)).toHaveLength(64);
     });
 });
 
