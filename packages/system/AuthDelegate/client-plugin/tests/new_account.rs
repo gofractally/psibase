@@ -408,26 +408,68 @@ fn every_name(alphabet: &[char], longest: usize, each: &mut dyn FnMut(&str)) {
 /// FAULT: the facts `name_rule` answers and what `new_account` refuses
 /// differ (a name the page lets through is refused, or a name the facts
 /// rule out is sent); or the facts allow a name the chain cannot hold (a
-/// name with no number: a leading hyphen, two hyphens in a row).
+/// name with no number: a leading hyphen, two hyphens in a row); or
+/// `new_account_action` sends a number that is not the name's.
 #[test]
 fn the_facts_and_the_check_are_one_rule() {
     let rule = name_rule();
-    let (mut allowed, mut refused) = (0u32, 0u32);
+    let (mut allowed, mut refused, mut hashed) = (0u32, 0u32, 0u32);
     // A letter, the reserved prefix's letter, a digit, the hyphen, and two characters no name has.
     every_name(&['a', 'x', '7', '-'], 11, &mut |name| {
         let by_facts = facts_allow(&rule, name);
         assert_eq!(by_facts, refusal(&rule, name).is_none(), "{name:?}");
         if by_facts {
             allowed += 1;
-            // The chain's own compression gives it a number, and the same name back.
+            // The chain's own coder gives it a number, a primary account's.
             let number = AccountNumber::from_exact(name).unwrap_or_else(|_| panic!("{name:?}"));
             assert!(number.value != 0, "{name:?} has no number");
-            assert_eq!(number.to_string(), name);
+            assert_eq!(number.value & 0xff, 0, "{name:?} is no primary account");
+            if number.is_hashed() {
+                // A NAME WHOSE CODE DOES NOT FIT 55 BITS IS HASHED: its
+                // spelling is in the account's row, not in its number, so
+                // the number's text is `#` and 13 base32 characters, which
+                // reads back as the same number.
+                hashed += 1;
+                let text = number.to_string();
+                assert!(
+                    text.starts_with('#') && text.len() == 14,
+                    "{name:?}: {text}"
+                );
+                assert_eq!(
+                    AccountNumber::from_exact(&text).unwrap(),
+                    number,
+                    "{name:?}"
+                );
+            } else {
+                // Any other name is read back from its number.
+                assert_eq!(number.to_string(), name);
+            }
         } else {
             refused += 1;
         }
     });
     assert!(allowed > 0 && refused > 0);
+    assert!(hashed > 0 && hashed < allowed, "{hashed} of {allowed}");
+    // THE NUMBERS SENT, of names the rule allows, written out: from
+    // programs/psinode/tests/name.py (`account_to_number`,
+    // `number_to_account`), another implementation of the coding, which
+    // agrees with every row of doc/consensus/vectors/account-names.json.
+    // The last two are hashed.
+    let alice = 655149500968468480u64;
+    for (name, number, text) in [
+        ("shop-2026", 3028531160402624512u64, "shop-2026"),
+        ("abcdefgh", 870117075032604672, "abcdefgh"),
+        ("7aaaaaaa", 11191440972329486080, "#jwt74iuahhbya"),
+        ("a-b-c-d-e1", 14771154542063809280, "#mz7nozofby4ya"),
+    ] {
+        assert!(facts_allow(&rule, name), "{name:?}");
+        assert_eq!(
+            auth_delg_client_plugin::new_account_action(name, "alice").unwrap(),
+            psio::to_pssz(&(number, alice, REQUIRE_NEW)),
+            "{name:?}"
+        );
+        assert_eq!(AccountNumber::new(number).to_string(), text, "{name:?}");
+    }
     every_name(&['a', 'A', '+', '-', '1'], 9, &mut |name| {
         assert_eq!(
             facts_allow(&rule, name),
