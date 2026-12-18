@@ -231,6 +231,10 @@ pub fn shares_for(amount: u64, r: u64, s: u128, f: Faults) -> Option<u128> {
         // PLANTED: the product kept to 128 bits.
         return Some((amount as u128).wrapping_mul(s) / r as u128);
     }
+    if f.has(Fault::JoinRoundsUp) {
+        // PLANTED: ceil.
+        return w(amount).mul(w(s)).div_ceil(w(r)).to_u128();
+    }
     w(amount).mul(w(s)).div_floor(w(r)).to_u128()
 }
 

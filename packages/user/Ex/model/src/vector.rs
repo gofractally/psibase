@@ -113,6 +113,29 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
     })
 }
 
+/// The inverse of `action`: an action as a step's `action` and `args`.
+pub fn action_json(a: &Action) -> (&'static str, Value) {
+    let ratio = |r: &Ratio| json!({ "quote": s(r.quote), "base": s(r.base) });
+    match a {
+        Action::Open { token } => ("open", json!({ "token": token })),
+        Action::Report { token } => ("report", json!({ "token": token })),
+        Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm } => ("createMarket", json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm })),
+        Action::EnterPool { market, base, quote, at_least } => ("enterPool", json!({ "market": market, "base": s(base), "quote": s(quote), "atLeast": s(at_least) })),
+        Action::ExitPool { market, shares, at_least } => ("exitPool", json!({ "market": market, "shares": s(shares), "atLeast": pair(*at_least) })),
+        Action::PlaceLimit(o) => ("placeLimit", json!({ "order": { "market": o.market, "mode": o.mode, "side": o.side, "amount": s(o.amount), "limit": ratio(&o.limit), "kind": o.kind } })),
+        Action::Cancel { order } => ("cancel", json!({ "order": s(order) })),
+        Action::CancelAll { market } => ("cancelAll", json!({ "market": market })),
+        Action::Claim { order } => ("claim", json!({ "order": s(order) })),
+        Action::Take { market, mode, side, amount, worst_price, at_least } => ("take", json!({ "market": market, "mode": mode, "side": side, "amount": s(amount), "worstPrice": ratio(worst_price), "atLeast": s(at_least) })),
+        Action::SetMaxLevels { n } => ("setMaxLevels", json!({ "n": n })),
+        Action::ToMargin { market, token, amount } => ("toMargin", json!({ "market": market, "token": token, "amount": s(amount) })),
+        Action::ToSpot { market, token, amount } => ("toSpot", json!({ "market": market, "token": token, "amount": s(amount) })),
+        Action::WithdrawMargin { market, token, amount } => ("withdrawMargin", json!({ "market": market, "token": token, "amount": s(amount) })),
+        Action::TokensTransfer { token, from, to, amount } => ("tokens.transfer", json!({ "token": token, "from": from.to_string(), "to": to.to_string(), "amount": s(amount) })),
+        Action::TokensSetReject { token, on } => ("tokens.setReject", json!({ "token": token, "on": on })),
+    }
+}
+
 fn pair(p: Pair) -> Value {
     json!({ "base": s(p.base), "quote": s(p.quote) })
 }
@@ -281,9 +304,22 @@ impl std::fmt::Display for Trouble {
 /// `expect` and `final` parts as the model gives them (the writer). The
 /// invariants are checked after every step.
 pub fn write(v: &Value, faults: Faults) -> Result<Value, Trouble> {
+    write_as(v, faults, true)
+}
+
+/// `write` without the invariants: what the model answers, whatever it is.
+/// For a trace that was FOUND to break something (the stress driver): the
+/// file then states what the model did, for the report.
+pub fn write_unchecked(v: &Value, faults: Faults) -> Result<Value, Trouble> {
+    write_as(v, faults, false)
+}
+
+fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> {
     let fmt = Trouble::Format;
     let mut m = setup(v).map_err(fmt)?;
-    check_state(&m).map_err(|t| Trouble::Invariant(0, t))?;
+    if checked {
+        check_state(&m).map_err(|t| Trouble::Invariant(0, t))?;
+    }
     m.faults = faults;
     let mut out = v.clone();
     let mut clock = 0u32;
@@ -302,7 +338,9 @@ pub fn write(v: &Value, faults: Faults) -> Result<Value, Trouble> {
         let r = m.step(time, sender, &act);
         let r = match r {
             Ok((next, outcome)) => {
-                check_invariants(&m, sender, &act, &next, &outcome).map_err(|t| Trouble::Invariant(i, t))?;
+                if checked {
+                    check_invariants(&m, sender, &act, &next, &outcome).map_err(|t| Trouble::Invariant(i, t))?;
+                }
                 m = next;
                 Ok(outcome)
             }

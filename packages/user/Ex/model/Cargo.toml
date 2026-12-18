@@ -5,10 +5,9 @@ edition = "2021"
 publish = false
 description = "The exchange `ex`, stage 1: the pure model of its rules, and the reader, runner and writer of the shared test vectors"
 
-# A workspace of its own: the model depends on no chain crate, and adding it
-# to packages/user would change that workspace's lock. Its own lock holds
-# only versions that packages/user/Cargo.lock already has.
-[workspace]
+# Not a member of packages/user (listed in its `exclude`): the model depends on
+# no chain crate. It declares no workspace of its own, because member crates
+# (the plugin, the mock backends) depend on it by path and cargo allows one root.
 
 [features]
 default = ["vectors"]

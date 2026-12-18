@@ -869,7 +869,8 @@ impl Run {
         self.send(pays, me.clone(), Address::pool(mk), add(to_pool, l.fee)?, pay.fee(l.fee))?;
         self.send(gets, Address::pool(mk), me, from_pool, fill)?;
         if l.base > 0 {
-            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.time, seq: self.seq() });
+            let said = if self.f().has(Fault::TradedQuoteWithFee) { l.quote + l.fee } else { l.quote };
+            self.traded = Some(Event::Traded { market: mk, side, base: l.base, quote: said, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.time, seq: self.seq() });
         }
         Ok(())
     }
