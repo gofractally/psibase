@@ -42,7 +42,7 @@ One JSON array of objects. Every object has a `name` (its own), a `kind` and
 a `source`: `captured` (bytes a node sent: the Rust node on 2026-12-18, under the
 current account coding; possibly followed by
 where in the stored capture) or `constructed` (built by the generator from
-fixed values; none today). Bytes and checksums are lower-case hex, account
+fixed values: the three `bft-proof-aggregate` entries). Bytes and checksums are lower-case hex, account
 names are text, 64-bit integers are decimal text, smaller integers are JSON
 numbers.
 

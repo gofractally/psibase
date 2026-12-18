@@ -61,7 +61,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 using namespace psibase;
@@ -205,38 +204,6 @@ namespace
       return Claim{AccountNumber{text(v, "service")}, bytes(v, "rawData")};
    }
 
-   // The captured frames are of the current account coding (the capture of
-   // 2026-12-18, rust/node/psinode-difftest/fixtures): a captured account is
-   // its name, as in a constructed vector. (The capture of 9 December had
-   // the numbers of the coding before; its table of them was here.)
-   AccountNumber capturedNumber(std::string_view label)
-   {
-      return AccountNumber{label};
-   }
-
-   std::string capturedLabel(AccountNumber number)
-   {
-      return number.str();
-   }
-
-   Claim capturedClaim(const json& v)
-   {
-      return Claim{capturedNumber(text(v, "service")), bytes(v, "rawData")};
-   }
-
-   std::string capturedLog(std::string log)
-   {
-      return log;
-   }
-
-   enum class Origin
-   {
-      current,
-      captured
-   };
-
-   using AccountText = std::string (*)(AccountNumber);
-
    // ---- the members of each message, as the file lists them ----------------
    //
    // Account names as text, bytes and checksums as lower-case hex, 64-bit
@@ -255,35 +222,35 @@ namespace
       return json{std::move(members)};
    }
 
-   json fields(const Claim& claim, AccountText account)
+   json fields(const Claim& claim)
    {
-      return obj({{"service", str(account(claim.service))}, {"rawData", str(hex(claim.rawData))}});
+      return obj({{"service", str(claim.service.str())}, {"rawData", str(hex(claim.rawData))}});
    }
 
-   json fields(const std::vector<ProducerConfirm>& confirms, AccountText account)
+   json fields(const std::vector<ProducerConfirm>& confirms)
    {
       json::array result;
       for (const auto& c : confirms)
          result.push_back(
-             obj({{"producer", str(account(c.producer))}, {"signature", str(hex(c.signature))}}));
+             obj({{"producer", str(c.producer.str())}, {"signature", str(hex(c.signature))}}));
       return json{std::move(result)};
    }
 
-   json fields(const snapshot::StateSignature& s, AccountText account)
+   json fields(const snapshot::StateSignature& s)
    {
-      return obj({{"account", str(account(s.account))},
-                  {"claim", fields(s.claim, account)},
+      return obj({{"account", str(s.account.str())},
+                  {"claim", fields(s.claim)},
                   {"rawData", str(hex(s.rawData))}});
    }
 
-   json blockFields(const SignedBlock& signedBlock, AccountText account)
+   json blockFields(const SignedBlock& signedBlock)
    {
       const auto& header = signedBlock.block.header;
       BlockInfo   info{header};
       return obj({{"blockId", str(hex(info.blockId))},
                   {"previous", str(hex(header.previous))},
                   {"blockNum", num(header.blockNum)},
-                  {"producer", str(account(header.producer))},
+                  {"producer", str(header.producer.str())},
                   {"term", num(header.term)},
                   {"commitNum", num(header.commitNum)},
                   {"transactions", num(signedBlock.block.transactions.size())},
@@ -293,100 +260,100 @@ namespace
                                            : json{}}});
    }
 
-   json fields(const InitMessage& m, AccountText)
+   json fields(const InitMessage& m)
    {
       return obj({{"version", num(m.version)}});
    }
-   json fields(const RoutingEnvelope& m, AccountText account)
+   json fields(const RoutingEnvelope& m)
    {
-      return obj({{"destination", str(account(m.destination))}, {"data", str(hex(m.data))}});
+      return obj({{"destination", str(m.destination.str())}, {"data", str(hex(m.data))}});
    }
-   json fields(const RouteUpdateMessage& m, AccountText account)
+   json fields(const RouteUpdateMessage& m)
    {
-      return obj({{"producer", str(account(m.producer))},
+      return obj({{"producer", str(m.producer.str())},
                   {"seqno", num(m.seqno.value)},
                   {"metric", num(m.metric.value)},
                   {"router", str(std::to_string(m.router))}});
    }
-   json fields(const RouteSeqnoRequest& m, AccountText account)
+   json fields(const RouteSeqnoRequest& m)
    {
-      return obj({{"producer", str(account(m.producer))},
+      return obj({{"producer", str(m.producer.str())},
                   {"seqno", num(m.seqno.value)},
                   {"ttl", num(m.ttl)}});
    }
-   json fields(const RequestRoutesMessage&, AccountText)
+   json fields(const RequestRoutesMessage&)
    {
       return obj({});
    }
-   json fields(const RequestViewMessage&, AccountText)
+   json fields(const RequestViewMessage&)
    {
       return obj({});
    }
-   json fields(const HelloRequest& m, AccountText)
+   json fields(const HelloRequest& m)
    {
       return obj({{"id", str(hex(m.xid.id()))},
                   {"num", num(m.xid.num())},
                   {"committed", json{m.committed}}});
    }
-   json fields(const BlockMessage& m, AccountText account)
+   json fields(const BlockMessage& m)
    {
-      return blockFields(m.block.unpack(), account);
+      return blockFields(m.block.unpack());
    }
-   json fields(const BlockHeaderMessage& m, AccountText account)
+   json fields(const BlockHeaderMessage& m)
    {
-      return blockFields(m.block.unpack(), account);
+      return blockFields(m.block.unpack());
    }
-   json fields(const ConfirmMessage& m, AccountText account)
+   json fields(const ConfirmMessage& m)
    {
       return obj({{"term", num(m.term)},
-                  {"follower_id", str(account(m.follower_id))},
+                  {"follower_id", str(m.follower_id.str())},
                   {"head_num", num(m.head_num)},
-                  {"signer", fields(m.signer, account)}});
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const RequestVoteRequest& m, AccountText account)
+   json fields(const RequestVoteRequest& m)
    {
       return obj({{"term", num(m.term)},
-                  {"candidate_id", str(account(m.candidate_id))},
+                  {"candidate_id", str(m.candidate_id.str())},
                   {"last_log_index", num(m.last_log_index)},
                   {"last_log_term", num(m.last_log_term)},
-                  {"signer", fields(m.signer, account)}});
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const RequestVoteResponse& m, AccountText account)
+   json fields(const RequestVoteResponse& m)
    {
       return obj({{"term", num(m.term)},
-                  {"candidate_id", str(account(m.candidate_id))},
-                  {"voter_id", str(account(m.voter_id))},
+                  {"candidate_id", str(m.candidate_id.str())},
+                  {"voter_id", str(m.voter_id.str())},
                   {"vote_granted", json{m.vote_granted}},
-                  {"signer", fields(m.signer, account)}});
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const PrepareMessage& m, AccountText account)
+   json fields(const PrepareMessage& m)
    {
       return obj({{"block_id", str(hex(m.block_id))},
-                  {"producer", str(account(m.producer))},
-                  {"signer", fields(m.signer, account)}});
+                  {"producer", str(m.producer.str())},
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const LeaveMessage& m, AccountText account)
+   json fields(const LeaveMessage& m)
    {
       return obj({{"term", num(m.term)},
-                  {"producer", str(account(m.producer))},
+                  {"producer", str(m.producer.str())},
                   {"head", str(hex(m.head))},
-                  {"signer", fields(m.signer, account)}});
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const CommitMessage& m, AccountText account)
+   json fields(const CommitMessage& m)
    {
       return obj({{"block_id", str(hex(m.block_id))},
-                  {"producer", str(account(m.producer))},
-                  {"signer", fields(m.signer, account)}});
+                  {"producer", str(m.producer.str())},
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const ViewChangeMessage& m, AccountText account)
+   json fields(const ViewChangeMessage& m)
    {
       return obj({{"term", num(m.term)},
-                  {"producer", str(account(m.producer))},
-                  {"signer", fields(m.signer, account)},
+                  {"producer", str(m.producer.str())},
+                  {"signer", fields(m.signer)},
                   {"best_prepared", str(hex(m.best_prepared))},
                   {"best_prepared_term", num(m.best_prepared_term)},
-                  {"prepares", fields(m.prepares, account)},
-                  {"nextPrepares", m.nextPrepares ? fields(*m.nextPrepares, account) : json{}}});
+                  {"prepares", fields(m.prepares)},
+                  {"nextPrepares", m.nextPrepares ? fields(*m.nextPrepares) : json{}}});
    }
    // The two last members of a StateChecksum
    // (doc/consensus/state-deltas.md, section 6a), as a capture has them
@@ -404,16 +371,16 @@ namespace
          return json{};
       return obj({{"id", str(hex(checksum.headDelta->id))}, {"size", num(checksum.headDelta->size)}});
    }
-   json fields(const StateChecksumMessage& m, AccountText account)
+   json fields(const StateChecksumMessage& m)
    {
       return obj({{"blockId", str(hex(m.blockId))},
                   {"serviceRoot", str(hex(m.state.serviceRoot))},
                   {"nativeRoot", str(hex(m.state.nativeRoot))},
                   {"eventsRoots", eventsRootsOf(m.state)},
                   {"headDelta", headDeltaOf(m.state)},
-                  {"signature", fields(m.signature, account)}});
+                  {"signature", fields(m.signature)}});
    }
-   json fields(const SnapshotPartMessage& m, AccountText)
+   json fields(const SnapshotPartMessage& m)
    {
       return obj({{"blockId", str(hex(m.blockId))},
                   {"db", num(static_cast<std::uint32_t>(m.db))},
@@ -421,11 +388,11 @@ namespace
                   {"highKey", str(hex(m.highKey))},
                   {"rows", num(m.rows.size())}});
    }
-   json fields(const SnapshotVerifyMessage& m, AccountText account)
+   json fields(const SnapshotVerifyMessage& m)
    {
       json::array signatures;
       for (const auto& s : m.signatures)
-         signatures.push_back(fields(s, account));
+         signatures.push_back(fields(s));
       return obj({{"blockId", str(hex(m.blockId))},
                   {"serviceRoot", str(hex(m.hash.serviceRoot))},
                   {"nativeRoot", str(hex(m.hash.nativeRoot))},
@@ -433,38 +400,38 @@ namespace
                   {"headDelta", headDeltaOf(m.hash)},
                   {"signatures", json{std::move(signatures)}}});
    }
-   json fields(const WasmProducerMessage& m, AccountText account)
+   json fields(const WasmProducerMessage& m)
    {
       return obj({{"data", str(hex(m.data))},
-                  {"producer", str(account(m.producer))},
-                  {"signer", fields(m.signer, account)}});
+                  {"producer", str(m.producer.str())},
+                  {"signer", fields(m.signer)}});
    }
-   json fields(const IdMessage& m, AccountText)
+   json fields(const IdMessage& m)
    {
       return obj({{"nodeId", str(std::to_string(m.nodeId))},
                   {"connectionId", str(std::to_string(m.connectionId))}});
    }
-   json fields(const DuplicateConnectionMessage& m, AccountText)
+   json fields(const DuplicateConnectionMessage& m)
    {
       return obj({{"connectionId", str(std::to_string(m.connectionId))},
                   {"secure", json{m.secure}}});
    }
-   json fields(const HostnamesMessage& m, AccountText)
+   json fields(const HostnamesMessage& m)
    {
       json::array hosts;
       for (const auto& h : m.hosts)
          hosts.push_back(str(h));
       return obj({{"hosts", json{std::move(hosts)}}});
    }
-   json fields(const CheckDuplicatesMessage&, AccountText)
+   json fields(const CheckDuplicatesMessage&)
    {
       return obj({});
    }
    // A signed message lists the members of the message it carries
    template <typename T>
-   json fields(const SignedMessage<T>& m, AccountText account)
+   json fields(const SignedMessage<T>& m)
    {
-      return fields(m.data.unpack(), account);
+      return fields(m.data.unpack());
    }
 
    // ---- dispatch -----------------------------------------------------------
@@ -603,14 +570,9 @@ namespace
       void operator()(ECDSA_SIG* p) const { ECDSA_SIG_free(p); }
    };
 
-   bool verifyK1(const Claim&          claim,
-                 std::span<const char> data,
-                 std::span<const char> signature,
-                 Origin                origin = Origin::current)
+   bool verifyK1(const Claim& claim, std::span<const char> data, std::span<const char> signature)
    {
-      const auto verifier =
-          origin == Origin::captured ? capturedNumber("verify-k1") : AccountNumber{"verify-k1"};
-      if (claim.service != verifier)
+      if (claim.service != AccountNumber{"verify-k1"})
          throw std::runtime_error("not a verify-k1 claim");
       if (signature.size() != 64)
          throw std::runtime_error("not a 64-byte signature");
@@ -656,13 +618,13 @@ namespace
    };
 
    template <typename M>
-   void describe(Seen& seen, const char* name, const M& wire, bool native, AccountText account)
+   void describe(Seen& seen, const char* name, const M& wire, bool native)
    {
       seen.message = name;
       seen.type    = static_cast<unsigned>(M::type);
       seen.encoded = encode(wire);
       seen.log     = native ? Serializer{}.message_to_string(wire) : std::string{};
-      seen.members = fields(wire, account);
+      seen.members = fields(wire);
    }
 
    template <typename T>
@@ -687,10 +649,8 @@ namespace
    // Decodes a frame the way a node does: the content of a routing envelope
    // through the native table whatever its type; a frame off a socket by its
    // type (below 64 native, the rest the x-peers service's).
-   Seen decode(const std::vector<char>& frame, bool enveloped, Origin origin = Origin::current)
+   Seen decode(const std::vector<char>& frame, bool enveloped)
    {
-      AccountText account =
-          origin == Origin::captured ? capturedLabel : [](AccountNumber id) { return id.str(); };
       Seen seen;
       bool found;
       if (enveloped || static_cast<unsigned char>(frame.at(0)) < 64)
@@ -699,7 +659,7 @@ namespace
              frame,
              [&](const char* name, const auto& wire)
              {
-                describe(seen, name, wire, true, account);
+                describe(seen, name, wire, true);
                 describeSigned(seen, wire);
              },
              static_cast<NativeMessages*>(nullptr));
@@ -707,8 +667,7 @@ namespace
       else
       {
          found = dispatch(
-             frame, [&](const char* name, const auto& wire)
-             { describe(seen, name, wire, false, account); },
+             frame, [&](const char* name, const auto& wire) { describe(seen, name, wire, false); },
              static_cast<ServiceMessages*>(nullptr));
       }
       if (!found)
@@ -743,15 +702,14 @@ TEST_CASE("peer vectors: frames decode, encode back and print as logged", "[vect
    for (const auto& v : ofKind("frame"))
    {
       INFO(text(v, "name"));
-      REQUIRE(text(v, "source").starts_with("captured"));
       auto frame     = bytes(v, "frame");
       bool enveloped = boolean(v, "enveloped");
-      auto seen      = decode(frame, enveloped, Origin::captured);
+      auto seen      = decode(frame, enveloped);
       CHECK(seen.message == text(v, "message"));
       CHECK(seen.type == number(v, "type"));
       CHECK(seen.type == static_cast<unsigned char>(frame[0]));
       CHECK(hex(seen.encoded) == hex(frame));
-      CHECK(seen.log == capturedLog(text(v, "log")));
+      CHECK(seen.log == text(v, "log"));
       CHECK(psio::to_ijson(seen.members) == psio::to_ijson(member(v, "fields")));
       CHECK(seen.members == member(v, "fields"));
       CHECK(seen.isSigned == boolean(v, "signed"));
@@ -774,12 +732,11 @@ TEST_CASE("peer vectors: what is signed is the type byte and the unsigned messag
    for (const auto& v : ofKind("signed-preimage"))
    {
       INFO(text(v, "name"));
-      REQUIRE(text(v, "source").starts_with("captured"));
       auto frame    = bytes(v, "frame");
       auto preimage = bytes(v, "preimage");
       // A signed message is decoded through the native table, enveloped or
       // not (WasmProducerMessage has type 64).
-      auto seen = decode(frame, true, Origin::captured);
+      auto seen = decode(frame, true);
       REQUIRE(seen.isSigned);
       CHECK(seen.message == text(v, "message"));
       CHECK(seen.type == number(v, "type"));
@@ -789,12 +746,12 @@ TEST_CASE("peer vectors: what is signed is the type byte and the unsigned messag
       // the type byte and the data as carried, as verify_signature builds it
       CHECK(hex(seen.carried) == hex(preimage));
       CHECK(hex(sha256(preimage.data(), preimage.size())) == text(v, "sha256"));
-      CHECK(seen.signer == capturedClaim(member(v, "signer")));
+      CHECK(seen.signer == claimOf(member(v, "signer")));
       CHECK(hex(seen.signature) == text(v, "signature"));
-      CHECK(verifyK1(seen.signer, span(preimage), span(seen.signature), Origin::captured));
+      CHECK(verifyK1(seen.signer, span(preimage), span(seen.signature)));
       auto other = preimage;
       other.at(1) ^= 1;
-      CHECK(!verifyK1(seen.signer, span(other), span(seen.signature), Origin::captured));
+      CHECK(!verifyK1(seen.signer, span(other), span(seen.signature)));
       signedTypes.insert(seen.type);
    }
    // ConfirmMessage, RequestVoteRequest, RequestVoteResponse, PrepareMessage,
@@ -807,14 +764,13 @@ TEST_CASE("peer vectors: block signature preimage", "[vectors]")
    for (const auto& v : ofKind("block-signature"))
    {
       INFO(text(v, "name"));
-      REQUIRE(text(v, "source").starts_with("captured"));
       auto packed = bytes(v, "header");
       auto header = psio::from_pssz<BlockHeader>(span(packed));
       std::vector<char> again;
       psio::to_pssz(header, again);
       CHECK(hex(again) == hex(packed));
       CHECK(header.blockNum == number(v, "blockNum"));
-      CHECK(header.producer == capturedNumber(text(v, "producer")));
+      CHECK(header.producer.str() == text(v, "producer"));
       BlockInfo info{header};
       CHECK(hex(info.blockId) == text(v, "blockId"));
       BlockSignatureInfo    signatureInfo{info};
@@ -823,8 +779,7 @@ TEST_CASE("peer vectors: block signature preimage", "[vectors]")
       CHECK(hex(preimage.subspan(0, 4)) == "00cea842");
       CHECK(hex(sha256(preimage.data(), preimage.size())) == text(v, "sha256"));
       auto signature = bytes(v, "signature");
-      CHECK(verifyK1(capturedClaim(member(v, "signer")), preimage, span(signature),
-                     Origin::captured));
+      CHECK(verifyK1(claimOf(member(v, "signer")), preimage, span(signature)));
    }
 }
 
@@ -833,7 +788,6 @@ TEST_CASE("peer vectors: state signature preimage", "[vectors]")
    for (const auto& v : ofKind("state-signature"))
    {
       INFO(text(v, "name"));
-      REQUIRE(text(v, "source").starts_with("captured"));
       auto frame = bytes(v, "frame");
       REQUIRE(static_cast<unsigned char>(frame.at(0)) == StateChecksumMessage::type);
       auto message =
@@ -856,11 +810,10 @@ TEST_CASE("peer vectors: state signature preimage", "[vectors]")
       CHECK(hex(preimage) == text(v, "preimage"));
       CHECK(hex(preimage.subspan(0, 4)) == "00cea843");
       CHECK(hex(sha256(preimage.data(), preimage.size())) == text(v, "sha256"));
-      CHECK(message.signature.account == capturedNumber(text(v, "account")));
-      CHECK(message.signature.claim == capturedClaim(member(v, "signer")));
+      CHECK(message.signature.account.str() == text(v, "account"));
+      CHECK(message.signature.claim == claimOf(member(v, "signer")));
       CHECK(hex(message.signature.rawData) == text(v, "signature"));
-      CHECK(verifyK1(message.signature.claim, preimage, span(message.signature.rawData),
-                     Origin::captured));
+      CHECK(verifyK1(message.signature.claim, preimage, span(message.signature.rawData)));
    }
 }
 
@@ -873,7 +826,6 @@ TEST_CASE("peer vectors: irreversibility proof", "[vectors]")
    for (const auto& v : ofKind("bft-proof"))
    {
       INFO(text(v, "name"));
-      REQUIRE(text(v, "source").starts_with("captured"));
       auto aux   = bytes(v, "auxConsensusData");
       auto proof = psio::from_pssz<BlockConfirm>(span(aux));
       std::vector<char> again;
@@ -896,18 +848,18 @@ TEST_CASE("peer vectors: irreversibility proof", "[vectors]")
          {
             const auto& [prod, sig] = confirms[i];
             const auto& item        = (*items)[i];
-            INFO("commit by " << prod.value);
+            INFO("commit by " << prod.str());
             CHECK(prevAccount < prod);
             prevAccount = prod;
-            CHECK(prod == capturedNumber(text(item, "producer")));
+            CHECK(prod.str() == text(item, "producer"));
             CHECK(hex(sig) == text(item, "signature"));
-            Claim         claim = capturedClaim(member(item, "signer"));
+            Claim         claim = claimOf(member(item, "signer"));
             CommitMessage originalMsg{id, prod, claim};
             auto          msg = Serializer::serialize_unsigned_message(originalMsg);
             CHECK(hex(msg) == text(item, "preimage"));
             CHECK(static_cast<unsigned char>(msg.at(0)) == CommitMessage::type);
             CHECK(hex(sha256(msg.data(), msg.size())) == text(item, "sha256"));
-            CHECK(verifyK1(claim, span(msg), span(sig), Origin::captured));
+            CHECK(verifyK1(claim, span(msg), span(sig)));
          }
       };
       CHECK(!proof.commits.empty());
