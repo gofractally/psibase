@@ -413,7 +413,7 @@ const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes(
 const TOKEN_ALONE = Buffer.from("040000000400000001", "hex");
 const QUERY_ALONE = Buffer.from("1000000010000000110000001200000013000000000000", "hex");
 /** The account number of tokens (name.py: account_to_number). */
-const TOKENS = 0x0da407fa8a2d3400n;
+const TOKENS = 0x1fa66af400000000n;
 const isBinary = (f) => typeof f.data !== "string";
 /** The token of a message that is the token alone; `null` if it is not one. */
 const readToken = (f) => {
