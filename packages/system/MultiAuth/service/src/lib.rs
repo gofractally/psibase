@@ -814,7 +814,7 @@ pub mod service {
     use crate::events::{self, Event};
     use crate::tables::*;
     use crate::*;
-    use psibase::services::transact::auth_interface::{AuthWrapper, READ_ONLY_FLAG};
+    use psibase::services::transact::auth_interface::{AuthWrapper, OWNER_FLAG, READ_ONLY_FLAG};
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{accounts, transact};
     use psibase::*;
@@ -941,13 +941,39 @@ pub mod service {
                 if !accounts::Wrapper::call().exists(member) {
                     return false;
                 }
+                // THE QUESTION KEEPS ITS LEVEL (gofractally/psibase#2593):
+                // the member is asked as the transaction service asks an
+                // account. Asked as an owner: the member's owner, as an
+                // owner (its manager, where it set no owner).
+                if flags & OWNER_FLAG != 0 {
+                    let auth = accounts::Wrapper::call().getOwnerOf(member);
+                    return AuthWrapper::call_to(auth).checkAuthSys(
+                        flags,
+                        member,
+                        action.clone(),
+                        vec![claim.clone()],
+                    );
+                }
+                // Asked as a manager: the member's manager; only after its
+                // no, the member's owner, if it set one, as an owner.
                 let auth = accounts::Wrapper::call().getAuthOf(member);
-                AuthWrapper::call_to(auth).checkAuthSys(
+                if AuthWrapper::call_to(auth).checkAuthSys(
                     flags,
                     member,
                     action.clone(),
                     vec![claim.clone()],
-                )
+                ) {
+                    return true;
+                }
+                match accounts::Wrapper::call().getOwnerRow(member) {
+                    Some(owner) => AuthWrapper::call_to(owner).checkAuthSys(
+                        flags | OWNER_FLAG,
+                        member,
+                        action.clone(),
+                        vec![claim.clone()],
+                    ),
+                    None => false,
+                }
             },
         );
         asking().pop();
@@ -1010,7 +1036,8 @@ pub mod service {
             record.account,
             &set,
             set.control as usize,
-            0,
+            // (A change of control: the members stand behind it as owners.)
+            OWNER_FLAG,
             &ServiceMethod {
                 service: SERVICE,
                 method: MethodNumber::from(method),

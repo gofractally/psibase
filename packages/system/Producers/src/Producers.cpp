@@ -575,8 +575,30 @@ namespace SystemService
             auto account = to<Accounts>().getAccount(prod.name);
             if (!account)
                continue;
-            Actor<AuthInterface> auth{service, account->authService};
-            if (auth.checkAuthSys(flags, prod.name, action, claims) && ++agreeing >= threshold)
+            // THE QUESTION KEEPS ITS LEVEL (gofractally/psibase#2593): a
+            // producer is asked as the transaction service asks an account.
+            // As an owner: its owner (its manager, where it set none). As a
+            // manager: its manager; only after its no, its owner, if it set
+            // one, as an owner.
+            bool agrees;
+            if (flags & AuthInterface::ownerFlag)
+            {
+               auto owner = to<Accounts>().getOwnerRow(prod.name);
+               agrees     = Actor<AuthInterface>{service, owner ? *owner : account->authService}
+                            .checkAuthSys(flags, prod.name, action, claims);
+            }
+            else
+            {
+               agrees = Actor<AuthInterface>{service, account->authService}.checkAuthSys(
+                   flags, prod.name, action, claims);
+               if (!agrees)
+               {
+                  if (auto owner = to<Accounts>().getOwnerRow(prod.name))
+                     agrees = Actor<AuthInterface>{service, *owner}.checkAuthSys(
+                         flags | AuthInterface::ownerFlag, prod.name, action, claims);
+               }
+            }
+            if (agrees && ++agreeing >= threshold)
                break;
          }
       }
