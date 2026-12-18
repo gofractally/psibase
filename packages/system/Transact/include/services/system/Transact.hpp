@@ -596,14 +596,21 @@ namespace SystemService
       /// * a top-level action the manager approved, of an account that has
       ///   no owner set: its manager is its owner;
       /// * the action of a [runAs] requested by the account's owner
-      ///   service or by the account its name is a sub-account of, or
-      ///   authorized through the owner's `isAuthSys`, or requested by
-      ///   the account itself while it runs under its owner's authority.
+      ///   service, or by the account its name is a sub-account of
+      ///   (whoever sent the action that account's code runs in: the
+      ///   primary account's code is its sub-accounts' owner), or
+      ///   authorized through the owner's `isAuthSys`, or covered by a
+      ///   consent (`allowedActions`) that was given with the owner's
+      ///   authority;
+      /// * the action of a [runAs] that the account itself SENT (as a
+      ///   transaction's action, or as the action of a `runAs`) and that
+      ///   its owner let through.
       ///
       /// It is false for any other call: one approved by the manager of an
-      /// account that has an owner set, one a service makes directly, one
-      /// that a consent of an earlier `runAs` (`allowedActions`) lets
-      /// through.
+      /// account that has an owner set; one a service makes directly, the
+      /// account's own code included; a [runAs] the account's code
+      /// requests for the account while another action runs; one covered
+      /// only by a consent given with the manager's authority.
       ///
       /// Answered from memory, but for one case: an action the manager
       /// approved, where the owner row was not read, reads it here, once,

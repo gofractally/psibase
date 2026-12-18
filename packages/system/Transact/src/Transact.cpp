@@ -1032,9 +1032,14 @@ namespace SystemService
          std::optional<std::vector<size_t>> checkedPlaces;
          if (requester == action.sender)
          {
-            // The sender itself: under the authority it runs under now
+            // The sender itself. This runAs is the action the account sent
+            // (a transaction's action, or the action of a runAs): it runs
+            // its action under the authority it was let through by. A
+            // runAs the account's CODE requests while another action runs
+            // is nobody's authority: code is not the account's owner.
             free = true;
-            if (runningAuthority.sender == action.sender)
+            if (runningAuthority.sender == action.sender &&
+                runningAuthority.service == Transact::service)
             {
                // (What it consents to must be known now: the manager's
                // approval is the owner's only where no owner is set.)
