@@ -2648,7 +2648,10 @@ namespace psibase::loggers
                boost::log::formatting_ostream nested_os{data};
                nested(rec, nested_os);
             }
-            if (!data.empty() && !os.str().empty() && !os.str().back() != '\n')
+            // A line break before the block whenever anything precedes it,
+            // even a line break: the condition used to end
+            // "&& !os.str().back() != '\n'", which is always true.
+            if (!data.empty() && !os.str().empty())
                os << '\n';
             bool indenting = true;
             for (auto ch : data)

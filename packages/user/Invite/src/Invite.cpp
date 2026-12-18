@@ -34,12 +34,18 @@ namespace
 {
    constexpr seconds ONE_WEEK = duration_cast<Seconds>(weeks(1));
 
-   // What this service calls of `favor` (packages/user/Favor, written in Rust)
+   // What this service calls of `favor` (packages/user/Favor, written in Rust).
+   // The action is declared and never defined: Actor<> reads its signature
+   // and nothing calls it, which the compiler cannot know of a function in
+   // an unnamed namespace.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wundefined-internal"
    struct Favor
    {
       static constexpr auto service = AccountNumber{"favor"};
       void invite_favor(AccountNumber newcomer, AccountNumber inviter, uint64_t amount);
    };
+#pragma clang diagnostic pop
    PSIO_REFLECT(Favor, method(invite_favor, newcomer, inviter, amount))
 
    TimePointSec currentTime()
