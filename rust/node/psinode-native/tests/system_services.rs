@@ -5344,6 +5344,7 @@ fn the_account_services_tell_the_ui() {
     use psibase::services::accounts::AccountsUi;
     use psibase::services::auth_delegate::AuthDelegateUi;
     use psibase::services::auth_sig::{AuthSigUi, Change};
+    use psibase::UiEvents;
     use NewAccountMode::*;
     let mut chain = Chain::with_transact(
         "account-ui-events",
@@ -5376,18 +5377,10 @@ fn the_account_services_tell_the_ui() {
         new_account(&mut chain, "accounts", name, "auth-any", RequireNew).unwrap();
     }
 
-    // accounts: a manager and an owner that were set
+    // accounts: the manager it has already is told to nobody; an owner
+    // that was set is told, and set again to the same is not
     acc(&mut chain, "alice", "setManager", one("auth-any")).unwrap();
-    assert_eq!(
-        ui_events_of(&chain, "accounts"),
-        vec![ui_event(
-            AccountsUi::ManagerSet {
-                account: a("alice"),
-                manager: a("auth-any")
-            },
-            &["alice"]
-        )]
-    );
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
     acc(&mut chain, "alice", "setOwner", one("auth-any")).unwrap();
     assert_eq!(
         ui_events_of(&chain, "accounts"),
@@ -5399,6 +5392,9 @@ fn the_account_services_tell_the_ui() {
             &["alice"]
         )]
     );
+
+    acc(&mut chain, "alice", "setOwner", one("auth-any")).unwrap();
+    assert_eq!(ui_events_of(&chain, "accounts"), vec![]);
 
     // accounts: freeze and unfreeze tell each slot they change, in order
     // (alice has an owner row, bob has none)
@@ -5469,13 +5465,11 @@ fn the_account_services_tell_the_ui() {
         ui_events_of(&chain, "auth-delg"),
         vec![delegated("alice", "carol", &["alice", "carol", "bob"])]
     );
+    // (the owner it has already: nobody is told)
     chain
         .call("alice", "auth-delg", "setOwner", one("carol"))
         .unwrap();
-    assert_eq!(
-        ui_events_of(&chain, "auth-delg"),
-        vec![delegated("alice", "carol", &["alice", "carol"])]
-    );
+    assert_eq!(ui_events_of(&chain, "auth-delg"), vec![]);
     // An account made with its owner: told by this service, and by
     // accounts that it was made
     let made = |mode: NewAccountMode| psio::to_pssz(&(a("shop0000"), a("bob"), mode));
@@ -5508,14 +5502,31 @@ fn the_account_services_tell_the_ui() {
     // `auth_sig_keys_and_the_states_of_an_account`'s to drive: this chain's
     // transact carries no claims.)
     let key = k1_key(7);
-    let changed = |name: &str, what: Change, readers: &[&str]| {
-        ui_event(
-            AuthSigUi::Changed {
-                account: a(name),
-                what,
-            },
-            readers,
-        )
+    // The one event of the last action: its readers, and the record it
+    // carries (without keys)
+    let changed = |chain: &Chain, name: &str, readers: &[&str]| {
+        let events = ui_events_of(chain, "auth-sig");
+        assert_eq!(events.len(), 1);
+        let (bit, to, data) = &events[0];
+        assert_eq!(
+            to,
+            &readers.iter().map(|name| account(name)).collect::<Vec<_>>()
+        );
+        let Some(AuthSigUi::Changed {
+            account: about,
+            what,
+            now: Some(now),
+        }) = AuthSigUi::decode(*bit, data)
+        else {
+            panic!("not a Changed event with the record")
+        };
+        assert_eq!(about, a(name));
+        assert_eq!(what, Change::Keys);
+        assert_eq!(now.state, AccountState::Normal);
+        assert_eq!((now.pauseSeconds, now.freezeSeconds), (86400, 604800));
+        assert_eq!((now.stateSince, now.stateUntil), (None, None));
+        assert!(now.pending.is_none() && now.request.is_none());
+        now.partner
     };
     chain
         .call(
@@ -5526,8 +5537,8 @@ fn the_account_services_tell_the_ui() {
         )
         .unwrap();
     assert_eq!(
-        ui_events_of(&chain, "auth-sig"),
-        vec![changed("keyholder", Change::Keys, &["keyholder", "alice"])]
+        changed(&chain, "keyholder", &["keyholder", "alice"]),
+        Some(a("alice"))
     );
     chain
         .call(
@@ -5537,8 +5548,5 @@ fn the_account_services_tell_the_ui() {
             psio::to_pssz(&(key.spec(), key.spec())),
         )
         .unwrap();
-    assert_eq!(
-        ui_events_of(&chain, "auth-sig"),
-        vec![changed("bob", Change::Keys, &["bob"])]
-    );
+    assert_eq!(changed(&chain, "bob", &["bob"]), None);
 }
