@@ -114,8 +114,8 @@ export const Billing = () => {
                         {currentTokenLoading
                             ? "Loading..."
                             : currentToken
-                              ? currentToken.symbol
-                                  ? `${currentToken.symbol.toUpperCase()} (id ${currentToken.id})`
+                              ? currentToken.label
+                                  ? `${currentToken.label} (id ${currentToken.id})`
                                   : `id ${currentToken.id}`
                               : "None"}
                     </p>

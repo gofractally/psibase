@@ -402,7 +402,7 @@ fn redraw() {
                     cursor = Some((30 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
                     lines.push(Line::from(""));
                     for text in [
-                        "Token: its symbol or its number. To: name@network, as in bob@closed.localhost.",
+                        "Token: its name or its number. To: name@network, as in bob@closed.localhost.",
                         "Your tokens are held here, and the receiver gets the same amount on the other network. It can be sent back at any time.",
                         "If it does not arrive in the days you give it (1 to 22) you can take it back.",
                         "Enter sends. The first time you send to a network it is shown to you first; Enter again sends to it.",
@@ -794,7 +794,7 @@ impl ViewHandler for View {
                             let sent_words = format!(
                                 "Sent {} {} to {}.",
                                 fields[AMOUNT].trim(),
-                                fields[TOKEN].trim().to_uppercase(),
+                                fields[TOKEN].trim().to_lowercase(),
                                 fields[TO].trim()
                             );
                             say(Ok(format!("{sent_words} Finishing it on {network}…")));

@@ -120,6 +120,24 @@ add_test(
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
 
+# The build step that prepares a page's queries (web-apps.cmake,
+# psibase_page_queries), on its example (tools/page-queries-example).
+# t-page-queries-example-test: the example page's `tsc` (the generated types
+# refuse what src/types.ts marks) and its tests, which hold the generated
+# module to a request and an answer Rust wrote. It needs the build (the
+# generated module, the run time). rs-test-page-queries-example: the
+# example's schema files and recorded bytes are its service's own.
+add_test(
+    NAME t-page-queries-example-test
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn test
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tools/page-queries-example/ui
+)
+add_test(
+    NAME rs-test-page-queries-example
+    COMMAND cargo test --locked --manifest-path ${CMAKE_SOURCE_DIR}/tools/page-queries-example/service/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/page-queries-example-target
+)
+set_tests_properties(t-page-queries-example-test rs-test-page-queries-example PROPERTIES TIMEOUT 600)
+
 # A package's bytes must not depend on when it was packed: a package is named
 # by the IPFS handle of its file, and the index states it
 # (gofractally/psibase#2563). The packer of the packages CMake makes
@@ -284,6 +302,16 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/MultiAuth/ui/new
 )
 set_tests_properties(AuthDelegate-ui-tests MultiAuth-new-ui-tests PROPERTIES TIMEOUT 600)
+
+# The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
+# files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
+# runs the first with its modules given by name.
+add_test(
+    NAME Supervisor-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
+)
+set_tests_properties(Supervisor-ui-tests PROPERTIES TIMEOUT 600)
 
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not

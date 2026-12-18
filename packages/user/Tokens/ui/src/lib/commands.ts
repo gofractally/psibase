@@ -18,14 +18,13 @@
 // and the live wallet as before, and is refused by itself when it is
 // another account's (hooks/use-live-wallet.ts).
 //
-// NOT HERE YET, and still given through the legacy plugins, which name no
-// account (they act as whoever the wallet is entered as when they run):
-//   - setting a token's icon, putting a symbol on a token and taking it
-//     off, buying a symbol: their transactions are filled by another
-//     service's plugin (sites, symbol), and the host of client plugins
-//     does not load those for the wallet yet;
-//   - standing permissions (allowing one, taking one back): they are kept
-//     by the legacy plugin on this device and make no transaction.
+// NOT HERE: standing permissions (allowing one, taking one back), which
+// are the plugin's own rows on this device and make no transaction
+// (hooks/use-standing.ts).
+//
+// A TAG is its decimal digits on the page ("0": none; lib/addresses.ts)
+// and is handed to the plugin as `tagArg` writes it, exactly.
+import { type Tag, NO_TAG, tagArg } from "./addresses";
 import { thisApp } from "./host";
 import { account } from "@psibase/common-lib";
 
@@ -49,7 +48,7 @@ export type AddressArg = {
     trustee: string;
     beneficiary: string;
     kind: number;
-    tag: string;
+    tag: Tag;
 };
 
 /** An escrow's terms, each as a plain yes or no. */
@@ -66,7 +65,7 @@ export const ownAddress = (account: string): AddressArg => ({
     trustee: account,
     beneficiary: account,
     kind: 0,
-    tag: "",
+    tag: NO_TAG,
 });
 
 /** An address as the client plugin takes it (it writes `name` itself). */
@@ -74,7 +73,7 @@ const address = (a: AddressArg) => ({
     trustee: a.trustee,
     beneficiary: a.beneficiary,
     kind: a.kind,
-    tag: a.tag,
+    tag: tagArg(a.tag),
     name: "",
 });
 
@@ -102,10 +101,10 @@ export const commands = {
         (
             token: TID,
             creditor: string,
-            tag: string,
+            tag: Tag,
             _amount: Decimal,
             memo: string = "",
-        ) => ({ token, creditor, tag, memo }),
+        ) => ({ token, creditor, tag: tagArg(tag), memo }),
     ),
     // EVERY transfer that waits for the account and can be accepted as it
     // is, in ONE transaction (gofractally/psibase#2549): `token` 0 is
@@ -118,20 +117,20 @@ export const commands = {
         (
             token: TID,
             creditor: string,
-            tag: string,
+            tag: Tag,
             _amount: Decimal,
             memo: string = "",
-        ) => ({ token, creditor, tag, memo }),
+        ) => ({ token, creditor, tag: tagArg(tag), memo }),
     ),
     cancel: command(
         "cancel",
         (
             token: TID,
             debitor: string,
-            tag: string,
+            tag: Tag,
             _amount: Decimal,
             memo: string = "",
-        ) => ({ token, debitor, tag, memo }),
+        ) => ({ token, debitor, tag: tagArg(tag), memo }),
     ),
     deposit: command(
         "deposit",
@@ -149,9 +148,9 @@ export const commands = {
             token: TID,
             custodian: string,
             kind: number,
-            tag: string,
+            tag: Tag,
             amount: Decimal,
-        ) => ({ token, custodian, kind, tag, amount }),
+        ) => ({ token, custodian, kind, tag: tagArg(tag), amount }),
     ),
     burn: command("burn", (token: TID, amount: Decimal, memo: string) => ({
         token,
@@ -167,8 +166,10 @@ export const commands = {
     // The account that creates a token is its issuer, for good. Whether
     // it may read every balance and transfer of the token is said here or
     // never.
-    // It is created with the name its issuer gives it ("GOLD": the
-    // token is then called `<issuer>.GOLD`), which is never changed.
+    // It is created with the name its issuer gives it ("gold": the
+    // token is then called `<issuer>.gold`), which is never changed.
+    // `name` is the text as typed: the plugin reads it (in small letters)
+    // and refuses, in its own words, a text that is no name.
     // `mayProxy` (0 for none): the groups of its actions the issuer's own
     // contract may come to run, said here or never.
     create: command(
@@ -187,13 +188,20 @@ export const commands = {
             may_proxy: mayProxy,
         }),
     ),
-    // A token's icon: the image's bytes, which the wallet's plugin stores
-    // and puts on the token in one transaction.
+    // A token's icon: the image's bytes and its type. THE PLUGIN DOES THE
+    // STORING: it keeps the image in the account's own files (the Files
+    // app, which asks the person once to let the wallet keep files) and
+    // then gives the token the stored image's handle. The page stores
+    // nothing and names no address. (At the plugin's door a run of bytes
+    // is its hex digits in a text, as every page hands bytes over: a list
+    // of numbers is refused there.)
     setIcon: command(
         "set_icon",
         (token: TID, image: Uint8Array, mime: string) => ({
             token,
-            image: Array.from(image),
+            image: Array.from(image, (byte) =>
+                byte.toString(16).padStart(2, "0"),
+            ).join(""),
             mime,
         }),
     ),
@@ -202,15 +210,20 @@ export const commands = {
         token,
         name,
     })),
-    // What the issuer records for an account before it accepts the token.
-    setHolder: command(
-        "set_holder",
-        (
-            token: TID,
-            account: string,
-            standing: "none" | "approved" | "rejected",
-        ) => ({ token, account, standing }),
-    ),
+    // What the issuer records for an account before it accepts the
+    // token: approved, rejected, or nothing any more. Three commands.
+    allowHolder: command("allow_holder", (token: TID, account: string) => ({
+        token,
+        account,
+    })),
+    denyHolder: command("deny_holder", (token: TID, account: string) => ({
+        token,
+        account,
+    })),
+    forgetHolder: command("forget_holder", (token: TID, account: string) => ({
+        token,
+        account,
+    })),
     mint: command("mint", (token: TID, amount: Decimal, memo: string) => ({
         token,
         amount,
@@ -237,7 +250,11 @@ export const commands = {
             frozen,
         }),
     ),
-    setFlag: command(
+    // A RIGHT THE ISSUER GIVES UP FOR GOOD (taking back, freezing,
+    // cancelling), or opening the token to all for good. There is no
+    // turning one off again, and no command of the page says "off" for
+    // one: the plugin refuses that in words before anything is sent.
+    giveUp: command(
         "set_flag",
         (
             token: TID,
@@ -245,13 +262,17 @@ export const commands = {
                 | "unrecallable"
                 | "unfreezable"
                 | "uncancellable"
-                | "approves-holders"
                 | "open-to-all",
-            enabled: boolean,
-        ) => ({
+        ) => ({ token, flag, enabled: true }),
+    ),
+    // The one setting an issuer turns on and off: whether it chooses who
+    // may hold the token.
+    setApprovesHolders: command(
+        "set_flag",
+        (token: TID, on: boolean) => ({
             token,
-            flag,
-            enabled,
+            flag: "approves-holders",
+            enabled: on,
         }),
     ),
     // Which groups ask the issuer's contract from now on; and giving the
@@ -314,14 +335,14 @@ export const commands = {
             token: TID,
             beneficiary: string,
             kind: number,
-            tag: string,
+            tag: Tag,
             terms: TermsArg,
             order: boolean,
         ) => ({
             token,
             beneficiary,
             kind,
-            tag,
+            tag: tagArg(tag),
             terms: {
                 trustee_withdraws: terms.trusteeWithdraws,
                 beneficiary_withdraws: terms.beneficiaryWithdraws,

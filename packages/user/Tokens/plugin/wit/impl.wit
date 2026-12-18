@@ -3,9 +3,6 @@ package tokens:plugin;
 world impl {
     include host:accounts/imports;
     include transact:plugin/imports;
-    // A plugin can add actions on its own service only: an icon's file
-    // goes to `sites` through its plugin.
-    include sites:plugin/imports;
 
     export types;
     export live;

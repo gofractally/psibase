@@ -84,7 +84,7 @@ class Line(delta_join_live.Live):
         limit: gofractally/psibase#2512.)"""
         import psinode
         api = node.api()
-        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
+        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": "0"}
         action = psinode.Action('alice', 'tokens', 'transfer', {
             "token_id": 1, "from": own('alice'), "to": own('bob'), "amount": {"value": 1},
             "memo": "line %s %03d." % (case, number), "data": "", "flags": 0, "terms": 0})

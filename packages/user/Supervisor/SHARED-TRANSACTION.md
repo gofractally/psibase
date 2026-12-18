@@ -165,8 +165,6 @@ rest is signed unasked.
 | tokens `accept_into` | `accept(token)` | nothing. Open: see below |
 | nft `accept` | `debit` | nothing |
 | nft `offer` | `credit` | a question the client draws (`host::ask`), unless the caller issued the NFT |
-| symbol `buy_for`, `unassign` | `buyFor`, `unassign` | that the caller is a plugin |
-| symbol `assign` | `assign` | its own rule on who may |
 | sites `store`, `remove` | `storeSys`, `remove` | that the path is the caller's own |
 | relay `prove_into` | evidence only, no action | that the message is for the caller |
 | virtual-server `top_up` | `refresh_res` | fuel, in the broker's own transaction |

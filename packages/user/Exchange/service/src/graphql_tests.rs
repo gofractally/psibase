@@ -80,12 +80,9 @@ fn graphql_funds_are_the_trading_balance_and_only_their_owners(chain: Chain) -> 
     let reply = ask(
         &chain,
         None,
-        &format!("{{token(id:{}){{id precision symbol}} offered:tokenOffered(id:{}) none:token(id:9999){{id}} no:tokenOffered(id:9999)}}", f.base, f.base),
+        &format!("{{token(id:{}){{id precision}} offered:tokenOffered(id:{}) none:token(id:9999){{id}} no:tokenOffered(id:9999)}}", f.base, f.base),
     );
-    assert_eq!(
-        reply["data"]["token"],
-        json!({"id":f.base,"precision":4,"symbol":""})
-    );
+    assert_eq!(reply["data"]["token"], json!({"id":f.base,"precision":4}));
     assert_eq!(reply["data"]["offered"], true);
     assert!(reply["data"]["none"].is_null());
     assert_eq!(reply["data"]["no"], false);

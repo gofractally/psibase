@@ -269,9 +269,12 @@ const createToken = async (page, precision, max, { seesAll = false, mayProxy = [
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     // What its issuer calls it: the token is then shown as "<issuer>.<name>".
-    const name = `T${String.fromCharCode(65 + called.size)}`;
-    await page.fill("#create-name", name.toLowerCase());
-    await main(page).locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${A}.${name}.`).waitFor({ timeout: T });
+    // (Small letters, as a name is stored; nothing is put in capitals.)
+    const name = `t${String.fromCharCode(97 + called.size)}`;
+    // (Typed with a capital: the field shows it as it will be stored. The
+    // page says nothing of what is a name: the plugin refuses one that is not.)
+    await page.fill("#create-name", name.charAt(0).toUpperCase() + name.slice(1));
+    if ((await page.inputValue("#create-name")) !== name) throw new Error(`the name field shows ${await page.inputValue("#create-name")}, not ${name}`);
     await page.fill("#create-precision", precision);
     await page.fill("#create-max", max);
     const sees = page.locator("#create-sees-all");
@@ -346,12 +349,12 @@ let fuelAtStart = 0;
 if (PSI) {
     // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
     // window, accepts the network's token and takes the invite's 100.0000, so they are its own when it first sees
-    // the wallet and nothing waits. (Before, the 100.0000 waited, held by genesis, and each of the two accepted PSI
+    // the wallet and nothing waits. (Before, the 100.0000 waited, held by genesis, and each of the two accepted the token
     // and claimed them here through welcome.mjs's claimWelcome, which has nothing left to claim.) The steps below
     // add fuel from the balance: this says each has it.
-    await step("0b.1", "A and B each have the invite's gift as their own on PSI's screen of the wallet, accepted and taken by the sign-up: 100.0000, and nothing waits to be claimed; each chooses to take PSI in automatically", null, async () => {
+    await step("0b.1", "A and B each have the invite's gift as their own on the network token's screen of the wallet, accepted and taken by the sign-up: 100.0000, and nothing waits to be claimed; each chooses to take it in automatically", null, async () => {
         const out = [];
-        // (The sign-up does not choose that later payments land: the person does, as "Always accept PSI" did before.)
+        // (The sign-up does not choose that later payments land: the person does, as "Always accept <the token>" did before.)
         for (const p of [a, b]) out.push(`${p.label}: ${await giftIsOwn(p.page, { root, psi: PSI, always: true })}`);
         return out.join("; ");
     });
@@ -451,8 +454,10 @@ await step("1.3", "the accept panel names the issuer, says each right the issuer
     await right(panel, "sees", false, "The issuer cannot see your balance and transfers of this token");
     const link = panel.locator('[data-testid="issuer-terms-link"]');
     const href = await link.getAttribute("href");
-    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token has no symbol, so by its number.
-    const termsOf = Number(await panel.getAttribute("data-token"));
+    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token by its own name (this script named
+    // it when it created it), else by its number.
+    const termsId = Number(await panel.getAttribute("data-token"));
+    const termsOf = called.has(termsId) ? called.get(termsId).slice(A.length + 1) : termsId;
     if (href !== `https://${A}.${root}/token/${termsOf}/terms`) throw new Error(`the link to the token's terms is ${href}`);
     if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
     if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
@@ -568,20 +573,45 @@ if (PSI) {
 // ---- 5: an escrow set up by its trustee, with a standing order ----------
 
 const KIND = 20;
+// The escrow's tag: a number. (A word typed there is refused.)
+const DEMO_TAG = "42";
+// The number the word "demo" is the code of
+// (`psio::compress_name::name_to_number`): what a word typed as a tag
+// used to be turned into, and must never be shown now.
+const DEMO_CODE = "8422771";
 await step("5.1", "A sets an escrow up for B before funding it: it is listed, empty, with its terms in plain words and A's standing order", a, async (page) => {
     await openAddresses(page);
     await main(page).getByRole("button", { name: "Set up an escrow" }).click();
     const form = main(page).locator('[data-testid="set-up-escrow"]');
     await form.locator("#set-up-beneficiary").fill(B);
     await form.locator("#set-up-kind").fill(String(KIND));
+    // THE TAG IS A NUMBER, and the form says so. A WORD TYPED IS REFUSED
+    // in one plain sentence and the form cannot be sent: it is not
+    // turned into the number it is the code of (a word is a tag only at
+    // a person's own sub-accounts).
+    const label = (await form.locator('label[for="set-up-tag"]').innerText()).trim();
+    if (label !== "Tag (optional: a number)") throw new Error(`the tag's field is labelled "${label}"`);
+    const note = form.locator('[data-testid="set-up-tag-note"]');
+    if ((await note.innerText()).trim() !== "A tag is a number.") throw new Error(`the note under the tag's field says "${await note.innerText()}"`);
+    const send = form.getByRole("button", { name: "Set it up" });
+    const problem = form.locator('[data-testid="set-up-problem"]');
     await form.locator("#set-up-tag").fill("demo");
+    await problem.getByText("A tag here is a number. A word is only the name of one of your own sub-accounts.", { exact: true }).waitFor({ timeout: T });
+    if (!(await send.isDisabled())) throw new Error("the form can be sent with a word as its tag");
+    if ((await form.innerText()).includes(DEMO_CODE)) throw new Error("the form names a number for the word that was typed");
+    await snap(a, "set-up-word-refused");
+    // A number is taken.
+    await form.locator("#set-up-tag").fill(DEMO_TAG);
+    await problem.waitFor({ state: "detached", timeout: T });
+    if (await send.isDisabled()) throw new Error("the form cannot be sent with a number as its tag");
     // "I may withdraw" and the standing order are on to begin with.
     await form.locator("#set-up-beneficiaryWithdraws").click();
     await snap(a, "set-up-form");
-    await form.getByRole("button", { name: "Set it up" }).click();
+    await send.click();
     await toast(page, "The escrow is set up");
     const row = rowOf(page, "beneficiary", B, KIND);
-    await row.locator('[data-testid="row-name"]').getByText("demo · type 20", { exact: true }).waitFor({ timeout: T });
+    // The row is listed by the number that was typed.
+    await row.locator('[data-testid="row-name"]').getByText(`Holding ${DEMO_TAG} · type ${KIND}`, { exact: true }).waitFor({ timeout: T });
     await rowFigureIs(row, "0.0000");
     await hasMark(row, `You and @${B} may withdraw`);
     await hasMark(row, "Your standing order");

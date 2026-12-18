@@ -36,25 +36,9 @@ export const Said = ({ text, names }: { text: string; names: readonly string[] }
     </>
 );
 
-/**
- * The token's screen is headed by what the plugin calls it: its name,
- * and for a token called by a symbol its issuer's own name of it beside
- * ("PSI · bridge.open.PSI"): this is the token's own screen, where what
- * a list keeps behind the (i) is said outright.
- */
+/** The token's screen is headed by what the plugin calls it: its label, as given. */
 export const GroupTitle = ({ groups }: { groups: Groups }) => (
-    <>
-        <span data-testid="token-title">{groups.token_name}</span>
-        {groups.title.startsWith(groups.token_name) &&
-            groups.title.length > groups.token_name.length && (
-                <span
-                    data-testid="token-issuer-name"
-                    className="text-muted-foreground whitespace-nowrap text-[13px] font-normal"
-                >
-                    {groups.title.slice(groups.token_name.length)}
-                </span>
-            )}
-    </>
+    <span data-testid="token-title">{groups.token_name}</span>
 );
 
 const SMALL = "h-7 rounded-xl px-2.5 text-xs";

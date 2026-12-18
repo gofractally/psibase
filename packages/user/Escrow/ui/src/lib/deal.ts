@@ -4,13 +4,15 @@
 
 export type Token = {
     precision: number;
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     cancelled: boolean;
     issuerRun: boolean;
 };
 
 /** A ticket as the query service answers it. Amounts are digits, in the token's smallest unit. */
 export type Ticket = {
+    /** The ticket's number, as decimal digits (a 64-bit number: too wide for a JSON number). */
     id: string;
     open: boolean;
     tokenId: number;
@@ -20,6 +22,8 @@ export type Ticket = {
     expires: number;
     roles: string[];
     full: boolean;
+    /** The seed its buyer opened it under; null where it is not read (and for a ticket that is over). */
+    seed: number | null;
     window: number | null;
     releasedAt: number | null;
     disputed: boolean | null;
@@ -43,12 +47,12 @@ export function formatUnits(digits: string | bigint, precision: number): string 
     return `${text.slice(0, -precision)}.${text.slice(-precision)}`;
 }
 
-/** The token as a ticket names it: its symbol in capitals, or its number. */
+/** The token as a ticket names it: its label, or its number where the token could not be read. */
 export function tokenLabel(tokenId: number, token: Token | null): string {
-    return token?.symbol ? token.symbol.toUpperCase() : `token ${tokenId}`;
+    return token?.label || `token ${tokenId}`;
 }
 
-/** "12.50 ABC" */
+/** "12.50 alice.GOLD" */
 export function amountText(
     digits: string | null,
     ticket: Pick<Ticket, "tokenId" | "token">,
@@ -187,8 +191,10 @@ export function walletRowsUrl(root: string, tokenId: number): string {
 
 /**
  * A NEW DEAL'S SEED: 32 random bits, not 0. THE ONE PLACE a deal's seed is
- * made. The escrow makes the ticket's id from the block's time, the buyer
- * and this seed. (Drawn by the page and handed to the plugin: the host
+ * made. It tags the row the amount is set aside in, and the escrow keeps
+ * it in the ticket: the ticket's NUMBER is the escrow's own, made when the
+ * transaction runs, and the page finds its new ticket by the buyer and
+ * this seed. (Drawn by the page and handed to the plugin: the host
  * runs a plugin call again after asking the key vault, and a plugin that
  * drew a new number each run would never build the transaction that was
  * signed.)
@@ -198,4 +204,38 @@ export function newSeed(random: () => number = () => crypto.getRandomValues(new 
         const seed = random() >>> 0;
         if (seed !== 0) return seed;
     }
+}
+
+const MAX_NUMBER = (1n << 64n) - 1n;
+
+/**
+ * A TICKET'S NUMBER from the text that names it (in an address, in a
+ * query's answer): decimal digits and nothing else, no leading zero, not 0,
+ * at most 64 bits. Null for anything else: a ticket is never named by hex
+ * digits. The number is what the plugin takes.
+ */
+export function ticketNumber(text: string): bigint | null {
+    if (!/^[1-9][0-9]{0,19}$/.test(text)) return null;
+    const number = BigInt(text);
+    return number <= MAX_NUMBER ? number : null;
+}
+
+/** A ticket as a page names it: "#12". */
+export function ticketName(id: string): string {
+    return `#${id}`;
+}
+
+/** The newest of the tickets a buyer opened under a seed (the query `opened`): the one it just opened. */
+export function newestOpened<T extends { id: string; buyer: string; seed: number | null }>(
+    tickets: T[],
+    buyer: string,
+    seed: number,
+): T | null {
+    let newest: T | null = null;
+    for (const t of tickets) {
+        const number = ticketNumber(t.id);
+        if (number === null || t.buyer !== buyer || t.seed !== seed) continue;
+        if (newest === null || number > ticketNumber(newest.id)!) newest = t;
+    }
+    return newest;
 }

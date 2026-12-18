@@ -11,6 +11,9 @@ crate-type = ["rlib"]
 
 [dependencies]
 event-wire = { path = "../../EventWire", version = "0.29.0" }
+# The coder of a token's name (`name`): used by whoever makes a name from
+# text or shows one, never by the rules.
+psio.workspace = true
 
 [features]
 # The in-memory ledger the tests run against, for other crates' tests.

@@ -37,24 +37,28 @@ RECORDING = os.environ.get('TOKENS_RECORDING', '/tmp/tokens-recording.json')
 # The numbers of the service's events (tokens-core, events.rs): 0 token
 # created, 1 its flags set, 2 transferred (every movement: a mint, a burn
 # and the issuer's taking too), 3 supply, 4 icon set, 5 icon removed, 6 a
-# trustee's offer set, 7 an account's state for a token set, 8 a token's
-# symbol set, 9 what a token's issuer recorded for an account (approved,
+# trustee's offer set, 7 an account's state for a token set (8 is not
+# used), 9 what a token's issuer recorded for an account (approved,
 # rejected), 10 an address's orders set (frozen, a standing order), 11 an
-# account accepted a token.
+# account accepted a token, 12 what a token proxies, 13 cancelled, 14 a
+# row swept, 15 the token removed, 16 named, 17 a day's totals closed.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
 PROXIES = 12
 OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
-EVENT_COUNT = 16
-PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 8, 12, 13, 15}
+EVENT_COUNT = 18
+PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 12, 13, 15, 16, 17}
 
-# A token's settings, by the number `setTokenConf` takes and by bit;
-# what an issuer records for an account (`setHolder`)
-UNCANCELLABLE_INDEX, ISSUER_SEES_ALL_INDEX = 2, 4
+# A token's settings, by bit value: what `setTokenConf` takes (the bits to
+# turn on; nothing turns one off) and what `createWith` takes. The fourth
+# is given at creation or never.
+UNRECALLABLE, UNFREEZABLE, UNCANCELLABLE = 1, 2, 4
 # The groups of actions a token routes to its issuer's service
 # (`createWith`'s may_proxy, `setProxies`)
 PROXY_TRANSFER, PROXY_ACCEPT, PROXY_SET_UP, PROXY_READ = 1, 2, 4, 8
 ISSUER_SEES_ALL = 16
-HOLDER_NONE, HOLDER_APPROVED, HOLDER_REJECTED = 0, 1, 2
+# What an issuer recorded for an account (`allowHolder`, `denyHolder`,
+# `forgetHolder`), as the query says it
+HOLDER_NONE, HOLDER_APPROVED, HOLDER_REJECTED = 'none', 'approved', 'rejected'
 
 # An account's state for a token; the kinds of address (from 16 up they
 # are the trustee's); the terms of a row, its orders, a transfer's flags
@@ -72,7 +76,7 @@ PROVE, WAIT = 1, 2
 # plugin/src/logic.rs): the first page of each of an account's two lists,
 # each row with its token, and the watched tokens, all read at one block.
 # Nobody signed in: the watched tokens.
-TOKEN = 'id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol'
+TOKEN = 'id precision flags proxies mayProxy cancelled issuer issued retired maxIssued icon label'
 ROW = 'tokenId trustee beneficiary kind tag amount terms orders'
 LISTS = ('mine', 'heldByMe')
 
@@ -91,14 +95,15 @@ def rows(data, name):
 
 def own(account):
     '''an account's own balance, as an address'''
-    return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+    return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '0'}
 
 def retired(issuer):
     '''where what is destroyed goes: the issuer's retired address'''
-    return {'trustee': issuer, 'beneficiary': issuer, 'kind': RETIRED, 'tag': ''}
+    return {'trustee': issuer, 'beneficiary': issuer, 'kind': RETIRED, 'tag': '0'}
 
-def escrow(trustee, beneficiary, kind, tag=''):
-    '''what `trustee` holds for `beneficiary`'''
+def escrow(trustee, beneficiary, kind, tag='0'):
+    '''what `trustee` holds for `beneficiary`; the tag is a 64-bit number,
+    written as its decimal digits in a string ("0" for none)'''
     return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': tag}
 
 def websocket_url(node, path='/', service=None):
@@ -377,8 +382,13 @@ class TestTokensLive(unittest.TestCase):
                      if (e['trustee'], e['beneficiary'], e['kind'], e['tokenId'], e['amount'], e['terms'])
                      == (sender, receiver, PENDING, token, str(amount), WAITING)]
             self.assertEqual(len(found), 1, listed)
-            self.assertEqual(len(found[0]['tag']), 32)
-            return escrow(sender, receiver, PENDING, found[0]['tag'])
+            # The tag of a transfer that waits: a 64-bit number, never 0,
+            # answered as its decimal digits in a string.
+            tag = found[0]['tag']
+            self.assertIsInstance(tag, str)
+            self.assertRegex(tag, r'^[1-9][0-9]*$')
+            self.assertLess(int(tag), 2**64)
+            return escrow(sender, receiver, PENDING, tag)
 
         t = {'token_id': 1}
         # Bob has not accepted the token, so what he is sent waits: alice
@@ -505,10 +515,12 @@ class TestTokensLive(unittest.TestCase):
         await refused_transfer('alice', 2, own('alice'), own('bob'), 1)
         # The token itself: alice gives up taking from others' addresses,
         # and freezing, for good.
-        await push('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': True})
+        await push('alice', 'setTokenConf', {**t, 'setting': UNRECALLABLE})
         await refused_transfer('alice', 1, own('bob'), retired('alice'), 1)
-        await refused('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': False})
-        await push('alice', 'setTokenConf', {**t, 'index': 1, 'enabled': True})
+        # (Nothing turns a setting off: there is no such action. No bits
+        # at all is no setting.)
+        await refused('alice', 'setTokenConf', {**t, 'setting': 0})
+        await push('alice', 'setTokenConf', {**t, 'setting': UNFREEZABLE})
         await refused('alice', 'freeze', {**t, 'address': own('bob'), 'frozen': True})
         # A third token, which bob creates letting its issuer see all (a
         # setting given at creation or never) and keeping his say over who
@@ -516,22 +528,22 @@ class TestTokensLive(unittest.TestCase):
         await push('bob', 'createWith', {'precision': 2, 'max_issued': 100, 'settings': ISSUER_SEES_ALL, 'may_proxy': PROXY_ACCEPT})
         a.wait(new_block())
         third = {'token_id': 3}
-        await refused('alice', 'setTokenConf', {**t, 'index': ISSUER_SEES_ALL_INDEX, 'enabled': True})
-        await refused('bob', 'setTokenConf', {**third, 'index': ISSUER_SEES_ALL_INDEX, 'enabled': False})
+        await refused('alice', 'setTokenConf', {**t, 'setting': ISSUER_SEES_ALL})
+        await refused('bob', 'setTokenConf', {**third, 'setting': ISSUER_SEES_ALL})
         # The issuer's say over who holds it. Only the issuer records it.
         # Rejected in advance, alice cannot accept the token.
-        await refused('alice', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_APPROVED})
-        await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_REJECTED})
+        await refused('alice', 'allowHolder', {**third, 'account': 'alice'})
+        await push('bob', 'denyHolder', {**third, 'account': 'alice'})
         await refused('alice', 'accept', third)
         # The record taken away, and the issuer choosing its holders: with
         # nothing recorded for her the issuer's service is asked, and bob
         # is an account with no service, so nobody is approved that way.
-        await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_NONE})
+        await push('bob', 'forgetHolder', {**third, 'account': 'alice'})
         await push('bob', 'setProxies', {**third, 'proxies': PROXY_ACCEPT})
         await refused('alice', 'accept', third)
         # Approved in advance, she accepts; bob, who sees all of his
         # token, is told too.
-        await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_APPROVED})
+        await push('bob', 'allowHolder', {**third, 'account': 'alice'})
         await push('alice', 'accept', third)
         # What an issuer reads. Of the third token: its holders and its
         # whole history, and what it recorded for an account. Of the
@@ -544,10 +556,10 @@ class TestTokensLive(unittest.TestCase):
         asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { node { amount } } } }')
         self.assertEqual(asked('bob', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
         self.assertEqual(asked('alice', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
-        self.assertEqual(asked('bob', '{ address(tokenId: 3, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }')['address']['amount'], '0')
+        self.assertEqual(asked('bob', '{ address(tokenId: 3, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }')['address']['amount'], '0')
         for hidden in ('{ holders(user: "bob", tokenId: 2, first: 10) { edges { node { trustee } } } }',
                        '{ tokenHistory(user: "bob", tokenId: 2, last: 10) { edges { node { amount } } } }',
-                       '{ address(tokenId: 2, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }'):
+                       '{ address(tokenId: 2, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }'):
             with self.assertRaises(Exception):
                 asked('bob', hidden)
         with self.assertRaises(Exception):

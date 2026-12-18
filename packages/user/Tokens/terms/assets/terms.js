@@ -1,4 +1,4 @@
-// The script of a token's terms page (/token/<symbol or number>/terms on
+// The script of a token's terms page (/token/<name or number>/terms on
 // the issuer's host): it says where the signed-in account stands with the
 // token and connects the two buttons. What it says and what a button does
 // are decided in terms-logic.js; this file asks and draws.

@@ -2,7 +2,8 @@
 // page calls it.
 import { PluginInterface } from "@shared/hooks/plugin-function";
 
-type Ticket = string;
+/** A ticket's number (`ticketNumber`): a 64-bit number, as the plugin takes it. */
+type Ticket = bigint;
 type Decimal = string;
 
 class Agents extends PluginInterface {
@@ -21,7 +22,8 @@ class Deals extends PluginInterface {
 
     /**
      * One transaction: the buyer's set-aside and the escrow's pull.
-     * Answers the seed it drew: the last 8 hex digits of the ticket's id.
+     * Answers the seed it was given: the escrow gives the ticket its
+     * number, and the page finds the ticket by the account and the seed.
      */
     get openDeal() {
         return this._call<
@@ -34,7 +36,7 @@ class Deals extends PluginInterface {
                 memo: string,
                 seed: number,
             ],
-            Ticket
+            number
         >("openDeal");
     }
     /** `amount` empty: all that is held. */
@@ -82,12 +84,12 @@ class Deals extends PluginInterface {
     get setAsideRows() {
         return this._call<
             [tokenId: number],
-            { seed: string; amount: Decimal }[]
+            { seed: bigint; amount: Decimal }[]
         >("setAsideRows");
     }
     /** Takes all of such a row back into the user's balance. */
     get takeBack() {
-        return this._call<[tokenId: number, seed: string]>("takeBack");
+        return this._call<[tokenId: number, seed: bigint]>("takeBack");
     }
     get finish() {
         return this._call<[ticket: Ticket]>("finish");

@@ -12,7 +12,6 @@ use exports::config::plugin::{
     settings::Guest as Settings,
     sites::Guest as Sites,
     staged::Guest as Staged,
-    symbol::Guest as Symbol,
     tokens::Guest as Tokens,
     transact::Guest as Transact,
     virtual_server::{
@@ -179,31 +178,6 @@ impl Packaging for ConfigPlugin {
     fn propose_install(tx: Vec<u8>) -> Result<(), Error> {
         assert_caller_self();
         packages::plugin::private_api::propose_install(&tx)
-    }
-}
-
-impl Symbol for ConfigPlugin {
-    fn create(symbol: String, recipient: String) -> Result<(), Error> {
-        set_propose_latch(Some("symbol"))?;
-
-        symbol::plugin::admin::create(&symbol, &recipient)
-    }
-
-    fn sell_length(
-        length: u8,
-        initial_price: u64,
-        target: u32,
-        floor_price: u64,
-    ) -> Result<(), Error> {
-        set_propose_latch(Some("symbol"))?;
-
-        symbol::plugin::admin::sell_length(length, initial_price, target, floor_price)
-    }
-
-    fn del_length(length: u8) -> Result<(), Error> {
-        set_propose_latch(Some("symbol"))?;
-
-        symbol::plugin::admin::del_length(length)
     }
 }
 

@@ -43,7 +43,7 @@
 //   CARRY_SIGN       a private key the carrier signs with (optional)
 //   CA               a certificate authority the carrier trusts besides
 //                    the system's (the developer CA of the chains' names)
-//   TOKEN            the token A sends, by its number or symbol, as the
+//   TOKEN            the token A sends, by its number or name, as the
 //                    wallet takes it (default: the network's token, PSI_A)
 //   PSI_A            the number of chain A's network token (default 1).
 //                    A NEW ACCOUNT HOLDS NOTHING BUT ITS WELCOME PAYMENT of
@@ -794,8 +794,8 @@ const sendWithoutBrowser = async () => {
     if (!SEND_AS || !PSIBASE || !DIR_A) throw new Error("nothing sends: name SEND_AS (an account on chain A that posts without a key and holds SEND_TOKEN), PSIBASE (the psibase program) and DIR_A (chain A's directory, with its socket)");
     const query = (service, text) => ask(rootA, service, text);
     const seq = Number((await query("relay", `sent(toChain: "${idB}")`)).sent ?? 0);
-    const own = { trustee: SEND_AS, beneficiary: SEND_AS, kind: 0, tag: "" };
-    const held = { trustee: "bridge", beneficiary: SEND_AS, kind: 16, tag: "" };
+    const own = { trustee: SEND_AS, beneficiary: SEND_AS, kind: 0, tag: "0" };
+    const held = { trustee: "bridge", beneficiary: SEND_AS, kind: 16, tag: "0" };
     const actions = [
         { sender: SEND_AS, service: "tokens", method: "transfer", data: { token_id: SEND_TOKEN, from: own, to: held, amount: { value: SEND_UNITS }, memo: "to send to chain B", data: "", flags: 0, terms: 0 } },
         { sender: SEND_AS, service: "bridge", method: "send", data: { token: SEND_TOKEN, amount: { value: SEND_UNITS }, toChain: idB, receiver: NAME.B, days: 1 } },
@@ -1283,26 +1283,31 @@ if (postedThere)
         if (!(await link.isVisible().catch(() => false))) await page.locator("main").getByRole("button", { name: "Details and settings" }).click();
         await link.waitFor({ timeout: T });
         const href = await link.getAttribute("href");
-        if (href !== `https://bridge.${rootB}/token/${token}/terms`) throw new Error(`the wallet's link goes to ${href}`);
+        // (The terms address names a token by the name its issuer gave it, where it has one: the last part of what
+        // the wallet calls it, `bridge.<name>`; a token without a name is `bridge.#<number>`, and its address has the number.)
+        const called = (await page.locator('[data-testid="token-title"]').first().innerText()).trim();
+        const own = called.split(".").pop() ?? "";
+        const inAddress = /^[a-z][a-z0-9-]{0,17}$/.test(own) ? own : String(token);
+        if (!called.startsWith("bridge.") || href !== `https://bridge.${rootB}/token/${inAddress}/terms`) throw new Error(`the wallet calls the token ${called} and its link goes to ${href}`);
         const [about] = await Promise.all([b.context.waitForEvent("page", { timeout: 30000 }), link.click()]);
         await about.locator('main[data-testid="about"][data-loaded="true"]').waitFor({ timeout: 60000 });
         const read = async (id) => flat(about.locator(`[data-testid="${id}"]`));
         const title = await read("about-title");
         if (!/^\S+ is a bridge token$/.test(title)) throw new Error(`the page's title reads: ${title}`);
         const stands = await read("about-stands-for");
-        // (The network's own token is called PSI where it comes from: the transfer carried that name and its issuer there.)
+        // (The network's own token is called psi where it comes from: the transfer carried that name and its issuer there.)
         const namedThere = TOKEN === String(PSI_A);
-        if (!stands.startsWith(namedThere ? `It stands for PSI (token #${PSI_A}) of this network:` : "It stands for ")) throw new Error(`what it stands for reads: ${stands}`);
+        if (!stands.startsWith(namedThere ? `It stands for psi (token #${PSI_A}) of this network:` : "It stands for ")) throw new Error(`what it stands for reads: ${stands}`);
         const text = await flat(about.locator("main"));
         if (text.includes(idA.slice(0, 8))) throw new Error(`the page shows the chain by its id: ${text.slice(0, 300)}`);
-        const [symbol, issuer] = [await read("about-symbol-there"), await read("about-issuer-there")];
-        if (namedThere ? symbol !== "Its symbol there: PSI." || !/^Its issuer there: @[a-z0-9-]+\.$/.test(issuer) : !symbol.startsWith("Its symbol there: ")) throw new Error(`of its name and issuer there it says: ${symbol} ${issuer}`);
+        const [nameThere, issuer] = [await read("about-name-there"), await read("about-issuer-there")];
+        if (namedThere ? nameThere !== "Its name there: psi." || !/^Its issuer there: @[a-z0-9-]+\.$/.test(issuer) : !nameThere.startsWith("Its name there: ")) throw new Error(`of its name and issuer there it says: ${nameThere} ${issuer}`);
         const back = await read("about-back");
-        if (!/^You can send \S+ back through the bridge and get (PSI|the original token) on that network, if you have an account there or name somebody who has\.$/.test(back)) throw new Error(`of sending it back it says: ${back}`);
+        if (!/^You can send \S+ back through the bridge and get (psi|the original token) on that network, if you have an account there or name somebody who has\.$/.test(back)) throw new Error(`of sending it back it says: ${back}`);
         const file = `${shots}/${String(++shotNo).padStart(2, "0")}-B-about-token.png`;
         await about.screenshot({ path: file, fullPage: true });
         await about.close();
-        return `“${title}”; “${stands}”; “${symbol}” “${issuer}”; “${await Promise.resolve(back)}”; ${file}`;
+        return `“${title}”; “${stands}”; “${nameThere}” “${issuer}”; “${await Promise.resolve(back)}”; ${file}`;
     });
 
 // (Received from chain B's window already: there is nothing left waiting to look at.)
@@ -1824,7 +1829,7 @@ if (process.env.DOCK !== "0") {
         };
         return { f, let_, send: f.locator('main [data-testid="send"]'), stayed };
     };
-    const NOT_LET_SAID = "You did not let the bridge see your balances: name the token by its symbol or its number.";
+    const NOT_LET_SAID = "You did not let the bridge see your balances: name the token by its name or its number.";
 
     await step("D5", `DECLINED IN THE DOCK: on chain A's dock as ${NAME.B} (who has an account there and never let the bridge see their balances), “Let the bridge see your balances” brings the wallet's own page up on top; Decline there: it comes down and the bridge's page says so in a plain sentence; asked again, the wallet does not put a refused app before the person again and the page says the same; the tab never left the dock`, b, async (page) => {
         const p = over(b, "A");
@@ -1972,7 +1977,7 @@ if (process.env.DOCK !== "0") {
         await untilThere(c, "chain B's window does not show the question and “Sign in”", async () => (await what.isVisible()) && (await flat(what)).startsWith("Can ") && (await signIn.isVisible()), 90000);
         const asks = await flat(what);
         // (By the token's name: what its home network calls it, or, once it has a form on chain B, its name there.)
-        if (!new RegExp(`^Can ${NEW.A} send 2\\.0000 (PSI|bridge\\.[a-z0-9]+\\.PSI) to ${NEW.B} here\\?$`).test(asks)) throw new Error(`chain B's window asks: ${asks}`);
+        if (!new RegExp(`^Can ${NEW.A} send 2\\.0000 (psi|bridge\\.[a-z0-9]+-psi) to ${NEW.B} here\\?$`).test(asks)) throw new Error(`chain B's window asks: ${asks}`);
         const from = await flat(tab.locator('[data-testid="check-from"]'));
         if (!/^From [a-z0-9-]+$/.test(from)) throw new Error(`where it would come from reads: ${from}`);
         // SIGN IN THERE: the window leaves for the network's sign-in page and comes back as the account there.

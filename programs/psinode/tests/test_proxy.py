@@ -157,7 +157,7 @@ class TestProxy(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
         token = Transact(a).login('alice')
-        query = '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { trustee } }'
+        query = '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { trustee } }'
         def ask(api, path, service):
             with api.post(path, service, headers={'Content-Type': 'application/graphql'}, data=query) as reply:
                 reply.raise_for_status()

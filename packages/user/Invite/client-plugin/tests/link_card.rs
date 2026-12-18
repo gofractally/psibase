@@ -13,7 +13,7 @@ use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::rt::{self, testing as broker};
 
 const TITLE: &str = "@sam42 invited you to psibase.io";
-const DESCRIPTION: &str = "Your account on psibase.io comes with 100 PSI fuel to get started and 100 PSI as a welcome gift. Choose a name and make a passkey.";
+const DESCRIPTION: &str = "Your account on psibase.io comes with 100 psi fuel to get started and 100 psi as a welcome gift. Choose a name and make a passkey.";
 const PICTURE: &str = "/i/7.png?v=0123456789abcdef";
 
 struct Host {

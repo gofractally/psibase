@@ -13,7 +13,6 @@ import { TokenSelect } from "@/components/token-select";
 
 import { useCommand } from "@/hooks/use-command";
 import { useIssuerKept } from "@/hooks/use-issuer-kept";
-import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { commands } from "@/lib/commands";
 import {
@@ -67,13 +66,9 @@ export const Send = () => {
         () =>
             request.token ??
             tokenFromState(location.state) ??
-            (mine.length === 1 && !request.symbol
-                ? mine[0].tokenId
-                : undefined),
+            (mine.length === 1 ? mine[0].tokenId : undefined),
     );
-    // A link written by hand may name the token by its symbol.
-    const named = useFoundToken(request.symbol ?? "");
-    const tokenId = chosen ?? named.data?.id;
+    const tokenId = chosen;
     const [to, setTo] = useState(request.to ?? "");
     const [amount, setAmount] = useState(request.amount ?? "");
     const [memo, setMemo] = useState(request.memo ?? "");

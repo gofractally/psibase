@@ -40,7 +40,7 @@ fn marks(row: &api::GroupRow) -> Vec<&str> {
 #[test]
 fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     let g = the("a new account").groups();
-    assert_eq!(g.title, "PSI · genesis.PSI");
+    assert_eq!(g.title, "psi");
     assert!(!g.accepted);
     // YOURS: nothing yet, and always shown; no rows without a sub-account.
     assert_eq!(
@@ -86,7 +86,7 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     assert_eq!(welcome.what, row::WAITING);
     assert_eq!(
         labels(&welcome.actions),
-        ["Accept PSI's terms to claim", "Send back"]
+        ["Accept psi's terms to claim", "Send back"]
     );
     let accept = &welcome.actions[0];
     assert!(accept.primary && accept.form);
@@ -99,7 +99,11 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
         ),
         (kind::ACCEPT, claim::TERMS, "genesis", 1)
     );
-    assert_eq!(accept.draft.tag, welcome.address.tag);
+    // The draft has the tag as a person reads it (its number: 0xa1).
+    assert_eq!(
+        (accept.draft.tag.as_str(), welcome.address.tag),
+        ("161", group_cases::WAITS_TAG)
+    );
     assert_eq!(welcome.memo, "Welcome");
     // Fuel: what is credit and what waits, and who moves it. Nothing to
     // add it from: the account has no balance.
@@ -143,7 +147,7 @@ fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     // What waits of a token not accepted, in one line.
     assert_eq!(
         g.to_claim,
-        "100.0000 waiting from @genesis: accept PSI's terms to claim it"
+        "100.0000 waiting from @genesis: accept psi's terms to claim it"
     );
     assert_eq!(g.names, ["genesis"]);
     assert!(g.more.is_empty() && g.notes.is_empty());
@@ -196,17 +200,29 @@ fn own_sub_accounts_are_rows_under_yours_and_in_its_total() {
         rows,
         [
             (row::BALANCE, "Balance", "1,204.5000"),
+            // The user's own sub-accounts by their names.
+            (row::SUB, "rent", "0.0000"),
             (row::SUB, "savings", "250.0000"),
+            // (Within a type by the tag as it is shown: digits before letters.)
+            // One whose tag is no name's code: called by its number.
+            (row::SUB, "11495104353665842533", "1.0000"),
             (row::SUB, "spare", "0.5000"),
-            (row::SUB, "9f86d081… (its tag is not a name)", "1.0000")
         ]
     );
     assert!(g.yours.rows.iter().all(|r| r.party.is_empty()));
-    let savings = &g.yours.rows[1];
+    let savings = &g.yours.rows[2];
     assert_eq!(labels(&savings.actions), ["Put in", "Take out"]);
     assert_eq!(savings.actions[1].draft.kind, kind::MOVE);
     assert_eq!(marks(savings), ["You may withdraw", "Kept when empty"]);
-    assert_eq!(labels(&g.yours.rows[3].actions), ["Say its name"]);
+    // The one called by its number is put into and taken out of by its
+    // row, by its address: there is nothing to name.
+    assert_eq!(g.yours.rows[1].address.name, "rent");
+    let numbered = &g.yours.rows[3];
+    assert_eq!(labels(&numbered.actions), ["Put in", "Take out"]);
+    assert_eq!(numbered.actions[1].draft.kind, kind::MOVE);
+    assert_eq!(numbered.actions[1].draft.from, numbered.address);
+    assert_eq!(numbered.actions[1].draft.from.name, "");
+    assert!(numbered.actions[1].draft.to.is_own());
     assert_eq!(labels(&savings.more), ["Place a standing order"]);
     assert!(
         g.held_for_you.rows.is_empty() && g.held_by_you.rows.is_empty(),
@@ -243,13 +259,13 @@ fn a_waiting_payment_is_claimed_accepted_with_its_terms_or_only_sent_back() {
     assert_eq!(labels(&waiting.actions), ["Send back"]);
     assert_eq!(
         waiting.note,
-        "The issuer has rejected this account for PSI: you cannot take this payment."
+        "The issuer has rejected this account for psi: you cannot take this payment."
     );
-    assert_eq!(g.to_claim, "5.0000 waiting from @bob: the issuer has rejected this account for PSI, so it can only be sent back");
+    assert_eq!(g.to_claim, "5.0000 waiting from @bob: the issuer has rejected this account for psi, so it can only be sent back");
 
     // Two senders: the line names none; a long memo is cut in the name.
     let g = the("payments that wait from two senders").groups();
-    assert_eq!(g.to_claim, "7.5000 waiting: accept PSI's terms to claim it");
+    assert_eq!(g.to_claim, "7.5000 waiting: accept psi's terms to claim it");
     assert_eq!(
         row_of(&g.held_for_you, "bob").name,
         "rent for December… · waiting"
@@ -329,12 +345,19 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
             .collect::<Vec<_>>(),
         [
             ("bridge", "Holding · type 17"),
-            ("escrowapp", "deal-7 · type 20"),
+            // An app's tag is its number: the escrow's ticket 8, never the
+            // word 8 is the code of.
+            ("escrowapp", "Holding 8 · type 20"),
             ("exchange", "Holding · type 16")
         ]
     );
     // The beneficiary may withdraw: all of it at once by the row's own
     // button; adding to it and taking a part are the keeper's forms.
+    let ticket = row_of(h, "escrowapp");
+    assert_eq!(
+        (ticket.address.tag, ticket.address.name.as_str()),
+        (group_cases::TICKET_TAG, "")
+    );
     let exchange = row_of(h, "exchange");
     assert_eq!(
         labels(&exchange.actions),
@@ -393,14 +416,8 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let plain = Case {
         lines: vec![
             group_cases::own("1.0000"),
-            group_cases::line(
-                "carol",
-                ME,
-                0,
-                &api::tag_of_name("gift").unwrap(),
-                "2.0000",
-                0x03,
-            ),
+            // (No type, so no tag: a tag needs a type.)
+            group_cases::line("carol", ME, 0, 0, "2.0000", 0x03),
         ],
         ..the("a balance and nothing else")
     };
@@ -408,7 +425,7 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let gift = row_of(&g2.held_for_you, "carol");
     assert_eq!(
         (gift.name.as_str(), labels(&gift.actions)),
-        ("gift", vec!["Withdraw", "Deposit more", "Withdraw part"])
+        ("Holding", vec!["Withdraw", "Deposit more", "Withdraw part"])
     );
     let whole = &gift.actions[0].draft;
     assert_eq!(
@@ -469,7 +486,8 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
     let frank = row_of(b, "frank");
     assert_eq!(
         (frank.name.as_str(), labels(&frank.actions)),
-        ("rent · type 18", vec!["Deposit more"])
+        // (Its tag is the user's own number for it, 3: shown as 3.)
+        ("Holding 3 · type 18", vec!["Deposit more"])
     );
     assert_eq!(
         marks(frank),
@@ -557,7 +575,7 @@ fn nothing_of_a_cancelled_token_is_offered() {
         row_of(&g.held_for_you, "exchange").note,
         "The token is cancelled: nothing of it moves again."
     );
-    assert_eq!(g.notes, ["PSI is cancelled, to be removed: its issuer, @genesis, cancelled it. Nothing of it can be sent, accepted or claimed again, and what anyone held of it is gone."]);
+    assert_eq!(g.notes, ["psi is cancelled, to be removed: its issuer, @psi, cancelled it. Nothing of it can be sent, accepted or claimed again, and what anyone held of it is gone."]);
     assert!(g.to_claim.is_empty());
     assert_eq!(
         the("a cancelled token").figures().status,
@@ -701,6 +719,6 @@ fn the_list_of_tokens_shows_the_three_figures_of_the_three_groups() {
     );
     assert_eq!(
         f.to_claim,
-        "100.0000 waiting from @genesis: accept PSI's terms to claim it"
+        "100.0000 waiting from @genesis: accept psi's terms to claim it"
     );
 }

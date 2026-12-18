@@ -1606,7 +1606,7 @@ const INVITE_APP = "invite";
 
 /** The account's fuel, in whole percent of its capacity; "none": this network does not bill; undefined: not known (yet). */
 let fuel: { percent: number } | "none" | undefined;
-/** The account's balance of the system token, as the wallet's plugin writes it, with the token's own name ("40.0000 PSI"). */
+/** The account's balance of the system token, as the wallet's plugin writes it, with the token's own name ("40.0000 psi"). */
 let money: string | undefined;
 /**
  * THE ACCOUNT'S PUBLISHED KEYS, ONE AN APP (packages/user/KeyRoots/APP-KEYS-DESIGN.md): what others seal to for the

@@ -51,7 +51,7 @@ pub struct Work {
     /// with how to show it.
     pub pot: u64,
     pub precision: u8,
-    pub token_name: String,
+    pub token_label: String,
     /// Blocks in a window, and the blocks one proof is wanted in.
     pub window_blocks: u32,
     pub proof_blocks: u32,
@@ -81,7 +81,7 @@ pub struct Earned {
     pub amount: u64,
     pub token: u32,
     pub precision: u8,
-    pub token_name: String,
+    pub token_label: String,
     /// THE PLUGIN'S PENDING STATE: a claim this plugin sent is on its
     /// way. A view offers no claim meanwhile. It ends when the service
     /// says the amount is claimed, or when the claim was not applied.

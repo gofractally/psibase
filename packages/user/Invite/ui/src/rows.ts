@@ -37,7 +37,7 @@ export const cleanWhom = (text: string): string | undefined => {
     return [...whom].length > MAX_WHOM || /[\u0000-\u001f\u007f-\u009f]/.test(whom) ? undefined : whom;
 };
 
-/** "100 PSI fuel · 100 PSI gift" */
+/** "100 psi fuel · 100 psi gift" */
 export const gives = (invite: Pick<Invite, "fuel" | "gift" | "label">) =>
     [invite.fuel !== "0" ? `${invite.fuel} ${invite.label} fuel` : "", invite.gift !== "0" ? `${invite.gift} ${invite.label} gift` : ""].filter(Boolean).join(" · ");
 
@@ -83,7 +83,7 @@ export const hostNameOf = (pageHost: string): string =>
         .slice(1)
         .join(".");
 
-/** What a HOST's invite gives, in one sentence; the amounts as the record writes them ("100 PSI"; "": none). */
+/** What a HOST's invite gives, in one sentence; the amounts as the record writes them ("100 psi"; "": none). */
 export const hostGives = (host: string, gift: string, fuel: string): string =>
     gift && fuel
         ? `A welcome gift from ${host}: ${gift}, and ${fuel} of fuel to get started.`

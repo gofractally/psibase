@@ -77,25 +77,29 @@ describe("the words of the button", () => {
 
 describe("the transfers the button covers", () => {
     const all = wallet([
-        transfer("a1"),
-        transfer("a2", { creditor: "carol" }),
-        transfer("a3", { tokenId: 7 }),
+        transfer("18369338455114121221"),
+        transfer("18369338455114121222", { creditor: "carol" }),
+        transfer("18369338455114121223", { tokenId: 7 }),
         // Not covered: frozen; of a token not accepted; one the user sent;
         // one already in a transaction (the plugin's pending state).
-        transfer("a4", { frozen: true }),
-        transfer("a5", { tokenId: 9 }),
-        transfer("a6", { creditor: "alice", debitor: "bob" }),
-        transfer("a7", { settling: true }),
+        transfer("18369338455114121224", { frozen: true }),
+        transfer("18369338455114121225", { tokenId: 9 }),
+        transfer("18369338455114121226", { creditor: "alice", debitor: "bob" }),
+        transfer("18369338455114121227", { settling: true }),
     ]);
     // FAULT: a count that includes a first payment of a token, a frozen
     // row, the user's own send, or a row already being accepted: the
     // button then promises more than the approval names.
     it("are those sent to the user, not frozen, not being accepted, of a token the user has accepted", () => {
-        expect(acceptable(all, "alice").map((p) => p.tag)).toEqual(["a1", "a2", "a3"]);
+        expect(acceptable(all, "alice").map((p) => p.tag)).toEqual([
+            "18369338455114121221",
+            "18369338455114121222",
+            "18369338455114121223",
+        ]);
     });
     // FAULT: a token's screen counts every token's rows.
     it("are one token's on that token's screen", () => {
-        expect(acceptable(all, "alice", 7).map((p) => p.tag)).toEqual(["a3"]);
+        expect(acceptable(all, "alice", 7).map((p) => p.tag)).toEqual(["18369338455114121223"]);
         expect(acceptable(all, "alice", 9)).toEqual([]);
     });
 });

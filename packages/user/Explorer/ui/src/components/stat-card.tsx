@@ -68,7 +68,7 @@ const MIN_VALUE_SCALE = 0.5;
 
 /**
  * Renders a single-line headline value and shrinks its font size so it fits
- * the card's width. Long numbers (e.g. "999,999.9999 PSI") would otherwise
+ * the card's width. Long numbers (e.g. "999,999.9999 psi") would otherwise
  * be clipped at narrow card widths.
  */
 export const FitValue = ({

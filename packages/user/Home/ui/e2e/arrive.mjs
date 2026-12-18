@@ -49,7 +49,7 @@
 //     LISTED in the store. A booted chain has that already: each app's package carries its listing and lists
 //     itself, at a boot and at an install (packages/user/AppStore/STORE.md, "A package that lists itself");
 //     nothing is uploaded or listed by hand;
-//   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
+//   - the store's pre-added list set to invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
 //     none of the apps named above, and not tokens.
 //
 // THE WALK SETS THAT LIST ITSELF when it is given the chain's command line: PSIBASE (<build>/rust/release/psibase)
@@ -259,7 +259,7 @@ const signUp = async (name, tab) => {
 };
 
 // THE CHAIN'S PRE-ADDED LIST, set by the walk where it has the chain's command line (see the header).
-const PRE_ADDED = ["symbol", "invite", "vserver", "appstore"];
+const PRE_ADDED = ["invite", "vserver", "appstore"];
 if (process.env.PSIBASE && process.env.CHAIN_DIR) {
     const { fuel, setPreAdded } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host: HOST });
     /** The store's answer at the node's own socket (nobody is signed in yet). */

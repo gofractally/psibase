@@ -40,6 +40,8 @@
             "packages/user/Home/ui",
             "packages/user/Vault/ui",
             "apps/bitcoin/site",
+            "packages/psio-pql-runtime",
+            "tools/page-queries-example/ui",
             "packages/user/Identity/ui",
             "packages/user/Packages/ui",
             "packages/user/Permissions/ui",

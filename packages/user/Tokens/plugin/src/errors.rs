@@ -46,4 +46,11 @@ pub enum ErrorType {
     TooManyStanding,
     #[error("An app has no permission from itself")]
     StandingForSelf,
+    /// What was typed for a token has none of a token's forms
+    /// (`logic::token_name`). THE ONE PLACE these words are: a form's
+    /// problem (the client plugin's `ticket::not_a_token`) is this text.
+    #[error(
+        "That is not a token. Write what it is called, like psi or alice.gold, or its number."
+    )]
+    NotAToken,
 }

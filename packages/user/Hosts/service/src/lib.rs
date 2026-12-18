@@ -574,14 +574,14 @@ pub mod tables {
 /// - **the account takes the rest back** only through `giveNotice` and,
 ///   after the host's published notice, `takeBack`.
 pub mod deposits {
-    use psibase::services::tokens::{Address, TRUSTEE_WITHDRAWS};
+    use psibase::services::tokens::{Address, Kind, Terms};
     use psibase::AccountNumber;
 
     /// The kind of a deposit's address under this service as trustee.
-    pub const KIND_DEPOSIT: u8 = 16;
+    pub const KIND_DEPOSIT: Kind = Kind(16);
     /// Only the trustee (this service, on a host's `claim` or the
     /// account's `takeBack`) takes funds out; no third party pays in.
-    pub const DEPOSIT_TERMS: u8 = TRUSTEE_WITHDRAWS;
+    pub const DEPOSIT_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS;
     /// The notice a host has where it set none, FROM ITS EIGHTH DAY AS A
     /// HOST (a new row has none in force: `register`): seven days.
     pub const DEFAULT_NOTICE: u32 = 7 * 86_400;
@@ -666,12 +666,9 @@ pub mod deposits {
 
     /// Where what `account` paid `host` in advance is.
     pub fn address(service: AccountNumber, account: AccountNumber, host: AccountNumber) -> Address {
-        Address {
-            trustee: service,
-            beneficiary: account,
-            kind: KIND_DEPOSIT,
-            tag: format!("{:032x}", host.value as u128),
-        }
+        // The tag is the host's account number: one address for each
+        // host an account pays, and no two hosts share a number.
+        Address::tagged(service, account, KIND_DEPOSIT, host.value)
     }
 }
 
@@ -1434,8 +1431,8 @@ pub mod service {
             amount.into(),
             "host claim".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         );
         let totals = ClaimedTable::new();
         let mut all = totals
@@ -1584,8 +1581,8 @@ pub mod service {
                 left.into(),
                 "deposit taken back".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             );
         }
         NoticeTable::new().erase(&(account, host));

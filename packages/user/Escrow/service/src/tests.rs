@@ -9,6 +9,7 @@ use crate::Wrapper;
 use escrow_core::envelope;
 use escrow_core::{step, KIND_FUNDING, KIND_HELD, KIND_RELEASED, TERMS_HELD};
 use psibase::services::token_types::Precision;
+use psibase::services::tokens::{Kind, Tag, Terms, TransferFlags};
 use psibase::*;
 use tokens::Address;
 
@@ -23,10 +24,10 @@ fn memo(text: &str) -> Memo {
 }
 
 struct Deal<'a> {
-    /// The ids the escrow gave the tickets a test opened, by the name
-    /// (`T1` ..) the test knows each by. A name never opened is itself:
-    /// an id no ticket has.
-    ids: std::cell::RefCell<std::collections::HashMap<String, String>>,
+    /// The numbers the escrow gave the tickets a test opened, by the
+    /// name (`T1` ..) the test knows each by. A name never opened is a
+    /// number no ticket has.
+    ids: std::cell::RefCell<std::collections::HashMap<String, u64>>,
     chain: &'a Chain,
     token: u32,
     buyer: AccountNumber,
@@ -45,16 +46,16 @@ impl Deal<'_> {
         Address {
             trustee,
             beneficiary,
-            kind,
-            tag: self.id(ticket),
+            kind: Kind(kind),
+            tag: Tag(self.id(ticket)),
         }
     }
-    fn id(&self, name: &str) -> String {
+    fn id(&self, name: &str) -> u64 {
         self.ids
             .borrow()
             .get(name)
-            .cloned()
-            .unwrap_or_else(|| name.to_string())
+            .copied()
+            .unwrap_or(1_000_000 + u64::from(Self::seed(name)))
     }
     /// The seed a test's ticket name stands for, and the buyer's funding address under it.
     fn seed(name: &str) -> u32 {
@@ -64,8 +65,8 @@ impl Deal<'_> {
         Address {
             trustee: self.buyer,
             beneficiary: ESCROW,
-            kind: KIND_FUNDING,
-            tag: format!("{:032x}", Self::seed(name)),
+            kind: Kind(KIND_FUNDING),
+            tag: Tag(u64::from(Self::seed(name))),
         }
     }
     /// What is at an address, asked by one of its parties.
@@ -103,8 +104,8 @@ impl Deal<'_> {
                 amount.into(),
                 memo("set aside"),
                 vec![],
-                0,
-                0,
+                TransferFlags(0),
+                Terms(0),
             )
             .get()
             .unwrap();
@@ -121,7 +122,7 @@ impl Deal<'_> {
         if let Some(error) = opened.trace.error_text() {
             return Some(error);
         }
-        // THE ID IS THE ACTION'S RESULT: the escrow made it.
+        // THE NUMBER IS THE ACTION'S RESULT: the escrow counted it.
         self.ids
             .borrow_mut()
             .insert(ticket.to_string(), opened.get().unwrap());
@@ -139,8 +140,8 @@ impl Deal<'_> {
             amount.into(),
             memo(""),
             vec![],
-            0,
-            0,
+            TransferFlags(0),
+            Terms(0),
         )
         .get()
         .unwrap();
@@ -152,6 +153,31 @@ impl Deal<'_> {
             .get_index_pk()
             .iter()
             .collect()
+    }
+    /// The escrow's count of the tickets it ever opened.
+    fn count(&self) -> u64 {
+        self.chain
+            .open::<_, CountTable>()
+            .get_index_pk()
+            .get(&())
+            .map_or(0, |row| row.count)
+    }
+    /// The open tickets `creator` opened under `seed`: the display index
+    /// the query `opened` reads.
+    fn by_seed(&self, creator: AccountNumber, seed: u32) -> Vec<u64> {
+        self.chain
+            .open::<_, BySeedTable>()
+            .get_index_pk()
+            .range((creator, seed, 0)..=(creator, seed, u64::MAX))
+            .map(|row| row.id)
+            .collect()
+    }
+    fn seeds(&self) -> usize {
+        self.chain
+            .open::<_, BySeedTable>()
+            .get_index_pk()
+            .iter()
+            .count()
     }
     fn index(&self) -> usize {
         self.chain
@@ -193,8 +219,8 @@ fn setup(chain: &Chain) -> Result<Deal<'_>, psibase::Error> {
             10_000.into(),
             memo(""),
             vec![],
-            0,
-            0,
+            TransferFlags(0),
+            Terms(0),
         )
         .get()?;
     }
@@ -255,20 +281,20 @@ fn a_deal_released_in_parts_collected_and_finished(
             1.into(),
             memo(""),
             vec![],
-            0,
-            0,
+            TransferFlags(0),
+            Terms(0),
         );
         assert!(take.trace.error_text().is_some(), "{who}");
     }
-    // (The same creator, seed and second being refused is held natively: on this
-    // tester every pushed transaction is a block of its own, so a second.)
-    // The id decodes back to the block's time, the creator and the seed.
-    let (time, creator, seed) = escrow_core::id_parts(crate::id_value(&t1).unwrap());
-    assert_eq!((creator, seed), (alice.value, 1));
-    assert!(
-        time > 0 && rows[0].expires == time + escrow_core::DEFAULT_EXPIRY,
-        "{time}"
+    // THE NUMBER: the escrow's count, never 0, the row's key; who created
+    // the ticket and under what seed are members of the row.
+    assert!(t1 != 0);
+    assert_eq!(
+        (rows[0].id, rows[0].buyer, rows[0].seed),
+        (t1, alice, Deal::seed(T1))
     );
+    assert_eq!(d.count(), t1);
+    assert_eq!(d.by_seed(alice, Deal::seed(T1)), vec![t1]);
 
     // The wrong sender, at every step.
     assert!(err(e(bob).release(d.id(T1), 1.into(), memo(""), vec![])).contains("only the buyer"));
@@ -290,9 +316,7 @@ fn a_deal_released_in_parts_collected_and_finished(
             .contains("more than is held")
     );
     assert!(err(e(alice).release(d.id(T2), 1.into(), memo(""), vec![])).contains("no such ticket"));
-    assert!(
-        err(e(alice).release("xyz".into(), 1.into(), memo(""), vec![])).contains("no such ticket")
-    );
+    assert!(err(e(alice).release(0, 1.into(), memo(""), vec![])).contains("no such ticket"));
     assert!(
         err(e(alice).release(d.id(T1), 1.into(), memo(""), vec![1; 201]))
             .contains("data is too long")
@@ -314,8 +338,10 @@ fn a_deal_released_in_parts_collected_and_finished(
     assert_eq!(d.balance(bob), 1000);
     e(dave).finish(d.id(T1)).get()?;
     // NOTHING OF A FINISHED TICKET IS LEFT.
-    assert_eq!((d.tickets().len(), d.index()), (0, 0));
+    assert_eq!((d.tickets().len(), d.index(), d.seeds()), (0, 0, 0));
     assert_eq!(d.balance(ESCROW), 0);
+    // (But its number: the count stays, so the number is not given again.)
+    assert_eq!(d.count(), t1);
     Ok(())
 }
 
@@ -470,8 +496,8 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
             1.into(),
             memo("forged"),
             forged,
-            0,
-            0,
+            TransferFlags(0),
+            Terms(0),
         )
         .get()?;
     chain.finish_block();
@@ -508,9 +534,13 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
                     1,
                 )
             };
-            let hex = node["data"].as_str().unwrap();
-            let data: Vec<u8> = (0..hex.len() / 2)
-                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            // (The token service's `TransferData` in an answer written
+            // as text: the list of the bytes' numbers.)
+            let data: Vec<u8> = node["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| u8::try_from(b.as_u64().unwrap()).unwrap())
                 .collect();
             if let Some(found) = envelope::step_of(
                 ESCROW.value,
@@ -572,11 +602,11 @@ fn answer(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json
 
 const TICKET_FIELDS: &str = "id open tokenId buyer seller agent expires roles full window releasedAt disputed proposer proposalToSeller proposalToBuyer held releasedToSeller releasedToBuyer heldTerms token { precision }";
 
-fn ticket_query(id: &str) -> String {
+fn ticket_query(id: u64) -> String {
     format!("query {{ ticket(id: \"{id}\") {{ {TICKET_FIELDS} }} }}")
 }
 
-fn history_query(id: &str) -> String {
+fn history_query(id: u64) -> String {
     format!("query {{ history(ticket: \"{id}\") {{ edges {{ node {{ rowid step stepName by moved amount from {{ trustee beneficiary kind }} to {{ trustee beneficiary kind }} heldAfter memo data closed disputed proposer proposalToSeller proposalToBuyer }} }} pageInfo {{ hasNextPage }} }} }}")
 }
 
@@ -617,7 +647,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
     let e = |who| Wrapper::push_from(&chain, who);
     assert_eq!(d.open(T1, 1000, 0), None);
     #[allow(unused_variables)]
-    let t1 = d.id(T1);
+    let t1 = d.id(T1).to_string();
     e(alice)
         .release(d.id(T1), 300.into(), memo("first half"), vec![1, 2, 3])
         .get()?;
@@ -691,7 +721,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
     );
 
     // One ticket. The seller reads all of it.
-    let his = answer(&chain, Some(bob), &ticket_query(&d.id(T1)));
+    let his = answer(&chain, Some(bob), &ticket_query(d.id(T1)));
     assert_eq!(
         (
             his["ticket"]["roles"].clone(),
@@ -700,7 +730,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         (serde_json::json!(["seller"]), Some("700"))
     );
     // THE AGENT BEFORE A DISPUTE: that it is the agent, and no amount, no state.
-    let agents_view = answer(&chain, Some(carol), &ticket_query(&d.id(T1)));
+    let agents_view = answer(&chain, Some(carol), &ticket_query(d.id(T1)));
     let t = &agents_view["ticket"];
     assert_eq!(
         (t["full"].as_bool(), t["roles"].clone()),
@@ -730,7 +760,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         assert!(t[hidden].is_null(), "{hidden}: {t}");
     }
     assert!(
-        answer(&chain, Some(carol), &history_query(&d.id(T1)))["history"].is_null(),
+        answer(&chain, Some(carol), &history_query(d.id(T1)))["history"].is_null(),
         "no history for the agent before a dispute"
     );
     let listed = answer(&chain, Some(carol), &list("carol"));
@@ -739,17 +769,17 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
 
     // A STRANGER, AND NOBODY: null, exactly as for an id that never was.
     for asker in [Some(dave), None] {
-        let real = ask(&chain, asker, &ticket_query(&d.id(T1)));
-        let never = ask(&chain, asker, &ticket_query(&d.id(T2)));
+        let real = ask(&chain, asker, &ticket_query(d.id(T1)));
+        let never = ask(&chain, asker, &ticket_query(d.id(T2)));
         assert_eq!(real, never, "{asker:?}");
         assert!(
             real["data"]["ticket"].is_null() && real.get("errors").is_none(),
             "{real}"
         );
-        let real = ask(&chain, asker, &history_query(&d.id(T1)));
+        let real = ask(&chain, asker, &history_query(d.id(T1)));
         assert_eq!(
             real,
-            ask(&chain, asker, &history_query(&d.id(T2))),
+            ask(&chain, asker, &history_query(d.id(T2))),
             "{asker:?}"
         );
         assert!(
@@ -757,10 +787,17 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
             "{real}"
         );
     }
-    assert!(answer(&chain, Some(alice), &ticket_query("xyz"))["ticket"].is_null());
+    // A text that is no ticket's number (a number is decimal digits, never hex text, never 0): null.
+    for text in ["xyz", "0", "000102030405060708090a0b0c0d0e0f", "0x1"] {
+        let query = format!("query {{ ticket(id: \"{text}\") {{ id }} }}");
+        assert!(
+            answer(&chain, Some(alice), &query)["ticket"].is_null(),
+            "{text}"
+        );
+    }
 
     // The history: the funded steps from the token service's transfers.
-    let history = answer(&chain, Some(alice), &history_query(&d.id(T1)));
+    let history = answer(&chain, Some(alice), &history_query(d.id(T1)));
     assert_eq!(
         lines(&history),
         [
@@ -782,7 +819,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         serde_json::json!({ "trustee": "escrow", "beneficiary": "bob", "kind": KIND_RELEASED })
     );
     assert_eq!(
-        lines(&answer(&chain, Some(bob), &history_query(&d.id(T1)))).len(),
+        lines(&answer(&chain, Some(bob), &history_query(d.id(T1)))).len(),
         2
     );
 
@@ -809,8 +846,8 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         100.into(),
         memo("collected"),
         vec![],
-        0,
-        0,
+        TransferFlags(0),
+        Terms(0),
     )
     .get()?;
     t2.transfer(
@@ -820,8 +857,8 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         1.into(),
         memo("forged"),
         forged,
-        0,
-        0,
+        TransferFlags(0),
+        Terms(0),
     )
     .get()?;
     t2.transfer(
@@ -831,12 +868,12 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         200.into(),
         memo("collected"),
         vec![],
-        0,
-        0,
+        TransferFlags(0),
+        Terms(0),
     )
     .get()?;
     chain.finish_block();
-    let history = answer(&chain, Some(alice), &history_query(&d.id(T1)));
+    let history = answer(&chain, Some(alice), &history_query(d.id(T1)));
     assert_eq!(
         lines(&history),
         [
@@ -857,7 +894,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         (Some(false), Some(false))
     );
     assert!(
-        answer(&chain, Some(carol), &history_query(&d.id(T1)))["history"].is_null(),
+        answer(&chain, Some(carol), &history_query(d.id(T1)))["history"].is_null(),
         "the forgery's flag does not let the agent in"
     );
 
@@ -866,7 +903,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         .dispute(d.id(T1), memo("where is the rest"), vec![9])
         .get()?;
     chain.finish_block();
-    let t = answer(&chain, Some(carol), &ticket_query(&d.id(T1)))["ticket"].clone();
+    let t = answer(&chain, Some(carol), &ticket_query(d.id(T1)))["ticket"].clone();
     assert_eq!(
         (
             t["full"].as_bool(),
@@ -876,7 +913,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         ),
         (Some(true), Some(true), Some("700"), Some("1"))
     );
-    let history = answer(&chain, Some(carol), &history_query(&d.id(T1)));
+    let history = answer(&chain, Some(carol), &history_query(d.id(T1)));
     assert_eq!(lines(&history).len(), 6);
     assert_eq!(
         lines(&history)[5],
@@ -890,17 +927,17 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         (Some(false), Some(true))
     );
     assert!(
-        answer(&chain, Some(dave), &ticket_query(&d.id(T1)))["ticket"].is_null(),
+        answer(&chain, Some(dave), &ticket_query(d.id(T1)))["ticket"].is_null(),
         "a stranger, disputed or not"
     );
-    assert!(answer(&chain, Some(dave), &history_query(&d.id(T1)))["history"].is_null());
+    assert!(answer(&chain, Some(dave), &history_query(d.id(T1)))["history"].is_null());
 
     // A proposal shows in the ticket and in the history.
     e(alice)
         .propose(d.id(T1), 200.into(), 500.into(), memo("how about"), vec![])
         .get()?;
     chain.finish_block();
-    let t = answer(&chain, Some(bob), &ticket_query(&d.id(T1)))["ticket"].clone();
+    let t = answer(&chain, Some(bob), &ticket_query(d.id(T1)))["ticket"].clone();
     assert_eq!(
         (
             t["proposer"].as_str(),
@@ -910,7 +947,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         (Some("alice"), Some("200"), Some("500"))
     );
     let proposed =
-        answer(&chain, Some(bob), &history_query(&d.id(T1)))["history"]["edges"][6]["node"].clone();
+        answer(&chain, Some(bob), &history_query(d.id(T1)))["history"]["edges"][6]["node"].clone();
     assert_eq!(
         (
             proposed["stepName"].as_str(),
@@ -956,7 +993,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
 
     // THE TICKET'S ROW IS GONE: who reads is decided from its events.
     for (asker, role) in [(alice, "buyer"), (bob, "seller"), (carol, "agent")] {
-        let t = answer(&chain, Some(asker), &ticket_query(&d.id(T1)))["ticket"].clone();
+        let t = answer(&chain, Some(asker), &ticket_query(d.id(T1)))["ticket"].clone();
         assert_eq!(
             (t["open"].as_bool(), t["full"].as_bool(), t["roles"].clone()),
             (Some(false), Some(true), serde_json::json!([role])),
@@ -979,7 +1016,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
             ),
             (Some("0"), Some("0"), Some("500"))
         );
-        let history = answer(&chain, Some(asker), &history_query(&d.id(T1)));
+        let history = answer(&chain, Some(asker), &history_query(d.id(T1)));
         let all = lines(&history);
         assert_eq!(all.len(), 11, "{asker}: {all:?}");
         assert_eq!(
@@ -993,11 +1030,11 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(
         );
         assert_eq!(history["history"]["edges"][10]["node"]["closed"], true);
     }
-    assert!(answer(&chain, Some(dave), &ticket_query(&d.id(T1)))["ticket"].is_null());
-    assert!(answer(&chain, Some(dave), &history_query(&d.id(T1)))["history"].is_null());
+    assert!(answer(&chain, Some(dave), &ticket_query(d.id(T1)))["ticket"].is_null());
+    assert!(answer(&chain, Some(dave), &history_query(d.id(T1)))["history"].is_null());
     assert_eq!(
-        ask(&chain, None, &history_query(&d.id(T1))),
-        ask(&chain, None, &history_query(&d.id(T2)))
+        ask(&chain, None, &history_query(d.id(T1))),
+        ask(&chain, None, &history_query(d.id(T2)))
     );
     // A page of the history.
     let page = answer(&chain, Some(alice), &format!("query {{ history(ticket: \"{t1}\", first: 2) {{ edges {{ cursor node {{ stepName }} }} pageInfo {{ hasNextPage }} }} }}"));
@@ -1019,7 +1056,7 @@ fn a_ticket_never_disputed_stays_closed_to_its_agent_when_it_is_over(
     let e = |who| Wrapper::push_from(&chain, who);
     assert_eq!(d.open(T1, 1000, 0), None);
     #[allow(unused_variables)]
-    let t1 = d.id(T1);
+    let t1 = d.id(T1).to_string();
     // A refund of everything closes the ticket at once; the buyer's money waits in its released row.
     e(bob)
         .refund(d.id(T1), 0.into(), memo("sold out"), vec![])
@@ -1043,7 +1080,7 @@ fn a_ticket_never_disputed_stays_closed_to_its_agent_when_it_is_over(
         )["waiting"],
         serde_json::json!({ "rows": [{ "tokenId": d.token, "ticket": t1, "amount": "1000" }], "more": false })
     );
-    let t = answer(&chain, Some(alice), &ticket_query(&d.id(T1)))["ticket"].clone();
+    let t = answer(&chain, Some(alice), &ticket_query(d.id(T1)))["ticket"].clone();
     assert_eq!(
         (
             t["open"].as_bool(),
@@ -1054,20 +1091,20 @@ fn a_ticket_never_disputed_stays_closed_to_its_agent_when_it_is_over(
         (Some(false), Some(true), Some("0"), Some("1000"))
     );
     assert_eq!(
-        lines(&answer(&chain, Some(bob), &history_query(&d.id(T1)))),
+        lines(&answer(&chain, Some(bob), &history_query(d.id(T1)))),
         [
             line("open", "alice", "1000", "a bicycle"),
             line("refund", "bob", "1000", "sold out")
         ]
     );
     assert_eq!(
-        answer(&chain, Some(bob), &history_query(&d.id(T1)))["history"]["edges"][1]["node"]
+        answer(&chain, Some(bob), &history_query(d.id(T1)))["history"]["edges"][1]["node"]
             ["closed"],
         true
     );
 
     // Its agent: that it was the agent, and nothing else, ever.
-    let t = answer(&chain, Some(carol), &ticket_query(&d.id(T1)))["ticket"].clone();
+    let t = answer(&chain, Some(carol), &ticket_query(d.id(T1)))["ticket"].clone();
     assert_eq!(
         (t["open"].as_bool(), t["full"].as_bool(), t["roles"].clone()),
         (Some(false), Some(false), serde_json::json!(["agent"]))
@@ -1076,7 +1113,122 @@ fn a_ticket_never_disputed_stays_closed_to_its_agent_when_it_is_over(
         t["held"].is_null() && t["releasedToBuyer"].is_null() && t["disputed"].is_null(),
         "{t}"
     );
-    assert!(answer(&chain, Some(carol), &history_query(&d.id(T1)))["history"].is_null());
-    assert!(answer(&chain, Some(dave), &ticket_query(&d.id(T1)))["ticket"].is_null());
+    assert!(answer(&chain, Some(carol), &history_query(d.id(T1)))["history"].is_null());
+    assert!(answer(&chain, Some(dave), &ticket_query(d.id(T1)))["ticket"].is_null());
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Escrow"))]
+fn two_buyers_with_one_seller_and_one_seed_get_two_numbers_and_each_finds_its_own(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    // (Two openings in ONE block are held natively, in `escrow-core`: on
+    // this tester every pushed transaction is a block of its own. What is
+    // held here is the chain's half: the count's row, the display index
+    // by creator and seed, the action's answer and the query `opened`.)
+    let d = setup(&chain)?;
+    let (alice, bob, carol, dave) = (d.buyer, d.seller, d.agent, account!("dave"));
+    let e = |who| Wrapper::push_from(&chain, who);
+    const SEED: u32 = 7;
+    let funding = |buyer: AccountNumber| Address {
+        trustee: buyer,
+        beneficiary: ESCROW,
+        kind: Kind(KIND_FUNDING),
+        tag: Tag(u64::from(SEED)),
+    };
+    // THE BUYER FUNDS UNDER ITS SEED, THEN OPENS; the number is the answer.
+    let open = |buyer: AccountNumber, amount: u64| -> Result<u64, psibase::Error> {
+        tokens::Wrapper::push_from(&chain, buyer)
+            .transfer(
+                d.token,
+                Address::own(buyer),
+                funding(buyer),
+                amount.into(),
+                memo("set aside"),
+                vec![],
+                TransferFlags(0),
+                Terms(0),
+            )
+            .get()?;
+        e(buyer)
+            .open(
+                SEED,
+                carol,
+                bob,
+                d.token,
+                amount.into(),
+                0,
+                memo(""),
+                vec![],
+            )
+            .get()
+    };
+    assert_eq!(d.count(), 0);
+    let hers = open(alice, 1000)?;
+    let his = open(dave, 300)?;
+    assert!(hers != 0 && his != 0 && hers != his, "{hers} {his}");
+    assert_eq!(d.count(), his.max(hers));
+    // Two HELD addresses of the one seller, each with its own deal's funds.
+    let held = |id: u64| Address {
+        trustee: ESCROW,
+        beneficiary: bob,
+        kind: Kind(KIND_HELD),
+        tag: Tag(id),
+    };
+    assert_ne!(held(hers), held(his));
+    assert_eq!((d.at(bob, held(hers)), d.at(bob, held(his))), (1000, 300));
+    assert_eq!(
+        (d.at(alice, funding(alice)), d.at(dave, funding(dave))),
+        (0, 0)
+    );
+    // The rows: who created each, and under what seed.
+    let rows = d.tickets();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.id, r.buyer, r.seed))
+            .collect::<Vec<_>>(),
+        vec![(hers, alice, SEED), (his, dave, SEED)]
+    );
+    // EACH FINDS ITS OWN by its account and the seed.
+    assert_eq!(d.by_seed(alice, SEED), vec![hers]);
+    assert_eq!(d.by_seed(dave, SEED), vec![his]);
+    assert!(d.by_seed(bob, SEED).is_empty() && d.by_seed(alice, SEED + 1).is_empty());
+    chain.finish_block();
+    let opened = |user: &str| {
+        format!(
+            "query {{ opened(user: \"{user}\", seed: {SEED}) {{ id buyer seller seed held }} }}"
+        )
+    };
+    let found = answer(&chain, Some(alice), &opened("alice"));
+    assert_eq!(
+        found["opened"],
+        serde_json::json!([{ "id": hers.to_string(), "buyer": "alice", "seller": "bob", "seed": SEED, "held": "1000" }])
+    );
+    let found = answer(&chain, Some(dave), &opened("dave"));
+    assert_eq!(
+        found["opened"],
+        serde_json::json!([{ "id": his.to_string(), "buyer": "dave", "seller": "bob", "seed": SEED, "held": "300" }])
+    );
+    // Nobody asks for another account's, and the seller has none of its own.
+    assert!(ask(&chain, Some(dave), &opened("alice"))
+        .get("errors")
+        .is_some());
+    assert!(ask(&chain, None, &opened("alice")).get("errors").is_some());
+    assert_eq!(
+        answer(&chain, Some(bob), &opened("bob"))["opened"],
+        serde_json::json!([])
+    );
+    // A step of one is no step of the other.
+    assert!(err(e(alice).release(his, 0.into(), memo(""), vec![])).contains("only the buyer"));
+    e(bob).refund(hers, 0.into(), memo(""), vec![]).get()?;
+    assert_eq!((d.at(bob, held(hers)), d.at(bob, held(his))), (0, 300));
+    // A NUMBER IS NOT GIVEN AGAIN: alice's ticket is gone (and its index
+    // entry with it); her next opening under the same seed has a new one.
+    assert_eq!(d.tickets().len(), 1);
+    assert!(d.by_seed(alice, SEED).is_empty());
+    let next = open(alice, 10)?;
+    assert!(next != hers && next != his && next != 0, "{next}");
+    assert_eq!(d.by_seed(alice, SEED), vec![next]);
+    assert_eq!(d.count(), next);
     Ok(())
 }

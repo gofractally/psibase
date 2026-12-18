@@ -15,8 +15,8 @@ describe("an action's arguments, read with the schema its service publishes", ()
             shown: true,
             arguments: [
                 { name: "token_id", value: "1" },
-                { name: "from", value: 'trustee: alice, beneficiary: alice, kind: 0, tag: ""' },
-                { name: "to", value: 'trustee: bob, beneficiary: bob, kind: 0, tag: ""' },
+                { name: "from", value: 'trustee: alice, beneficiary: alice, kind: 0, tag: 0' },
+                { name: "to", value: 'trustee: bob, beneficiary: bob, kind: 0, tag: 0' },
                 { name: "amount", value: "18446744073709551615" },
                 { name: "memo", value: "rent for December" },
                 { name: "data", value: "18 bytes: 00112233445566778899aabbccddeeff…" },
@@ -42,6 +42,61 @@ describe("an action's arguments, read with the schema its service publishes", ()
         expect(readArguments(published, "transfer", "xyz")).toEqual({ shown: false, why: "The arguments are not bytes written as hex." });
         const noSchema = readArguments({ state: "published", text: "<html>not found</html>" }, "transfer", TRANSFER);
         expect(!noSchema.shown && noSchema.why).toMatch(/^The service's schema could not be read: /);
+    });
+});
+
+// A token's name and an icon's content id are shown as their texts, as the node and the supervisor write
+// them (Supervisor/ui/src/host/pql.test.ts holds the same record, bytes and texts; so do the Rust and C++
+// tests named there). NAMED is the schema Rust derives for `Named { issuer: AccountNumber, name:
+// TokenName, icon: ContentId }`.
+describe("the chain's leaf types among an action's arguments", () => {
+    const NAMED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Named","type":{"value":{"Object":{"members":[{"name":"issuer","type":{"value":{"Type":{"type":"AccountNumber"}}},"attributes":[]},{"name":"name","type":{"value":{"Type":{"type":"TokenName"}}},"attributes":[]},{"name":"icon","type":{"value":{"Type":{"type":"ContentId"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"AccountNumber","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"AccountNumber"}}},"attributes":[]},{"name":"@2","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"TokenName","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"TokenName"}}},"attributes":[]},{"name":"ContentId","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"bytes","type":{"value":{"Type":{"type":"@5"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"ContentId"}}},"attributes":[]},{"name":"@5","type":{"value":{"Custom":{"type":{"value":{"Array":{"type":{"value":{"Type":{"type":"@6"}}},"len":36}}},"id":"hex"}}},"attributes":[]},{"name":"@6","type":{"value":{"Int":{"bits":8,"isSigned":false}}},"attributes":[]}],"ir_version":1}';
+    const HANDLE = "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const ICON = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+    const named: PublishedSchema = { state: "published", text: `{"types":${NAMED},"actions":{"show":{"params":{"value":{"Type":{"type":"Named"}}}}}}` };
+    it("a token's name is its text, and a content id is its text", () => {
+        expect(readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${HANDLE}`)).toEqual({
+            shown: true,
+            arguments: [
+                { name: "issuer", value: "mybank" },
+                { name: "name", value: "usd-savings" },
+                { name: "icon", value: ICON },
+            ],
+        });
+    });
+    it("bytes that are no content id are shown in hex", () => {
+        const other = `02${HANDLE.slice(2)}`;
+        const read = readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${other}`);
+        expect(read.shown && read.arguments[2]).toEqual({ name: "icon", value: other });
+    });
+});
+
+// The token ledger's numbers are shown with every digit (the same record, bytes and texts as
+// Supervisor/ui/src/host/pql.test.ts and the Rust and C++ tests named there). SUMS is the schema Rust
+// derives for `Sums { amount: Amount, volume: Volume, tag: Tag }`.
+describe("the token ledger's numbers among an action's arguments", () => {
+    const SUMS =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Sums","type":{"value":{"Object":{"members":[{"name":"amount","type":{"value":{"Type":{"type":"Amount"}}},"attributes":[]},{"name":"volume","type":{"value":{"Type":{"type":"Volume"}}},"attributes":[]},{"name":"tag","type":{"value":{"Type":{"type":"Tag"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Amount","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Amount"}}},"attributes":[]},{"name":"Volume","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":128,"isSigned":false}}},"id":"Volume"}}},"attributes":[]},{"name":"Tag","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Tag"}}},"attributes":[]}],"ir_version":1}';
+    const sums: PublishedSchema = { state: "published", text: `{"types":${SUMS},"actions":{"show":{"params":{"value":{"Type":{"type":"Sums"}}}}}}` };
+    it("an amount, a volume and a tag are their decimal digits, none lost", () => {
+        expect(readArguments(sums, "show", `20${"ff".repeat(8)}${"ff".repeat(16)}${"00".repeat(8)}`)).toEqual({
+            shown: true,
+            arguments: [
+                { name: "amount", value: "18446744073709551615" },
+                { name: "volume", value: "340282366920938463463374607431768211455" },
+                { name: "tag", value: "0" },
+            ],
+        });
+        // 2^53 + 1, the first number a float does not hold.
+        expect(readArguments(sums, "show", "20393000000000000001000000000020000000000000000000" + "0700000000000000")).toEqual({
+            shown: true,
+            arguments: [
+                { name: "amount", value: "12345" },
+                { name: "volume", value: "9007199254740993" },
+                { name: "tag", value: "7" },
+            ],
+        });
     });
 });
 
