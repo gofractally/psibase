@@ -32,6 +32,18 @@ These are internal design principles for the Psibase development team. Third-par
 
 *To be filled in.*
 
+## MISC
+
+- Auth-service ownership: Each account's auth service plugin owns session import-credential and session login-claim; the host does not verify keys or construct claims itself.
+- Host-only session endpoints: Auth-service session functions enforce that the sender is host in code and declare it in WIT.
+
+## Security Guidance
+
+- Infrastructure plugins must control who can call them themselves.
+- They do that via whitelist and caller checking.
+- Privileged entry points — admin, login, resume, and token minting — enforce named caller allowlists via check_caller and document allowed callers in WIT.
+- Client plugins enforce their own caller checks and allowlists using the broker-stamped immediate caller and originating app identities, backed by central broker-enforced invariants in the supervisor (such as restricting each view to its own app's plugin) and plugin-owned standing permission tables.
+
 # Third-Party Developers
 
 This section is for external developers cloning the model repo.
