@@ -125,7 +125,7 @@ fn process_mod(
     let mut pre_action_info: PreAction = PreAction::default();
 
     let mut psio_event_reexports = Vec::new();
-    let mut psio_action_idents = None;
+    let psio_action_idents;
     if let Some((_, items)) = &mut impl_mod.content {
         let mut action_fns: Vec<usize> = Vec::new();
         let mut non_action_fns: Vec<usize> = Vec::new();
