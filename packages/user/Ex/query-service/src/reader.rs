@@ -15,7 +15,7 @@ const EX: AccountNumber = ex::Wrapper::SERVICE;
 #[derive(Default)]
 pub struct Reader {
     config: Option<ConfigRow>,
-    heads: BTreeMap<(u32, u8, u32), LevelRow>,
+    heads: BTreeMap<(u32, u8, u32), Option<LevelRow>>,
     /// A generation written, or removed (`None`).
     gens: BTreeMap<(u32, u8, u32, u32), Option<GenRow>>,
     /// A level put in the book (true) or taken out of it.
@@ -73,12 +73,15 @@ impl World for Reader {
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow> {
         if let Some(h) = self.heads.get(&(market, side, rank)) {
-            return Some(h.clone());
+            return h.clone();
         }
         LevelTable::with_service(EX).get_index_pk().get(&(market, side, rank))
     }
     fn put_head(&mut self, h: &LevelRow) {
-        self.heads.insert((h.market, h.side, h.rank), h.clone());
+        self.heads.insert((h.market, h.side, h.rank), Some(h.clone()));
+    }
+    fn del_head(&mut self, market: u32, side: u8, rank: u32) {
+        self.heads.insert((market, side, rank), None);
     }
     fn gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<GenRow> {
         if let Some(row) = self.gens.get(&(market, side, rank, g)) {

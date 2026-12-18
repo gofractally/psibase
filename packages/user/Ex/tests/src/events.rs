@@ -33,7 +33,7 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
             }
             ui::TRADED => {
                 let e: ui::Traded = psio::from_pssz(data).unwrap();
-                ("traded", vec![json!(e.market), json!(e.side), s(e.base), s(e.quote), s(e.fee), s(e.poolBase), json!(e.levels), json!(e.time), s(e.seq)])
+                ("traded", vec![json!(e.market), json!(e.side), s(e.base), s(e.quote), s(e.fee), s(e.poolBase), json!(e.levels), json!({ "m": e.px.m, "x": e.px.x }), json!(e.time), s(e.seq)])
             }
             ui::ORDER_CHANGED => {
                 let e: ui::OrderChanged = psio::from_pssz(data).unwrap();

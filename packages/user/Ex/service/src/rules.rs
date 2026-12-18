@@ -111,7 +111,7 @@ pub enum Event {
     /// With the block's time (list 11).
     PoolChanged(PoolRow, u32),
     LevelChanged(GenRow),
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32, seq: u64 },
+    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: crate::Px, time: u32, seq: u64 },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
     /// The balance SPOT(account) of a token holds now.
@@ -144,6 +144,7 @@ pub trait World {
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow>;
     fn put_head(&mut self, h: &LevelRow);
+    fn del_head(&mut self, market: u32, side: u8, rank: u32);
     fn gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<GenRow>;
     fn put_gen(&mut self, g: &GenRow);
     fn del_gen(&mut self, g: &GenRow);
@@ -178,7 +179,7 @@ pub trait World {
 fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
     crate::index::Record {
         kind: crate::index::POOL,
-        priced: false,
+        px: crate::Px::default(),
         market: p.id,
         side: 0,
         traded_base: 0,
@@ -357,7 +358,7 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     w.mint(share_token, shares);
     pay_person(w, share_token, &Address::own(ex), sender, shares, &leg);
     let m = MarketRow { id, base, quote, bp, fee_ppm, share_token, lo: base.min(quote), hi: base.max(quote) };
-    let p = PoolRow { id, x: base_amount, y: quote_amount, fx: 0, fy: 0, t: shares, unclaimed_base: 0, unclaimed_quote: 0 };
+    let p = PoolRow { id, x: base_amount, y: quote_amount, fx: 0, fy: 0, t: shares, unclaimed_base: 0, unclaimed_quote: 0, next_g: 0 };
     w.put_market(&m);
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
@@ -384,6 +385,8 @@ pub struct Legs {
     pub levels: u32,
     pub passed: u32,
     pub left: u64,
+    /// The level of the final fill; none when the pool made it (list 13).
+    pub last_level: Option<Price>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -573,6 +576,8 @@ impl<'a, W: World> Act<'a, W> {
             self.paid_touched = true;
         }
         self.w.del_gen(g);
+        // A swept generation always says so (list 13): R 0, S 0, closed.
+        self.note(&GenRow { open: false, r: 0, r0: 0, s: 0, ..g.clone() });
         Ok(())
     }
 
@@ -582,7 +587,7 @@ impl<'a, W: World> Act<'a, W> {
         g.open = false;
         g.r0 = g.r;
         self.w.book_del(g.market, g.side, g.rank);
-        self.w.put_head(&LevelRow { market: g.market, side: g.side, rank: g.rank, g: g.g, open: false });
+        self.w.del_head(g.market, g.side, g.rank);
         self.note(&g);
         if g.n == 0 {
             self.sweep(&g)
@@ -601,15 +606,13 @@ impl<'a, W: World> Act<'a, W> {
             // pot, its row is removed, and the next order at the level
             // starts a new generation. One event: R = 0, S = 0, closed.
             self.w.book_del(g.market, g.side, g.rank);
-            self.w.put_head(&LevelRow { market: g.market, side: g.side, rank: g.rank, g: g.g, open: false });
-            self.note(&GenRow { open: false, r: 0, r0: 0, s: 0, ..g.clone() });
+            self.w.del_head(g.market, g.side, g.rank);
             self.sweep(&g)
         } else if g.open {
             self.note(&g);
             self.w.put_gen(&g);
             Ok(())
         } else if g.n == 0 {
-            // Swept: no event (the generation is gone; `live.md` 3).
             self.sweep(&g)
         } else {
             // A closed generation an order left: its frozen figures again.
@@ -657,14 +660,13 @@ impl<'a, W: World> Act<'a, W> {
         for (o, open) in core::mem::take(&mut self.orders) {
             self.w.emit(Event::OrderChanged(o, open));
         }
-        if let Some(Event::Traded { market, side, base, quote, fee, pool_base, levels, time, .. }) = self.tape.take() {
+        if let Some(Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, .. }) = self.tape.take() {
             let seq = self.w.next_seq();
-            self.w.emit(Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq });
+            self.w.emit(Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq });
             // One record for the index service: the trade, and the pool as
             // the action left it.
             if !self.dry {
-                let priced = math::prints(base, quote, self.m.bp);
-                let r = crate::index::Record { kind: crate::index::TRADED, priced, side, traded_base: base, traded_quote: quote, fee, pool_base, levels, seq, ..pool_record(&self.p, time) };
+                let r = crate::index::Record { kind: crate::index::TRADED, px, side, traded_base: base, traded_quote: quote, fee, pool_base, levels, seq, ..pool_record(&self.p, time) };
                 self.w.index(r);
             }
         } else if pool_changed && !self.dry {
@@ -775,6 +777,7 @@ impl<'a, W: World> Act<'a, W> {
                         self.p.y = add(y, dy)?;
                         self.p.fy = add(self.p.fy, fee)?;
                         l.pool_base += dx;
+                        l.last_level = None;
                         l.pool_quote = add(l.pool_quote, dy)?;
                         l.quote = add(l.quote, dy)?;
                         l.fee = add(l.fee, fee)?;
@@ -792,6 +795,7 @@ impl<'a, W: World> Act<'a, W> {
                         self.p.y -= dy;
                         self.p.fx = add(self.p.fx, fee)?;
                         l.pool_base += dx;
+                        l.last_level = None;
                         l.pool_quote += dy;
                         l.quote = add(l.quote, dy)?;
                         l.fee = add(l.fee, fee)?;
@@ -835,6 +839,7 @@ impl<'a, W: World> Act<'a, W> {
                 l.left -= d;
             }
             l.levels += 1;
+            l.last_level = Some(p);
         }
         l.base = amount - l.left;
         Ok(l)
@@ -882,7 +887,9 @@ impl<'a, W: World> Act<'a, W> {
 
     fn traded(&mut self, side: u8, l: &Legs) {
         if l.base != 0 {
-            self.tape = Some(Event::Traded { market: self.id(), side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.now, seq: 0 });
+            // The price reached: the final fill's level, or the pool after the trade.
+            let px = l.last_level.map_or(math::px_of_pool(self.p.x, self.p.y), math::px_of_grid);
+            self.tape = Some(Event::Traded { market: self.id(), side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, px, time: self.now, seq: 0 });
         }
     }
 
@@ -923,19 +930,18 @@ impl<'a, W: World> Act<'a, W> {
         let fresh = |g: u32| GenRow { market: self.m.id, side, rank, g, open: true, r: 0, r0: 0, s: 0, acc: 0, due: 0, n: 0 };
         let mut stale = None;
         let gen = match self.w.head(self.id(), side, rank) {
-            Some(h) if h.open => {
+            Some(h) => {
                 let g = self.w.gen(self.id(), side, rank, h.g).ok_or("fault: book")?;
                 if g.s > g.r as u128 * math::SHARE_RATIO {
                     // Nearly empty (TS A4): closed as it is, and a new one opened.
-                    let next = fresh(g.g + 1);
                     stale = Some(g);
-                    next
+                    fresh(self.p.next_g)
                 } else {
                     g
                 }
             }
-            Some(h) => fresh(h.g + 1),
-            None => fresh(0),
+            // List 13: the market's counter; `rest` takes the number.
+            None => fresh(self.p.next_g),
         };
         let shares = if gen.s == 0 { offered as u128 } else { math::shares_for(offered, gen.r, gen.s).ok_or(OVERFLOW)? };
         if shares == 0 {
@@ -957,6 +963,10 @@ impl<'a, W: World> Act<'a, W> {
         c.next_order += 1;
         self.w.put_config(&c);
         let mut g = r.gen;
+        if g.n == 0 {
+            // A new generation: its number is used, never again (list 13).
+            self.p.next_g = g.g + 1;
+        }
         let rank = r.price.rank();
         let order = OrderRow {
             id,
@@ -1130,6 +1140,7 @@ impl<'a, W: World> Act<'a, W> {
         let mut fees = 0u64;
         // The base the conversion's pool legs moved.
         let mut pool_base = 0u64;
+        let mut last_level: Option<Price> = None;
         let mut deliveries: Vec<(u32, u64)> = Vec::new();
         let (mut levels, mut passed) = (0u32, 0u32);
         let rows = |p: &PoolRow| (p.x as u128 + p.fx as u128, p.y as u128 + p.fy as u128);
@@ -1193,6 +1204,7 @@ impl<'a, W: World> Act<'a, W> {
                             pool_in += dx as u128 + f as u128;
                             pool_out += dy as u128;
                             pool_base = add(pool_base, dx)?;
+                            last_level = None;
                             out.sold.0 = add(out.sold.0, dx)?;
                             out.bought.1 = add(out.bought.1, dy)?;
                             fees = add(fees, f)?;
@@ -1227,6 +1239,7 @@ impl<'a, W: World> Act<'a, W> {
                             pool_out += dx as u128;
                             out.sold.1 = add(out.sold.1, dy)?;
                             pool_base = add(pool_base, dx)?;
+                            last_level = None;
                             out.bought.0 = add(out.bought.0, dx)?;
                             fees = add(fees, f)?;
                         }
@@ -1266,6 +1279,7 @@ impl<'a, W: World> Act<'a, W> {
                     out.bought.1 = add(out.bought.1, q)?;
                     fees = add(fees, f)?;
                     levels += 1;
+                    last_level = Some(p);
                     if d < most {
                         break;
                     }
@@ -1296,6 +1310,7 @@ impl<'a, W: World> Act<'a, W> {
                     out.bought.0 = add(out.bought.0, d)?;
                     fees = add(fees, f)?;
                     levels += 1;
+                    last_level = Some(p);
                     if d < most {
                         break;
                     }
@@ -1336,7 +1351,9 @@ impl<'a, W: World> Act<'a, W> {
         let (traded_base, traded_quote) = (out.sold.0.max(out.bought.0), out.sold.1.max(out.bought.1));
         if traded_base != 0 {
             let side = if out.bought.0 != 0 { math::BUY } else { 1 };
-            self.tape = Some(Event::Traded { market: self.id(), side, base: traded_base, quote: traded_quote, fee: fees, pool_base, levels, time: self.now, seq: 0 });
+            // The pool as the conversion left it, before the entry itself.
+            let px = last_level.map_or(math::px_of_pool(x, y), math::px_of_grid);
+            self.tape = Some(Event::Traded { market: self.id(), side, base: traded_base, quote: traded_quote, fee: fees, pool_base, levels, px, time: self.now, seq: 0 });
         }
         if self.dry {
             return Ok(out);
@@ -1551,6 +1568,7 @@ mod tests {
         fn spot_touched(&mut self) -> Vec<u32> { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
         fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
+        fn del_head(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
         fn gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<GenRow> { unimplemented!() }
         fn put_gen(&mut self, _: &GenRow) { unimplemented!() }
         fn del_gen(&mut self, _: &GenRow) { unimplemented!() }

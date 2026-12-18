@@ -22,14 +22,20 @@ fn public(b: &Bench, body: &str) -> Value {
 }
 
 const TRADE: &str = "seq side base quote fee poolBase levels time";
-const CANDLE: &str = "start open { quote base } high { quote base } low { quote base } close { quote base } base quote trades";
+const CANDLE: &str = "start open { m x } high { m x } low { m x } close { m x } base quote trades";
 const POINT: &str = "start base quote shares feeBase feeQuote";
 
-fn r(quote: u64, base: u64) -> Value {
-    json!({ "quote": quote, "base": base })
+/// The price a trade's event says it reached.
+fn px(t: &Done) -> Value {
+    t.ok().events.iter().find(|e| e["name"] == "traded").expect("a trade")["fields"][7].clone()
 }
 
-/// Three trades in two minutes of one day and a fourth the day after:
+/// Whether the price `a` is over `b` (list 14: by x, then m).
+fn over(a: &Value, b: &Value) -> bool {
+    (a["x"].as_i64(), a["m"].as_u64()) > (b["x"].as_i64(), b["m"].as_u64())
+}
+
+/// Three trades in two minutes of one day and three the day after:
 /// the tape, the candles of a minute and of a day, the pool's points with
 /// the fees of each token, `last`, `prevClose`, `day`, `indexBlock`.
 #[psibase::test_case(packages("Tokens", "Ex"))]
@@ -40,7 +46,7 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
 
     // No trade yet: nothing on the tape, and the pool's first point.
-    let p = public(&b, &format!("market(id: {market}) {{ last {{ quote base }} prevClose {{ quote base }} day {{ start }} }} trades(market: {market}) {{ seq }} candles(market: {market}, interval: M1) {{ start }} poolPoints(market: {market}, interval: M1) {{ {POINT} }}"));
+    let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start }} }} trades(market: {market}) {{ seq }} candles(market: {market}, interval: M1) {{ start }} poolPoints(market: {market}, interval: M1) {{ {POINT} }}"));
     assert_eq!(p["market"], json!({ "last": null, "prevClose": null, "day": null }));
     assert_eq!((&p["trades"], &p["candles"]), (&json!([]), &json!([])));
     assert_eq!(p["poolPoints"], json!([{ "start": d - 120, "base": 1_000_000_000u64, "quote": 100_000_000_000u64, "shares": b.pool(market).t, "feeBase": 0, "feeQuote": 0 }]));
@@ -54,12 +60,11 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     let t3 = b.take(bob, market, 0, 0, 500_000, ratio(801, 8), 0); // a buy
     let block3 = b.block() - 1;
     let pool3 = b.pool(market);
-    let px = |t: &Done| r(t.u64("quote"), t.u64("base"));
     for t in [&t1, &t2, &t3] {
         assert!(t.u64("base") > 0 && t.u64("fee") > 0);
     }
 
-    let p = public(&b, &format!("indexBlock market(id: {market}) {{ last {{ quote base }} prevClose {{ quote base }} day {{ {CANDLE} }} }} trades(market: {market}) {{ {TRADE} }} m1: candles(market: {market}, interval: M1) {{ {CANDLE} }} closed: candles(market: {market}, interval: M1, before: {}) {{ start trades }} d1: candles(market: {market}, interval: D1) {{ {CANDLE} }} poolPoints(market: {market}, interval: M1, last: 2) {{ {POINT} }} before: poolPoints(market: {market}, interval: M1, before: {}) {{ start }}", d + 60, d + 60));
+    let p = public(&b, &format!("indexBlock market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ {CANDLE} }} }} trades(market: {market}) {{ {TRADE} }} m1: candles(market: {market}, interval: M1) {{ {CANDLE} }} closed: candles(market: {market}, interval: M1, before: {}) {{ start trades }} d1: candles(market: {market}, interval: D1) {{ {CANDLE} }} poolPoints(market: {market}, interval: M1, last: 2) {{ {POINT} }} before: poolPoints(market: {market}, interval: M1, before: {}) {{ start }}", d + 60, d + 60));
     assert_eq!(p["indexBlock"], block3);
     let tape = p["trades"].as_array().unwrap();
     let seq = |i: usize| tape[i]["seq"].as_u64().unwrap();
@@ -76,9 +81,12 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     let next = json!({ "start": d + 60, "open": px(&t3), "high": px(&t3), "low": px(&t3), "close": px(&t3), "base": t3.u64("base"), "quote": t3.u64("quote"), "trades": 1 });
     assert_eq!(p["m1"], json!([next, minute]));
     assert_eq!(p["closed"], json!([{ "start": d, "trades": 2 }]));
-    // The third trade, a small buy after the sell, is the cheapest of the day.
-    assert!((t3.u64("quote") as u128) * (t2.u64("base") as u128) < (t2.u64("quote") as u128) * (t3.u64("base") as u128));
-    let day = json!({ "start": d, "open": px(&t1), "high": px(&t1), "low": px(&t3), "close": px(&t3), "base": t1.u64("base") + t2.u64("base") + t3.u64("base"), "quote": t1.u64("quote") + t2.u64("quote") + t3.u64("quote"), "trades": 3 });
+    // Each price is the pool's after its trade: the buy raised it, the
+    // sell took it under where it began, the small buy part of the way back.
+    let p3 = crate::math::px_of_pool(pool3.x, pool3.y);
+    assert_eq!(px(&t3), json!({ "m": p3.m, "x": p3.x }));
+    assert!(over(&px(&t1), &px(&t3)) && over(&px(&t3), &px(&t2)));
+    let day = json!({ "start": d, "open": px(&t1), "high": px(&t1), "low": px(&t2), "close": px(&t3), "base": t1.u64("base") + t2.u64("base") + t3.u64("base"), "quote": t1.u64("quote") + t2.u64("quote") + t3.u64("quote"), "trades": 3 });
     assert_eq!(p["d1"], json!([day]));
     assert_eq!(p["market"], json!({ "last": px(&t3), "prevClose": null, "day": day }));
 
@@ -105,23 +113,26 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
 
     // The day after, before a trade: yesterday's last trade is the close, and no candle of today.
     at(&b, d + DAY + 5);
-    let p = public(&b, &format!("market(id: {market}) {{ last {{ quote base }} prevClose {{ quote base }} day {{ start }} }}"));
+    let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start }} }}"));
     assert_eq!(p["market"], json!({ "last": px(&t3), "prevClose": px(&t3), "day": null }));
     let t4 = b.take(bob, market, 0, 1, 700_000, ratio(799, 8), 0);
-    let p = public(&b, &format!("market(id: {market}) {{ last {{ quote base }} prevClose {{ quote base }} day {{ start trades open {{ quote base }} }} }}"));
+    let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start trades open {{ m x }} }} }}"));
     assert_eq!(p["market"], json!({ "last": px(&t4), "prevClose": px(&t3), "day": { "start": d + DAY, "trades": 1, "open": px(&t4) } }));
     // A buy after the day's opening sell is the day's high, and the sell stays its low.
     let t5 = b.take(bob, market, 0, 0, 800_000, ratio(801, 8), 0);
-    let p = public(&b, &format!("market(id: {market}) {{ day {{ trades open {{ quote base }} high {{ quote base }} low {{ quote base }} close {{ quote base }} }} }}"));
+    let p = public(&b, &format!("market(id: {market}) {{ day {{ trades open {{ m x }} high {{ m x }} low {{ m x }} close {{ m x }} }} }}"));
     assert_eq!(p["market"]["day"], json!({ "trades": 2, "open": px(&t4), "high": px(&t5), "low": px(&t4), "close": px(&t5) }));
-    // A take of one atom is on the tape and in the volume, and says no
-    // price (list 12): the day's close and the last price stay.
+    // A take of one atom says the price the pool reached, like any other
+    // (list 13): no rounding of its own amounts is in it.
     let t6 = b.take(bob, market, 0, 0, 1, ratio(900, 8), 0);
     assert_eq!(t6.u64("base"), 1);
-    assert_ne!(px(&t6), px(&t5));
-    let p = public(&b, &format!("market(id: {market}) {{ last {{ quote base }} day {{ trades base high {{ quote base }} low {{ quote base }} close {{ quote base }} }} }} trades(market: {market}, last: 1) {{ base quote }}"));
-    assert_eq!(p["trades"], json!([{ "base": 1, "quote": t6.u64("quote") }]));
-    assert_eq!(p["market"], json!({ "last": px(&t5), "day": { "trades": 3, "base": t4.u64("base") + t5.u64("base") + 1, "high": px(&t5), "low": px(&t4), "close": px(&t5) } }));
+    let pool6 = b.pool(market);
+    let p6 = crate::math::px_of_pool(pool6.x, pool6.y);
+    assert_eq!(px(&t6), json!({ "m": p6.m, "x": p6.x }));
+    assert!(over(&px(&t6), &px(&t5)) && p6.x == px(&t5)["x"] && (p6.m as u64) < px(&t5)["m"].as_u64().unwrap() + 100);
+    let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} day {{ trades base high {{ m x }} low {{ m x }} close {{ m x }} }} }} trades(market: {market}, last: 1) {{ base quote px {{ m x }} }}"));
+    assert_eq!(p["trades"], json!([{ "base": 1, "quote": t6.u64("quote"), "px": px(&t6) }]));
+    assert_eq!(p["market"], json!({ "last": px(&t6), "day": { "trades": 3, "base": t4.u64("base") + t5.u64("base") + 1, "high": px(&t6), "low": px(&t4), "close": px(&t6) } }));
     b.sound();
     Ok(())
 }

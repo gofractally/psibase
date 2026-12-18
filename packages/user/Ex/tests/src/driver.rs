@@ -316,13 +316,13 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                     }
                 }
                 if e["name"] == "traded" {
-                    let t = &mut e["fields"][7];
+                    let t = &mut e["fields"][8];
                     if num(t) == block_time as u64 {
                         *t = json!(time);
                     }
                     // `seq`: this step's block, and the trade's number in it.
                     // A vector writes the block as the step's number plus one.
-                    let q = &mut e["fields"][8];
+                    let q = &mut e["fields"][9];
                     let seq = num(q);
                     if seq >> 32 == block as u64 {
                         *q = json!(((i as u64 + 1) << 32 | (seq & 0xffff_ffff)).to_string());

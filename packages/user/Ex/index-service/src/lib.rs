@@ -44,6 +44,7 @@ pub const DAY: u32 = 86400;
 
 #[psibase::service_tables]
 pub mod tables {
+    use ex::Px;
     use serde::{Deserialize, Serialize};
 
     /// A trade of the tape.
@@ -58,6 +59,7 @@ pub mod tables {
         pub fee: u64,
         pub pool_base: u64,
         pub levels: u32,
+        pub px: Px,
         pub time: u32,
     }
     impl TradeRow {
@@ -67,22 +69,18 @@ pub mod tables {
         }
     }
 
-    /// A candle: open, high, low, close as the (quote, base) of the trade
-    /// that set each.
+    /// A candle: open, high, low, close as the price reached (`px`) of the
+    /// trade that set each.
     #[table(name = "CandleTable", index = 1)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
     pub struct CandleRow {
         pub market: u32,
         pub interval: u32,
         pub start: u32,
-        pub open_quote: u64,
-        pub open_base: u64,
-        pub high_quote: u64,
-        pub high_base: u64,
-        pub low_quote: u64,
-        pub low_base: u64,
-        pub close_quote: u64,
-        pub close_base: u64,
+        pub open: Px,
+        pub high: Px,
+        pub low: Px,
+        pub close: Px,
         pub base: u64,
         pub quote: u64,
         pub trades: u32,
@@ -126,13 +124,11 @@ pub mod tables {
         pub trades: u32,
         pub candles: Vec<u32>,
         pub points: Vec<u32>,
-        /// The newest trade's (quote, base) and time; time 0: no trade yet.
-        pub last_quote: u64,
-        pub last_base: u64,
+        /// The newest trade's `px` and time; time 0: no trade yet.
+        pub last: Px,
         pub last_time: u32,
-        /// The last trade before the day of `last_time`; base 0: none.
-        pub prev_quote: u64,
-        pub prev_base: u64,
+        /// The last trade's `px` before the day of `last_time`; m 0: none.
+        pub prev: Px,
     }
 
     /// The last block a record of which was indexed.
@@ -147,9 +143,10 @@ pub mod tables {
     }
 }
 
-/// `a / b > c / d` for prices as (quote, base) pairs, exactly.
-pub fn higher(a: (u64, u64), b: (u64, u64)) -> bool {
-    (a.0 as u128) * (b.1 as u128) > (b.0 as u128) * (a.1 as u128)
+/// Whether the price `a` is over `b`: by `x`, then `m` (list 14: a `Px`
+/// is normalised, so this is exact).
+pub fn higher(a: ex::Px, b: ex::Px) -> bool {
+    (a.x, a.m) > (b.x, b.m)
 }
 
 #[psibase::service(name = "ex+2", tables = "tables")]
@@ -181,7 +178,7 @@ pub mod service {
         if r.kind == TRADED {
             // The tape: the newest TRADES_KEPT.
             let trades = TradeTable::new();
-            trades.put(&TradeRow { market: r.market, seq: r.seq, side: r.side, base: r.traded_base, quote: r.traded_quote, fee: r.fee, pool_base: r.pool_base, levels: r.levels, time: now }).unwrap();
+            trades.put(&TradeRow { market: r.market, seq: r.seq, side: r.side, base: r.traded_base, quote: r.traded_quote, fee: r.fee, pool_base: r.pool_base, levels: r.levels, px: r.px, time: now }).unwrap();
             m.trades += 1;
             if m.trades > TRADES_KEPT {
                 if let Some(oldest) = trades.get_index_pk().range((r.market, 0)..=(r.market, u64::MAX)).next() {
@@ -190,37 +187,25 @@ pub mod service {
                 }
             }
             // The candles.
-            let price = (r.traded_quote, r.traded_base);
+            let px = r.px;
             let candles = CandleTable::new();
             for (i, interval) in INTERVALS.iter().enumerate() {
                 let start = now - now % interval;
                 let candle = match candles.get_index_pk().get(&(r.market, *interval, start)) {
                     Some(mut c) => {
-                        if r.priced {
-                            if higher(price, (c.high_quote, c.high_base)) {
-                                (c.high_quote, c.high_base) = price;
-                            }
-                            if higher((c.low_quote, c.low_base), price) {
-                                (c.low_quote, c.low_base) = price;
-                            }
-                            (c.close_quote, c.close_base) = price;
+                        if higher(px, c.high) {
+                            c.high = px;
                         }
+                        if higher(c.low, px) {
+                            c.low = px;
+                        }
+                        c.close = px;
                         c.base = c.base.saturating_add(r.traded_base);
                         c.quote = c.quote.saturating_add(r.traded_quote);
                         c.trades += 1;
                         c
                     }
                     None => {
-                        // A trade that says no price (list 12) opens a
-                        // candle at the last price there is, for its
-                        // volume; with none yet, no candle.
-                        let price = if r.priced {
-                            price
-                        } else if m.last_time != 0 {
-                            (m.last_quote, m.last_base)
-                        } else {
-                            continue;
-                        };
                         m.candles[i] += 1;
                         if m.candles[i] > KEPT {
                             if let Some(oldest) = candles.get_index_pk().range((r.market, *interval, 0)..=(r.market, *interval, u32::MAX)).next() {
@@ -228,33 +213,16 @@ pub mod service {
                                 m.candles[i] -= 1;
                             }
                         }
-                        CandleRow {
-                            market: r.market,
-                            interval: *interval,
-                            start,
-                            open_quote: price.0,
-                            open_base: price.1,
-                            high_quote: price.0,
-                            high_base: price.1,
-                            low_quote: price.0,
-                            low_base: price.1,
-                            close_quote: price.0,
-                            close_base: price.1,
-                            base: r.traded_base,
-                            quote: r.traded_quote,
-                            trades: 1,
-                        }
+                        CandleRow { market: r.market, interval: *interval, start, open: px, high: px, low: px, close: px, base: r.traded_base, quote: r.traded_quote, trades: 1 }
                     }
                 };
                 candles.put(&candle).unwrap();
             }
-            // The last trade, and the close of the day before its day.
-            if r.priced {
-                if m.last_time != 0 && m.last_time / DAY != now / DAY {
-                    (m.prev_quote, m.prev_base) = (m.last_quote, m.last_base);
-                }
-                (m.last_quote, m.last_base, m.last_time) = (price.0, price.1, now);
+            // The last price, and the close of the day before its day.
+            if m.last_time != 0 && m.last_time / DAY != now / DAY {
+                m.prev = m.last;
             }
+            (m.last, m.last_time) = (px, now);
         }
 
         // The pool's points: the pool as this action left it, and the fee

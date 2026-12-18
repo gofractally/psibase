@@ -211,13 +211,43 @@ pub fn too_small(b: u64, p: Price, bp: u8) -> bool {
     b < minb(bp, p) || quote_floor_wide(b, p) == 0
 }
 
-/// List 12: whether a trade of `base` for `quote` says a price (the last
-/// price, a candle's open, high, low, close). Not when it is under the
-/// market's minimum order (N5) at its own price, taken down to the grid:
-/// every leg is rounded against the taker by up to an atom, so a trade of
-/// a few atoms says a price far from any it was made at.
-pub fn prints(base: u64, quote: u64, bp: u8) -> bool {
-    base != 0 && back(true, Ratio { quote, base }).is_some_and(|p| !too_small(base, p, bp))
+/// `floor(y / (x * 2^e))`, for `e` from -127 to 127 and a result that fits.
+fn px_mantissa(x: u64, y: u64, e: i32) -> u128 {
+    if e >= 0 {
+        // x * 2^e may pass 128 bits: then the quotient is 0.
+        if e >= 64 {
+            return 0;
+        }
+        y as u128 / ((x as u128) << e as u32)
+    } else if e >= -64 {
+        ((y as u128) << (-e) as u32) / x as u128
+    } else {
+        // y * 2^64 first, then the rest of the shift on quotient and remainder.
+        let t = (-e - 64) as u32;
+        let (q, r) = (((y as u128) << 64) / x as u128, ((y as u128) << 64) % x as u128);
+        (q << t) + ((r << t) / x as u128)
+    }
+}
+
+/// List 14: a pool's price `Y / X` taken DOWN to a `Px`: the `x` for
+/// which `floor(Y / (X * 2^x))` is in `[2^31, 2^32)`, and that floor.
+/// `X` and `Y` are not 0 (N6).
+pub fn px_of_pool(x: u64, y: u64) -> crate::Px {
+    // Y / X is in (2^(d-1), 2^(d+1)) for d the difference of the lengths.
+    let d = (64 - y.leading_zeros()) as i32 - (64 - x.leading_zeros()) as i32;
+    let mut e = d - 32;
+    let mut m = px_mantissa(x, y, e);
+    if m >= 1 << 32 {
+        e += 1;
+        m = px_mantissa(x, y, e);
+    }
+    crate::Px { m: m as u32, x: e as i8 }
+}
+
+/// List 14: a grid price as a `Px`, exactly.
+pub fn px_of_grid(p: Price) -> crate::Px {
+    let shift = 32 - GRID_BITS;
+    crate::Px { m: (p.m as u32) << shift, x: p.x - shift as i8 }
 }
 
 /// N6: the base floor of a pool: `max(2^(GRID_BITS+1), 10^bp)`.
@@ -451,6 +481,39 @@ pub fn ask_crosses_pool(x: u64, y: u64, p: Price) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// List 14, by hand: a pool's price taken down to `m * 2^x` with
+    /// `2^31 <= m < 2^32`, and a grid price exactly.
+    #[test]
+    fn a_price_reached_in_its_one_form() {
+        let px = |m: u32, x: i8| crate::Px { m, x };
+        // 1 = 2^31 * 2^-31.
+        assert_eq!(px_of_pool(1, 1), px(1 << 31, -31));
+        // 1/3 = 2863311530.67 * 2^-33; 22/7 = 3374617161.14 * 2^-30: down.
+        assert_eq!(px_of_pool(3, 1), px(2_863_311_530, -33));
+        assert_eq!(px_of_pool(7, 22), px(3_374_617_161, -30));
+        // 2^32 - 1 over 1 is itself; 2^32 is 2^31 * 2^1.
+        assert_eq!(px_of_pool(1, u32::MAX as u64), px(u32::MAX, 0));
+        assert_eq!(px_of_pool(1, 1 << 32), px(1 << 31, 1));
+        // The ends for precision 0 (the pool's floors are 2^11): a quote
+        // reserve of 2^64 - 1 over 2^11 is just under 2^53, and the other
+        // way round just over 2^-53 (a shift of 95 bits).
+        assert_eq!(px_of_pool(2048, u64::MAX), px(u32::MAX, 21));
+        assert_eq!(px_of_pool(u64::MAX, 2048), px(1 << 31, -84));
+        // Precision 8 (the base floor is 10^8): (2^64 - 1) / 10^8 =
+        // 2882303761.51 * 2^6, and 2^11 / (2^64 - 1) as above.
+        assert_eq!(px_of_pool(100_000_000, u64::MAX), px(2_882_303_761, 6));
+        // Both reserves near 2^64.
+        assert_eq!(px_of_pool(u64::MAX, u64::MAX), px(1 << 31, -31));
+        assert_eq!(px_of_pool(u64::MAX, u64::MAX - 1), px(u32::MAX, -32));
+        // The grid, exactly: m * 2^22 with the exponent 22 lower. Its ends
+        // are 2^-55 (512 * 2^-64) and 1023 * 2^64, a ratio of 74 bits.
+        assert_eq!(px_of_grid(Price { m: 801, x: -3 }), px(801 << 22, -25));
+        assert_eq!(px_of_grid(Price { m: M_MIN, x: X_MIN }), px(1 << 31, -86));
+        assert_eq!(px_of_grid(Price { m: M_MAX, x: X_MAX }), px(1023 << 22, 42));
+        // A pool at a grid price says that price.
+        assert_eq!(px_of_pool(8, 801), px_of_grid(Price { m: 801, x: -3 }));
+    }
 
     #[test]
     fn the_pinned_pool_leg() {

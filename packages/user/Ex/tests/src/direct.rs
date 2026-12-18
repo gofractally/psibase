@@ -262,6 +262,11 @@ fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) ->
             assert_eq!(dust.len(), 1);
             assert_eq!((dust[0].to, dust[0].amount, dust[0].data["w"].as_str()), (pool_row(EX, market), 2, Some("dust")));
         }
+        // The level's event: its frozen figures while an order of it is
+        // left, and R 0, S 0 when it is swept (list 13).
+        let said: Vec<&serde_json::Value> = c.events.iter().filter(|e| e["name"] == "levelChanged").collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!((said[0]["fields"][5] == "0" && said[0]["fields"][6] == "0", &said[0]["fields"][8]), (i == 2, &serde_json::json!(false)));
         b.sound();
     }
     assert_eq!(b.at(quote, level), 0);
@@ -303,6 +308,33 @@ fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), E
     b.post(bob, market, 0, 1000, ratio(799, 8)).ok();
     let gens = b.gens();
     assert_eq!((gens.len(), gens[0].g, gens[0].open, gens[0].n), (1, 1, true, 1));
+    b.sound();
+    Ok(())
+}
+
+/// List 13: a trade says the price it REACHED: the pool's after the trade
+/// when the pool made its final fill, the level's own when a level did.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_trade_says_the_price_its_final_fill_reached(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let said = |t: &Done| t.ok().events.iter().find(|e| e["name"] == "traded").expect("a trade")["fields"][7].clone();
+    let t = b.take(alice, market, 0, 0, 1000, ratio(801, 8), 0);
+    let p = b.pool(market);
+    let reached = crate::math::px_of_pool(p.x, p.y);
+    assert_eq!(said(&t), serde_json::json!({ "m": reached.m, "x": reached.x }));
+    assert_eq!(t.u64("levels"), 0);
+    // An ask at 801 / 8 = 100.125; a buy that walks the pool up to it and
+    // takes part of it: the level's price, 801 * 2^-3 as 801 * 2^22 * 2^-25.
+    b.post(bob, market, 1, 300_000, ratio(801, 8)).ok();
+    let t = b.take(alice, market, 0, 0, 700_000, ratio(801, 8), 0);
+    assert_eq!(t.u64("levels"), 1);
+    assert_eq!(said(&t), serde_json::json!({ "m": 801u64 << 22, "x": -25 }));
+    // A sell after it ends in the pool again.
+    let t = b.take(alice, market, 0, 1, 1000, ratio(1, 8), 0);
+    let p = b.pool(market);
+    let reached = crate::math::px_of_pool(p.x, p.y);
+    assert_eq!(said(&t), serde_json::json!({ "m": reached.m, "x": reached.x }));
     b.sound();
     Ok(())
 }

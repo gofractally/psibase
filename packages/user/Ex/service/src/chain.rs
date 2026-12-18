@@ -148,6 +148,12 @@ impl World for OnChain {
     fn put_head(&mut self, h: &LevelRow) {
         LevelTable::new().put(h).unwrap();
     }
+    fn del_head(&mut self, market: u32, side: u8, rank: u32) {
+        let table = LevelTable::new();
+        if let Some(h) = table.get_index_pk().get(&(market, side, rank)) {
+            table.remove(&h);
+        }
+    }
     fn gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<GenRow> {
         GenTable::new().get_index_pk().get(&(market, side, rank, g))
     }
@@ -246,8 +252,8 @@ impl World for OnChain {
             Event::ConfigChanged(max_levels) => {
                 stream(&Audience::Public, ui::CONFIG_CHANGED, &psio::to_pssz(&ui::ConfigChanged { maxLevels: max_levels }));
             }
-            Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => {
-                let e = ui::Traded { market, side, base, quote, fee, poolBase: pool_base, levels, time, seq };
+            Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => {
+                let e = ui::Traded { market, side, base, quote, fee, poolBase: pool_base, levels, px, time, seq };
                 stream(&Audience::Public, ui::TRADED, &psio::to_pssz(&e));
             }
             Event::OrderChanged(o, open) => {

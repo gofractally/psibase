@@ -73,13 +73,17 @@ mod service {
         ex_index::INTERVALS[interval as usize]
     }
 
+    fn px(p: ex::Px) -> Px {
+        Px { m: p.m, x: p.x as i32 }
+    }
+
     fn candle_of(c: &ex_index::tables::CandleRow) -> Candle {
         Candle {
             start: c.start,
-            open: Ratio { quote: c.open_quote, base: c.open_base },
-            high: Ratio { quote: c.high_quote, base: c.high_base },
-            low: Ratio { quote: c.low_quote, base: c.low_base },
-            close: Ratio { quote: c.close_quote, base: c.close_base },
+            open: px(c.open),
+            high: px(c.high),
+            low: px(c.low),
+            close: px(c.close),
             base: c.base,
             quote: c.quote,
             trades: c.trades as i32,
@@ -87,7 +91,7 @@ mod service {
     }
 
     fn trade_of(t: &ex_index::tables::TradeRow) -> Trade {
-        Trade { seq: t.seq, market: t.market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, pool_base: t.pool_base, levels: t.levels as i32, time: t.time }
+        Trade { seq: t.seq, market: t.market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, pool_base: t.pool_base, levels: t.levels as i32, px: px(t.px), time: t.time }
     }
 
     /// How many rows of a list of at most `most` were asked for.
@@ -170,6 +174,14 @@ mod service {
         Price { m: p.m as i32, x: p.x as i32 }
     }
 
+    /// A price reached (list 14): `m * 2^x` quote atoms per base atom,
+    /// `2^31 <= m < 2^32`.
+    #[derive(SimpleObject, Clone, Copy)]
+    struct Px {
+        m: u32,
+        x: i32,
+    }
+
     #[derive(SimpleObject, Clone, Copy)]
     struct Ratio {
         quote: u64,
@@ -219,9 +231,9 @@ mod service {
         side_pool_of: Option<u32>,
         pool: Pool,
         /// The newest trade's (quote, base); null: no trade yet.
-        last: Option<Ratio>,
+        last: Option<Px>,
         /// The price of the last trade before today 00:00 UTC.
-        prev_close: Option<Ratio>,
+        prev_close: Option<Px>,
         /// Today's candle; null: no trade today.
         day: Option<Candle>,
         best_bid: Option<Price>,
@@ -251,6 +263,7 @@ mod service {
         fee: u64,
         pool_base: u64,
         levels: i32,
+        px: Px,
         time: u32,
     }
     #[derive(SimpleObject)]
@@ -262,10 +275,10 @@ mod service {
     #[derive(SimpleObject)]
     struct Candle {
         start: u32,
-        open: Ratio,
-        high: Ratio,
-        low: Ratio,
-        close: Ratio,
+        open: Px,
+        high: Px,
+        low: Px,
+        close: Px,
         base: u64,
         quote: u64,
         trades: i32,
@@ -382,7 +395,7 @@ mod service {
         let kept = indexed::<_, ex_index::tables::MarketTable>().get_index_pk().get(&m.id).filter(|k| k.last_time != 0);
         let today = now() / ex_index::DAY;
         let traded_today = kept.as_ref().is_some_and(|k| k.last_time / ex_index::DAY == today);
-        let prev_close = kept.as_ref().and_then(|k| if traded_today { (k.prev_base != 0).then_some(Ratio { quote: k.prev_quote, base: k.prev_base }) } else { Some(Ratio { quote: k.last_quote, base: k.last_base }) });
+        let prev_close = kept.as_ref().and_then(|k| if traded_today { (k.prev.m != 0).then_some(px(k.prev)) } else { Some(px(k.last)) });
         let day = indexed::<_, ex_index::tables::CandleTable>().get_index_pk().get(&(m.id, ex_index::DAY, today * ex_index::DAY)).map(|c| candle_of(&c));
         Market {
             id: m.id,
@@ -401,7 +414,7 @@ mod service {
                 per_share_base: Ratio { quote: p.x.saturating_add(p.fx), base: p.t },
                 per_share_quote: Ratio { quote: p.y.saturating_add(p.fy), base: p.t },
             },
-            last: kept.as_ref().map(|k| Ratio { quote: k.last_quote, base: k.last_base }),
+            last: kept.as_ref().map(|k| px(k.last)),
             prev_close,
             day,
             best_bid: bid.map(price),

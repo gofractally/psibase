@@ -31,6 +31,16 @@ pub struct Price {
     pub x: i8,
 }
 
+/// A price REACHED (lists 13, 14): `m * 2^x` quote atoms per base atom,
+/// with `2^31 <= m < 2^32`, so equal prices are equal bytes and prices
+/// compare by `x`, then `m`. A grid price is exact in it; a pool's `Y / X`
+/// is taken down to it (`math::px_of_pool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Px {
+    pub m: u32,
+    pub x: i8,
+}
+
 /// Any exact price: `quote / base` quote atoms per base atom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct Ratio {
@@ -162,6 +172,8 @@ pub mod ui {
         pub fee: u64,
         pub poolBase: u64,
         pub levels: u32,
+        /// The price the take's final fill reached (list 13).
+        pub px: crate::Px,
         pub time: u32,
         /// Block number << 32 | the trade's number in its block.
         pub seq: u64,
@@ -249,6 +261,9 @@ pub mod tables {
         pub t: u64,
         pub unclaimed_base: u64,
         pub unclaimed_quote: u64,
+        /// The number the market's next generation takes (list 13): one
+        /// counter a market, never used twice.
+        pub next_g: u32,
     }
 
     /// A token `ex` has accepted in the token service (A9).
@@ -261,8 +276,9 @@ pub mod tables {
         pub share_of: u32,
     }
 
-    /// A price level that was ever used: the number of its newest
-    /// generation and whether that one is open.
+    /// A price level with an OPEN generation, and that generation's
+    /// number. Removed when the generation closes or is swept (list 13:
+    /// nothing is kept per emptied level). `open` is always true.
     #[table(name = "LevelTable", index = 4)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct LevelRow {
