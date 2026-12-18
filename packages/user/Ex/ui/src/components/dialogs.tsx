@@ -59,7 +59,7 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => { setMsg(""); setAsk(null); }}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status">{msg}{ask && <a id="dask" className="mini" href={ask} target="_blank" rel="noreferrer">Open wallet</a>}</div>
+                <div id="dmsg" role="status">{msg}{ask && <button id="dask" type="button" className="mini" onClick={() => page.hooks.open_wallet(ask)}>Open wallet</button>}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled}>{props.ok}</button>

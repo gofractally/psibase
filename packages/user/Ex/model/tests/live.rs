@@ -44,7 +44,7 @@ fn a_picture_kept_by_events_equals_a_fresh_read_in_every_vector() {
         events += e;
         compared += c;
     }
-    assert!(events > 3000 && compared > 2000, "{events} events applied, {compared} maker figures derived");
+    assert!(events > 1500 && compared > 2000, "{events} events applied, {compared} maker figures derived");
 }
 
 /// No vanity: each fault in the events is found by the picture, in the
@@ -53,7 +53,6 @@ fn a_picture_kept_by_events_equals_a_fresh_read_in_every_vector() {
 fn the_picture_finds_a_fault_in_the_events() {
     for (fault, name, expected) in [
         (Fault::ClosedLevelEventMissing, "events-closed-generation", "generation"),
-        (Fault::BalanceEventDifference, "events-enter-conversion", "balance of"),
         (Fault::EnterNoTraded, "events-enter-conversion", "the tape"),
     ] {
         let trouble = play(&common::file(name), Faults::one(fault)).expect_err(name);
@@ -96,32 +95,26 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
     assert_eq!(level(7, 0), (0, 0, acc, false, 0));
 }
 
-/// Events 0, 3, 5, 6 as list (8) writes them, with typed values.
+/// Events 0, 3, 6 as list (8) writes them, with typed values.
 #[test]
 fn the_new_events_and_fields() {
-    let v = common::run("events-report-config");
+    let v = common::run("events-open-config");
     let events = |step: usize| -> Vec<(String, Value)> { v["steps"][step]["expect"]["events"].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().to_string(), e["fields"].clone())).collect() };
     let j = |text: &str| serde_json::from_str::<Value>(text).unwrap();
-    // Rule 0: the balance whether the row was opened by this action or not.
-    assert_eq!(events(0), vec![("balanceChanged".to_string(), j(r#"["erin", 1, "0"]"#))]);
-    assert_eq!(events(1), events(0));
-    // Rule 13: nothing for a row that is not open; the balance, absolute, after a deposit and a withdrawal.
-    assert!(events(2).is_empty() && v["steps"][2]["expect"]["refused"].is_null());
-    assert!(events(3).is_empty() && events(5).is_empty(), "a person's own transfer is not an action of ex");
-    assert_eq!(events(4), vec![("balanceChanged".to_string(), j(r#"["erin", 1, "300"]"#))]);
-    assert_eq!(events(6), vec![("balanceChanged".to_string(), j(r#"["erin", 1, "200"]"#))]);
-    assert_eq!(common::refused(&v, 7), "no token");
+    // Rule 0: `open` says nothing, whether it opened the row or not; and a person's own transfer is not an action of ex.
+    // (A balance is the token service's to say: `ex` has no event for it.)
+    assert!((0..4).all(|step| events(step).is_empty() && v["steps"][step]["expect"]["refused"].is_null()));
+    assert_eq!(common::refused(&v, 4), "no token");
     // Event 0: (market, base, quote, feePpm, shareToken, basePrecision, sidePoolOf).
-    assert_eq!(events(8)[0], ("marketCreated".to_string(), j("[1, 1, 2, 1000, 3, 4, 0]")));
-    assert_eq!(events(9)[0], ("marketCreated".to_string(), j("[2, 3, 2, 3000, 4, 4, 1]")));
-    assert_eq!(events(10)[0], ("marketCreated".to_string(), j("[3, 1, 3, 0, 5, 4, 1]")));
-    // E8: base, quote, then the share token, after everything else.
-    let names: Vec<String> = events(9).into_iter().map(|e| e.0).collect();
-    assert_eq!(names, ["marketCreated", "poolChanged", "balanceChanged", "balanceChanged", "balanceChanged"]);
-    assert_eq!(events(9)[2..], [("balanceChanged".to_string(), j(r#"["alice", 3, "999000000"]"#)), ("balanceChanged".to_string(), j(r#"["alice", 2, "9899800000000"]"#)), ("balanceChanged".to_string(), j(r#"["alice", 4, "1000000"]"#))]);
+    assert_eq!(events(5)[0], ("marketCreated".to_string(), j("[1, 1, 2, 1000, 3, 4, 0]")));
+    assert_eq!(events(6)[0], ("marketCreated".to_string(), j("[2, 3, 2, 3000, 4, 4, 1]")));
+    assert_eq!(events(7)[0], ("marketCreated".to_string(), j("[3, 1, 3, 0, 5, 4, 1]")));
+    // A market's creation says the market and its pool, and nothing of anybody's balance.
+    let names: Vec<String> = events(6).into_iter().map(|e| e.0).collect();
+    assert_eq!(names, ["marketCreated", "poolChanged"]);
     // Rule 11.
-    assert_eq!(common::refused(&v, 11), "not owner");
-    assert_eq!(events(12), vec![("configChanged".to_string(), j("[5]"))]);
+    assert_eq!(common::refused(&v, 8), "not owner");
+    assert_eq!(events(9), vec![("configChanged".to_string(), j("[5]"))]);
 
     // Rule 4: `traded` from an entry whose conversion traded, and only then.
     let v = common::run("events-enter-conversion");
@@ -136,18 +129,62 @@ fn the_new_events_and_fields() {
     assert_eq!((t[1].as_u64(), &t[2], &t[3]), (Some(1), &r["sold"]["base"], &r["bought"]["quote"]));
 }
 
+/// LIST (17): every transfer of a trade names it, and nothing else does.
+/// `data.t` is the `seq` the action's `traded` carries: of a take, of a
+/// placing that traded (its rest too) and of an entry that converted. A
+/// transfer of anything else (a creation, a placing that did not trade, a
+/// cancel, a claim, an entry in the pool's own proportion) names none.
+/// And THE HOLE the join found (`history-two-takes-one-second`): in a
+/// market with no fee, dave's take wholly from a level and, in the same
+/// second, his take wholly from the pool are equal in every figure their
+/// transfers carry but `t`.
+#[test]
+fn every_transfer_of_a_trade_names_it_and_no_other_does() {
+    let v = common::run("history-two-takes-one-second");
+    let named = |v: &Value, step: usize| -> Vec<Option<u128>> { common::expect(v, step)["transfers"].as_array().unwrap().iter().map(|t| t["data"].get("t").map(common::num)).collect() };
+    let seq = |v: &Value, step: usize| common::expect(v, step)["events"].as_array().unwrap().iter().find(|e| e["name"] == "traded").map(|e| common::num(&e["fields"][9]));
+    // Carol's take; dave's two; erin's sale; frank's placing that traded, with its rest.
+    for (step, transfers) in [(2, 4), (3, 2), (4, 2), (5, 2), (6, 5)] {
+        let t = seq(&v, step).expect("the action traded");
+        assert_eq!(named(&v, step), vec![Some(t); transfers], "step {step}");
+    }
+    assert_eq!(common::expect(&v, 6)["transfers"][4]["data"]["w"], "place", "the rest of a placing that traded names the trade");
+    // The creation, a placing that did not trade, a cancel, a claim (with its dust): no trade, no `t`.
+    for (step, transfers) in [(0, 3), (1, 1), (7, 1), (8, 1), (9, 2)] {
+        assert_eq!((seq(&v, step), named(&v, step)), (None, vec![None; transfers]), "step {step}");
+    }
+    // The hole: the same second, the same figures; the first from the level alone, the second from the pool alone.
+    let (first, second) = (common::result(&v, 3), common::result(&v, 5));
+    assert_eq!((v["steps"][3]["time"].clone(), v["steps"][3]["sender"].clone()), (v["steps"][5]["time"].clone(), v["steps"][5]["sender"].clone()));
+    assert_eq!((&first["base"], &first["quote"], &first["fee"]), (&second["base"], &second["quote"], &second["fee"]));
+    assert_eq!((first["levels"].as_u64(), second["levels"].as_u64(), common::num(&first["fee"])), (Some(1), Some(0), 0));
+    let legs = |step: usize| -> Vec<Vec<Value>> { common::expect(&v, step)["transfers"].as_array().unwrap().iter().map(|t| ["w", "mk", "s", "o", "b", "q"].iter().map(|k| t["data"][*k].clone()).collect()).collect() };
+    let four: Vec<Vec<Value>> = legs(3).into_iter().chain(legs(5)).collect();
+    assert_eq!(four.iter().map(|l| l[0].as_str().unwrap()).collect::<Vec<_>>(), ["fill", "pay", "pay", "fill"], "the four follow one another as ONE take's would");
+    assert!(four.iter().all(|l| l[1..] == four[0][1..]), "equal in market, side, order, base and quote");
+    assert_ne!(seq(&v, 3), seq(&v, 5), "two trades, two numbers");
+
+    // An entry: one that converted names its trade in every transfer; one in the pool's own proportion names none.
+    let v = common::run("events-enter-conversion");
+    assert_eq!((seq(&v, 1), named(&v, 1).iter().flatten().count()), (None, 0));
+    for step in [4, 5] {
+        let t = seq(&v, step).expect("the conversion traded");
+        assert!(!named(&v, step).is_empty() && named(&v, step).iter().all(|n| *n == Some(t)), "step {step}: {:?}", named(&v, step));
+    }
+}
+
 /// `seq` = block << 32 | the number of the trade in the block, over the
 /// whole service: two trades in one block, on two markets, are 0 and 1.
 #[test]
 fn the_sequence_of_trades() {
-    let mut m = common::state("events-report-config", 13);
+    let mut m = common::state("events-open-config", 10);
     let take = |market| ex_model::Action::Take { market, mode: 0, side: 0, amount: 1000, worst_price: ex_model::Ratio { quote: u64::MAX, base: 1 }, at_least: 0 };
     let seq = |out: &ex_model::Outcome| out.events.iter().find_map(|e| if let Event::Traded { seq, .. } = e { Some(*seq) } else { None });
     m.at_block(7);
     let a = m.apply(1, "alice", &take(1)).unwrap();
     // A refused action and one that does not trade use no number.
     assert!(m.apply(1, "alice", &take(9)).is_err());
-    m.apply(1, "alice", &ex_model::Action::Report { token: 1 }).unwrap();
+    m.apply(1, "alice", &ex_model::Action::Open { token: 1 }).unwrap();
     let b = m.apply(1, "alice", &take(3)).unwrap();
     m.at_block(7);
     let c = m.apply(1, "alice", &take(1)).unwrap();

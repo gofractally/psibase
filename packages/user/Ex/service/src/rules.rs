@@ -83,6 +83,9 @@ pub struct Leg {
     pub o: Option<u64>,
     pub bq: Option<(u64, u64)>,
     pub f: Option<u64>,
+    /// THE TRADE the transfer is a part of (actions.md list (17)): the
+    /// `seq` the action's `traded` carries. None: no part of a trade.
+    pub t: Option<u64>,
 }
 
 impl Leg {
@@ -114,8 +117,6 @@ pub enum Event {
     Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: crate::Px, time: u32, seq: u64 },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
-    /// The balance SPOT(account) of a token holds now.
-    BalanceChanged(AccountNumber, u32, u64),
     ConfigChanged(u32),
 }
 
@@ -138,9 +139,6 @@ pub trait World {
     fn share_of(&mut self, token: u32) -> u32;
     /// The next trade's `seq`: block number << 32 | its number in the block.
     fn next_seq(&mut self) -> u64;
-    /// The tokens of which SPOT(sender) was moved since this was last
-    /// asked (E8), in the order first moved.
-    fn spot_touched(&mut self) -> Vec<u32>;
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow>;
     fn put_head(&mut self, h: &LevelRow);
@@ -245,21 +243,6 @@ fn accept_once<W: World>(w: &mut W, token: u32, share_of: u32) {
     }
 }
 
-/// E8: `balanceChanged` for each of `tokens`, in that order, of which the
-/// action moved SPOT(sender): the balance the row holds now, one read each.
-fn balances<W: World>(w: &mut W, tokens: &[u32]) {
-    let touched = w.spot_touched();
-    let (at, sender) = (spot(w.ex(), w.sender()), w.sender());
-    let mut told: Vec<u32> = Vec::new();
-    for token in tokens {
-        if touched.contains(token) && !told.contains(token) {
-            told.push(*token);
-            let amount = w.look(*token, &at).amount;
-            w.emit(Event::BalanceChanged(sender, *token, amount));
-        }
-    }
-}
-
 /// Rule 0.
 pub fn open<W: World>(w: &mut W, token: u32) -> R<()> {
     if w.token(token).is_none() {
@@ -271,23 +254,7 @@ pub fn open<W: World>(w: &mut W, token: u32) -> R<()> {
     if !row.exists {
         w.open_row(token, &at, TERMS_SPOT);
     }
-    // The balance, whether the row was opened now or before.
-    let sender = w.sender();
-    w.emit(Event::BalanceChanged(sender, token, row.amount));
-    Ok(())
-}
-
-/// Rule 13. Changes nothing: says the balance of an open spot row.
-pub fn report<W: World>(w: &mut W, token: u32) -> R<()> {
-    if w.token(token).is_none() {
-        return Err("no token");
-    }
-    let at = spot(w.ex(), w.sender());
-    let row = w.look(token, &at);
-    if row.exists {
-        let sender = w.sender();
-        w.emit(Event::BalanceChanged(sender, token, row.amount));
-    }
+    // (Nothing is said: the row and what it holds are the token service's to tell.)
     Ok(())
 }
 
@@ -363,7 +330,6 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     let now = w.now();
     w.index(pool_record(&p, now));
     w.emit(Event::PoolChanged(p, now));
-    balances(w, &[base, quote, share_token]);
     Ok(id)
 }
 
@@ -472,6 +438,8 @@ pub struct Act<'a, W: World> {
     /// `traded`, sent after the levels (section 5: 0, 1, 2, 4, 3, 5, 6).
     orders: Vec<(OrderRow, bool)>,
     tape: Option<Event>,
+    /// The seq of the action's trade, once it is known to trade ([`Act::trade`]).
+    seq: Option<u64>,
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
 }
@@ -494,6 +462,7 @@ impl<'a, W: World> Act<'a, W> {
             levels: Vec::new(),
             orders: Vec::new(),
             tape: None,
+            seq: None,
             dry: false,
         })
     }
@@ -664,7 +633,7 @@ impl<'a, W: World> Act<'a, W> {
             self.w.emit(Event::OrderChanged(o, open));
         }
         if let Some(Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, .. }) = self.tape.take() {
-            let seq = self.w.next_seq();
+            let seq = self.trade();
             self.w.emit(Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq });
             // One record for the index service: the trade, and the pool as
             // the action left it.
@@ -683,10 +652,21 @@ impl<'a, W: World> Act<'a, W> {
                 return Err("fault: paid");
             }
         }
-        if !self.dry {
-            balances(self.w, &[self.m.base, self.m.quote, self.m.share_token]);
-        }
         Ok(())
+    }
+
+    /// THE SEQ OF THE ACTION'S TRADE, taken once, when the action is known
+    /// to trade and before its first transfer: every transfer of the trade
+    /// carries it (`Leg::t`, list (17)) and `traded` says the same one.
+    fn trade(&mut self) -> u64 {
+        match self.seq {
+            Some(seq) => seq,
+            None => {
+                let seq = self.w.next_seq();
+                self.seq = Some(seq);
+                seq
+            }
+        }
     }
 
     fn need(&mut self, token: u32, amount: u64) -> R<()> {
@@ -869,7 +849,9 @@ impl<'a, W: World> Act<'a, W> {
     /// for the pool.
     fn settle_legs(&mut self, buy: bool, l: &Legs, order: u64) -> R<()> {
         let side = if buy { 0 } else { 1 };
-        let leg = Leg { mk: self.id(), s: Some(side), o: Some(order), bq: Some((l.base, l.quote)), ..Default::default() };
+        // Every transfer of a trade names it.
+        let t = if l.base != 0 { Some(self.trade()) } else { None };
+        let leg = Leg { mk: self.id(), s: Some(side), o: Some(order), bq: Some((l.base, l.quote)), t, ..Default::default() };
         let (pays, gets) = if buy { (self.m.quote, self.m.base) } else { (self.m.base, self.m.quote) };
         let book = if buy { ASK } else { BID };
         for (rank, out) in &l.fills {
@@ -992,7 +974,8 @@ impl<'a, W: World> Act<'a, W> {
         self.note(&g);
         self.w.put_order(&order);
         if !self.dry {
-            let leg = Leg { w: "place", mk: self.id(), s: Some(r.side), p: Some(r.price), o: Some(id), ..Default::default() };
+            // (The rest of a placing that traded is a transfer of that trade's action: it names it too.)
+            let leg = Leg { w: "place", mk: self.id(), s: Some(r.side), p: Some(r.price), o: Some(id), t: self.seq, ..Default::default() };
             let (to, token) = (self.level(r.side, rank), self.offered(r.side));
             debit_spot(self.w, self.sender, token, &to, r.offered, TERMS_LEVEL, &leg)?;
         }
@@ -1363,7 +1346,9 @@ impl<'a, W: World> Act<'a, W> {
         }
         // The transfers: each level's delivery to the pool, the payment
         // for all the levels, the net of each token, the shares.
-        let leg = Leg { w: "enter", mk: self.id(), bq: Some(paid_in), f: Some(fees), ..Default::default() };
+        // An entry that converted is a trade: its transfers name it.
+        let t = if traded_base != 0 { Some(self.trade()) } else { None };
+        let leg = Leg { w: "enter", mk: self.id(), bq: Some(paid_in), f: Some(fees), t, ..Default::default() };
         let (pool, paid) = (self.pool_at(), self.paid_at());
         let selling = selling.unwrap_or(true);
         // (sold token, bought token) of the conversion.
@@ -1568,7 +1553,6 @@ mod tests {
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
         fn share_of(&mut self, _: u32) -> u32 { unimplemented!() }
         fn next_seq(&mut self) -> u64 { unimplemented!() }
-        fn spot_touched(&mut self) -> Vec<u32> { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
         fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
         fn del_head(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }

@@ -92,12 +92,6 @@ struct OrderChanged {
     open: bool,
 }
 #[derive(PsszPack)]
-struct BalanceChanged {
-    account: AccountNumber,
-    token: u32,
-    amount: u64,
-}
-#[derive(PsszPack)]
 struct ConfigChanged {
     max_levels: u32,
 }
@@ -124,7 +118,7 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             Some(of.clone()),
             psio::to_pssz(&OrderChanged { account: account(of), order: *order, market: *market, side: *side, m: *m, x: *x, generation: *generation, s: *s, acc0: *acc0, taken: *taken, kind: *kind, open: *open }),
         ),
-        Event::BalanceChanged { account: of, token, amount } => (5, Some(of.clone()), psio::to_pssz(&BalanceChanged { account: account(of), token: *token, amount: *amount })),
+        // (Number 5 was `balanceChanged`: it is gone and is not used again.)
         Event::ConfigChanged { max_levels } => (6, None, psio::to_pssz(&ConfigChanged { max_levels: *max_levels })),
     }
 }
@@ -280,6 +274,10 @@ pub struct MockEx {
     /// The index is read one block late. Off: it holds the open block too
     /// (what a read gives once the next block came).
     pub index_late: bool,
+    /// A service the query called refused it (the token service, asked
+    /// for a pair's transfers): its words. On a node the whole request
+    /// ends there, with no response of the query's: [`MockEx::answered`].
+    aborted: Option<String>,
 }
 
 fn ratio(p: (u64, u64)) -> Value {
@@ -326,14 +324,6 @@ fn interval_arg(field: &Field) -> Result<u32, String> {
     INTERVALS.iter().find(|(name, _)| *name == word).map(|(_, seconds)| *seconds).ok_or_else(|| format!("{word} is no interval"))
 }
 
-fn tokens_arg(field: &Field) -> Result<Vec<u32>, String> {
-    let list = field.args.get("tokens").and_then(Arg::list).ok_or("tokens is missing")?;
-    if list.len() > 100 {
-        return Err("at most 100 tokens".into());
-    }
-    list.iter().map(|a| a.number().map(|n| n as u32).ok_or_else(|| "a token is a number".to_string())).collect()
-}
-
 /// How the real query service types an argument: a connection's cursor
 /// (`after` of `markets`, `book`, `orders`) is a string, everything else
 /// that is a number is a plain literal, a u64 too. The other way round is
@@ -352,7 +342,7 @@ fn typed(field: &Field) -> Result<(), String> {
 
 impl MockEx {
     pub fn new(ledger: Ledger) -> MockEx {
-        MockEx { model: Model::new(ledger), tokens: MockTokens::new(), block: 0, time: 0, blocks: Vec::new(), index: BTreeMap::new(), index_block: 0, index_late: true }
+        MockEx { model: Model::new(ledger), tokens: MockTokens::new(), block: 0, time: 0, blocks: Vec::new(), index: BTreeMap::new(), index_block: 0, index_late: true, aborted: None }
     }
 
     /// The next block is open, at `time` (seconds; never earlier than the
@@ -573,11 +563,11 @@ impl MockEx {
                 Some(_) => self.order(field.need("id")?),
                 None => Value::Null,
             },
-            "opened" => json!(tokens_arg(field)?.iter().map(|t| self.model.ledger.row(&Address::spot(user), *t).is_some()).collect::<Vec<_>>()),
-            "spot" => json!(tokens_arg(field)?.iter().map(|t| self.model.ledger.balance(&Address::spot(user), *t)).collect::<Vec<_>>()),
             "transfers" => {
                 let limit = field.number("limit").unwrap_or(100) as u32;
-                let page = self.tokens.transfers_in(SERVICE, field.number("token").map(|t| t as u32), Some(user), field.number("before").unwrap_or(0), limit)?;
+                let said = self.tokens.transfers_in(SERVICE, field.number("token").map(|t| t as u32), Some(user), field.number("before").unwrap_or(0), limit);
+                // (The token service's refusal ends the request: the call is `ex+1`'s into another service.)
+                let page = said.inspect_err(|why| self.aborted = Some(why.clone()))?;
                 let rows: Vec<Value> = page
                     .transfers
                     .iter()
@@ -619,13 +609,29 @@ impl MockEx {
         Ok(Value::Object(data))
     }
 
-    /// A query of `reader` (none: nobody is signed in), answered now: the
-    /// GraphQL response's JSON.
-    pub fn answer(&mut self, reader: Option<&str>, text: &str) -> String {
-        match self.resolve(reader, text) {
-            Ok(data) => json!({ "data": data }).to_string(),
-            Err(why) => json!({ "data": null, "errors": [{ "message": why }] }).to_string(),
+    /// A query of `reader` (none: nobody is signed in), AS A NODE ANSWERS
+    /// IT NOW: the status and the body. 200: the GraphQL response's JSON (a
+    /// refusal of the query's own is its `errors`). 500: a service the
+    /// query called refused, and the node says so in its own form
+    /// (doc/consensus/host-api.md, section 16): `cause`, `error` with the
+    /// words' bytes, `text`. A host gives a plugin no body of such an
+    /// answer: it fails the call.
+    pub fn answered(&mut self, reader: Option<&str>, text: &str) -> (u16, String) {
+        self.aborted = None;
+        let said = self.resolve(reader, text);
+        if let Some(why) = self.aborted.take() {
+            let bytes: String = why.bytes().map(|b| format!("{b:02x}")).collect();
+            return (500, json!({ "cause": "service", "error": { "trxId": "", "bytes": bytes }, "text": why }).to_string());
         }
+        match said {
+            Ok(data) => (200, json!({ "data": data }).to_string()),
+            Err(why) => (200, json!({ "data": null, "errors": [{ "message": why }] }).to_string()),
+        }
+    }
+
+    /// The body alone of [`MockEx::answered`].
+    pub fn answer(&mut self, reader: Option<&str>, text: &str) -> String {
+        self.answered(reader, text).1
     }
 }
 

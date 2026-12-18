@@ -45,7 +45,7 @@ kind, m, x, market, counts) are numbers.
         "result": { "base": "624414", "quote": "62480414", "fee": "62481", "levels": 0 },
         "transfers": [                        // in order; from/to as trustee.beneficiary.kind.tag
           { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "62542895",
-            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481" } },
+            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481", "t": "8589934592" } },
           ...
         ],
         "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62481", 1001] }, ... ]
@@ -86,7 +86,8 @@ kind, m, x, market, counts) are numbers.
 | `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order's dust to the pool | paying from another generation's `due` |
 | `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound; a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
 | `timeless` | T0: the same steps run at block times a second apart and ten years apart give the same results, refusals, transfers, rows and query answers (only `traded.time` and the candles' starts differ); an order rests through any gap; no action changes or pays an order it neither trades with nor names; `OrderInput` has no time | an order removed, skipped or refused because of the block's time |
-| `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, balances, config, the tape by `seq`); a cancel in a closed generation; `enterPool` with a conversion; `report`; `setMaxLevels` | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order; `balanceChanged` carrying a difference instead of the balance |
+| `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, config, the tape by `seq`; a balance is no event of `ex`: the token service says it); a cancel in a closed generation; `enterPool` with a conversion; `open`; `setMaxLevels` | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order |
+| `history` | actions.md list (17), tokens-contract.md M: every transfer of a trade (a take, a placing that traded with its rest, an entry that converted) carries `data.t`, the `seq` of the action's `traded`; no other transfer carries one. In a market with no fee, a take wholly from a level and in the same second an equal take wholly from the pool: equal in every figure but `t` | a trade's transfers without `t` |
 | `enter` | rule 4: both tokens in proportion; one token (pool only; through levels; stopped by the limit); `too few shares`; the recomputed example of design 1.10 | minting before the fee is in the pot |
 | `exit` | rule 5: amounts with the pot; `pool too small`; `too little` | pot left out of the payment |
 | `paid` | I3 and E4 across long mixed sequences; `audit` equal at every step | `unclaimed` not lowered at E5 |

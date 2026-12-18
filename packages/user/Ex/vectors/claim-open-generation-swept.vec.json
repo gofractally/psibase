@@ -38,18 +38,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1500000000", "3750000000000", "1500000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9998500000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "6250000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1500000000"]
           }
         ]
       }
@@ -75,10 +63,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "1", 1, 1, 628, 2, 0, "2229304", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "9999997770696"]
           }
         ]
       }
@@ -92,8 +76,8 @@
         "refused": null,
         "result": { "base": "2394255", "quote": "5995206870", "fee": "5995207", "levels": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "6001202077", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "2394255", "q": "5995206870", "f": "5995207" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "2394255", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "2394255", "q": "5995206870" } }
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "6001202077", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "2394255", "q": "5995206870", "f": "5995207", "t": "12884901888" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "2394255", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "2394255", "q": "5995206870", "t": "12884901888" } }
         ],
         "events": [
           {
@@ -114,14 +98,6 @@
               1002,
               "12884901888"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 1, "2394255"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9993998797923"]
           }
         ]
       }
@@ -135,10 +111,10 @@
         "refused": null,
         "result": { "base": "1660328", "quote": "4168357312", "fee": "4168358", "levels": 1 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4316070516", "to": "ex.carol.16.0", "amount": "467492", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 628, "x": 2, "o": "0", "b": "1660328", "q": "4168357312" } },
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.22.1", "amount": "1174339904", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1660328", "q": "4168357312" } },
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "2998185766", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1660328", "q": "4168357312", "f": "4168358" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "1192836", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1660328", "q": "4168357312" } }
+          { "token": 1, "from": "ex.ex.19.4316070516", "to": "ex.carol.16.0", "amount": "467492", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 628, "x": 2, "o": "0", "b": "1660328", "q": "4168357312", "t": "17179869184" } },
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.22.1", "amount": "1174339904", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1660328", "q": "4168357312", "t": "17179869184" } },
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "2998185766", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1660328", "q": "4168357312", "f": "4168358", "t": "17179869184" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "1192836", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1660328", "q": "4168357312", "t": "17179869184" } }
         ],
         "events": [
           {
@@ -163,14 +139,6 @@
               1003,
               "17179869184"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 1, "4054583"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9989826272253"]
           }
         ]
       }
@@ -200,14 +168,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "1", 1, 1, 628, 2, 0, "2229304", "0", "1174339903", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "9999999532508"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 2, "1174339903"]
           }
         ]
       }
@@ -233,10 +193,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "2", 1, 1, 628, 2, 1, "2229304", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999997770696"]
           }
         ]
       }

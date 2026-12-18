@@ -35,7 +35,6 @@ fn read<T: PartialEq + std::fmt::Debug>(rig: &mut Rig, what: &str, reader: Optio
 fn ask_all(w: &mut World) -> usize {
     let rig = &mut w.rig;
     let block = rig.head();
-    let tokens: Vec<u32> = rig.mock.model.ledger.tokens.keys().copied().collect();
     let mut asked = 0;
     let mut count = |_: &dyn std::any::Any| asked += 1;
 
@@ -82,11 +81,25 @@ fn ask_all(w: &mut World) -> usize {
     assert_eq!(read(rig, "no such market", None, &wire::open_query(99, 100), |b| wire::open(b, block)), None);
 
     for person in PEOPLE {
-        let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(person, &tokens), |b| wire::mine(b, block, person, &tokens));
+        let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(person), |b| wire::mine(b, block, person));
+        // THE ONE SUBSCRIPTION'S TEXT (list (17)(ii)): every part under its own name in one query. Both
+        // answer it, and each part read out of the answer is what the part's own query is answered with.
+        let texts = [("base", wire::base_query()), ("m1", wire::open_query(1, 100)), ("m2", wire::open_query(2, 100)), ("mine", wire::mine_query(person))].map(|(name, text)| (name.to_string(), text));
+        let together = read(rig, "the one subscription", Some(person), &wire::union_query(&texts), |b| {
+            let mut all = wire::parts(b)?;
+            Ok((wire::base(&all.body("base", "public")?, block)?, wire::open(&all.body("m1", "public")?, block)?, wire::open(&all.body("m2", "public")?, block)?, wire::mine(&all.body("mine", "me")?, block, person)?.0))
+        });
+        let alone = (
+            read(rig, "list", None, &wire::base_query(), |b| wire::base(b, block)),
+            read(rig, "market", None, &wire::open_query(1, 100), |b| wire::open(b, block)),
+            read(rig, "market", None, &wire::open_query(2, 100), |b| wire::open(b, block)),
+            mine.clone(),
+        );
+        assert_eq!(together, alone, "{person}: the parts of the one subscription's answer, and each part's own");
+        count(&together);
         if let Some(first) = mine.orders.keys().next() {
             count(&read(rig, "orders page", Some(person), &wire::orders_query(person, &first.to_string()), wire::orders_page));
         }
-        count(&read(rig, "spot", Some(person), &wire::spot_query(person, &tokens[..2]), |b| wire::spot_rows(b, &tokens[..2])));
         count(&mine);
     }
     asked
@@ -95,9 +108,8 @@ fn ask_all(w: &mut World) -> usize {
 /// What the plugin sends and one of the two does not answer.
 fn asked_and_refused(w: &mut World) {
     let rig = &mut w.rig;
-    let tokens: Vec<u32> = rig.mock.model.ledger.tokens.keys().copied().collect();
-    rig.both("mine, asked by another", Some(BOB), &wire::mine_query(ALICE, &tokens));
-    rig.both("mine, asked by nobody", None, &wire::mine_query(ALICE, &tokens));
+    rig.both("mine, asked by another", Some(BOB), &wire::mine_query(ALICE));
+    rig.both("mine, asked by nobody", None, &wire::mine_query(ALICE));
     rig.both("transfers", Some(ALICE), &wire::transfers_query(ALICE, None));
     rig.both("transfers before", Some(ALICE), &wire::transfers_query(ALICE, Some(7 << 32)));
 }
@@ -110,7 +122,7 @@ const EXPECTED: [(&str, &str); 0] = [];
 
 /// What the token service refuses a read of one pair's transfers with, for
 /// every party: its links per pair are not built.
-const NO_PAIR_READ: &str = "ex has not turned on its counterparty index";
+pub const NO_PAIR_READ: &str = "ex has not turned on its counterparty index";
 
 /// THE TOKEN SERVICE'S LOG OF THE EXCHANGE'S TRANSFERS WITH PEOPLE against
 /// the mock's: the newest pages `ex` is a party of, read by the token

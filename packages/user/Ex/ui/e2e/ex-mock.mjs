@@ -477,7 +477,8 @@ async function needsUser(context, narrow, tag) {
     await w.press("#ok");
     // nothing is deposited yet: the sheet stays, says so, and offers the wallet's page
     await w.until("the wallet is offered", async () => (await w.count("#dask")) === 1 && (await w.text("#dmsg")).startsWith("Approve in your wallet"));
-    ok(/^https:\/\/wallet\..*token=2$/.test(await w.page.getAttribute("#dask", "href")), "the wallet's page offered is not the one the receipt named");
+    // ONE button, and no address on the page: where the wallet's page is, is not the page's to build
+    ok((await w.page.evaluate(() => document.querySelector("#dask").tagName)) === "BUTTON" && (await w.text("#dask")) === "Open wallet" && (await w.count("#dmsg a")) === 0, "the wallet is not offered by one button");
     await w.see("#dask");
     await w.targets("the sheet while the wallet must ask");
     ok((await w.count("dialog[open]")) === 1 && (await w.value("#d-amt")) === "100", "the sheet did not stay as it was");

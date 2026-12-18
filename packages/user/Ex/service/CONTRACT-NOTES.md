@@ -4,8 +4,9 @@ The contract is `mocks/trade/build/` (`actions.md`, `service.schema`, `live.md`,
 `tokens-contract.md`, `vectors/README.md`). This build follows change lists (1) to (10) for the
 service `ex` and for the queries that `ex+1` can answer from `ex`'s own tables, and the index
 service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`,
-`indexBlock`; its tape by list (16): see "The index service"). NOT BUILT: `me.transfers`; see
-"The queries".
+`indexBlock`; its tape by list (16): see "The index service"), and list (17)(i): a trade named
+in every transfer of it. Since H2 (2026-12-18) it stands on step 3's token service: see "On the
+real tokens of step 3".
 
 The model's notes are `../model/CONTRACT-NOTES.md`; its numbers are cited as "model N". Where
 both builds had to choose, they chose the same, and the shared vectors hold the choice.
@@ -14,6 +15,13 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 
 1. **Memos** are constant plain words per kind of transfer (`data.w`): what a person reads in a
    wallet (model 1). `data` is one keyed pjson object, packed by the tree's coder (model 2).
+   **`t`** (list (17)(i)): every transfer of an action that trades carries `t`, the `seq` its
+   `traded` says, as a u64 member of `data` (`rules::Leg::t`). The number is taken ONCE, when
+   the action is known to trade and before its first transfer (`rules::Run::trade`), so the
+   legs made before the trade is summed already have it: a take's fills and payments; a
+   crossing `placeLimit`'s fills, payments AND the placing of what rests; `enterPool`'s
+   conversion and, with it, the entry's own transfers. A transfer of an action that does not
+   trade has no `t` member (not `t: 0`).
 2. **`insufficient funds`** is one read of SPOT(sender) per token before any transfer (model 3).
 3. **`levels`** counts level legs that traded; a passed-over level (TS G1) counts toward the
    limit N7 but not in `levels` (model 4).
@@ -42,14 +50,16 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 9. **Check order**: `filled too little` before `nothing done` (model 13); `overflow` of a post
    only bid's quote before `insufficient funds` (model 14).
 10. **Events** (lists 8 and 10). Within an action: 0, 1, 2 (generations in the order first
-    touched), 4, 3, 5 (base, quote, share token), 6. `orderChanged` only for the sender's own
+    touched), 4, 3, 6. (5, `balanceChanged`, is gone since H2: "On the real tokens of step 3".) `orderChanged` only for the sender's own
     order (model 16). `levelChanged` of a CLOSED generation carries its frozen `R` and `S`, is
     repeated when an order leaves it, and is not sent when the last order leaves and it is swept.
     `enterPool` emits `traded` when its conversion traded: `base` and `quote` are the
     conversion's, `poolBase` the base its pool legs moved.
 11. **The most events of one action.** Every action but `cancelAll`: at most `max_levels + 6`.
     `cancelAll`: at most `2 * CANCEL_ALL_MAX + 3` = 67 (32 generations, 32 orders, the pool, two
-    balances).
+    balances). Both stand as upper bounds and are no longer reached: without event 5 an action
+    sends up to three fewer, `cancelAll` at most 65. The texts and the model's check
+    (`model/tests/common/picture.rs`) were left at the larger figures.
 12. **A cost beyond a u64** (quote plus fee of a take or of a standard order) is `insufficient
     funds`: the sum is only compared with a balance, never paid as one amount (TS A3; vector
     `rounding-grid-top`). The service answered `overflow` before the vector showed the model's
@@ -59,9 +69,11 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 
 - **`traded.seq`**: block number << 32 | the trade's number in its block, counted over the whole
   service in one row (`SeqTable`: the block and the next number), rewritten by each trade.
-- **E8** reads SPOT(sender) once per token moved, at the very end of the action, after the PAID
-  check. `open` emits the balance always (0 for a row it has just opened); `report` only for an
-  open row.
+- **`traded.seq`** is taken before the action's first transfer since list (17)(i) (reading 1),
+  and only by an action that trades: the numbers a block's trades get are unchanged.
+- **E8 is removed** (H2 2026-12-18; it read SPOT(sender) once per token moved at the end of the
+  action and sent `balanceChanged`). With it went the action `report` and `open`'s event:
+  `open` sends no event now.
 - **Indexes for the queries**: the pair index (lower token, higher token, fee) for `marketsOf`;
   (base, market) and (quote, market) for `sidePoolsOf`, merged by id (two seeks, not one index
   (token, market): the row is the market's own, so nothing extra is written at `createMarket`);
@@ -90,9 +102,60 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
 - **A wallet receives a stranger's transfer at once** only after `accept` AND `setState(token,
   1)`; otherwise it waits under its sender. `ex` pays only into SPOT rows (E6), which this does
   not touch.
-- **Reads.** `getEscrow` answers the trustee and its sub-accounts, so `ex+1` reads the PAID,
-  LEVEL and SPOT rows itself. (`heldBy` of `tokens+1` lists only rows held for somebody else:
-  not PAID or LEVEL.)
+- **Reads.** `getEscrow` answers the trustee and its sub-accounts, so `ex+1` reads the PAID
+  and LEVEL rows itself. (`heldBy` of `tokens+1` lists only rows held for somebody else:
+  not PAID or LEVEL.) `ex+1` no longer reads a SPOT row for anybody: a person's exchange
+  balance is asked of the wallet (below).
+
+## On the real tokens of step 3 (H2, 2026-12-18)
+
+The tree is merged with `claude/tokens-wallet-live` and head. What the token service is there,
+and what `ex` does with it:
+
+- **`me.transfers` IS the token service's range read of the pair**, one call a request:
+  `r_tokens::transfersIn(party = ex, token_id, counterparty = Some(the person), before, limit)`
+  (`query-service/src/lib.rs`, `transfers`), its `last` and `more` handed on as `upTo` and
+  `more`. Nothing of `ex` or `ex+2` stands in for it and no row is filtered here: finding one
+  pair's transfers is the token service's index to keep. THE TOKEN SERVICE REFUSES IT TODAY,
+  for every party: a call that names a counterparty aborts with "<party> has not turned on its
+  counterparty index" (`Tokens/query-service/src/lib.rs:1484-1486`), the links per pair are not
+  built and no action turns anything on. So on a chain `me.transfers` fails, in those words
+  (the node answers the request 500; tested: `tests/src/join`, `fold` and `walk`).
+  A pair with no transfers would answer an empty page once the read exists; that is held on
+  the mock only (`mock-backends`, a party in `counterparty_index`).
+  A `limit` above 100 is 100 (Tokens' own clamp; `ex+1` passes the caller's).
+- **WHAT THE HISTORY READ COSTS, with and without a pair index.** Without one, the only read
+  of Tokens that answers is the party's own (`transfersIn(ex, token?, None, ..)`, by Tokens'
+  index of an account's entries): every transfer of EVERY person with `ex`, newest first. One
+  person's page would be a filter over everybody's legs, unbounded in what it walks for a page:
+  a scan, and it is not done (the owner's rule). With a pair index a page is one walk of that
+  pair's records, at most 100 a call, whoever else trades; its price is Tokens' to state (the
+  contract's estimate was 8 more billed bytes a leg and a head row a pair, never measured).
+- **NO COUNTERPARTY TERMS BIT EXISTS, so none is set (3b is NOT DONE).** The terms of step 3 are
+  0x01, 0x02, 0x04, 0x10, 0x20 and 0x40 (`Tokens/core/src/lib.rs:102-141`); none of them is
+  about a counterparty, a pair or the history, and no call of the service or its query service
+  takes such a setting. `ex` opens SPOT 0x23, POOL and PAID 0x21, LEVEL 0x01 as before (and
+  MARGIN, stage 2, is not opened by this build at all). If Tokens later adds a bit that must be
+  stated when a row OPENS, the rows opened before it cannot get it: terms are fixed at the
+  opening. The places a row is opened, for whoever adds it: `rules::open` through `chain.rs`
+  `open_row` (SPOT, by `setOrder`), and the first transfer into POOL, PAID and a LEVEL
+  (`rules.rs`: `TERMS_POOL`, `TERMS_PAID`, `TERMS_LEVEL`, the terms each transfer states).
+- **`open` still makes two calls** (`setOrder` on, then off: tokens-contract B3). Step 3 has
+  the one-call form (B4: `setOrder(.., on = false, terms)` opens a row empty); the switch was
+  not in this round and the two calls are accepted by the real service.
+- **A PERSON'S BALANCE IS NOT `ex`'S TO SAY.** Removed, with no second path left: the action
+  `report` (rule 13), event 5 `balanceChanged`, step E8, and `ex+1`'s `me.spot` and
+  `me.opened` (asking for either answers "Unknown field"; `tests/src/direct.rs`). The plugin
+  reads the row the token service holds through the wallet plugin's live `heldBy`
+  (`client-plugin/CONTRACT-NOTES.md` 5). These are declared shapes (an action, an event, two
+  query fields) and went because NO CHAIN RUNS `ex` YET; once one is meant to live, an action
+  or event is no longer removed like this.
+- WHAT THE MODEL'S EVENTS NO LONGER HOLD: the vectors compared a balance after each step
+  through event 5. The balances are now held by each vector's `final.rows` (every row of the
+  token service at the end), by the model's `sound()` after every step of the random stream,
+  and in the join by the plugin's `balances` against the model's ledger at every step.
+- A deposit and a withdrawal are the wallet's transfers, signed by the person: no action of
+  `ex` but `open` is in them, and a withdrawal has none.
 
 ## The vector driver (`tests/src/driver.rs`)
 
@@ -122,11 +185,8 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   of a level; `summed` is the page's own; the cursor is `side.rank`.
 - `marketsOf` (cursor: the fee) and `sidePoolsOf` (cursor: the market's id) are connections;
   `reach` is gone from the public root (`Quote.reach` stays).
-- NOT BUILT, and answering an explicit error rather than something made up: `me.transfers`
-  ("not built: the token service's range read of transfers"). It is ONE `transfersIn` call of
-  Tokens (tokens-contract.md R3), and this tree's Tokens (c24a882165) has no `transfersIn` and no
-  pair chain: section S of that file lists it under "what cannot be done until the tree is on
-  the step 3 branch". Nothing of `ex` or `ex+2` stands in for it. `ratePoints` is always empty
+- `me.transfers` is ONE `transfersIn` call of the token service ("On the real tokens of step
+  3": refused by it today). `me.spot` and `me.opened` are gone. `ratePoints` is always empty
   (stage 2).
 
 ## The index service (`ex+2`, crate `ex-index`)
@@ -285,8 +345,9 @@ in 8kb circular buffer in a single row in the DB".
 - Held by construction, not by a test. The types of events 0, 1, 2, 3 and 6
   (`service/src/lib.rs`, `mod ui`: `MarketCreated`, `PoolChanged`, `LevelChanged`, `Traded`,
   `ConfigChanged`) have no field of an account, and `emit` (`service/src/chain.rs`) sends
-  those five to `Audience::Public` and the two that carry `account` (4 `OrderChanged`, 5
-  `BalanceChanged`) to `Audience::of(&[that account])` and nobody else. Read as built for
+  those five to `Audience::Public` and the one that carries `account` (4 `OrderChanged`; 5
+  `BalanceChanged` was the other and is gone) to `Audience::of(&[that account])` and nobody
+  else. Read as built for
   list (16); nothing had to change.
 - The rule from here on: no change may add an account to one of the five. No test stands for
   it: a test that the types lack a field could go red only from a change of the interface,

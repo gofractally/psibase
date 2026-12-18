@@ -41,18 +41,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -78,10 +66,6 @@
           {
             "name": "orderChanged",
             "fields": ["carol", "1", 1, 0, 799, -3, 0, "99875000", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9999900125000"]
           }
         ]
       }
@@ -107,10 +91,6 @@
           {
             "name": "orderChanged",
             "fields": ["carol", "2", 1, 0, 798, -3, 1, "99750000", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9999800375000"]
           }
         ]
       }
@@ -124,11 +104,11 @@
         "refused": null,
         "result": { "shares": "1624960", "sold": { "base": "1625586", "quote": "0" }, "bought": { "base": "0", "quote": "162394488" }, "fee": "1626", "paidIn": { "base": "1625980", "quote": "162394409" }, "returned": { "base": "36746808", "quote": "79" }, "levels": 1 },
         "transfers": [
-          { "token": 2, "from": "ex.ex.19.4298965791", "to": "ex.ex.18.1", "amount": "99875000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626" } },
-          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.22.1", "amount": "1000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626" } },
-          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "2253192", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626" } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "79", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626" } },
-          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "1624960", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626" } }
+          { "token": 2, "from": "ex.ex.19.4298965791", "to": "ex.ex.18.1", "amount": "99875000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626", "t": "17179869184" } },
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.22.1", "amount": "1000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626", "t": "17179869184" } },
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "2253192", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626", "t": "17179869184" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "79", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626", "t": "17179869184" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "1624960", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1625980", "q": "162394409", "f": "1626", "t": "17179869184" } }
         ],
         "events": [
           {
@@ -153,18 +133,6 @@
               1003,
               "17179869184"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999996746808"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "10000000000079"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 3, "1624960"]
           }
         ]
       }

@@ -103,9 +103,6 @@ fn n(v: u64) -> String {
 pub fn open(token: u32) -> Step {
     ("open", json!({ "token": token }))
 }
-pub fn report(token: u32) -> Step {
-    ("report", json!({ "token": token }))
-}
 pub fn create(base: u32, quote: u32, x: u64, y: u64, fee: u32) -> Step {
     ("createMarket", json!({ "base": base, "quote": quote, "baseAmount": n(x), "quoteAmount": n(y), "feePpm": fee }))
 }
@@ -727,7 +724,7 @@ fn edges() -> Vec<(String, Value)> {
             .step("alice", create(1, 6, 1_000_000, 1_000_000, 1000))
             .step("alice", create(10, 2, 1_000_000, 1_000_000, 1000))
             .done(),
-        vec("events-closed-generation", &["E8", "6", "7", "8", "E5", "TS A4"], "live.md R-B and section 3: bob (6,000,000) and dave (4,000,000) share an ask generation; it is sold down to R = 100 and closed by alice's joining order (levelChanged of generation 0 with open = false, R = 100, S = 10,000,000, then generation 1). Bob's cancel in the CLOSED generation sends its levelChanged again: the figures of a closed generation are frozen at the close, so the event repeats them and dave's remaining, floor(4,000,000 * 100 / 10,000,000) = 40, does not move. Dave's claim empties it (E5: no generation is left to report). Every action ends with the sender's balances (E8).")
+        vec("events-closed-generation", &["6", "7", "8", "E5", "TS A4"], "live.md R-B and section 3: bob (6,000,000) and dave (4,000,000) share an ask generation; it is sold down to R = 100 and closed by alice's joining order (levelChanged of generation 0 with open = false, R = 100, S = 10,000,000, then generation 1). Bob's cancel in the CLOSED generation sends its levelChanged again: the figures of a closed generation are frozen at the close, so the event repeats them and dave's remaining, floor(4,000,000 * 100 / 10,000,000) = 40, does not move. Dave's claim empties it (E5: no generation is left to report).")
             .usual()
             .step("carol", take(1, BUY, 624_414, p(801), 0))
             .step("bob", post(1, SELL, 6_000_000, p(801)))
@@ -776,7 +773,7 @@ fn edges() -> Vec<(String, Value)> {
             .step("carol", take(1, BUY, 7_000_000, p(802), 0))
             .step("dave", enter(1, 0, 2_000_000_000, 0))
             .done(),
-        vec("events-enter-conversion", &["E8", "4"], "Rule 4 (list 8): an entry in the pool's own proportion converts nothing and is not on the tape; an entry with quote only buys base from bob's ask and from the pool and emits `traded` with side 0 and the conversion's base, quote and fee; an entry with base only sells and emits it with side 1. balanceChanged for base, quote and the share token, in that order.")
+        vec("events-enter-conversion", &["4", "M"], "Rule 4 (list 8): an entry in the pool's own proportion converts nothing and is not on the tape; an entry with quote only buys base from bob's ask and from the pool and emits `traded` with side 0 and the conversion's base, quote and fee; an entry with base only sells and emits it with side 1. List (17): every transfer of an entry that converted names that trade (`data.t` = the `seq` its `traded` carries); the transfers of the entry that converted nothing name none.")
             .usual()
             .step("dave", enter(1, 1_000_000, 100_000_000, 0))
             .step("carol", take(1, BUY, 625_039, p(801), 0))
@@ -784,22 +781,37 @@ fn edges() -> Vec<(String, Value)> {
             .step("dave", enter(1, 0, 1_000_000_000, 0))
             .step("dave", enter(1, 1_000_000, 0, 0))
             .done(),
-        vec("events-report-config", &["E8", "0", "3", "11", "13"], "Rules 0, 13 and 11 and event 0: `open` says the balance whether it opened the row or not; `report` says the balance of an open row after the person's own deposit and withdrawal (which are Tokens transfers and emit nothing of `ex`), does nothing for a row that is not open, and is `no token` for no token; `setMaxLevels` emits configChanged; marketCreated carries the base precision and `sidePoolOf` (0, then 1 for a market whose base or quote is market 1's share token).")
+        vec("events-open-config", &["0", "3", "11"], "Rules 0 and 11 and event 0: `open` opens the row once, a second `open` changes nothing, and neither emits anything; the person's own deposit and withdrawal are Tokens transfers and emit nothing of `ex` (a balance is read from the token service, never said by `ex`: there is no rule 13 and no event 5); `setMaxLevels` emits configChanged; marketCreated carries the base precision and `sidePoolOf` (0, then 1 for a market whose base or quote is market 1's share token).")
             .people()
             .wallet("erin", 1, 500)
             .step("erin", open(1))
             .step("erin", open(1))
-            .step("erin", report(2))
             .step("erin", move_tokens(1, "erin.erin.0.0", "ex.erin.16.0", 300))
-            .step("erin", report(1))
             .step("erin", move_tokens(1, "ex.erin.16.0", "erin.erin.0.0", 100))
-            .step("erin", report(1))
-            .step("erin", report(9))
+            .step("erin", open(9))
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
             .step("alice", create(3, 2, 1_000_000, 200_000_000, 3000))
             .step("alice", create(1, 3, 1_000_000, 1_000_000, 0))
             .step("bob", set_max(5))
             .step("ex", set_max(5))
+            .done(),
+        vec("history-two-takes-one-second", &["9", "M"], "List (17): every transfer of a trade names it: `data.t` is the `seq` the action's `traded` carries, and nothing else tells two trades apart. A market with NO fee. Carol walks the pool up to bob's ask at 100.125 and into it. Then, in ONE second: dave buys 8 atoms wholly from that level (801 quote: its fill, his payment into PAID); erin sells into the pool, which is then the better price; dave buys 8 atoms again, wholly from the pool, for 801 quote too (his payment, the pool's fill). Dave's two takes are equal in market, side, order, base, quote and fee, their four transfers follow one another in the token service's sequence in the order ONE take's would, and only `t` says they are two. Carol's take and a placing that traded (frank's, whose rest names the trade too) name theirs; a placing that did not trade, a cancel and a claim name none.")
+            .people()
+            .fund("erin", 1, RICH)
+            .fund("frank", 2, RICH)
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 0))
+            .step("bob", post(1, SELL, 6_000_000, p(801)))
+            .step("carol", take(1, BUY, 1_000_000, p(801), 0))
+            .at(2000)
+            .step("dave", take(1, BUY, 8, p(801), 8))
+            .at(2000)
+            .step("erin", take(1, SELL, 300_000, ANY_SELL, 0))
+            .at(2000)
+            .step("dave", take(1, BUY, 8, p(801), 8))
+            .step("frank", limit(1, BUY, 8_000_000, p(801)))
+            .step("frank", limit(1, BUY, 50_000, p(790)))
+            .step("frank", cancel(3))
+            .step("bob", claim(1))
             .done(),
         vec("timeless-long-rest", &["T0", "6", "7", "8", "9"], "T0: an order has no time. An order placed at time 1,000 fills, is claimed and cancelled 95 years of seconds later exactly as it would the next second (only `traded` carries the time).")
             .usual()

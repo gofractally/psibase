@@ -82,18 +82,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -107,12 +95,7 @@
         "refused": null,
         "result": null,
         "transfers": [],
-        "events": [
-          {
-            "name": "balanceChanged",
-            "fields": ["victor", 1, "0"]
-          }
-        ]
+        "events": []
       }
     },
     {
@@ -136,10 +119,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "1", 1, 1, 801, -3, 0, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39987"]
           }
         ]
       }
@@ -165,10 +144,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "2", 1, 1, 802, -3, 1, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39974"]
           }
         ]
       }
@@ -194,10 +169,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "3", 1, 1, 803, -3, 2, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39961"]
           }
         ]
       }
@@ -223,10 +194,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "4", 1, 1, 804, -3, 3, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39948"]
           }
         ]
       }
@@ -252,10 +219,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "5", 1, 1, 805, -3, 4, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39935"]
           }
         ]
       }
@@ -281,10 +244,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "6", 1, 1, 806, -3, 5, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39922"]
           }
         ]
       }
@@ -310,10 +269,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "7", 1, 1, 807, -3, 6, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39909"]
           }
         ]
       }
@@ -339,10 +294,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "8", 1, 1, 808, -3, 7, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39896"]
           }
         ]
       }
@@ -368,10 +319,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "9", 1, 1, 809, -3, 8, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39883"]
           }
         ]
       }
@@ -397,10 +344,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "10", 1, 1, 810, -3, 9, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39870"]
           }
         ]
       }
@@ -426,10 +369,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "11", 1, 1, 811, -3, 10, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39857"]
           }
         ]
       }
@@ -455,10 +394,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "12", 1, 1, 812, -3, 11, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39844"]
           }
         ]
       }
@@ -484,10 +419,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "13", 1, 1, 813, -3, 12, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39831"]
           }
         ]
       }
@@ -513,10 +444,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "14", 1, 1, 814, -3, 13, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39818"]
           }
         ]
       }
@@ -542,10 +469,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "15", 1, 1, 815, -3, 14, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39805"]
           }
         ]
       }
@@ -571,10 +494,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "16", 1, 1, 816, -3, 15, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39792"]
           }
         ]
       }
@@ -600,10 +519,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "17", 1, 1, 817, -3, 16, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39779"]
           }
         ]
       }
@@ -629,10 +544,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "18", 1, 1, 818, -3, 17, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39766"]
           }
         ]
       }
@@ -658,10 +569,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "19", 1, 1, 819, -3, 18, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39753"]
           }
         ]
       }
@@ -687,10 +594,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "20", 1, 1, 820, -3, 19, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39740"]
           }
         ]
       }
@@ -716,10 +619,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "21", 1, 1, 821, -3, 20, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39727"]
           }
         ]
       }
@@ -745,10 +644,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "22", 1, 1, 822, -3, 21, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39714"]
           }
         ]
       }
@@ -774,10 +669,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "23", 1, 1, 823, -3, 22, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39701"]
           }
         ]
       }
@@ -803,10 +694,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "24", 1, 1, 824, -3, 23, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39688"]
           }
         ]
       }
@@ -832,10 +719,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "25", 1, 1, 825, -3, 24, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39675"]
           }
         ]
       }
@@ -861,10 +744,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "26", 1, 1, 826, -3, 25, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39662"]
           }
         ]
       }
@@ -890,10 +769,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "27", 1, 1, 827, -3, 26, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39649"]
           }
         ]
       }
@@ -919,10 +794,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "28", 1, 1, 828, -3, 27, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39636"]
           }
         ]
       }
@@ -948,10 +819,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "29", 1, 1, 829, -3, 28, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39623"]
           }
         ]
       }
@@ -977,10 +844,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "30", 1, 1, 830, -3, 29, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39610"]
           }
         ]
       }
@@ -1006,10 +869,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "31", 1, 1, 831, -3, 30, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39597"]
           }
         ]
       }
@@ -1035,10 +894,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "32", 1, 1, 832, -3, 31, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39584"]
           }
         ]
       }
@@ -1064,10 +919,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "33", 1, 1, 833, -3, 32, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39571"]
           }
         ]
       }
@@ -1093,10 +944,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "34", 1, 1, 834, -3, 33, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39558"]
           }
         ]
       }
@@ -1122,10 +969,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "35", 1, 1, 835, -3, 34, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39545"]
           }
         ]
       }
@@ -1151,10 +994,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "36", 1, 1, 836, -3, 35, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39532"]
           }
         ]
       }
@@ -1180,10 +1019,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "37", 1, 1, 837, -3, 36, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39519"]
           }
         ]
       }
@@ -1209,10 +1044,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "38", 1, 1, 838, -3, 37, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39506"]
           }
         ]
       }
@@ -1238,10 +1069,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "39", 1, 1, 839, -3, 38, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39493"]
           }
         ]
       }
@@ -1267,10 +1094,6 @@
           {
             "name": "orderChanged",
             "fields": ["mallory", "40", 1, 1, 840, -3, 39, "13", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["mallory", 1, "39480"]
           }
         ]
       }
@@ -1284,41 +1107,41 @@
         "refused": null,
         "result": { "base": "19419740", "quote": "1980432731", "fee": "1980471", "levels": 32 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982370730", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "f": "1980471" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731" } }
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982370730", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "f": "1980471", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } }
         ],
         "events": [
           {
@@ -1467,14 +1290,6 @@
               1042,
               "184683593728"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["victor", 1, "19419740"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["victor", 2, "9998017586798"]
           }
         ]
       }
@@ -1488,17 +1303,17 @@
         "refused": null,
         "result": { "base": "37771738", "quote": "4085637775", "fee": "4085647", "levels": 8 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089712544", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "f": "4085647" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775" } }
+          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089712544", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "f": "4085647", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } }
         ],
         "events": [
           {
@@ -1551,14 +1366,6 @@
               1043,
               "188978561024"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["victor", 1, "57191478"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["victor", 2, "9993927863376"]
           }
         ]
       }
@@ -1584,10 +1391,6 @@
           {
             "name": "orderChanged",
             "fields": ["victor", "41", 1, 0, 900, -3, 40, "45000000000", "0", "0", 0, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["victor", 2, "9948927863376"]
           }
         ]
       }

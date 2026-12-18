@@ -39,7 +39,7 @@ fn key_of(line: &str) -> Option<&'static str> {
 }
 
 fn redraw() {
-    let (lines, hint, failed, said) = with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty() || m.wallet.is_some()));
+    let (lines, hint, failed, said) = with(|m| (model::lines(m), m.hint(), m.failed, !m.message.is_empty()));
     SCREEN.with(|screen| {
         let mut screen = screen.borrow_mut();
         let Some(screen) = screen.as_mut() else {
@@ -121,7 +121,7 @@ async fn run(asks: Vec<Ask>) {
                 continue;
             }
         };
-        with(|m| m.heard(receipt.map_err(|e| e.text().to_string())));
+        with(|m| m.heard(receipt.map_err(|e| crate::model::failed(e.kind(), e.text()))));
         redraw();
     }
 }

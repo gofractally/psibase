@@ -42,10 +42,6 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                     vec![s(e.account), s(e.order), json!(e.market), json!(e.side), json!(e.m), json!(e.x), json!(e.generation), s(e.s), s(e.acc0), s(e.taken), json!(e.kind), json!(e.open)],
                 )
             }
-            ui::BALANCE_CHANGED => {
-                let e: ui::BalanceChanged = psio::from_pssz(data).unwrap();
-                ("balanceChanged", vec![s(e.account), json!(e.token), s(e.amount)])
-            }
             ui::CONFIG_CHANGED => {
                 let e: ui::ConfigChanged = psio::from_pssz(data).unwrap();
                 ("configChanged", vec![json!(e.maxLevels)])

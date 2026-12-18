@@ -88,7 +88,6 @@ pub fn setup(v: &Value) -> R<Model> {
 pub fn action(name: &str, a: &Value) -> R<Action> {
     Ok(match name {
         "open" => Action::Open { token: small(a, "token")? },
-        "report" => Action::Report { token: small(a, "token")? },
         "createMarket" => Action::CreateMarket { base: small(a, "base")?, quote: small(a, "quote")?, base_amount: big(a, "baseAmount")?, quote_amount: big(a, "quoteAmount")?, fee_ppm: small(a, "feePpm")? },
         "enterPool" => Action::EnterPool { market: small(a, "market")?, base: big(a, "base")?, quote: big(a, "quote")?, at_least: big(a, "atLeast")? },
         "exitPool" => {
@@ -118,7 +117,6 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
     let ratio = |r: &Ratio| json!({ "quote": s(r.quote), "base": s(r.base) });
     match a {
         Action::Open { token } => ("open", json!({ "token": token })),
-        Action::Report { token } => ("report", json!({ "token": token })),
         Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm } => ("createMarket", json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm })),
         Action::EnterPool { market, base, quote, at_least } => ("enterPool", json!({ "market": market, "base": s(base), "quote": s(quote), "atLeast": s(at_least) })),
         Action::ExitPool { market, shares, at_least } => ("exitPool", json!({ "market": market, "shares": s(shares), "atLeast": pair(*at_least) })),
@@ -166,7 +164,7 @@ pub fn data(d: &Data) -> Value {
         o.insert("m".into(), json!(p.m));
         o.insert("x".into(), json!(p.x));
     }
-    for (name, v) in [("o", d.o), ("b", d.b), ("q", d.q), ("f", d.f)] {
+    for (name, v) in [("o", d.o), ("b", d.b), ("q", d.q), ("f", d.f), ("t", d.t)] {
         if let Some(v) = v {
             o.insert(name.into(), s(v));
         }
@@ -181,7 +179,6 @@ fn transfer(t: &Transfer) -> Value {
 fn event(e: &Event) -> Value {
     let (name, fields) = match e {
         Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => ("marketCreated", json!([market, base, quote, fee_ppm, share_token, base_precision, side_pool_of])),
-        Event::BalanceChanged { account, token, amount } => ("balanceChanged", json!([account, token, s(amount)])),
         Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
         Event::PoolChanged { market, x, y, t, fx, fy, time } => ("poolChanged", json!([market, s(x), s(y), s(t), s(fx), s(fy), time])),
         Event::LevelChanged { market, side, m, x, generation, r, s: shares, acc, open } => ("levelChanged", json!([market, side, m, x, generation, s(r), s(shares), s(acc), open])),
@@ -481,7 +478,7 @@ pub const TEXTS: &[&str] = &[
 /// Every rule of actions.md a vector must name in its `rules`. (`fault: paid`
 /// and `fault: due` cannot be reached by actions: E4 and rule 8's test are
 /// held by tests of the crate that plant a fault.)
-pub const RULES: &[&str] = &["T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3", "I4", "I5", "I6", "E8", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12", "13"];
+pub const RULES: &[&str] = &["T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3", "I4", "I5", "I6", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12", "M"];
 
 /// The rules and refusal texts no vector of the set covers.
 pub fn uncovered(all: &[Value]) -> Vec<String> {

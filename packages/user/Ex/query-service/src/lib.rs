@@ -94,7 +94,7 @@ mod service {
     use async_graphql::*;
     use async_graphql::{Error, Result};
     use ex::math::{self, ASK, BID};
-    use ex::rules::{self, paid_row, spot, Act, OrderIn, World};
+    use ex::rules::{self, paid_row, Act, OrderIn, World};
     use ex::tables::*;
     use psibase::services::http_server;
     use psibase::services::tokens::{Address, Seq, Wrapper as Tokens};
@@ -940,21 +940,8 @@ mod service {
             order_of(&o)
         }
 
-        /// Tokens for which SPOT(user) is open.
-        async fn opened(&self, tokens: Vec<u32>) -> Result<Vec<bool>> {
-            if tokens.len() > MAX_ROWS {
-                return Err(Error::new("at most 100 tokens"));
-            }
-            Ok(tokens.iter().map(|t| held(*t, spot(EX, self.user)).exists).collect())
-        }
-
-        /// The person's spot row per token asked, read from the token service.
-        async fn spot(&self, tokens: Vec<u32>) -> Result<Vec<u64>> {
-            if tokens.len() > MAX_ROWS {
-                return Err(Error::new("at most 100 tokens"));
-            }
-            Ok(tokens.iter().map(|t| held(*t, spot(EX, self.user)).amount.value).collect())
-        }
+        // (The person's exchange balances are not asked here: the wallet's
+        // plugin says them, live, as `heldBy` of the exchange's own rows.)
 
         /// The person's transfers with `ex`, newest first: ONE call of the
         /// token service's range read for the pair, by ITS index (the

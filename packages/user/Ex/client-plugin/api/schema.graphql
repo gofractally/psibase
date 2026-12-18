@@ -37,7 +37,7 @@ type Query {
   poolHistory(market: Int!, interval: Int!, last: Int, before: Int): [PoolPoint!]
   "STAGE 2: always empty."
   rateHistory(market: Int!, token: Int!, interval: Int!, last: Int, before: Int): [RatePoint!]!
-  "The block the picture is as of, and whether it is live."
+  "The block the picture is as of. (Whether it is live: `followed` of the answer.)"
   stamp: Stamp!
   "The person's open orders, of one market or of all, at most 256."
   orders(market: Int): [Order!]
@@ -63,9 +63,11 @@ type Query {
   """
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
-  `read`: the wallet lets this app read the person's balances.
-  `deposit`: a standing permission exists to deposit this token.
-  Both as the wallet last said (an action or a navigation).
+  `read`: the wallet lets this app read the person's balances, as
+  the wallet last said (an action or a navigation). `deposit`:
+  false. (The wallet tells an app nothing of a standing permission
+  for a destination: whether a deposit is asked each time is seen
+  when it is made.)
   """
   hasPermission(token: Int): Permission
   """
@@ -224,13 +226,13 @@ type RatePoint {
 }
 
 """
-The block the picture is as of, and whether the node sends this
-plugin its events (false: "not live"; the picture is read again only
-on the person's own action or a navigation).
+The block the picture is as of. (Whether it is live is no field of
+the schema: it is `followed` of every answer, the library's word.
+False: "not live"; the picture is read again only on the person's
+own action or a navigation.)
 """
 type Stamp {
   block: Int!
-  live: Boolean!
 }
 
 """
@@ -317,8 +319,9 @@ type Entry {
 }
 
 """
-`read`: the wallet's read grant for this app. `deposit`: a standing
-permission exists for this token into the exchange balance.
+`read`: the wallet's read grant for this app. `deposit`: false (the
+wallet tells an app nothing of a standing permission for a
+destination).
 """
 type Permission {
   read: Boolean!

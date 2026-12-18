@@ -41,18 +41,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9900000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -78,10 +66,6 @@
           {
             "name": "orderChanged",
             "fields": ["carol", "1", 1, 0, 700, -3, 0, "8750", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["carol", 2, "9999999991250"]
           }
         ]
       }
@@ -107,10 +91,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "2", 1, 0, 700, -3, 0, "8750", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999991250"]
           }
         ]
       }
@@ -136,10 +116,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "3", 1, 0, 701, -3, 1, "8763", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999982487"]
           }
         ]
       }
@@ -165,10 +141,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "4", 1, 0, 702, -3, 2, "8775", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999973712"]
           }
         ]
       }
@@ -194,10 +166,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "5", 1, 0, 703, -3, 3, "8788", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999964924"]
           }
         ]
       }
@@ -223,10 +191,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "6", 1, 0, 704, -3, 4, "8800", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999956124"]
           }
         ]
       }
@@ -252,10 +216,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "7", 1, 0, 705, -3, 5, "8813", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999947311"]
           }
         ]
       }
@@ -281,10 +241,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "8", 1, 0, 706, -3, 6, "8825", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999938486"]
           }
         ]
       }
@@ -310,10 +266,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "9", 1, 0, 707, -3, 7, "8838", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999929648"]
           }
         ]
       }
@@ -339,10 +291,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "10", 1, 0, 708, -3, 8, "8850", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999920798"]
           }
         ]
       }
@@ -368,10 +316,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "11", 1, 0, 709, -3, 9, "8863", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999911935"]
           }
         ]
       }
@@ -397,10 +341,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "12", 1, 0, 710, -3, 10, "8875", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999903060"]
           }
         ]
       }
@@ -426,10 +366,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "13", 1, 0, 711, -3, 11, "8888", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999894172"]
           }
         ]
       }
@@ -455,10 +391,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "14", 1, 0, 712, -3, 12, "8900", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999885272"]
           }
         ]
       }
@@ -484,10 +416,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "15", 1, 0, 713, -3, 13, "8913", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999876359"]
           }
         ]
       }
@@ -513,10 +441,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "16", 1, 0, 714, -3, 14, "8925", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999867434"]
           }
         ]
       }
@@ -542,10 +466,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "17", 1, 0, 715, -3, 15, "8938", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999858496"]
           }
         ]
       }
@@ -571,10 +491,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "18", 1, 0, 716, -3, 16, "8950", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999849546"]
           }
         ]
       }
@@ -600,10 +516,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "19", 1, 0, 717, -3, 17, "8963", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999840583"]
           }
         ]
       }
@@ -629,10 +541,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "20", 1, 0, 718, -3, 18, "8975", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999831608"]
           }
         ]
       }
@@ -658,10 +566,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "21", 1, 0, 719, -3, 19, "8988", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999822620"]
           }
         ]
       }
@@ -687,10 +591,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "22", 1, 0, 720, -3, 20, "9000", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999813620"]
           }
         ]
       }
@@ -716,10 +616,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "23", 1, 0, 721, -3, 21, "9013", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999804607"]
           }
         ]
       }
@@ -745,10 +641,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "24", 1, 0, 722, -3, 22, "9025", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999795582"]
           }
         ]
       }
@@ -774,10 +666,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "25", 1, 0, 723, -3, 23, "9038", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999786544"]
           }
         ]
       }
@@ -803,10 +691,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "26", 1, 0, 724, -3, 24, "9050", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999777494"]
           }
         ]
       }
@@ -832,10 +716,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "27", 1, 0, 725, -3, 25, "9063", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999768431"]
           }
         ]
       }
@@ -861,10 +741,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "28", 1, 0, 726, -3, 26, "9075", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999759356"]
           }
         ]
       }
@@ -890,10 +766,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "29", 1, 0, 727, -3, 27, "9088", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999750268"]
           }
         ]
       }
@@ -919,10 +791,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "30", 1, 0, 728, -3, 28, "9100", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999741168"]
           }
         ]
       }
@@ -948,10 +816,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "31", 1, 0, 729, -3, 29, "9113", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999732055"]
           }
         ]
       }
@@ -977,10 +841,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "32", 1, 0, 730, -3, 30, "9125", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999722930"]
           }
         ]
       }
@@ -1006,10 +866,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "33", 1, 0, 731, -3, 31, "9138", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999713792"]
           }
         ]
       }
@@ -1035,10 +891,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "34", 1, 0, 732, -3, 32, "9150", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999704642"]
           }
         ]
       }
@@ -1064,10 +916,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "35", 1, 0, 733, -3, 33, "9163", "0", "0", 1, true]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999695479"]
           }
         ]
       }
@@ -1372,10 +1220,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "33", 1, 0, 731, -3, 31, "9138", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "9999999981687"]
           }
         ]
       }
@@ -1408,10 +1252,6 @@
           {
             "name": "orderChanged",
             "fields": ["bob", "35", 1, 0, 733, -3, 33, "9163", "0", "0", 1, false]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "10000000000000"]
           }
         ]
       }

@@ -7,6 +7,28 @@ reading written here, the vectors hold it, and a build that reads otherwise diff
 named. Nothing here overrides the contract: if the contract is amended, the model and the vectors
 follow and the entry goes.
 
+## H2 2026-12-18: what below is no longer so (the old words are left where they stand)
+
+- **No `report`, no E8, no event 5.** Rule 13 (`report`), step E8 and `balanceChanged` are
+  removed from the model, the service and the vectors: a person's balance is the token
+  service's to say, read through the wallet's plugin. So in entries 6, 24, 25, 26 and in "The
+  event bound of `cancelAll`" every `balanceChanged`, E8 and `report` is gone: within an action
+  the model writes events 0, 1, 2, 4, 3, 6; `open` writes none; an action sends up to three
+  events fewer than the bounds say and `cancelAll` at most 65 (the bounds are left as upper
+  bounds, also in `tests/common/picture.rs`). The vector `events-report-config` of entry 28 is
+  `events-open-config`. "`report` is a step like any action of `ex`" in the vector format no
+  longer applies: there is no such step.
+- **`t` in `data`** (actions.md list (17)(i), added to entry 2): every transfer of an action
+  that trades carries `t`, the `seq` of its `traded`, numbered as entry 27 says; a transfer of
+  an action that does not trade has no `t`. The seq is taken before the action's first
+  transfer. Readings: a crossing `placeLimit` names the trade also in the placing of what
+  rests; an `enterPool` that converted names it in all its transfers. Planted fault
+  `TradeNotNamed` (family `history`); vector `history-two-takes-one-second` (a market with no
+  fee: a take wholly from a level, then in the same second an equal take wholly from the pool;
+  the two differ in nothing but `t`).
+- What event 5 held about balances is held by each vector's `final.rows` and by `sound()`
+  after every step of the stream.
+
 ## Agreed with the service builder (through the coordinator)
 
 1. **Memo per kind of transfer** (`data.w`): place "Order placed", fill "Order filled", pay

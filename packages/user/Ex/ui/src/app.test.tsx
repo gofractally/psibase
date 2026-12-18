@@ -188,6 +188,29 @@ describe("the page", () => {
         // (the form opens on Buy)
         expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
     });
+    it("the wallet must ask first: the sheet stays and says so, and ONE button hands what the receipt carried to the hooks", async () => {
+        const doc = await page("state=needs-user");
+        const opened: string[] = [];
+        (globalThis as unknown as { exMock: { open_wallet(ask: string): void } }).exMock.open_wallet = (ask) => void opened.push(ask);
+        await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
+        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
+        await type(doc.querySelector("#d-amt") as HTMLInputElement, "100");
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        const offered = [...doc.querySelectorAll("#dmsg button")] as HTMLButtonElement[];
+        expect([doc.querySelector("#dmsg")?.firstChild?.textContent, offered.map((b) => b.textContent), doc.querySelectorAll("#dmsg a").length]).toEqual(["Approve in your wallet", ["Open wallet"], 0]);
+        expect(opened).toEqual([]);
+        await act(async () => offered[0].click());
+        // (the page builds no address: what it hands on is the receipt's own `ask`, whatever that is)
+        expect(opened).toEqual(["https://wallet.mock.invalid/approve?app=ex&token=2"]);
+        expect((doc.querySelector("#d-amt") as HTMLInputElement).value).toBe("100");
+        // the same where no sheet is open (the read grant): the word under the page carries the button
+        const under = [...doc.querySelectorAll("#toast button")] as HTMLButtonElement[];
+        expect([under.map((b) => b.textContent), doc.querySelectorAll("#toast a").length]).toEqual([["Open wallet"], 0]);
+        await act(async () => under[0].click());
+        expect(opened.length).toBe(2);
+        expect(opened[1]).toBe(opened[0]);
+    });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");
         expect(doc.querySelector("#go")?.textContent).toBe("Sign in");

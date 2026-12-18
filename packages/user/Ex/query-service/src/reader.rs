@@ -67,9 +67,6 @@ impl World for Reader {
     fn next_seq(&mut self) -> u64 {
         0
     }
-    fn spot_touched(&mut self) -> Vec<u32> {
-        Vec::new()
-    }
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow> {
         if let Some(h) = self.heads.get(&(market, side, rank)) {

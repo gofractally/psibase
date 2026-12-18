@@ -34,8 +34,9 @@ pub enum Want {
     Open(u32),
     /// The person's orders and balances.
     Mine,
-    /// The spot row of a token the person's subscription did not name.
-    Spot(u32),
+    /// The person's exchange balances, from the wallet's live `heldBy`: of
+    /// the tokens of the markets known (none), or of this token too.
+    Held(Option<u32>),
     /// (market, interval, before): the newest candles, or a page of older ones.
     Candles(u32, u32, Option<u32>),
     Points(u32, u32, Option<u32>),
@@ -59,6 +60,32 @@ pub struct Reached {
     pub trades: BTreeSet<u32>,
 }
 
+/// THE PERSON'S EXCHANGE BALANCES, as the wallet's live `heldBy` says them
+/// (`seam_held`): the one source of the figure. Nothing of `ex` says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// A view selected the balances since the person signed in: the query
+    /// on the wallet is kept open from then on.
+    pub wanted: bool,
+    /// Tokens a view asked for by number: asked along with the markets'.
+    pub extra: BTreeSet<u32>,
+    /// The tokens the query that is open names; and whether one is open.
+    pub asked: Vec<u32>,
+    pub open: bool,
+    /// By token: the row that exists (one kept at zero included), as last said.
+    pub spot: BTreeMap<u32, u64>,
+    /// The tokens that answer was for (one of them that is not in `spot` has no row).
+    pub answered: BTreeSet<u32>,
+    /// The wallet has said the rows at least once.
+    pub heard: bool,
+    /// The query that is open has said nothing yet.
+    pub fresh: bool,
+    /// The query is open and the wallet says the node sends it its events.
+    pub followed: bool,
+    /// Why the rows could not be read, in the wallet's words.
+    pub failed: Option<String>,
+}
+
 /// Everything a query is answered from.
 #[derive(Debug, Clone, Default)]
 pub struct World {
@@ -69,8 +96,6 @@ pub struct World {
     pub wallet: BTreeMap<u32, Option<u64>>,
     /// The wallet's read grant for this app, as last said.
     pub read_grant: bool,
-    /// Tokens with a standing permission to deposit, as last said.
-    pub standing: BTreeSet<u32>,
     pub expiries: BTreeMap<u64, Expiry>,
     /// Orders whose permitted cancel the host did not send when the plugin
     /// asked of its own accord (nobody's call to send it in): it is sent
@@ -87,8 +112,7 @@ pub struct World {
     pub pending: u32,
     /// Whose world this is.
     pub user: String,
-    /// The tokens whose spot row the picture knows of (open or not).
-    pub known_spot: BTreeSet<u32>,
+    pub held: Held,
     /// The cursor of a further page of the person's orders, to be read.
     pub orders_after: Option<String>,
     /// Stops that fired and whose take is to be sent.
@@ -235,11 +259,24 @@ impl Root {
         }
     }
 
-    /// The person's spot balance of (base, quote) of an open market, if pictured.
+    /// The person's exchange balance of `token`, as the wallet said it (a
+    /// token that was asked and has no row: 0). None: not said yet; it is
+    /// wanted. It fails in the wallet's words if the wallet could not say.
+    fn spot(&self, w: &World, token: u32) -> Result<Option<u64>, String> {
+        if w.held.answered.contains(&token) {
+            return Ok(Some(w.held.spot.get(&token).copied().unwrap_or(0)));
+        }
+        self.want(Want::Held(Some(token)))?;
+        Ok(None)
+    }
+
+    /// The person's exchange balance of (base, quote) of an open market, if
+    /// their part is pictured and the wallet said both.
     fn funds(&self, w: &World, open: &Open) -> Option<(u64, u64)> {
-        let mine = w.picture.mine.as_ref().filter(|m| m.user == self.user && !self.user.is_empty())?;
-        let of = |token: u32| mine.spot.get(&token).copied().unwrap_or(0);
-        Some((of(open.market.base), of(open.market.quote)))
+        w.picture.mine.as_ref().filter(|m| m.user == self.user && !self.user.is_empty())?;
+        let of = |token: u32| self.spot(w, token).ok().flatten();
+        let (base, quote) = (of(open.market.base), of(open.market.quote));
+        Some((base?, quote?))
     }
 
     /// Whether this device has a live picture of `market`.
@@ -394,10 +431,9 @@ impl Root {
         Vec::new()
     }
 
-    /// The block the picture is as of, and whether it is live.
+    /// The block the picture is as of. (Whether it is live: `followed` of the answer.)
     fn stamp(&self) -> Stamp {
-        let w = self.world.borrow();
-        Stamp { block: w.picture.block(), live: w.picture.followed() }
+        Stamp { block: self.world.borrow().picture.block() }
     }
 
     /// The person's open orders, of one market or of all, at most 256.
@@ -471,7 +507,7 @@ impl Root {
             let wanted: Vec<u32> = match &tokens {
                 Some(list) => list.iter().copied().take(100).collect(),
                 None => {
-                    let mut all: BTreeSet<u32> = mine.spot.keys().copied().collect();
+                    let mut all: BTreeSet<u32> = w.held.spot.keys().copied().collect();
                     all.extend(orders.keys());
                     for open in w.picture.open.values() {
                         all.extend([open.market.base, open.market.quote]);
@@ -480,6 +516,8 @@ impl Root {
                 }
             };
             let mut missing = Vec::new();
+            // Which tokens are held at all is the wallet's to say: until it has, it is asked.
+            let mut unsaid = if tokens.is_none() && !w.held.heard { self.want(Want::Held(None)).err() } else { None };
             let rows: Vec<Balance> = wanted
                 .iter()
                 .map(|token| {
@@ -487,19 +525,24 @@ impl Root {
                     if !w.wallet.contains_key(token) {
                         missing.push(Want::Wallet(*token));
                     }
-                    if !mine.spot.contains_key(token) && !w.known_spot.contains(token) {
-                        missing.push(Want::Spot(*token));
-                    }
-                    Balance { token: self.token(w, *token), wallet: w.wallet.get(token).copied().flatten(), spot: mine.spot.get(token).copied().unwrap_or(0), in_orders, claimable }
+                    let spot = self.spot(w, *token).unwrap_or_else(|why| {
+                        unsaid = Some(why);
+                        None
+                    });
+                    Balance { token: self.token(w, *token), wallet: w.wallet.get(token).copied().flatten(), spot: spot.unwrap_or(0), in_orders, claimable }
                 })
                 .collect();
-            (rows, missing)
+            (rows, missing, unsaid)
         })?;
-        let Some((rows, missing)) = found else { return Ok(Vec::new()) };
+        let Some((rows, missing, unsaid)) = found else { return Ok(Vec::new()) };
         for want in missing {
             let _ = self.want(want);
         }
-        Ok(rows)
+        // An exchange balance the wallet could not say is not shown as 0: the field fails, in its words.
+        match unsaid {
+            Some(why) => Err(why),
+            None => Ok(rows),
+        }
     }
 
     /// The person's history with the exchange, ONE LINE AN ACTION (a
@@ -532,14 +575,16 @@ impl Root {
         Ok(rows)
     }
 
-    /// `read`: the wallet lets this app read the person's balances.
-    /// `deposit`: a standing permission exists to deposit this token.
-    /// Both as the wallet last said (an action or a navigation).
+    /// `read`: the wallet lets this app read the person's balances, as
+    /// the wallet last said (an action or a navigation). `deposit`:
+    /// false. (The wallet tells an app nothing of a standing permission
+    /// for a destination: whether a deposit is asked each time is seen
+    /// when it is made.)
     fn has_permission(&self, token: Option<u32>) -> Result<Permission, String> {
         self.signed_in()?;
         let w = self.world.borrow();
         let known = token.is_none_or(|t| w.wallet.contains_key(&t));
-        let answer = Permission { read: w.read_grant, deposit: token.is_some_and(|t| w.standing.contains(&t)) };
+        let answer = Permission { read: w.read_grant, deposit: false };
         drop(w);
         if !known {
             let _ = self.want(Want::Wallet(token.unwrap_or(0)));

@@ -39,18 +39,6 @@
           {
             "name": "poolChanged",
             "fields": [1, "1000000000", "2000000000", "1000000000", "0", "0", 1000]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 1, "9999000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 2, "9998000000000"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["alice", 3, "1000000000"]
           }
         ]
       }
@@ -64,9 +52,9 @@
         "refused": null,
         "result": { "shares": "48784454", "sold": { "base": "48784455", "quote": "0" }, "bought": { "base": "0", "quote": "93030469" }, "fee": "48785", "paidIn": { "base": "51166758", "quote": "93030468" }, "returned": { "base": "2", "quote": "1" }, "levels": 0 },
         "transfers": [
-          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "99999998", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "51166758", "q": "93030468", "f": "48785" } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "51166758", "q": "93030468", "f": "48785" } },
-          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "48784454", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "51166758", "q": "93030468", "f": "48785" } }
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "99999998", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "51166758", "q": "93030468", "f": "48785", "t": "8589934592" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "51166758", "q": "93030468", "f": "48785", "t": "8589934592" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.bob.16.0", "amount": "48784454", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "51166758", "q": "93030468", "f": "48785", "t": "8589934592" } }
         ],
         "events": [
           {
@@ -87,18 +75,6 @@
               1001,
               "8589934592"
             ]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 1, "9999900000002"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 2, "10000000000001"]
-          },
-          {
-            "name": "balanceChanged",
-            "fields": ["bob", 3, "48784454"]
           }
         ]
       }
