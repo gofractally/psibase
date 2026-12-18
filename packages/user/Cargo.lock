@@ -3052,6 +3052,7 @@ dependencies = [
 name = "key-roots"
 version = "0.29.0"
 dependencies = [
+ "key-roots-core",
  "key-roots-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -3082,6 +3083,16 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "serde_json",
+]
+
+[[package]]
+name = "key-roots-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
 ]
 
 [[package]]
