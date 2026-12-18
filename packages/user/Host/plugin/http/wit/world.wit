@@ -1,6 +1,12 @@
 package host:http;
 
 /// Common calls related to interactions with the server
+///
+/// A request carries the current user's token when a usable one is held. If
+/// their session has expired, a request goes out without a token, as a
+/// visitor's does: a public read is answered, and the node refuses a private
+/// one. A call that cannot be made without the user's token (`get-ws-ticket`)
+/// fails with "Your session has expired. Sign in again."
 interface api {
     use host:types/types.{error, post-request, body-types};
 

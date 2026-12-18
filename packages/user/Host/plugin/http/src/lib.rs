@@ -7,6 +7,9 @@ use helpers::*;
 
 mod endpoint;
 
+mod session;
+use session::Session;
+
 mod types;
 
 use bindings::host::auth::api as HostAuth;
@@ -19,13 +22,10 @@ use supervisor::bridge::types::{self as BridgeTypes, HttpRequest};
 
 struct HostHttp;
 
-fn get_auth_token() -> Option<String> {
-    let current_user = host::accounts::api::get_current_user();
-    if current_user.is_some() {
-        HostAuth::get_active_query_token(&CallContext::get_active_app(), &current_user.unwrap())
-    } else {
-        None
-    }
+fn current_session() -> Session {
+    Session::of(host::accounts::api::get_current_user(), |user| {
+        HostAuth::get_active_query_token(&CallContext::get_active_app(), user)
+    })
 }
 
 fn do_post(
@@ -35,14 +35,12 @@ fn do_post(
 ) -> Result<BridgeTypes::HttpResponse, Error> {
     let (ty, content) = content.get_content();
 
-    let auth_token = get_auth_token();
-    let headers = if auth_token.is_none() {
-        make_headers(&[("Content-Type", &ty)])
-    } else {
-        make_headers(&[
+    let headers = match current_session().bearer() {
+        None => make_headers(&[("Content-Type", &ty)]),
+        Some(token) => make_headers(&[
             ("Content-Type", &ty),
-            ("Authorization", &format!("Bearer {}", auth_token.unwrap())),
-        ])
+            ("Authorization", &format!("Bearer {}", token)),
+        ]),
     };
     Ok(HttpRequest {
         uri: format!("{}/{}", CallContext::get_app_url(&app), endpoint),
@@ -54,14 +52,12 @@ fn do_post(
 }
 
 fn do_get(app: String, endpoint: String) -> Result<BridgeTypes::HttpResponse, Error> {
-    let auth_token = get_auth_token();
-    let headers = if auth_token.is_none() {
-        make_headers(&[("Accept", "application/json")])
-    } else {
-        make_headers(&[
+    let headers = match current_session().bearer() {
+        None => make_headers(&[("Accept", "application/json")]),
+        Some(token) => make_headers(&[
             ("Accept", "application/json"),
-            ("Authorization", &format!("Bearer {}", auth_token.unwrap())),
-        ])
+            ("Authorization", &format!("Bearer {}", token)),
+        ]),
     };
     Ok(HttpRequest {
         uri: format!("{}/{}", CallContext::get_app_url(&app), endpoint),
@@ -146,9 +142,9 @@ impl Api for HostHttp {
             return Err(make_error("path must be a non-empty absolute path"));
         }
 
-        let Some(token) = get_auth_token() else {
-            return Err(make_error("No authenticated user"));
-        };
+        // A ticket is the user's: this call cannot be made without their token.
+        let session = current_session();
+        let token = session.required().map_err(make_error)?;
 
         let body = serde_json::json!({ "app": app, "service": service, "path": path }).to_string();
         let res = do_post(
@@ -167,7 +163,7 @@ impl Api for HostHttp {
         let ticket = json["ticket"]
             .as_str()
             .ok_or_else(|| make_error("Invalid ws-ticket response: missing 'ticket'"))?;
-        if ticket.contains(&token) {
+        if ticket.contains(token) {
             return Err(make_error(
                 "Invalid ws-ticket response: ticket contains session token",
             ));
