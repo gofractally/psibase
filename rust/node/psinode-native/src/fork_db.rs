@@ -1050,7 +1050,7 @@ pub fn execute_block_state(
     system_context: &Rc<SystemContext>,
     writer: &WriterPtr,
     prev: &BlockHeaderState,
-    mut state: BlockHeaderState,
+    state: BlockHeaderState,
     block: &SignedBlock,
     // Rust only: whether the block's state is stored under its id (not in
     // catch-up: see [`ForkDb::execute_fork`]).
