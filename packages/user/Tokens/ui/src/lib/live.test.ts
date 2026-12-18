@@ -172,6 +172,20 @@ describe("the wallet's live query", () => {
     });
 });
 
+describe("the wallet of an answer", () => {
+    // The fault this catches: the node's refusal of the wallet's own query
+    // shown as a wallet that is still connecting, with nothing said.
+    it("says why where a list failed, and has no wallet then", () => {
+        const read = walletQuery.read(fixture("wallet.starting.answer"));
+        if (read.kind !== "data" || !read.data) throw new Error("not data");
+        expect(walletOfAnswer("alice", { ...read.data, liveness: { state: "failed" } }, 0, "the node refused the query (400)")).toEqual({
+            state: "failed",
+            wallet: null,
+            failed: "the node refused the query (400)",
+        });
+    });
+});
+
 describe("several tokens in one query", () => {
     // The fault this catches: a miss dropped from the list, so that every
     // later token is taken for another's.

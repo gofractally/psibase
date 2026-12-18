@@ -35,7 +35,9 @@ const IDLE: Live<never> = { data: undefined, error: undefined, block: 0, followe
  * component is shown: `query` prepared at build (src/queries), with these
  * `variables`, for `user` (null: what is public). `pick` takes what the
  * component shows out of the answer's data and checks it; undefined: the
- * answer does not have it (yet). `variables` undefined: nothing is asked.
+ * answer does not have it (yet). It is also given why a field of the
+ * answer failed, if one did (that field is null in the data), for a
+ * component that shows the rest. `variables` undefined: nothing is asked.
  *
  * What was shown stays while a later answer cannot be shown (the plugin
  * is being started again, a field failed): `error` then says why beside
@@ -46,7 +48,7 @@ export function useLiveQuery<V extends object, D, T>(
     query: PqlTypedQuery<V, D>,
     variables: V | undefined,
     user: string | null,
-    pick: (data: D, block: number) => T | undefined,
+    pick: (data: D, block: number, failed: string | undefined) => T | undefined,
     /**
      * What the component shows, where several queries in turn show the
      * same thing (a list read with more rows): what was shown stays until
@@ -89,7 +91,7 @@ export function useLiveQuery<V extends object, D, T>(
     const shown = useMemo(() => {
         if (live.data === undefined) return { value: undefined as T | undefined, error: live.error };
         try {
-            return { value: picker.current(live.data, live.block), error: live.error };
+            return { value: picker.current(live.data, live.block, live.error), error: live.error };
         } catch (e) {
             console.error(`The wallet's answer to ${name} could not be read:`, e);
             return { value: undefined as T | undefined, error: "The wallet's answer could not be read." };

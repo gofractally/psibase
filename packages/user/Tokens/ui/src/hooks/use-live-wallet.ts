@@ -47,17 +47,23 @@ const statusOf = (state: string): LiveStatus =>
 /** A token as a live answer has one, as the pages hold it. */
 export const tokenOfAnswer = (token: unknown): TokenInfo => zPluginToken.parse(written(token));
 
-type Read = { state: string; wallet: Wallet | null };
+type Read = {
+    state: string;
+    wallet: Wallet | null;
+    /** Why a list of the wallet's could not be read (the node refused the wallet's query), in the plugin's words. */
+    failed?: string;
+};
 
 /**
  * What the wallet's query answered, as the pages hold it. The lists are
  * null until the plugin's own first answer has come: there is no wallet
  * yet then, and the liveness says why.
  */
-export const walletOfAnswer = (user: string, data: WalletData, block: number): Read => {
+export const walletOfAnswer = (user: string, data: WalletData, block: number, failed?: string): Read => {
     const state = data.liveness.state;
     const { balances, waiting, heldForMe, mentioned } = data;
-    if (!balances || !waiting || !heldForMe || !mentioned) return { state, wallet: null };
+    if (!balances || !waiting || !heldForMe || !mentioned)
+        return failed === undefined ? { state, wallet: null } : { state, wallet: null, failed };
     const tokens = new Map<number, TokenInfo>();
     for (const { node } of balances.edges) tokens.set(node.token.id, tokenOfAnswer(node.token));
     for (const token of mentioned) if (!tokens.has(token.id)) tokens.set(token.id, tokenOfAnswer(token));
@@ -108,7 +114,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
         walletQuery,
         user ? {} : undefined,
         user ?? null,
-        (data, block) => walletOfAnswer(user!, data, block),
+        (data, block, failed) => walletOfAnswer(user!, data, block, failed),
     );
     const wallet = live.data?.wallet ?? null;
     // Before anything is drawn from it: tokens are named by what these
@@ -123,7 +129,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
         // (Not "live" before there is a wallet to show; and what cannot
         // be had now is being tried, whatever was shown before.)
         status: live.error ? "reconnecting" : said === "live" && !wallet ? "connecting" : said,
-        error: wallet ? undefined : live.error?.message,
+        error: wallet ? undefined : (live.error?.message ?? live.data?.failed),
         retry: live.refetch,
     };
 }
