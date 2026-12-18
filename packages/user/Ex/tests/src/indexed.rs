@@ -276,6 +276,9 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         let (key, value) = row.unwrap_or_else(|| panic!("no {name} row"));
         println!("MEASURE ex+2 {name} row: key {key} + value {} bytes", value.len());
     }
+    // What a trade puts in the block for the index: the record handed over.
+    let handed = crate::index::Record { kind: crate::index::TRADED, px: crate::Px { m: 1 << 31, x: 0 }, market, side: 1, traded_base: 1, traded_quote: 1, fee: 1, seq: 1, base: 1, quote: 1, shares: 1, time: newest };
+    println!("MEASURE ex record handed over: {} bytes", psio::to_pssz(&handed).len());
     Ok(())
 }
 

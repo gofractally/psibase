@@ -28,8 +28,9 @@
 //! that starts (160 bytes each interval, until its 1,440 are full). A pool
 //! change without a trade: 8 rows, 583 bytes (the points, the market, the
 //! head). A market at its bounds holds its ring, 8,640 candles and 8,640
-//! points: 1.39 MB, whatever is traded. The record `ex` hands over is 86
-//! bytes in the block.
+//! points: 1.39 MB, whatever is traded. The record `ex` hands over is 74
+//! bytes in the block (it was 86 with `poolBase` and `levels`, which the
+//! index no longer keeps).
 //!
 //! THE WORK OF ONE RECORD IS FIXED: at most 15 rows written and 12 removed,
 //! each of a fixed size, whatever the record holds and however many trades

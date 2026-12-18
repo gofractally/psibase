@@ -30,10 +30,10 @@ pub const GAS: u64 = 1_000_000;
 pub const TRADED: u8 = 0;
 pub const POOL: u8 = 1;
 
-/// One record. `TRADED`: a trade (event 3) with the pool as the action
+/// One record. `TRADED`: a trade (event 3, but `poolBase` and `levels`,
+/// which the index does not keep: list (16)) with the pool as the action
 /// left it. `POOL`: a pool changed without a trade (event 1); `side`,
-/// `traded_base`, `traded_quote`, `fee`, `pool_base`, `levels` and `seq`
-/// are 0.
+/// `traded_base`, `traded_quote`, `fee` and `seq` are 0.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema)]
 pub struct Record {
     pub kind: u8,
@@ -45,8 +45,6 @@ pub struct Record {
     pub traded_base: u64,
     pub traded_quote: u64,
     pub fee: u64,
-    pub pool_base: u64,
-    pub levels: u32,
     pub seq: u64,
     /// The pool's rows after the action: reserve plus pot of each token
     /// (X + FX, Y + FY), and the shares T.
