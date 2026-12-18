@@ -1467,3 +1467,86 @@ with them (so nothing ever happened): the driver now covers when his sale is ref
 
 After this piece: `ex-vec check` 152 vectors, 0 failed (the switch is off in every vector);
 suite (logged) 101 tests pass, 102.2 s.
+
+### (iv) `lost` is answered, event 15 says what went to `LOST`; and I8's first sentence does not hold as written
+
+**Built.** The model's query answers `lost` at `DebtPool` (after `owed`), and event 15 is
+`lossBooked(market, token, amount, toLost, lost)`: `toLost` is what of this loss went to
+`LOST[t]`, `lost` is `LOST[t]` after it. Two fields ADDED at the end, nothing renamed; one of
+the two would do for a picture (`lost`), the coordinator may strike the other before a chain
+is meant to live. The live picture (`tests/common/picture2.rs`) keeps `lost` from event 15
+alone, since event 7 does not carry it, and equals a fresh read in every vector. The checker
+(`check2::check_step`) holds event 15 against the action's own losses in order, and the
+running `lost` against the state. Schema text, `actions-2.md` (K6, the event table),
+`live-2.md` and `vectors-2.md` have the dated lines.
+
+**`LOST` is now reached by a script**, vector `loss-reaches-lost` (run 3 could only set such a
+state by hand):
+
+| step | what | figures |
+|---|---|---|
+| bob borrows | 40,049,960,963 quote against 1,400,000,000 base, a market WITHOUT a fee | |
+| carol sells base | until the quote reserve stands at what is lent | `stopped = 3` |
+| a day later dave covers bob whole | all bob's base raises 14,388,414,908 | loss 25,661,774,715 |
+| the loss | the pot (the day's interest) | 228,660 |
+| | the reserve, down to its floor of 2,048 | 25,661,544,073 |
+| | `LOST` | 1,982 |
+| after | the POOL row of quote holds 66 = 2,048 - 1,982 | I1' with `LOST` |
+
+Two things the script showed about the rules as written (neither changed):
+
+1. It needs a market without a fee. With a fee the pot of the lent token holds the fee of
+   the borrow itself, and `LOST` can never be more than the reserve's floor (2,048 atoms)
+   less the pot. So while nobody lends for interest (2a to 2d) a loss lands on the pool's
+   reserve, that is on the pool's shareholders, down to the floor; `LOST` is a matter of
+   atoms.
+2. With 2e the lenders' part of the interest goes to `OWED`, not the pot, and K6 does not
+   take from `OWED`: `LOST` is then reached sooner, and still bounded by the floor.
+
+**I8's first sentence, "`R[t] >= SD[t]` after every action", does not hold as written
+(MEASURED, NOT DECIDED; `actions-2.md` at I8 has the line).** Two rules take a reserve down
+to exactly what is lent and no further: 9b (a pool leg of a trade) and the exit queue's slice.
+The next clock step's interest then puts what is lent above the reserve.
+
+| how the reserve got there | reserve | lent then | later | lent later | over the reserve |
+|---|---|---|---|---|---|
+| a sale, vector `band-reserve-lent` | 40,090,010,991 | 40,090,010,988 | 600 s | 40,090,049,125 | 38,134 |
+| a sale, `the_reserve_against_what_is_lent` | 40,040,000 | 40,040,000 | 600 s | 40,040,038 | 38 |
+| the same, two hours on | 40,040,000 | | 7,200 s | 40,040,468 | 468 |
+| the exit queue, no price move, only pokes (printed by the same test) | 47,148,563 | | 30 days | 57,872,530 | 10,723,967 |
+
+While it is so, measured: no trade's pool leg pays out the token (`nothing done`); a cover's
+pool leg still does, and each cover step leaves the gap ONE ATOM wider (the rounding of its
+repayment goes to the pot: 468, 469, ... 473 over six steps); once the average has followed
+the pool (twelve pokes 600 s apart after the sale) no holding at all is inside its line (a
+position holding 2^62 base and owing one quote atom reads outside), which is the end of the
+road run 3's adv-drain walks; I1' holds all the while (the interest is in the pot). In the
+test the keeper's cover then ends in K6: ann's base raises 17,281,040 of 40,040,468, the
+loss of 22,759,434 takes the pot and the quote reserve down to 40,000; `LOST` stays 0.
+
+Nothing was adopted in the rules. The CHECKER's sentence changed, because the old one was
+false: it now says "no action leaves the reserve further under what is lent than it was,
+but by the interest its own clock step charged and, for each of its cover steps, what the
+step raised over the debt and the rounding of its repayment (under three atoms)". The shapes
+the owner can choose between (in `actions-2.md`): (B) that sentence becomes I8; (C) interest
+is capped at `R - SD` in a clock step (I8 holds as written; a fully lent pool then charges
+its borrowers nothing); (E) 9b and the slice keep a margin over what is lent (holds only for
+a time: 1% lasts 73 days at 5% a year, under 18 hours at the rate's ceiling of 500%); (F) I8
+is read "after every pool leg and every slice", which 9b and the slice's floor already say.
+
+**`band`'s `R[t] >= SD[t]` as a vector** (run 3 left it to a hand test): `band-reserve-lent`,
+to the atom: 1,495,011,358 base is the most the pool takes in full, one atom more is
+`filled too little`; and the sale ten minutes later is `nothing done`.
+
+**Fault -> red** (what this piece added):
+
+| planted fault | red in |
+|---|---|
+| `LostUntold` (event 15's last two figures are 0) | vector `loss-reaches-lost`; `live2::the_picture_finds_a_fault_in_the_stage_2_events` (the picture's `lost` 0 against the read's) |
+| `LostUnanswered` (the query answers `lost` as 0) | vector `loss-reaches-lost` |
+| `LegIgnoresLent` (a pool leg may pay out what the pool has lent; family `band` now, it had none) | vector `band-reserve-lent` and one vector of another family; `adv::each_promise_fails_with_its_fault` (the pinned figures of `lent_whole`); `hand2::a_pool_leg_never_pays_out_what_is_lent` as before |
+| `LossReserveFirst` (the loss from the reserve before the pot) | `adv::each_promise_fails_with_its_fault` (`lent_whole`'s last figure: the reserve ends at the floor, not at 40,000), beside run 3's vector |
+| `SliceIgnoresFloor` (a slice may take a reserve under what is lent) | `adv::the_reserve_against_what_is_lent`: the checker's new sentence complains "I8: market 1 token 1: the reserve ... is under what is lent"; beside run 3's vector `exit-queue-floors` |
+
+After this piece: `ex-vec check` 154 vectors, 0 failed; `ex-vec faults` 132 caught, 0 still
+passing, 10 with no family (was 11), 1 waits; suite (logged) 102 tests pass, 144.8 s.

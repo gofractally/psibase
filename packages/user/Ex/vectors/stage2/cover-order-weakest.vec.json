@@ -784,13 +784,13 @@
         }
       },
       {
-        "query": "public { market(id: 1) { debt { token debt shares ratePpm stepped noticeUntil acc lendIn owed earning { m x } weakest { collateral shares } } } }",
+        "query": "public { market(id: 1) { debt { token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning { m x } weakest { collateral shares } } } }",
         "answer": {
           "public": {
             "market": {
               "debt": [
-                { "token": 1, "debt": "1801823", "shares": "7738669926475969", "ratePpm": 5000, "stepped": 177400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "earning": null, "weakest": { "collateral": "191810058", "shares": "7738669926475969" } },
-                { "token": 2, "debt": "2956605088", "shares": "12698360550400122643", "ratePpm": 5000, "stepped": 177400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "earning": null, "weakest": { "collateral": "4896175", "shares": "1937085981136326892" } }
+                { "token": 1, "debt": "1801823", "shares": "7738669926475969", "ratePpm": 5000, "stepped": 177400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "191810058", "shares": "7738669926475969" } },
+                { "token": 2, "debt": "2956605088", "shares": "12698360550400122643", "ratePpm": 5000, "stepped": 177400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "4896175", "shares": "1937085981136326892" } }
               ]
             }
           }

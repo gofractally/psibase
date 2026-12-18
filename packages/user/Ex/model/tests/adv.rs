@@ -13,6 +13,7 @@
 mod world;
 use world::*;
 
+use ex_model::check::check_invariants;
 use ex_model::clock;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::terms;
@@ -1664,6 +1665,117 @@ fn adv_cover_worst_price_in_a_fall() {
 }
 
 // ---------------------------------------------------------------------------
+// I8's first sentence, `R[t] >= SD[t]` after every action: as written it does not hold.
+
+/// A founder's pool being paid out by the queue while ann owes 40% of the quote reserve, a
+/// poke every 600 s for 30 days: the first complaint of the per-step checks, if any.
+fn drained_by_pokes(rules: Rules) -> Option<String> {
+    let mut w = market(rules, 80_000_000);
+    w.long("ann", 400_000_000, 40_000_000);
+    let share = w.m.markets[&MK].share_token;
+    let shares = w.m.ledger.balance(&Address::spot("lp"), share);
+    w.ok(
+        "lp",
+        Action::ExitPool {
+            market: MK,
+            shares,
+            at_least: Pair::default(),
+        },
+    );
+    let poke = Action::Two(Action2::Poke { market: MK });
+    for _ in 0..(30 * DAY / 600) {
+        w.wait(600);
+        let (next, out) = w.m.step(w.now, "kee", &poke).expect("a poke");
+        if let Err(t) = check_invariants(&w.m, "kee", &poke, &next, &out) {
+            return Some(t);
+        }
+        w.m = next;
+    }
+    // (Printed, not promised: where 30 days of slices leave the line.)
+    let (line, y) = (w.m.line(MK, 1), w.m.markets[&MK].y);
+    println!(
+        "drained by pokes: after 30 days the quote reserve is {y}, the line reads RR {} against SD {}; a holder of 2^62 base owing one quote atom is inside: {}; ann is inside: {}",
+        line.rr,
+        line.sd,
+        line.inside(1 << 62, 1, 0),
+        weakest_inside(&w)
+    );
+    None
+}
+
+/// The quote reserve and what is lent of quote: after a sale that reaches 9b's other bound
+/// (no band: `speed_ppm` 0), after ten minutes' interest, after a further sale (answered
+/// with what it did), and after a keeper's cover two hours later.
+type Lent = ((u8, (u64, u64)), (u64, u64), (u64, u64, u8), (u64, u64));
+
+fn lent_whole(rules: Rules) -> Lent {
+    let mut w = market(rules, 60_000_000);
+    set(&mut w, &|p| p.speed_ppm = 0);
+    w.long("ann", 150_000_000, 40_000_000);
+    let figures = |w: &World| (w.m.markets[&MK].y, w.m.s2.markets[&MK].debt[1].sd);
+    let sold = (w.sell("mal", 1_000_000_000).2, figures(&w));
+    w.wait(600);
+    poke(&mut w);
+    let later = figures(&w);
+    let more = w.sell("mal", 1_000_000);
+    // (Printed, not promised: M3 reads `z = RR + B - SD` at the AVERAGE; once the average has
+    // followed the pool no holding is inside while the reserve is under what is lent.)
+    let big = |w: &World| {
+        let line = w.m.line(MK, 1);
+        (line.rr, line.sd, line.inside(1 << 62, 1, 0))
+    };
+    let at_first = big(&w);
+    for _ in 0..11 {
+        w.wait(600);
+        poke(&mut w);
+    }
+    println!(
+        "the reserve against what is lent: at first the line reads (RR, SD, a holder of 2^62 base owing one quote atom is inside) {at_first:?}; after 11 more pokes 600 s apart {:?}, the reserve {:?}",
+        big(&w),
+        figures(&w)
+    );
+    // A cover still runs (its pool legs pay the quote straight back as the repayment).
+    // A cover still runs (its pool legs pay the quote straight back as the repayment), one
+    // step an action here, so that the per-step checks see the reserve under what is lent
+    // after each; it ends in K6 (the price is far under what ann borrowed at).
+    let mut steps = vec![];
+    while let Ok(out) = cover(&mut w, "kee", 1) {
+        let c = &out.more.covers[0];
+        steps.push((c.debt, c.raised, c.sold, c.loss, figures(&w)));
+    }
+    println!("the reserve against what is lent: the cover's steps (owed, raised, sold, loss, (reserve, lent) after): {steps:?}");
+    (sold, later, more, figures(&w))
+}
+
+const LENT_WHOLE: Lent = (
+    (3, (40_040_000, 40_040_000)),
+    (40_040_000, 40_040_038),
+    (0, 0, 9),
+    (40_000, 0),
+);
+
+#[test]
+fn the_reserve_against_what_is_lent() {
+    // The hole. One sale takes the quote reserve to exactly what is lent, and the trade says
+    // the band stopped it (`stopped = 3`). Ten minutes' interest: what is lent is 38 over the
+    // reserve. While it is so the pool pays out no quote to a trade (`nothing done`). (The
+    // world runs the per-step checks: the statement that holds, "not further under than it
+    // was but by the clock step's interest and the covers' rounding", accepts all of it.)
+    let seen = lent_whole(ADOPTED);
+    println!("the reserve against what is lent: {seen:?}");
+    assert_eq!(seen, LENT_WHOLE);
+    // The statement has teeth: a slice of the exit queue that may take the reserve under what
+    // is lent (planted) is caught by it, and the rules as they are pass 30 days of slices.
+    assert_eq!(drained_by_pokes(ADOPTED), None);
+    let said = drained_by_pokes(planted(Fault::SliceIgnoresFloor)).expect("a complaint");
+    assert!(
+        said.starts_with("I8: market 1 token 1: the reserve")
+            && said.contains("is under what is lent"),
+        "{said}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // No vanity.
 
 fn red(name: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
@@ -1705,6 +1817,14 @@ fn each_promise_fails_with_its_fault() {
                 600,
             ))
         },
+    );
+    red(
+        "the reserve against what is lent, a pool leg may pay out what is lent",
+        || assert_eq!(lent_whole(planted(Fault::LegIgnoresLent)), LENT_WHOLE),
+    );
+    red(
+        "the reserve against what is lent, the loss from the reserve before the pot",
+        || assert_eq!(lent_whole(planted(Fault::LossReserveFirst)), LENT_WHOLE),
     );
     red("adv-cover-grief, K1 without its limit", || {
         drop(dust(planted(Fault::K1Unbounded)))

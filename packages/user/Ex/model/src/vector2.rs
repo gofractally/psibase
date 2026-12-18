@@ -314,7 +314,12 @@ pub fn event2(e: &Event2) -> Value {
             market,
             token,
             amount,
-        } => ("lossBooked", json!([market, token, s(amount)])),
+            to_lost,
+            lost,
+        } => (
+            "lossBooked",
+            json!([market, token, s(amount), s(to_lost), s(lost)]),
+        ),
         Event2::CoverTraded(_) => {
             unreachable!("a cover's event 3 is written as stage 1's `traded`")
         }
@@ -412,10 +417,12 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
                 let weak = st.weak_figures(*id, t);
                 let earning = if d.earn_edge == 0 { Value::Null } else { let p = crate::math::Price::from_rank(d.earn_edge); json!({ "m": p.m, "x": p.x }) };
                 let weakest = if weak == (0, 0) { Value::Null } else { json!({ "collateral": s(weak.0), "shares": s(weak.1) }) };
-                json!({ "token": token, "debt": s(d.sd), "shares": s(d.ds), "ratePpm": d.rate, "stepped": d.stepped, "noticeUntil": d.notice_until, "acc": s(d.a), "lendIn": s(d.lin), "owed": s(d.owed), "earning": earning, "weakest": weakest })
+                // PLANTED (LostUnanswered): the query answers nothing lost.
+                let lost = if m.faults.has(crate::Fault::LostUnanswered) { 0 } else { d.lost };
+                json!({ "token": token, "debt": s(d.sd), "shares": s(d.ds), "ratePpm": d.rate, "stepped": d.stepped, "noticeUntil": d.notice_until, "acc": s(d.a), "lendIn": s(d.lin), "owed": s(d.owed), "lost": s(lost), "earning": earning, "weakest": weakest })
             }).collect();
             queries.push(json!({
-                "query": format!("public {{ market(id: {id}) {{ debt {{ token debt shares ratePpm stepped noticeUntil acc lendIn owed earning {{ m x }} weakest {{ collateral shares }} }} }} }}"),
+                "query": format!("public {{ market(id: {id}) {{ debt {{ token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning {{ m x }} weakest {{ collateral shares }} }} }} }}"),
                 "answer": { "public": { "market": { "debt": debts } } }
             }));
         }

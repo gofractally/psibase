@@ -16,7 +16,7 @@ use crate::ledger::{kind, Address};
 use crate::math::{mul_div_floor, MAX_LEVELS_MOST};
 use crate::model::{Action, Answer, Model, Outcome};
 use crate::params::{bit, PPM};
-use crate::stage2::{exit_earned, Action2, QACC_BITS, QS_LIMIT};
+use crate::stage2::{exit_earned, Action2, Event2, QACC_BITS, QS_LIMIT};
 use crate::wide::{w, W};
 use crate::Faults;
 
@@ -157,13 +157,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             if (d.owed, d.a, d.lin, d.earn_edge, d.notice_until) != (0, 0, 0, 0, 0) {
                 return fail(format!("I11: market {id} token {t}: a figure of the lenders' interest moved, and this build pays no lender"));
             }
-            if [mk.x, mk.y][t] < d.sd {
-                return fail(format!(
-                    "I8: market {id} token {t}: the reserve {} is under what is lent, {}",
-                    [mk.x, mk.y][t],
-                    d.sd
-                ));
-            }
+            // (I8's first sentence, `R[t] >= SD[t]`, is checked by the step: `check_step`.)
         }
         // I5', the queue's row.
         let q = &m2.queue;
@@ -564,6 +558,43 @@ pub fn check_step(
         if m2.time < b.time {
             return fail(format!("C1: the clock of market {id} went back"));
         }
+        // Event 15 (run 4): one for each loss in the order booked; `toLost` is what the loss
+        // added to LOST and `lost` is LOST after it.
+        for t in 0..2 {
+            let token = [after.markets[id].base, after.markets[id].quote][t];
+            let told: Vec<(u64, u64, u64)> = out
+                .more
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event2::LossBooked {
+                        market,
+                        token: of,
+                        amount,
+                        to_lost,
+                        lost,
+                    } if market == id && *of == token => Some((*amount, *to_lost, *lost)),
+                    _ => None,
+                })
+                .collect();
+            let booked: Vec<(u64, u64, u64)> = out
+                .more
+                .losses
+                .iter()
+                .filter(|l| l.0 == *id && l.1 == t)
+                .map(|l| (l.2, l.3, l.4))
+                .collect();
+            let mut lost = b.debt[t].lost;
+            for (_, to_lost, after_it) in &told {
+                lost += to_lost;
+                if lost != *after_it {
+                    return fail(format!("event 15: market {id} token {t}: `lost` {after_it} after {to_lost} went to LOST, counted {lost}"));
+                }
+            }
+            if told != booked || lost != m2.debt[t].lost {
+                return fail(format!("event 15: market {id} token {t}: told {told:?}, booked {booked:?}; LOST was {} and is {}", b.debt[t].lost, m2.debt[t].lost));
+            }
+        }
         // C2, worked again from the state before: the average is fed the
         // price the earlier block left, for the whole gap, with the old window.
         let pool = &before.markets[id];
@@ -873,6 +904,48 @@ pub fn check_step(
         };
         if beyond {
             return fail(format!("I14: a pool leg of market {} ended at ({x1}, {y1}), beyond the band of {speed} ppm around the reference reserves ({rb}, {rq})", leg.market));
+        }
+    }
+    // I8's first sentence AS IT HOLDS (run 4), after the legs' own check above.
+    for (id, m2) in &after.s2.markets {
+        let Some(b) = before.s2.markets.get(id) else {
+            continue;
+        };
+        // "`R[t] >= SD[t]` after every action" does not hold as written: a sale (9b) or a
+        // slice of the exit queue (18b) may take the reserve down to exactly what is lent, and
+        // the next clock step's interest (C4) then puts SD above R. What holds: no action
+        // leaves the reserve further under what is lent than it was, but by (1) the interest
+        // its own clock step charged (worked again from the state before, with a poke) and
+        // (2) for each of its cover steps, what the step raised over the debt (K4's excess,
+        // paid to the position) and the rounding of its repayment (M2's `r - drop`, under
+        // three atoms, to the pot): a cover's pool leg pays the token out of the reserve and
+        // the repayment takes the same off what is lent, but for those.
+        for t in 0..2 {
+            let reserve = |m: &Model| [m.markets[id].x, m.markets[id].y][t];
+            let (r, sd) = (reserve(after), m2.debt[t].sd);
+            if r >= sd {
+                continue;
+            }
+            let poke = Action::Two(Action2::Poke { market: *id });
+            let interest = match before.step(m2.time, crate::ledger::EX, &poke) {
+                Ok((poked, _)) if m2.time > b.time => {
+                    poked.s2.markets[id].debt[t].sd.saturating_sub(b.debt[t].sd)
+                }
+                _ => 0,
+            };
+            let covers: u64 = out
+                .more
+                .covers
+                .iter()
+                .filter(|c| c.market == *id && c.t == t)
+                .map(|c| c.raised.saturating_sub(c.debt) + 2)
+                .sum();
+            let most = b.debt[t].sd.saturating_sub(reserve(before)) + interest + covers;
+            if sd - r > most {
+                return fail(format!(
+                    "I8: market {id} token {t}: the reserve {r} is under what is lent, {sd}, by more than it was with the clock step's interest and the covers' rounding ({most})"
+                ));
+            }
         }
     }
     Ok(())

@@ -1180,7 +1180,8 @@ impl Run {
         left -= from_reserve;
         let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
         d.lost = add(d.lost, left)?;
-        self.x2.losses.push((mk, t, drop));
+        let lost = d.lost;
+        self.x2.losses.push((mk, t, drop, left, lost));
         Ok(drop)
     }
 

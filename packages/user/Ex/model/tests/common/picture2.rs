@@ -70,6 +70,8 @@ pub struct DebtPic {
     pub earn: (u16, i8),
     /// `held[c]` and `ds[t]` of the weakest position; both 0: none.
     pub weak: (u64, u128),
+    /// `LOST[t]`, from event 15 (run 4).
+    pub lost: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -170,6 +172,7 @@ impl Picture2 {
                         owed: d.owed,
                         earn,
                         weak: s.weak_figures(*id, t),
+                        lost: d.lost,
                     },
                 );
             }
@@ -221,6 +224,8 @@ impl Picture2 {
                     weak,
                     time: _,
                 } => {
+                    // Event 7 says nothing of LOST: the picture keeps what event 15 said.
+                    let lost = self.debts.get(&(market, token)).map_or(0, |d| d.lost);
                     self.debts.insert(
                         (market, token),
                         DebtPic {
@@ -234,6 +239,7 @@ impl Picture2 {
                             owed,
                             earn,
                             weak,
+                            lost,
                         },
                     );
                 }
@@ -315,9 +321,19 @@ impl Picture2 {
                     built,
                     borrow_since,
                 } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
-                // 13 and 15 are a history, not a state: counted; a cover's
-                // trade is on the tape by its `seq` (a repeat is dropped).
-                Event2::Covered { .. } | Event2::LossBooked { .. } => {}
+                // 15 carries `LOST` after the loss, an absolute value like
+                // the rest: the one figure of a `DebtPool` event 7 leaves out.
+                Event2::LossBooked {
+                    market,
+                    token,
+                    lost,
+                    ..
+                } => {
+                    self.debts.entry((market, token)).or_default().lost = lost;
+                }
+                // 13 is a history, not a state: counted; a cover's trade is
+                // on the tape by its `seq` (a repeat is dropped).
+                Event2::Covered { .. } => {}
                 Event2::CoverTraded(ex_model::Event::Traded {
                     market,
                     side,

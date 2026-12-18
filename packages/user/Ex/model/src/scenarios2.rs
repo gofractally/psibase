@@ -1658,6 +1658,22 @@ fn outside(v: V, buy: u64, push: u64, gap: u32) -> V {
     .wait(gap)
 }
 
+/// Bob owes two fifths of the quote reserve, with the collateral the pool
+/// alone asks for that (M4 (b)), on a market whose band is off (`speedPpm`
+/// 0: only 9b's `R[t] >= SD[t]` bounds a pool leg) and whose cover step is
+/// the whole debt.
+fn lent_out(v: V, fee: u32) -> V {
+    long(
+        v.defaults(&[("speedPpm", 0), ("coverStepPpm", 1_000_000)])
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, fee))
+            .step("alice", post(1, SELL, 400_000_000, p(801))),
+        "bob",
+        1_000_000_000,
+        400_000_000,
+    )
+}
+
 fn covers() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
@@ -1759,6 +1775,44 @@ fn covers() -> Vec<(String, Value)> {
         .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 100_000_000))
         .same()
         .step("alice", cover(1, 1))
+        .done(),
+    );
+    out.push(
+        lent_out(
+            s2(
+                "band-reserve-lent",
+                &["9b", "I8", "C4", "9"],
+                "9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke: C4 charges 38,137 quote of interest, and what is lent, 40,090,049,125, is now 38,134 OVER the reserve. I8's `R[t] >= SD[t]` after every action does not hold as written (actions-2.md, I8, the run 4 line). While it is so the pool pays out no quote: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
+                DEBT,
+            ),
+            1000,
+        )
+        .then(|v| {
+            let n = v.most("carol", 1, 3_000_000_000, |n| take(1, SELL, n, ANY_SELL, n));
+            vec![
+                ("carol", take(1, SELL, n + 1, ANY_SELL, n + 1)),
+                ("carol", take(1, SELL, n, ANY_SELL, n)),
+            ]
+        })
+        .wait(600)
+        .step("dave", poke(1))
+        .same()
+        .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
+        .done(),
+    );
+    out.push(
+        lent_out(
+            s2(
+                "loss-reaches-lost",
+                &["K6", "K3", "K4", "14", "I1'", "9b"],
+                "K6 to its end: the pot, the reserve down to its floor, the rest to LOST; `lost` in the query and in event 15 (run 4). A market WITHOUT a fee (`feePpm` 0: with a fee, the pot of the token lent holds the fee of the borrow itself, far more than a loss can be short of), the band off and the cover step whole (`speedPpm` 0, `coverStepPpm` 1,000,000 in this vector's config). Bob owes 40,049,960,963 quote against 1,400,000,000 base. Carol sells base until the quote reserve stands at what is lent (`stopped = 3`); the price is a sixteenth of what it was. A day later dave covers bob whole: all his base raises 14,388,414,908, and the 25,661,774,715 still owed is the loss. It takes the pot (the interest charged, 228,660), the reserve down to its floor of 2,048, and the last 1,982 go to LOST: event 15's last two figures (what of this loss went to LOST; LOST after it) and `debt.lost`. The POOL row of quote then holds 66 = 2,048 - 1,982 (I1'). (Planted: the event says nothing of LOST; the query answers 0.)",
+                DEBT,
+            ),
+            0,
+        )
+        .step("carol", take(1, SELL, 3_000_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("dave", cover(1, 1))
         .done(),
     );
     out.push({

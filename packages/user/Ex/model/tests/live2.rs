@@ -1,6 +1,6 @@
 //! live-2.md over the stage 2 vector files: a picture built from one read
 //! (at the start, and again in the middle) and then ONLY events 8, 10, 12,
-//! 14, 16 and 17 equals a fresh read after every step, and a person's exit
+//! 14, 15 (for `lost`), 16 and 17 equals a fresh read after every step, and a person's exit
 //! (derivation 7) worked out from events 12 and 14 is the service's.
 
 mod common;
@@ -84,6 +84,12 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
             "position",
         ),
         (Fault::ClockEventOnlyOnMove, "events-2-every-event", "clock"),
+        // `lost` is pictured from event 15 alone (event 7 does not carry it).
+        (
+            Fault::LostUntold,
+            "loss-reaches-lost",
+            "lost: 0 }, read Some(",
+        ),
     ] {
         let trouble = play(&common::file(name), Faults::one(fault)).expect_err(name);
         assert!(trouble.contains(expected), "{fault:?}: {trouble}");

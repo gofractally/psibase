@@ -438,11 +438,14 @@ pub enum Event2 {
     },
     /// A cover step's event 3 (stage 1's `traded`), sent right after its 13.
     CoverTraded(Event),
-    /// 15.
+    /// 15. Run 4 (the coordinator's (iv)): `to_lost`, what of `amount` neither the pot nor
+    /// the reserve paid, and `lost`, `LOST[t]` after it (a pool figure, no person in it).
     LossBooked {
         market: u32,
         token: u32,
         amount: u64,
+        to_lost: u64,
+        lost: u64,
     },
     /// 17.
     /// `borrow_since`: the time BORROW was last opened (C3's gate).
@@ -544,8 +547,8 @@ pub struct More {
     pub covers: Vec<CoverLeg>,
     /// The positions K1 or rule 14 looked at (M1, M2), covered or not.
     pub looked: Vec<(String, u32)>,
-    /// K6: `(market, token place, L)`.
-    pub losses: Vec<(u32, usize, u64)>,
+    /// K6: `(market, token place, L, what of L went to LOST, LOST after it)`.
+    pub losses: Vec<(u32, usize, u64, u64, u64)>,
 }
 
 /// One cover step (K3 to K6), for the checks.
@@ -599,7 +602,7 @@ pub struct Scratch {
     pub(crate) looked: Vec<(String, u32)>,
     /// Events 13, each with its 3, in the order made.
     pub(crate) cover_events: Vec<Event2>,
-    pub(crate) losses: Vec<(u32, usize, u64)>,
+    pub(crate) losses: Vec<(u32, usize, u64, u64, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
 }
@@ -2062,12 +2065,16 @@ impl Run {
         }
         // 13 with its 3, per cover step in the order made; then 15.
         events.extend(self.x2.cover_events.iter().cloned());
-        for (mk, t, amount) in &self.x2.losses {
+        for (mk, t, amount, to_lost, lost) in &self.x2.losses {
             let pool = &self.m.markets[mk];
+            // PLANTED (LostUntold): the event says nothing of LOST.
+            let told = !self.f().has(Fault::LostUntold);
             events.push(Event2::LossBooked {
                 market: *mk,
                 token: [pool.base, pool.quote][*t],
                 amount: *amount,
+                to_lost: if told { *to_lost } else { 0 },
+                lost: if told { *lost } else { 0 },
             });
         }
         // 10: the covered positions in the order covered, then the sender's (and any other that changed).

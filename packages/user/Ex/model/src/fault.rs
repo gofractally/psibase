@@ -118,7 +118,7 @@ faults! {
     RefFromPool = "band", "the band measured from the pool's own price instead of the average";
     BandFarPoolFrozen = "band", "a pool beyond its band trades nothing, not even toward the average";
     StoppedNotSaid = "band", "stopped = 3 not said when the band left pool trade undone";
-    LegIgnoresLent = "", "a pool leg may pay out what the pool has lent";
+    LegIgnoresLent = "band", "a pool leg may pay out what the pool has lent";
     SliceIgnoresGapCap = "exit-queue", "a slice paid for the whole gap";
     SliceIgnoresFloor = "exit-queue", "a slice may take a reserve under its floor";
     UnitsNotProRata = "exit-queue", "a later leaver's stake not scaled by the queue's units per share";
@@ -170,6 +170,8 @@ faults! {
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossFromOwed = "later:loss", "the loss taken from OWED";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
+    LostUntold = "loss", "event 15 does not say what went to LOST (its last two figures are 0)";
+    LostUnanswered = "loss", "the query answers `lost` as 0";
     PayBackPenalty = "payback", "a penalty charged on payBack";
     InterestAfterStep = "interest", "interest charged at the rate after the step";
     InterestWholeGap = "interest", "interest charged for the whole gap, not for at most accrue_max";

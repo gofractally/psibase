@@ -224,7 +224,7 @@ pub fn check_step(
         let Some(b) = before.markets.get(id) else {
             continue;
         };
-        if out.more.losses.iter().any(|(mk, _, _)| mk == id) {
+        if out.more.losses.iter().any(|(mk, ..)| mk == id) {
             // K6 (stage 2): a debt nobody's collateral paid is the pool's loss, its pot first.
             continue;
         }
