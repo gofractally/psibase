@@ -4,7 +4,7 @@
 //!   ex-vec write <file>...       rewrite `expect` and `final` of the files from the model (the writer)
 //!   ex-vec gen <dir>             write every vector of the scripts (src/scenarios.rs) into <dir>
 //!   ex-vec faults <dir>          apply each planted fault; report the families that still pass
-//!   ex-vec coverage <dir>        rules and refusal texts no vector covers
+//!   ex-vec coverage <dir>        rules and refusal texts no vector covers; for stage 2, each with the vector that reaches it
 
 use ex_model::fault::{Fault, Faults};
 use ex_model::{scenarios, vector};
@@ -91,6 +91,15 @@ fn main() -> ExitCode {
                 println!("NOT COVERED: {m}");
             }
             println!("{} vectors, {} rules and {} refusal texts looked for, {} not covered", all.len(), vector::RULES.len(), vector::TEXTS.len(), missing.len());
+            // Stage 2: every rule and refusal of the sub-stages built, with the
+            // first vector that reaches it; then what cannot be reached yet.
+            for (what, by) in ex_model::vector2::coverage(&all) {
+                println!("stage 2 {what}: {}", by.as_deref().unwrap_or("NOT COVERED"));
+            }
+            for (text, why) in ex_model::vector2::UNREACHABLE2 {
+                println!("stage 2 `{text}`: NO VECTOR CAN REACH IT in this build: {why}");
+            }
+            println!("stage 2, not built and not looked for (2c, 2d, 2e, 2g): {}", ex_model::vector2::LATER2.join(", "));
             bad = missing.len();
         }
         _ => {

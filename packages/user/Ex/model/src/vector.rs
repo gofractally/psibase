@@ -82,6 +82,8 @@ pub fn setup(v: &Value) -> R<Model> {
     if let Some(n) = v.get("config").and_then(|c| c.get("max_levels")).and_then(Value::as_u64) {
         m.max_levels = n as u32;
     }
+    // Stage 2 (vectors-2.md): `config.open`, `config.params`.
+    crate::vector2::setup(v, &mut m)?;
     Ok(m)
 }
 
@@ -109,7 +111,7 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
         "withdrawMargin" => Action::WithdrawMargin { market: small(a, "market")?, token: small(a, "token")?, amount: big(a, "amount")? },
         "tokens.transfer" => Action::TokensTransfer { token: small(a, "token")?, from: address(a, "from")?, to: address(a, "to")?, amount: big(a, "amount")? },
         "tokens.setReject" => Action::TokensSetReject { token: small(a, "token")?, on: field(a, "on")?.as_bool().ok_or("`on`")? },
-        other => return Err(format!("unknown action `{other}`")),
+        other => return crate::vector2::action(other, a)?.ok_or_else(|| format!("unknown action `{other}`")),
     })
 }
 
@@ -133,6 +135,7 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
         Action::WithdrawMargin { market, token, amount } => ("withdrawMargin", json!({ "market": market, "token": token, "amount": s(amount) })),
         Action::TokensTransfer { token, from, to, amount } => ("tokens.transfer", json!({ "token": token, "from": from.to_string(), "to": to.to_string(), "amount": s(amount) })),
         Action::TokensSetReject { token, on } => ("tokens.setReject", json!({ "token": token, "on": on })),
+        Action::Two(a) => crate::vector2::action_json(a),
     }
 }
 
@@ -191,15 +194,26 @@ fn event(e: &Event) -> Value {
     json!({ "name": name, "fields": fields })
 }
 
-fn expect(r: &Result<Outcome, String>) -> Value {
+/// `stage2`: the vector states `config.open` (vectors-2.md): events 7 to 17
+/// are merged into the fixed order and a take's result has its new fields.
+fn expect(r: &Result<Outcome, String>, stage2: bool) -> Value {
     match r {
         Err(text) => json!({ "refused": text }),
-        Ok(out) => json!({
-            "refused": null,
-            "result": answer(&out.result),
-            "transfers": out.transfers.iter().map(transfer).collect::<Vec<_>>(),
-            "events": out.events.iter().map(event).collect::<Vec<_>>(),
-        }),
+        Ok(out) => {
+            let mut result = answer(&out.result);
+            let events = if stage2 {
+                crate::vector2::take_more(out, &mut result);
+                crate::vector2::events(out, event)
+            } else {
+                out.events.iter().map(event).collect::<Vec<_>>()
+            };
+            json!({
+                "refused": null,
+                "result": result,
+                "transfers": out.transfers.iter().map(transfer).collect::<Vec<_>>(),
+                "events": events,
+            })
+        }
     }
 }
 
@@ -328,6 +342,8 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     m.faults = faults;
     let mut out = v.clone();
     let mut clock = 0u32;
+    let stage2 = crate::vector2::is_stage2(v);
+    let (mut block, mut block_time) = (0u32, None);
     let steps = field(v, "steps").map_err(fmt)?.as_array().ok_or(fmt("steps".into()))?;
     for (i, step) in steps.iter().enumerate() {
         let at = |t: String| Trouble::Format(format!("step {i}: {t}"));
@@ -338,8 +354,13 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
         clock = time;
         let sender = text(step, "sender").map_err(at)?;
         let act = action(text(step, "action").map_err(at)?, field(step, "args").map_err(at)?).map_err(at)?;
-        // One block a step: block numbers are the step's place, from 1.
-        m.at_block(i as u32 + 1);
+        // One block a step: block numbers are the step's place, from 1. In a
+        // stage 2 vector two steps with one `time` are one block.
+        if block_time != Some(time) || !stage2 {
+            block = if stage2 { block + 1 } else { i as u32 + 1 };
+            block_time = Some(time);
+        }
+        m.at_block(block);
         let r = m.step(time, sender, &act);
         let r = match r {
             Ok((next, outcome)) => {
@@ -351,9 +372,14 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
             }
             Err(text) => Err(text),
         };
-        out["steps"][i]["expect"] = expect(&r);
+        out["steps"][i]["expect"] = expect(&r, stage2);
     }
     out["final"] = finals(&m);
+    if stage2 {
+        let mut more = vec![];
+        crate::vector2::finals(&m, &mut more);
+        out["final"]["queries"].as_array_mut().expect("queries").extend(more);
+    }
     Ok(out)
 }
 
@@ -496,5 +522,7 @@ pub fn uncovered(all: &[Value]) -> Vec<String> {
             missing.push(format!("text `{text}`"));
         }
     }
+    // Stage 2: the rules and refusals of the sub-stages built.
+    missing.extend(crate::vector2::coverage(all).into_iter().filter(|(_, by)| by.is_none()).map(|(what, _)| format!("stage 2: {what}")));
     missing
 }

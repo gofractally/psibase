@@ -12,10 +12,20 @@ pub mod math;
 pub mod model;
 pub mod wide;
 
+// Stage 2 (actions-2.md): the sub-stages 2a, 2b, 2f.
+pub mod check2;
+pub mod clock;
+pub mod params;
+pub mod stage2;
+
 #[cfg(feature = "vectors")]
 pub mod scenarios;
 #[cfg(feature = "vectors")]
+pub mod scenarios2;
+#[cfg(feature = "vectors")]
 pub mod vector;
+#[cfg(feature = "vectors")]
+pub mod vector2;
 
 pub use fault::{Fault, Faults};
 pub use ledger::{Address, Ledger, Token, EX};

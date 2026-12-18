@@ -88,6 +88,45 @@ faults! {
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
+    // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2a, 2b, 2f).
+    BorrowOpensWithoutQueue = "open-bits", "BORROW opening without QUEUE";
+    CushionNotTied = "params", "accepting a maintenance cushion under 1.1 times the speed limit";
+    MarginOtherTerms = "m-open", "a margin row opened on 0x21";
+    MarginBeneficiaryTerms = "m-open", "a margin row opened on 0x23";
+    HeldByAmountNamed = "m-credit", "held raised by the amount named instead of by reading the row";
+    MarginDeliveryToSpot = "m-take", "a margin take's delivery paid into SPOT";
+    SpotTakeFromMargin = "wall", "a spot take paid from MARGIN";
+    AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
+    BandOnLevelLegs = "band", "the band applied to level legs";
+    ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
+    EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
+    BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";
+    // Stage 2, more: one per rule at least.
+    OpenAnySender = "open-bits", "setOpen by anybody";
+    KeptBitCleared = "open-bits", "MARGIN, BAND, COVER or QUEUE cleared once set";
+    ParamsAnySender = "params", "setParams by anybody";
+    ParamsBeforeClock = "params", "the clock step of setParams run with the new values";
+    MoveKeepsHeld = "m-move", "held not lowered by a move out of the margin account";
+    WithdrawToSpot = "m-move", "withdrawMargin paid into SPOT";
+    MoveAnyToken = "m-move", "a move of a token that is not the market's";
+    MakerMarginDebit = "wall", "a take debiting somebody else's margin row (stopped by the guard S2)";
+    GuardS2Removed = "", "the assertion of S2 removed (with MakerMarginDebit: a stranger's action debits a margin row)";
+    ClockIgnoresGap = "clock", "the average moved as if one second had passed, whatever the gap";
+    RefFromPool = "band", "the band measured from the pool's own price instead of the average";
+    BandFarPoolFrozen = "band", "a pool beyond its band trades nothing, not even toward the average";
+    StoppedNotSaid = "band", "stopped = 3 not said when the band left pool trade undone";
+    LegIgnoresLent = "", "a pool leg may pay out what the pool has lent";
+    SliceIgnoresGapCap = "exit-queue", "a slice paid for the whole gap";
+    SliceIgnoresFloor = "exit-queue", "a slice may take a reserve under its floor";
+    UnitsNotProRata = "exit-queue", "a later leaver's stake not scaled by the queue's units per share";
+    ClaimPaysAgain = "exit-claim", "taken not raised by a claim";
+    CancelKeepsStake = "exit-claim", "cancelExit returns the shares and keeps them in the queue's figures";
+    ExitDustKept = "exit-claim", "the last row of a closed queue generation does not sweep its rounding";
+    SlicePaysLeavers = "bounds", "a slice sends every leaver their part";
+    QueueEventDifference = "events-2", "event 12 carrying the shares that left instead of the shares that wait";
+    PositionEventMissing = "events-2", "event 10 not sent for a margin take";
+    ClockEventOnlyOnMove = "events-2", "event 8 not sent when the clock step left the average where it was";
+    CarryKeptAcrossParams = "exit-queue", "the queue's carried fraction kept when exit_day changes (worth many shares under a shorter day)";
 }
 
 /// A set of planted faults.

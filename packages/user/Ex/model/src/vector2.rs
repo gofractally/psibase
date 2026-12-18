@@ -1,0 +1,308 @@
+//! vectors-2.md: what stage 2 adds to the vector format, and its coverage
+//! lists. A vector whose `config` has `open` is a STAGE 2 vector: its
+//! `expect` carries events 7 to 17 merged into the fixed order, a take's
+//! result carries the four new fields, two steps with one `time` are one
+//! block, and `final.queries` gains the stage 2 answers. A vector without it
+//! is a stage 1 vector and reads exactly as stage 1 wrote it (a stage 2
+//! build plays it with every part closed and ignores what stage 2 adds).
+
+use crate::ledger::{kind, Address, EX};
+use crate::model::{Action, Event, Model, Outcome};
+use crate::params::MarginParams;
+use crate::stage2::{event_place, Action2, Event2};
+use serde_json::{json, Map, Value};
+
+type R<T> = Result<T, String>;
+
+fn s(v: impl ToString) -> Value {
+    Value::String(v.to_string())
+}
+
+fn small(v: &Value, name: &str) -> R<u32> {
+    v.get(name).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("`{name}`: not a small number"))
+}
+
+pub fn is_stage2(v: &Value) -> bool {
+    v.get("config").and_then(|c| c.get("open")).is_some()
+}
+
+/// `MarginParams` as an object, every field in the schema's order.
+pub fn params_json(p: &MarginParams) -> Value {
+    let mut o = Map::new();
+    for (name, v) in p.fields() {
+        o.insert(name.into(), if name == "protectWeakest" { json!(v != 0) } else { json!(v) });
+    }
+    Value::Object(o)
+}
+
+/// Reads the fields an object states over `from`. `whole`: every field must be there.
+pub fn params(v: &Value, from: MarginParams, whole: bool) -> R<MarginParams> {
+    let o = v.as_object().ok_or("`params`: not an object")?;
+    let mut p = from;
+    for (name, x) in o {
+        let n = match x {
+            Value::Bool(b) => *b as u64,
+            other => other.as_u64().ok_or(format!("`params.{name}`: not a number"))?,
+        };
+        if !p.set(name, n) {
+            return Err(format!("`params.{name}`: no such field, or the value does not fit"));
+        }
+    }
+    if whole {
+        if let Some((name, _)) = from.fields().iter().find(|(name, _)| !o.contains_key(*name)) {
+            return Err(format!("`params`: `{name}` is missing"));
+        }
+    }
+    Ok(p)
+}
+
+/// `config.built` (model only), `config.params` and `config.open`: the
+/// driver sends `setParams(0, ..)` and `setOpen(..)` as `ex` before step 0.
+pub fn setup(v: &Value, m: &mut Model) -> R<()> {
+    let Some(c) = v.get("config") else { return Ok(()) };
+    if let Some(b) = c.get("built") {
+        if v.get("modelOnly").is_none() {
+            return Err("`config.built` is for a vector marked `modelOnly`: a build has the parts it has".into());
+        }
+        m.s2.built = b.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("`config.built`")?;
+    }
+    if let Some(p) = c.get("params") {
+        let params = params(p, MarginParams::default(), false)?;
+        m.apply(0, EX, &Action::Two(Action2::SetParams { market: 0, params })).map_err(|t| format!("`config.params`: {t}"))?;
+    }
+    if let Some(o) = c.get("open") {
+        let bits = o.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("`config.open`")?;
+        m.apply(0, EX, &Action::Two(Action2::SetOpen { bits })).map_err(|t| format!("`config.open`: {t}"))?;
+    }
+    Ok(())
+}
+
+/// The actions actions-2.md adds; `None`: not one of them.
+pub fn action(name: &str, a: &Value) -> R<Option<Action>> {
+    let market = || small(a, "market");
+    Ok(Some(Action::Two(match name {
+        "openMargin" => Action2::OpenMargin { market: market()?, token: small(a, "token")? },
+        "credit" => Action2::Credit { market: market()? },
+        "claimExit" => Action2::ClaimExit { market: market()? },
+        "cancelExit" => Action2::CancelExit { market: market()? },
+        "poke" => Action2::Poke { market: market()? },
+        "setOpen" => Action2::SetOpen { bits: small(a, "bits")? },
+        "setParams" => Action2::SetParams { market: market()?, params: params(a.get("params").ok_or("missing `params`")?, MarginParams::default(), true)? },
+        _ => return Ok(None),
+    })))
+}
+
+pub fn action_json(a: &Action2) -> (&'static str, Value) {
+    let args = match a {
+        Action2::OpenMargin { market, token } => json!({ "market": market, "token": token }),
+        Action2::Credit { market } | Action2::ClaimExit { market } | Action2::CancelExit { market } | Action2::Poke { market } => json!({ "market": market }),
+        Action2::SetOpen { bits } => json!({ "bits": bits }),
+        Action2::SetParams { market, params } => json!({ "market": market, "params": params_json(params) }),
+    };
+    (a.name(), args)
+}
+
+pub fn event2(e: &Event2) -> Value {
+    let (name, fields) = match e {
+        Event2::ClockChanged { market, slow, time } => ("clockChanged", json!([market, s(slow), time])),
+        Event2::PositionChanged { account, market, held, shares, lend_orders } => ("positionChanged", json!([account, market, s(held[0]), s(held[1]), s(shares[0]), s(shares[1]), lend_orders])),
+        Event2::QueueChanged { market, generation, qr, qs, acc, retired, paid_at, open } => ("queueChanged", json!([market, generation, s(qr), s(qs), s(acc[0]), s(acc[1]), s(retired), paid_at, open])),
+        Event2::ExitChanged { account, market, generation, stake, acc0, taken, owed, shares_in, burnt } => {
+            ("exitChanged", json!([account, market, generation, s(stake), s(acc0[0]), s(acc0[1]), s(taken[0]), s(taken[1]), s(owed[0]), s(owed[1]), s(shares_in), s(burnt)]))
+        }
+        Event2::ParamsChanged { market, params } => ("paramsChanged", json!([market, params_json(params)])),
+        Event2::OpenChanged { open, built } => ("openChanged", json!([open, built])),
+    };
+    json!({ "name": name, "fields": fields })
+}
+
+fn number(e: &Event) -> u8 {
+    match e {
+        Event::MarketCreated { .. } => 0,
+        Event::PoolChanged { .. } => 1,
+        Event::LevelChanged { .. } => 2,
+        Event::Traded { .. } => 3,
+        Event::OrderChanged { .. } => 4,
+        Event::BalanceChanged { .. } => 5,
+        Event::ConfigChanged { .. } => 6,
+    }
+}
+
+/// The events of an action, 0 to 17, in the FIXED order of actions-2.md
+/// section 5. Events of one number keep the order they were made in.
+pub fn events(out: &Outcome, one: impl Fn(&Event) -> Value) -> Vec<Value> {
+    let mut all: Vec<(usize, Value)> = out.events.iter().map(|e| (event_place(number(e)), one(e))).collect();
+    all.extend(out.more.events.iter().map(|e| (event_place(e.number()), event2(e))));
+    all.sort_by_key(|(place, _)| *place);
+    all.into_iter().map(|(_, v)| v).collect()
+}
+
+/// What a take's result gains.
+pub fn take_more(out: &Outcome, result: &mut Value) {
+    if let (Some(t), Some(o)) = (out.more.take, result.as_object_mut()) {
+        o.insert("borrowed".into(), s(t.borrowed));
+        o.insert("repaid".into(), s(t.repaid));
+        o.insert("covers".into(), json!(t.covers));
+        o.insert("stopped".into(), json!(t.stopped));
+    }
+}
+
+/// The stage 2 answers a driver compares at the end.
+pub fn finals(m: &Model, queries: &mut Vec<Value>) {
+    let st = &m.s2;
+    let names = |p: &MarginParams| p.fields().iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ");
+    queries.push(json!({ "query": "public { config { open built } }", "answer": { "public": { "config": { "open": st.open, "built": st.built } } } }));
+    if st.defaults != MarginParams::default() {
+        queries.push(json!({ "query": format!("public {{ config {{ defaults {{ {} }} }} }}", names(&st.defaults)), "answer": { "public": { "config": { "defaults": params_json(&st.defaults) } } } }));
+    }
+    for (id, m2) in &st.markets {
+        let mk = &m.markets[id];
+        if m2.params != MarginParams::default() {
+            queries.push(json!({ "query": format!("public {{ market(id: {id}) {{ params {{ {} }} }} }}", names(&m2.params)), "answer": { "public": { "market": { "params": params_json(&m2.params) } } } }));
+        }
+        let rr = st.reference_reserves(*id, mk.x, mk.y);
+        queries.push(json!({
+            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow referenceReserves {{ base quote }} }} }} }}"),
+            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
+        }));
+        let q = &m2.queue;
+        let gen = q.open().map(|g| q.gens[&g].clone()).unwrap_or_default();
+        queries.push(json!({
+            "query": format!("public {{ market(id: {id}) {{ queue {{ generation waiting units accBase accQuote retired paidAt open }} }} }}"),
+            "answer": { "public": { "market": { "queue": { "generation": q.qg, "waiting": s(gen.qr), "units": s(gen.qs), "accBase": s(gen.acc[0]), "accQuote": s(gen.acc[1]), "retired": s(q.retired), "paidAt": q.paid_at, "open": gen.open } } } }
+        }));
+    }
+    for ((account, market), p) in &st.positions {
+        queries.push(json!({
+            "query": format!("me(user: \"{account}\") {{ position(market: {market}) {{ held {{ base quote }} debtShares lendOrders }} }}"),
+            "answer": { "me": { "position": { "held": { "base": s(p.held[0]), "quote": s(p.held[1]) }, "debtShares": [s(p.ds[0]), s(p.ds[1])], "lendOrders": p.lend_orders } } }
+        }));
+    }
+    // The two MARGIN rows of everybody who has one, read from Tokens.
+    let mut owners: Vec<(String, u32)> = m.ledger.rows.keys().filter(|(a, _)| a.trustee == EX && a.kind == kind::MARGIN).map(|(a, _)| (a.beneficiary.clone(), a.tag as u32)).collect();
+    owners.dedup();
+    for (account, market) in owners {
+        let Some(mk) = m.markets.get(&market) else { continue };
+        let row = Address::margin(&account, market);
+        queries.push(json!({
+            "query": format!("me(user: \"{account}\") {{ margin(market: {market}) }}"),
+            "answer": { "me": { "margin": [s(m.ledger.balance(&row, mk.base)), s(m.ledger.balance(&row, mk.quote))] } }
+        }));
+    }
+    for ((account, market), e) in &st.exits {
+        let (waiting, claimable) = st.exit_figures(account, *market).unwrap_or((0, [u64::MAX, u64::MAX]));
+        queries.push(json!({
+            "query": format!("me(user: \"{account}\") {{ exit(market: {market}) {{ generation stake acc0Base acc0Quote taken {{ base quote }} owed {{ base quote }} sharesIn burnt waiting claimable {{ base quote }} }} }}"),
+            "answer": { "me": { "exit": { "generation": e.g, "stake": s(e.stake), "acc0Base": s(e.acc0[0]), "acc0Quote": s(e.acc0[1]), "taken": { "base": s(e.taken[0]), "quote": s(e.taken[1]) }, "owed": { "base": s(e.owed[0]), "quote": s(e.owed[1]) },
+                "sharesIn": s(e.shares_in), "burnt": s(e.burnt), "waiting": s(waiting), "claimable": { "base": s(claimable[0]), "quote": s(claimable[1]) } } } }
+        }));
+    }
+}
+
+// ----- coverage ---------------------------------------------------------------
+
+/// The rule names of actions-2.md that the sub-stages built (2a, 2b, 2f and
+/// rules 20, 21) hold: each must be in the `rules` of a stage 2 vector.
+pub const RULES2: &[&str] = &["P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19", "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14"];
+
+/// Every refusal of an action of these sub-stages, as (action, text): each
+/// must be the refusal of a step of a stage 2 vector. `take(margin)`: a
+/// take with `mode` 1. A text of Tokens (`withdrawMargin` to a balance that
+/// rejects) is compared only as a refusal: `*`.
+pub const REFUSALS2: &[(&str, &str)] = &[
+    ("openMargin", "no market"),
+    ("openMargin", "margin not open"),
+    ("openMargin", "not this market's token"),
+    ("credit", "no market"),
+    ("credit", "margin not open"),
+    ("toMargin", "no market"),
+    ("toMargin", "margin not open"),
+    ("toMargin", "not this market's token"),
+    ("toMargin", "zero amount"),
+    ("toMargin", "insufficient funds"),
+    ("toSpot", "no market"),
+    ("toSpot", "margin not open"),
+    ("toSpot", "not this market's token"),
+    ("toSpot", "zero amount"),
+    ("toSpot", "insufficient funds"),
+    ("withdrawMargin", "no market"),
+    ("withdrawMargin", "margin not open"),
+    ("withdrawMargin", "not this market's token"),
+    ("withdrawMargin", "zero amount"),
+    ("withdrawMargin", "insufficient funds"),
+    ("withdrawMargin", "*"),
+    ("take(margin)", "no market"),
+    ("take(margin)", "margin not open"),
+    ("take(margin)", "bad side"),
+    ("take(margin)", "zero amount"),
+    ("take(margin)", "bad price"),
+    ("take(margin)", "filled too little"),
+    ("take(margin)", "nothing done"),
+    ("take(margin)", "borrowing not open"),
+    ("placeLimit", "margin cannot rest"),
+    ("placeLimit", "margin not open"),
+    ("exitPool", "no market"),
+    ("exitPool", "insufficient shares"),
+    ("exitPool", "overflow"),
+    ("claimExit", "no market"),
+    ("claimExit", "not open"),
+    ("claimExit", "no exit"),
+    ("claimExit", "nothing to claim"),
+    ("cancelExit", "no market"),
+    ("cancelExit", "not open"),
+    ("cancelExit", "no exit"),
+    ("poke", "no market"),
+    ("setOpen", "not owner"),
+    ("setOpen", "not built"),
+    ("setOpen", "missing part"),
+    ("setParams", "not owner"),
+    ("setParams", "no market"),
+    ("setParams", "bad params"),
+];
+
+/// Texts of rules these sub-stages hold that NO action can reach until a
+/// later sub-stage is built, and why. Reported, never counted as covered.
+pub const UNREACHABLE2: &[(&str, &str)] = &[
+    ("over the margin limit", "rule 12's test of toSpot and withdrawMargin needs a debt (M3 is 2c)"),
+    ("pool is lent out", "rule 18b: the pool's row cannot run short while nothing is lent (2c)"),
+    ("lending not open", "rule 20's text for LEND closed: the only rule that says it is 6L (2e); until then kind 2 is stage 1's `bad kind`"),
+];
+
+/// The rule names and texts of the sub-stages not built (2c, 2d, 2e, 2g).
+pub const LATER2: &[&str] = &[
+    "C3", "C4", "C6", "W", "M2", "M3", "M4", "L1", "L2", "K1", "K2", "K3", "K4", "K5", "K6", "6L", "7L", "14", "15", "16", "16b", "17", "29", "30", "31", "32", "I7", "I8", "I11", "I15",
+    "over the debt limit", "debt too small", "lender cannot borrow", "borrower cannot lend", "lend too small", "nothing owed", "nothing to cover", "notice needed", "not needed", "notice given", "no notice", "not lendable",
+];
+
+fn name(v: &Value) -> String {
+    v["name"].as_str().unwrap_or("?").to_string()
+}
+
+/// For every rule and refusal of the sub-stages built: the first stage 2
+/// vector that reaches it, or none.
+pub fn coverage(all: &[Value]) -> Vec<(String, Option<String>)> {
+    let stage2: Vec<&Value> = all.iter().filter(|v| is_stage2(v)).collect();
+    let mut out = vec![];
+    for rule in RULES2 {
+        let by = stage2.iter().find(|v| v["rules"].as_array().is_some_and(|r| r.iter().any(|x| x.as_str() == Some(rule))));
+        out.push((format!("rule {rule}"), by.map(|v| name(v))));
+    }
+    for (action, text) in REFUSALS2 {
+        let reaches = |v: &&&Value| {
+            v["steps"].as_array().is_some_and(|steps| {
+                steps.iter().any(|x| {
+                    let named = x["action"].as_str().unwrap_or("");
+                    let is = match *action {
+                        "take(margin)" => named == "take" && x["args"]["mode"].as_u64().is_some_and(|m| m != 0),
+                        "exitPool" => named == "exitPool" && v["config"]["open"].as_u64().is_some_and(|o| o & 32 != 0),
+                        other => named == other,
+                    };
+                    let refused = x["expect"]["refused"].as_str();
+                    is && if *text == "*" { refused.is_some_and(|t| !REFUSALS2.iter().any(|(a, known)| a == action && known == &t)) } else { refused == Some(text) }
+                })
+            })
+        };
+        out.push((format!("{action}: `{text}`"), stage2.iter().find(reaches).map(|v| name(v))));
+    }
+    out
+}
