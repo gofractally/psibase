@@ -39,7 +39,7 @@ This is fully dynamic. Third-party developers can write their own authorization 
 
 An account names two auth services, a manager and an owner (see [accounts](../../default-apps/accounts.md#manager-and-owner)); an account that set no owner has one authority, its manager. For each top-level action the transaction service asks, through `checkAuthSys`:
 
-1. An owner-level action (`accounts::setManager`, `accounts::setOwner`, `transact::runAs`, or an action sent to the service that is the sender's manager): the owner only, with the flag `ownerFlag` set. The manager is not asked. Where no owner is set, the manager's service is asked, with the flag.
+1. An owner-level action (`accounts::setManager`, `accounts::setOwner`, `transact::runAs`, an action sent to `setcode`, or an action sent to the service that is the sender's manager): the owner only, with the flag `ownerFlag` set. The manager is not asked. Where no owner is set, the manager's service is asked, with the flag.
 2. Any other action: the manager, without the flag, and without looking whether the account has an owner. Only if it answers no is that looked up, and the owner, if one is set, asked with the flag.
 
 The flag tells a service that is both the manager and the owner of an account which it is asked as; a service with no notion of an owner ignores it. An auth service answers no by returning `false`: one that aborts ends the transaction, and the owner is not asked.

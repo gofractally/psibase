@@ -348,11 +348,125 @@ fn a_member_account_answers_at_the_level_asked(
     assert_eq!(issuer_of(&chain, 601), Some(team));
     // An owner-level action of the team: alice's owner is asked, and
     // refuses.
-    let leave = || accounts::Wrapper::pack_from(team).setManager(account!("auth-any"));
-    refused(push(&chain, vec![leave()], &[&a]), "Authorization for");
+    let leave = |team| accounts::Wrapper::pack_from(team).setManager(account!("auth-any"));
+    refused(push(&chain, vec![leave(team)], &[&a]), &no_authority(team));
     assert_eq!(
         accounts::Wrapper::push(&chain).getAuthOf(team).get()?,
         Wrapper::SERVICE
+    );
+    // A member that set no owner: its one authority stands behind it.
+    let b = key(32);
+    keyed_account(&chain, BOB, &b);
+    let other = account!("plainteam");
+    role_with(&chain, other, vec![member(BOB, APPROVE)], 1, 1, false);
+    ok(push(&chain, vec![leave(other)], &[&b]));
+    assert_eq!(
+        accounts::Wrapper::push(&chain).getAuthOf(other).get()?,
+        account!("auth-any")
+    );
+    Ok(())
+}
+
+// FAULT: a consent PATTERN that covers a change of control (the null
+// service; the null method of accounts, transact, setcode or this service)
+// is counted at `needed`, so one approver consents, through runAs's
+// allowed actions, to what the record says takes `control` approvals
+// (gofractally/psibase#2593).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_pattern_that_covers_a_change_of_control_needs_the_control_approvals(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    for name in [ALICE, BOB, CAROL, ASKER] {
+        open_account(&chain, name);
+    }
+    let team = account!("patterns");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 1, 3, false);
+    let stands = |authorizers: &[AccountNumber], service: AccountNumber, method: &str| {
+        Wrapper::push(&chain)
+            .isAuthSys(
+                team,
+                authorizers.to_vec(),
+                Some(transact::ServiceMethod {
+                    service,
+                    method: if method.is_empty() {
+                        MethodNumber::new(0)
+                    } else {
+                        MethodNumber::from(method)
+                    },
+                }),
+            )
+            .get()
+            .unwrap()
+    };
+    let any = AccountNumber::new(0);
+    for (service, method) in [
+        (any, ""),
+        (any, "setManager"),
+        (accounts::SERVICE, ""),
+        (transact::SERVICE, ""),
+        (account!("setcode"), ""),
+        (account!("setcode"), "setCode"),
+        (Wrapper::SERVICE, ""),
+    ] {
+        assert!(
+            !stands(&[ALICE], service, method),
+            "one approver stands behind {service}::{method}"
+        );
+        assert!(
+            stands(&[ALICE, BOB, CAROL], service, method),
+            "all three do not stand behind {service}::{method}"
+        );
+    }
+    // A pattern, and an action, that change nothing of control: `needed`.
+    assert!(stands(&[ALICE], nft::SERVICE, ""));
+    assert!(stands(&[ALICE], nft::SERVICE, "mint"));
+    Ok(())
+}
+
+// FAULT: the account's code, which speaks for the account, is set at
+// `needed`; or the record is changed with the manager's authority where
+// this service is the account's owner (gofractally/psibase#2593).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn code_and_the_record_are_control(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = (key(41), key(42));
+    keyed_account(&chain, ALICE, &a);
+    keyed_account(&chain, BOB, &b);
+    open_account(&chain, ASKER);
+    let team = account!("codeteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB]), 1, 2, false);
+    let set_code =
+        || psibase::services::setcode::Wrapper::pack_from(team).setCode(team, 0, 0, Vec::new());
+    refused(push(&chain, vec![set_code()], &[&a]), &no_authority(team));
+    ok(push(&chain, vec![set_code()], &[&a, &b]));
+
+    // An account whose OWNER is this service and whose manager says yes to
+    // anything: the record is not the manager's to change.
+    let solo = account!("soloowned");
+    open_account(&chain, solo);
+    ok(push(
+        &chain,
+        vec![
+            set_record(solo, approvers(&[ALICE]), 1, 1, false),
+            accounts::Wrapper::pack_from(solo).setOwner(Wrapper::SERVICE),
+        ],
+        &[],
+    ));
+    let needs_owner = "this action needs the authority of the owner of soloowned";
+    refused(
+        push(
+            &chain,
+            vec![set_record(solo, approvers(&[BOB]), 1, 1, false)],
+            &[],
+        ),
+        needs_owner,
+    );
+    refused(
+        push(
+            &chain,
+            vec![Wrapper::pack_from(solo).setDefiner(solo, Some(ASKER))],
+            &[],
+        ),
+        needs_owner,
     );
     Ok(())
 }

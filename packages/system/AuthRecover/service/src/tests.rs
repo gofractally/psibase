@@ -114,6 +114,36 @@ mod tests {
         Ok(())
     }
 
+    // FAULT: what an account has with this service is changed with its
+    // manager's authority where this service is its owner
+    // (gofractally/psibase#2593).
+    #[psibase::test_case(packages("AuthRecover"))]
+    fn the_settings_are_the_owners_to_change(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use psibase::services::accounts;
+        let (alice, carol) = (account!("alice"), account!("carol"));
+        chain.new_account(alice).unwrap();
+        // carol's manager (auth-any) says yes to anything. With no owner
+        // set it is her owner: she names a recovery account.
+        chain.new_account(carol).unwrap();
+        Wrapper::push_from(&chain, carol).setRecovery(alice).get()?;
+        // Her owner is this service from here on.
+        accounts::Wrapper::push_from(&chain, carol)
+            .setOwner(Wrapper::SERVICE)
+            .get()?;
+        chain.start_block();
+        let needs_owner = "this action needs the authority of the owner of carol";
+        Wrapper::push_from(&chain, carol)
+            .setRecovery(carol)
+            .match_error(needs_owner)?;
+        Wrapper::push_from(&chain, carol)
+            .setKey(TestKey::Bob.public_key())
+            .match_error(needs_owner)?;
+        Wrapper::push_from(&chain, carol)
+            .activate()
+            .match_error(needs_owner)?;
+        Ok(())
+    }
+
     #[psibase::test_case(packages("AuthRecover"))]
     fn test_recover(chain: psibase::Chain) -> Result<(), psibase::Error> {
         do_test(

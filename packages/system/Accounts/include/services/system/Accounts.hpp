@@ -190,7 +190,10 @@ namespace SystemService
       ///
       /// An owner-level action: as a top-level action, or through
       /// [Transact::runAs], [Transact] asks the account's owner only (the
-      /// manager, for an account with no owner set).
+      /// manager, for an account with no owner set). The action itself
+      /// aborts unless it runs under the owner's authority
+      /// ([Transact::authorizedAsOwner]): a call the account's own code
+      /// makes does not.
       ///
       /// `authService` must accept the account (`canAuthUserSys`); the
       /// action aborts if it does not. Adds one to the account's

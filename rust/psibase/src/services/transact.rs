@@ -71,8 +71,9 @@ pub mod auth_interface {
     ///
     /// `transact` asks the owner only, with this flag, for an owner-level
     /// action (`accounts::setManager`, `accounts::setOwner`,
-    /// `transact::runAs`, and any action an account sends to the service
-    /// that is its manager); for any other action it asks the manager
+    /// `transact::runAs`, any action an account sends to `setcode`, and
+    /// any action it sends to the service that is its manager); for any
+    /// other action it asks the manager
     /// without this flag and, only if that answers `false` and an owner is
     /// set, the owner with it. An account with no owner set has one
     /// authority, its manager. A service with no notion of an owner

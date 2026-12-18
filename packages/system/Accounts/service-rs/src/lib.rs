@@ -329,11 +329,17 @@ pub mod service {
 
     #[action]
     fn setManager(authService: AccountNumber) {
+        // The owner's to do, however the action reached this service: also
+        // when the account's own code sends it (gofractally/psibase#2593).
+        psibase::services::transact::require_owner_authority();
         assign_auth(get_sender(), authService);
     }
 
     #[action]
     fn setOwner(authService: AccountNumber) {
+        // The owner's to do, however the action reached this service: also
+        // when the account's own code sends it (gofractally/psibase#2593).
+        psibase::services::transact::require_owner_authority();
         let name = get_sender();
         let account_table = AccountTable::read_write();
         let Some(mut account) = account_table.get_index_pk().get(&name) else {
