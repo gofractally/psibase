@@ -221,11 +221,18 @@ const press = async (p, selector, what, at) => {
     }
     check(box, `${what}: "${label}" is not drawn`);
     const x = at === "end" ? box.x + box.width - 12 : box.x + box.width / 2, y = box.y + box.height / 2;
-    const covered = !(await loc.evaluate((el, [x, y]) => {
+    // (WHAT IS AT THAT POINT: the thing, or something of it. The dock puts a panel's rows anew when what they say
+    // changes (an answer came; never under a press, press-hold.ts): a row put anew in the instant it was looked at is
+    // not in the page any more, and the row that is there now is asked about, AT THE SAME POINT: one that moved is
+    // still a red.)
+    const there = () => loc.evaluate((el, [x, y]) => {
+        if (!el.isConnected) return "anew";
         const at = document.elementFromPoint(x, y);
         return !!at && (el === at || el.contains(at) || at.contains(el));
-    }, [x, y]).catch(() => true));
-    if (covered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
+    }, [x, y]).catch(() => false);
+    let seen = await there();
+    for (let again = 0; seen === "anew" && again < 3; again++) seen = await there();
+    if (seen !== true) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
     await p.mouse.click(x, y);
     return label;
 };
