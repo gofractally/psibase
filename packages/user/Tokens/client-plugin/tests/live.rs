@@ -1,0 +1,296 @@
+//! The wallet's live queries (`live`, gofractally/psibase#2583): a query the
+//! wallet's own view opens is answered at once and again when its answer
+//! changes, with nothing asked by the view in between.
+//!
+//! The broker's messages are delivered by hand (`rt::testing`), as in
+//! `wallet.rs`; a query is prepared against the schema the plugin
+//! publishes, as a view's build prepares it.
+
+mod live_host;
+
+use live_host::*;
+use psibase_client_plugin::envelope::{ERROR, OK};
+use tokens_client_plugin::api;
+use tokens_core::events::Event;
+use tokens_core::ledger::Addr;
+
+const WALLET: &str = "{ user liveness { state } balances(first: 100) { edges { node { token { id label } amount } } pageInfo { hasNextPage } } }";
+
+fn paid(to_alice: u64) -> Event {
+    let (alice, bob) = (account("alice"), account("bob"));
+    Event::Transferred {
+        token: 1,
+        from: Addr::own(bob),
+        from_terms: 0,
+        to: Addr::own(alice),
+        amount: to_alice,
+        to_terms: 0,
+        flags: 0,
+        memo: "hi".into(),
+        data: vec![],
+        by: bob,
+    }
+}
+
+/// The fault this catches: a live query that waits for the wallet's first
+/// answer says nothing while the wallet connects (a page would show
+/// nothing, and could not say why); one that is not told of the change
+/// (`live::announce` left out of what the views are told) would show the
+/// old balance until the page asked again.
+#[test]
+fn a_query_is_answered_at_once_and_again_when_funds_arrive_with_nothing_asked() {
+    let subscription = start();
+    let wallet = Prepared::new(WALLET);
+    let page = open(7, wallet.request("{}"));
+
+    // Before the wallet's own first answer: answered, and it says so.
+    let first = item(page);
+    assert_eq!(
+        wallet.read(&first.answer)["data"],
+        serde_json::json!({ "user": "alice", "liveness": { "state": "starting" }, "balances": null })
+    );
+    assert!(!first.followed);
+
+    // The node answers the wallet's subscription: the open query is
+    // answered again, by itself.
+    answer(subscription, 40);
+    let second = item(page);
+    let said = wallet.read(&second.answer);
+    assert_eq!(said["data"]["liveness"]["state"], "live");
+    assert_eq!(
+        said["data"]["balances"]["edges"][0]["node"],
+        serde_json::json!({ "token": { "id": 1, "label": "psi" }, "amount": "100.0000" })
+    );
+    assert_eq!(
+        (second.block, second.followed, second.pending),
+        (40, true, false)
+    );
+
+    // A block with nothing of alice's: the answer is the same, and is not
+    // said again.
+    block(subscription, 41, vec![]);
+    assert!(
+        items(page).is_empty(),
+        "an answer that did not change is not sent"
+    );
+
+    // bob pays alice 2.5: the view asked nothing, and is answered.
+    block(subscription, 42, vec![paid(25000)]);
+    let third = item(page);
+    assert_eq!(
+        wallet.read(&third.answer)["data"]["balances"]["edges"][0]["node"]["amount"],
+        "102.5000"
+    );
+    assert_eq!(third.block, 42);
+
+    // Let go: nothing more is said.
+    withdraw(page);
+    block(subscription, 43, vec![paid(10000)]);
+    assert!(
+        items(page).is_empty(),
+        "a withdrawn query is answered no more"
+    );
+}
+
+/// The fault this catches: a second open query that is answered from the
+/// first one's reads, or not at all (one signal waking one waiter).
+#[test]
+fn every_open_query_is_answered_again_each_with_what_it_selects() {
+    let subscription = start();
+    answer(subscription, 40);
+    let amounts = Prepared::new("{ balances(first: 100) { edges { node { amount } } } }");
+    let figures = Prepared::new(
+        "{ figures(first: 100) { edges { node { token { id } figures { id figure } } } } }",
+    );
+    let (a, b) = (
+        open(7, amounts.request("{}")),
+        open(8, figures.request("{}")),
+    );
+    assert_eq!(
+        amounts.read(&item(a).answer)["data"]["balances"]["edges"][0]["node"]["amount"],
+        "100.0000"
+    );
+    let before = figures.read(&item(b).answer)["data"]["figures"]["edges"][0]["node"].clone();
+    assert_eq!(before["token"]["id"], 1);
+
+    block(subscription, 42, vec![paid(25000)]);
+    assert_eq!(
+        amounts.read(&item(a).answer)["data"]["balances"]["edges"][0]["node"]["amount"],
+        "102.5000"
+    );
+    let after = figures.read(&item(b).answer)["data"]["figures"]["edges"][0]["node"].clone();
+    assert_ne!(before["figures"], after["figures"], "{before} {after}");
+}
+
+/// The fault this catches: a list form that leaves a miss out (every
+/// later entry is then read as another token's), or answers in another
+/// order than asked.
+#[test]
+fn tokens_by_number_are_answered_in_the_order_asked_with_null_where_there_is_none() {
+    let subscription = start();
+    answer(subscription, 40);
+    let tokens = Prepared::new("query($ids: [Int!]!) { tokens(ids: $ids) { id label } }");
+    let page = open(7, tokens.request(r#"{"ids":[9,1,8]}"#));
+    // Token 1 is the wallet's own; 9 and 8 are asked of the node, each once.
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].1.contains("token(tokenId: 9)"), "{asked:?}");
+    reply(asked[0].0, OK, token_answer(r#""token":null"#));
+    let asked = queries();
+    assert!(asked[0].1.contains("token(tokenId: 8)"), "{asked:?}");
+    reply(
+        asked[0].0,
+        OK,
+        token_answer(
+            r#""token":{"id":8,"precision":2,"flags":0,"issuer":"carol","issued":"0","retired":"0","maxIssued":"100","icon":null,"name":"gold"}"#,
+        ),
+    );
+    assert_eq!(
+        tokens.read(&item(page).answer)["data"]["tokens"],
+        serde_json::json!([null, { "id": 1, "label": "psi" }, { "id": 8, "label": "carol.gold" }])
+    );
+
+    // More than a page of them is that field's failure, in words.
+    let many: Vec<u32> = (1..=101).collect();
+    let page = open(8, tokens.request(&format!(r#"{{"ids":{many:?}}}"#)));
+    let said = tokens.read(&item(page).answer);
+    assert_eq!(said["data"]["tokens"], serde_json::Value::Null);
+    assert_eq!(
+        said["errors"][0]["message"],
+        "at most 100 tokens are read in one query"
+    );
+}
+
+/// The fault this catches: a read of the node made again because the
+/// wallet's LIVENESS changed (it does, every few seconds of a quiet
+/// chain): an open page would then ask the node on a clock.
+#[test]
+fn a_read_of_the_node_is_made_again_when_something_changed_and_not_when_only_the_liveness_did() {
+    let subscription = start();
+    answer(subscription, 40);
+    let stats = Prepared::new("{ tokenStats(id: 1) { transfers holders } }");
+    let page = open(7, stats.request("{}"));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].1.contains("tokenId: 1"), "{asked:?}");
+    reply(asked[0].0, OK, token_answer(STATS_3));
+    assert_eq!(
+        stats.read(&item(page).answer)["data"]["tokenStats"],
+        serde_json::json!({ "transfers": "3", "holders": 2 })
+    );
+
+    // Only how current the wallet is changed: evaluated again from what
+    // is held; the node is asked nothing and the view is told nothing.
+    tokens_client_plugin::live::announce(false);
+    settle();
+    assert!(queries().is_empty(), "no read because the liveness changed");
+    assert!(items(page).is_empty());
+    // Nor because a block went by with nothing of the user's in it.
+    block(subscription, 41, vec![]);
+    assert!(queries().is_empty(), "no read because a block went by");
+    assert!(items(page).is_empty());
+
+    // A transfer: the totals may be others now, so they are read again.
+    block(subscription, 42, vec![paid(25000)]);
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    reply(asked[0].0, OK, token_answer(STATS_4));
+    assert_eq!(
+        stats.read(&item(page).answer)["data"]["tokenStats"]["transfers"],
+        "4"
+    );
+}
+
+/// The fault this catches: a field that fails ending the whole query (the
+/// page would lose every other field and have nothing to retry), or a
+/// failure that is kept (the page would show it for good).
+#[test]
+fn a_read_that_fails_is_that_fields_failure_in_words_and_is_tried_again() {
+    let subscription = start();
+    answer(subscription, 40);
+    let both = Prepared::new("{ user tokenStats(id: 1) { transfers } }");
+    let page = open(7, both.request("{}"));
+    let asked = queries();
+    reply(
+        asked[0].0,
+        ERROR,
+        psio::to_pssz(&"the node did not answer".to_string()),
+    );
+    let said = both.read(&item(page).answer);
+    assert_eq!(said["data"]["user"], "alice");
+    assert_eq!(said["data"]["tokenStats"], serde_json::Value::Null);
+    assert_eq!(said["errors"][0]["message"], "the node did not answer");
+    assert_eq!(ended(page), None, "the query stays open");
+
+    // The next time anything is announced, the read is made again.
+    tokens_client_plugin::live::announce(false);
+    settle();
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    reply(asked[0].0, OK, token_answer(STATS_3));
+    let said = both.read(&item(page).answer);
+    assert_eq!(said["data"]["tokenStats"]["transfers"], "3");
+    assert_eq!(said["errors"], serde_json::Value::Null);
+}
+
+/// The fault this catches: the node's refusal of the wallet's own query
+/// shown as an empty wallet, or as a wallet that connects for ever.
+#[test]
+fn a_wallet_the_node_refused_fails_its_lists_with_the_nodes_word_and_is_answered_when_it_comes() {
+    let subscription = start();
+    let wallet = Prepared::new(WALLET);
+    let page = open(7, wallet.request("{}"));
+    item(page);
+    reply(
+        subscription,
+        ERROR,
+        psio::to_pssz(&"refused: the node refused the query (400): no field wallet".to_string()),
+    );
+    let said = wallet.read(&item(page).answer);
+    assert_eq!(said["data"]["balances"], serde_json::Value::Null);
+    assert_eq!(said["data"]["liveness"]["state"], "failed");
+    assert!(
+        said["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the node refused the query (400): no field wallet"),
+        "{said}"
+    );
+    assert_eq!(ended(page), None, "the query stays open");
+
+    // The plugin asks the node again (the client's schedule); answered,
+    // the same open query has the wallet.
+    let again = resubscribed();
+    answer(again, 44);
+    let said = wallet.read(&last(page).answer);
+    assert_eq!(
+        said["data"]["balances"]["edges"][0]["node"]["amount"],
+        "100.0000"
+    );
+    assert_eq!(said["errors"], serde_json::Value::Null);
+}
+
+/// The fault this catches: `live` answered to somebody else than the
+/// wallet's own view (another app's plugin would then read the person's
+/// balances with no grant and no question). Two things hold it, the
+/// method's class (`callers::CALLERS`) and the method's own check: this
+/// fails when both are gone; the class alone made wider fails
+/// `tests/callers.rs`.
+#[test]
+fn only_the_wallets_own_view_opens_a_live_query() {
+    let subscription = start();
+    answer(subscription, 40);
+    let wallet = Prepared::new(WALLET);
+    for (from, origin) in [("shop", "shop"), ("shop/view", "shop"), ("shop", "tokens")] {
+        let request = open_as(9, from, origin, wallet.request("{}"));
+        assert!(
+            items(request).is_empty(),
+            "{from} on {origin} is answered nothing"
+        );
+        let why = ended(request).unwrap_or_else(|| panic!("{from} on {origin} is refused"));
+        assert!(
+            why.starts_with(api::NOT_THE_CALLER),
+            "{from} on {origin}: {why}"
+        );
+    }
+}

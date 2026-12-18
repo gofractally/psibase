@@ -2181,6 +2181,11 @@ impl ApiHandler for Tokens {
         state::pql(query).await
     }
 
+    async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
+        own_view_only()?;
+        crate::live::serve(query).await
+    }
+
     async fn token_stats(&self, id: u32) -> Result<Option<api::TokenStats>> {
         let answer = host::query(logic::token_stats_query(id)).await?;
         Ok(

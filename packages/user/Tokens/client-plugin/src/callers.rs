@@ -80,6 +80,8 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("token_stats", Anyone),
     ("find_token", Anyone),
     ("pql", OwnView),
+    // A live query: the wallet's own view's, and nobody else's.
+    ("live", OwnView),
     ("issued_tokens", OwnView),
     ("acceptance_state", OwnView),
     ("history", OwnView),

@@ -362,8 +362,33 @@ pub fn as_new() {
     });
 }
 
+/// What the views are told. Whatever is said here is also why an open
+/// live query is answered again (`live::announce`): something of the
+/// chain or of the user's settings changed.
 fn emit() -> events::api::Proxy<Notify> {
+    crate::live::announce(true);
+    tell()
+}
+
+/// The views, told what is no change of the chain's or of the user's
+/// settings (the block the tables came to, how current they are): an open
+/// live query is evaluated again for it and makes no read.
+fn tell() -> events::api::Proxy<Notify> {
+    crate::live::announce(false);
     events::api::Proxy(Notify::views())
+}
+
+/// Whether the wallet's subscription has been answered a first time: what
+/// `ready` waits for, asked without waiting. Fails as `ready` does where
+/// the node refused the wallet's query and nothing was ever read.
+pub fn answered() -> Result<bool> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        if s.shown.is_none() && s.status == sync::FAILED {
+            return Err(pcp::Error::of(pcp::kind::REFUSED, s.reason.clone()));
+        }
+        Ok(s.shown.is_some())
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -433,7 +458,9 @@ fn tell_liveness() {
         std::mem::replace(&mut s.told, state) != state
     });
     if changed {
-        emit().liveness_changed(now);
+        // (How current the wallet is, and nothing of the chain: an open
+        // live query is evaluated again and makes no read for it.)
+        tell().liveness_changed(now);
     }
 }
 
@@ -731,7 +758,7 @@ async fn publish(block: u32) -> Result<()> {
         s.reason.clear();
         s.synced.clone()
     });
-    emit().synced(block);
+    tell().synced(block);
     tell_liveness();
     synced.notify_all();
     Ok(())
