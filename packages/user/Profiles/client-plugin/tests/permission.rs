@@ -10,17 +10,11 @@ use common::{Host, VIEW};
 use psibase_client_plugin::rt::testing as broker;
 
 trait Counts {
-    fn changes(&mut self) -> usize;
     fn permissions(&self) -> usize;
     fn presented(&mut self) -> usize;
 }
 
 impl Counts for Host {
-    /// How often the views were told `permission_changed` since last asked.
-    fn changes(&mut self) -> usize {
-        self.told("permission_changed")
-    }
-
     fn permissions(&self) -> usize {
         self.store.len("Permission")
     }
@@ -49,7 +43,8 @@ fn a_permission_given_in_profiles_own_view_is_a_row_of_its_own_and_taking_it_bac
     assert!(row(&host, "shop").is_some(), "written down");
     host.view("grant", app("bank")).unwrap();
     assert_eq!(host.permissions(), 2);
-    assert_eq!(host.changes(), 2, "the views were told of each");
+    // No view is sent an event to read by (an open query is answered again: tests/live.rs).
+    assert_eq!(host.events, Vec::<String>::new());
 
     // One of two apps' permissions is taken back: that app's, nobody else's.
     host.view("revoke", app("shop")).unwrap();
