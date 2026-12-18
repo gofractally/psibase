@@ -1,0 +1,148 @@
+# Test vectors: one set for the model, the Rust service and the C++ service
+
+2026-12-18. A vector is data, not code. One set drives (1) the pure model, (2) the Rust service in
+psitest, (3) the C++ service in psitest, and (4) the plugin's own arithmetic for previews. Each
+driver reads the same files and reports the first difference. Rules are those of `../actions.md`
+("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
+
+**Changes**
+- 2026-12-18 (3): the service has no expiry (actions.md T0). Families `expire`, `collect` and
+  `adv-expiry` REMOVED; `timeless` and `adv-time` added; `place`, `cancel`, `spot`, `rejected`,
+  `adv-claim` reworded. The client-side expiration and stops are the plugin's tests
+  (WORK-PACKAGES.md D), not vectors.
+- 2026-12-18 (2): family `expire` rewritten and `collect` added (actions.md E3, E7); `rejected`
+  rewritten (tokens-contract.md A10, A12); `adv-expiry` restated.
+
+## Format
+
+A vector is one JSON value in a file `<family>-<name>.vec.json`. It is valid pjson source: a
+driver may read the text, or the same value packed by the tree's pjson coder as `.vec.pjson`
+(generated, never written by hand). Every u64 and u128 is a decimal STRING; small integers (side,
+kind, m, x, market, counts) are numbers.
+
+```
+{
+  "v": 1,
+  "name": "pool-leg-pinned",
+  "rules": ["9", "N2", "TS A1"],             // what it exercises; the coverage report is built from this
+  "config": { "max_levels": 32 },            // optional; defaults of actions.md otherwise
+  "tokens": [ { "id": 1, "precision": 4, "listable": true }, ... ],
+  "accounts": ["alice", "bob"],
+  "funds": [ { "account": "alice", "token": 1, "spot": "..." , "wallet": "..." } ],   // rows before step 0
+  "steps": [
+    { "time": 1000,                           // block time, seconds; never goes back
+      "sender": "alice",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000000",
+                "worstPrice": { "quote": "801", "base": "8" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,                      // or the exact text of actions.md
+        "result": { "base": "624414", "quote": "62480414", "fee": "62481", "levels": 0 },
+        "transfers": [                        // in order; from/to as trustee.beneficiary.kind.tag
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "62542895",
+            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481" } },
+          ...
+        ],
+        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62481"] }, ... ]
+      } },
+    ...
+  ],
+  "final": {                                  // optional: checked after the last step
+    "rows":   [ { "address": "ex.ex.18.1", "token": 1, "amount": "..." } ],
+    "queries":[ { "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }", "answer": { ... } } ]
+  }
+}
+```
+
+- A step with `"refused": "<text>"` must change nothing: the driver compares every row and query
+  of `final`'s kind before and after it.
+- `"transfers"` lists only transfers sent by `ex`. A person's own deposit or withdrawal is a step
+  with `"action": "tokens.transfer"`.
+- After EVERY step every driver checks invariants I1 to I6 of `actions.md` against the Tokens
+  backend (real or mock), whether or not the vector asks. A vector never needs to state them.
+- A vector must be derivable by the model alone: package A generates `expect` from the model and a
+  person reviews the pinned ones against `actions.md` section 4 by hand.
+- No vanity vectors: each family below names the planted fault that must make at least one of its
+  vectors fail without changing any interface. The driver has a mode that applies each planted
+  fault to the model and reports any family that still passes.
+
+## Conformance families
+
+| Family | Covers | Planted fault that must be caught |
+|---|---|---|
+| `open` | rule 0: opens once, idempotent, `no token` | open on other terms than 0x23 |
+| `create` | rule 3: every refusal in order; first shares; listing rule; `market exists` in both orientations; several fees | `T` taken from the quote amount |
+| `place` | rule 6 post-only and standard: every refusal in order; joining a generation; TS A4's nearly empty generation | minimum computed in atoms, not by N5 |
+| `back` | N3: a typed price between two grid prices rests below (buy) and above (sell); on a grid price exactly; out of range | rounding to the nearest |
+| `take-pool` | rule 9 pool legs, the pinned numbers, the Ratio bound hit exactly, one atom either side of it | bound compared by division |
+| `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid | fee added to a reserve instead of the pot |
+| `take-limit` | N7: stops at `max_levels`; the rest is not taken; `atLeast` 0, partial, all; `filled too little`; passed-over levels count | counting pool legs as levels |
+| `rest` | rule 6: remainder rests back; not rested when the level limit stopped it; not rested under the minimum; never crosses | resting at the typed limit's nearest grid price |
+| `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order's dust to the pool | paying from another generation's `due` |
+| `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound; a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
+| `timeless` | T0: the same steps run at block times a second apart and ten years apart give the same results, refusals, transfers, rows and query answers (only `traded.time` and the candles' starts differ); an order rests through any gap; no action changes or pays an order it neither trades with nor names; `OrderInput` has no time | an order removed, skipped or refused because of the block's time |
+| `enter` | rule 4: both tokens in proportion; one token (pool only; through levels; stopped by the limit); `too few shares`; the recomputed example of design 1.10 | minting before the fee is in the pot |
+| `exit` | rule 5: amounts with the pot; `pool too small`; `too little` | pot left out of the payment |
+| `paid` | I3 and E4 across long mixed sequences; `audit` equal at every step | `unclaimed` not lowered at E5 |
+| `spot` | S1 and I4: no debit of a spot row outside its owner's action, over every action | a fill debiting the maker's spot row |
+| `rounding` | one atom, `u64` maximum, `overflow` only where an amount is stored or paid (TS A3); precision 0 and 18 tokens; prices at both ends of the grid | a 128-bit product where 256 is needed |
+| `rejected` | tokens-contract.md A10, A12: a person who set "reject" on a token is still paid into SPOT by a fill, a claim and a cancel; `createMarket` answers `token not listable` for a token that can proxy ACCEPT or TRANSFER or lacks one of the three settings, `token frozen` for a frozen spot row, and fails with Tokens' text when the issuer denied `ex` | paying a person's own balance instead of SPOT |
+| `shares` | markets whose token is another market's share token: same rules, `sidePoolOf` set | a special case for share tokens |
+
+Every refusal text of `actions.md` appears in at least one vector, and every rule number in at
+least one `rules` list; the driver's coverage report fails otherwise.
+
+## Adversarial families (the stress driver, package G)
+
+Each is a seeded generator of long action streams over many accounts and markets, played against
+the service in psitest with the model beside it. The attacker knows all state. "Must not break" is
+checked after every action; the generator also reports the attacker's best result.
+
+| Family | The attack | Must not break |
+|---|---|---|
+| `adv-dust` | Minimum orders on every next grid position to shorten takers' orders (design 1G.4); orders exactly at N5 at both ends of the grid | I1 to I6; a take still fills those levels; the attacker's orders fill at their own prices: no gain beyond that |
+| `adv-time` | Thousands of orders placed in one block and left for years; block times jumping; many accounts cancelling in the same block (what client-side expirations at one moment look like) | no action does work for orders it does not trade with or name: the transfers and the table rows touched by an action do not grow with the number or age of other people's resting orders; each cancel is paid for by its own sender |
+| `adv-rounding` | Millions of one-atom and near-minimum takes, places, claims and pool entries in both directions | the attacker's total of both tokens, valued at any price, never exceeds what they put in plus honest counterparties' losses of zero: every atom of rounding goes to the pool (I1 with the pot never falling) |
+| `adv-first` | The first entrant creates a pool at the floor, then tries to swell the share price before a second entry (gifts are impossible, A7; by trades) | the second entrant's shares are worth at least what they paid less fees; `too few shares` protects them with `atLeast` |
+| `adv-sandwich` | Trades just before and after a victim's single-token `enterPool` and a victim's `take` | the victim never gets fewer shares than `atLeast` or a worse price than `worstPrice`; without those set the loss is bounded by the pool's move and is reported |
+| `adv-claim` | Claims and cancels of the same generation interleaved across accounts and blocks; double claims; claims after the generation closed | I3; no order is paid more than `floor(s * (acc - acc0) / 2^64) - taken`; `fault: due` never fires on honest input |
+| `adv-rows` | Opening as many level rows and orders as funds allow; 256 open orders an account; markets created at the floor in bulk | the cost falls on the attacker's transactions; no action of another account becomes more than a constant slower (measured: time of a take against the number of rows) |
+| `adv-fee` | Entering with one token and leaving again instead of trading; round trips through a market on the shares (design 1.11) | the round trip costs at least the fee a take of the same size pays |
+| `adv-spot` | Every action sent by an account that is not the beneficiary, every argument naming another account | S1: no transfer out of a spot row but its owner's |
+| `adv-paid` | Any stream at all with planted faults in ONE market's arithmetic (a wrong price, share or amount, never a wrong row) | no row of another market, and no spot row, changes (design 1.4's first test) |
+
+## Files
+
+`pool-leg-pinned.vec.json` in this folder is the format's example. Its numbers are Trade's pinned
+pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
+`take`; the starting share count and the events are filled in by package A.
+
+
+## In this folder (package A, 2026-12-18)
+
+This file is the contract's `vectors/README.md` as of change list (3), copied. The 69 files beside
+it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
+`model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
+in `model/tests/hand.rs`. To check a build against them: read each file, set up `tokens`, `funds`
+and `config`, send the steps, compare `expect` step by step and `final` at the end.
+
+Additions to the format above (all in `model/CONTRACT-NOTES.md`, with the readings the text did
+not decide):
+
+- `note`: what the vector shows. Not compared.
+- a transfer carries `memo` beside `data`; both are compared.
+- `final.rows[]` carries `terms` beside `amount`.
+- a token of the setup may carry `flags` (1 unrecallable, 2 unfreezable, 4 uncancellable;
+  `listable: true` is 7, `false` is 0), `mayProxy` (1 transfer, 2 accept) and `deniesEx`.
+- a fund may carry `frozen: true` (the spot row is frozen) and `wallet` (the person's own row).
+- steps that are not actions of `ex`: `tokens.transfer` and `tokens.setReject`, sent by the step's
+  sender to Tokens. Where such a step is refused, only THAT it is refused is compared: the text is
+  Tokens'.
+- `final.queries` are written for every market, level and account the vector touched.
+
+Families are the file names' prefixes: `open`, `create`, `place`, `back`, `take-pool` (with
+`pool-leg-pinned`, the contract's example), `take-level`, `take-limit`, `take-refusals`, `rest`,
+`claim`, `cancel`, `timeless`, `enter`, `exit`, `paid`, `spot`, `rounding`, `rejected`, `shares`,
+and the adversarial ones as short scripts: `adv-first`, `adv-dust`, `adv-rounding`, `adv-sandwich`,
+`adv-claim`, `adv-fee`, `adv-spot`, `adv-time`. `adv-rows` and `adv-paid` are streams of the
+stress driver (package G) and have no file here.
