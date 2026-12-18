@@ -73,6 +73,7 @@ body[data-width="narrow"] #ask-layer { height: 260px; }
 /* THE DOCK'S OWN APPROVAL before a key is used in a role's send that no layer asked about on a page of its own
    (roles-core.ts `mustApprove`): every action the app asked for, each with its argument behind "Details". */
 #ask-approve { width: 100%; max-height: min(46vh, 360px); overflow: auto; background: var(--card); }
+#ask-approve-sender { padding: 10px 16px 0; }
 #ask-approve-list { list-style: none; margin: 0; padding: 4px 16px; }
 #ask-approve-list li { padding: 8px 0; border-top: 1px solid var(--line); }
 #ask-approve-list li:first-child { border-top: 0; }

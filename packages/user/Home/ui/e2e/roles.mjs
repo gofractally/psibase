@@ -244,7 +244,7 @@ const sheet = () =>
     page.evaluate(() => {
         const approve = document.getElementById("ask-role-approve");
         if (!approve || !approve.checkVisibility()) return null;
-        return { title: document.getElementById("ask-app")?.textContent ?? "", lines: [...document.querySelectorAll("#ask-approve-list .what")].map((x) => x.textContent ?? ""), open: document.querySelectorAll("#ask-approve-list details[open]").length, cancel: document.getElementById("ask-role-close")?.textContent ?? "" };
+        return { title: document.getElementById("ask-app")?.textContent ?? "", sender: document.getElementById("ask-approve-sender")?.textContent ?? "", lines: [...document.querySelectorAll("#ask-approve-list .what")].map((x) => x.textContent ?? ""), open: document.querySelectorAll("#ask-approve-list details[open]").length, cancel: document.getElementById("ask-role-close")?.textContent ?? "" };
     });
 /** How many times the walk pressed the sheet's "Approve". */
 let approvals = 0;
@@ -597,7 +597,7 @@ try {
         await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 });
         let up = await sheet();
         await shot("k-owned-sheet");
-        say(!!up && up.title === `As ${owned}` && up.lines.join() === "profiles · setProfile,profiles · setProvider" && up.open === 0 && up.cancel === "Cancel", `k1. BEFORE ANY KEY IS USED THE DOCK'S SHEET LISTS EVERY ACTION THE APP ASKED FOR, IN ORDER, Details closed: ${JSON.stringify(up)}`);
+        say(!!up && up.title === `As ${owned}` && up.sender === `Sent by ${owned}` && up.lines.join() === "profiles · setProfile,profiles · setProvider" && up.open === 0 && up.cancel === "Cancel", `k1. BEFORE ANY KEY IS USED THE DOCK'S SHEET SAYS WHO SENDS (the owned account) AND LISTS EVERY ACTION THE APP ASKED FOR, IN ORDER, Details closed: ${JSON.stringify(up)}`);
         // (A PHONE'S FINGER: at a narrow width each of the sheet's two buttons is 44 high at the least.)
         if (page.viewportSize().width < 500) {
             const sizes = await Promise.all(["#ask-role-approve", "#ask-role-close"].map(async (id) => ({ id, box: await page.locator(id).boundingBox() })));
