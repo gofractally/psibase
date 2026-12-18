@@ -72,6 +72,10 @@ pub struct World {
     /// Tokens with a standing permission to deposit, as last said.
     pub standing: BTreeSet<u32>,
     pub expiries: BTreeMap<u64, Expiry>,
+    /// Orders whose permitted cancel the host did not send when the plugin
+    /// asked of its own accord (nobody's call to send it in): it is sent
+    /// in a view's call (`tick`), and not asked for again before.
+    pub unsent: BTreeSet<u64>,
     pub stops: Vec<StopRec>,
     /// This device's name for itself.
     pub device: String,

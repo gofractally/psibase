@@ -101,11 +101,15 @@ fn cancels(host: &Host) -> Vec<u64> {
         .collect()
 }
 
-/// Alice's order with a time, resting: the view of her orders, the order's id, its time.
+/// Alice's order with a time a minute ahead, resting: the view of her orders, the order's id, its time.
 fn placed(host: &mut Host, auto: bool) -> (Query, u64, u32) {
+    placed_for(host, auto, 60)
+}
+
+fn placed_for(host: &mut Host, auto: bool, seconds: u32) -> (Query, u64, u32) {
     let orders = host.open(ORDERS);
     assert_eq!(host.latest(&orders)["autoPermission"], json!(true), "the permission in advance exists");
-    let expires = host.chain.time + 60;
+    let expires = host.chain.time + seconds;
     assert_eq!(host.intent("place_limit", resting(Some(expires), auto)).state, state::APPLIED);
     assert_eq!(host.table_len("Unbound"), 1, "the record is written before the transaction is sent");
     host.block();
@@ -124,12 +128,14 @@ fn at_its_time_exactly_one_cancel_of_that_order_is_sent_with_no_press_and_never_
     assert!((58_000..=62_000).contains(&host.slept[0]));
     host.reads_taken();
     // Time passes with no block, no page and no press: the wake-up comes.
-    host.wait(59_000);
+    host.wait(58_000);
     assert!(host.quiet(&orders), "before its time nothing is said");
     assert_eq!(cancels(&host), Vec::<u64>::new(), "and nothing is sent");
-    host.wait(2_000);
+    host.wait(3_000);
     assert_eq!(cancels(&host), vec![id], "ONE cancel, of that order, at the time");
     assert_eq!(host.applied.last().unwrap().len(), 1, "and nothing else in its transaction");
+    // Nobody's call accounts for it: it left under the permission, said to the host in words the person is shown.
+    assert_eq!((host.under.clone(), host.unsent.len()), (vec![format!("cancel order {id} at the time you set")], 0));
     assert!(host.reads_taken().is_empty(), "what the wake-up wakes reads nothing");
     // Before the chain's event comes, anything may wake the plugin again: it does not send twice.
     assert_eq!(first(&host.latest(&orders))["auto"], json!("DUE"));
@@ -178,9 +184,9 @@ fn another_devices_cancel_arriving_first_is_harmless() {
     let (orders, id, _) = placed(&mut host, true);
     // The time comes on two devices at once. The other device's cancel is in the block first;
     // this device's picture still shows the order.
-    host.wait(59_000);
+    host.wait(58_000);
     host.act("alice", Action::Cancel { order: id }).unwrap();
-    host.wait(2_000);
+    host.wait(3_000);
     assert_eq!(host.refused, vec!["no order".to_string()], "this device's ONE cancel was refused: no order");
     assert_eq!(host.applied.len(), 1, "nothing else happened");
     // Whatever wakes the plugin before the chain's event comes: the refusal is not an occasion to send again.
@@ -374,6 +380,7 @@ fn a_stop_sends_exactly_one_take_of_exactly_what_was_recorded_when_the_pool_reac
     host.block();
     assert_eq!(takes(&host), vec![recorded()], "{:?}", host.refused);
     assert_eq!(host.applied.last().unwrap().len(), 1, "and nothing else in its transaction");
+    assert_eq!((host.under.clone(), host.unsent.len()), (vec!["your stop: sell when the price is reached".to_string()], 0));
     let done = host.latest(&stops)["stops"][0].clone();
     assert_eq!(done["state"], json!("DONE"));
     assert!(done["tx"].is_string());
@@ -449,4 +456,141 @@ fn a_stop_does_not_fire_from_a_picture_that_is_not_live() {
     assert!(host.view("refresh", psio::to_pssz(&())).is_ok());
     host.block();
     assert_eq!((takes(&host), host.latest(&stops)["stops"][0]["state"].clone()), (Vec::new(), json!("ARMED")));
+}
+
+// ------------------------------------------------ the host's own gate
+//
+// The played host keeps the two real hosts' rule for a transaction no view's call accounts for
+// (`Gate`): the terminal signs one sent under a permission; the browser's host sends none.
+
+#[test]
+fn what_the_host_did_not_send_leaves_the_permission_unused_and_the_pages_own_call_sends_the_one_cancel() {
+    let mut host = Host::with_market();
+    host.gate = Gate::Browser;
+    let (orders, id, _) = placed(&mut host, true);
+    // The plugin's own wake-up at the time: the host sends nothing a plugin starts.
+    host.wait(61_000);
+    assert_eq!((host.unsent.len(), cancels(&host)), (1, Vec::new()), "asked once; nothing left the device");
+    assert_eq!(first(&host.latest(&orders))["auto"], json!("DUE"));
+    // The person's picture goes on changing (an order from another device of theirs): the host is not asked again
+    // of the plugin's own accord.
+    host.act("alice", limit(1, 1, 1_000, 300, 100)).unwrap();
+    host.block();
+    host.block();
+    host.wait(600_000);
+    assert_eq!((host.unsent.len(), cancels(&host)), (1, Vec::new()), "not asked again without a view's call");
+    // THE PAGE'S OWN CALL (its wake-up at the time, its seeing the row due): the ONE cancel, with no press.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    assert_eq!(cancels(&host), vec![id], "what never left the device did not use the permission");
+    assert_eq!(host.under, vec![format!("cancel order {id} at the time you set"); 2]);
+    // And never a second.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    host.block();
+    let left: Vec<u64> = host.latest(&orders)["orders"].as_array().unwrap().iter().map(|o| o["id"].as_u64().unwrap()).collect();
+    assert!(!left.contains(&id) && left.len() == 1, "{left:?}");
+    assert_eq!(host.table_len("Expiry"), 0);
+    host.wait(600_000);
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    assert_eq!((cancels(&host), host.refused.len(), host.unsent.len()), (vec![id], 0, 1));
+}
+
+#[test]
+fn an_overdue_cancel_the_host_did_not_send_at_the_opening_is_sent_in_the_pages_call_once() {
+    let mut host = Host::with_market();
+    host.gate = Gate::Browser;
+    let (_, id, _) = placed(&mut host, true);
+    host.closed_for(600);
+    // The app opens: the page's first call comes before the picture of the person's orders is held.
+    host.sign_in("alice");
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    let orders = host.open(ORDERS);
+    assert_eq!(first(&host.latest(&orders))["auto"], json!("DUE"), "the page sees the row due");
+    assert_eq!((host.unsent.len(), cancels(&host)), (1, Vec::new()), "the plugin's own try at the opening was not sent");
+    // The page calls once on seeing it.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    assert_eq!(cancels(&host), vec![id]);
+    host.block();
+    assert_eq!(host.latest(&orders)["orders"], json!([]));
+}
+
+#[test]
+fn a_stop_reached_where_the_host_sends_nothing_a_plugin_starts_asks_and_no_take_leaves() {
+    let mut host = Host::with_market();
+    host.gate = Gate::Browser;
+    let stops = host.open(STOPS);
+    host.latest(&stops);
+    host.intent("place_stop", stop_input(true));
+    assert_eq!(host.latest(&stops)["stops"][0]["state"], json!("ARMED"));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // Nothing left the device: the stop is reached and the row asks. It did not fail, and it is not lost.
+    let shown = host.latest(&stops)["stops"][0].clone();
+    assert_eq!((shown["state"].clone(), shown["refused"].clone(), shown["tx"].clone()), (json!("ASK"), Value::Null, Value::Null));
+    assert_eq!((host.unsent.len(), takes(&host), host.held_submitted().len()), (1, Vec::new(), 0));
+    // The pool goes on moving below the trigger: a stop that asks is not sent by the plugin.
+    host.act("bob", take(1, 1, 50_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!((host.unsent.len(), takes(&host)), (1, Vec::new()));
+    // It is the device's record: it asks when the app opens again.
+    host.sign_in("alice");
+    assert_eq!(host.now(STOPS)["stops"][0]["state"], json!("ASK"));
+}
+
+#[test]
+fn a_time_set_anew_is_a_new_record_whatever_became_of_the_old_ones_sending() {
+    let mut host = Host::with_market();
+    host.gate = Gate::Browser;
+    let (_, id, _) = placed(&mut host, true);
+    host.wait(61_000);
+    assert_eq!((host.unsent.len(), cancels(&host)), (1, Vec::new()));
+    // The person gives the order a new time, with the permission.
+    assert_eq!(host.intent("set_expiry", psio::to_pssz(&(id, Some(host.chain.time + 400), true))).state, state::APPLIED);
+    // Where the host signs what is under a permission, the new record's ONE cancel leaves at its time with no view's call.
+    host.gate = Gate::Terminal;
+    host.wait(400_000);
+    assert_eq!((cancels(&host), host.unsent.len()), (vec![id], 1));
+}
+
+// ------------------------------------------------ the host's longest sleep
+//
+// Both real hosts answer a sleep after a minute at the most (`LONGEST_SLEEP_MS`, the played host's too).
+
+#[test]
+fn a_time_beyond_the_hosts_longest_sleep_is_waited_for_one_sleep_at_a_time_that_reads_nothing() {
+    let mut host = Host::with_market();
+    let (orders, id, expires) = placed_for(&mut host, true, 3_600);
+    host.reads_taken();
+    let mut asked = host.slept.len();
+    assert_eq!((asked, host.sleepers.len()), (1, 1));
+    // Minute by minute (a block each) up to the last minute: each answer finds the time not come.
+    let now = || (psibase_client_plugin::now_ms() / 1000) as u32;
+    let mut minutes = 0;
+    while expires - now() > 61 {
+        host.block_after(60);
+        minutes += 1;
+        if minutes == 5 {
+            // The person's picture changes meanwhile (an order from another device of theirs): what is due is
+            // looked at again, and no second sleep is asked for the same time.
+            host.act("alice", limit(1, 1, 1_000, 300, 100)).unwrap();
+            host.block();
+        }
+        assert_eq!(host.sleepers.len(), 1, "ONE sleep is pending at any time");
+        assert!(host.slept.len() <= asked + 1, "and one was asked for the minute that passed, at the most: {:?}", &host.slept[asked..]);
+        asked = host.slept.len();
+    }
+    host.block_after(expires - now() - 1);
+    assert_eq!(cancels(&host), Vec::<u64>::new(), "nothing is sent before the time");
+    assert!(host.reads_taken().is_empty(), "and nothing is read");
+    assert!((59..=61).contains(&host.slept.len()), "an hour of the host's minutes: {}", host.slept.len());
+    // The time: the ONE cancel, and no sleep after it.
+    host.block_after(2);
+    assert_eq!(cancels(&host), vec![id]);
+    host.block();
+    assert_eq!(host.latest(&orders)["orders"].as_array().map(Vec::len), Some(1), "the other order rests on");
+    let asked = host.slept.len();
+    host.block_after(600);
+    host.block();
+    assert_eq!((host.slept.len(), host.sleepers.len(), cancels(&host)), (asked, 0, vec![id]), "nothing is waited for when no time is ahead");
+    assert!(host.reads_taken().is_empty());
 }

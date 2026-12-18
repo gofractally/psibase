@@ -561,7 +561,7 @@ async fn after(part: &Part) -> Result<()> {
                 Table::<Unbound>::new().erase(&key).await?;
             }
             // The picture changed: what is due is looked at (nothing is read).
-            due().await?;
+            due(false).await?;
             // Newer history, if a view shows it; else when one next does.
             if HISTORY_VIEWS.with(Cell::get) > 0 && w.borrow().history_ready {
                 walk(user).await?;
@@ -1149,7 +1149,10 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
 
 /// Looks at what is due (the wake-up, the app's opening, a change of the
 /// picture). Reads nothing from the node.
-async fn due() -> Result<bool> {
+///
+/// `asked`: a view's call is being served (`tick`): a host that sends
+/// nothing a plugin starts of its own accord sends in it.
+async fn due(asked: bool) -> Result<bool> {
     let now = now_s();
     let w = world();
     let records: Vec<Expiry> = w.borrow().expiries.values().cloned().collect();
@@ -1160,19 +1163,41 @@ async fn due() -> Result<bool> {
             auto::Due::Wait => any |= now >= record.expires,
             auto::Due::Drop => {
                 w.borrow_mut().expiries.remove(&record.order);
+                w.borrow_mut().unsent.remove(&record.order);
                 Table::<Expiry>::new().erase(&record.order).await?;
                 any = true;
             }
             auto::Due::Cancel => {
+                any = true;
+                // (The host would not send it without a view's call: it waits for one.)
+                if !asked && w.borrow().unsent.contains(&record.order) {
+                    continue;
+                }
                 // THE ONE CANCEL the person permitted when they gave the order its time. The
                 // permission is used BEFORE the transaction leaves (written to the device first):
-                // whatever happens to it, this record never sends a second.
+                // whatever happens to it once it left, this record never sends a second.
                 let sent = Expiry { sent: now, ..record.clone() };
                 w.borrow_mut().expiries.insert(record.order, sent.clone());
                 Table::<Expiry>::new().put(&sent).await?;
-                // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
-                let _ = submit(vec![("cancel", psio::to_pssz(&(record.order,)))]).await;
-                any = true;
+                let words = format!("cancel order {} at the time you set", record.order);
+                let again = match send_permitted(vec![("cancel", psio::to_pssz(&(record.order,)))], words).await {
+                    // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
+                    Permitted::Applied(_) | Permitted::Refused(_) => None,
+                    // The person was asked after all and said no: the permission is withdrawn, the row asks.
+                    Permitted::Declined(_) => Some(Expiry { auto: false, ..record.clone() }),
+                    // Nothing left this device: the permission is not used.
+                    Permitted::NotSent(_) => {
+                        w.borrow_mut().unsent.insert(record.order);
+                        Some(record.clone())
+                    }
+                };
+                if let Some(record) = again {
+                    // (Only if it is still this record: the person may have changed it meanwhile.)
+                    if w.borrow().expiries.get(&record.order) == Some(&sent) {
+                        Table::<Expiry>::new().put(&record).await?;
+                        w.borrow_mut().expiries.insert(record.order, record);
+                    }
+                }
             }
         }
     }
@@ -1183,6 +1208,12 @@ async fn due() -> Result<bool> {
 /// THE ONE WAKE-UP: asked of the host for the earliest expiration, and
 /// asked again when the list changes. What it wakes reads nothing: it
 /// compares the time with the records and the picture already in memory.
+///
+/// BOTH HOSTS ANSWER A SLEEP AFTER A MINUTE AT THE MOST, whatever was asked
+/// (their own cap: `Supervisor/ui/src/host/host.ts`, `rust/clpsi/src/
+/// driver.rs`). So a later time is waited for in such pieces, ONE pending
+/// at a time. A piece that ends before the time looks at the clock and at
+/// nothing else: nothing is read, nothing is said to a view.
 fn wake() {
     let now = now_s();
     let records: Vec<Expiry> = world().borrow().expiries.values().cloned().collect();
@@ -1195,13 +1226,28 @@ fn wake() {
     let Some(at) = next else { return };
     let mine = number + 1;
     pcp::spawn(async move {
-        let ms = ((at - now) as u64 * 1000 + 200).min(u32::MAX as u64) as u32;
-        let _ = host::sleep(ms).await;
-        if WAKE.with(Cell::get).0 == mine {
-            WAKE.with(|w| w.set((mine, 0)));
-            due().await?;
-            announce();
+        loop {
+            // (A newer wake-up took over: the answer to this one's sleep does nothing.)
+            if WAKE.with(Cell::get).0 != mine {
+                return Ok(());
+            }
+            let now = now_s();
+            if now >= at {
+                break;
+            }
+            let ms = ((at - now) as u64 * 1000 + 200).min(u32::MAX as u64) as u32;
+            // (No time of the plugin's own on it: the host answers when it does.)
+            if host::api::Proxy(Remote::new(envelope::HOST).timeout(0)).sleep(ms).await.is_err() {
+                // The host ended it: nothing is pending, and the next look at what is due asks again.
+                if WAKE.with(Cell::get).0 == mine {
+                    WAKE.with(|w| w.set((mine, 0)));
+                }
+                return Ok(());
+            }
         }
+        WAKE.with(|w| w.set((mine, 0)));
+        due(false).await?;
+        announce();
         Ok(())
     });
 }
@@ -1215,15 +1261,17 @@ async fn send_stop(id: String) -> Result<()> {
     let Some(stop) = w.borrow().stops.iter().find(|s| s.id == id).cloned() else { return Ok(()) };
     Table::<StopRec>::new().put(&stop).await?;
     keep_watch();
-    let result = submit(vec![take_action(stop.market, stop.side, stop.amount, (stop.worst_quote, stop.worst_base), stop.at_least)]).await;
-    let result = match (result.state.as_str(), result.id, result.refused) {
-        (api::state::APPLIED, Some(tx), _) => Ok(tx),
-        (_, _, refused) => Err(refused.unwrap_or_default()),
-    };
+    let words = format!("your stop: {} when the price is reached", if stop.side == 1 { "sell" } else { "buy" });
+    let result = send_permitted(vec![take_action(stop.market, stop.side, stop.amount, (stop.worst_quote, stop.worst_base), stop.at_least)], words).await;
     let done = {
         let mut w = w.borrow_mut();
         let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else { return Ok(()) };
-        auto::sent(stop, result, now_s());
+        match result {
+            Permitted::Applied(tx) => auto::sent(stop, Ok(tx), now_s()),
+            Permitted::Refused(text) => auto::sent(stop, Err(text), now_s()),
+            // Nothing left this device: the stop is reached and the view asks.
+            Permitted::Declined(_) | Permitted::NotSent(_) => auto::unsent(stop),
+        }
         stop.clone()
     };
     Table::<StopRec>::new().put(&done).await?;
@@ -1234,6 +1282,48 @@ async fn send_stop(id: String) -> Result<()> {
 // ------------------------------------------------------ intents
 
 type Act = (&'static str, Vec<u8>);
+
+/// What became of a transaction sent under the person's permission in advance.
+enum Permitted {
+    /// In a block: its transaction.
+    Applied(String),
+    /// It left this device: the chain refused it, or what became of it is
+    /// not known. The permission is used.
+    Refused(String),
+    /// The person was asked after all, and said no.
+    Declined(#[allow(dead_code)] String),
+    /// The host did not send it (nobody's call to send it in, a locked key,
+    /// no connection): nothing left this device.
+    NotSent(#[allow(dead_code)] String),
+}
+
+/// ONE transaction the person permitted BEFOREHAND, sent with no press at
+/// this moment: under this plugin's own record of the permission
+/// (`submit_under`: the host signs on the plugin's word and tells the
+/// person under what; no host keeps a record of it).
+async fn send_permitted(actions: Vec<Act>, words: String) -> Permitted {
+    let w = world();
+    w.borrow_mut().pending += 1;
+    announce();
+    let mut transaction = host::transaction();
+    for (method, data) in actions {
+        transaction.add(method, data);
+    }
+    let result = transaction.submit_under(words).await;
+    w.borrow_mut().pending -= 1;
+    announce();
+    match result {
+        Ok(done) => {
+            applied().await;
+            Permitted::Applied(done.id)
+        }
+        Err(error) => match error.kind() {
+            kind::CHAIN | kind::OUT_OF_FUEL | kind::UNKNOWN_OUTCOME | kind::KEY_REPLACED => Permitted::Refused(error.text().to_string()),
+            kind::DECLINED => Permitted::Declined(error.text().to_string()),
+            _ => Permitted::NotSent(error.text().to_string()),
+        },
+    }
+}
 
 fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Act {
     ("take", psio::to_pssz(&(market, 0u8, side, amount, wire::Ratio { quote: worst.0, base: worst.1 }, at_least)))
@@ -1500,6 +1590,8 @@ impl ApiHandler for Ex {
         signed_in()?;
         restore().await?;
         let w = world();
+        // (A record the person changes is a new one: nothing is remembered of the old one's sending.)
+        w.borrow_mut().unsent.remove(&order);
         match expires {
             None => {
                 w.borrow_mut().expiries.remove(&order);
@@ -1595,7 +1687,7 @@ impl ApiHandler for Ex {
     async fn tick(&self) -> Result<bool> {
         own_view_only()?;
         restore().await?;
-        let any = due().await?;
+        let any = due(true).await?;
         announce();
         Ok(any)
     }

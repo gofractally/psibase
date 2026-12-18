@@ -194,6 +194,15 @@ pub fn sent(stop: &mut StopRec, result: Result<String, String>, now: u32) {
     stop.ended = now;
 }
 
+/// The host did not send the take (nothing left this device): the stop is
+/// reached and the view asks ("Stop reached: sell?"); the person's press
+/// sends it.
+pub fn unsent(stop: &mut StopRec) {
+    if stop.state == stop::SENT {
+        stop.state = stop::ASK.into();
+    }
+}
+
 /// Whether this device would act on the stop: it armed it, the stop waits,
 /// and the picture of its market is live.
 pub fn watching(stop: &StopRec, device: &str, live: bool) -> bool {

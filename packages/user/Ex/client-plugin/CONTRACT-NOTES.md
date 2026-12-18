@@ -86,10 +86,23 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   setting a time on a resting order. It is `Expiry::permitted()` = `auto`
   and not yet used (`sent == 0`); a stop's is its state `ARMED`.
 - USED ONCE. At the time, with the order in the picture, the plugin sends
-  ONE `ex.cancel(order)` as a transaction of its own (`submit`, as for a
-  press). `sent` is written to the device BEFORE the transaction leaves, so
-  no restart, wake-up, `tick` or refusal sends a second. A stop is `SENT` on
-  the device before its ONE take leaves, the same way.
+  ONE `ex.cancel(order)` as a transaction of its own, UNDER THE PERMISSION
+  (`host::transaction().submit_under(words)`: "a transaction the user
+  approved beforehand with this plugin", which the plugin is the one to
+  check; the words are "cancel order <id> at the time you set" and "your
+  stop: sell|buy when the price is reached"). `sent` is written to the
+  device BEFORE the transaction leaves, so no restart, wake-up, `tick` or
+  refusal sends a second. A stop is `SENT` on the device before its ONE take
+  leaves, the same way.
+- USED BY WHAT LEFT THE DEVICE, not by what the host did not send. The
+  answer is read by its kind: applied, or refused by the chain, out of fuel,
+  outcome unknown, key replaced: USED (the transaction left). Any other
+  failure (no view's call to send it in, a locked key, no connection):
+  NOTHING LEFT, so the record is put back as it was and the order is marked
+  in memory (`World::unsent`); the plugin does not ask the host again of its
+  own accord, and the next view's call (`tick`) sends the ONE cancel. A stop
+  the host did not send becomes `ASK` (reached, the row asks): the plugin
+  never sends a stop's take a second time by itself.
 - GONE when used; when the order is gone (the record is dropped as soon as
   the picture shows it, before or after the time); when the person
   withdraws it: `set_expiry(order, expires, auto = false)` (the record
@@ -124,8 +137,20 @@ confirmed by the owner 2026-12-18). What changed here on that day:
 - ONE wake-up is asked of the host (`host::sleep`) for the earliest time
   ahead; when it comes the plugin runs what `tick()` runs. `tick()` exists
   as the receiver of that one wake-up for a view that was told the time (the
-  page calls it at its one wake-up; no page may call it on an interval). It
-  reads nothing from the node: tests count zero reads and exactly one sleep.
+  page calls it at its one wake-up, and once more when it sees an order
+  due; no page may call it on an interval). It reads nothing from the node.
+- THE HOSTS' LONGEST SLEEP IS A MINUTE (found 2026-12-18 in both hosts'
+  code: `Math.min(60_000, ms)` in `Supervisor/ui/src/host/host.ts`,
+  `a.ms.min(60_000)` in `rust/clpsi/src/driver.rs`; `host::sleep` is "for
+  the pause before trying again what just failed"). The platform has no
+  wake-up at a time. So for a time further than a minute the plugin's
+  wake-up is NOT one sleep: it is the host's minutes one after another, ONE
+  pending at a time (`wake`), each of which looks at the clock and at
+  nothing else: nothing is read, and what is due is looked at only when the
+  time has come. An hour ahead is about sixty sleeps. Tests: one sleep for a
+  time within the minute; for an hour, one pending at any time, none after
+  the time, zero reads (the played hosts keep the same cap). A wake-up at a
+  time would be a platform change; none was made.
 - An expiration is bound to its order by the plugin's own `orderChanged`
   (market, side, rank) of the transaction it sent, because a submit returns
   no result. The record is written BEFORE the transaction is sent.
@@ -133,12 +158,25 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   while that device has a live picture of the market; it compares
   `poolChanged`'s X and Y exactly, never `px`. It is NOT checked against a
   snapshot (a read, a first answer): only a `poolChanged` event fires it.
-- NOT SETTLED BY THIS PLUGIN (plugin.schema LIMIT (ii), "open in that
-  write-up"): how Home's frame signs a transaction nobody pressed for
-  (passkey freshness "any") and the fuel of it against the app's budget.
-  The plugin calls `host::transaction().submit()` exactly as for a press;
-  whatever the host answers, the permission is used. If the host refuses or
-  asks, the order stays `DUE` and the row asks ("Expired: cancel?").
+- WHAT THE TWO HOSTS DO WITH IT ON THIS TREE (read in their code, and
+  played by the tests' hosts as `Gate`; plugin.schema LIMIT (ii) leaves the
+  signing "open in that write-up"):
+  - a call of the app's OWN PAGE is at its root (the page's one wake-up at
+    the time calls `tick`; so does its seeing a row due): the broker says it
+    needs no question (own view, own service's actions; `under` is not even
+    passed on) and both hosts sign it. This is how the cancel leaves in the
+    browser.
+  - NO view's call is at its root (the plugin's own wake-up, an event of the
+    picture, the app's opening): the TERMINAL signs it under the permission,
+    with no prompt, if the key is unlocked (`rust/clpsi/src/driver.rs`); the
+    BROWSER's host refuses it whatever it is under (`pageThatAsked`,
+    `Supervisor/ui/src/host/host.ts`: "no page asked for this transaction").
+    So in the browser a stop's take cannot leave without a press on this
+    tree (the row asks), and the cancel waits for the page's call.
+  - No host draws a question about it, counts it against a budget of the
+    app, or asks for the passkey again: none of that exists on this tree
+    (a transaction is refused `out-of-fuel` by the chain when the person's
+    own fuel is gone). Nothing here was changed in the platform.
 
 ## 4. History
 

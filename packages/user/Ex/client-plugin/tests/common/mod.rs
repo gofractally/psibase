@@ -78,6 +78,22 @@ struct Sub {
     held: usize,
 }
 
+/// BOTH REAL HOSTS ANSWER A SLEEP AFTER A MINUTE AT THE MOST, whatever was asked (`Math.min(60_000, ms)` in
+/// `Supervisor/ui/src/host/host.ts`; `a.ms.min(60_000)` in `rust/clpsi/src/driver.rs`). The played host too.
+pub const LONGEST_SLEEP_MS: u32 = 60_000;
+
+/// What a real host does with a transaction that no view's call accounts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Gate {
+    /// clpsi (`rust/clpsi/src/driver.rs`): `submit` would have to ask and nobody is there
+    /// (`needs-user`); `submit_under` is signed on the plugin's word.
+    #[default]
+    Terminal,
+    /// The supervisor (`Supervisor/ui/src/host/host.ts`, `pageThatAsked`): refused, whichever it is
+    /// ("no page asked for this transaction", kind `host`).
+    Browser,
+}
+
 pub struct Host {
     pub store: Store,
     pub chain: MockEx,
@@ -101,6 +117,13 @@ pub struct Host {
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
+    /// THE HOST'S OWN GATE on a transaction no view's call accounts for (one the plugin starts of its
+    /// own accord: from a wake-up, from an event). As the two real hosts have it on this tree.
+    pub gate: Gate,
+    /// The words of every transaction sent under a permission given before (`submit_under`).
+    pub under: Vec<String>,
+    /// What the gate did not send, in the host's words.
+    pub unsent: Vec<String>,
     /// A transaction is not answered until `release`.
     pub hold_submit: bool,
     held_submits: Vec<(u64, Vec<Step>)>,
@@ -236,6 +259,9 @@ impl Host {
             fail_after: None,
             applied: Vec::new(),
             refused: Vec::new(),
+            gate: Gate::default(),
+            under: Vec::new(),
+            unsent: Vec::new(),
             hold_submit: false,
             held_submits: Vec::new(),
             txs: BTreeMap::new(),
@@ -420,9 +446,26 @@ impl Host {
                             (OK, psio::to_pssz(&Stamped { body, block: Some(self.stamp()) }))
                         }
                     }
-                    "submit" => {
-                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        let steps: Vec<Step> = a.actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect();
+                    "submit" | "submit_under" => {
+                        let actions = if envelope.method == "submit" {
+                            psio::from_pssz::<args::submit>(&envelope.body).unwrap().actions
+                        } else {
+                            let a: args::submit_under = psio::from_pssz(&envelope.body).unwrap();
+                            self.under.push(a.permission);
+                            a.actions
+                        };
+                        // The host's gate: is a view's call at the root of this one?
+                        let refusal = match (envelope.on_behalf_of.is_some(), self.gate, envelope.method.as_str()) {
+                            (true, _, _) | (false, Gate::Terminal, "submit_under") => None,
+                            (false, Gate::Terminal, _) => Some(("needs-user", "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked")),
+                            (false, Gate::Browser, _) => Some(("host", "no page asked for this transaction")),
+                        };
+                        if let Some((kind, text)) = refusal {
+                            self.unsent.push(text.to_string());
+                            broker::reply(plugin, id, ERROR, failure(kind, text));
+                            continue;
+                        }
+                        let steps: Vec<Step> = actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect();
                         if self.hold_submit {
                             self.held_submits.push((id, steps));
                         } else {
@@ -458,7 +501,7 @@ impl Host {
                     "sleep" => {
                         let a: args::sleep = psio::from_pssz(&envelope.body).unwrap();
                         self.slept.push(a.ms);
-                        self.sleepers.push((psibase_client_plugin::now_ms() + a.ms as u64, id));
+                        self.sleepers.push((psibase_client_plugin::now_ms() + a.ms.min(LONGEST_SLEEP_MS) as u64, id));
                         continue;
                     }
                     other => {
@@ -485,8 +528,7 @@ impl Host {
         }
         self.serve(None);
         self.chain.next_block(self.chain.time + seconds);
-        broker::set_now(self.chain.time as u64 * 1000);
-        self.timers();
+        self.pass(self.chain.time as u64 * 1000);
     }
 
     pub fn block(&mut self) {
@@ -550,7 +592,19 @@ impl Host {
 
     /// Time passes on this device, with no block.
     pub fn wait(&mut self, ms: u64) {
-        broker::advance(ms);
+        self.pass(psibase_client_plugin::now_ms() + ms);
+    }
+
+    /// The device's clock goes to `until` (ms): every sleep is answered at its own time on the way, and
+    /// what the plugin asks for then is served before the clock goes on.
+    fn pass(&mut self, until: u64) {
+        loop {
+            let next = self.sleepers.iter().map(|(at, _)| *at).min().filter(|at| *at < until && *at > psibase_client_plugin::now_ms());
+            let Some(at) = next else { break };
+            broker::set_now(at);
+            self.timers();
+        }
+        broker::set_now(until);
         self.timers();
     }
 
