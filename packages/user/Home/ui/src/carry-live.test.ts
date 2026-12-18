@@ -48,16 +48,16 @@ describe("a page's live query through the dock", () => {
         carry.from(1, "tokens", ask("open"));
         carry.from(2, "exchange", ask("open"));
         const answer = new Uint8Array([1, 0xff, 0, 0x80]);
-        carry.back(back("tokens:1:c1", { kind: "live", id: 4, block: 7, pending: true, answer, more: "not carried" }));
+        carry.back(back("tokens:1:c1", { kind: "live", id: 4, block: 7, pending: true, followed: false, answer, more: "not carried" }));
         expect(told).toHaveLength(1);
         expect(told[0].page).toBe(1);
-        expect(told[0].message).toEqual({ type: MESSAGE, channel: "c1", payload: { kind: "live", id: 4, block: 7, pending: true, answer } });
+        expect(told[0].message).toEqual({ type: MESSAGE, channel: "c1", payload: { kind: "live", id: 4, block: 7, pending: true, followed: false, answer } });
         expect(told[0].message.payload.answer).toBe(answer);
         expect(told[0].transfer).toEqual([answer.buffer]);
         carry.back(back("tokens:1:c1", { kind: "live-end", id: 4, message: "timed out" }));
         expect(told[1].message.payload).toEqual({ kind: "live-end", id: 4, message: "timed out" });
         // On a channel no page of the dock's opened: nobody is told.
-        carry.back(back("tokens:9:c1", { kind: "live", id: 4, block: 7, pending: true, answer: new Uint8Array(1) }));
+        carry.back(back("tokens:9:c1", { kind: "live", id: 4, block: 7, pending: true, followed: true, answer: new Uint8Array(1) }));
         expect(told).toHaveLength(2);
     });
 
@@ -71,12 +71,14 @@ describe("a page's live query through the dock", () => {
             { answer: [0, 255] },
             { answer: BYTES, block: "7" },
             { answer: BYTES, pending: "no" },
+            { answer: BYTES, followed: undefined },
+            { answer: BYTES, followed: "yes" },
         ];
-        bad.forEach((more, n) => carry.back(back("tokens:1:c1", { kind: "live", id: 10 + n, block: 7, pending: false, ...more })));
+        bad.forEach((more, n) => carry.back(back("tokens:1:c1", { kind: "live", id: 10 + n, block: 7, pending: false, followed: true, ...more })));
         expect(told.map((t) => t.message.payload)).toEqual(bad.map((_, n) => ({ kind: "live-end", id: 10 + n, message: words })));
         expect(posted.slice(1)).toEqual(bad.map((_, n) => ({ type: REQUEST, channel: "tokens:1:c1", action: "live-stop", id: 10 + n })));
         // At the size itself it is handed on.
-        carry.back(back("tokens:1:c1", { kind: "live", id: 20, block: 7, pending: false, answer: new Uint8Array(LIVE_ITEM_MAX_BYTES) }));
+        carry.back(back("tokens:1:c1", { kind: "live", id: 20, block: 7, pending: false, followed: true, answer: new Uint8Array(LIVE_ITEM_MAX_BYTES) }));
         expect(told.at(-1)!.message.payload.kind).toBe("live");
         expect(LIVE_ITEM_MAX_BYTES).toBe(8 * 1024 * 1024);
     });

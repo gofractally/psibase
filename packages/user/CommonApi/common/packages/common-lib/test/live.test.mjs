@@ -7,7 +7,7 @@ import vm from "node:vm";
 const { CLIENT_HOST_ANSWERS, CLIENT_PLUGIN_REQUEST, LIVE_ITEM_MAX_BYTES, LIVE_QUERY_MAX_BYTES, isBytes, isClientPluginRequest, isLiveItem } = await import("../src/messaging/client-plugin.ts");
 
 const ask = (more) => isClientPluginRequest({ type: CLIENT_PLUGIN_REQUEST, channel: "c", ...more });
-const item = (more) => isLiveItem({ kind: "live", id: 1, block: 4, pending: false, answer: new Uint8Array([0, 0xff]), ...more });
+const item = (more) => isLiveItem({ kind: "live", id: 1, block: 4, pending: false, followed: true, answer: new Uint8Array([0, 0xff]), ...more });
 
 test("the sizes: a query is at most 64 KiB, an answer at most 8 MiB", () => {
     assert.equal(LIVE_QUERY_MAX_BYTES, 64 * 1024);
@@ -41,8 +41,11 @@ test("bytes made in another window are bytes (a message's are the receiving wind
     assert.equal(ask({ action: "live", id: 1, query: other }), true);
 });
 
-test("an answer is a block, whether it is pending, and bytes of at most the size", () => {
+test("an answer is a block, whether it is pending, whether it is followed, and bytes of at most the size", () => {
     assert.equal(item({}), true);
+    assert.equal(item({ followed: false }), true);
+    assert.equal(item({ followed: undefined }), false);
+    assert.equal(item({ followed: 1 }), false);
     assert.equal(item({ answer: new Uint8Array(LIVE_ITEM_MAX_BYTES) }), true);
     assert.equal(item({ answer: new Uint8Array(LIVE_ITEM_MAX_BYTES + 1) }), false);
     assert.equal(item({ answer: "00ff" }), false);

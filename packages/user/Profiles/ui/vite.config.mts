@@ -6,6 +6,7 @@ import {
     createSharedViteConfig,
     verifyViteCache,
 } from "../../../vite.shared";
+import { pqlPrepared } from "./pql-prepared.vite";
 
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
@@ -14,11 +15,20 @@ verifyViteCache(appDirectory);
 // shared UI, so none of the shared
 // plugins (React, Tailwind) and no vendor chunk. The supervisor's library
 // stays the node's own /common/common-lib.js, imported when the page asks.
+//
+// THE HOOKS ARE THE BUILD'S CHOICE: `#hooks` is src/hooks-live.ts here (the
+// client plugin) and src/hooks-mock.ts in vite.mock.config.mts. Nothing in
+// the page asks which. THE QUERIES ARE PREPARED HERE (pql-prepared.vite.ts):
+// a `*.graphql` file is imported as the prepared query.
 export default defineConfig((config) => ({
     plugins: [
+        pqlPrepared(),
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
     ],
+    resolve: {
+        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-live.ts") }],
+    },
     build: {
         minify: true,
         sourcemap: false,

@@ -24,6 +24,7 @@
 // A frame's port has no "closed" event: a frame holds a Web Lock for as long
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
+import { type Beside, transferOfBeside } from "./beside";
 import { failure } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
@@ -59,7 +60,8 @@ export type ToHost =
     /** The terminal page's answer to what the host asked it on the channel `ch` (host.ts, FILES). */
     | { t: "answer"; ch: string; id: number; ok: boolean; json: string }
     | { t: "detach"; ch: string }
-    | { t: "call"; ch: string; id: number; method: string; args: string }
+    /** `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`). */
+    | { t: "call"; ch: string; id: number; method: string; args: string; beside?: Beside }
     /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). */
     | { t: "live"; ch: string; id: number; query: Uint8Array }
     | { t: "live-stop"; ch: string; id: number }
@@ -103,8 +105,9 @@ export type FromHost =
     | { t: "renew" }
     | { t: "refused"; reason: string };
 
-/** What of a message to a frame is handed over and not copied: the bytes of a live query's answer. */
-export const transferOf = (message: FromHost): Transferable[] => (message.t === "payload" && message.payload.kind === "live" ? [message.payload.answer.buffer as ArrayBuffer] : []);
+/** What of a message to a frame is handed over and not copied: the bytes of a live query's answer, and the byte values of a call's reply. */
+export const transferOf = (message: FromHost): Transferable[] =>
+    message.t !== "payload" ? [] : message.payload.kind === "live" ? [message.payload.answer.buffer as ArrayBuffer] : message.payload.kind === "reply" && message.payload.ok ? transferOfBeside(message.payload.beside) : [];
 
 /** Either end's port: a MessagePort, or anything that carries these messages. */
 export type Port<In, Out> = {
@@ -513,7 +516,7 @@ export const serveHost = (
                 const run = () => {
                     if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
                     host.then(
-                        (h) => frame.channels.get(message.ch) === channel && h.call(channel, message.id, message.method, message.args),
+                        (h) => frame.channels.get(message.ch) === channel && h.call(channel, message.id, message.method, message.args, message.beside),
                         (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
                     );
                 };
@@ -665,10 +668,10 @@ export const remoteHost = (
             names.delete(channel);
             port.post({ t: "detach", ch });
         },
-        call(channel, id, method, args) {
+        call(channel, id, method, args, beside) {
             const ch = names.get(channel);
             if (ch === undefined) return;
-            port.post({ t: "call", ch, id, method, args });
+            port.post({ t: "call", ch, id, method, args, ...(beside ? { beside } : {}) });
         },
         live(channel, id, query) {
             const ch = names.get(channel);
