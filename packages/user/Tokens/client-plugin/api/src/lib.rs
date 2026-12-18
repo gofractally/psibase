@@ -2475,15 +2475,11 @@ interface! {
         fn waiting_rows(page: Page, from_now_on: bool) -> Connection<WaitingRow>;
         /// The user's movements as sentences, newest first (`page`:
         /// `first` + `after`): of every token (`token` 0) or one; of
-        /// everything or of one account (`address`; of one token it is
-        /// read from the service's index of addresses, a full page of
-        /// that account's own movements; of every token at once, or from
-        /// a service without that index, these are the rows of a page of
-        /// the whole history that touch it, so a page may be short or
-        /// empty with more to follow);
-        /// `fuel_use`: with what the user's own fuel was used for, which
-        /// is left out otherwise. Own view.
-        fn activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) -> Connection<ActivityRow>;
+        /// everything or of one account (`address`: the rows of a page
+        /// of the history that touch it, so a page may be short or empty
+        /// with more to follow). Nothing else is left out: a movement of
+        /// the user's fuel is a row as any other. Own view.
+        fn activity(token: u32, address: Option<Address>, page: Page) -> Connection<ActivityRow>;
         // ---- reads the wallet's own pages make (its own view only) ----
         /// A token's WHOLE history, newest first (`page`: `first` +
         /// `after`), for its issuer where the token lets its issuer see

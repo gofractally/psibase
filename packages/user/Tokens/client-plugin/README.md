@@ -354,7 +354,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 | `figures(fuel, page)` | the list of the user's tokens, each with the same three figures (yours, held for you, held by you) under their labels, and what waits to be claimed of a token not accepted |
 | `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
 | `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
-| `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
+| `activity(token, address, page)` | movements as sentences, of every token or one, of everything or one account; nothing else is left out (a movement of the user's fuel is a row as any other) |
 | `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices, `fixed`), note, caution, problem, the button's words, `ready`; for a draft a link fixed, what is asked (`asks`) and the word of the button that does not do it (`decline`) |
 | `place(draft)` | does it: the form's refusal, or the existing command of that kind; a `Receipt` with `text` |
 | `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |

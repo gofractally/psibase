@@ -3023,7 +3023,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             "accounts" => psio::to_pssz(&(0u32, Page::first(10))),
             "waiting_rows" => psio::to_pssz(&(Page::first(10), false)),
             "activity" => {
-                psio::to_pssz(&(0u32, Option::<api::Address>::None, false, Page::first(10)))
+                psio::to_pssz(&(0u32, Option::<api::Address>::None, Page::first(10)))
             }
             _ => psio::to_pssz(&(api::Draft::of(api::draft::SEND),)),
         };
@@ -3294,7 +3294,7 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
 }
 
 #[test]
-fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
+fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     let subscription = start();
     answer(subscription, 40);
     // (As the service answers: newest first, each entry by its number, a
@@ -3307,15 +3307,14 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
       {"cursor":"7669584322114322432","node":{"seq":"7669584322114322432","transfer":{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"exchange","beneficiary":"alice","kind":16,"tag":"0"},"amount":"1250000","flags":0,"memo":"to trade","by":"alice","waited":null}}}
     ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"headBlock":40}}"#;
     let read = |request: u64,
-                address: Option<api::Address>,
-                fuel: bool|
+                address: Option<api::Address>|
      -> (String, Connection<api::ActivityRow>) {
         broker::request(
             plugin,
             VIEW,
             request,
             "activity",
-            psio::to_pssz(&(0u32, address, fuel, Page::first(10))),
+            psio::to_pssz(&(0u32, address, Page::first(10))),
         );
         let asked = one(sent(), "read_at");
         let query = String::from_utf8(
@@ -3346,10 +3345,11 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
         (query, psio::from_pssz(&reply.body).unwrap())
     };
     // Of every token at once, newest first. THE SERVICE IS ASKED WITH NO
-    // FILTER; what the billing service did by itself with the user's own
-    // fuel (the third entry of the page) is left out of the page read,
-    // unless it is asked for.
-    let (query, rows) = read(960, None, false);
+    // FILTER, AND NOTHING IS LEFT OUT OF THE PAGE READ: what the billing
+    // service did with the user's own fuel (the third entry of the page)
+    // is a row as any other. (The fault this catches: a page that draws
+    // fewer rows than the service answered, the fuel's own left out.)
+    let (query, rows) = read(960, None);
     assert!(
         query.contains("history(user: \"alice\", last: 10)")
             && !query.contains("tokenId:")
@@ -3376,6 +3376,12 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
                 "+",
                 "1,234.0000 psi",
                 "thanks @mallory"
+            ),
+            (
+                "@vserver took your fuel into your credit with it",
+                "",
+                "0.0100 psi",
+                ""
             ),
             (
                 "Deposited with @exchange",
@@ -3406,23 +3412,15 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             .collect::<Vec<_>>(),
         [
             (7669584326409289730, "7669584326409289730"),
+            (7669584326409289728, "7669584326409289728"),
             (7669584322114322432, "7669584322114322432")
         ]
     );
-    let (query, with_fuel) = read(961, None, true);
-    assert!(
-        query.contains("history(user: \"alice\", last: 10)") && !query.contains("without"),
-        "{query}"
-    );
-    assert_eq!(with_fuel.edges.len(), 3, "the fuel's own use is there");
-    // (A page that shows fewer rows than it has goes on from the last
-    // entry the service read; this one is the last.)
     assert!(!rows.page_info.has_next_page);
     // One account's, of every token: the rows of the page that touch it.
     let (query, rows) = read(
         962,
         Some(api::Address::held("exchange", "alice", 16)),
-        false,
     );
     assert!(!query.contains("address:"), "{query}");
     assert_eq!(
@@ -3432,7 +3430,7 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             .collect::<Vec<_>>(),
         ["Deposited with @exchange"]
     );
-    let (_, rows) = read(963, Some(api::Address::own("alice")), false);
+    let (_, rows) = read(963, Some(api::Address::own("alice")));
     assert_eq!(rows.edges.len(), 2);
     // One account's, of ONE token: the user's history of that token is
     // asked, with the user's session (the view keeps the address's rows).
@@ -3444,7 +3442,6 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
         psio::to_pssz(&(
             1u32,
             Some(api::Address::held("exchange", "alice", 16)),
-            false,
             Page::first(10),
         )),
     );
@@ -3498,7 +3495,6 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
         psio::to_pssz(&(
             1u32,
             Some(api::Address::held("exchange", "alice", 16)),
-            false,
             Page::first(10),
         )),
     );

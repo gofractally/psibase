@@ -320,16 +320,16 @@ describe("describeActivity", () => {
     it("says fuel is fuel: bought, given, and paid from", () => {
         const hers: Place = ["vserver", "alice"];
         expect(say("fueled", "alice", hers, "outgoing")).toEqual({
-            title: "Bought fuel",
+            title: "Fuel refill",
             effect: "out",
         });
         expect(say("fueled", "genesis", hers)).toEqual({
-            title: "genesis gave you fuel",
+            title: "Fuel refill from genesis",
             effect: "none",
         });
         // Not from a balance: who paid is not known.
         expect(title("fueled", ["exchange", "alice"], hers)).toBe(
-            "Fuel was added for you",
+            "Fuel refill",
         );
         const bobs: Place = ["vserver", "bob"];
         expect(title("fueled", "alice", bobs, "outgoing")).toBe(

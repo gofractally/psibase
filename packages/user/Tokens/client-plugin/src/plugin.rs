@@ -247,6 +247,30 @@ async fn typed_token(
     }
 }
 
+/// The signed-in user's OWN balance of one token, for the wallet's own
+/// view's keyed list (`live`: `balancesOf`): from the wallet's tables
+/// where the token is there, otherwise the user's one record for it, by
+/// its key ("0" where there is none). `None`: there is no such token.
+pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
+    let Some(info) = token(token_id).await? else {
+        return Ok(None);
+    };
+    state::ready().await?;
+    let text = match Table::<Balance>::new().get(&token_id).await? {
+        Some(balance) => balance.amount,
+        None => match logic::user_balance_from_json(
+            &host::query(logic::balance_query(&host::user(), token_id)?).await?,
+        )? {
+            Some(line) => line.balance,
+            None => "0".to_string(),
+        },
+    };
+    Ok(Some(api::OneBalance {
+        units: logic::parse_amount(&text, info.precision)?,
+        text,
+    }))
+}
+
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
     token(id)
         .await?
@@ -1484,19 +1508,18 @@ async fn readers_app() -> Result<String> {
 type Places = BTreeMap<String, ((u8, u8), (u64, u64))>;
 
 /// A page of the user's history, newest first, with the tokens it
-/// mentions and each row's places (by cursor). `fuel_use`: with what the
-/// user's own fuel was used for.
+/// mentions and each row's places (by cursor). NOTHING OF IT IS LEFT OUT:
+/// a movement of the user's fuel is a movement as any other.
 async fn history_page(
     token: u32,
     page: Page,
-    fuel_use: bool,
     of: Option<&api::Address>,
 ) -> Result<(
     Connection<api::Activity>,
     BTreeMap<u32, api::TokenInfo>,
     Places,
 )> {
-    history_page_of(token, page, fuel_use, of, false).await
+    history_page_of(token, page, of, false).await
 }
 
 /// `whole_token`: the token's WHOLE history, for its issuer where the
@@ -1504,7 +1527,6 @@ async fn history_page(
 async fn history_page_of(
     token: u32,
     page: Page,
-    fuel_use: bool,
     of: Option<&api::Address>,
     whole_token: bool,
 ) -> Result<(
@@ -1526,10 +1548,12 @@ async fn history_page_of(
         state::ready().await?;
         let after = page.after.clone().unwrap_or_default();
         // THE SERVICE TAKES NO FILTER: the page is the user's history (of
-        // the token, where one is named), and what this view does not
-        // show is left out of the page read, below. A page may then show
-        // fewer rows than it has; its cursor is the last entry the
-        // service read, so the next page goes on from there.
+        // the token, where one is named). A view of ONE ADDRESS keeps the
+        // rows of that address from the page read, below: such a page may
+        // show fewer rows than it has; its cursor is the last entry the
+        // service read, so the next page goes on from there. Nothing else
+        // is left out of a page: what the billing service did with the
+        // user's fuel is shown as any other movement.
         let only = match of {
             // Each part is what it should be before it is compared.
             Some(address) => Some(logic::address(
@@ -1587,12 +1611,10 @@ async fn history_page_of(
             }
         }
         let raw = logic::history_from_json(&answer)?;
-        // WHAT THIS VIEW SHOWS OF THE PAGE: one address's movements (all
-        // of them, the fuel's own included), or everything but what the
-        // billing service did by itself with the user's fuel.
+        // WHAT THIS VIEW SHOWS OF THE PAGE: one address's movements, or
+        // all of it.
         let raw = match &only {
             Some(at) => raw.of_address(at),
-            None if !fuel_use && !whole_token => raw.without_fuel_use(&user),
             None => raw,
         };
         let tokens = tokens_of(raw.token_ids().into_iter()).await?;
@@ -2295,12 +2317,12 @@ impl ApiHandler for Tokens {
     // ---- display-ready: the same words in every view (`show`, `ticket`) ----
 
     async fn history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
-        Ok(history_page(token, page, false, None).await?.0)
+        Ok(history_page(token, page, None).await?.0)
     }
 
     async fn token_history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
         own_view_only()?;
-        Ok(history_page_of(token, page, false, None, true).await?.0)
+        Ok(history_page_of(token, page, None, true).await?.0)
     }
 
     async fn address_history(
@@ -2313,7 +2335,7 @@ impl ApiHandler for Tokens {
         if token == 0 {
             return Err(Error::new("an address's history is of one token"));
         }
-        Ok(history_page(token, page, true, Some(&address)).await?.0)
+        Ok(history_page(token, page, Some(&address)).await?.0)
     }
 
     async fn address_at(&self, token: u32, address: api::Address) -> Result<api::AddressState> {
@@ -2362,20 +2384,16 @@ impl ApiHandler for Tokens {
         &self,
         token: u32,
         address: Option<api::Address>,
-        fuel_use: bool,
         page: Page,
     ) -> Result<Connection<api::ActivityRow>> {
         own_view_only()?;
         let user = host::user();
-        // One account's, of one token: the service answers the movements
-        // in and out of that address (`history(address: ..)`); what it
-        // refuses is refused here. Of all tokens at once (the service's
-        // filter is of one token): a page of the whole history, of which
-        // the rows that touch the account are kept, so that a page may be
-        // short or empty with more to follow.
+        // One account's: the rows of the page read that touch it (the
+        // service takes no filter), so that a page may be short or empty
+        // with more to follow.
         let (rows, tokens, places) = match (&address, token) {
-            (Some(address), 1..) => history_page(token, page, fuel_use, Some(address)).await?,
-            _ => history_page(token, page, fuel_use, None).await?,
+            (Some(address), 1..) => history_page(token, page, Some(address)).await?,
+            _ => history_page(token, page, None).await?,
         };
         let mut out = Connection {
             edges: Vec::new(),

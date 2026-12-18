@@ -1087,9 +1087,10 @@ if (HISTORY_N > 0) {
         // 2 for the first transfer (sent, accepted), 1 for the second, and the
         // rest. On a network that bills, four before them: the welcome
         // payment a new account is sent (which waits) and B's claim of it
-        // (step 0d), its fuel, and the fuel this script added. (What the
-        // fuel paid for is not listed. NOT RUN since the welcome payment
-        // waits: on the run before, this count was already off.)
+        // (step 0d), its fuel, and the fuel this script added. (NOT RUN
+        // since the welcome payment waits: on the run before, this count
+        // was already off; and a movement of the fuel is listed now as
+        // any other, which this count does not have.)
         const expected = HISTORY_N + 3 + (PSI ? 4 : 0);
         if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
@@ -1481,9 +1482,10 @@ const cliAccount = (name) => cli.account(name);
         if (await held(page).getByRole("button", { name: /Withdraw|Take back|Claim/ }).count()) throw new Error("there is a button for what B may not take");
         // Memo and data are in no row of an address: the transfer that
         // opened the escrow carries them in its entry of the history log,
-        // which the service gives B, the bytes as they were sent, by the
-        // escrow's address.
-        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, address: {trustee: "${custodian}", beneficiary: "${B}", kind: ${LOCKED}, tag: "0"}) { edges { node { transfer { to data } } } } }`, await b.context.cookies(`${APP}/`));
+        // which the service gives B, the bytes as they were sent, in B's
+        // history of the token (the service takes no filter: every
+        // entry of the page is looked at here).
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}) { edges { node { transfer { to data } } } } }`, await b.context.cookies(`${APP}/`));
         // (A transfer's data in an answer written as text: the list of its bytes' numbers.)
         const carried = JSON.stringify(ORDER_PJSON.match(/../g).map((pair) => parseInt(pair, 16)));
         let stored = [];

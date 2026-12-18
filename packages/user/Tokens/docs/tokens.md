@@ -5720,18 +5720,18 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2246`;
 
 ##### `activity` (plugin method)
 
-`activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) ->
+`activity(token: u32, address: Option<Address>, page: Page) ->
 Connection<ActivityRow>`
 
 The user's movements as sentences, newest first.
 
 Each row has a title ("Sent to @bob"), the memo, the figure with its sign, and the time. With
-`address`, or with the fuel's own use left out, the service reads the account's entries and
-leaves out those that do not pass, at most 512 a request, so a page may be short or empty
-and still have a next page.
+`address`, the rows of the page read that touch the address are kept, so a page may be short
+or empty and still have a next page. Nothing else is left out: a movement of the user's fuel
+is a row as any other.
 
 - Arguments: `token` one token, or 0 for all; `address` one address, or none for everything;
-  `fuel_use` true includes what the user's own fuel was used for; `page` with `first` and `after`.
+  `page` with `first` and `after`.
 - Caller: the wallet's own view. Class `OwnView` (`callers.rs:95`).
 - On chain: nothing; queries of the node as `history`.
 - Emits: nothing.
@@ -9368,7 +9368,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:692`; the kinds are a
 
 One movement as a view shows it: the sentence, the figures and the time, ready to draw.
 
-Used by: `activity(token, address, fuel_use, page)` lists it. For the wallet's own view.
+Used by: `activity(token, address, page)` lists it. For the wallet's own view.
 
 | Member | Type | Meaning |
 |---|---|---|

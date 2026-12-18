@@ -29,10 +29,15 @@ export const AddressHistory = ({
         );
     }
     if (history.data === undefined) return <Skeleton className="mt-2 h-10 w-full" />;
+    // (The rows shown are those of this address among the token's newest
+    // entries that were read: a page can hold fewer rows than it read, or
+    // none while older entries exist. See useAddressHistory.)
     if (history.data.items.length === 0) {
         return (
             <p className="text-muted-foreground mt-2 text-xs">
-                Nothing has moved in or out of it yet.
+                {history.data.next === ""
+                    ? "Nothing has moved in or out of it yet."
+                    : "Nothing has moved in or out of it among this token's latest movements."}
             </p>
         );
     }

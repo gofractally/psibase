@@ -470,3 +470,134 @@ fn no_view_of_another_app_opens_a_live_query() {
         );
     }
 }
+
+/// The fault this catches: a page of history that leaves out what the
+/// billing service did with the user's fuel (`without_fuel_use` applied
+/// to the page read: it would draw fewer rows than the service answered,
+/// and a refill or the taking of the fuel would be a movement nobody is
+/// shown).
+#[test]
+fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
+    let subscription = start();
+    answer(subscription, 40);
+    let history = Prepared::new("{ history(token: 0, first: 10) { edges { cursor node { kind amount } } } }");
+    let page = open(7, history.request("{}"));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let place = |trustee: &str, beneficiary: &str, kind: u8| {
+        format!(r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"0"}}"#)
+    };
+    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    let entry = |seq: u64, from: String, to: String, by: &str| {
+        format!(
+            r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{from},"to":{to},"amount":"25000","flags":0,"memo":"","by":"{by}","waited":null}}}}}}"#
+        )
+    };
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    let edges = [
+        // The billing service took the fuel into the credit it charges.
+        entry(9_000_000_000_000_000_003, place(fuel, "alice", kind), place(fuel, fuel, 0), fuel),
+        // alice refilled her fuel from her balance.
+        entry(9_000_000_000_000_000_002, place("alice", "alice", 0), place(fuel, "alice", kind), "alice"),
+        // bob paid alice.
+        entry(9_000_000_000_000_000_001, place("bob", "bob", 0), place("alice", "alice", 0), "bob"),
+    ];
+    reply(
+        asked[0].0,
+        OK,
+        token_answer(&format!(
+            r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"9000000000000000001"}}}},"headBlock":40"#,
+            edges.join(",")
+        )),
+    );
+    let said = history.read(&item(page).answer);
+    let rows: Vec<(String, String)> = said["data"]["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["cursor"].as_str().unwrap().to_string(),
+                edge["node"]["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows.iter().map(|(c, k)| (c.as_str(), k.as_str())).collect::<Vec<_>>(),
+        [
+            ("9000000000000000003", "fuel-used"),
+            ("9000000000000000002", "fueled"),
+            ("9000000000000000001", "transferred")
+        ],
+        "every entry the service answered is a row"
+    );
+}
+
+/// The fault this catches: the keyed list answered in another order than
+/// asked, or a number that is no token's dropped from it (the rows of a
+/// view would then be told another token's balance); a balance that is
+/// not answered again when funds arrive (`Need::OwnBalance` not counted
+/// as the wallet's data).
+#[test]
+fn the_own_views_balances_of_given_tokens_are_a_list_in_the_order_asked() {
+    let subscription = start();
+    let keyed = Prepared::new(
+        "query($tokens: [Int!]!) { user balancesOf(tokens: $tokens) { units text } tokens(ids: $tokens) { id label precision } }",
+    );
+    let page = open(7, keyed.request(r#"{"tokens":[99,1]}"#));
+    // (Token 99 is not the wallet's own: asked of the node, which has none.)
+    let mut said = serde_json::Value::Null;
+    for round in 0..6 {
+        for (request, query) in queries() {
+            if query.contains("token(tokenId: 99)") {
+                reply(request, OK, token_answer(r#""token":null"#));
+            } else {
+                // (Before the wallet's first answer its own token is asked of the node too.)
+                assert!(query.contains("token(tokenId: 1)"), "{query}");
+                reply(
+                    request,
+                    OK,
+                    token_answer(
+                        r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#,
+                    ),
+                );
+            }
+        }
+        if let Some(live) = items(page).pop() {
+            said = keyed.read(&live.answer);
+            // Before the wallet's first answer: null, not a list of zeroes.
+            if round == 0 || said["data"]["balancesOf"].is_null() {
+                assert_eq!(said["data"]["balancesOf"], serde_json::Value::Null, "{said}");
+            }
+        }
+        if round == 1 {
+            answer(subscription, 40);
+        }
+    }
+    assert_eq!(
+        said["data"],
+        serde_json::json!({
+            "user": "alice",
+            "balancesOf": [null, { "units": 1000000, "text": "100.0000" }],
+            "tokens": [null, { "id": 1, "label": "psi", "precision": 4 }],
+        }),
+        "{said}"
+    );
+    // bob pays alice 2.5: answered again, nothing asked.
+    block(subscription, 42, vec![paid(25000)]);
+    // (What is not the wallet's own is asked of the node again: a token
+    // may have come to be.)
+    let mut answers = Vec::new();
+    for _ in 0..4 {
+        for (request, query) in queries() {
+            assert!(query.contains("token(tokenId: 99)"), "{query}");
+            reply(request, OK, token_answer(r#""token":null"#));
+        }
+        answers.extend(items(page));
+    }
+    let said = keyed.read(&answers.last().expect("answered again").answer);
+    assert_eq!(
+        said["data"]["balancesOf"],
+        serde_json::json!([null, { "units": 1025000, "text": "102.5000" }])
+    );
+}

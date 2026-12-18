@@ -227,7 +227,7 @@ fn private_reads() -> Vec<(&'static str, Vec<u8>)> {
         ("waiting_rows", psio::to_pssz(&(page(), false))),
         (
             "activity",
-            psio::to_pssz(&(0u32, None::<api::Address>, false, page())),
+            psio::to_pssz(&(0u32, None::<api::Address>, page())),
         ),
         ("issued_tokens", psio::to_pssz(&(page(),))),
         ("acceptance_state", psio::to_pssz(&(1u32,))),

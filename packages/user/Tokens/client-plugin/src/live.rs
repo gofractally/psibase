@@ -32,7 +32,7 @@
 //! null and its reason is among the answer's errors), and nobody is ever
 //! asked anything because of a query:
 //! - the wallet's own view: every field but `heldBy`, `userBalances` and
-//!   `acceptances`;
+//!   `acceptances` (its own keyed list of balances is `balancesOf`);
 //! - another app's plugin: `heldBy` (the rows whose trustee is THAT app,
 //!   by the broker's stamp, never an argument: no grant, as `held_by_app`);
 //!   `userBalances` and `acceptances` (the person's own balances and
@@ -216,6 +216,8 @@ pub enum Need {
         address: Address,
         first: u32,
     },
+    /// The user's own balance of one token, for the wallet's own view.
+    OwnBalance(u32),
     /// What the ASKING app holds for the user in one token.
     HeldBy(u32),
     /// The user's own balance of one token, under the read grant.
@@ -248,6 +250,7 @@ impl Need {
                 | Need::Mentioned
                 | Need::Figures(_)
                 | Need::Groups { .. }
+                | Need::OwnBalance(_)
         )
     }
 }
@@ -374,6 +377,7 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
         } => kept(numbered(
             wallet.history(*token, page(*first, *after)).await?,
         )?),
+        Need::OwnBalance(token) => kept(crate::plugin::own_balance(*token).await?),
         Need::HeldBy(token) => kept(crate::plugin::held_by(*token).await?),
         Need::UserBalance(token) => kept(wallet.balance_of_user(*token).await?),
         Need::Acceptances(first) => {
@@ -485,6 +489,37 @@ impl Root<'_> {
     ) -> std::result::Result<Option<Connection<api::BalanceLine>>, String> {
         self.own()?;
         self.get(Need::Balances(size(first)))
+    }
+
+    /// The user's own balance (what it can spend) of each of these tokens
+    /// (at most 100), in the order given: `units` in the token's smallest
+    /// unit, `text` the same with the token's precision ("0" where the
+    /// user has no record of the token). A number that is no token's is
+    /// null at its place. The list form of `balances`, for a view that
+    /// shows given tokens (select `tokens(ids)` beside it for each one's
+    /// name and precision). Answered again when one of them changes. Null
+    /// until the wallet's first answer has come, and failing, as
+    /// `balances`; it fails with `not-signed-in` if nobody is signed in.
+    fn balances_of(
+        &self,
+        tokens: Vec<u32>,
+    ) -> std::result::Result<Option<Vec<Option<api::OneBalance>>>, String> {
+        self.own()?;
+        if host::user().is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        let mut all = Vec::with_capacity(tokens.len());
+        let mut missing = false;
+        for token in tokens {
+            match self.get::<Option<api::OneBalance>>(Need::OwnBalance(token))? {
+                Some(balance) => all.push(balance),
+                None => missing = true,
+            }
+        }
+        Ok((!missing).then_some(all))
     }
 
     /// The transfers that wait: those sent to the user that it has not
@@ -654,9 +689,10 @@ impl Root<'_> {
     /// newest). An entry's cursor is its number: the sequence number of
     /// the transfer, which is its place in history (a newer entry has a
     /// larger one). `pageInfo.endCursor` is where the list goes on from.
-    /// `token` 0 is every token. The newest page is answered again when a
-    /// movement that names the user was taken; a page after an entry
-    /// stays as it was read.
+    /// `token` 0 is every token. Nothing is left out: a movement of the
+    /// user's fuel is an entry as any other. The newest page is answered
+    /// again when a movement that names the user was taken; a page after
+    /// an entry stays as it was read.
     fn history(
         &self,
         token: u32,
@@ -672,8 +708,12 @@ impl Root<'_> {
     }
 
     /// The history of one address of a token the user is a party of: the
-    /// movements in and out of it, newest first; the first `first` (at
-    /// most 100).
+    /// movements in and out of it, newest first, AMONG the newest `first`
+    /// entries (at most 100) of the user's history of the token. The
+    /// service's history takes no filter: the page read is the token's,
+    /// and the entries of this address are kept from it, so the answer
+    /// can hold fewer than `first` rows, or none, with
+    /// `pageInfo.hasNextPage` true where older entries were not read.
     fn address_history(
         &self,
         token: u32,
