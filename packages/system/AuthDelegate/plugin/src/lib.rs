@@ -71,6 +71,19 @@ fn answerer_of(account: &str) -> Result<logic::Answerer, Error> {
     Ok(owner)
 }
 
+/// THE ACCOUNT SIGNED IN HERE, as the host says it to this plugin
+/// (`host:accounts/api.get-current-user`).
+///
+/// In the claim and the proof hooks (asked by the transact plugin) that is
+/// the person, or, while an app's call runs in a role, the account that app
+/// is told (the supervisor answers that, never the person: host/acting.ts
+/// `legacySaid`); either way an owner that is not that account is refused.
+/// NOT USED IN `wrap`: there the host answers `parent`, the rung below,
+/// whoever is signed in, so it says nothing about the person.
+fn signed_in() -> Option<String> {
+    bindings::host::accounts::api::get_current_user()
+}
+
 // A TRANSACTION SENT AS AN OWNED ACCOUNT is signed by whoever signs for the
 // account at the top of its chain of owners: the chain asks this service,
 // which asks that account's auth service (`checkAuthSys`). So the claim for
@@ -84,7 +97,10 @@ impl HookUserAuth for AuthDelegate {
         if !logic::only_transact(&bindings::host::client::api::get_sender()) {
             return Err(Unauthorized("on_user_auth_claim").into());
         }
-        Ok(Some(claim_of(&answerer_of(&account_name)?)?))
+        let owner = answerer_of(&account_name)?;
+        let owner =
+            logic::signed_in_owner(&owner, signed_in().as_deref()).map_err(NobodyAnswers)?;
+        Ok(Some(claim_of(owner)?))
     }
 
     // THE PROOF IS PASSED TO AUTH-SIG'S PLUGIN, which lets this plugin (and
@@ -103,7 +119,14 @@ impl HookUserAuth for AuthDelegate {
         if !logic::only_transact(&bindings::host::client::api::get_sender()) {
             return Err(Unauthorized("on_user_auth_proof").into());
         }
-        let ask = logic::proof_ask(&answerer_of(&account_name)?, &transaction_hash);
+        // (Refused, and auth-sig's plugin is not asked, unless the owner
+        // that would sign is the account signed in here: `logic::proof_ask`.)
+        let ask = logic::proof_ask(
+            &answerer_of(&account_name)?,
+            signed_in().as_deref(),
+            &transaction_hash,
+        )
+        .map_err(NobodyAnswers)?;
         owner_plugin::on_user_auth_proof(
             PluginRef::new(&ask.service, ask.plugin, ask.interface),
             &ask.account,

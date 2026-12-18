@@ -155,6 +155,35 @@ pub fn only_transact(sender: &str) -> bool {
     sender == TRANSACT
 }
 
+/// What the claim and the proof say when the top owner of an owned account
+/// is not the account signed in on this device now.
+pub const NOT_SIGNED_IN_OWNER: &str = "this account's owner is not the account signed in here";
+
+/// THE OWNER THAT SIGNS IS THE PERSON SIGNED IN HERE, and nobody else.
+///
+/// The host's key store signs for any public key it keeps, and it keeps
+/// the keys of EVERY account signed in and unlocked on this device (a
+/// person with two accounts here has two). Nothing in its request names an
+/// account. So that an owned account is never signed for with the key of
+/// another account kept here, the claim and the proof are given only when
+/// the top of the chain of owners IS the account the host says is signed
+/// in (`host:accounts/api.get-current-user`); none signed in: refused.
+pub fn signed_in_owner<'a>(
+    owner: &'a Answerer,
+    signed_in: Option<&str>,
+) -> Result<&'a Answerer, String> {
+    match signed_in {
+        Some(person) if person == owner.account => Ok(owner),
+        _ => Err(NOT_SIGNED_IN_OWNER.to_string()),
+    }
+}
+
+/// The account was entered through `parent`: `parent` is its owner, the
+/// first of its chain of owners (by the service's answer to `wrap_query`).
+pub fn entered_through(data: &Value, parent: &str) -> bool {
+    data["ownerChain"]["owners"][0].as_str() == Some(parent)
+}
+
 /// What is asked of the owner's auth plugin for the proof of an owned
 /// account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,15 +199,22 @@ pub struct ProofAsk {
 }
 
 /// The proof's ask, passed on: to the plugin of `owner`'s auth service,
-/// under `owner`'s name, with the hash as it was given.
-pub fn proof_ask(owner: &Answerer, hash: &[u8]) -> ProofAsk {
-    ProofAsk {
+/// under `owner`'s name, with the hash as it was given. NO ASK IS MADE
+/// unless `owner` is the account signed in here (`signed_in_owner`): its
+/// words are answered instead.
+pub fn proof_ask(
+    owner: &Answerer,
+    signed_in: Option<&str>,
+    hash: &[u8],
+) -> Result<ProofAsk, String> {
+    let owner = signed_in_owner(owner, signed_in)?;
+    Ok(ProofAsk {
         service: owner.auth_service.clone(),
         plugin: "plugin",
         interface: "transact-hook-user-auth",
         account: owner.account.clone(),
         hash: hash.to_vec(),
-    }
+    })
 }
 
 /// The owner's one key signs for the accounts it owns: it is under
@@ -221,7 +257,7 @@ pub fn unsendable(
     if actions.iter().any(|a| a.sender != account) {
         return Some(format!("Not every action is {account}'s to send."));
     }
-    if !owns(data) {
+    if !owns(data) || !entered_through(data, parent) {
         return Some(format!("{parent} does not own {account}."));
     }
     None

@@ -365,7 +365,7 @@ fn the_proof_is_asked_of_the_owners_plugin_with_the_hash_as_given() {
     let hash: Vec<u8> = (0u8..32)
         .map(|i| i.wrapping_mul(7).wrapping_add(3))
         .collect();
-    let ask = proof_ask(&owner, &hash);
+    let ask = proof_ask(&owner, Some("alice"), &hash).unwrap();
     assert_eq!(ask.hash, hash);
     assert_eq!(
         (
@@ -384,6 +384,104 @@ fn the_proof_is_asked_of_the_owners_plugin_with_the_hash_as_given() {
         vec![1u8; 31],
         vec![2u8; 64],
     ] {
-        assert_eq!(proof_ask(&owner, &given).hash, given);
+        assert_eq!(
+            proof_ask(&owner, Some("alice"), &given).unwrap().hash,
+            given
+        );
     }
+}
+
+// FAULT: an owned account whose top owner is ANOTHER account kept on this
+// device (the person has two accounts here: alice is signed in, bob's key
+// is in the same key store) is given a claim, or auth-sig's plugin is asked
+// for a proof under bob's name: the key store signs for any key it keeps,
+// so bob's key would sign a transaction alice's session put together. Or
+// the signed-in person's own chain is refused.
+#[test]
+fn only_the_account_signed_in_here_signs_for_what_it_owns() {
+    assert_eq!(
+        NOT_SIGNED_IN_OWNER,
+        "this account's owner is not the account signed in here"
+    );
+    let hash = vec![9u8; 32];
+    // bobshop < bob (auth-sig); alice is signed in.
+    let bob = answerer("bobshop", &chain(&["bob"], Some("auth-sig"), false)).unwrap();
+    assert_eq!(bob, answers("bob", "auth-sig"));
+    // The claim: refused.
+    assert_eq!(
+        signed_in_owner(&bob, Some("alice")).unwrap_err(),
+        NOT_SIGNED_IN_OWNER
+    );
+    // The proof: refused, and NO ASK of auth-sig's plugin is made (there is
+    // nothing to pass on: `proof_ask` gives none).
+    assert_eq!(
+        proof_ask(&bob, Some("alice"), &hash),
+        Err(NOT_SIGNED_IN_OWNER.to_string())
+    );
+    // The same at the top of a longer chain, with nobody signed in, with the
+    // OWNED account named as signed in (an app's call in a role), and for
+    // names that only look alike.
+    let deep = answerer(
+        "kiosk",
+        &chain(&["bobshop", "bob"], Some("auth-sig"), false),
+    )
+    .unwrap();
+    for signed_in in [
+        Some("alice"),
+        None,
+        Some("bobshop"),
+        Some("kiosk"),
+        Some(""),
+        Some("bob "),
+        Some("Bob"),
+        Some("bob2"),
+    ] {
+        assert!(signed_in_owner(&deep, signed_in).is_err(), "{signed_in:?}");
+        assert!(proof_ask(&deep, signed_in, &hash).is_err(), "{signed_in:?}");
+    }
+    // THE SIGNED-IN PERSON'S OWN CHAIN still answers: one deep and two.
+    let alice = answerer("shop", &owner()).unwrap();
+    assert_eq!(signed_in_owner(&alice, Some("alice")), Ok(&alice));
+    assert_eq!(
+        proof_ask(&alice, Some("alice"), &hash).unwrap().account,
+        "alice"
+    );
+    let alice_deep =
+        answerer("kiosk", &chain(&["shop", "alice"], Some("auth-sig"), false)).unwrap();
+    assert_eq!(signed_in_owner(&alice_deep, Some("alice")), Ok(&alice_deep));
+    assert_eq!(
+        proof_ask(&alice_deep, Some("alice"), &hash).unwrap().hash,
+        hash
+    );
+}
+
+// FAULT: `wrap` answers for an account that was not entered through its
+// own owner: the service says `parent` may act (or the answer to that is
+// lost) while the chain of owners starts with somebody else.
+#[test]
+fn wrap_answers_only_through_the_accounts_own_owner() {
+    let mint = act("kiosk", "nft", "mint", &[]);
+    let through_shop = chain(&["shop", "alice"], Some("auth-sig"), false);
+    assert!(entered_through(&through_shop, "shop"));
+    assert_eq!(
+        unsendable("kiosk", Some("shop"), &[mint.clone()], &through_shop),
+        None
+    );
+    // Entered through the top owner, past the owner; or through a stranger.
+    for parent in ["alice", "bob"] {
+        assert!(!entered_through(&through_shop, parent));
+        assert_eq!(
+            unsendable("kiosk", Some(parent), &[mint.clone()], &through_shop).unwrap(),
+            format!("{parent} does not own kiosk.")
+        );
+    }
+    // No chain in the answer: nobody.
+    assert!(!entered_through(&json!({ "mayAct": "approve" }), "shop"));
+    assert!(unsendable(
+        "kiosk",
+        Some("shop"),
+        &[mint],
+        &json!({ "mayAct": "approve" })
+    )
+    .is_some());
 }
