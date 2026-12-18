@@ -2158,3 +2158,9 @@ every legacy plugin call.
   set from the dock's Settings needs deeper research—including how the cookie is scoped,
   secured, and kept consistent across devices and sessions, and whether this approach is
   sound or should be replaced.
+- **Build cross-network carry for the browser.** Cross-network bridge carry currently exists
+  only for the CLI via `clpsi`, which completes the receive on the destination network after a
+  one-time user confirmation. The browser host has no carry implementation—the web page is
+  expected to finish the transfer in the other network's own window, which is not a real
+  solution. Research and design a browser-native carry flow so cross-network transfers work
+  seamlessly in web views without opening a separate network window.
