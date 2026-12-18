@@ -3,7 +3,7 @@
 // the end nothing more is handed on.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-type Item = { block: number; pending: boolean; answer: Uint8Array };
+type Item = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 
 /** A page with the host-only frame ready (a stand-in that records what is posted to it), as on-session.test.ts. `answers`: what the frame said it answers. */
 const page = async (answers: string[] = ["session", "network-name", "live"]) => {
@@ -57,18 +57,18 @@ describe("clientPlugin().live", () => {
         expect(Object.keys(asked[0]).sort()).toEqual(["action", "channel", "id", "query", "type"]);
         const id = asked[0].id as number;
         const first = new Uint8Array([1, 0xff, 0, 0x80]);
-        p.back({ kind: "live", id, block: 5, pending: false, answer: first });
-        p.back({ kind: "live", id, block: 6, pending: true, answer: new Uint8Array([2]) });
+        p.back({ kind: "live", id, block: 5, pending: false, followed: true, answer: first });
+        p.back({ kind: "live", id, block: 6, pending: true, followed: false, answer: new Uint8Array([2]) });
         expect(items).toHaveLength(2);
         expect(items[0].answer).toBeInstanceOf(Uint8Array);
-        expect(items[0]).toEqual({ block: 5, pending: false, answer: first });
-        expect(items[1]).toEqual({ block: 6, pending: true, answer: new Uint8Array([2]) });
+        expect(items[0]).toEqual({ block: 5, pending: false, followed: true, answer: first });
+        expect(items[1]).toEqual({ block: 6, pending: true, followed: false, answer: new Uint8Array([2]) });
         // An answer of another query's number is not this one's.
-        p.back({ kind: "live", id: id + 100, block: 7, pending: false, answer: new Uint8Array([3]) });
+        p.back({ kind: "live", id: id + 100, block: 7, pending: false, followed: true, answer: new Uint8Array([3]) });
         expect(items).toHaveLength(2);
         stop();
         expect(p.of("live-stop")).toEqual([expect.objectContaining({ id })]);
-        p.back({ kind: "live", id, block: 8, pending: false, answer: new Uint8Array([4]) });
+        p.back({ kind: "live", id, block: 8, pending: false, followed: true, answer: new Uint8Array([4]) });
         p.back({ kind: "live-end", id, message: "late" });
         expect(items).toHaveLength(2);
         expect(ends).toEqual([]);
@@ -89,7 +89,7 @@ describe("clientPlugin().live", () => {
         p.back({ kind: "live-end", id: b });
         p.back({ kind: "live-end", id: a, message: "again" });
         expect(ends).toEqual(["too many live queries are open on this page (64): stop one first", undefined]);
-        p.back({ kind: "live", id: a, block: 1, pending: false, answer: new Uint8Array([1]) });
+        p.back({ kind: "live", id: a, block: 1, pending: false, followed: true, answer: new Uint8Array([1]) });
         expect(items).toEqual([]);
         stopA();
         expect(p.of("live-stop")).toEqual([]);
@@ -109,10 +109,10 @@ describe("clientPlugin().live", () => {
         open();
         await turns();
         const [hex, big, whole, odd] = p.of("live").map((m) => m.id as number);
-        p.back({ kind: "live", id: hex, block: 1, pending: false, answer: "00ff80" });
-        p.back({ kind: "live", id: big, block: 1, pending: false, answer: new Uint8Array(LIVE_ITEM_MAX_BYTES + 1) });
-        p.back({ kind: "live", id: whole, block: 1, pending: false, answer: new Uint8Array(LIVE_ITEM_MAX_BYTES) });
-        p.back({ kind: "live", id: odd, block: "1", pending: false, answer: new Uint8Array(1) });
+        p.back({ kind: "live", id: hex, block: 1, pending: false, followed: true, answer: "00ff80" });
+        p.back({ kind: "live", id: big, block: 1, pending: false, followed: true, answer: new Uint8Array(LIVE_ITEM_MAX_BYTES + 1) });
+        p.back({ kind: "live", id: whole, block: 1, pending: false, followed: true, answer: new Uint8Array(LIVE_ITEM_MAX_BYTES) });
+        p.back({ kind: "live", id: odd, block: "1", pending: false, followed: true, answer: new Uint8Array(1) });
         const words = "end what came for the live query is not an answer of one (or is more than 8 MiB)";
         expect(seen).toEqual([words, words, `item ${LIVE_ITEM_MAX_BYTES}`, words]);
         expect(p.of("live-stop").map((m) => m.id)).toEqual([hex, big, odd]);
@@ -150,7 +150,7 @@ describe("clientPlugin().live", () => {
         const id = p.of("live")[0].id as number;
         p.back({ kind: "state", state: { status: "live", reason: "", user: "alice", service: "tokens", session: 6 } });
         expect(ends).toEqual(["the session ended (another account, or the plugin was started again)"]);
-        p.back({ kind: "live", id, block: 1, pending: false, answer: new Uint8Array([1]) });
+        p.back({ kind: "live", id, block: 1, pending: false, followed: true, answer: new Uint8Array([1]) });
         expect(items).toEqual([]);
     });
 
@@ -172,8 +172,8 @@ describe("clientPlugin().live", () => {
         });
         await turns();
         const id = p.of("live")[0].id as number;
-        p.back({ kind: "live", id, block: 1, pending: false, answer: new Uint8Array([1]) });
-        p.back({ kind: "live", id, block: 2, pending: false, answer: new Uint8Array([2]) });
+        p.back({ kind: "live", id, block: 1, pending: false, followed: true, answer: new Uint8Array([1]) });
+        p.back({ kind: "live", id, block: 2, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(items.map((i) => i.block)).toEqual([1, 2]);
         quiet.mockRestore();
     });
