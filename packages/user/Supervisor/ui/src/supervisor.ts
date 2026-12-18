@@ -117,9 +117,11 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("accounts", "query"),
     pluginId("host", "accounts"),
     pluginId("host", "auth"),
+    pluginId("host", "login"),
     pluginId("host", "prompt"),
     pluginId("transact", "plugin"),
     pluginId("transact", "admin"),
+    pluginId("transact", "query-auth"),
     pluginId("clientdata", "plugin"),
 ];
 
@@ -303,7 +305,7 @@ export class Supervisor implements AppInterface {
                 return;
             }
 
-            // Phase 0: Loads systemPlugins, including those needed to get current user, i.e., host:accounts, host:auth
+            // Phase 0: Loads systemPlugins, including those needed to get current user (host:accounts) and its token (host:auth)
             this.loader.trackPlugins([...systemPlugins]);
             await this.loader.processPlugins();
             await this.loader.awaitReady();
@@ -880,14 +882,14 @@ export class Supervisor implements AppInterface {
         const { service, plugin, intf, method, params } = args;
         // WHO IS SIGNED IN, ASKED BY A PLUGIN WHILE A ROLE IS IN USE: the account the page's app is told, never the
         // person (host/acting.ts `legacySaid`). The supervisor's own reads (`supervisorCall`) are the person's, as ever.
-        if (this.legacyTold && service === "host" && plugin === "accounts") {
+        if (this.legacyTold && service === "host" && (plugin === "accounts" || plugin === "login")) {
             const stack = this.context.stack.export();
             const said = legacySaid(stack[stack.length - 1] as string | undefined, this.legacyTold, intf, method);
             if (said.do === "answer") return said.value;
             if (said.do === "refuse") {
                 // (Said where somebody looking can read it: which plugin asked for what.)
-                console.debug(`Supervisor: ${String(stack[stack.length - 1])} asked host:accounts ${intf ?? ""}.${method} in a role: refused (${said.why})`);
-                throw new Error(`host:accounts ${intf ?? ""}.${method}: ${said.why}`);
+                console.debug(`Supervisor: ${String(stack[stack.length - 1])} asked host:${plugin} ${intf ?? ""}.${method} in a role: refused (${said.why})`);
+                throw new Error(`host:${plugin} ${intf ?? ""}.${method}: ${said.why}`);
             }
         }
         // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
@@ -1233,7 +1235,7 @@ export class Supervisor implements AppInterface {
         await this.lockedEntry(
             window.origin,
             `${OWN_CALL}${window.crypto.randomUUID()}`,
-            getCallArgs("host", "accounts", "admin", "login-for", [page.app, dock.user]),
+            getCallArgs("host", "login", "admin", "login-for", [page.app, dock.user]),
             performance.now(),
         );
         if ((await enteredAs(callerOrigin)).user === dock.user) (await import("./sign-in/device")).rememberChoice(page.app, dock.user);
@@ -1339,7 +1341,7 @@ export class Supervisor implements AppInterface {
         await this.lockedEntry(
             window.origin,
             `${OWN_CALL}${window.crypto.randomUUID()}`,
-            getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, latest]),
+            getCallArgs("host", "login", "admin", "adopt-vault-account-for", [app, latest]),
             performance.now(),
         );
         if ((await read())?.user === latest) note();
@@ -1360,7 +1362,7 @@ export class Supervisor implements AppInterface {
             await this.lockedEntry(
                 window.origin,
                 `${OWN_CALL}${window.crypto.randomUUID()}`,
-                getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, account]),
+                getCallArgs("host", "login", "admin", "adopt-vault-account-for", [app, account]),
                 performance.now(),
             );
         };
@@ -1416,7 +1418,7 @@ export class Supervisor implements AppInterface {
     }
 
     // For host/sign-out.ts only: the app of the calling page is logged out, as
-    // the sign-in page has it done for an app (`host:accounts` logout: the
+    // the sign-in page has it done for an app (`host:login` logout: the
     // user's token for the app is retired, the app's host is told to drop its
     // session cookie, the record of who the app is entered as is removed).
     // The app is the calling page's own, by its origin: this takes no name.
@@ -1430,7 +1432,7 @@ export class Supervisor implements AppInterface {
             try {
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
-                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "login")]);
                 // (Asked before the record of it goes: who is leaving. sign-out.ts tells the vault, for the dock.)
                 let was: string | undefined;
                 try {
@@ -1439,7 +1441,7 @@ export class Supervisor implements AppInterface {
                 } catch {
                     was = undefined;
                 }
-                this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                this.supervisorCall(getCallArgs("host", "login", "api", "logout", []));
                 return was;
             } finally {
                 this.plugins.disposeAll();
