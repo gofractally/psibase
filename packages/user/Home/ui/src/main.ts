@@ -50,7 +50,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, makeAccountWays, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
@@ -2767,9 +2767,12 @@ const mePanel = (): (Node | string)[] => {
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
         // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
         // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
-        ...accountWays(isListed(INVITE_APP)).map((row) =>
+        ...accountWays(isListed(INVITE_APP), makeAccountWays()).map((row) =>
             row.way === "rule"
                 ? el("div", { class: "rule" })
+                : row.way === "make"
+                  ? // (An auth service's own page that makes an account, in the stage: `make-account`, below.)
+                    el("button", { class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)
                 : row.way === "log-in"
                   ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
                   : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
@@ -3107,6 +3110,14 @@ document.addEventListener("click", (event) => {
             // service says that is. The dock shows it as it shows any app's page (`mayShow`: the one app framed
             // that is in nobody's list).
             return showRolePage();
+        }
+        case "make-account": {
+            // "＋ New account", "＋ New shared account": the auth service's own page that makes one, IN THE STAGE, asked
+            // for as any app's page is: `show` decides whether it may be framed (roles-hooks.ts `makeAccountWays`).
+            const make = makeAccountWays().find((row) => row.id === t.dataset.make);
+            if (!who || !make) return;
+            closePanel();
+            return show(make.app, make.path, true, undefined, "pressed");
         }
         case "account-settings":
             // "Account settings": the accounts service's page of the account in use, IN THE STAGE (a full frame,
