@@ -34,6 +34,8 @@ pub const MAX_RECORD_CHANGED_DATA: usize = 8 + 4 + 4 + MAX_MEMBERS * 9;
 /// the list's offset (4) with each method (8 + 8).
 pub const MAX_PROPOSAL_MADE_DATA: usize =
     8 * 3 + 4 + 2 + (4 + MAX_REASON_BYTES) + (4 + MAX_ACTIONS * 16);
+/// `Removed`: the account.
+pub const MAX_REMOVED_DATA: usize = 8;
 const _: () = assert!(MAX_RECORD_CHANGED_DATA <= MAX_EVENT_DATA);
 const _: () = assert!(MAX_PROPOSAL_MADE_DATA <= MAX_EVENT_DATA);
 /// WHAT THE LARGEST OF EACH REALLY PACKS TO. More than the declared
@@ -43,10 +45,36 @@ const _: () = assert!(MAX_PROPOSAL_MADE_DATA <= MAX_EVENT_DATA);
 /// holds it to these.
 pub const MAX_RECORD_CHANGED_PACKED: usize = 1552;
 pub const MAX_PROPOSAL_MADE_PACKED: usize = 852;
+pub const MAX_REMOVED_PACKED: usize = 9;
 const _: () = assert!(MAX_RECORD_CHANGED_PACKED <= MAX_EVENT_DATA);
 const _: () = assert!(MAX_PROPOSAL_MADE_PACKED <= MAX_EVENT_DATA);
 
 /// THE SERVICE'S UI EVENTS that carry what changed.
+/// WHO IS TOLD OF A RECORD CHANGE, and what: the members after it and the
+/// account are told the record (`RecordChanged`); a member before it that
+/// is none after it is told that it was removed (`Removed`), and nothing
+/// of the record. Each once. (`before`, `after`: the members that are
+/// accounts.)
+pub fn told_of_a_record_change(
+    account: psibase::AccountNumber,
+    before: &[psibase::AccountNumber],
+    after: &[psibase::AccountNumber],
+) -> (Vec<psibase::AccountNumber>, Vec<psibase::AccountNumber>) {
+    let mut record: Vec<psibase::AccountNumber> = Vec::new();
+    for member in after.iter().chain([&account]) {
+        if !record.contains(member) {
+            record.push(*member);
+        }
+    }
+    let mut removed: Vec<psibase::AccountNumber> = Vec::new();
+    for member in before {
+        if !record.contains(member) && !removed.contains(member) {
+            removed.push(*member);
+        }
+    }
+    (record, removed)
+}
+
 pub mod ui {
     use crate::{MAX_ACTIONS, MAX_MEMBERS, MAX_REASON_BYTES};
     use psibase::{AccountNumber, MethodNumber};
@@ -80,13 +108,13 @@ pub mod ui {
         /// and those a change of control needs. Emitted whenever the
         /// account's members are told again (`setRecord`, `setDefiner`,
         /// `refresh`), whether or not anything differs. Sent to the
-        /// members before and after, and to the account.
+        /// members as they are now and to the account
+        /// (`told_of_a_record_change`).
         ///
-        /// A reader that is among `members` replaces what it holds of the
-        /// account with this, and takes out of the account's open
-        /// proposals the approvals and rejections of whoever is no
-        /// longer at level 3 (the service did the same). A reader that
-        /// is not among them holds nothing of the account any more.
+        /// A reader replaces what it holds of the account with this, and
+        /// takes out of the account's open proposals the approvals and
+        /// rejections of whoever is no longer at level 3 (the service
+        /// did the same).
         #[bit(7)]
         RecordChanged {
             account: AccountNumber,
@@ -114,6 +142,12 @@ pub mod ui {
             approved: bool,
             methods: BoundedList<Method, MAX_ACTIONS>,
         },
+        /// THE READER IS NO MEMBER OF `account` ANY MORE. Sent, when a
+        /// record changes, to each member before the change that is none
+        /// after it, and to nobody else. A reader holds nothing of the
+        /// account any more.
+        #[bit(9)]
+        Removed { account: AccountNumber },
     }
 }
 
@@ -210,7 +244,7 @@ mod tests {
         let types = builder.finish();
         assert_eq!(
             events.iter().map(|e| (e.bit, e.name.as_str())).collect::<Vec<_>>(),
-            [(7, "RecordChanged"), (8, "ProposalMade")]
+            [(7, "RecordChanged"), (8, "ProposalMade"), (9, "Removed")]
         );
         for event in &events {
             let (fixed, rest) = packed(&types, &event.r#type, 0);
@@ -225,6 +259,7 @@ mod tests {
             );
             let stated = match event.name.as_str() {
                 "RecordChanged" => MAX_RECORD_CHANGED_DATA,
+                "Removed" => super::MAX_REMOVED_DATA,
                 _ => MAX_PROPOSAL_MADE_DATA,
             };
             assert_eq!(fixed + rest, stated as u64, "{}", event.name);
@@ -276,5 +311,35 @@ mod tests {
         assert_eq!(AuthMultiUi::decode(1 << 8, &data), Some(made));
         // (Each is its own number: one's data is not the other's event.)
         assert_eq!(AuthMultiUi::decode(1 << 6, &data), None);
+        let removed = AuthMultiUi::Removed {
+            account: account("larimerllc"),
+        };
+        let data = removed.clone().into_data();
+        assert_eq!(data.len(), super::MAX_REMOVED_PACKED);
+        assert_eq!(AuthMultiUi::decode(1 << 9, &data), Some(removed));
+    }
+
+    /// A member removed by a change is told that, and is not among those
+    /// told the record; whoever stays or joins, and the account, are told
+    /// the record, each once.
+    #[test]
+    fn a_removed_member_is_told_it_was_removed_and_not_the_record() {
+        let n = account;
+        let (record, removed) = super::told_of_a_record_change(
+            n("larimerllc"),
+            &[n("alice"), n("bob"), n("carol")],
+            &[n("bob"), n("dave"), n("bob")],
+        );
+        assert_eq!(record, [n("bob"), n("dave"), n("larimerllc")]);
+        assert_eq!(removed, [n("alice"), n("carol")]);
+        // Nobody removed: nobody is told so. The account among its own members is told once.
+        let (record, removed) =
+            super::told_of_a_record_change(n("larimerllc"), &[n("alice")], &[n("alice"), n("larimerllc")]);
+        assert_eq!(record, [n("alice"), n("larimerllc")]);
+        assert!(removed.is_empty());
+        // The record's end (no members any more): each is told it was removed.
+        let (record, removed) = super::told_of_a_record_change(n("larimerllc"), &[n("alice"), n("bob")], &[]);
+        assert_eq!(record, [n("larimerllc")]);
+        assert_eq!(removed, [n("alice"), n("bob")]);
     }
 }

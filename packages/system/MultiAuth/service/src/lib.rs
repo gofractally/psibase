@@ -1116,21 +1116,20 @@ pub mod service {
             .map(|(a, _)| a.value)
             .collect();
         // WHO MAY ACT AS THE ACCOUNT NOW, WHOLE (`auth_multi_core`), to the
-        // members before and after and to the account: said every time
+        // members as they are now and to the account; a member that was
+        // removed is told that, and not the record. Said every time
         // the members are told, whether or not anything differs (the
         // approvals needed may have changed alone). A reader replaces
         // what it holds with it and asks nothing.
         {
             use auth_multi_core::ui::{AuthMultiUi, MemberLevel};
             use psibase::UiEvents;
-            let mut readers: Vec<AccountNumber> = old.iter().map(|(a, _)| *a).collect();
-            for (a, _) in &new {
-                if !readers.contains(a) {
-                    readers.push(*a);
-                }
-            }
-            if !readers.contains(&account) {
-                readers.push(account);
+            let before: Vec<AccountNumber> = old.iter().map(|(a, _)| *a).collect();
+            let after: Vec<AccountNumber> = new.iter().map(|(a, _)| *a).collect();
+            let (readers, gone) =
+                auth_multi_core::told_of_a_record_change(account, &before, &after);
+            if !gone.is_empty() {
+                AuthMultiUi::Removed { account }.emit(&gone);
             }
             let mut listed = set.accounts();
             listed.truncate(auth_multi_core::MAX_MEMBERS);

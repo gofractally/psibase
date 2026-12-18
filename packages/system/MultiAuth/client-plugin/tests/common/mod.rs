@@ -106,6 +106,9 @@ pub struct Node {
     pub accounts: BTreeMap<String, Account>,
     pub block: u32,
     next_id: u64,
+    /// Whose subscription the events are for: the node sends a subscriber
+    /// the events it is among the readers of. Empty: alice.
+    pub reader: String,
 }
 
 impl Node {
@@ -131,8 +134,10 @@ impl Node {
     }
 
     /// `setRecord`, in the node's next block: the votes of whoever no
-    /// longer approves are dropped, and the record is said whole (7; and
-    /// 6, that its members changed).
+    /// longer approves are dropped; the members now and the account are
+    /// told the record whole (7), a member that was removed is told that
+    /// (9) and not the record, and all of them that its members changed (6).
+    /// What comes back is what the subscriber (`reader`) is sent.
     pub fn set_record(
         &mut self,
         account: &str,
@@ -142,6 +147,7 @@ impl Node {
     ) -> Vec<Vec<u8>> {
         self.block += 1;
         let record = self.accounts.entry(account.to_string()).or_default();
+        let before: Vec<AccountNumber> = record.members.iter().map(|(member, _)| n(member)).collect();
         record.members = members
             .iter()
             .map(|(member, level)| (member.to_string(), *level))
@@ -153,9 +159,22 @@ impl Node {
             proposal.approved.retain(|m| approvers.contains(m));
             proposal.rejected.retain(|m| approvers.contains(m));
         }
-        let mut w = event_wire::bytes::Writer::new();
-        w.u64(n(account).value).u8(0).u8(0).u8(0);
-        vec![self.record_changed(account), body(6, &w.0)]
+        let after: Vec<AccountNumber> = record.members.iter().map(|(member, _)| n(member)).collect();
+        let (told, gone) = auth_multi_core::told_of_a_record_change(n(account), &before, &after);
+        let reader = n(if self.reader.is_empty() { "alice" } else { &self.reader });
+        let mut events = Vec::new();
+        if gone.contains(&reader) {
+            events.push(carried(AuthMultiUi::Removed { account: n(account) }));
+        }
+        if told.contains(&reader) {
+            events.push(self.record_changed(account));
+        }
+        if before.contains(&reader) || after.contains(&reader) {
+            let mut w = event_wire::bytes::Writer::new();
+            w.u64(n(account).value).u8(0).u8(0).u8(0);
+            events.push(body(6, &w.0));
+        }
+        events
     }
 
     /// `propose`: the proposer's own approval is on it if they approve.

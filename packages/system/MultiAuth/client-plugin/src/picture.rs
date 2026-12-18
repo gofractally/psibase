@@ -14,7 +14,8 @@
 //!
 //! HOW IT IS KEPT. Each of the service's events is put into it ([`fold`]):
 //! a proposal made (whole), an approval, a rejection, a proposal sent,
-//! withdrawn or expired, an account's record changed (whole). Nothing is
+//! withdrawn or expired, an account's record changed (whole), the person
+//! removed from an account. Nothing is
 //! read for any of them, with one exception: the person became a member of
 //! an account of which nothing is held, whose open proposals no event
 //! says; then the whole is read once more.
@@ -563,7 +564,11 @@ fn put(
             }
         }
         // The two that carry what changed, whole (`auth_multi_core`).
-        7 | 8 => match AuthMultiUi::decode(1u64 << index, data) {
+        7..=9 => match AuthMultiUi::decode(1u64 << index, data) {
+            // The person is no member of it any more.
+            Some(AuthMultiUi::Removed { account }) => {
+                out.changed = held.accounts.remove(&account.to_string()).is_some();
+            }
             Some(AuthMultiUi::RecordChanged {
                 account,
                 members,
@@ -579,7 +584,9 @@ fn put(
                     .map(|member| (member.account.to_string(), member.level as u32))
                     .collect();
                 if !members.iter().any(|(member, _)| member == user) {
-                    out.changed = held.accounts.remove(&account).is_some();
+                    // (Told to the members and the account: a record
+                    // the person is not in is not the person's to hold.
+                    // One who was removed is told that by itself.)
                 } else if let Some(record) = held.accounts.get_mut(&account) {
                     let before = record.clone();
                     record.members = members;
@@ -643,7 +650,7 @@ fn put(
             None => {}
         },
         // (0, a proposal was made, and 6, who was added and removed: what
-        // 8 and 7 say whole.)
+        // 8, 7 and 9 say.)
         _ => {}
     }
     if out.changed {
