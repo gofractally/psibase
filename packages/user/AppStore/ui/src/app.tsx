@@ -104,16 +104,16 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
     const reviews = useLiveQuery(plugin, "reviews", reviewsQuery, app ? { app, first: reviewsShown } : undefined, null);
 
     const cards = list.data?.apps ? (written(list.data.apps.edges.map((edge) => edge.node)) as Card[]) : undefined;
-    // (While more cards are on their way the ones shown stay: the query for more is another query.)
-    const [lastCards, setLastCards] = useState<{ of: string; cards: Card[]; more: boolean } | undefined>(undefined);
-    const listOf = JSON.stringify([category, typed]);
+    // (While another answer is on its way the cards shown stay, as they always did: more of the same list, or the
+    // list of another category or of what was typed, is another query, and its answer replaces them when it comes.)
+    const [lastCards, setLastCards] = useState<{ cards: Card[]; more: boolean } | undefined>(undefined);
     useEffect(() => {
-        if (cards) setLastCards({ of: listOf, cards, more: !!list.data?.apps?.hasNextPage });
+        if (cards) setLastCards({ cards, more: !!list.data?.apps?.hasNextPage });
         // (`list.data` is a new object only when an answer came.)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [list.data, listOf]);
-    const shownCards = cards ?? (lastCards?.of === listOf ? lastCards.cards : undefined);
-    const moreCards = cards ? !!list.data?.apps?.hasNextPage : lastCards?.of === listOf && lastCards.more;
+    }, [list.data]);
+    const shownCards = cards ?? lastCards?.cards;
+    const moreCards = cards ? !!list.data?.apps?.hasNextPage : !!lastCards?.more;
 
     const read = page.data;
     /** undefined: not answered yet; null: the app is not in the store. */
@@ -228,7 +228,7 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                         search={search}
                         cards={shownCards}
                         more={!!moreCards}
-                        error={shownCards ? "" : (list.error ?? "")}
+                        error={cards ? "" : (list.error ?? "")}
                         onRetry={list.retry}
                         onCategory={setCategory}
                         onSearch={setSearch}

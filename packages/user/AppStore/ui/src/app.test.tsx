@@ -136,6 +136,24 @@ describe("what the page asks", () => {
         expect(plugin.calls).toEqual([]);
     });
 
+    // THE FAULT THIS CATCHES: the cards taken away while the list of another category is on its way (the cards kept
+    // only for the list they are of): the page would blink "Reading the apps…" at every press of a category, and a
+    // walk that waits for a card to go would look at an empty page.
+    it("keeps the cards shown until the list of another category has come", async () => {
+        const plugin = store().lists(card("ledger", "Ledger", { category: "money" }));
+        await show(plugin);
+        expect(cards()).toEqual(["chat", "ledger", "todo", "tokens"]);
+        plugin.hold = true;
+        await press(document.querySelector('[data-category="money"]'));
+        expect(cards()).toEqual(["chat", "ledger", "todo", "tokens"]);
+        expect(document.body.textContent).not.toContain("Reading the apps");
+        plugin.hold = false;
+        await act(async () => plugin.tell());
+        await settle();
+        expect(cards()).toEqual(["ledger"]);
+        expect(plugin.calls).toEqual([]);
+    });
+
     // THE FAULT THIS CATCHES: a timer that reads (a retry loop, a refresh on an interval): queries opened, or
     // calls made, because time passed.
     it("asks nothing because time passes", async () => {
