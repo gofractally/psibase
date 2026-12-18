@@ -968,6 +968,13 @@ pub mod service {
     /// balance by `accept`, never here. On a row that exists, `terms` is
     /// left out.
     ///
+    /// AN ESCROW OPENED EMPTY WITH NO ORDER TO CLEAR: the trustee's
+    /// `setOrder(.., false, terms)` on an address with no row opens it,
+    /// empty, with `terms` and no standing order. The terms must have
+    /// the bit that keeps the row at zero (32): a row with nothing in it
+    /// and no order is otherwise not stored. (With `on` false and no
+    /// terms, or by the beneficiary, nothing happens, as before.)
+    ///
     /// - `token_id`: the number of the token the address is read in.
     /// - `address`: the address the order is on. The sender must be its
     ///   trustee or its beneficiary. Not the unissued or retired address.
@@ -990,7 +997,8 @@ pub mod service {
     /// (`proxies & 4`): the issuer's `onSetOrder` is asked first.
     ///
     /// Emits: `OrdersSet` (to the accounts of the address) where the
-    /// orders changed, with the row's terms and its new orders.
+    /// orders changed or the row was opened, with the row's terms and
+    /// its orders.
     ///
     /// Refused: "not an address"; "token not found"; "this token is
     /// cancelled"; "not authorized" (the sender is no party of the
@@ -1000,7 +1008,8 @@ pub mod service {
     /// accepted this token" (an own balance, or the trustee has not
     /// accepted), "no such escrow, and the trustee does not offer one"
     /// (the sender is the beneficiary), "account does not exist" (the
-    /// beneficiary).
+    /// beneficiary), "an escrow opened empty needs the term that keeps it
+    /// at zero (32)" (`on` false with terms that lack it).
     #[action]
     fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<Terms>) {
         run(Action::SetOrder {
