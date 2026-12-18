@@ -58,6 +58,15 @@ add_test(
 )
 set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300)
 
+# Every account a package runs a service on, exports, or names `x-...` has a
+# coded number, not a hashed one: a hashed number has a second spelling that
+# is cheap to find, and the first spelling registered holds the number.
+add_test(
+    NAME privileged-accounts-coded
+    COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tools/check-privileged-accounts-coded.py ${CMAKE_BINARY_DIR}/share/psibase/packages
+)
+set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
