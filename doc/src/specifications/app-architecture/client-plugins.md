@@ -2127,3 +2127,16 @@ every legacy plugin call.
   multi-plugin call path under this serial download model, how does it compare to the legacy
   upfront dependency-tree download, and should measurements be taken before committing to the
   architecture?
+- **Replacing the legacy browser signing bridge (`hostSubmit` and `ks/sign-tx`).** In the
+  browser, client-plugin transactions are still packed and submitted through the legacy
+  `transact` plugin (`Supervisor.hostSubmit`), which pulls the legacy supervisor runtime into
+  the host-only iframe on the first transaction and imposes the legacy 256 KiB per-proof cap.
+  The intended end state is for the vault on its own origin (`vault.<network>`) to receive
+  and sign transactions directly (`ks/sign-tx`), addressed only by the broker, removing the
+  legacy `transact` plugin and the browser-only proof cap. However, vault-side transaction
+  signing is not built, there is no roadmap or schedule for replacing `hostSubmit`, and it is
+  undecided how and when the host-only iframe's content security policy should narrow once
+  the legacy runtime is dropped. **Question:** what is the migration plan for moving browser
+  transaction packing and signing into the vault (`ks/sign-tx`), and what should the
+  host-only iframe's content security policy become once the legacy runtime is no longer
+  loaded?
