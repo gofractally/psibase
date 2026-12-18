@@ -1200,7 +1200,6 @@ fn execute_checked_block_state(
 /// their hash links: before a path is executed, and when catch-up ends).
 #[cfg(feature = "test-faults")]
 pub mod store_fault {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     /// What is armed: the place (with its kind), the number of the visit
     /// that fails, the visits so far.
