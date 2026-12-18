@@ -531,6 +531,15 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
   its pinned shape and nothing else.
 - **CONFIRMED**: `confirm` true. REFUSED until the consent page exists; then a one-use,
   short-lived grant for exactly the bytes about to be signed.
+- **BACKGROUND**: for a transaction NO PAGE ASKED FOR, and for no other (the host's own
+  mark, set only where no page's call is at the root): `confirm` false, `under` = `p`
+  itself, nothing joined, no evidence; every non-fuel action's service is `p`; `p` is not
+  on the denylist; nothing is published with it; and the user has "May send in the
+  background" switched ON for `p` on this device, read at that moment from the host's own
+  record, which no plugin and no page of an app can write. A page of `p` must be open: it
+  is signed through that page. The whole rule, the calls an app asks and is woken by, and
+  where the switch is kept: `packages/user/Supervisor/BACKGROUND-SEND.md`. Without the
+  mark, `under` = `p` is refused as before.
 
 The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
 not resolved.
@@ -995,7 +1004,13 @@ Every host follows the same rule: the browser host checks the same export.
     The broker says which of the calls the host started a transaction answers
     (`HostCall.root`), and the host knows which page made that call, so two tabs of one app
     in the middle of a command each get their own. A transaction with no page's call at its
-    root (one a plugin starts of its own accord, from an event or a timer) is refused.
+    root (one a plugin starts of its own accord, from an event or a timer) is refused,
+    with one exception the user switches on for one app at a time, off by default: the
+    app's own plugin's `submit_under` of the app's own service's actions, while a page of
+    the app is open (the check's branch BACKGROUND, below;
+    `packages/user/Supervisor/BACKGROUND-SEND.md`). Nobody is asked at that moment, and
+    every other such transaction is refused as before, in words that say which condition
+    failed.
     What this cannot see: if A's plugin serves its page's request by calling B, and the
     broker mislabels B's action as A's, the host cannot tell. That is the wasm's own
     correctness, and it is as far as a guard in JS can go.
