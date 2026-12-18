@@ -77,7 +77,7 @@ impl Picture {
             Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => {
                 self.markets.insert(*market, (*base, *quote, *fee_ppm, *share_token, *base_precision, *side_pool_of));
             }
-            Event::PoolChanged { market, x, y, t, fx, fy } => {
+            Event::PoolChanged { market, x, y, t, fx, fy, .. } => {
                 self.pools.insert(*market, (*x, *y, *t, *fx, *fy));
             }
             Event::LevelChanged { market, side, m, x, generation, r, s, acc, open } => {

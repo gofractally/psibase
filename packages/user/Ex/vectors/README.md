@@ -6,6 +6,8 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-18 (10): family `events`: a closed generation's events carry frozen figures, none at the
+  sweep; events are compared in the fixed order of `live.md` section 4; `cancelAll`'s own bound.
 - 2026-12-18 (8): expected events follow `actions.md` section 5 as changed (`live.md` section 8):
   events 5 and 6, the new fields of 0 and 3, `traded` from `enterPool`, `levelChanged` for closed
   generations. New family `events`.
@@ -84,7 +86,7 @@ kind, m, x, market, counts) are numbers.
 | `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order's dust to the pool | paying from another generation's `due` |
 | `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound; a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
 | `timeless` | T0: the same steps run at block times a second apart and ten years apart give the same results, refusals, transfers, rows and query answers (only `traded.time` and the candles' starts differ); an order rests through any gap; no action changes or pays an order it neither trades with nor names; `OrderInput` has no time | an order removed, skipped or refused because of the block's time |
-| `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, balances, config, the tape by `seq`); a cancel in a closed generation; `enterPool` with a conversion; `report`; `setMaxLevels` | an event left out for a closed generation; `balanceChanged` carrying a difference instead of the balance |
+| `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, balances, config, the tape by `seq`); a cancel in a closed generation; `enterPool` with a conversion; `report`; `setMaxLevels` | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order; `balanceChanged` carrying a difference instead of the balance |
 | `enter` | rule 4: both tokens in proportion; one token (pool only; through levels; stopped by the limit); `too few shares`; the recomputed example of design 1.10 | minting before the fee is in the pot |
 | `exit` | rule 5: amounts with the pot; `pool too small`; `too little` | pot left out of the payment |
 | `paid` | I3 and E4 across long mixed sequences; `audit` equal at every step | `unclaimed` not lowered at E5 |
@@ -121,10 +123,9 @@ checked after every action; the generator also reports the attacker's best resul
 pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
 `take`; the starting share count and the events are filled in by package A.
 
-
 ## In this folder (package A, 2026-12-18, contract list (8))
 
-This file is the contract's `vectors/README.md` as of change list (8), copied. The 73 files beside
+This file is the contract's `vectors/README.md` as of change list (11) of `actions.md`, copied. The 73 files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -154,7 +155,8 @@ not decide):
 - **Time and blocks.** Nothing depends on the exact second (T0), and a driver's block may be some
   seconds after a step's `time`. The model plays ONE BLOCK A STEP, numbered from 1, so in a
   `traded` event the two last fields are: `time` = the step's `time` (a driver compares it as
-  "the time of the block the step was in"), and `seq` = `(step number + 1) << 32 | 0` (a driver
+  "the time of the block the step was in"; the same holds for the last field of `poolChanged`,
+  the block's time, list (11)), and `seq` = `(step number + 1) << 32 | 0` (a driver
   compares the low 32 bits, the number of the trade in its block, and checks that the high 32
   bits are the block the step was in). Every other field of every event is compared exactly.
 - `final.queries` are written for every market, level and account the vector touched.
@@ -169,3 +171,16 @@ streams of the stress driver (package G) and have no file here.
 The `events` family's property ("a picture built from one read and then ONLY the events equals a
 fresh read after every step") is a property of a driver, not of a file: the model's is
 `model/tests/common/picture.rs`, run over every vector here and over the random stream.
+
+### `found/`: traces the stress driver found (package G)
+
+`packages/user/Ex/stress` plays seeded adversaries against the model (`ex-stress list`). When one
+breaks its bound on the CORRECT model, the trace is shrunk and written here as
+`found-<strategy>-<seed>.vec.json`, in the format above, with one more key that is not compared:
+`found { strategy, seed, what, onTheCorrectModel }`. `expect` and `final` are what the model
+answers, so every engine must answer the same: the file pins the behaviour that was found until
+the rules change, and then it is regenerated or removed. What each one shows is in
+`stress/FINDINGS.md`. `ex-vec check vectors/found` checks them like any other vector.
+
+The same driver exports any run as vectors for a chain driver to replay
+(`ex-stress export <strategy> <seed> <steps> <dir>`): one file a world, rule `stress`.

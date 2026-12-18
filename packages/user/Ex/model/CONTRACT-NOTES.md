@@ -183,14 +183,23 @@ follow and the entry goes.
 
 ## Building
 
-The crate is a workspace of its own (no chain crate, own `Cargo.lock` holding only versions that
-`packages/user/Cargo.lock` has). The tree's `packages/.cargo/config.toml` builds for
+The crate has no chain crate and no workspace of its own: it is excluded from `packages/user`,
+and cargo resolves it with that workspace's lock and target folder (member crates depend on it by
+path; the versions are those its own lock had; `model/Cargo.lock` is no longer read). The tree's `packages/.cargo/config.toml` builds for
 `wasm32-wasip1`, so host runs name the target:
 
     cd packages/user/Ex/model
-    cargo test --offline --locked --target aarch64-apple-darwin
-    cargo run  --offline --locked --target aarch64-apple-darwin --bin ex-vec -- check ../vectors
+    cargo test --offline --locked -p ex-model --target aarch64-apple-darwin
+    cargo run  --offline --locked -p ex-model --target aarch64-apple-darwin --bin ex-vec -- check ../vectors
 
 `ex-vec gen ../vectors` rewrites every file from `src/scenarios.rs`; `faults` and `coverage` are
 the two reports `vectors/README.md` asks of a driver. Without the default feature `vectors` the
 library has no dependency (the arithmetic of `math.rs` and `wide.rs` for a plugin's previews).
+
+## Contract list (11): `poolChanged.time`
+
+Event 1 is `poolChanged(market, X, Y, T, FX, FY, time)`; `time` is the block's time, the same
+value as `traded.time` of that block. In the model it is the step's `time`; a driver compares it
+as it compares `traded.time` (the time of the block the step was in). Planted fault
+`PoolEventNoTime` (family `events`): 71 of the 73 vectors fail with it. The contract's own example
+in `vectors/README.md` ("Format") still shows six fields.

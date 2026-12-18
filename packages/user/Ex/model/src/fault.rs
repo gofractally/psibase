@@ -77,6 +77,7 @@ faults! {
     ClosedLevelEventMissing = "events", "an event left out for a closed generation";
     BalanceEventDifference = "events", "balanceChanged carrying a difference instead of the balance";
     EnterNoTraded = "events", "enterPool's conversion not on the tape";
+    PoolEventNoTime = "events", "poolChanged without the block's time";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";

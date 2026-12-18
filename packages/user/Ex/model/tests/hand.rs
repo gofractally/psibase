@@ -258,6 +258,10 @@ fn nothing_depends_on_the_time() {
                     // (market, side, base, quote, fee, poolBase, levels, time, seq)
                     o["fields"].as_array_mut().unwrap().remove(7);
                 }
+                if o.get("name").and_then(Value::as_str) == Some("poolChanged") {
+                    // (market, X, Y, T, FX, FY, time): the block's time, as `traded.time` (list (11)).
+                    o["fields"].as_array_mut().unwrap().remove(6);
+                }
                 o.values_mut().for_each(strip);
             }
             Value::Array(a) => a.iter_mut().for_each(strip),
@@ -270,6 +274,9 @@ fn nothing_depends_on_the_time() {
     assert_eq!(times(&b)[12] - times(&b)[0], 12 * 315_360_000);
     let traded = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "traded").unwrap()["fields"][7].clone();
     assert_eq!((num(&traded(&a)), num(&traded(&b))), (1001, 315_361_000));
+    // The pool's event of the same block carries the same time.
+    let pool = |v: &Value| v["steps"][1]["expect"]["events"].as_array().unwrap().iter().find(|e| e["name"] == "poolChanged").unwrap()["fields"][6].clone();
+    assert_eq!((pool(&a), pool(&b)), (serde_json::json!(1001), serde_json::json!(315_361_000u32)));
     for v in [&mut a, &mut b] {
         strip(v);
         v.as_object_mut().unwrap().remove("name");

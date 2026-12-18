@@ -183,7 +183,7 @@ fn event(e: &Event) -> Value {
         Event::MarketCreated { market, base, quote, fee_ppm, share_token, base_precision, side_pool_of } => ("marketCreated", json!([market, base, quote, fee_ppm, share_token, base_precision, side_pool_of])),
         Event::BalanceChanged { account, token, amount } => ("balanceChanged", json!([account, token, s(amount)])),
         Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
-        Event::PoolChanged { market, x, y, t, fx, fy } => ("poolChanged", json!([market, s(x), s(y), s(t), s(fx), s(fy)])),
+        Event::PoolChanged { market, x, y, t, fx, fy, time } => ("poolChanged", json!([market, s(x), s(y), s(t), s(fx), s(fy), time])),
         Event::LevelChanged { market, side, m, x, generation, r, s: shares, acc, open } => ("levelChanged", json!([market, side, m, x, generation, s(r), s(shares), s(acc), open])),
         Event::OrderChanged { account, order, market, side, m, x, generation, s: shares, acc0, taken, kind, open } => ("orderChanged", json!([account, s(order), market, side, m, x, generation, s(shares), s(acc0), s(taken), kind, open])),
         Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => ("traded", json!([market, side, s(base), s(quote), s(fee), s(pool_base), levels, time, s(seq)])),

@@ -222,7 +222,8 @@ pub struct Transfer {
 #[derive(Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Event {
     MarketCreated { market: u32, base: u32, quote: u32, fee_ppm: u32, share_token: u32, base_precision: u8, side_pool_of: u32 },
-    PoolChanged { market: u32, x: u64, y: u64, t: u64, fx: u64, fy: u64 },
+    /// `time`: the block's time, as `traded.time` of the same block (list (11)).
+    PoolChanged { market: u32, x: u64, y: u64, t: u64, fx: u64, fy: u64, time: u32 },
     LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
     OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
     /// `seq` = block number << 32 | the number of this trade in the block.
@@ -1376,7 +1377,8 @@ impl Run {
         out.extend(self.created.clone());
         for (id, m) in &self.m.markets {
             if before.markets.get(id).is_none_or(|b| (b.x, b.y, b.t, b.fx, b.fy) != (m.x, m.y, m.t, m.fx, m.fy)) {
-                out.push(Event::PoolChanged { market: *id, x: m.x, y: m.y, t: m.t, fx: m.fx, fy: m.fy });
+                let time = if self.f().has(Fault::PoolEventNoTime) { 0 } else { self.time };
+                out.push(Event::PoolChanged { market: *id, x: m.x, y: m.y, t: m.t, fx: m.fx, fy: m.fy, time });
             }
         }
         let level = |key: &LevelKey, g: u32, gen: &Gen, open: bool| {
