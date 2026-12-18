@@ -25,7 +25,7 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod history,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ history(last: 20) { seq time what market token amount incoming } }",
+    query = "{ history(last: 20) { seq time what market side token amount incoming avg { quote base } } }",
 }
 
 psio_pql_macros::pql_query! {

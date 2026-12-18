@@ -67,6 +67,15 @@ pub fn what_word(what: &str) -> &str {
     }
 }
 
+/// A line of the history: a trade is said by its side, as the page says it.
+fn traded_word(e: &HistoryRow) -> &str {
+    match (e.what.as_str(), e.avg, e.side.as_deref()) {
+        ("FILL", Some(_), Some("SELL")) => "Sold",
+        ("FILL", Some(_), Some(_)) => "Bought",
+        _ => what_word(&e.what),
+    }
+}
+
 // ------------------------------------------------------------------ numbers
 
 fn grouped(whole: &str) -> String {
@@ -263,9 +272,12 @@ pub struct HistoryRow {
     pub time: u32,
     pub what: String,
     pub market: Option<u32>,
+    pub side: Option<String>,
     pub token: u32,
     pub amount: u64,
     pub incoming: bool,
+    /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
+    pub avg: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -630,7 +642,7 @@ impl Model {
                 self.chosen = self.chosen.min(self.rows().saturating_sub(1));
             }),
             Slot::History => data!(history, item).map(|d| {
-                self.history = d.history.unwrap_or_default().into_iter().map(|e| HistoryRow { time: e.time, what: e.what, market: e.market, token: e.token, amount: e.amount, incoming: e.incoming }).collect();
+                self.history = d.history.unwrap_or_default().into_iter().map(|e| HistoryRow { time: e.time, what: e.what, market: e.market, side: e.side, token: e.token, amount: e.amount, incoming: e.incoming, avg: e.avg.map(|a| (a.quote, a.base)) }).collect();
                 self.history_known = true;
             }),
             Slot::Price => data!(price, item).map(|d| {
@@ -1060,13 +1072,17 @@ pub fn lines(model: &Model) -> Vec<String> {
                 out.push("  No history yet".into());
             }
             if !model.history.is_empty() {
-                out.push(format!("  {:<12} {:<16} {:<18} {:>20}", "Time", "What", "Market", "Amount"));
+                out.push(format!("  {:<12} {:<16} {:<18} {:>20} {:>14}", "Time", "What", "Market", "Amount", "Price"));
             }
             for e in &model.history {
                 let token = model.token(e.token);
-                let pair = e.market.and_then(|id| model.row(id)).map(|m| model.pair(m)).unwrap_or_default();
+                let market = e.market.and_then(|id| model.row(id));
+                let pair = market.map(|m| model.pair(m)).unwrap_or_default();
                 let signed = format!("{}{} {}", if e.incoming { "+" } else { "−" }, amount(e.amount, token.precision, 4), model.token_label(&token));
-                out.push(format!("  {:<12} {:<16} {:<18} {:>20}", short_stamp(e.time), what_word(&e.what), pair, signed));
+                // THE PERSON'S PRICE is the average of all the action traded, by the one text function: never
+                // the market's last price, never one level's. A line that is no trade has none.
+                let price = market.zip(e.avg).map(|(m, avg)| Px::of(m).text(avg)).unwrap_or_else(|| "—".into());
+                out.push(format!("  {:<12} {:<16} {:<18} {:>20} {:>14}", short_stamp(e.time), traded_word(e), pair, signed, price));
             }
         }
         Screen::Market | Screen::Order | Screen::Pool => match model.shown() {

@@ -359,6 +359,60 @@ fn the_permission_is_withdrawn_and_given_again_on_the_open_order_and_then_the_ro
     assert!(open.text().contains("No open orders"));
 }
 
+/// What the chain's own rules say a take did: base, quote, fee, levels.
+fn took(outcome: &ex_model::Outcome) -> (u64, u64, u64, u32) {
+    match &outcome.result {
+        ex_model::Answer::Take(t) => (t.base, t.quote, t.fee, t.levels),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_history_says_a_trade_in_one_line_at_the_average_she_paid_and_never_the_markets_last_price() {
+    let mut open = Open::new();
+    // Bob's sell orders above the pool's price (200.00): at 205.00, 210.00 and 215.00.
+    for (amount, hundredths) in [(5_000, 205), (5_000, 210), (500_000, 215)] {
+        open.host.act("bob", limit(1, 1, amount, hundredths, 100)).unwrap();
+    }
+    open.block();
+    // She buys 40 at any price: from the pool and through the three levels.
+    let (base, quote, _, levels) = took(&open.host.act("alice", take(1, 0, 400_000, 1_000, 1)).unwrap());
+    assert_eq!((base, levels), (400_000, 3));
+    // And has an order of her own placed: a line that is no trade.
+    open.host.act("alice", limit(1, 0, 2_000, 150, 100)).unwrap();
+    open.block();
+    open.press("4");
+    assert_eq!(open.model.screen, Screen::History);
+    let shown = lines(&open.model);
+    assert_eq!(cells(&shown[shown.iter().position(|l| l.contains("Time")).unwrap()]), ["Time", "What", "Market", "Amount", "Price"]);
+    // ONE line of the take, however many transfers it was.
+    let bought = shown.iter().filter(|l| l.contains("Bought")).collect::<Vec<_>>();
+    assert_eq!(bought.len(), 1, "{}", open.text());
+    assert!(!open.text().contains("Trade") && !open.text().contains("Paid") && !open.text().contains("Fee"), "{}", open.text());
+    // HER PRICE: the quote she paid for the base she got, of all of it (atoms of two places against four,
+    // rounded to the two places shown): the chain's own figures.
+    let hundredths = ((quote as u128 * 20_000 / base as u128) + 1) / 2;
+    let average = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    assert_eq!(cells(bought[0])[2..], ["Bought", "issuer.#1/issuer.#2", "+40", "issuer.#1", &average[..]], "{}", open.text());
+    // It is no level's price, and it is not the market's last price (the price the take reached).
+    assert!(hundredths > 205_00 && hundredths < 215_00 && hundredths != 210_00, "{average}");
+    let last = open.host.chain.model.markets[&1].last.unwrap();
+    let reached = ((((last.m as u128) * 20_000) >> (-(last.x as i32)) as u32) + 1) / 2;
+    assert!(reached >= 215_00, "the price reached is the last level's: {reached}");
+    open.keys("1 Enter");
+    assert!(open.line("Price ").starts_with(&format!("  Price {}.{:02} issuer.#2", reached / 100, reached % 100)), "{}", open.text());
+    // The order placed has no price of hers: nothing traded.
+    open.keys("Esc 4");
+    assert_eq!(cells(&open.line("Order placed")).last(), Some(&"—"), "{}", open.text());
+    // What she sells is said so, at what she got for it.
+    let (base, quote, _, _) = took(&open.host.act("alice", take(1, 1, 100_000, 1, 1_000)).unwrap());
+    open.block();
+    let hundredths = ((quote as u128 * 20_000 / base as u128) + 1) / 2;
+    let sold = cells(&open.line("Sold")).into_iter().map(String::from).collect::<Vec<_>>();
+    assert_eq!(sold[2..], ["Sold".to_string(), "issuer.#1/issuer.#2".into(), format!("+{}", model::amount(quote, 2, 4)), "issuer.#2".into(), format!("{}.{:02}", hundredths / 100, hundredths % 100)], "{}", open.text());
+    assert_eq!(lines(&open.model).iter().filter(|l| l.contains("Bought")).count(), 1);
+}
+
 #[test]
 fn balances_deposit_through_the_wallet_and_withdraw() {
     let mut open = Open::new();
@@ -392,7 +446,8 @@ fn balances_deposit_through_the_wallet_and_withdraw() {
     open.host.block_after(2);
     open.press("4");
     let said: Vec<String> = lines(&open.model).iter().filter(|l| l.contains("issuer.#1")).map(|l| cells(l)[2..].join(" ")).collect();
-    assert_eq!(said, ["Withdraw −0.5 issuer.#1", "Deposit +12.5 issuer.#1"], "{}", open.text());
+    // (Neither is a trade: no price.)
+    assert_eq!(said, ["Withdraw −0.5 issuer.#1 —", "Deposit +12.5 issuer.#1 —"], "{}", open.text());
 }
 
 #[test]
