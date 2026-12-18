@@ -18,18 +18,18 @@
 // atoms. `stage2` alone: the Stop order type, and every built part open.
 import type {
     Balance, Candle, Debt, Depth, Entry, ExHooks, Exit, Features, LendOrder, LendPreview, Level, Live, MarginQuote, Market, MarketId, MarketMargin,
-    MovePreview, Open, Order, OrderInput, Pair, ParsedPrice, PayBackQuote, Permission, Pocket, Pool, PoolEntry, PoolPoint, Position, PositionSide, Ppm, Price, Quantity,
+    MovePreview, Open, Order, OrderId, OrderInput, Pair, ParsedPrice, PayBackQuote, Permission, PlanInput, Pocket, Pool, PoolEntry, PoolPoint, Position, PositionSide, Ppm, Price, Quantity,
     Quote, RatePoint, Ratio, Receipt, Scheme, Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
-import { enter, fee as feeOf, poolEntry } from "./lib/pool";
+import { depthPoints, enter, fee as feeOf, poolEntry } from "./lib/pool";
 import { baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
 export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring";
 export type OpenPart = keyof Open;
 /** The parts of stage 2 this simulation has: one that is not here cannot be opened (the chain's `not built`). */
-export const BUILT: OpenPart[] = ["margin", "exit_queue", "borrow"];
+export const BUILT: OpenPart[] = ["margin", "exit_queue", "borrow", "lend"];
 export type DummyOptions = {
     show?: Show;
     /** The Stop order type; and, alone, every built part of stage 2 open in every market. */
@@ -90,6 +90,9 @@ const CLOSED: Open = { margin: false, borrow: false, lend: false, exit_queue: fa
 /** After a quiet gap the exit queue is paid for at most this many seconds of it (actions-2.md P: `exit_gap_cap`). */
 const EXIT_GAP_CAP = 600;
 const YEAR = 31_536_000n;
+/** Lending (STAGES-2.md D3, D23): the lend levels a side that count toward the earning threshold; the pool's part of the interest. */
+const EDGE_WALK_MAX = 32;
+const EQUITY_CUT_PPM = 250_000n;
 /** A position this far along the way to its line is "at risk" (the mock: within a twentieth of it). */
 const AT_RISK_PPM = 950_000;
 
@@ -281,8 +284,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const s = SPEC[mk], sell = side === "SELL"; // prettier-ignore
         const p = step(gridOf(s.price, s), sell ? away + 1 : -away), px = priceOf(p, s), left = base * (1 - filled); // prettier-ignore
         return {
-            id, market: mk, side, kind: lend && openOf(mk).lend ? "LEND" : "STANDARD", price: p, remaining: sell ? B(left * unit(s.base)) : B(left * px * unit(s.quote)),
-            claimable: sell ? B(base * filled * px * unit(s.quote)) : B(base * filled * unit(s.base)), expires, open: true, autoOn: true, due: false,
+            id, market: mk, side, kind: lend && openOf(mk).lend && show !== "position" && show !== "risk" ? "LEND" : "STANDARD", price: p, remaining: sell ? B(left * unit(s.base)) : B(left * px * unit(s.quote)),
+            claimable: sell ? B(base * filled * px * unit(s.quote)) : B(base * filled * unit(s.base)), expires: lend && openOf(mk).lend && show !== "position" && show !== "risk" ? null : expires, open: true, autoOn: true, due: false,
         }; // prettier-ignore
     }
     function addToLevel(mk: MarketId, side: Side, price: Price, amount: bigint, lendable: boolean) {
@@ -528,6 +531,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         let refused: string | null = null;
         if (borrow > 0n) {
             if (!openOf(m.id).borrow) refused = "borrowing not open";
+            else if (orders.some((o) => o.market === m.id && isLend(o))) refused = "lender cannot borrow";
             else if (!f.created) refused = "over the margin limit";
             else if ((m.lent[p] + owed[p]) * PPM > BigInt(PARAMS.debt_limit_ppm) * reserve) refused = "over the debt limit";
             else if (owed[p] * PPM < reserve * MIN_DEBT_PPM) refused = "debt too small";
@@ -551,9 +555,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         m.accrued_at = at;
         let any = false;
         for (const k of ["base", "quote"] as const) {
-            const rate = BigInt(rateNow(m, k)), more = (v: bigint) => (v * rate * dt + YEAR * PPM - 1n) / (YEAR * PPM); // prettier-ignore
+            const rate = BigInt(rateNow(m, k)), more = (v: bigint) => (v * rate * dt + YEAR * PPM - 1n) / (YEAR * PPM), debt = owedAll(m, k); // prettier-ignore
             m.lent[k] += more(m.lent[k]);
             if (a && a.owed[k] > 0n) { a.owed[k] += more(a.owed[k]); any = true; } // prettier-ignore
+            any = payLenders(m, k, owedAll(m, k) - debt, debt) || any;
         }
         return any;
     }
@@ -645,6 +650,174 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (!user || !m || !k) return 0n;
         return from === "SPOT" ? get(spot, token) : from === "WALLET" ? get(wallet, token) : (positionOf(market)?.free[k] ?? 0n);
     };
+
+    // ---- stage 2: lending (2e), in outline
+    /** A lend order's own figures, and what the person planned for the end of its notice (the plan is the client's: the service knows only `notice_ends`). */
+    type Lend = { interest: bigint; carry: bigint; paid: bigint; notice_ends: Time | null; plan: PlanInput | null; due: boolean };
+    const lends = new Map<OrderId, Lend>();
+    const lendOf = (o: Ord): Lend => {
+        let l = lends.get(o.id);
+        if (!l) lends.set(o.id, (l = { interest: 0n, carry: 0n, paid: 0n, notice_ends: null, plan: null, due: false }));
+        return l;
+    };
+    const isLend = (o: Ord): boolean => o.kind === "LEND" && openOf(o.market).lend;
+    const noticeOver = (o: Ord): boolean => { const n = lends.get(o.id)?.notice_ends ?? null; return n !== null && n <= now(); }; // prettier-ignore
+    /** All that is owed the pool of one of a market's tokens: everybody else's and the person's. */
+    const owedAll = (m: M, k: "base" | "quote"): bigint => (openOf(m.id).borrow ? m.lent[k] + (accts.get(m.id)?.owed[k] ?? 0n) : 0n);
+    /** The price at which the pool alone, trading along its curve from its own price, has given `r` of the token a side lends (sellers lend base, buyers quote). Null: it never does. */
+    const poolReach = (m: M, sell: boolean, r: bigint): Ratio | null => {
+        if (r <= 0n) return { quote: m.Y, base: m.X };
+        const rest = (sell ? m.X : m.Y) - r;
+        if (rest <= 0n) return null;
+        return sell ? { quote: m.X * m.Y, base: rest * rest } : { quote: rest * rest, base: m.X * m.Y };
+    };
+    /** `a` is not further from the market than `b`, on that side. */
+    const within = (sell: boolean, a: Ratio, b: Ratio): boolean => (sell ? compare(a, b) <= 0 : compare(a, b) >= 0);
+    /**
+     * THE EARNING THRESHOLD of one side (STAGES-2.md: the price at which committed depth equals total debt). Counted from
+     * the market outward: the lendable part of the levels, and what the pool would trade along its curve. Lend orders not
+     * further than it earn. Null: nothing is borrowed of what that side lends. The nearest 32 lend levels count (D3).
+     */
+    function threshold(m: M, side: Side): Ratio | null {
+        const sell = side === "SELL", need = owedAll(m, sell ? "base" : "quote"); // prettier-ignore
+        if (!openOf(m.id).lend || need <= 0n) return null;
+        let left = need, n = 0; // prettier-ignore
+        for (const l of sell ? m.asks : m.bids) {
+            if (l.lendable <= 0n) continue;
+            if (++n > EDGE_WALK_MAX) break;
+            const at = gridRatio(l.price), alone = poolReach(m, sell, left); // prettier-ignore
+            // (the pool's curve reaches what is left before this level does)
+            if (alone && compare(alone, at) !== 0 && within(sell, alone, at)) return alone;
+            left -= min(left, l.lendable);
+            const here = poolReach(m, sell, left);
+            if (here && within(sell, here, at)) return at;
+        }
+        return poolReach(m, sell, left);
+    }
+    const earns = (o: Ord): boolean => {
+        if (!isLend(o) || noticeOver(o)) return false;
+        const t = threshold(M_(o.market), o.side);
+        return !!t && within(o.side === "SELL", gridRatio(o.price), t);
+    };
+    /**
+     * FREE TO LEAVE (L2, in outline): an order that backs nothing: nothing is borrowed of what it lends, it is beyond the
+     * earning threshold, or its notice is over. (The service's test is the weakest position's line with the order taken out.)
+     */
+    const freeNow = (o: Ord): boolean => !earns(o);
+    /** Lenders' interest (D23, in outline): of what a clock step charged on a token's debt a quarter is the pool's; of the rest an earning lend order gets the part of the debt it stands for. */
+    function payLenders(m: M, k: "base" | "quote", charged: bigint, debt: bigint): boolean {
+        if (!openOf(m.id).lend || charged <= 0n || debt <= 0n) return false;
+        let any = false;
+        for (const o of orders) {
+            if (o.market !== m.id || (o.side === "SELL") !== (k === "base") || !earns(o)) continue;
+            // (in millionths of a unit: what a step leaves over is carried to the next)
+            const l = lendOf(o), part = (charged * (PPM - EQUITY_CUT_PPM) * min(o.remaining, debt)) / debt + l.carry; // prettier-ignore
+            l.carry = part % PPM;
+            if (part < PPM) continue;
+            l.interest += part / PPM;
+            any = true;
+        }
+        return any;
+    }
+    /** A lend order's interest is paid with its proceeds (7L): in the token it offers, one line of the history. */
+    function payInterest(o: Ord) {
+        const l = lends.get(o.id);
+        if (!l || l.interest <= 0n) return;
+        add(spot, offers(o), l.interest);
+        log("INTEREST", { market: o.market, side: o.side, order: o.id, token: offers(o), amount: l.interest, incoming: true });
+        l.paid += l.interest;
+        l.interest = 0n;
+    }
+    const lendRow = (o: Ord): LendOrder => {
+        const l = lends.get(o.id), noticed = !!l && l.notice_ends !== null; // prettier-ignore
+        return {
+            ...publicOrder(o), lendable: isLend(o), earning: earns(o), interest: l?.interest ?? 0n, interest_paid: l?.paid ?? 0n,
+            notice_ends: l?.notice_ends ?? null, plan: noticed ? (l.plan?.kind ?? null) : null, plan_limit: noticed ? (l.plan?.limit ?? null) : null, plan_amount: noticed ? (l.plan?.amount ?? null) : null,
+            plan_auto: !noticed || !l.plan ? "NONE" : l.due ? "DUE" : l.plan.kind === "LEAVE" && l.plan.auto ? "ARMED" : "ASK", free: freeNow(o),
+        }; // prettier-ignore
+    };
+    type LendPlan = { pv: LendPreview; g: Price | null; offered: bigint };
+    /**
+     * A lend order at (side, limit, amount of base), new or an edit of `order`: whether it would earn there; rule 6L's
+     * checks; and for an edit whether it is free (rule 17): toward the market (not further from the pool's price, and
+     * not smaller) always, otherwise as the order is.
+     */
+    function lendPlan(market: MarketId, side: Side, limit: Ratio, amount: Quantity, order: OrderId | null): LendPlan {
+        const m = markets.get(market), o = order === null ? null : (orders.find((x) => x.id === order) ?? null); // prettier-ignore
+        const pv: LendPreview = { earning: false, threshold: null, free: true, notice_ends: null, refused: null };
+        const no = (refused: string): LendPlan => ({ pv: { ...pv, refused }, g: null, offered: 0n });
+        if (!m) return no("no market");
+        if (!openOf(market).lend) return no("lending not open");
+        if (order !== null && (!o || o.market !== market || o.side !== side)) return no("no order");
+        if (o && !isLend(o)) return no("not lendable");
+        const g = limit.quote > 0n && limit.base > 0n ? restsAt(limit, side) : null;
+        if (!g) return no("bad price");
+        const buy = side === "BUY", at = gridRatio(g), offered = buy ? quoteCeil(amount, g) : amount, a = accts.get(market); // prettier-ignore
+        const P: Ratio = { quote: m.Y, base: m.X }, top = (buy ? m.asks : m.bids)[0], best = top ? gridRatio(top.price) : null; // prettier-ignore
+        pv.threshold = threshold(m, side);
+        pv.earning = !!pv.threshold && within(!buy, at, pv.threshold);
+        if (o) {
+            const toward = within(!buy, at, gridRatio(o.price)) && amount >= (buy ? baseFloor(o.remaining, g) : o.remaining);
+            pv.free = toward || freeNow(o);
+            if (!pv.free) pv.notice_ends = lends.get(o.id)?.notice_ends ?? now() + PARAMS.notice_secs;
+        }
+        const crosses = buy ? (!!best && compare(best, at) <= 0) || compare(P, at) < 0 : (!!best && compare(best, at) >= 0) || compare(P, at) > 0;
+        const refused =
+            amount <= 0n ? "zero amount"
+            : tooSmall(amount, g, tok(m.base).precision) ? "order too small"
+            : user && a && (a.owed.base > 0n || a.owed.quote > 0n) ? "borrower cannot lend"
+            : offered * PPM < (buy ? m.Y : m.X) * MIN_LEND_PPM ? "lend too small"
+            : crosses ? "would cross"
+            : user && get(spot, buy ? m.quote : m.base) + (o ? o.remaining : 0n) < offered ? "insufficient funds"
+            : null; // prettier-ignore
+        return { pv: { ...pv, refused }, g, offered };
+    }
+    /** Rule 17: a cancel and a placing in one action. What the order earned and collected is paid; it is a new order (a new id), with no notice. One line of the history. */
+    function moveLend(o: Ord, g: Price, offered: bigint) {
+        collect(o);
+        addToLevel(o.market, o.side, o.price, -o.remaining, true);
+        add(spot, offers(o), o.remaining - offered);
+        const paid = lends.get(o.id)?.paid ?? 0n;
+        lends.delete(o.id);
+        Object.assign(o, { id: nextOrder++, price: g, remaining: offered, claimable: 0n });
+        lends.set(o.id, { interest: 0n, carry: 0n, paid, notice_ends: null, plan: null, due: false });
+        addToLevel(o.market, o.side, g, offered, true);
+        log("PLACE", { market: o.market, side: o.side, price: g, order: o.id, token: offers(o), amount: offered, incoming: false, base: o.side === "SELL" ? offered : null, quote: o.side === "SELL" ? null : offered });
+    }
+    /**
+     * A NOTICE'S END is acted on by the client, as an expiry is (plugin-2.schema, NOTICE PLANS): a plan to LEAVE with its
+     * permission sends the cancel; anything else is DUE and the view asks. Called from `tick`, the page's one wake-up.
+     */
+    function noticeDue(): boolean {
+        let any = false, sent = false; // prettier-ignore
+        for (const o of [...orders]) {
+            const l = lends.get(o.id);
+            if (!l || l.notice_ends === null || l.notice_ends > now() || l.due) continue;
+            if (l.plan?.kind === "LEAVE" && l.plan.auto) { removeOrder(o); sent = true; } // prettier-ignore
+            else l.due = true;
+            any = true;
+        }
+        if (sent) block++;
+        if (any) changed("BOOK", "BALANCES", "ORDERS", "HISTORY", "STAMP", "MARKETS");
+        return any;
+    }
+    /** The depth chart's picture out to `span` each side of the pool's price: stage 1's series, and the lendable part of the orders. */
+    function depthOf(market: MarketId, span: Ppm): Depth {
+        const m = markets.get(market);
+        if (!m || !openOf(market).lend || m.X <= 0n) return { bids: [], asks: [], threshold_bid: null, threshold_ask: null, mine: [] };
+        const P: Ratio = { quote: m.Y, base: m.X }, points = depthPoints({ base: m.X, quote: m.Y }, m.bids, m.asks, span); // prettier-ignore
+        const side = (sell: boolean) => {
+            const levels = sell ? m.asks : m.bids, own = points.filter((q) => (compare(gridRatio(q.price), P) > 0) === sell); // prettier-ignore
+            let i = 0, lendable = 0n; // prettier-ignore
+            return (sell ? own : own.reverse()).map((q) => {
+                const price = gridRatio(q.price);
+                for (; i < levels.length && within(sell, gridRatio(levels[i].price), price); i++) lendable += sell ? levels[i].lendable : baseFloor(levels[i].lendable, levels[i].price);
+                return { price, pool: q.pool, orders: q.orders, lendable };
+            });
+        };
+        const s = BigInt(span), inSpan = (p: Price) => compare(gridRatio(p), { quote: P.quote * (PPM + s), base: P.base * PPM }) <= 0 && (s >= PPM || compare(gridRatio(p), { quote: P.quote * (PPM - s), base: P.base * PPM }) >= 0); // prettier-ignore
+        return { bids: side(false), asks: side(true), threshold_bid: threshold(m, "BUY"), threshold_ask: threshold(m, "SELL"), mine: user ? orders.filter((o) => o.market === market && isLend(o) && inSpan(o.price)).map((o) => o.price) : [] };
+    }
 
     // -------------------------------------------------------- live queries
     const subs = new Set<{ parts: Part[]; run: () => void }>();
@@ -790,8 +963,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         } else {
             if (order.expires !== null && order.expires <= now()) refuse("expired");
             if (order.amount > 0n && tooSmall(order.amount, g, bp)) refuse("order too small");
+            // rule 6L: a lend order is spot only, it only waits, and all of it is lendable
+            if (order.kind === "LEND" && openOf(m.id).lend) {
+                const a = accts.get(m.id), offered = buy ? quoteCeil(order.amount, g) : order.amount; // prettier-ignore
+                if (user && a && (a.owed.base > 0n || a.owed.quote > 0n)) refuse("borrower cannot lend");
+                else if (order.amount > 0n && offered * PPM < (buy ? m.Y : m.X) * MIN_LEND_PPM) refuse("lend too small");
+            }
             const at = gridRatio(g), P = { quote: pool.quote, base: pool.base }; // prettier-ignore
-            if (order.kind === "POST_ONLY") {
+            if (order.kind === "POST_ONLY" || order.kind === "LEND") {
                 const top = book[0] ? gridRatio(book[0].price) : null;
                 const crosses = buy ? (!!top && compare(top, at) <= 0) || compare(P, at) < 0 : (!!top && compare(top, at) >= 0) || compare(P, at) > 0;
                 if (crosses) refuse("would cross");
@@ -881,6 +1060,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null, price: rest ? g : null, legs: q.levels + 2 + (rest ? 1 : 0) });
     }
     function collect(o: Ord) {
+        payInterest(o);
         if (o.claimable <= 0n) return;
         add(spot, receives(o), o.claimable);
         log("CLAIM", { market: o.market, side: o.side, price: o.price, order: o.id, token: receives(o), amount: o.claimable, incoming: true });
@@ -891,6 +1071,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const token = offers(o), back = o.remaining; // prettier-ignore
         orders = orders.filter((x) => x !== o);
         collect(o);
+        lends.delete(o.id);
         if (back > 0n) {
             addToLevel(o.market, o.side, o.price, -back, o.kind === "LEND");
             add(spot, token, back);
@@ -906,7 +1087,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         let any = false, sent = false; // prettier-ignore
         for (const o of [...orders]) {
             if (o.expires === null || o.expires > now()) continue;
-            if (!o.autoOn) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
+            // (an order that is lent leaves by notice: at its time the person is asked)
+            if (!o.autoOn || !freeNow(o)) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
             removeOrder(o);
             any = sent = true;
         }
@@ -957,14 +1139,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || inMargin(id, "held") > 0n || get(wallet, id) > 0n || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
         return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({
             token: tok(id), wallet: get(wallet, id), spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id),
-            margin: inMargin(id, "held"), borrowed: inMargin(id, "owed"), interest: 0n, exit_claimable: toClaim(id),
+            margin: inMargin(id, "held"), borrowed: inMargin(id, "owed"), interest: orders.reduce((s, o) => s + (offers(o) === id ? (lends.get(o.id)?.interest ?? 0n) : 0n), 0n), exit_claimable: toClaim(id),
         })); // prettier-ignore
     };
     const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK" });
     /** A page of markets by id: at most 100, after the cursor (the id of the last of the page before). */
     const page = (all: M[], first: number, after: string | null): M[] => all.sort((a, b) => a.id - b.id).filter((m) => after === null || m.id > Number(after)).slice(0, Math.max(0, Math.min(first, 100)));
-    const refusedAs = (text: string): Promise<Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: text, ask: null });
     const MOVED: Part[] = ["BALANCES", "POSITIONS"];
+    /** What a picture of lending follows: the orders, the book and the pool, what is borrowed, what is open. */
+    const LENT: Part[] = ["ORDERS", "BOOK", "POOL", "POSITIONS", "RATE", "OPEN", "SESSION"];
     /** The market's stage 2 side: what is open, its parameters, each token's borrowing, the reference price and its band. */
     function marginOf(id: MarketId): MarketMargin | null {
         const m = markets.get(id);
@@ -975,7 +1158,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const borrowed = o.borrow ? m.lent[k] + (accts.get(id)?.owed[k] ?? 0n) : 0n, used = reserve > 0n ? Number((borrowed * PPM) / reserve) : 0; // prettier-ignore
             return {
                 token: tok(k === "base" ? m.base : m.quote), borrowed, pool: reserve, utilisation_ppm: used, target_ppm: PARAMS.util_target_ppm, limit: (reserve * BigInt(PARAMS.debt_limit_ppm)) / PPM,
-                rate_ppm: rateNow(m, k), next_step: t - (t % PARAMS.rate_period) + PARAMS.rate_period, climbing: used > PARAMS.util_target_ppm, earning_threshold: null, earning_to: null,
+                rate_ppm: rateNow(m, k), next_step: t - (t % PARAMS.rate_period) + PARAMS.rate_period, climbing: used > PARAMS.util_target_ppm, earning_threshold: threshold(m, k === "base" ? "SELL" : "BUY"), earning_to: earningTo(m, k === "base" ? "SELL" : "BUY"),
                 minimum_borrow: (reserve * MIN_DEBT_PPM + PPM - 1n) / PPM, minimum_lend: (reserve * MIN_LEND_PPM + PPM - 1n) / PPM,
             }; // prettier-ignore
         };
@@ -985,6 +1168,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             clock: { reference: { quote: m.Y, base: m.X }, band_low: o.margin ? { quote: m.Y * (PPM - speed), base: m.X * PPM } : null, band_high: o.margin ? { quote: m.Y * (PPM + speed), base: m.X * PPM } : null, time: t },
             leaving: o.exit_queue ? (m.queue.mine?.waiting ?? 0n) + m.queue.others : 0n, leaving_per_day: (m.T * BigInt(PARAMS.exit_rate_ppm)) / PPM,
         }; // prettier-ignore
+    }
+
+    /** The furthest lend level of a side that earns now. */
+    function earningTo(m: M, side: Side): Price | null {
+        const t = threshold(m, side), sell = side === "SELL"; // prettier-ignore
+        let far: Price | null = null;
+        for (const l of sell ? m.asks : m.bids) if (t && l.lendable > 0n && within(sell, gridRatio(l.price), t)) far = l.price;
+        return far;
     }
 
     const approved = new Set<TokenId>();
@@ -1104,18 +1295,20 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         cancel: (id) => send(delay ? 600 : 0, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
+            // (7L: a lend order that backs what is borrowed leaves by notice)
+            if (!freeNow(o)) return "notice needed";
             removeOrder(o);
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         cancel_all: (market) => send(delay ? 600 : 0, () => {
             if (!markets.has(market)) return "no market";
-            const mineHere = orders.filter((o) => o.market === market).slice(0, 32);
+            const mineHere = orders.filter((o) => o.market === market && freeNow(o)).slice(0, 32);
             if (!mineHere.length) return "nothing done";
             for (const o of mineHere) removeOrder(o);
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         claim: (id) => send(delay, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
-            if (o.claimable <= 0n) return "nothing done";
+            if (o.claimable + (lends.get(o.id)?.interest ?? 0n) <= 0n) return "nothing done";
             collect(o);
             if (o.remaining <= 0n) orders = orders.filter((x) => x !== o);
         }, "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
@@ -1136,7 +1329,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!s || (s.state !== "ARMED" && s.state !== "ASK")) return "no order";
             s.state = "CANCELLED";
         }, "STOPS"), // prettier-ignore
-        tick: () => Promise.resolve(expireDue()),
+        tick: () => Promise.resolve([expireDue(), noticeDue()].some(Boolean)),
         enter_pool: (market, base, quote, atLeast) => send(delay, () => {
             const m = markets.get(market);
             if (!m) return "no market";
@@ -1293,13 +1486,32 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }, ...ALL), // prettier-ignore
         // (nobody else's position is in this picture, and the person's own is covered by the clock step that finds it outside)
         cover: (market) => send(delay, () => (!markets.has(market) ? "no market" : !openOf(market).borrow ? "not open" : "nothing to cover")),
-        // ---- parts not built here yet: they are closed, and answer as closed parts do
-        depth: () => open<Depth>([], () => ({ bids: [], asks: [], threshold_bid: null, threshold_ask: null, mine: [] })),
-        lending: () => open<LendOrder[]>([], () => []),
-        lend_preview: () => open<LendPreview>([], () => ({ earning: false, threshold: null, free: true, notice_ends: null, refused: "lending not open" })),
-        move_lending_order: () => refusedAs("lending not open"),
-        give_notice: () => refusedAs("lending not open"),
-        set_notice_plan: () => refusedAs("lending not open"),
+        // ---- lending: lend orders, the earning threshold, notice
+        depth: (market, span) => open<Depth>(LENT, () => depthOf(market, span)),
+        lending: (market) => open<LendOrder[]>(LENT, () => (user ? orders.filter((o) => isLend(o) && (market === null || o.market === market)).slice(0, MAX_ORDERS).map(lendRow) : [])),
+        lend_preview: (market, side, limit, amount, order) => open<LendPreview>(LENT, () => lendPlan(market, side, limit, amount, order).pv),
+        move_lending_order: (id, limit, amount) => send(delay, () => {
+            const o = orders.find((x) => x.id === id);
+            if (!o) return "no order";
+            const p = lendPlan(o.market, o.side, limit, amount, id);
+            if (p.pv.refused || !p.g) return p.pv.refused ?? "bad price";
+            if (!p.pv.free) return "notice needed";
+            moveLend(o, p.g, p.offered);
+        }, ...ALL), // prettier-ignore
+        give_notice: (id, then) => send(delay, () => {
+            const o = orders.find((x) => x.id === id);
+            if (!o) return "no order";
+            if (!isLend(o)) return "not lendable";
+            if (lendOf(o).notice_ends !== null) return "notice given";
+            if (freeNow(o)) return "not needed";
+            Object.assign(lendOf(o), { notice_ends: now() + PARAMS.notice_secs, plan: { ...then }, due: false });
+        }, "ORDERS"), // prettier-ignore
+        set_notice_plan: (id, then) => send(0, () => {
+            const o = orders.find((x) => x.id === id), l = o && lends.get(o.id); // prettier-ignore
+            if (!o) return "no order";
+            if (!l || l.notice_ends === null) return "no notice";
+            Object.assign(l, { plan: then ? { ...then } : null, due: false });
+        }, "ORDERS"), // prettier-ignore
     };
     return hooks;
 }

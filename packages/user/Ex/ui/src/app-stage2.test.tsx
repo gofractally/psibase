@@ -6,7 +6,7 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Position } from "./hooks";
+import type { LendOrder, Position } from "./hooks";
 import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { parseAmount } from "./lib/num";
@@ -59,6 +59,14 @@ const type = async (selector: string, text: string) => {
     });
 };
 const tab = (name: string) => press(`#atabs [data-atab="${name}"]`);
+/** A choice in a drop-down. */
+const choose = async (selector: string, value: string) => {
+    const el = $<HTMLSelectElement>(selector)!;
+    await act(async () => {
+        el.value = value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+};
 const cells = (token: number) => all(`#acct tr[data-token="${token}"] td`).map((e) => e.textContent);
 const BTC = 3, USD = 2, ETH = 4; // prettier-ignore
 
@@ -476,5 +484,246 @@ describe("stage 2c + 2d: borrowing", () => {
         expect(texts("#rtok button")).toEqual(["USD", "BTC"]);
         await press("#rtok button:nth-child(2)");
         expect(read.mock.calls).toEqual([[1, USD, 3600, 300, null], [1, BTC, 3600, 300, null]]); // prettier-ignore
+    });
+});
+
+describe("stage 2e: lending", () => {
+    const OPEN = "clock=still&open=margin,exit_queue,borrow,lend";
+    const row = (id: number) => `#acct tr[data-lend="${id}"]`;
+    /** The rows of the Lending table: the order, whether it earns, what it can do. */
+    const rows = () => all("#acct tbody tr").map((r) => [r.getAttribute("data-lend"), r.querySelector("[data-earning]")?.textContent, [...r.querySelectorAll("td.act button:not(.show-n)")].map((b) => b.textContent)]);
+    const usd = (r: { quote: bigint; base: bigint }) => (Number(r.quote) / Number(r.base)) * 1e4;
+
+    it("closed: no Lend in the form or under its (i), no Lending tab, no chip, and the depth chart's zooms are stage 1's", async () => {
+        await page("clock=still&open=margin,exit_queue,borrow&view=depth");
+        expect(all("#kind option").map((o) => o.textContent)).toEqual(["Standard", "Post only"]);
+        await press("#kindinfo");
+        expect([$('[data-atab="lending"]'), $("#lendchip"), $("#kindpop-lend"), $("#kindpop") !== null]).toEqual([null, null, null, true]);
+        expect(texts("#zooms button")).toEqual(["0.5%", "1%", "2%", "5%", "10%", "All"]);
+        await type("#price", "63900");
+        await type("#amount", "0.05");
+        expect($("#lendchip")).toBeNull();
+    });
+    it("closed: the page asks nothing of lending", async () => {
+        const spies: { mock: { calls: unknown[][] } }[] = [];
+        await page("clock=still&open=margin,exit_queue,borrow&view=depth&atab=lending", (h) => void spies.push(vi.spyOn(h, "lending"), vi.spyOn(h, "depth"), vi.spyOn(h, "lend_preview")));
+        await type("#price", "63900");
+        await type("#amount", "0.05");
+        expect(spies.map((s) => s.mock.calls.length)).toEqual([0, 0, 0]);
+        // (and the tab asked for in the address is not there: Open orders shows)
+        expect($('#atabs [aria-pressed="true"]')?.getAttribute("data-atab")).toBe("orders");
+    });
+    it("open, in Spot: Lend is one of the form's order kinds, with its line under (i); a Lend order has no time of its own; the chip says whether it would earn at its price; it is sent as kind LEND with no time", async () => {
+        await page(OPEN);
+        expect(all("#kind option").map((o) => o.textContent)).toEqual(["Standard", "Post only", "Lend"]);
+        await press("#kindinfo");
+        expect($("#kindpop-lend")?.textContent).toBe("LendWhat waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.");
+        await choose("#expires", "86400");
+        expect([$("#lendchip"), $("#f-exp") !== null, $("#exp-does") !== null]).toEqual([null, true, true]);
+        await choose("#kind", "LEND");
+        expect([$("#f-exp"), $("#exp-does")]).toEqual([null, null]);
+        await type("#price", "63900");
+        expect([$("#lendchip")?.textContent, $("#lendchip [data-earning]")?.getAttribute("data-earning")]).toEqual(["● Earning", "true"]);
+        await type("#amount", "0.05");
+        expect($("#lendchip")?.textContent).toBe("● Earning");
+        await type("#price", "62000");
+        expect([$("#lendchip")?.textContent, $("#lendchip .tag")?.className]).toEqual(["▲ Not earning at this price", "tag warn"]);
+        // a price that would trade: no chip, and the order is refused in the form and not sent
+        const placed = vi.spyOn(hooks, "place_limit");
+        await type("#price", "64500");
+        expect($("#lendchip")).toBeNull();
+        await press("#go", 50);
+        expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["This price would trade now", 0]);
+        // under a thousandth of the pool's USD
+        await type("#price", "63900");
+        await type("#amount", "0.04");
+        await press("#go", 50);
+        expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["Too little to lend", 0]);
+        await type("#amount", "0.05");
+        await press("#go", 1000);
+        expect(placed.mock.calls.map(([o]) => [o.kind, o.mode, o.expires, o.amount])).toEqual([["LEND", "SPOT", null, 5_000_000n]]);
+        // in Margin there is no kind to choose, and a lender's order that would borrow is refused in a person's words
+        await press("#modes button:nth-child(2)");
+        expect([$("#kind"), $("#lendchip")]).toEqual([null, null]);
+        await type("#price", "64400");
+        await type("#amount", "0.2");
+        await press("#go", 50);
+        expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["An account that lends here cannot borrow here", 1]);
+    });
+    it("lending closed while the page looks: a form set to Lend is a Standard order again, with its time and no chip, and nothing more is asked", async () => {
+        await page(OPEN);
+        await choose("#kind", "LEND");
+        await type("#price", "63900");
+        await type("#amount", "0.05");
+        expect($("#lendchip")?.textContent).toBe("● Earning");
+        const asked = vi.spyOn(hooks, "lend_preview"), placed = vi.spyOn(hooks, "place_limit"); // prettier-ignore
+        await act(async () => hooks.set_open(1, ["margin", "exit_queue", "borrow"]));
+        expect([$<HTMLSelectElement>("#kind")?.value, $("#lendchip"), $("#f-exp") !== null, $('[data-atab="lending"]')]).toEqual(["STANDARD", null, true, null]);
+        await press("#go", 1000);
+        expect(placed.mock.calls.map(([o]) => o.kind)).toEqual(["STANDARD"]);
+        expect(asked.mock.calls.length).toBe(0);
+    });
+    it("a borrower's Lend order is refused in the form, in a person's words, and not sent", async () => {
+        await page(OPEN + "&show=position");
+        await choose("#kind", "LEND");
+        await type("#price", "63900");
+        await type("#amount", "0.05");
+        const placed = vi.spyOn(hooks, "place_limit");
+        await press("#go", 50);
+        expect([$("#msg")?.textContent, placed.mock.calls.length]).toEqual(["An account that borrows here cannot lend here", 0]);
+    });
+    it("the Lending tab: each order says whether it earns; one that earns gives notice, one that does not is cancelled at once; Give notice sends the notice with a plan to leave, and the row says what is left of it", async () => {
+        await page(OPEN + "&atab=lending");
+        expect(texts("#atabs button")).toEqual(["Open orders", "Positions", "Balances", "Lending", "History", "Pool"]);
+        expect(rows()).toEqual([["9101", "● Earning", ["Edit", "Give notice"]], ["9102", "○ Not earning", ["Edit", "Cancel"]]]); // prettier-ignore
+        expect(all(`${row(9101)} td`).slice(1, 4).map((e) => e.textContent)).toEqual(["63,828.13+0 USD", "3,191.4063 USD", "0 USD"]);
+        const noticed = vi.spyOn(hooks, "give_notice"), cancelled = vi.spyOn(hooks, "cancel"); // prettier-ignore
+        await press('[data-notice="9101"]', 400);
+        expect(noticed.mock.calls).toEqual([[9101n, { kind: "LEAVE", limit: null, amount: null, auto: true }]]);
+        expect([$("#toast")?.textContent, $(`${row(9101)} [data-leaves]`)?.textContent]).toEqual(["Notice given", "Leaves in 24:00while this app is open on one of your devices"]);
+        expect(rows()[0][2]).toEqual([]);
+        // the clock moves on: what is left is drawn from the notice's end and the clock
+        hooks.advance(3_600 + 90);
+        await tab("balances");
+        await tab("lending");
+        expect($(`${row(9101)} [data-leaves]`)?.textContent).toMatch(/^Leaves in 22:58/);
+        // the one that does not earn is cancelled at once
+        await press('[data-lcancel="9102"]', 800);
+        expect(cancelled.mock.calls).toEqual([[9102n]]);
+        expect([$("#toast")?.textContent, rows().map((r) => r[0])]).toEqual(["Order cancelled", ["9101"]]);
+        // at the notice's end the plugin's cancel has gone: the order is not there
+        hooks.advance(86_400);
+        await act(async () => void (await hooks.tick()));
+        expect($("#acct .empty")?.textContent).toBe("No lending orders");
+    });
+    it("what is left of a notice counts down by itself, a minute at a time, with nothing read for it", async () => {
+        // (the clock runs here, and the market stands still; the toast has gone before the count: nothing else draws the page again)
+        await page("open=margin,exit_queue,borrow,lend&atab=lending");
+        await press('[data-notice="9101"]', 2_600);
+        expect($("#toast")).toBeNull();
+        const read = vi.spyOn(hooks, "lending");
+        // 61 seconds are left
+        hooks.advance(Number($(`${row(9101)} [data-leaves]`)!.getAttribute("data-leaves")) - hooks.now() - 61);
+        await tab("balances");
+        await tab("lending");
+        expect($(`${row(9101)} [data-leaves]`)?.textContent).toMatch(/^Leaves in 00:01/);
+        const calls = read.mock.calls.length;
+        await act(async () => void (await new Promise((r) => setTimeout(r, 4_300))));
+        expect($(`${row(9101)} [data-leaves]`)?.textContent).toMatch(/^Leaves in 00:00/);
+        expect(read.mock.calls.length).toBe(calls);
+    }, 15_000);
+    it("the page's one wake-up covers a notice's end: the plugin is called once the earliest notice has ended, and not before", async () => {
+        let ticks = 0;
+        await page("open=margin,exit_queue,borrow,lend&atab=lending", (h) => {
+            const ends = h.now() + 2;
+            const given: LendOrder = {
+                id: 9101n, market: 1, side: "BUY", kind: "LEND", price: { m: 817, x: -7 }, remaining: 31_914_063n, claimable: 0n, open: true, expires: null, auto: "NONE",
+                lendable: true, earning: true, interest: 0n, interest_paid: 0n, notice_ends: ends, plan: "LEAVE", plan_limit: null, plan_amount: null, plan_auto: "ARMED", free: false,
+            }; // prettier-ignore
+            // (with it: one whose notice is over and was asked about already, and one that ends an hour later)
+            const over: LendOrder = { ...given, id: 9102n, notice_ends: h.now() - 5, plan_auto: "DUE", earning: false, free: true };
+            const later: LendOrder = { ...given, id: 9103n, notice_ends: ends + 3_600 };
+            vi.spyOn(h, "lending").mockImplementation(() => (handler) => (handler([over, given, later]), () => {}));
+            vi.spyOn(h, "tick").mockImplementation(async () => (ticks++, false));
+        });
+        // (one call when the page opens, as in stage 1)
+        expect(ticks).toBe(1);
+        await act(async () => void (await new Promise((r) => setTimeout(r, 1_000))));
+        expect(ticks).toBe(1);
+        await act(async () => void (await new Promise((r) => setTimeout(r, 2_000))));
+        expect(ticks).toBe(2);
+    });
+    it("Edit: away from the market, while the order earns, the button reads Give notice and the sheet says when the notice ends; the notice is sent with the plan to move, and the row says Moves", async () => {
+        await page(OPEN + "&atab=lending");
+        const moved = vi.spyOn(hooks, "move_lending_order"), noticed = vi.spyOn(hooks, "give_notice"); // prettier-ignore
+        await press('[data-edit="9101"]');
+        expect([$("#dlg h3")?.textContent, $<HTMLInputElement>("#e-price")?.value, $<HTMLInputElement>("#e-amt")?.value, $<HTMLButtonElement>("#ok")?.disabled, $("#ok")?.textContent]).toEqual(["Edit BTC/USD", "63828.13", "3191.4063", true, "Move"]);
+        expect([$("#e-chip"), $("#e-r-ends")]).toEqual([null, null]);
+        await type("#e-price", "63500");
+        expect([$("#ok")?.textContent, $<HTMLButtonElement>("#ok")?.disabled, $("#e-chip")?.textContent, $("#e-ends")?.textContent]).toEqual(["Give notice", false, "● Earning", "12-18 14:30"]);
+        await submit();
+        expect(moved.mock.calls.length).toBe(0);
+        const [id, plan] = noticed.mock.calls[0];
+        // the amount is what its 3,191.4063 USD buy at the new price, 63,437.50
+        expect([id, plan.kind, plan.auto, usd(plan.limit!).toFixed(2), plan.amount]).toEqual([9101n, "MOVE", false, "63500.00", 5_030_788n]);
+        expect([$("#toast")?.textContent, $("#dlg"), $(`${row(9101)} [data-leaves]`)?.textContent]).toEqual(["Notice given", null, "Moves in 24:00"]);
+    });
+    it("Edit: toward the market the order is moved at once, whatever it earns; a move that would trade is refused in the sheet and nothing is sent", async () => {
+        await page(OPEN + "&atab=lending");
+        const moved = vi.spyOn(hooks, "move_lending_order"), noticed = vi.spyOn(hooks, "give_notice"); // prettier-ignore
+        await press('[data-edit="9101"]');
+        await type("#e-price", "64500");
+        await submit(50);
+        expect([$("#dmsg")?.textContent, $("#e-chip"), moved.mock.calls.length + noticed.mock.calls.length]).toEqual(["This price would trade now", null, 0]);
+        await type("#e-price", "63910");
+        expect([$("#ok")?.textContent, $("#e-r-ends"), $("#e-chip")?.textContent]).toEqual(["Move", null, "● Earning"]);
+        await submit();
+        // 3,191.4063 USD at 63,906.25
+        expect(moved.mock.calls.map(([id, limit, amount]) => [id, usd(limit).toFixed(2), amount])).toEqual([[9101n, "63910.00", 4_993_887n]]);
+        expect(noticed.mock.calls.length).toBe(0);
+        expect([$("#toast")?.textContent, $("#dlg"), $(row(9101))]).toEqual(["Moved", null, null]);
+        expect(all("#acct tbody tr").map((r) => r.children[1].textContent?.slice(0, 9))).toEqual(["63,906.25", "62,812.50"]);
+        // the far order does not earn: away from the market too it moves at once, and the sheet says it would not earn there
+        await press('[data-edit="9102"]');
+        await type("#e-price", "62000");
+        expect([$("#ok")?.textContent, $("#e-chip")?.textContent]).toEqual(["Move", "▲ Not earning at this price"]);
+    });
+    it("a notice over with nothing sent: the row asks; a plan to move sends that move, a plan to leave the cancel", async () => {
+        await page(OPEN + "&atab=lending");
+        // (63,500 USD a BTC, in atoms of each)
+        const limit = { quote: 635n, base: 100n };
+        await act(async () => void (await hooks.give_notice(9101n, { kind: "MOVE", limit, amount: 5_030_788n, auto: false })));
+        hooks.advance(86_400);
+        await act(async () => void (await hooks.tick()));
+        expect(rows()[0]).toEqual(["9101", "○ Not earning", ["Notice over: move now?", "Edit"]]);
+        const moved = vi.spyOn(hooks, "move_lending_order"), cancelled = vi.spyOn(hooks, "cancel"); // prettier-ignore
+        await press('[data-movenow="9101"]', 400);
+        expect(moved.mock.calls).toEqual([[9101n, limit, 5_030_788n]]);
+        expect([$("#toast")?.textContent, $(row(9101))]).toEqual(["Moved", null]);
+        // the moved order earns again: notice with a plan to leave that the person did not permit
+        const again = String(rows()[0][0]);
+        await act(async () => void (await hooks.give_notice(BigInt(again), { kind: "LEAVE", limit: null, amount: null, auto: false })));
+        hooks.advance(86_400);
+        await act(async () => void (await hooks.tick()));
+        expect(rows()[0]).toEqual([again, "○ Not earning", ["Notice over: take the order back?"]]);
+        await press(`[data-takeback="${again}"]`, 800);
+        expect(cancelled.mock.calls).toEqual([[BigInt(again)]]);
+        expect([$("#toast")?.textContent, rows().map((r) => r[0])]).toEqual(["Order cancelled", ["9102"]]);
+    });
+    it("interest: what an order earned is said in its row and collected there; in Open orders a lend order has no time of its own, and its Cancel is refused in a person's words while it earns", async () => {
+        await page(OPEN + "&atab=lending");
+        await act(async () => hooks.elapse(86_400));
+        const earned = ((await first(hooks.lending(1))) as LendOrder[])[0].interest;
+        expect(earned).toBeGreaterThan(1_000n);
+        const text = (Number(earned) / 1e4).toFixed(4).replace(/0+$/, "");
+        expect([$('[data-lcollect="9101"]')?.textContent, $('[data-earned="9102"]')?.textContent, $('[data-lcollect="9102"]')]).toEqual([`Collect ${text} USD`, "0 USD", null]);
+        const claimed = vi.spyOn(hooks, "claim");
+        await press('[data-lcollect="9101"]', 400);
+        expect(claimed.mock.calls).toEqual([[9101n]]);
+        expect([$("#toast")?.textContent, $('[data-lcollect="9101"]'), $('[data-earned="9101"]')?.textContent]).toEqual(["Collected", null, `${text} USD`]);
+        await tab("orders");
+        expect([$('[data-expires="9101"]'), $('[data-expires-n="9101"]'), $('[data-expires="9107"]') !== null]).toEqual([null, null, true]);
+        await press('[data-cancel="9101"]', 800);
+        expect([$("#toast")?.textContent, $('[data-cancel="9101"]') !== null]).toEqual(["Give notice first", true]);
+    });
+    it("the depth chart where lending is open: the plugin's picture at one of its four spans, asked again at the span chosen", async () => {
+        const asked: unknown[][] = [];
+        await page(OPEN, (h) => {
+            const real = h.depth.bind(h);
+            vi.spyOn(h, "depth").mockImplementation((market, span) => (asked.push([market, span]), real(market, span)));
+        });
+        // (the Price chart shows: nothing is asked yet)
+        expect(asked).toEqual([]);
+        await press("#mode button:nth-child(2)");
+        expect(texts("#zooms button")).toEqual(["2%", "10%", "50%", "200%"]);
+        expect($('#zooms [aria-pressed="true"]')?.textContent).toBe("10%");
+        expect(asked).toEqual([[1, 100_000]]);
+        await press("#zooms button:nth-child(4)");
+        expect(asked).toEqual([[1, 100_000], [1, 2_000_000]]); // prettier-ignore
+        await press("#zooms button:nth-child(1)");
+        expect(asked[2]).toEqual([1, 20_000]);
+        // another chart: nothing more is asked
+        await press("#mode button:nth-child(1)");
+        expect(asked.length).toBe(3);
     });
 });

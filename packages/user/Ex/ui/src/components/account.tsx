@@ -2,17 +2,18 @@
 // accounts where margin is open), history, and their part of the pool.
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, Exit, Market, Mode, Open, Order, OrderId, Pair, Position, Seq, Stop } from "../hooks";
+import type { Balance, Entry, Exit, LendOrder, Market, Mode, Open, Order, OrderId, Pair, Position, Seq, Stop, Time } from "../hooks";
 import type { HistoryPages } from "../lib/history";
 import { amount, pct, shortStamp, stamp, trim, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive } from "../lib/use";
-import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
+import { wakeAt } from "../lib/wake";
+import { type Pending, WHILE_ANY_DEVICE, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
 
-export type AccountTab = "orders" | "positions" | "balances" | "history" | "pool";
+export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
 const PAGE = 25;
 
@@ -30,13 +31,15 @@ export function Account(props: {
     open: Open; position: Position | null; mode: Mode;
     /** The person's request to leave the pool of the market shown. Null where its exit queue is closed: the page does not ask then. */
     exit: Exit | null;
+    /** The person's lend orders, where lending is open in the market shown (else none: the page does not ask). */
+    lending: LendOrder[];
     pending: Pending[]; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
 }) {
     const page = usePage();
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
     // (Positions: where borrowing is open in the market shown)
-    const tabs: [AccountTab, string][] = [["orders", "Open orders"], ...(props.open.borrow ? ([["positions", "Positions"]] as [AccountTab, string][]) : []), ["balances", "Balances"], ["history", "History"], ["pool", "Pool"]]; // prettier-ignore
+    const tabs: [AccountTab, string][] = [["orders", "Open orders"], ...(props.open.borrow ? ([["positions", "Positions"]] as [AccountTab, string][]) : []), ["balances", "Balances"], ...(props.open.lend ? ([["lending", "Lending"]] as [AccountTab, string][]) : []), ["history", "History"], ["pool", "Pool"]]; // prettier-ignore
     const tab = tabs.some(([t]) => t === props.tab) ? props.tab : "orders";
     // The newest rows of the history are held open here, whichever tab shows: what the live tail said is kept as it passes.
     const tail = useLive(`history:${page.user}`, page.user ? () => page.hooks.history(null, null, null, PAGE, null) : null);
@@ -61,6 +64,7 @@ export function Account(props: {
                     : tab === "orders" ? <Orders {...props} />
                     : tab === "positions" ? <Positions market={props.market} position={props.position} />
                     : tab === "balances" ? <Balances {...props} />
+                    : tab === "lending" ? <Lending lending={props.lending} marked={props.marked} setMarked={props.setMarked} />
                     : tab === "history" ? <History tail={tail ?? []} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
                     : <PoolTab {...props} />}
             </div>
@@ -156,9 +160,11 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; pending
                                     {o.kind === "LEND" ? <> <span className="tag">Lend</span></> : o.kind === "POST_ONLY" ? <> <span className="tag">Post only</span></> : null}
                                     <span className="show-n l2">{sideTag(sell)}</span>
                                     {/* narrow: the order's time is under the market's name, and is pressed there to change it */}
-                                    <button className={"mini when-n show-n" + (o.expires === null ? " dim" : "")} data-expires-n={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
-                                        {when}
-                                    </button>
+                                    {o.kind !== "LEND" && (
+                                        <button className={"mini when-n show-n" + (o.expires === null ? " dim" : "")} data-expires-n={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
+                                            {when}
+                                        </button>
+                                    )}
                                 </td>
                                 <td className="hide-n">{sideTag(sell)}</td>
                                 <td>{px.grid(o.price)}</td>
@@ -169,9 +175,12 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; pending
                                         : <span className="dim">—</span>}
                                 </td>
                                 <td className="hide-n">
-                                    <button className={"mini when" + (o.expires === null ? " dim" : "")} data-expires={String(o.id)} title={o.expires === null ? undefined : stamp(o.expires) + " UTC"} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
-                                        {when}
-                                    </button>
+                                    {/* (a lend order leaves by notice: it has no time of its own) */}
+                                    {o.kind === "LEND" ? <span className="dim">—</span> : (
+                                        <button className={"mini when" + (o.expires === null ? " dim" : "")} data-expires={String(o.id)} title={o.expires === null ? undefined : stamp(o.expires) + " UTC"} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
+                                            {when}
+                                        </button>
+                                    )}
                                 </td>
                                 <td className="act">
                                     {o.claimable > 0n && <button className="mini show-n" data-collect-n={String(o.id)} onClick={(e) => { e.stopPropagation(); void page.act(hooks.claim(o.id), "Collected"); }}>Collect</button>}
@@ -217,6 +226,85 @@ function Positions({ market: m, position: pos }: { market: Market; position: Pos
                 <div className="stat"><small>To limit {lineAt.toFixed(0)}%</small><b id="tolimit">{left.toFixed(1)}%</b></div>
             </div>
         </>
+    ); // prettier-ignore
+}
+
+// ---------------------------------------------------------------- lending
+/**
+ * "Leaves in hh:mm": what is left of a notice, from its end (the hook's) and the device's clock. It is drawn again when
+ * the minutes change, by the page's one kind of wake-up (lib/wake.ts); nothing is read for it.
+ */
+function Countdown({ ends, moves, armed }: { ends: Time; moves: boolean; armed: boolean }) {
+    const { hooks } = usePage();
+    const [, again] = useState(0);
+    const left = Math.max(0, ends - hooks.now()), mins = Math.floor(left / 60); // prettier-ignore
+    useEffect(() => {
+        if (left <= 0) return;
+        // (one second into the next minute: what is shown is then one less)
+        return wakeAt(ends - mins * 60 + 1, () => hooks.now(), () => again((n) => n + 1));
+    }, [ends, left, mins, hooks]);
+    return (
+        <span className="tag wait" data-leaves={String(ends)}>
+            {moves ? "Moves" : "Leaves"} in {String(Math.floor(mins / 60)).padStart(2, "0")}:{String(mins % 60).padStart(2, "0")}
+            {armed && <span className="l2">{WHILE_ANY_DEVICE}</span>}
+        </span>
+    );
+}
+/** STAGE 2, LENDING: the person's lend orders. Whether one earns, whether it is free to leave, and what its notice is, are the plugin's. */
+function Lending(props: { lending: LendOrder[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
+    const page = usePage(), { hooks } = page; // prettier-ignore
+    if (!props.lending.length) return <Empty icon={<CoinIcon />}>No lending orders</Empty>;
+    return (
+        <table className="lending">
+            <thead>
+                <tr><th>Market</th><th>Price</th><th className="hide-n">Amount</th><th className="hide-n">Earned</th><th></th></tr>
+            </thead>
+            <tbody>
+                {props.lending.map((o) => {
+                    const m = page.markets.find((x) => x.id === o.market);
+                    if (!m) return null;
+                    const px = prices(m), sell = o.side === "SELL", t = sell ? m.base : m.quote, label = tokenLabel(t, page.markets); // prettier-ignore
+                    const earned = `${amount(o.interest + o.interest_paid, t.precision, 4)} ${label}`;
+                    const mark = () => props.setMarked(props.marked === o.id ? null : o.id);
+                    const press = (f: () => void) => (e: { stopPropagation(): void }) => { e.stopPropagation(); f(); }; // prettier-ignore
+                    const collect = press(() => void page.act(hooks.claim(o.id), "Collected"));
+                    const id = String(o.id);
+                    return (
+                        <tr key={id} data-mark={id} data-lend={id} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
+                            <td>
+                                {pairName(m, page.markets)} <span className={"tag " + (sell ? "s" : "b")}>{sell ? "Sell" : "Buy"}</span>
+                                <span className="l2"><span className={"tag" + (o.earning ? " b" : "")} data-earning={String(o.earning)}>{o.earning ? "● Earning" : "○ Not earning"}</span></span>
+                            </td>
+                            <td>{px.grid(o.price)}<span className="show-n l2 dim">+{earned}</span></td>
+                            <td className="hide-n">{amount(o.remaining, t.precision, 4)} {label}</td>
+                            <td className="hide-n" data-earned={id}>
+                                {o.interest > 0n ? <button className="mini when" data-lcollect={id} onClick={collect}>Collect {amount(o.interest, t.precision, 4)} {label}</button> : earned}
+                            </td>
+                            <td className="act">
+                                {o.interest > 0n && <button className="mini show-n" data-lcollect-n={id} onClick={collect}>Collect</button>}
+                                {o.plan_auto === "DUE" ? (
+                                    // the notice is over and nothing was sent: the person is asked
+                                    o.plan === "MOVE" && o.plan_limit && o.plan_amount !== null ? (
+                                        <>
+                                            <button className="mini" data-movenow={id} onClick={press(() => void page.act(hooks.move_lending_order(o.id, o.plan_limit!, o.plan_amount!), "Moved"))}>Notice over: move now?</button>
+                                            <button className="mini" data-edit={id} onClick={press(() => page.open({ kind: "lend", order: o.id }))}>Edit</button>
+                                        </>
+                                    ) : <button className="mini" data-takeback={id} onClick={press(() => void page.act(hooks.cancel(o.id), "Order cancelled"))}>Notice over: take the order back?</button>
+                                ) : o.notice_ends !== null ? <Countdown ends={o.notice_ends} moves={o.plan === "MOVE"} armed={o.plan_auto === "ARMED"} />
+                                : (
+                                    <>
+                                        <button className="mini" data-edit={id} onClick={press(() => page.open({ kind: "lend", order: o.id }))}>Edit</button>
+                                        {o.free
+                                            ? <button className="mini" data-lcancel={id} onClick={press(() => void page.act(hooks.cancel(o.id), "Order cancelled"))}>Cancel</button>
+                                            : <button className="mini" data-notice={id} onClick={press(() => void page.act(hooks.give_notice(o.id, { kind: "LEAVE", limit: null, amount: null, auto: true }), "Notice given"))}>Give notice</button>}
+                                    </>
+                                )}
+                            </td>
+                        </tr>
+                    ); // prettier-ignore
+                })}
+            </tbody>
+        </table>
     ); // prettier-ignore
 }
 

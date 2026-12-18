@@ -41,6 +41,8 @@ export function OrderForm(props: {
     mode: Mode; setMode: (m: Mode) => void;
     /** A price picked in the book. */
     picked: { price: Price; n: number } | null;
+    /** STAGE 2, LENDING: the notice a lend order can need, in seconds; and the price of a lend order being typed, for the depth chart (null: none). */
+    noticeSecs: number; onLendAt: (price: number | null) => void;
     onPending: (p: Pending | null, key: number) => void;
     onPlaced: (rested: boolean) => void;
 }) {
@@ -112,7 +114,9 @@ export function OrderForm(props: {
 
     const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
     const expiry = () => expiryTime(expires, expAt, hooks.now());
-    const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode, side, amount, limit, kind: type === "market" || mg ? "STANDARD" : kind, expires: null, auto: true } : null;
+    // STAGE 2, LENDING: Lend is a kind of limit order in Spot, where lending is open in the market shown
+    const kindNow: OrderKind = type !== "limit" || mg || (kind === "LEND" && !props.open.lend) ? "STANDARD" : kind, lending = kindNow === "LEND"; // prettier-ignore
+    const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode, side, amount, limit, kind: kindNow, expires: null, auto: true } : null;
     const atLeast = type === "market" ? (whole ? amount : 0n) : null;
     const sq = useLive(`q:${key(order)}:${atLeast}`, order && !mg ? () => hooks.quote(order, atLeast) : null);
     // In Margin the preview is the Margin account's: nothing of it rests.
@@ -166,6 +170,12 @@ export function OrderForm(props: {
         setMsg("");
     };
 
+    // STAGE 2, LENDING: a Lend order being typed: whether it would earn at its price is the plugin's to say
+    const lp = useLive(`lp:${market.id}:${side}:${limit?.quote}:${limit?.base}:${amount}`, lending && limit ? () => hooks.lend_preview(market.id, side, limit, amount, null) : null);
+    const lendAt = lending && lp && limit && lp.refused !== "would cross" ? px.ratio(limit) : null;
+    const { onLendAt } = props;
+    useEffect(() => onLendAt(lendAt), [lendAt, onLendAt]);
+
     // ---- the preview
     // STAGE 2, where borrowing is open: what the order would borrow, and the account after it (as it is, until an amount is typed)
     const borrows = mg && props.open.borrow && type !== "stop", previewed = !!mq && amount > 0n && mq.base > 0n; // prettier-ignore
@@ -210,7 +220,7 @@ export function OrderForm(props: {
         if (!q || !order) return;
         if (under) return setMsg(minimumText);
         if (q.refused) return setMsg(refusal(q));
-        const sent: OrderInput = { ...order, expires: type === "limit" && !mg ? expiry() : null };
+        const sent: OrderInput = { ...order, expires: type === "limit" && !mg && !lending ? expiry() : null };
         const rests = q.rests > 0n && q.rests_at ? { price: q.rests_at, base: q.rests } : null;
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
@@ -266,18 +276,25 @@ export function OrderForm(props: {
                 <div className="fld" id="f-kind">
                     <span>Order</span>
                     <div className="kind">
-                        <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
+                        <select id="kind" aria-label="Order" value={kindNow} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
                             <option value="STANDARD">Standard</option>
                             <option value="POST_ONLY">Post only</option>
+                            {props.open.lend && <option value="LEND">Lend</option>}
                         </select>
                         <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
                         {info && (
                             <div id="kindpop" role="note">
                                 <div><b>Standard</b><span>Trades what it can now; the rest waits.</span></div>
                                 <div><b>Post only</b><span>Only waits. Not placed if it would trade now.</span></div>
+                                {props.open.lend && <div id="kindpop-lend"><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need {Math.round(props.noticeSecs / 3600)} h notice.</span></div>}
                             </div>
                         )}
                     </div>
+                </div>
+            )}
+            {lending && lp && lp.refused !== "would cross" && (
+                <div id="lendchip">
+                    {lp.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}
                 </div>
             )}
             {type === "market" && (
@@ -292,7 +309,7 @@ export function OrderForm(props: {
                     </label>
                 </>
             )}
-            {type === "limit" && !mg && (
+            {type === "limit" && !mg && !lending && (
                 <div className="fld" id="f-exp">
                     <span>Expires</span>
                     <div className="kind">
@@ -311,7 +328,7 @@ export function OrderForm(props: {
             <div className="sum">
                 {/* what the app does later with no press: the person's permission is this choice in this form */}
                 {mg && type !== "stop" && <div className="note" id="mg-returns">What does not trade now is returned</div>}
-                {type === "limit" && !mg && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
+                {type === "limit" && !mg && !lending && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 <div><span>Available</span><b id="avail">{page.user ? (buy ? px.quote(have, px.qp) + " " + quote : px.base(have, px.bp) + " " + base) : "—"}</b></div>
                 {borrows && (

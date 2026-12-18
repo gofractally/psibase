@@ -8,7 +8,7 @@ import { hooks } from "#hooks";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Account, type AccountTab } from "./components/account";
-import { zoomFor } from "./components/charts";
+import { SPANS, zoomFor } from "./components/charts";
 import { Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
@@ -36,11 +36,14 @@ export function App() {
 
     const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
-    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "history", "pool"], "orders"));
+    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
     const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "rate", "pool"], "price"));
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
+    // (where lending is open the depth chart has the plugin's four spans: its own choice, 10% at first)
+    const [spanAt, setSpanAt] = useState(1);
+    const [lendAt, setLendAt] = useState<number | null>(null);
     const [modeChosen, setMode] = useState<Mode>("SPOT");
     const [picked, setPicked] = useState<{ price: Price; n: number } | null>(null);
     const [marked, setMarkedId] = useState<OrderId | null>(null);
@@ -61,6 +64,7 @@ export function App() {
     const open = marketMargin?.open ?? CLOSED;
     const position = useLive(`position:${user}:${id}`, user && id !== null && open.margin ? () => hooks.position(id) : null) ?? null;
     const exit = useLive(`exit:${user}:${id}`, user && id !== null && open.exit_queue ? () => hooks.exit(id) : null) ?? null;
+    const lending = useLive(`lending:${user}`, user && open.lend ? () => hooks.lending(null) : null) ?? [];
     const mode: Mode = open.margin ? modeChosen : "SPOT";
 
     // Dark, light or the device's: the person's setting.
@@ -71,7 +75,9 @@ export function App() {
     }, [settings.scheme]);
 
     // The one wake-up: the earliest time an order is to be cancelled. Also when the page opens.
-    const next = orders.reduce<number | null>((t, o) => (o.expires !== null && o.auto !== "DUE" && (t === null || o.expires < t) ? o.expires : t), null);
+    // (stage 2: and the earliest end of a lend order's notice)
+    const nextExpiry = orders.reduce<number | null>((t, o) => (o.expires !== null && o.auto !== "DUE" && (t === null || o.expires < t) ? o.expires : t), null);
+    const next = lending.reduce<number | null>((t, o) => (o.notice_ends !== null && o.plan_auto !== "DUE" && (t === null || o.notice_ends < t) ? o.notice_ends : t), nextExpiry);
     useEffect(() => {
         void hooks.tick();
     }, []);
@@ -148,6 +154,7 @@ export function App() {
         setMarketId(m.id);
         setChart("depth");
         setZoom((z) => zoomFor(m, o.price, z));
+        setSpanAt((z) => zoomFor(m, o.price, z, SPANS));
         if (narrow) setNtab("chart");
     };
     const markedOrder = marked !== null ? orders.find((o) => o.id === marked && o.market === market.id) : undefined;
@@ -162,18 +169,18 @@ export function App() {
                 </nav>
                 <ChartPanel
                     market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
-                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom}
-                    marked={markedOrder ? { order: markedOrder, lend: false } : null} marketMargin={marketMargin}
+                    punit={punit} setPunit={setPunit} zoom={open.lend ? spanAt : zoom} setZoom={open.lend ? setSpanAt : setZoom}
+                    marked={markedOrder ? { order: markedOrder, lend: open.lend && markedOrder.kind === "LEND" } : null} marketMargin={marketMargin} lendAt={lendAt}
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />
                 <OrderForm
                     market={market} book={book} balances={balances} open={open} position={position} orderCount={orders.length} mode={mode} setMode={setMode}
-                    picked={picked} onPending={onPending}
+                    picked={picked} onPending={onPending} noticeSecs={marketMargin?.params.notice_secs ?? 0} onLendAt={setLendAt}
                     onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                 />
                 <Account
-                    market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode} exit={exit}
+                    market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode} exit={exit} lending={lending}
                     pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages}
                 />

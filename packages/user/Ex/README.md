@@ -59,7 +59,7 @@ part is open in the market shown (`market_margin(id).open`); a closed part
 draws nothing. The live adapter (`hooks-live.ts`) answers every part closed
 until the plugin has stage 2. The dummy builds the parts in the landing
 order, and one it has not built cannot be opened (`BUILT` in
-`hooks-dummy.ts`: margin, the exit queue and borrowing so far). The mock
+`hooks-dummy.ts`: margin, the exit queue, borrowing and lending). The mock
 page takes `?open=margin,exit_queue,borrow,lend` (every market) and
 `?open.<market id>=...` (one market), and `exMock.set_open(market, parts)`
 while it runs; with `?clock=still` time passes only when a walk says so
@@ -70,7 +70,17 @@ person a position in BTC/USD (inside its limit; at risk), and
 The dummy's borrowing is the rules in outline (the pool's own price as the
 reference price, one clock for every market, simple interest, the person's
 own position covered at a clock step): figures a view can be built on, not
-the service's arithmetic to the atom.
+the service's arithmetic to the atom. So is its lending: where lending is
+open the sample person's two BTC/USD buys are lend orders (one earning, one
+beyond the earning threshold); an order is free to leave when it does not
+earn or its notice is over (the service's test is the weakest position's
+line with the order taken out); a notice does not thin what the order
+backs; lenders are paid by size at clock steps; and the nearest 32 lend
+levels count toward the threshold. `exMock.advance(seconds)` moves the
+clock alone and `exMock.tick()` is the page's wake-up, for a notice's end.
+In `lend_preview`, `move_lending_order` and a plan to move the amount is in
+the base token, as in `place_limit` (the schema does not say); the Edit
+sheet shows the token the order offers and converts at the new price.
 
 The join holds the mock to the real services: every query text the plugin
 sends and every event's bytes are equal on both along a seeded stream. The

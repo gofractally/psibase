@@ -52,8 +52,8 @@ describe("the page", () => {
         const doc = await page("stage2=on");
         expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
-        expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only"]);
-        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
+        expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);
+        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Positions", "Balances", "Lending", "History", "Pool"]);
         expect(texts(doc, "#modes button")).toEqual(["Spot", "Margin"]);
         expect(doc.querySelectorAll("#acct tr[data-stop]").length).toBe(1);
     });

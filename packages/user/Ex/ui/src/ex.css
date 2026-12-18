@@ -174,6 +174,8 @@ td.act .mini{padding:0 7px}
 #trades .cols,.tr{grid-template-columns:1.35fr 1fr 1fr} .tr span{white-space:nowrap}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2)}
 .tag.wait{background:var(--warn-soft);color:var(--warn)}
+/* (stage 2, the Lending table: what a row can do may take two lines, at any width) */
+#acct table.lending td.act{white-space:normal;width:auto;text-align:right} .tag.wait .l2{font-weight:400;white-space:normal}
 .tag.b{background:var(--up-soft);color:var(--up-ink)} .tag.s{background:var(--down-soft);color:var(--down-ink)}
 .bar{display:inline-block;width:54px;height:6px;border-radius:3px;background:var(--chip);vertical-align:middle;margin-right:8px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--accent)}

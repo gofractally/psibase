@@ -834,6 +834,118 @@ async function borrow(context, narrow, tag) {
     await done(w, `${tag} at-risk`);
 }
 
+/**
+ * Stage 2e, lending: Lend in the form's one dropdown and its chip; the depth chart at the plugin's spans with the
+ * earning threshold, the order being typed and the picked lend order; the Lending table; notice and what is left of
+ * it; an order moved at once and one moved by notice; what happens at a notice's end.
+ */
+async function lending(context, narrow, tag) {
+    const w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue,borrow,lend", narrow);
+    const box = (s) => w.page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }, s); // prettier-ignore
+    const row = (id) => `#acct tr[data-lend="${id}"]`;
+    await w.atab("balances");
+    await closedParts(w, ["margin", "exit_queue", "borrow", "lend"], "every part open");
+
+    // ---- the form: Lend is one of the kinds of a limit order, in Spot
+    await w.section("order");
+    await w.type("#price", "63900");
+    await w.type("#amount", "0.05");
+    await w.press("#kindinfo");
+    ok((await w.count("#kindpop div")) === 3 && (await w.text("#kindpop-lend")).includes("24 h notice"), "the (i) does not say what Lend is");
+    await w.choose("#kind", "LEND");
+    await w.until("the chip says it would earn there", async () => (await w.count("#lendchip [data-earning=true]")) === 1 && (await w.text("#lendchip")) === "● Earning");
+    ok((await w.count("#f-exp")) === 0, "a Lend order is offered a time of its own");
+    await w.type("#price", "62000");
+    await w.until("far from the market it would not earn", async () => (await w.text("#lendchip")) === "▲ Not earning at this price");
+    await w.targets("the lend form");
+    await w.type("#price", "63900");
+    await w.until("the chip follows the price", async () => (await w.text("#lendchip")) === "● Earning");
+
+    // ---- the depth chart: the plugin's four spans, the earning threshold each side, the order being typed
+    await w.section("chart");
+    await w.press("#mode button:nth-child(2)");
+    await w.until("the lend chart", async () => (await w.count("#earn-b")) === 1 && (await w.count("#earn-a")) === 1 && (await w.count("#previewline")) === 1);
+    ok((await w.count("#zooms button")) === 4 && (await w.text("#zooms")).replace(/\s+/g, " ") === "2% 10% 50% 200%", `the lend chart's zooms are ${await w.text("#zooms")}`);
+    ok((await w.page.locator("#earnlabel").textContent()) === "Earning", "the earning band is not named");
+    ok((await w.count("#plot .poolcurve")) === 2 && (await w.count("#plot .ordersline")) === 2, "the pool's curve or the orders are not drawn each side");
+    let band = await box("#earn-b"), typed = await box("#previewline"); // prettier-ignore
+    ok(band.width > 2 && typed.left >= band.left - 1 && typed.left <= band.right + 1, `an order that would earn is drawn outside the buyers' earning band: ${JSON.stringify([band, typed])}`);
+    await w.press("#zooms button:nth-child(1)");
+    await w.until("2% each side", async () => (await w.page.getAttribute("#zooms button:nth-child(1)", "aria-pressed")) === "true" && (await box("#earn-b")).width > band.width * 2);
+    await w.targets("the lend chart");
+
+    // ---- placed: a third lend order, at the price of the first
+    await w.section("order");
+    await w.press("#go");
+    await w.toast("Order placed");
+
+    // ---- the Lending table
+    await w.atab("lending");
+    await w.until("three lend orders", async () => (await w.count("#acct tr[data-lend]")) === 3);
+    const says = async (id) => (await w.text(row(id))).replace(/\s+/g, " ");
+    ok(/● Earning/.test(await says(9101)) && (await w.count(`${row(9101)} [data-notice]`)) === 1 && (await w.count(`${row(9101)} [data-lcancel]`)) === 0, `the order that earns: ${await says(9101)}`);
+    ok(/○ Not earning/.test(await says(9102)) && (await w.count(`${row(9102)} [data-lcancel]`)) === 1 && (await w.count(`${row(9102)} [data-notice]`)) === 0, `the order that does not earn: ${await says(9102)}`);
+    await w.targets("lending");
+
+    // ---- the far order picked: marked on the chart, beyond the earning band
+    await w.press(`${row(9102)} td:nth-child(2)`);
+    await w.until("the picked lend order is marked", async () => (await w.count("#markline")) === 1 && (await w.page.getAttribute("#markline", "stroke-width")) === "2.5");
+    band = await box("#earn-b");
+    const mark = await box("#markline");
+    ok(mark.left < band.left, `an order that does not earn is marked inside the earning band: ${JSON.stringify([band, mark])}`);
+    ok((await w.page.locator("#marklabel").textContent()).includes("USD"), "the mark does not say the order's amount");
+
+    // ---- notice: the row says what is left of it, from the notice's end and the clock
+    await w.atab("lending");
+    await w.press(`${row(9101)} [data-notice]`);
+    await w.toast("Notice given");
+    await w.until("the row says what is left", async () => (await says(9101)).includes("Leaves in 24:00 while this app is open on one of your devices"));
+    ok((await w.count(`${row(9101)} td.act button`)) === 0, "an order under notice can still be edited");
+    await w.mock("exMock.advance(7260)");
+    await w.atab("balances");
+    await w.atab("lending");
+    await w.until("two hours later", async () => (await says(9101)).includes("Leaves in 21:59"));
+    await w.targets("a notice running");
+
+    // ---- an order moved: the far one, toward the market, at once
+    await w.press(`${row(9102)} [data-edit]`);
+    ok((await w.text("#dlg h3")) === "Edit BTC/USD" && (await w.value("#e-price")) === "62812.5", `the sheet opens with ${await w.value("#e-price")}`);
+    ok(await w.page.locator("#ok").isDisabled(), "nothing changed and Move can be pressed");
+    await w.type("#e-price", "63000");
+    await w.until("Move", async () => (await w.text("#ok")) === "Move" && !(await w.page.locator("#ok").isDisabled()));
+    await w.targets("the edit sheet");
+    await w.press("#ok");
+    await w.toast("Moved");
+    await w.until("the order is at its new price", async () => (await w.count(row(9102))) === 0 && (await w.text("#acct")).includes("62,968.75"));
+
+    // ---- the third order earns: away from the market it moves by notice, and the sheet says when
+    const third = await w.page.evaluate(() => [...document.querySelectorAll("#acct tr[data-lend]")].map((r) => r.dataset.lend).find((id) => id !== "9101" && document.querySelector(`#acct tr[data-lend="${id}"] [data-notice]`)));
+    ok(!!third, "the order placed here does not earn");
+    await w.press(`${row(third)} [data-edit]`);
+    await w.type("#e-price", "63500");
+    await w.until("Give notice", async () => (await w.text("#ok")) === "Give notice" && (await w.count("#e-ends")) === 1);
+    ok(/^\d\d-\d\d \d\d:\d\d$/.test(await w.text("#e-ends")), `the notice's end is said as ${await w.text("#e-ends")}`);
+    await w.press("#ok");
+    await w.toast("Notice given");
+    await w.until("the row says Moves", async () => (await says(third)).includes("Moves in 24:00"));
+
+    // ---- the first notice's end: the plugin's cancel has gone, the order is not there, its funds are the person's
+    await w.mock("exMock.advance(86400 - 7260)");
+    await w.mock("exMock.tick()");
+    await w.until("the order left at its notice's end", async () => (await w.count(row(9101))) === 0);
+    // ---- the second's: nothing is sent by itself; the row asks, and the press sends the move
+    await w.mock("exMock.advance(7260)");
+    await w.mock("exMock.tick()");
+    await w.until("the row asks", async () => (await w.count(`${row(third)} [data-movenow]`)) === 1 && (await says(third)).includes("Notice over: move now?"));
+    await w.targets("a notice over");
+    await w.press(`${row(third)} [data-movenow]`);
+    await w.toast("Moved");
+    await w.until("moved", async () => (await w.count(row(third))) === 0 && (await w.text("#acct")).includes("63,437.50"));
+    await w.atab("history");
+    await w.until("the history has the steps", async () => (await w.text("#acct")).includes("Order cancelled") && (await w.text("#acct")).includes("Order placed"));
+    await done(w, `${tag} lending`);
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -879,6 +991,7 @@ try {
             await run("stage 2: a part per market", "dark", (c) => perMarket(c, narrow, tag));
             await run("stage 2: the exit queue", "dark", (c) => exitQueue(c, narrow, tag));
             await run("stage 2: borrowing", "light", (c) => borrow(c, narrow, tag));
+            await run("stage 2: lending", "dark", (c) => lending(c, narrow, tag));
         }
         await browser.close();
     }

@@ -4,10 +4,10 @@
 // market shown, and Transfer moves between the two, where margin is open.)
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import type { Balance, Market, MarketMargin, Open, Order, Pocket, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
+import type { Balance, Market, MarketMargin, Open, Order, OrderId, Pocket, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
 import { amount as show, clean, fieldText, parseAmount, pct, shortStamp, stamp } from "../lib/num";
 import { exitEnds, sharesWorth } from "../lib/pool";
-import { fit } from "../lib/price";
+import { baseFloor, fit, samePrice } from "../lib/price";
 import { useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, pairName, prices, tokenLabel, usePage, words } from "../view";
 import { EXPIRIES, RatioBar, dateTyped, expiryTime } from "./form";
@@ -21,6 +21,7 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     if (sheet.kind === "fund") return <Fund key={key} {...common} what={sheet.what} token={sheet.token} />;
     if (sheet.kind === "transfer") return <Transfer key={key} {...common} token={sheet.token} />;
     if (sheet.kind === "payback") return <PayBack key={key} {...common} />;
+    if (sheet.kind === "lend") return <EditLend key={key} {...common} order={sheet.order} />;
     if (sheet.kind === "enter") return <EnterPool key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "exit") return <ExitPool key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "sell") return <SellShares key={key} {...common} id={sheet.market} />;
@@ -158,6 +159,50 @@ function Transfer({ token, close, market, balances, open, marketMargin }: Common
                         <div><span>Liq. price</span><b id="t-line">{pv.line_after ? px.text(px.ratio(pv.line_after)) : "—"}</b></div>
                     </>
                 )}
+            </div>
+        </Frame>
+    ); // prettier-ignore
+}
+
+// ------------------------------------------------------------ edit lending
+/**
+ * STAGE 2, LENDING: a lend order moved or resized. Toward the market it is done at once; away from it, or smaller,
+ * while it is lent, by notice: which, is the plugin's preview. The amount is in the token the order offers.
+ */
+function EditLend({ close, order }: Common & { order: OrderId }) {
+    const page = usePage(), { hooks } = page; // prettier-ignore
+    const o = (useLive(`lending:${page.user}`, () => hooks.lending(null)) ?? []).find((x) => x.id === order);
+    const m = o && page.markets.find((x) => x.id === o.market);
+    const [price, setPrice] = useState<string | null>(null);
+    const [amt, setAmt] = useState<string | null>(null);
+    const sell = o?.side === "SELL", t = m ? (sell ? m.base : m.quote) : null, px = m ? prices(m) : null; // prettier-ignore
+    const priceText = price ?? (o && px && m ? String(+px.num(o.price).toFixed(Math.min(m.quote.precision, Math.max(px.decimals, 2)))) : ""), amtText = amt ?? (o && t ? fieldText(o.remaining, t.precision) : ""); // prettier-ignore
+    const parsed = useLive(`pp:${o?.market}:${o?.side}:${priceText}`, o && priceText ? () => hooks.parse_price(o.market, o.side, priceText) : null) ?? null;
+    // (a buy order offers the quote token: its amount in base is what that buys at the new price)
+    const offered = t ? parseAmount(amtText, t.precision) : 0n, base = sell || !parsed ? offered : baseFloor(offered, parsed.rests_at); // prettier-ignore
+    const same = !!o && !!parsed && samePrice(parsed.rests_at, o.price) && offered === o.remaining;
+    const lp = useLive(`lpe:${order}:${parsed?.limit.quote}:${parsed?.limit.base}:${base}`, o && parsed && base > 0n && !same ? () => hooks.lend_preview(o.market, o.side, parsed.limit, base, o.id) : null);
+    if (!o || !m || !t || !px) return null;
+    const notice = !!lp && !lp.free, label = tokenLabel(t, page.markets); // prettier-ignore
+    const send = () => {
+        if (!parsed) return "Enter a price";
+        if (!base) return "Enter an amount";
+        if (!lp) return null;
+        if (lp.refused) return words(lp.refused);
+        return notice ? hooks.give_notice(o.id, { kind: "MOVE", limit: parsed.limit, amount: base, auto: false }) : hooks.move_lending_order(o.id, parsed.limit, base);
+    };
+    return (
+        <Frame title={`Edit ${pairName(m, page.markets)}`} ok={notice ? "Give notice" : "Move"} done={notice ? "Notice given" : "Moved"} disabled={same} close={close} send={send}>
+            <AmountField id="e-price" label="Price" unit={tokenLabel(m.quote, page.markets)} dec={m.quote.precision} value={priceText} set={setPrice} />
+            <AmountField id="e-amt" label="Amount" unit={label} dec={t.precision} value={amtText} set={setAmt} />
+            <div className="sum">
+                {lp && lp.refused !== "would cross" && (
+                    <div id="e-chip">
+                        <span />
+                        {lp.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}
+                    </div>
+                )}
+                {notice && lp.notice_ends !== null && <div id="e-r-ends"><span>Notice ends</span><b id="e-ends">{shortStamp(lp.notice_ends)}</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore

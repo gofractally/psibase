@@ -32,6 +32,7 @@ export type Sheet =
     | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId }
     | { kind: "transfer"; token: TokenId }
     | { kind: "payback" }
+    | { kind: "lend"; order: OrderId }
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId } }
     | { kind: "expiry"; order: OrderId };
@@ -105,6 +106,13 @@ const WORDS: Record<string, string> = {
     "over the debt limit": "The pool cannot lend that much",
     "debt too small": "Too little to borrow",
     "nothing owed": "Nothing to pay back",
+    "lender cannot borrow": "An account that lends here cannot borrow here",
+    "borrower cannot lend": "An account that borrows here cannot lend here",
+    "lend too small": "Too little to lend",
+    "notice needed": "Give notice first",
+    "not needed": "No notice needed",
+    "notice given": "Notice already given",
+    "not lendable": "Not a lend order",
     "no exit": "Nothing is leaving the pool",
     "nothing to claim": "Nothing to claim yet",
     "exit queue busy": "Too many are leaving the pool. Try again later",
