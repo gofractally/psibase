@@ -231,7 +231,7 @@ class Live:
             self.say('booting C++ node a (%s), unix socket + 127.0.0.1:%d' % (cap.version(), port))
             a = cap.node(cluster, 'a', log_format=LOG_FORMAT, listen=['127.0.0.1:%d' % port])
         a.boot(packages=args.packages)
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
         key = cap.new_key(a)
         a.set_producers([{'name': 'a', 'auth': key}], algorithm='cft')
         a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1})

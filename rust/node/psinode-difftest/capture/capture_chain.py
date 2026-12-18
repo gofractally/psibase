@@ -410,7 +410,7 @@ class Capture:
         # Unsigned transactions for the workload; a signing key for the
         # producer; a signed state checkpoint about every second.
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         key1 = self.new_key(a)
         self.step('producer a gets a key (cft)',
                   lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
@@ -690,7 +690,7 @@ class Capture:
         print('cluster: booting', flush=True)
         self.step('boot', lambda: a.boot(packages=['Minimal', 'Explorer', 'AuthSig']), required=True)
         self.step('root uses auth-any',
-                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+                  lambda: a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'}), required=True)
         # A line a - b - c - d, every link through a relay: messages between
         # producers that are not neighbours travel in routing envelopes.
         for lower, upper in ((a, b), (b, c), (c, d)):

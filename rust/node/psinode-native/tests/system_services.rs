@@ -965,12 +965,12 @@ fn accounts_its_rows_checks_and_texts() {
         Some((account("alice"), account("auth-any"), 0, 5))
     );
 
-    // setAuthServ asks the auth service (canAuthUserSys), then counts
+    // setManager asks the auth service (canAuthUserSys), then counts
     assert_eq!(
         acc(
             &mut chain,
             "alice",
-            "setAuthServ",
+            "setManager",
             psio::to_pssz(&(account("auth-none"),))
         ),
         nothing
@@ -983,7 +983,7 @@ fn accounts_its_rows_checks_and_texts() {
         acc(
             &mut chain,
             "zed",
-            "setAuthServ",
+            "setManager",
             psio::to_pssz(&(account("auth-none"),)),
         ),
         "account zed does not exist",

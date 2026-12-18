@@ -217,7 +217,7 @@ class Capture:
         a.start()
         print('boot', flush=True)
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
-        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
         # The boot transactions have traces of megabytes (they carry the
         # services' code), and the probe writes the trace of every record
         # into every file. The loggers under test are configured after the
@@ -299,7 +299,7 @@ class Capture:
         while time.time() < deadline:
             n += 1
             try:
-                a.push_action('logacct%d' % (n % 6), 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+                a.push_action('logacct%d' % (n % 6), 'accounts', 'setManager', {'authService': 'auth-any'})
             except Exception:
                 pass
             with a.get('/common/tapos/head', service='transact') as r:
