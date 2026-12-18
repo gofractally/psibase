@@ -57,6 +57,18 @@
 //! questions for one top-level check. None of it rests on the chain's
 //! limit of nested calls.
 //!
+//! MEMBERSHIP IS OFFERED AND ACCEPTED. An account made here (`newAccount`)
+//! has its maker as its only member; everybody else it names is OFFERED
+//! membership (`Offer`) and is no member until it accepts (`accept`): it
+//! counts toward nothing, the registry is not told of it, and the account
+//! is not among its accounts. The same for a member an account adds later
+//! (`offer`, a change of control). The approvals the account was ASKED to
+//! need hold only as far as accepted approvers allow
+//! (`auth_multi_core::numbers_in_force`): the record's numbers are always
+//! the ones in force, and are raised toward what was asked each time
+//! somebody accepts. (`setRecord` is as it was: the members it names are
+//! members.)
+//!
 //! Every change of who may act as an account is told to `roles`, the
 //! registry, and emitted as an event to those it concerns.
 #![allow(non_snake_case)]
@@ -97,6 +109,12 @@ pub const MAX_QUESTIONS: u32 = 64;
 /// The most claims of a transaction the direct path looks at, and the
 /// most an approval remembers.
 pub const MAX_CLAIMS: usize = 8;
+
+/// The most offers of membership one account may have open; members and
+/// open offers together are at most `MAX_MEMBERS`.
+pub const MAX_OFFERS: usize = MAX_MEMBERS - 1;
+/// The most offers one answer about a person lists.
+pub const MAX_OFFERS_TO: usize = 64;
 
 /// The levels. `NONE` is the answer for somebody who is not a member.
 pub const NONE: u8 = 0;
@@ -171,7 +189,7 @@ pub fn outcome_word(outcome: u8) -> &'static str {
 pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     use psibase::services::{accounts, transact};
     let is = |name: &str| method == MethodNumber::from(name);
-    (service == SERVICE && (is("setRecord") || is("setDefiner")))
+    (service == SERVICE && (is("setRecord") || is("setDefiner") || is("offer")))
         || (service == accounts::SERVICE && is("setAuthServ"))
         || (service == transact::SERVICE && is("runAs"))
 }
@@ -187,6 +205,25 @@ pub fn claim_number(claim: &Claim) -> u64 {
 }
 
 pub use roles::RoleInfo;
+
+/// One person a new account offers membership to.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Invited {
+    pub person: AccountNumber,
+    /// 1 view, 2 propose, 3 approve.
+    pub level: u8,
+}
 
 /// The members of an account, however they are kept, and what it takes.
 #[derive(
@@ -655,6 +692,72 @@ pub mod tables {
         }
     }
 
+    /// MEMBERSHIP OFFERED AND NOT YET ACCEPTED: `person` may become a
+    /// member of `account` at `level` by accepting. Until then it is no
+    /// member. Erased when accepted, declined or withdrawn.
+    #[table(name = "OfferTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Offer {
+        pub account: AccountNumber,
+        pub person: AccountNumber,
+        /// 1 view, 2 propose, 3 approve.
+        pub level: u8,
+        /// Who offered: the maker of the account, the proposer of the
+        /// proposal that offered, or the account itself.
+        pub by: AccountNumber,
+        /// Block time, seconds.
+        pub when: u32,
+        pub label: String,
+    }
+    impl Offer {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.person)
+        }
+        #[secondary_key(1)]
+        fn by_person(&self) -> (AccountNumber, AccountNumber) {
+            (self.person, self.account)
+        }
+    }
+
+    /// The approvals `account` was ASKED to need when it was made, which
+    /// its record's numbers are raised toward as people accept
+    /// (`auth_multi_core::numbers_in_force`). It holds for the record as
+    /// it was when this was last written (`changes`): once the record is
+    /// set another way, this says nothing any more.
+    #[table(name = "WantedTable", index = 7)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Wanted {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub needed: u8,
+        pub control: u8,
+        /// The record's `changes` this holds for.
+        pub changes: u32,
+    }
+
     #[table(name = "NextIdTable", index = 3)]
     #[derive(
         Debug,
@@ -722,6 +825,46 @@ pub mod read {
 
     pub fn proposal(id: u64) -> Option<Proposal> {
         ProposalTable::with_service(SERVICE).get_index_pk().get(&id)
+    }
+
+    pub fn offer(account: AccountNumber, person: AccountNumber) -> Option<Offer> {
+        OfferTable::with_service(SERVICE)
+            .get_index_pk()
+            .get(&(account, person))
+    }
+
+    /// The open offers of `account` (at most `MAX_OFFERS` exist).
+    pub fn offers_of(account: AccountNumber) -> Vec<Offer> {
+        OfferTable::with_service(SERVICE)
+            .get_index_pk()
+            .range((account, AccountNumber::MIN)..=(account, AccountNumber::MAX))
+            .take(MAX_OFFERS)
+            .collect()
+    }
+
+    /// The open offers made to `person`, of accounts this service still
+    /// controls: the first `MAX_OFFERS_TO`.
+    pub fn offers_to(person: AccountNumber) -> Vec<Offer> {
+        OfferTable::with_service(SERVICE)
+            .get_index_by_person()
+            .range((person, AccountNumber::MIN)..=(person, AccountNumber::MAX))
+            .take(MAX_OFFERS_TO)
+            .filter(|offer| in_force(offer.account))
+            .collect()
+    }
+
+    /// The approvals a send of `record`'s account was asked to need once
+    /// enough have accepted, and a change of control: what the record
+    /// says where nothing more was asked, or what was asked no longer
+    /// holds.
+    pub fn wanted(record: &Record) -> (u8, u8) {
+        WantedTable::with_service(SERVICE)
+            .get_index_pk()
+            .get(&record.account)
+            .filter(|wanted| wanted.changes == record.changes && record.definer.is_none())
+            .map_or((record.needed, record.control), |wanted| {
+                (wanted.needed.max(record.needed), wanted.control.max(record.control))
+            })
     }
 
     /// The open proposals of `account` (at most `MAX_OPEN` exist),
@@ -843,6 +986,8 @@ pub mod service {
     // The account whose control proposal is being sent, while its actions
     // run (0: none).
     static mut CONTROL_PASS: u64 = 0;
+    // Who proposed it (0: none): who an offer made by it is by.
+    static mut CONTROL_BY: u64 = 0;
 
     #[allow(static_mut_refs)]
     fn asking() -> &'static mut Vec<u64> {
@@ -1148,6 +1293,11 @@ pub mod service {
             }
             .emit(&readers);
         }
+        // Whoever is offered membership is told the members again: what
+        // they would join is as it is now. Each alone.
+        for offer in read::offers_of(account) {
+            offered_event(&offer, set).emit(&[offer.person]);
+        }
         let members = MemberOfTable::read_write();
         for member in &removed {
             members.erase(&(AccountNumber::new(*member), account));
@@ -1175,6 +1325,253 @@ pub mod service {
             },
             &readers,
         );
+    }
+
+    /// An offer as its event says it, with the members as they are.
+    fn offered_event(offer: &Offer, set: &MemberSet) -> auth_multi_core::ui::AuthMultiUi {
+        use auth_multi_core::ui::{AuthMultiUi, MemberLevel};
+        let mut listed = set.accounts();
+        listed.truncate(auth_multi_core::MAX_OFFER_MEMBERS);
+        let wanted = read::record(offer.account).map_or(set.needed, |record| read::wanted(&record).0);
+        AuthMultiUi::Offered {
+            account: offer.account,
+            person: offer.person,
+            by: offer.by,
+            level: offer.level,
+            needed: set.needed,
+            wanted,
+            members: psio::pssz::BoundedList(
+                listed
+                    .into_iter()
+                    .map(|(account, level)| MemberLevel { account, level })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Who is told of an offer of `account` to `person`, and of its end.
+    fn offer_readers(account: AccountNumber, person: AccountNumber, set: &MemberSet) -> Vec<AccountNumber> {
+        let members: Vec<AccountNumber> = set.accounts().iter().map(|(a, _)| *a).collect();
+        auth_multi_core::told_of_an_offer(account, person, &members)
+    }
+
+    /// Stores the offer (replacing one to the same person) and says it.
+    /// The checks every offer passes, however it is made.
+    fn make_offer(record: &Record, set: &MemberSet, person: AccountNumber, level: u8, label: String, by: AccountNumber) {
+        use psibase::UiEvents;
+        let account = record.account;
+        check(
+            (VIEW..=APPROVE).contains(&level),
+            "a level is 1 (view), 2 (propose) or 3 (approve)",
+        );
+        check(label.len() <= MAX_LABEL_BYTES, "a label is too long");
+        check(person != account, "an account is not a member of its own record");
+        if !accounts::Wrapper::call().exists(person) {
+            abort_message(&format!("member {} does not exist", person));
+        }
+        check(set.level_of(person) == NONE, "already a member");
+        let open = read::offers_of(account);
+        let again = open.iter().any(|offer| offer.person == person);
+        check(
+            again || record.members.len() + open.len() < MAX_MEMBERS,
+            "too many members and offers",
+        );
+        let offer = Offer {
+            account,
+            person,
+            level,
+            by,
+            when: now(),
+            label,
+        };
+        OfferTable::read_write().put(&offer).unwrap();
+        offered_event(&offer, set).emit(&offer_readers(account, person, set));
+    }
+
+    /// Erases the offer and says how it ended.
+    fn close_offer(offer: &Offer, set: &MemberSet, how: u8) {
+        use psibase::UiEvents;
+        OfferTable::read_write().erase(&(offer.account, offer.person));
+        auth_multi_core::ui::AuthMultiUi::OfferClosed {
+            account: offer.account,
+            person: offer.person,
+            how,
+        }
+        .emit(&offer_readers(offer.account, offer.person, set));
+    }
+
+    /// MAKES A SHARED ACCOUNT. Creates the account `name` with this
+    /// service as its auth service, writes its record with THE SENDER AS
+    /// ITS ONLY MEMBER (an approver), and offers membership to each of
+    /// `invited`, who are no members until they accept (`accept`).
+    ///
+    /// `needed` and `control` are the approvals the account is asked to
+    /// need for a send and for a change of control once enough have
+    /// accepted: from 1 to the sender plus the invited approvers. What it
+    /// needs from now is never more than the approvers that have accepted
+    /// (`auth_multi_core::numbers_in_force`): 1 while the sender is
+    /// alone, raised each time somebody accepts.
+    ///
+    /// Sent by anybody, as itself. Aborts if the name is taken or is not
+    /// one the sender may make.
+    #[action]
+    fn newAccount(name: AccountNumber, needed: u8, control: u8, invited: Vec<Invited>) {
+        let sender = get_sender();
+        check(invited.len() <= MAX_OFFERS, "too many people");
+        let approvers = invited.iter().filter(|i| i.level == APPROVE).count();
+        check(
+            auth_multi_core::may_be_wanted(needed, control, approvers),
+            "the approvals needed are from 1 to the number who may approve, and no more for a send than for a change of control",
+        );
+        check(name != sender, "an account is not a member of its own record");
+        for (i, one) in invited.iter().enumerate() {
+            check(one.person != sender, "you are a member already");
+            check(
+                !invited[..i].iter().any(|other| other.person == one.person),
+                "a member is named twice",
+            );
+        }
+        accounts::Wrapper::call().newAccount(name, SERVICE, accounts::NewAccountMode::RequireNew);
+        let (in_force, in_force_control) = auth_multi_core::numbers_in_force(needed, control, 1);
+        let record = Record {
+            account: name,
+            members: vec![Member {
+                account: Some(sender),
+                key: None,
+                level: APPROVE,
+                label: String::new(),
+            }],
+            needed: in_force,
+            control: in_force_control,
+            public: false,
+            lifetime: DEFAULT_LIFETIME,
+            definer: None,
+            changes: 1,
+            changed: now(),
+        };
+        RecordTable::read_write().put(&record).unwrap();
+        WantedTable::read_write()
+            .put(&Wanted {
+                account: name,
+                needed,
+                control,
+                changes: record.changes,
+            })
+            .unwrap();
+        let set = read::set_of(&record);
+        publish(name, &set);
+        for one in invited {
+            make_offer(&record, &set, one.person, one.level, String::new(), sender);
+        }
+    }
+
+    /// The account offers `person` membership at `level`: no member until
+    /// it accepts. Sent by the account, as a change of control (by a
+    /// proposal that met the control rule, or with claims that meet it).
+    /// An offer to the same person that is open is replaced. Refused
+    /// while the account names a definer.
+    #[action]
+    fn offer(account: AccountNumber, person: AccountNumber, level: u8, label: String) {
+        check(
+            get_sender() == account,
+            "an account's record is changed by the account itself",
+        );
+        let record = controlling(account);
+        check(record.definer.is_none(), DEFINED);
+        check(has_control(&record, "offer"), NEEDS_CONTROL);
+        let by = match unsafe { (CONTROL_PASS, CONTROL_BY) } {
+            (pass, by) if pass == account.value && by != 0 => AccountNumber::new(by),
+            _ => account,
+        };
+        make_offer(&record, &read::set_of(&record), person, level, label, by);
+    }
+
+    /// The sender accepts the membership `account` offered it: from now
+    /// it is a member at the level offered, the registry is told, and the
+    /// approvals the account needs are raised toward what it was asked to
+    /// need, as far as the approvers that have accepted allow.
+    #[action]
+    fn accept(account: AccountNumber) {
+        let sender = get_sender();
+        let Some(offer) = read::offer(account, sender) else {
+            abort_message("no such offer")
+        };
+        let mut record = controlling(account);
+        check(record.definer.is_none(), DEFINED);
+        let before = read::set_of(&record);
+        check(before.level_of(sender) == NONE, "already a member");
+        check(record.members.len() < MAX_MEMBERS, "too many members");
+        let (wanted_needed, wanted_control) = read::wanted(&record);
+        close_offer(&offer, &before, auth_multi_core::OFFER_ACCEPTED);
+        record.members.push(Member {
+            account: Some(sender),
+            key: None,
+            level: offer.level,
+            label: offer.label.clone(),
+        });
+        let approvers = record.members.iter().filter(|m| m.level == APPROVE).count();
+        let (needed, control) =
+            auth_multi_core::numbers_in_force(wanted_needed, wanted_control, approvers);
+        record.needed = needed;
+        record.control = control;
+        record.changes += 1;
+        record.changed = now();
+        RecordTable::read_write().put(&record).unwrap();
+        let wanted = WantedTable::read_write();
+        if (needed, control) == (wanted_needed, wanted_control) {
+            wanted.erase(&account);
+        } else {
+            wanted
+                .put(&Wanted {
+                    account,
+                    needed: wanted_needed,
+                    control: wanted_control,
+                    changes: record.changes,
+                })
+                .unwrap();
+        }
+        let set = read::set_of(&record);
+        publish(account, &set);
+        accounts::Wrapper::call().incAuthSeq(account);
+    }
+
+    /// The sender declines the membership `account` offered it.
+    #[action]
+    fn decline(account: AccountNumber) {
+        let Some(offer) = read::offer(account, get_sender()) else {
+            abort_message("no such offer")
+        };
+        close_offer(&offer, &offer_set(account), auth_multi_core::OFFER_DECLINED);
+    }
+
+    /// The offer of `account` to `person` is taken back: by whoever made
+    /// it, or by the account.
+    #[action]
+    fn withdrawOffer(account: AccountNumber, person: AccountNumber) {
+        let sender = get_sender();
+        let Some(offer) = read::offer(account, person) else {
+            abort_message("no such offer")
+        };
+        check(
+            sender == offer.by || sender == account,
+            "not authorized: only who made the offer, or the account",
+        );
+        close_offer(&offer, &offer_set(account), auth_multi_core::OFFER_WITHDRAWN);
+    }
+
+    /// The members an offer's end is told to: none if the account is no
+    /// longer under this service.
+    fn offer_set(account: AccountNumber) -> MemberSet {
+        read::controlling(account)
+            .filter(|record| record.definer.is_none())
+            .map_or(
+                MemberSet {
+                    members: Vec::new(),
+                    needed: 1,
+                    control: 1,
+                },
+                |record| read::set_of(&record),
+            )
     }
 
     /// Takes out of the account's open proposals the approvals and
@@ -1645,14 +2042,20 @@ pub mod service {
         );
         // This service is the account's auth service: transact asks
         // nothing more for an action the account sends.
-        let pass = unsafe { CONTROL_PASS };
+        let (pass, by) = unsafe { (CONTROL_PASS, CONTROL_BY) };
         if proposal.control {
-            unsafe { CONTROL_PASS = proposal.account.value }
+            unsafe {
+                CONTROL_PASS = proposal.account.value;
+                CONTROL_BY = proposal.proposer.value;
+            }
         }
         for action in proposal.actions {
             transact::Wrapper::call().runAs(action, Vec::new());
         }
-        unsafe { CONTROL_PASS = pass }
+        unsafe {
+            CONTROL_PASS = pass;
+            CONTROL_BY = by;
+        }
     }
 
     /// The sender, an Approve member, rejects the proposal with a reason

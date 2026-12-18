@@ -5,6 +5,7 @@
 
 mod billing;
 mod demo;
+mod offers;
 mod queries;
 mod story;
 

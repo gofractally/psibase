@@ -46,6 +46,73 @@ const _: () = assert!(MAX_PROPOSAL_MADE_DATA <= MAX_EVENT_DATA);
 pub const MAX_RECORD_CHANGED_PACKED: usize = 1552;
 pub const MAX_PROPOSAL_MADE_PACKED: usize = 852;
 pub const MAX_REMOVED_PACKED: usize = 9;
+/// The most members that are accounts an [`ui::AuthMultiUi::Offered`]
+/// names: a stored record has at most 32 (`auth-multi`'s `MAX_MEMBERS`),
+/// and only an account with a stored record makes offers.
+pub const MAX_OFFER_MEMBERS: usize = 32;
+/// `Offered`: the account, the person and who offered (8 each), the level
+/// and the two numbers (1 each), the list's offset (4) and each member
+/// (8 + 1).
+pub const MAX_OFFERED_DATA: usize = 8 * 3 + 3 + 4 + MAX_OFFER_MEMBERS * 9;
+/// `OfferClosed`: the account and the person (8 each), how (1).
+pub const MAX_OFFER_CLOSED_DATA: usize = 17;
+pub const MAX_OFFERED_PACKED: usize = 415;
+pub const MAX_OFFER_CLOSED_PACKED: usize = 18;
+const _: () = assert!(MAX_OFFERED_DATA <= MAX_EVENT_DATA);
+const _: () = assert!(MAX_OFFERED_PACKED <= MAX_EVENT_DATA);
+
+/// How an offer ended (`OfferClosed::how`).
+pub const OFFER_ACCEPTED: u8 = 1;
+pub const OFFER_DECLINED: u8 = 2;
+pub const OFFER_WITHDRAWN: u8 = 3;
+
+/// THE NUMBERS IN FORCE while people who were offered membership have not
+/// all accepted. An account is made with the approvals it is ASKED to
+/// need (`wanted_needed` for a send, `wanted_control` for a change of
+/// control); what it needs NOW is never more than the members that have
+/// accepted and may approve (`approvers`):
+///
+/// ```text
+/// needed  = min(wanted_needed, approvers), at least 1
+/// control = min(wanted_control, approvers), at least `needed`
+/// ```
+///
+/// Worked out again each time somebody accepts. One who was offered
+/// membership counts for nothing until then.
+pub fn numbers_in_force(wanted_needed: u8, wanted_control: u8, approvers: usize) -> (u8, u8) {
+    let most = approvers.clamp(1, u8::MAX as usize) as u8;
+    let needed = wanted_needed.clamp(1, most);
+    let control = wanted_control.clamp(needed, most);
+    (needed, control)
+}
+
+/// The numbers an account may be ASKED to need when it is made by one
+/// person who offers membership to `invited_approvers` others at the
+/// approve level: from 1 to all of them, the maker included, and for a
+/// change of control no fewer than for a send.
+pub fn may_be_wanted(wanted_needed: u8, wanted_control: u8, invited_approvers: usize) -> bool {
+    let most = 1 + invited_approvers;
+    wanted_needed >= 1
+        && wanted_needed <= wanted_control
+        && wanted_control as usize <= most
+}
+
+/// WHO IS TOLD OF AN OFFER, and that it ended: the person it is to, the
+/// members (who have accepted) and the account, each once. Nobody else
+/// who was offered membership.
+pub fn told_of_an_offer(
+    account: psibase::AccountNumber,
+    person: psibase::AccountNumber,
+    members: &[psibase::AccountNumber],
+) -> Vec<psibase::AccountNumber> {
+    let mut told = vec![person];
+    for other in members.iter().chain([&account]) {
+        if !told.contains(other) {
+            told.push(*other);
+        }
+    }
+    told
+}
 const _: () = assert!(MAX_RECORD_CHANGED_PACKED <= MAX_EVENT_DATA);
 const _: () = assert!(MAX_PROPOSAL_MADE_PACKED <= MAX_EVENT_DATA);
 
@@ -76,7 +143,7 @@ pub fn told_of_a_record_change(
 }
 
 pub mod ui {
-    use crate::{MAX_ACTIONS, MAX_MEMBERS, MAX_REASON_BYTES};
+    use crate::{MAX_ACTIONS, MAX_MEMBERS, MAX_OFFER_MEMBERS, MAX_REASON_BYTES};
     use psibase::{AccountNumber, MethodNumber};
     use psio::pssz::{BoundedList, BoundedString};
 
@@ -148,6 +215,39 @@ pub mod ui {
         /// account any more.
         #[bit(9)]
         Removed { account: AccountNumber },
+        /// `person` IS OFFERED MEMBERSHIP OF `account` at `level`, by
+        /// `by`, and is no member until it accepts. With it: the members
+        /// that have accepted, each once with its level; the approvals a
+        /// send needs now (`needed`) and those it was asked to need once
+        /// enough have accepted (`wanted`; the same where nothing more
+        /// was asked). Sent to the person, the members and the account
+        /// when the offer is made, and to the person alone, again, when
+        /// the account's record changes while the offer is open.
+        ///
+        /// The person holds it among the offers made to them (replacing
+        /// one of the same account); a member holds, of it, who was
+        /// offered what by whom.
+        #[bit(10)]
+        Offered {
+            account: AccountNumber,
+            person: AccountNumber,
+            by: AccountNumber,
+            level: u8,
+            needed: u8,
+            wanted: u8,
+            members: BoundedList<MemberLevel, MAX_OFFER_MEMBERS>,
+        },
+        /// THE OFFER OF `account` TO `person` ENDED: accepted (1: the
+        /// person is a member from now, and the record that says so
+        /// follows), declined (2) or withdrawn (3). Sent to the person,
+        /// the members before it and the account. A reader holds the
+        /// offer no more.
+        #[bit(11)]
+        OfferClosed {
+            account: AccountNumber,
+            person: AccountNumber,
+            how: u8,
+        },
     }
 }
 
@@ -244,7 +344,13 @@ mod tests {
         let types = builder.finish();
         assert_eq!(
             events.iter().map(|e| (e.bit, e.name.as_str())).collect::<Vec<_>>(),
-            [(7, "RecordChanged"), (8, "ProposalMade"), (9, "Removed")]
+            [
+                (7, "RecordChanged"),
+                (8, "ProposalMade"),
+                (9, "Removed"),
+                (10, "Offered"),
+                (11, "OfferClosed")
+            ]
         );
         for event in &events {
             let (fixed, rest) = packed(&types, &event.r#type, 0);
@@ -260,6 +366,8 @@ mod tests {
             let stated = match event.name.as_str() {
                 "RecordChanged" => MAX_RECORD_CHANGED_DATA,
                 "Removed" => super::MAX_REMOVED_DATA,
+                "Offered" => super::MAX_OFFERED_DATA,
+                "OfferClosed" => super::MAX_OFFER_CLOSED_DATA,
                 _ => MAX_PROPOSAL_MADE_DATA,
             };
             assert_eq!(fixed + rest, stated as u64, "{}", event.name);
@@ -317,6 +425,78 @@ mod tests {
         let data = removed.clone().into_data();
         assert_eq!(data.len(), super::MAX_REMOVED_PACKED);
         assert_eq!(AuthMultiUi::decode(1 << 9, &data), Some(removed));
+        let offered = AuthMultiUi::Offered {
+            account: account("larimerllc"),
+            person: account("dave"),
+            by: account("alice"),
+            level: 3,
+            needed: 255,
+            wanted: 255,
+            members: BoundedList(
+                (0..super::MAX_OFFER_MEMBERS)
+                    .map(|i| MemberLevel {
+                        account: AccountNumber::new(1000 + i as u64),
+                        level: 3,
+                    })
+                    .collect(),
+            ),
+        };
+        let data = offered.clone().into_data();
+        assert_eq!(data.len(), super::MAX_OFFERED_PACKED);
+        assert_eq!(AuthMultiUi::decode(1 << 10, &data), Some(offered));
+        let closed = AuthMultiUi::OfferClosed {
+            account: account("larimerllc"),
+            person: account("dave"),
+            how: super::OFFER_DECLINED,
+        };
+        let data = closed.clone().into_data();
+        assert_eq!(data.len(), super::MAX_OFFER_CLOSED_PACKED);
+        assert_eq!(AuthMultiUi::decode(1 << 11, &data), Some(closed));
+    }
+
+    /// What an account needs now is never more than the approvers that
+    /// have accepted, never less than 1, and control never less than a
+    /// send; with everybody in, it is what was asked.
+    #[test]
+    fn the_numbers_in_force_never_exceed_the_accepted_approvers() {
+        use super::numbers_in_force as f;
+        // 2 of 3 asked (3 for control), as people accept.
+        assert_eq!(f(2, 3, 1), (1, 1));
+        assert_eq!(f(2, 3, 2), (2, 2));
+        assert_eq!(f(2, 3, 3), (2, 3));
+        // More accepted than asked for changes nothing.
+        assert_eq!(f(2, 3, 5), (2, 3));
+        // Never 0, with nobody or with nothing asked; control at least a send.
+        assert_eq!(f(0, 0, 0), (1, 1));
+        assert_eq!(f(3, 1, 4), (3, 3));
+    }
+
+    /// An account is asked to need from 1 to everybody who could approve,
+    /// its maker included; control no fewer than a send.
+    #[test]
+    fn what_may_be_asked_is_bounded_by_the_maker_and_the_invited_approvers() {
+        use super::may_be_wanted as ok;
+        assert!(ok(1, 1, 0));
+        assert!(ok(2, 3, 2));
+        assert!(!ok(0, 1, 2), "nothing needed");
+        assert!(!ok(2, 1, 2), "control below a send");
+        assert!(!ok(2, 4, 2), "more than could ever approve");
+        assert!(!ok(2, 2, 0), "alone, and two asked");
+    }
+
+    /// The person, the accepted members and the account are told of an
+    /// offer, each once.
+    #[test]
+    fn an_offer_is_told_to_the_person_the_members_and_the_account() {
+        let n = account;
+        assert_eq!(
+            super::told_of_an_offer(n("larimerllc"), n("dave"), &[n("alice"), n("bob"), n("alice")]),
+            [n("dave"), n("alice"), n("bob"), n("larimerllc")]
+        );
+        assert_eq!(
+            super::told_of_an_offer(n("larimerllc"), n("dave"), &[n("dave")]),
+            [n("dave"), n("larimerllc")]
+        );
     }
 
     /// A member removed by a change is told that, and is not among those

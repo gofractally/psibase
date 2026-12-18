@@ -15,7 +15,9 @@
 //! - `proposalsOf`, `readyOf`, `proposal`, `history`: a member of the account (any
 //!   level: a viewer sees what the account sees) and the account.
 //! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
-//!   `sendOutcome`, `sharedOf`: the person about itself.
+//!   `sendOutcome`, `sharedOf`, `offersTo`: the person about itself.
+//!   (`offersTo` says the members of an account to a person who is
+//!   offered membership of it and is no member yet: who they would join.)
 //!
 //! - `working(account, hash)`: anybody who is signed
 //!   in. The asker already knows the exact action; it is told a state
@@ -131,6 +133,31 @@ mod service {
         methods: Vec<SharedMethod>,
     }
 
+    /// Membership an account has offered and that is not accepted yet
+    /// (`sharedOf`): the person is no member.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedOffer {
+        person: AccountNumber,
+        /// 1 view, 2 propose, 3 approve.
+        level: u32,
+        by: AccountNumber,
+    }
+
+    /// Membership offered to the person (`offersTo`).
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct OfferView {
+        account: AccountNumber,
+        by: AccountNumber,
+        /// 1 view, 2 propose, 3 approve.
+        level: u32,
+        /// The members that have accepted, each once.
+        members: Vec<SharedMember>,
+        /// The approvals a send needs now.
+        needed: u32,
+        /// The approvals it was asked to need once enough have accepted.
+        wanted: u32,
+    }
+
     /// An account the person is a member of (`sharedOf`).
     #[derive(Debug, Clone, psio::GraphqlObject)]
     struct SharedView {
@@ -141,6 +168,8 @@ mod service {
         control: u32,
         public: bool,
         proposals: Vec<SharedProposal>,
+        /// Membership offered and not accepted yet.
+        offers: Vec<SharedOffer>,
     }
 
     #[derive(Debug, Clone, psio::GraphqlObject)]
@@ -662,6 +691,14 @@ mod service {
                         needed: set.needed as u32,
                         control: set.control as u32,
                         public: record.public,
+                        offers: read::offers_of(account)
+                            .into_iter()
+                            .map(|offer| SharedOffer {
+                                person: offer.person,
+                                level: offer.level as u32,
+                                by: offer.by,
+                            })
+                            .collect(),
                         proposals: read::proposals_of(account)
                             .iter()
                             .map(|proposal| SharedProposal {
@@ -682,6 +719,37 @@ mod service {
                                     .collect(),
                             })
                             .collect(),
+                    })
+                })
+                .collect())
+        }
+
+        /// The membership offered to `person` and not accepted yet, by
+        /// accounts under this service: who offered, at which level, the
+        /// members that have accepted and the approvals a send needs.
+        /// The first `auth_multi::MAX_OFFERS_TO`.
+        fn offersTo(&self, person: AccountNumber) -> Answer<Vec<OfferView>> {
+            self.only(person)?;
+            Ok(read::offers_to(person)
+                .into_iter()
+                .filter_map(|offer| {
+                    let record = read::controlling(offer.account)?;
+                    let set = read::set_of(&record);
+                    let mut listed = set.accounts();
+                    listed.truncate(auth_multi_core::MAX_OFFER_MEMBERS);
+                    Some(OfferView {
+                        account: offer.account,
+                        by: offer.by,
+                        level: offer.level as u32,
+                        members: listed
+                            .into_iter()
+                            .map(|(account, level)| SharedMember {
+                                account,
+                                level: level as u32,
+                            })
+                            .collect(),
+                        needed: set.needed as u32,
+                        wanted: read::wanted(&record).0 as u32,
                     })
                 })
                 .collect())
