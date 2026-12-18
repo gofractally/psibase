@@ -358,7 +358,7 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     w.mint(share_token, shares);
     pay_person(w, share_token, &Address::own(ex), sender, shares, &leg);
     let m = MarketRow { id, base, quote, bp, fee_ppm, share_token, lo: base.min(quote), hi: base.max(quote) };
-    let p = PoolRow { id, x: base_amount, y: quote_amount, fx: 0, fy: 0, t: shares, unclaimed_base: 0, unclaimed_quote: 0, next_g: 0 };
+    let p = PoolRow { id, x: base_amount, y: quote_amount, fx: 0, fy: 0, t: shares, unclaimed_base: 0, unclaimed_quote: 0, next_g: 0, handed: 1 };
     w.put_market(&m);
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
@@ -646,6 +646,11 @@ impl<'a, W: World> Act<'a, W> {
     /// changed, the levels' events, and E4.
     pub fn done(mut self) -> R<()> {
         let mut pool_changed = false;
+        // A record goes to the index service when the action traded or
+        // changed the pool's figures: counted in the row before it is written.
+        if !self.dry && (self.tape.is_some() || (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy) != (self.before.x, self.before.y, self.before.t, self.before.fx, self.before.fy)) {
+            self.p.handed += 1;
+        }
         if self.p != self.before {
             self.w.put_pool(&self.p);
             if (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy) != (self.before.x, self.before.y, self.before.t, self.before.fx, self.before.fy) {

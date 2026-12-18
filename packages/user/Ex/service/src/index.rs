@@ -16,7 +16,7 @@ pub const THREAD: u32 = 2;
 /// this much, used or not).
 ///
 /// MEASURED (build/runs/gas.py, by bisection on the test of the bounds):
-/// the worst record is recorded at 690,625 gas and lost at 688,750. The
+/// the worst record is recorded at 691,250 gas and lost at 690,000. The
 /// worst record is a trade that starts a new candle and a new point in all
 /// six intervals with all twelve lists and the tape full: 15 rows written
 /// and 13 removed. The work is a fixed number of rows of fixed size:

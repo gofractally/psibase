@@ -178,15 +178,15 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
      interval new or there; each list full or not).
   2. The WORST record takes the dearest branch of each: a trade that starts a new candle and
      a new point in all six intervals with all twelve lists and the tape full. MEASURED by
-     bisection on the stated gas (`build/runs/gas.py`, lists 13 and 14 in): recorded at 690,625
-     gas, lost at 688,750. (The first trade of a market and a pool change are cheaper: nothing
+     bisection on the stated gas (`build/runs/gas.py`, lists 13 and 14 and the record count in): recorded at 691,250
+     gas, lost at 690,000. (The first trade of a market and a pool change are cheaper: nothing
      is removed.)
   3. `ex` states 1,000,000 gas a record (`index::GAS`): the measured worst and 45%. The margin
      is for the compiled code, the only thing the count depends on: another compiler or
      library version moves it; no data does.
   4. The test `only_the_newest_trades_candles_and_points_are_kept` runs that worst record five
      times (1,445 trades a day apart) and fails if one is missing from the tape, the candles or
-     the points. Planted: the limit at 685,000 (0.8% under the measured figure): red. A rebuild
+     the points. Planted: the limit at 685,000 (0.7% under where a record is lost): red. A rebuild
      that passes the limit therefore fails the suite before it ships.
   5. The other ways an event fails (no code, a trap, an abort, a refused host call) are in
      `ex+2`'s own code and not reachable by a record `ex` makes: it aborts only for a record
@@ -195,9 +195,16 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   does control is how many records there are (one per action that trades or changes a pool,
   each billed its stated gas to the sender) and how many markets exist (1.42 MB each at most,
   made by `createMarket`, which has no fee of its own in stage 1).
-- NOT BUILT: a count of records handed over (in `ex`) against records indexed (in `ex+2`) that
-  a query could compare. It would show a loss that the above says cannot happen; it costs 8
-  bytes in a row each trade already writes and one more row write for a pool change.
+- THE CHECK THAT SHOWS A LOSS (built): `ex` counts the records it hands over, per market
+  (`PoolRow.handed`; not the seq counter, which is one number for the service and counts
+  trades only), and `ex+2` counts the records it indexed (`MarketRow.records`). The query
+  `public { indexed(market: N) { handed done } }` gives both: two row reads. `done` is read one
+  block late, so right after an action of the market it is behind by that block's records;
+  a block later the two are equal unless a record was lost, and they then stay apart for good.
+  COST: 8 bytes in the market's pool row, which every action that hands a record over already
+  writes, and 8 bytes in `ex+2`'s market row, which every record already rewrites: no new row
+  and no new write. Tests: the worst-record test asks it first (1,446 handed, 1,446 done), and
+  with the gas limit planted too low it is that line that fails ("records were lost").
 - `tradesAfter.more` can never be true while the tape keeps 500 and a call gives 500; it is
   answered as the schema asks.
 - `prevClose`: the `px` of the last trade before the day of the newest one, or, when nothing

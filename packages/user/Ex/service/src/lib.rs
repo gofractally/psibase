@@ -264,6 +264,10 @@ pub mod tables {
         /// The number the market's next generation takes (list 13): one
         /// counter a market, never used twice.
         pub next_g: u32,
+        /// The records of this market handed to the index service `ex+2`,
+        /// which counts those it indexed: the two are equal a block later
+        /// unless a record was lost (the query `indexed`).
+        pub handed: u64,
     }
 
     /// A token `ex` has accepted in the token service (A9).

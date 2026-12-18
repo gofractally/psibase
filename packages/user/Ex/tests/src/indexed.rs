@@ -111,6 +111,8 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     assert_ne!(pool.t, pool3.t);
     assert_eq!(p["poolPoints"][0], json!({ "start": d + 60, "base": pool.x + pool.fx, "quote": pool.y + pool.fy, "shares": pool.t, "feeBase": 0, "feeQuote": t3.u64("fee") }));
 
+    // Four records so far handed over and indexed (the creation, three trades), and the exit.
+    assert_eq!(public(&b, &format!("indexed(market: {market}) {{ handed done }}"))["indexed"], json!({ "handed": 5, "done": 5 }));
     // The day after, before a trade: yesterday's last trade is the close, and no candle of today.
     at(&b, d + DAY + 5);
     let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start }} }}"));
@@ -171,6 +173,8 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
             }
         }
     };
+    // Every record handed over was indexed: the market's creation and each trade.
+    assert_eq!(public(&b, &format!("indexed(market: {market}) {{ handed done }}"))["indexed"], json!({ "handed": TRADES + 1, "done": TRADES + 1 }), "records were lost");
     let tape = public(&b, &format!("tradesAfter(market: {market}, after: 0) {{ known more rows {{ seq time }} }}"))["tradesAfter"].clone();
     let rows = tape["rows"].as_array().unwrap();
     assert_eq!((rows.len(), &tape["known"], &tape["more"]), (500, &json!(false), &json!(false)));

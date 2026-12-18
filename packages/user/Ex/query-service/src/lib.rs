@@ -266,6 +266,14 @@ mod service {
         px: Px,
         time: u32,
     }
+    /// A market's records for the index service: handed over by `ex`, and
+    /// indexed by `ex+2` (read one block late). Equal a block after the
+    /// market's last action unless a record was lost.
+    #[derive(SimpleObject)]
+    struct Indexed {
+        handed: u64,
+        done: u64,
+    }
     #[derive(SimpleObject)]
     struct TradeTail {
         known: bool,
@@ -586,6 +594,15 @@ mod service {
                 ));
             }
             Ok(connection)
+        }
+
+        /// Whether the index service has every record of a market: both
+        /// counts are one row read each.
+        async fn indexed(&self, market: u32) -> Indexed {
+            Indexed {
+                handed: PoolTable::with_service(EX).get_index_pk().get(&market).map_or(0, |p| p.handed),
+                done: indexed::<_, ex_index::tables::MarketTable>().get_index_pk().get(&market).map_or(0, |m| m.records),
+            }
         }
 
         /// The last block a trade or a pool change of which the index holds.

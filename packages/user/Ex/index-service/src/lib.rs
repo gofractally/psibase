@@ -124,6 +124,9 @@ pub mod tables {
         pub trades: u32,
         pub candles: Vec<u32>,
         pub points: Vec<u32>,
+        /// The records of this market indexed: `ex` counts those it handed
+        /// over (`PoolRow.handed`).
+        pub records: u64,
         /// The newest trade's `px` and time; time 0: no trade yet.
         pub last: Px,
         pub last_time: u32,
@@ -253,6 +256,7 @@ pub mod service {
             }
             points.put(&point).unwrap();
         }
+        m.records += 1;
         markets.put(&m).unwrap();
         HeadTable::new().put(&HeadRow { block: blockNum }).unwrap();
     }
