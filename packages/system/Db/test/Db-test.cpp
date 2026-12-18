@@ -105,7 +105,15 @@ TEST_CASE("the header of a row is read without its body")
    REQUIRE(readStoredRow(*row).value().parts[0].size > 0);
    auto header = psio::to_pssz(stored.header);
 
-   CHECK(blockLogHeaderBytes(*row) == header);
+   // (The sizes first and the bytes in parentheses, here and below: ctest
+   // runs this with -s, which prints both sides of every comparison, and a
+   // comparison of byte vectors that ends in std::length_error while it is
+   // printed says nothing about what differed.)
+   {
+      auto got = blockLogHeaderBytes(*row);
+      CHECK(got.size() == header.size());
+      CHECK((got == header));
+   }
 
    // Where the header is in the row, found without knowing the layout
    auto at = std::ranges::search(*row, header);
@@ -123,7 +131,9 @@ TEST_CASE("the header of a row is read without its body")
       // printing bytes by the hundred thousand ends the run with
       // std::length_error.)
       REQUIRE((garbage != *row));
-      CHECK(blockLogHeaderBytes(garbage) == header);
+      auto got = blockLogHeaderBytes(garbage);
+      CHECK(got.size() == header.size());
+      CHECK((got == header));
    }
    // ... and with the least a stored block has behind its header: the
    // proof hash and three absent parts
@@ -131,7 +141,9 @@ TEST_CASE("the header of a row is read without its body")
       auto cut = *row;
       cut.resize(body);
       cut.resize(body + 32 + 3, '\0');
-      CHECK(blockLogHeaderBytes(cut) == header);
+      auto got = blockLogHeaderBytes(cut);
+      CHECK(got.size() == header.size());
+      CHECK((got == header));
    }
    // With nothing behind it at all it is not a stored block
    {
