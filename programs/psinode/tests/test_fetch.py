@@ -282,6 +282,112 @@ class TestFetch(unittest.TestCase):
             t.join()
             server.server_close()
 
+    # A host that goes through x-proxy and has a server on the chain: the
+    # server is asked as the chain's HTTP service would ask it. The account
+    # it is told is the session's, unless a page of another origin asks
+    # without a token of its own (nobody); what a page of another app's host
+    # asks is refused; and an account is charged only for what is served as
+    # that account.
+    @testutil.psinode_test
+    def test_proxy_chain_server_who_asks(self, cluster):
+        import json, shutil, tempfile, time
+        from predicates import new_block
+        from services import Transact
+        from test_psibase import TestPackage, make_package_repository
+        from test_usage import identity, forwarded_api, wait_for
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install_local(['XProxy'])
+
+        # A service that answers every request with the account it was told
+        # is asking (packages/system/Transact/test/GetUser.cpp), as JSON
+        wasms = testutil.args.test_wasms or os.path.dirname(shutil.which(testutil.args.psinode))
+        with open(os.path.join(wasms, 'GetUser.wasm'), 'rb') as f:
+            wasm = f.read()
+        HOST = 'whoasks'
+        apps = TestPackage('WhoAsks', '1.0.0').service(HOST, wasm=wasm, server=HOST)
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['WhoAsks'], sources=[dir])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+
+        REFUSED = "a page may not ask another app's host"
+        def page_of(label):
+            return 'https://%s.%s' % (label, a.hostname)
+        def client(address, **credentials):
+            api = forwarded_api(a, address)
+            api.session.headers.update(credentials)
+            return api
+        def ask(api, headers={}):
+            """(status, the account the server was told) of a request to the host"""
+            with api.get('/', service=HOST, headers=headers) as reply:
+                if reply.status_code == 403:
+                    self.assertIn(REFUSED, reply.json()['error'], headers)
+                    self.assertEqual(reply.headers.get('Cache-Control'), 'no-store')
+                    return 403, None
+                return reply.status_code, reply.json()
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        bearer = {'Authorization': 'Bearer ' + token}
+        navigate = {'Sec-Fetch-Mode': 'navigate', 'Accept': 'text/html'}
+        other = page_of('explorer')
+        between = [{'Origin': other},
+                   {'Sec-Fetch-Site': 'same-site', 'Origin': other},
+                   {'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Dest': 'image', 'Referer': other + '/page'},
+                   {'Sec-Fetch-Site': 'same-site'}]
+
+        def check(first, second):
+            by_cookie, by_token, nobody = client(first, **cookie), client(first, **bearer), client(first)
+            # Served as nobody: nobody; and the cookie on a request that names another origin
+            self.assertEqual(ask(nobody), (200, None))
+            for source in [page_of('supervisor'), 'https://elsewhere.example', 'null']:
+                self.assertEqual(ask(by_cookie, {'Origin': source}), (200, None), source)
+            # Refused: a page of another app's host, known by its Origin, by the browser's
+            # label, or both; whatever it carries
+            for headers in between:
+                self.assertEqual(ask(by_cookie, headers), (403, None), headers)
+                self.assertEqual(ask(by_token, headers), (403, None), headers)
+            self.assertEqual(ask(by_cookie, {'Origin': page_of('supervisor2')}), (403, None))
+            unserved = 1 + 3 + 2 * len(between) + 1
+
+            # Served as the account: a client that names no origin, the host's own page, the
+            # token from the supervisor's page (with the label or without), and a link
+            # from another app (a top-level navigation: no Origin)
+            by_cookie, by_token = client(second, **cookie), client(second, **bearer)
+            self.assertEqual(ask(by_cookie), (200, 'alice'))
+            self.assertEqual(ask(by_token), (200, 'alice'))
+            self.assertEqual(ask(by_cookie, {'Origin': page_of(HOST)}), (200, 'alice'))
+            self.assertEqual(ask(by_token, {'Origin': page_of('supervisor')}), (200, 'alice'))
+            self.assertEqual(ask(by_token, {'Sec-Fetch-Site': 'same-site', 'Origin': page_of('supervisor')}), (200, 'alice'))
+            self.assertEqual(ask(by_cookie, {**navigate, 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Dest': 'document', 'Referer': other + '/'}), (200, 'alice'))
+            return unserved, 6
+
+        def requests_of(name):
+            row = identity(a, name)
+            return int(row['total']['requests']) if row else 0
+        def settled(name):
+            last = requests_of(name)
+            while True:
+                time.sleep(1.5)
+                now = requests_of(name)
+                if now == last:
+                    return now
+                last = now
+
+        # The host as the chain's HTTP service answers it, then the same host through x-proxy:
+        # the same answers, and the same accounts charged
+        for (through_proxy, first, second) in [(False, '203.0.113.110', '203.0.113.111'), (True, '203.0.113.120', '203.0.113.121')]:
+            if through_proxy:
+                with a.post('/register_server', service='x-http', json={"service": HOST, "server": "x-proxy"}) as reply:
+                    reply.raise_for_status()
+            alice_before = settled('account:alice')
+            unserved, served = check(first, second)
+            wait_for(lambda: requests_of('ip:' + first) >= unserved)
+            self.assertEqual(requests_of('ip:' + first), unserved, through_proxy)
+            wait_for(lambda: requests_of('account:alice') >= alice_before + served)
+            self.assertEqual(settled('account:alice'), alice_before + served, through_proxy)
+            self.assertIsNone(identity(a, 'ip:' + second), through_proxy)
+
     # host, method and contentType of HttpRequest, contentType of HttpReply and the
     # name of an HttpHeader are declared UTF-8. Bytes from the network that are not
     # UTF-8 must be answered with an error and must not stop the node.

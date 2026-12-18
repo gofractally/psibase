@@ -215,9 +215,10 @@ namespace
    // Such a request is one with no session, and is counted as that: the
    // address and the host asked, as above.
    //
-   // `chainHost`: the request is for the chain's HTTP service to answer
-   // (the second reading is that service's; a host a node-local service
-   // answers is not held to it).
+   // `chainHost`: the request is for the chain's HTTP service to answer,
+   // or for x-proxy, which asks a chain server by the same readings (the
+   // second reading is theirs; a host any other node-local service answers
+   // is not held to it).
    void identifyUser(std::int32_t          sock,
                      const HttpRequestRef& req,
                      std::string_view      rootHost,
@@ -1102,8 +1103,9 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
       if (!server && service == XHttp::service)
          server = {service, service};
    }
-   bool chainHost =
-       service != AccountNumber{} && !server && !(code && !(code->flags & CodeRow::isReplacement));
+   bool chainHost = service != AccountNumber{} &&
+                    (server ? server->server == AccountNumber{"x-proxy"} && service != server->server
+                            : !(code && !(code->flags & CodeRow::isReplacement)));
 
    identifyUser(sock, req, rootHost, service, chainHost);
 

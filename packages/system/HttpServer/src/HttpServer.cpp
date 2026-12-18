@@ -1059,9 +1059,8 @@ namespace SystemService
          dockFrameDocument = between.dockFrame;
          if (between.refused)
          {
-            std::string_view msg =
-                R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";
-            auto hdrs = allowCors();
+            std::string_view msg  = http_detail::betweenHostsRefusal;
+            auto             hdrs = allowCors();
             hdrs.push_back({"Cache-Control", "no-store"});
             sendReplyImpl(HttpServer::service, sock,
                           {.status      = HttpStatus::forbidden,

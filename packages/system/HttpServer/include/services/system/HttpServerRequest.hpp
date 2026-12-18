@@ -529,6 +529,10 @@ namespace SystemService::http_detail
       bool refused   = false;
       bool dockFrame = false;
    };
+   /// What a refused request is answered (403, JSON, never kept), by
+   /// whichever service answers for the host.
+   inline constexpr std::string_view betweenHostsRefusal =
+       R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";
    template <typename Request>
    BetweenHosts betweenHosts(const Request&         req,
                              std::string_view       root,
