@@ -1890,7 +1890,8 @@ await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refus
     } finally {
         await tab.close().catch(() => undefined);
     }
-});
+    // (In a tab of its own, closed above: red, it does not end the walk.)
+}, false);
 
 await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with NO link to the app's own host, what it knows of the cause behind 'Details', and one press, 'Try again'; once what refused it is gone, that press brings the app up", async () => {
     // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:
