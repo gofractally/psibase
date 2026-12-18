@@ -17,6 +17,24 @@ use tokens_core::ledger::Addr;
 const WALLET: &str = include_str!("../../ui/src/queries/wallet.graphql");
 const TOKENS: &str = include_str!("../../ui/src/queries/tokens.graphql");
 const GROUPS: &str = include_str!("../../ui/src/queries/groups.graphql");
+const FIGURES: &str = include_str!("../../ui/src/queries/figures.graphql");
+
+#[test]
+fn the_pages_figures_query_and_its_answer() {
+    let subscription = start();
+    answer(subscription, 40);
+    let figures = Prepared::new(FIGURES);
+    kept("figures.request", &figures.request("{}"));
+    let page = open(7, figures.request("{}"));
+    let answered = item(page);
+    let said = figures.read(&answered.answer);
+    assert_eq!(said["errors"], serde_json::Value::Null, "{said}");
+    assert_eq!(
+        said["data"]["figures"]["edges"][0]["node"]["token"]["label"],
+        "psi"
+    );
+    kept("figures.answer", &answered.answer);
+}
 
 fn file(name: &str) -> String {
     format!(

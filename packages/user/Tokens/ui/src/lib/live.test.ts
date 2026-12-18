@@ -14,6 +14,8 @@ const lib = vi.hoisted(() => ({
     sessions: new Set<() => void>(),
     unreachable: undefined as string | undefined,
 }));
+// (The node's library, which a page is given by its host: nothing of it is used here.)
+vi.mock("@psibase/common-lib", () => ({ account: {}, clientPlugin: () => ({}) }));
 vi.mock("./plugin", () => ({
     walletPlugin: () => {
         if (lib.unreachable) throw new Error(lib.unreachable);
@@ -31,9 +33,11 @@ vi.mock("./plugin", () => ({
     },
 }));
 
+import { figuresQuery } from "../generated/figures.pql";
 import { groupsQuery } from "../generated/groups.pql";
 import { tokensQuery } from "../generated/tokens.pql";
 import { walletQuery } from "../generated/wallet.pql";
+import { figuresOfAnswer } from "../hooks/use-groups";
 import { tokenOfAnswer, walletOfAnswer } from "../hooks/use-live-wallet";
 import { rowsOf, zGroups } from "./groups";
 import { watchLive, written } from "./live";
@@ -196,6 +200,20 @@ describe("several tokens in one query", () => {
         const read = tokensQuery.read(fixture("tokens.answer"));
         if (read.kind !== "data" || !read.data?.tokens) throw new Error("not data");
         expect(read.data.tokens.map((token) => (token === null ? null : tokenOfAnswer(token).label))).toEqual([null, "psi", "carol.gold"]);
+    });
+});
+
+describe("the token list, of an answer", () => {
+    // The fault this catches: the list's own members (a connection's) read
+    // as a record of the plugin's, so that no token is listed at all (found
+    // by the walk: "Your tokens could not be listed").
+    it("is the user's tokens with their figures", () => {
+        expect(hex(figuresQuery.request({}))).toBe(hex(fixture("figures.request")));
+        const read = figuresQuery.read(fixture("figures.answer"));
+        if (read.kind !== "data" || !read.data?.figures) throw new Error("not data");
+        const { rows, more } = figuresOfAnswer(read.data.figures);
+        expect(more).toBe(false);
+        expect(rows.map((row) => [row.token.id, row.token_name, row.figures[0].figure])).toEqual([[1, "psi", "100.0000"]]);
     });
 });
 

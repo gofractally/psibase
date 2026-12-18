@@ -2,7 +2,7 @@ import { thisApp } from "@/lib/host";
 
 import { account } from "@psibase/common-lib";
 
-import { figuresQuery } from "@/generated/figures.pql";
+import { type FiguresData, figuresQuery } from "@/generated/figures.pql";
 import { groupsQuery } from "@/generated/groups.pql";
 import { figuresOf, zForm, zGroups, type Draft } from "@/lib/groups";
 import { written } from "@/lib/live";
@@ -43,8 +43,19 @@ export const useGroups = (user: string, tokenId: number | undefined, rows: numbe
  */
 export const useFigures = (user: string | null | undefined) =>
     useLiveQuery("figures", figuresQuery, user ? {} : undefined, user ?? null, (data) =>
-        data.figures ? figuresOf(written(data.figures)) : undefined,
+        data.figures ? figuresOfAnswer(data.figures) : undefined,
     );
+
+/**
+ * The list a live answer has, as the page holds it: each row is the
+ * plugin's record (read as the plugin writes one); the list's own members
+ * are a connection's, named as GraphQL names them.
+ */
+export const figuresOfAnswer = (figures: NonNullable<FiguresData["figures"]>) =>
+    figuresOf({
+        edges: figures.edges.map((edge) => ({ node: written(edge.node) })),
+        pageInfo: figures.pageInfo,
+    });
 
 /** What a row's action asks, as the plugin says it for the draft as it stands. */
 export const askForm = async (user: string, draft: Draft) =>
