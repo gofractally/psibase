@@ -444,7 +444,106 @@ This resolves open question 11 with an opt-out approach: user-facing methods
 require no boilerplate, while non-user-facing methods declare their visibility
 right beside their signatures.
 
-## 5. Open questions
+## 5. Generic runtime fallback TUI view
+
+Beyond one-line CLI commands, the same `psio` schema reflection can power a
+**generic runtime fallback TUI view**—acting as Swagger UI for the terminal
+whenever an app ships a client plugin (`/client/client-plugin.wasm`) without a
+hand-written terminal view (`/cli/cli.wasm`).
+
+### Approach: runtime reflection, not code generation
+
+Rather than generating per-app Rust source code at build time, one shared
+generic view interprets the plugin's `schema` export at load time:
+
+- **Zero per-app boilerplate or template drift:** Updating the generic view
+  improves every app that relies on it without regenerating or recompiling app
+  crates.
+- **Clean override model:** When opening an app in `clpsi` or `cli.<network>`,
+  the host loads `/cli/cli.wasm` if the app serves one. If `/cli/cli.wasm` is
+  absent (404) and `/client/client-plugin.wasm` is present, the host loads the
+  generic fallback view with that plugin's schema. Hand-written views continue
+  to override the fallback for apps that need bespoke UX.
+
+### Components to build
+
+A three-pane Ratatui layout driven by `psio::pssz::schema_ir::Schema`:
+
+1. **Method picker (left pane):** Lists callable methods from
+   `schema.interfaces`, excluding `.events` interfaces and methods marked
+   `#[psio(internal)]` (such as `login` and cross-plugin helpers). Selecting a
+   method loads its parameter form.
+2. **Parameter form (top-right pane):** Built dynamically from `func.params` and
+   their resolved `AnyType` definitions:
+   - `String`, integers, floats, and account names → single-line text inputs
+     with basic type validation.
+   - `bool` → toggle control (`[x]` / `[ ]`).
+   - `Option<T>` → present/null toggle wrapping the inner field.
+   - Enums and variants → cycleable dropdown/selector.
+   - Flat structs (one level deep, such as `Page`) → indented sub-fields.
+   - Deeply nested records or `Vec<T>` → inline JSON input box.
+3. **Results pane (bottom-right pane):** Renders responses and errors from the
+   invoked method:
+   - `Connection<T>` or `Vec<Struct>` → scrollable Ratatui table, with basic
+     `Next`/`Prev` paging controls when `pageInfo` is present.
+   - Plain `String` → wrapped readable text.
+   - Arbitrary structs or values → scrollable pretty-printed JSON.
+   - Optional collapsible tail of incoming `.events` notifications.
+
+### Integration with the existing shared terminal module
+
+- **Shared UI layer:** Built on `psibase_client_plugin::term` (`Screen`,
+  `FrameBackend`, `Key`, `Mouse`, `Hit`, `numbered`) and `ratatui`, so the
+  same fallback view renders identically in native `clpsi` and the browser
+  terminal (`cli.<network>`).
+- **Broker and reflection layer:** Form values are assembled into JSON and
+  encoded into packed `pssz` bytes using `psibase_broker::reflect::Reflect`,
+  then dispatched over the standard broker path (`view -> broker -> plugin`).
+  All host sandboxing, origin isolation, and transaction approval prompts
+  remain unchanged.
+
+### Limitations
+
+- **Nested records and variable-length lists:** Form rendering becomes unwieldy
+  past one level of nesting and falls back to raw JSON editing, which suits
+  developers more than everyday users.
+- **No streaming progress or multi-step wizards:** Chunked calls (`cmd_next`),
+  streaming progress updates, and interactive multi-step flows do not fit a
+  single-method form.
+- **Connections and paging:** Generic `Connection<T>` tables can support basic
+  cursor stepping (`Next`/`Prev`), but custom filtering, sorting, and live
+  in-place row updates still require a custom view.
+- **File pickers (`host.pick_files`):** The schema alone does not indicate
+  that a method expects user-chosen files unless an explicit attribute marks
+  it.
+- **Domain formatting and help copy:** Raw parameter names lack friendly
+  labels, token decimal formatting, or byte-size units until doc comments and
+  schema attributes are populated.
+
+### Implementation steps
+
+1. **Fallback resolution in hosts:** Update `clpsi` and `cli.<network>` app
+   loading so a missing `/cli/cli.wasm` on an app with a client plugin falls
+   back to the generic view instead of reporting no terminal view.
+2. **Schema-to-form model:** Map `psio::pssz::schema_ir` method lists and
+   `AnyType` parameters into an in-memory form state supporting text, bool,
+   option, enum/variant, flat-struct, and JSON-fallback fields, respecting
+   `#[psio(internal)]` filtering.
+3. **Three-pane Ratatui view:** Build the method picker, parameter form, and
+   results pane on `psibase_client_plugin::term::Screen` and `FrameBackend`
+   with keyboard navigation and mouse hit regions.
+4. **Reflect-backed invocation:** Wire form submission through
+   `psibase_broker::reflect::Reflect` to pack JSON inputs, invoke the plugin
+   through the broker, and decode responses and `.events` into the results
+   pane.
+5. **Connection table and error rendering:** Add automatic table rendering and
+   `Next`/`Prev` paging for `Connection<T>` / `Vec<Struct>` results, plus
+   clear display of validation and transaction errors.
+6. **End-to-end verification:** Test against a plugin without a custom view
+   (and confirm an app with `/cli/cli.wasm`, such as `todo`, still uses its
+   custom view) in both native `clpsi` and `cli.<network>`.
+
+## 6. Open questions
 
 1. **Default set.** Should every method be a command by default, or only
    methods not excluded by a rule or annotation? How are methods for other
