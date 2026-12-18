@@ -1703,7 +1703,7 @@ pub mod service {
                     return text(400, "a relay's addresses begin with stun:, turn: or turns:");
                 }
             }
-            let mut window_refused = false;
+            let mut window_refused;
             subjective_tx! {
                 let table = ConfigTable::new();
                 let old = table.get_index_pk().get(&()).unwrap_or_default();
@@ -1783,7 +1783,7 @@ pub mod service {
         if report.entries.len() > 1000 {
             return text(413, "at most 1,000 entries at a time");
         }
-        let (mut counted, mut again, mut unknown) = (0u32, 0u32, 0u32);
+        let (mut counted, mut again, mut unknown): (u32, u32, u32);
         subjective_tx! {
             (counted, again, unknown) = (0, 0, 0);
             let seen = RelaySeenTable::new();
@@ -1897,7 +1897,7 @@ pub mod service {
             return unready(LOCKED);
         }
         let second = now / 1000;
-        let mut over = false;
+        let mut over;
         subjective_tx! {
             let table = SignedTable::new();
             let count = table.get_index_pk().get(&()).filter(|row| row.second == second).map_or(0, |row| row.count);
@@ -1990,8 +1990,8 @@ pub mod service {
         // The nonce is taken HERE, once. A statement seen again finds it taken.
         let token = random::<32>();
         let expires_ms = s.expires_ms.min(now + wire::MAX_SESSION_MS);
-        let mut fresh = false;
-        let mut crowded = false;
+        let mut fresh;
+        let mut crowded;
         subjective_tx! {
             let used = UsedTable::new();
             fresh = used.get_index_pk().get(&nonce_id).is_none();
@@ -2329,7 +2329,7 @@ pub mod service {
         if owes.over() {
             return over_allowance(owes);
         }
-        let mut often = false;
+        let mut often;
         subjective_tx! {
             let table = IceTable::new();
             let mut given = table.get_index_pk().get(&(who.account, who.app)).unwrap_or(IceGiven { account: who.account, app: who.app, from_ms: now, count: 0 });
@@ -2440,10 +2440,10 @@ pub mod service {
             }
         }
         let (sequence, time_ms) = (signed.order.sequence, signed.order.time_ms);
-        let mut blocks = 0u32;
-        let mut stale = false;
-        let mut old = false;
-        let mut not_live = false;
+        let mut blocks: u32;
+        let mut stale;
+        let mut old;
+        let mut not_live;
         subjective_tx! {
             blocks = 0;
             stale = false;
@@ -2661,7 +2661,7 @@ pub mod service {
                 )
             }
         };
-        let (mut over, mut owes) = (false, Owed::default());
+        let (mut over, mut owes): (bool, Owed);
         subjective_tx! {
             let mut row = touch(&counted, now);
             owes = owed(&row);
@@ -2708,7 +2708,7 @@ pub mod service {
     fn retire(digests: &[[u8; 32]], now: u64) {
         for digest in digests {
             let id = Checksum256::from(*digest);
-            let mut mine = false;
+            let mut mine;
             subjective_tx! {
                 let blocks = BlockTable::new();
                 let row = blocks.get_index_pk().get(&id);
@@ -2766,7 +2766,7 @@ pub mod service {
                 Err(()) => return unsatisfiable(whole),
             };
             let (from, length) = range.unwrap_or((0, whole));
-            let (mut over, mut owes) = (false, Owed::default());
+            let (mut over, mut owes): (bool, Owed);
             subjective_tx! {
                 let mut row = touch(who, now);
                 owes = owed(&row);
@@ -2831,7 +2831,7 @@ pub mod service {
             if now.saturating_sub(row.removing_ms) < REMOVING_MS {
                 return busy();
             }
-            let mut mine = false;
+            let mut mine;
             subjective_tx! {
                 let blocks = BlockTable::new();
                 let taken = wire::keep::take_over(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), row.removing_ms, now);
@@ -2845,7 +2845,7 @@ pub mod service {
             }
             remove_marked(&digest, now);
         }
-        let mut answer = (201, "stored");
+        let mut answer;
         let mut stored = wire::StoredBlock::default();
         let window = window_ms();
         // The file first: a block whose row says it is here is here.
@@ -3016,7 +3016,7 @@ pub mod service {
         }
         // (What the account owes, for an order that pins by id: the bound of `POST /block`.)
         let owes = owed_read(who, now);
-        let mut taken = Taken::Stale("not taken");
+        let mut taken;
         subjective_tx! {
             let table = RootTable::new();
             let last = table.get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok());
@@ -3454,7 +3454,7 @@ pub mod service {
                     if now.saturating_sub(row.removing_ms) < REMOVING_MS {
                         continue;
                     }
-                    let mut mine = false;
+                    let mut mine;
                     subjective_tx! {
                         let blocks = BlockTable::new();
                         let taken = wire::keep::take_over(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), row.removing_ms, now);
