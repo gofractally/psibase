@@ -5,16 +5,19 @@
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
+#include <psibase/uiEventsSeen.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/system/AuthSigUi.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Nft.hpp>
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -1411,4 +1414,157 @@ TEST_CASE("auth-sig: packing the control actions from JSON")
    REQUIRE(f.push(act, f.owner).succeeded());
    CHECK(f.status().active.key == a.pub);
    CHECK(f.status().active.seq == 9);
+}
+
+// The UI events (gofractally/psibase#2593): each action that changes a
+// record tells the account and its recovery partner what changed, once; an
+// action that is refused tells nobody.
+namespace
+{
+   using Events = std::vector<SeenUiEvent>;
+   using AuthSig::Change;
+   using Changed = AuthSig::Ui::Changed;
+}  // namespace
+
+// The same vectors as rust/psibase/tests/account_ui_events.rs: the Rust
+// service emits these bytes under this number.
+TEST_CASE("auth-sig UI events: their numbers and bytes")
+{
+   const char* const hex = "0123456789abcdef";
+   for (unsigned what = 0; what <= static_cast<unsigned>(Change::recoveryRejected); ++what)
+      CHECK(uiEvent(Changed{AccountNumber{"alice"}, static_cast<Change>(what)}, {}) ==
+            SeenUiEvent{0, {}, std::string("0900b82a1b83aedf040") + hex[what]});
+   CHECK(static_cast<unsigned>(Change::keys) == 0);
+   CHECK(static_cast<unsigned>(Change::active) == 1);
+   CHECK(static_cast<unsigned>(Change::ownerChangeRequested) == 2);
+   CHECK(static_cast<unsigned>(Change::partnerChangeRequested) == 3);
+   CHECK(static_cast<unsigned>(Change::delaysRequested) == 4);
+   CHECK(static_cast<unsigned>(Change::paused) == 5);
+   CHECK(static_cast<unsigned>(Change::frozen) == 6);
+   CHECK(static_cast<unsigned>(Change::recoveryProposed) == 7);
+   CHECK(static_cast<unsigned>(Change::changeConfirmed) == 8);
+   CHECK(static_cast<unsigned>(Change::changeRejected) == 9);
+   CHECK(static_cast<unsigned>(Change::pauseEnded) == 10);
+   CHECK(static_cast<unsigned>(Change::unfrozen) == 11);
+   CHECK(static_cast<unsigned>(Change::recoveryRejected) == 12);
+}
+
+TEST_CASE("auth-sig UI events: each change is told to the account and its recovery partner")
+{
+   Fixture f;
+   // What the service emitted since this was last asked
+   auto seen = [&]
+   {
+      f.t.startBlock();
+      return uiEventsOf(AuthService::service, f.t.takeEvents());
+   };
+   using Names = std::vector<AccountNumber>;
+   auto told   = [&](Change what, Names readers)
+   { return Events{uiEvent(Changed{f.alice, what}, std::move(readers))}; };
+   const Names both{f.alice, f.partner};
+   auto        byOther = f.t.from(f.other).to<AuthService>();
+   auto        partner = [&] { return f.t.from(f.partner).to<AuthService>(); };
+
+   // newAccount (the fixture's), among whatever the chain's start emitted
+   {
+      auto first = seen();
+      CHECK(std::ranges::count(first, told(Change::keys, both)[0]) == 1);
+   }
+
+   Key a2, o3, a3, o4, a4, o5, a5;
+   REQUIRE(f.push(f.as.setActive(a2.spec()), f.owner).succeeded());
+   CHECK(seen() == told(Change::active, both));
+
+   // REFUSED, each a different way: by checkAuthSys (the active key may
+   // not), by the action's own check after its record was read (not the
+   // partner; not paused), and nobody is told
+   CHECK(f.push(f.as.setActive(a2.spec()), a2).failed(denied));
+   CHECK(byOther.endPause(f.alice).failed(notPartner));
+   CHECK(partner().endPause(f.alice).failed("account is not paused"));
+   CHECK(partner().confirm(f.alice).failed("account has no pending change"));
+   CHECK(seen() == Events{});
+
+   REQUIRE(f.push(f.as.pause(), f.owner).succeeded());
+   CHECK(seen() == told(Change::paused, both));
+   REQUIRE(partner().endPause(f.alice).succeeded());
+   CHECK(seen() == told(Change::pauseEnded, both));
+
+   REQUIRE(f.push(f.as.requestDelays(2 * hour, 2 * day), f.owner).succeeded());
+   CHECK(seen() == told(Change::delaysRequested, both));
+   REQUIRE(partner().reject(f.alice).succeeded());
+   CHECK(seen() == told(Change::changeRejected, both));
+
+   REQUIRE(f.push(f.as.requestOwnerChange(o3.spec(), a3.spec()), f.owner).succeeded());
+   CHECK(seen() == told(Change::ownerChangeRequested, both));
+   REQUIRE(partner().confirm(f.alice).succeeded());
+   CHECK(seen() == told(Change::changeConfirmed, both));
+
+   // A CHANGE OF PARTNER: asked of the partner in place; when it takes
+   // effect, the partner that confirmed it and the new one are both told
+   REQUIRE(f.push(f.as.requestPartnerChange(f.other), o3).succeeded());
+   CHECK(seen() == told(Change::partnerChangeRequested, both));
+   REQUIRE(partner().confirm(f.alice).succeeded());
+   CHECK(seen() == told(Change::changeConfirmed, Names{f.alice, f.partner, f.other}));
+   // From here the partner is `other`, and the one before is told nothing
+   const Names now{f.alice, f.other};
+
+   REQUIRE(f.push(f.as.freeze(), o3).succeeded());
+   CHECK(seen() == told(Change::frozen, now));
+   REQUIRE(f.push(f.as.proposeRecovery(o4.spec(), a4.spec()), o3).succeeded());
+   CHECK(seen() == told(Change::recoveryProposed, now));
+   auto id = f.status().recoveryRequests.at(0).id;
+   CHECK(partner().rejectRecovery(f.alice, id).failed(notPartner));
+   CHECK(byOther.rejectRecovery(f.alice, id + 1).failed("recovery request not found"));
+   CHECK(seen() == Events{});
+   REQUIRE(byOther.rejectRecovery(f.alice, id).succeeded());
+   CHECK(seen() == told(Change::recoveryRejected, now));
+
+   REQUIRE(f.push(f.as.proposeRecovery(o4.spec(), a4.spec()), o3).succeeded());
+   CHECK(seen() == told(Change::recoveryProposed, now));
+   id = f.status().recoveryRequests.at(0).id;
+   REQUIRE(byOther.unfreeze(f.alice, id).succeeded());
+   CHECK(seen() == told(Change::unfrozen, now));
+
+   REQUIRE(f.push(f.as.freeze(), o4).succeeded());
+   CHECK(seen() == told(Change::frozen, now));
+   REQUIRE(byOther.unfreezeWith(f.alice, o5.spec(), a5.spec()).succeeded());
+   CHECK(seen() == told(Change::unfrozen, now));
+
+   // WHAT TIME ALONE DOES has no event, and neither has writing it down:
+   // a pause runs out, `refresh` stores the record as it is now
+   REQUIRE(f.push(f.as.pause(), o5).succeeded());
+   CHECK(seen() == told(Change::paused, now));
+   f.advance(day + 60);
+   CHECK(f.status().state == AccountState::normal);
+   REQUIRE(byOther.refresh(f.alice).succeeded());
+   CHECK(seen() == Events{});
+
+   // An account with no partner: it alone is told. (`other` keeps its own
+   // auth service: setKeys only stores its keys.)
+   REQUIRE(byOther.setKeys(o5.spec(), a5.spec()).succeeded());
+   CHECK(seen() == Events{uiEvent(Changed{f.other, Change::keys}, Names{f.other})});
+}
+
+TEST_CASE("auth-sig queries: the accounts of a list of names, a miss none at its place")
+{
+   Fixture f;
+   Key     key;
+   f.create(AccountNumber{"bobbobbob"}, key, key);
+   REQUIRE(f.push(f.as.pause(), f.owner).succeeded());
+   f.t.startBlock();
+   auto ask = [&](std::string names)
+   {
+      auto body = f.graphql("query { accounts(names: [" + names + "]) { account state } }");
+      std::erase_if(body, [](char c) { return c == ' ' || c == '\n'; });
+      return body;
+   };
+   // In the order asked; `partner` has no keys here
+   CHECK(ask(R"("bobbobbob", "partner", "alicealice", "bobbobbob")") ==
+         R"({"data":{"accounts":[{"account":"bobbobbob","state":"normal"},null,)"
+         R"({"account":"alicealice","state":"paused"},{"account":"bobbobbob","state":"normal"}]}})");
+   std::string names;
+   for (int i = 0; i < 65; ++i)
+      names += R"("alicealice",)";
+   // (the spaces are taken out of an answer above)
+   CHECK(ask(names).find("atmost64accountsinonequery") != std::string::npos);
 }

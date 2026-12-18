@@ -1,4 +1,5 @@
 #include <services/system/AuthSig.hpp>
+#include <services/system/AuthSigUi.hpp>
 
 #include <algorithm>
 #include <concepts>
@@ -240,15 +241,48 @@ namespace SystemService
                table.remove(row);
          }
 
+         // The UI event (gofractally/psibase#2593): an action changed the
+         // record of `account`. Told to the account and to its recovery
+         // partner, the one before the action and the one after it (each
+         // once). Called after the rows were written.
+         void changed(AccountNumber                account,
+                      std::optional<AccountNumber> before,
+                      std::optional<AccountNumber> after,
+                      Change                       what)
+         {
+            emitUi(Ui::Changed{.account = account, .what = what},
+                   eachOnce({account, before.value_or(AccountNumber{}),
+                             after.value_or(AccountNumber{})}));
+         }
+
+         // `changed` for an action that leaves the partner as it is
+         void changed(const AuthRecord& r, Change what)
+         {
+            changed(r.account, r.partner, r.partner, what);
+         }
+
          // A pending change pauses the account.
          void request(Own& own, PendingChange change)
          {
             requireOwner(own);
             requireNormal(own.record);
-            change.requested   = own.now;
+            change.requested = own.now;
+            auto what        = Change::ownerChangeRequested;
+            switch (change.kind)
+            {
+               case ChangeKind::ownerKeys:
+                  break;
+               case ChangeKind::partner:
+                  what = Change::partnerChangeRequested;
+                  break;
+               case ChangeKind::delays:
+                  what = Change::delaysRequested;
+                  break;
+            }
             own.record.pending = std::move(change);
             beginPause(own.record, own.now);
             own.table.put(own.record);
+            changed(own.record, what);
          }
 
          void install(Loaded& account, AuthKey owner, AuthKey active)
@@ -263,6 +297,7 @@ namespace SystemService
             r.stateUntil.reset();
             account.table.put(r);
             eraseRecoveryRequests(r.account);
+            changed(r, Change::unfrozen);
          }
       }  // namespace
 
@@ -331,6 +366,7 @@ namespace SystemService
          // Aborts, and with it the record above, if the account exists.
          to<Accounts>().newAccount(name, AuthSig::service, NewAccountMode::requireNew);
          eraseRecoveryRequests(name);
+         changed(name, partner, partner, Change::keys);
       }
 
       void AuthSig::setKeys(KeySpec owner, KeySpec active)
@@ -347,6 +383,7 @@ namespace SystemService
              .active  = resolve(std::move(active)),
          });
          eraseRecoveryRequests(sender);
+         changed(sender, std::nullopt, std::nullopt, Change::keys);
       }
 
       void AuthSig::setActive(KeySpec active)
@@ -356,6 +393,7 @@ namespace SystemService
          requireNormal(own.record);
          own.record.active = resolve(std::move(active));
          own.table.put(own.record);
+         changed(own.record, Change::active);
       }
 
       void AuthSig::requestOwnerChange(KeySpec owner, KeySpec active)
@@ -413,6 +451,7 @@ namespace SystemService
             requireOwner(own);
          beginPause(own.record, own.now);
          own.table.put(own.record);
+         changed(own.record, Change::paused);
       }
 
       void AuthSig::freeze()
@@ -429,6 +468,7 @@ namespace SystemService
          r.stateSince = own.now;
          r.stateUntil.reset();
          own.table.put(r);
+         changed(r, Change::frozen);
       }
 
       std::uint32_t AuthSig::proposeRecovery(KeySpec owner, KeySpec active)
@@ -464,6 +504,7 @@ namespace SystemService
              .time     = own.now,
          });
          own.table.put(r);
+         changed(r, Change::recoveryProposed);
          return id;
       }
 
@@ -473,9 +514,12 @@ namespace SystemService
          requirePartner(a.record);
          check(a.record.state == AccountState::paused && a.record.pending.has_value(),
                "account has no pending change");
+         // (a change of partner: the one that confirms it is told too)
+         auto before = a.record.partner;
          applyPending(a.record, a.now, true);
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         changed(a.record.account, before, a.record.partner, Change::changeConfirmed);
       }
 
       void AuthSig::reject(psibase::AccountNumber account)
@@ -487,6 +531,7 @@ namespace SystemService
          a.record.pending.reset();
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         changed(a.record, Change::changeRejected);
       }
 
       void AuthSig::endPause(psibase::AccountNumber account)
@@ -498,6 +543,7 @@ namespace SystemService
                "account has a pending change: confirm or reject it");
          endPauseAt(a.record, a.now);
          a.table.put(a.record);
+         changed(a.record, Change::pauseEnded);
       }
 
       void AuthSig::unfreeze(psibase::AccountNumber account, std::uint32_t requestId)
@@ -519,6 +565,7 @@ namespace SystemService
          auto request  = requests.getIndex<0>().get(std::tuple(account, requestId));
          check(request.has_value(), "recovery request not found");
          requests.remove(*request);
+         changed(a.record, Change::recoveryRejected);
       }
 
       void AuthSig::unfreezeWith(psibase::AccountNumber account, KeySpec owner, KeySpec active)

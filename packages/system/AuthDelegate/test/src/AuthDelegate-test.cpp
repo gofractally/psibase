@@ -3,7 +3,10 @@
 #include <psibase/DefaultTestChain.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <psibase/uiEventsSeen.hpp>
+#include <services/system/AccountsUi.hpp>
 #include <services/system/AuthDelegate.hpp>
+#include <services/system/AuthDelegateUi.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/user/Nft.hpp>
@@ -388,4 +391,112 @@ SCENARIO("An owner acts as an account it owns")
       CHECK(ask.ownedBy(shop, AccountNumber{}, 64).returnVal() == Names{kiosk});
       CHECK(ask.ownedBy(mallory, AccountNumber{}, 64).returnVal() == Names{});
    }
+}
+
+// The UI events of auth-delg and the list form of its `owner` query
+// (gofractally/psibase#2593).
+namespace
+{
+   using Events = std::vector<SeenUiEvent>;
+   using OwnerSet = AuthDelegateUi::OwnerSet;
+}  // namespace
+
+// The same vector as rust/psibase/tests/account_ui_events.rs: the Rust
+// service emits these bytes under this number.
+TEST_CASE("auth-delg UI events: their numbers and bytes")
+{
+   CHECK(uiEvent(OwnerSet{"alice"_a, "bob"_a}, {}) ==
+         SeenUiEvent{0, {}, "1000b82a1b83aedf040029a41b0b345e05"});
+}
+
+TEST_CASE("auth-delg UI events: an owner that was set is told to the account, the owner and the "
+          "owner before")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   auto             carol = t.addAccount("carol"_a);
+   auto             delg  = [&](AccountNumber sender) { return t.from(sender).to<AuthDelegate>(); };
+   // What a service emitted since this was last asked
+   std::vector<EmittedEvent> taken;
+   auto take = [&]
+   {
+      t.startBlock();
+      taken = t.takeEvents();
+   };
+   auto seen = [&] { return uiEventsOf(AuthDelegate::service, taken); };
+   take();
+
+   // The first owner: nobody held the account before
+   REQUIRE(delg(alice).setOwner(bob).succeeded());
+   take();
+   CHECK(seen() == Events{uiEvent(OwnerSet{alice, bob}, {alice, bob})});
+
+   // Another owner: the one that had it sees it go
+   REQUIRE(delg(alice).setOwner(carol).succeeded());
+   take();
+   CHECK(seen() == Events{uiEvent(OwnerSet{alice, carol}, {alice, carol, bob})});
+
+   // The same owner again: each is named once
+   REQUIRE(delg(alice).setOwner(carol).succeeded());
+   take();
+   CHECK(seen() == Events{uiEvent(OwnerSet{alice, carol}, {alice, carol})});
+
+   // Refused: nobody is told
+   REQUIRE(delg(carol).setOwner(alice).failed("circular ownership"));
+   REQUIRE(delg(bob).setOwner(bob).failed("circular ownership"));
+   take();
+   CHECK(seen() == Events{});
+
+   // An account made with its owner: the account and its owner are told
+   // by this service, and by accounts that it was made
+   auto shop = "shop0000"_a;
+   REQUIRE(delg(bob).newAccount(shop, bob, NewAccountMode::requireNew).succeeded());
+   take();
+   CHECK(seen() == Events{uiEvent(OwnerSet{shop, bob}, {shop, bob})});
+   CHECK(uiEventsOf(Accounts::service, taken) ==
+         Events{uiEvent(AccountsUi::Created{shop, AuthDelegate::service},
+                        {shop, AuthDelegate::service})});
+
+   // It exists: nothing was made, nobody is told. Refused: nobody is told.
+   REQUIRE(delg(bob).newAccount(shop, bob, NewAccountMode::keepExisting).succeeded());
+   REQUIRE(delg(bob).newAccount(shop, carol, NewAccountMode::matchExisting).failed("is owned by"));
+   REQUIRE(delg(bob).newAccount("kiosk000"_a, "nobodyhere"_a, NewAccountMode::requireNew)
+               .failed("owner account does not exist"));
+   take();
+   CHECK(seen() == Events{});
+   CHECK(uiEventsOf(Accounts::service, taken) == Events{});
+}
+
+TEST_CASE("auth-delg queries: the owners of a list of accounts, a miss none at its place")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   auto             carol = t.addAccount("carol"_a);
+   REQUIRE(t.from(alice).to<AuthDelegate>().setOwner(bob).succeeded());
+   REQUIRE(t.from(carol).to<AuthDelegate>().setOwner(alice).succeeded());
+   t.startBlock();
+   auto graphql = [&](std::string query)
+   {
+      auto res  = t.post(AuthDelegate::service, "/graphql", GraphQLBody{query});
+      auto body = std::string(res.body.begin(), res.body.end());
+      std::erase_if(body, [](char c) { return c == ' ' || c == '\n'; });
+      return body;
+   };
+   // In the order asked; bob has no row
+   CHECK(graphql(R"(query { owners(accounts: ["carol", "bob", "alice", "carol"]) { account owner } })") ==
+         R"({"data":{"owners":[{"account":"carol","owner":"alice"},null,)"
+         R"({"account":"alice","owner":"bob"},{"account":"carol","owner":"alice"}]}})");
+   // The accounts an owner holds are read through the index by owner
+   CHECK(graphql(R"(query { owned(account: "alice") { edges { node { account owner } } } })") ==
+         R"({"data":{"owned":{"edges":[{"node":{"account":"carol","owner":"alice"}}]}}})");
+   CHECK(graphql(R"(query { owned(account: "carol") { edges { node { account } } } })") ==
+         R"({"data":{"owned":{"edges":[]}}})");
+
+   std::string names;
+   for (int i = 0; i < 65; ++i)
+      names += R"("alice",)";
+   CHECK(graphql("query { owners(accounts: [" + names + "]) { owner } }")
+             .find("atmost64accountsinonequery") != std::string::npos);
 }

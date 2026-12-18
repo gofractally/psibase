@@ -102,7 +102,7 @@ pub mod tables {
 #[psibase::service(name = "accounts", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use psibase::services::accounts::NewAccountMode;
+    use psibase::services::accounts::{AccountsUi, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::*;
 
@@ -273,6 +273,12 @@ pub mod service {
 
         status.totalAccounts += 1;
         status_table.put(&status).unwrap();
+        // To the account and to whoever sent this (once, if they are one)
+        AccountsUi::Created {
+            account: name,
+            manager: authService,
+        }
+        .emit(&each_once(&[name, get_sender()]));
         true
     }
 
@@ -287,6 +293,11 @@ pub mod service {
         account.authService = auth_service;
         account.authSequence += 1;
         account_table.put(&account).unwrap();
+        AccountsUi::ManagerSet {
+            account: name,
+            manager: auth_service,
+        }
+        .emit(&[name]);
     }
 
     #[action]
@@ -312,6 +323,11 @@ pub mod service {
             .unwrap();
         account.authSequence += 1;
         account_table.put(&account).unwrap();
+        AccountsUi::OwnerSet {
+            account: name,
+            owner: Some(authService),
+        }
+        .emit(&[name]);
     }
 
     #[action]
@@ -414,6 +430,11 @@ pub mod service {
                     .unwrap();
                 if let Some(owner) = owner {
                     owners.remove(&owner);
+                    AccountsUi::OwnerSet {
+                        account,
+                        owner: None,
+                    }
+                    .emit(&[account]);
                 }
                 assign_auth(account, AUTH_NONE);
                 Wrapper::emit().history().froze(account, memo.clone());
@@ -436,6 +457,11 @@ pub mod service {
                             authService: saved.ownerService,
                         })
                         .unwrap();
+                    AccountsUi::OwnerSet {
+                        account,
+                        owner: Some(saved.ownerService),
+                    }
+                    .emit(&[account]);
                 }
                 frozen.remove(&saved);
                 Wrapper::emit().history().unfroze(account, memo.clone());

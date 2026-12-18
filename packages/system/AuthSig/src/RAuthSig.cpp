@@ -57,7 +57,7 @@ namespace SystemService
 
          // A page of an index of accounts, each shown as its AccountStatus
          template <typename Index>
-         auto accounts(Index                                   index,
+         auto accountPage(Index                                   index,
                        psio::graphql::key_range<AccountNumber> range,
                        psio::graphql::page_args                page)
          {
@@ -91,7 +91,7 @@ namespace SystemService
                          psio::graphql::key_range<AccountNumber> range,
                          psio::graphql::page_args                page) const
          {
-            return accounts(
+            return accountPage(
                 authTable().getIndex<1>().subindex<AccountNumber>(
                     keyFingerprint(SubjectPublicKeyInfo{parseSubjectPublicKeyInfo(pubkeyPem)})),
                 range, page);
@@ -114,6 +114,21 @@ namespace SystemService
             return status(std::move(*row));
          }
 
+         /// `account` of each of `names` (at most 64), in the order asked:
+         /// one read by key for each (and, for a frozen one, its recovery
+         /// requests, at most 8), none at the place of an account that has
+         /// no keys here. As open as `account` is: what it answers is what
+         /// `account` answers.
+         auto accounts(std::vector<AccountNumber> names) const
+         {
+            check(names.size() <= 64, "at most 64 accounts in one query");
+            std::vector<std::optional<AccountStatus>> result;
+            result.reserve(names.size());
+            for (auto name : names)
+               result.push_back(account(name));
+            return result;
+         }
+
          /// The accounts whose recovery partner is `partner`: for the
          /// partner's own session.
          auto accountsByPartner(AccountNumber                           partner,
@@ -121,8 +136,8 @@ namespace SystemService
                                 psio::graphql::page_args                page) const
          {
             partnerOnly(partner);
-            return accounts(authTable().getIndex<2>().subindex<AccountNumber>(partner), range,
-                            page);
+            return accountPage(authTable().getIndex<2>().subindex<AccountNumber>(partner), range,
+                               page);
          }
 
          /// What is waiting for `partner`: its accounts that are paused, with the change
@@ -143,13 +158,14 @@ namespace SystemService
             // The null account is where the accounts that wait for nobody are indexed.
             check(partner != AccountNumber{}, "partner required");
             partnerOnly(partner);
-            return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
-                            page);
+            return accountPage(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
+                               page);
          }
       };
       PSIO_REFLECT(AuthQuery,
                    method(accWithKey, pubkeyPem, range, page),
                    method(account, name),
+                   method(accounts, names),
                    method(accountsByPartner, partner, range, page),
                    method(requestsForPartner, partner, range, page)
                    //

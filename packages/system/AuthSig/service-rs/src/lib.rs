@@ -208,7 +208,8 @@ pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::auth_sig::{
-        AccountState, AuthKey, ChangeKind, KeySpec, PendingChange, SubjectPublicKeyInfo,
+        AccountState, AuthKey, AuthSigUi, Change, ChangeKind, KeySpec, PendingChange,
+        SubjectPublicKeyInfo,
     };
     use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
@@ -412,14 +413,43 @@ pub mod service {
         }
     }
 
+    /// The UI event (gofractally/psibase#2593): an action changed the
+    /// record of `account`. Told to the account and to its recovery
+    /// partner, the one before the action and the one after it (each
+    /// once). Called after the rows were written.
+    fn changed(
+        account: AccountNumber,
+        before: Option<AccountNumber>,
+        after: Option<AccountNumber>,
+        what: Change,
+    ) {
+        let none = AccountNumber::new(0);
+        AuthSigUi::Changed { account, what }.emit(&each_once(&[
+            account,
+            before.unwrap_or(none),
+            after.unwrap_or(none),
+        ]));
+    }
+
+    /// [`changed`] for an action that leaves the partner as it is
+    fn record_changed(r: &AuthRecord, what: Change) {
+        changed(r.account, r.partner, r.partner, what);
+    }
+
     // A pending change pauses the account.
     fn request(own: &mut Loaded, role: Role, mut change: PendingChange) {
         require_owner(role);
         require_normal(&own.record);
         change.requested = own.now;
+        let what = match change.kind {
+            ChangeKind::OwnerKeys => Change::OwnerChangeRequested,
+            ChangeKind::Partner => Change::PartnerChangeRequested,
+            ChangeKind::Delays => Change::DelaysRequested,
+        };
         own.record.pending = Some(change);
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        record_changed(&own.record, what);
     }
 
     fn change(kind: ChangeKind) -> PendingChange {
@@ -445,6 +475,7 @@ pub mod service {
         r.stateUntil = None;
         account.table.put(r).unwrap();
         erase_recovery_requests(r.account);
+        record_changed(r, Change::Unfrozen);
     }
 
     #[action]
@@ -512,6 +543,7 @@ pub mod service {
         // Aborts, and with it the record above, if the account exists.
         accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
         erase_recovery_requests(name);
+        changed(name, partner, partner, Change::Keys);
     }
 
     #[action]
@@ -530,6 +562,7 @@ pub mod service {
             .put(&AuthRecord::new(sender, owner, active, None))
             .unwrap();
         erase_recovery_requests(sender);
+        changed(sender, None, None, Change::Keys);
     }
 
     #[action]
@@ -539,6 +572,7 @@ pub mod service {
         require_normal(&own.record);
         own.record.active = resolve(active);
         own.table.put(&own.record).unwrap();
+        record_changed(&own.record, Change::Active);
     }
 
     #[action]
@@ -606,6 +640,7 @@ pub mod service {
         }
         begin_pause(&mut own.record, own.now);
         own.table.put(&own.record).unwrap();
+        record_changed(&own.record, Change::Paused);
     }
 
     #[action]
@@ -624,6 +659,7 @@ pub mod service {
         r.stateSince = Some(own.now);
         r.stateUntil = None;
         own.table.put(r).unwrap();
+        record_changed(r, Change::Frozen);
     }
 
     #[action]
@@ -669,6 +705,7 @@ pub mod service {
             })
             .unwrap();
         own.table.put(r).unwrap();
+        record_changed(r, Change::RecoveryProposed);
         id
     }
 
@@ -680,9 +717,17 @@ pub mod service {
             a.record.state == AccountState::Paused && a.record.pending.is_some(),
             "account has no pending change",
         );
+        // (a change of partner: the one that confirms it is told too)
+        let before = a.record.partner;
         apply_pending(&mut a.record, a.now, true);
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        changed(
+            a.record.account,
+            before,
+            a.record.partner,
+            Change::ChangeConfirmed,
+        );
     }
 
     #[action]
@@ -696,6 +741,7 @@ pub mod service {
         a.record.pending = None;
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        record_changed(&a.record, Change::ChangeRejected);
     }
 
     #[action]
@@ -712,6 +758,7 @@ pub mod service {
         );
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
+        record_changed(&a.record, Change::PauseEnded);
     }
 
     #[action]
@@ -740,6 +787,7 @@ pub mod service {
             abort_message("recovery request not found")
         };
         requests.remove(&request);
+        record_changed(&a.record, Change::RecoveryRejected);
     }
 
     #[action]

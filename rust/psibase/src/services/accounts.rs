@@ -49,6 +49,44 @@ pub enum NewAccountMode {
     RequireNew,
 }
 
+/// THE SERVICE'S UI EVENTS (gofractally/psibase#2593): declarations only.
+/// The service emits a value and a client plugin decodes the same value
+/// (C++ `SystemService::AccountsUi`, `services/system/AccountsUi.hpp`: the
+/// same numbers and the same bytes).
+///
+/// Each is sent to the accounts named below and to nobody else; none is
+/// public. Each is emitted after the rows it reports were written, once for
+/// each time the action succeeds.
+#[crate::ui_events(psibase_mod = "crate")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountsUi {
+    /// `account` was made, with `manager` as its manager and no owner row
+    /// (`newAccount` that returned true). Sent to the account and to the
+    /// sender of `newAccount`.
+    #[bit(0)]
+    Created {
+        account: AccountNumber,
+        manager: AccountNumber,
+    },
+    /// The manager of `account` is now `manager` (`setManager`; `freeze`,
+    /// which makes it `auth-none`; `unfreeze`, which restores it). Sent to
+    /// the account.
+    #[bit(1)]
+    ManagerSet {
+        account: AccountNumber,
+        manager: AccountNumber,
+    },
+    /// The owner row of `account` now names `owner`; none: the account has
+    /// no owner row, its manager is its owner (`setOwner`; `freeze`, where
+    /// it removes the row; `unfreeze`, where it restores it). Sent to the
+    /// account.
+    #[bit(2)]
+    OwnerSet {
+        account: AccountNumber,
+        owner: Option<AccountNumber>,
+    },
+}
+
 #[crate::service(name = "accounts", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {

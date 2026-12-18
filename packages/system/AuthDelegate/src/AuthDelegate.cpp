@@ -1,4 +1,5 @@
 #include <services/system/AuthDelegate.hpp>
+#include <services/system/AuthDelegateUi.hpp>
 
 #include <algorithm>
 #include <format>
@@ -82,7 +83,11 @@ namespace SystemService
 
       to<Accounts>().incAuthSeq(sender);
 
-      table.put(AuthDelegateRecord{.account = getSender(), .owner = owner});
+      // (read for the event: the owner that sees the account go)
+      auto before = table.getIndex<0>().get(sender);
+      table.put(AuthDelegateRecord{.account = sender, .owner = owner});
+      emitUi(AuthDelegateUi::OwnerSet{.account = sender, .owner = owner},
+             eachOnce({sender, owner, before ? before->owner : AccountNumber{}}));
    }
 
    std::optional<psibase::AccountNumber> AuthDelegate::getOwner(psibase::AccountNumber owner)
@@ -127,7 +132,12 @@ namespace SystemService
 
       bool created = to<Accounts>().newAccount(name, AuthDelegate::service, mode);
       if (created)
+      {
          table.put(AuthDelegateRecord{.account = name, .owner = owner});
+         // (an account that did not exist had no row)
+         emitUi(AuthDelegateUi::OwnerSet{.account = name, .owner = owner},
+                eachOnce({name, owner}));
+      }
       return created;
    }
 

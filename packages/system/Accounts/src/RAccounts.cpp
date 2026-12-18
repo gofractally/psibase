@@ -45,6 +45,9 @@ namespace
 
 namespace SystemService
 {
+   // The most accounts one list query answers
+   constexpr std::size_t maxListed = 64;
+
    struct AccountsQuery
    {
       auto getAccount(AccountNumber accountName) const
@@ -61,6 +64,31 @@ namespace SystemService
             Accounts::Tables tables{Accounts::service};
             result.push_back(tables.open<AccountTable>().get(account));
          }
+         return result;
+      }
+
+      /// The owner row of the account: the auth service it names. None:
+      /// the account has no owner row (its manager is its owner), or
+      /// there is no such account. One read by key. It is what the UI
+      /// event `OwnerSet` reports.
+      auto getOwner(AccountNumber accountName) const -> std::optional<AccountNumber>
+      {
+         auto row = Accounts::Tables{Accounts::service}.open<OwnerTable>().get(accountName);
+         if (!row)
+            return std::nullopt;
+         return row->authService;
+      }
+
+      /// `getOwner` of each of `accountNames` (at most 64), in the order
+      /// asked: one read by key for each, none at the place of an account
+      /// with no owner row.
+      auto getOwners(std::vector<AccountNumber> accountNames) const
+      {
+         check(accountNames.size() <= maxListed, "at most 64 accounts in one query");
+         std::vector<std::optional<AccountNumber>> result;
+         result.reserve(accountNames.size());
+         for (auto account : accountNames)
+            result.push_back(getOwner(account));
          return result;
       }
 
@@ -86,6 +114,8 @@ namespace SystemService
    PSIO_REFLECT(AccountsQuery,
                 method(getAccount, accountName),
                 method(getAccounts, accountNames),
+                method(getOwner, accountName),
+                method(getOwners, accountNames),
                 method(accountsByPre, prefix, page),
                 method(frozenAccounts, page))
    PSIO_TYPE_ATTRS(AccountsQuery, psio::graphql::name_as{"Query"})

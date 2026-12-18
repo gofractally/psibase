@@ -41,6 +41,7 @@ pub mod tables {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
+    use psibase::services::auth_delegate::AuthDelegateUi;
     use psibase::services::transact::auth_interface::{AuthWrapper, OWNER_FLAG};
     use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
@@ -77,6 +78,13 @@ pub mod service {
             Some(owner) => owner,
             None => abort_message("account does not have an owning account"),
         }
+    }
+
+    /// The row of `account` now names `owner`: told to the account, to the
+    /// owner, and to the owner the row named before (each once).
+    fn owner_set(account: AccountNumber, owner: AccountNumber, before: Option<AccountNumber>) {
+        let before = before.unwrap_or(AccountNumber::new(0));
+        AuthDelegateUi::OwnerSet { account, owner }.emit(&each_once(&[account, owner, before]));
     }
 
     #[action]
@@ -149,12 +157,15 @@ pub mod service {
             abort_message("circular ownership");
         }
         accounts::Wrapper::call().incAuthSeq(sender);
+        // (read for the event: the owner that sees the account go)
+        let before = table.get_index_pk().get(&sender).map(|row| row.owner);
         table
             .put(&AuthDelegateRecord {
                 account: sender,
                 owner,
             })
             .unwrap();
+        owner_set(sender, owner, before);
     }
 
     // cases to consider:
@@ -185,6 +196,8 @@ pub mod service {
                     owner,
                 })
                 .unwrap();
+            // (an account that did not exist had no row)
+            owner_set(name, owner, None);
         }
         created
     }

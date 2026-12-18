@@ -1,4 +1,5 @@
 #include <services/system/Accounts.hpp>
+#include <services/system/AccountsUi.hpp>
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Table.hpp>
@@ -139,6 +140,9 @@ namespace SystemService
 
       ++status->totalAccounts;
       statusTable.put(*status);
+      // To the account and to whoever sent this (once, if they are one)
+      emitUi(AccountsUi::Created{.account = name, .manager = authService},
+             eachOnce({name, getSender()}));
       return true;
    }
 
@@ -153,6 +157,7 @@ namespace SystemService
       account->authService = authService;
       ++account->authSequence;
       accountTable.put(*account);
+      emitUi(AccountsUi::ManagerSet{.account = name, .manager = authService}, eachOnce({name}));
    }
 
    void Accounts::setManager(psibase::AccountNumber authService)
@@ -172,6 +177,7 @@ namespace SystemService
       open<OwnerTable>().put(AccountOwner{.account = name, .authService = authService});
       ++account->authSequence;
       accountTable.put(*account);
+      emitUi(AccountsUi::OwnerSet{.account = name, .owner = authService}, eachOnce({name}));
    }
 
    std::optional<Account> Accounts::getAccount(AccountNumber name)
@@ -263,7 +269,11 @@ namespace SystemService
                                      .authService  = previous,
                                      .ownerService = owner ? owner->authService : nullAccount});
             if (owner)
+            {
                owners.remove(*owner);
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = std::nullopt},
+                      eachOnce({account}));
+            }
             assignAuth(account, authNoneService);
             emit().history().froze(account, memo);
          }
@@ -281,7 +291,11 @@ namespace SystemService
          {
             assignAuth(account, saved->authService);
             if (saved->ownerService != nullAccount)
+            {
                owners.put(AccountOwner{.account = account, .authService = saved->ownerService});
+               emitUi(AccountsUi::OwnerSet{.account = account, .owner = saved->ownerService},
+                      eachOnce({account}));
+            }
             frozen.remove(*saved);
             emit().history().unfroze(account, memo);
          }

@@ -30,6 +30,19 @@ namespace SystemService
              .get(account);
       }
 
+      /// `owner` of each of `accounts` (at most 64), in the order asked:
+      /// one read by key for each, none at the place of an account that
+      /// has no row here.
+      auto owners(std::vector<AccountNumber> accounts) const
+      {
+         check(accounts.size() <= 64, "at most 64 accounts in one query");
+         std::vector<std::optional<AuthDelegateRecord>> result;
+         result.reserve(accounts.size());
+         for (auto account : accounts)
+            result.push_back(owner(account));
+         return result;
+      }
+
       /// What `person` may do as `role`: "approve" when `person` owns it and
       /// the service still speaks for it, otherwise "none"
       /// (`AuthDelegate::mayAct`).
@@ -50,6 +63,7 @@ namespace SystemService
    PSIO_REFLECT(Query,                        //
                 method(owned, account),       //
                 method(owner, account),       //
+                method(owners, accounts),     //
                 method(mayAct, role, person), //
                 method(ownerAuth, account)    //
                                               //
