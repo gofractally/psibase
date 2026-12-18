@@ -59,6 +59,18 @@
 //! there first) they do nothing and succeed, and the reader of the row
 //! finds out which. They abort only for arguments this service does not
 //! take, which an honest sender never sends.
+//!
+//! WHO IS TOLD (`KeyRootsUi::KeyPublished`, a UI event): THE ACCOUNT, AND
+//! NOBODY ELSE, when its row for an app is written (`publishAppKey` that
+//! found no row) or removed (`removeAppKey` that found one). An action
+//! that leaves the row as it is says nothing, and no other action of this
+//! service says anything. The event is 19 bytes of data
+//! (`key_roots_core::KEY_PUBLISHED_DATA`: the account, the app, the kind,
+//! `on`), 58 with its one reader and what names the event
+//! (`KEY_PUBLISHED_RECORD`); the node keeps none of it and bills no
+//! storage for it. What it costs is one host call and one copy of those
+//! 58 bytes into the block's buffer, in the transaction that changes the
+//! row; a transaction that changes no app key row pays nothing.
 
 /// The suite this service knows: `psibase_app_keys::SUITE`.
 pub const SUITE: u8 = psibase_app_keys::SUITE;
@@ -74,9 +86,14 @@ pub const UNCHANGED: &str = "these are the account's roots already";
 
 /// The suite of an app's keys and of first contact: `psibase_app_keys::APP_KEYS_SUITE`.
 pub const APP_KEYS_SUITE: u8 = psibase_app_keys::APP_KEYS_SUITE;
-/// The kinds of key an app publishes.
-pub const KIND_PLAIN: u8 = 1;
-pub const KIND_EXTENDED: u8 = 2;
+/// The kinds of key an app publishes (1: plain, 2: extended), as the
+/// declarations crate says them.
+pub const KIND_PLAIN: u8 = key_roots_core::KIND_PLAIN;
+pub const KIND_EXTENDED: u8 = key_roots_core::KIND_EXTENDED;
+/// THE SERVICE'S UI EVENTS (`key-roots-core`): the service emits them,
+/// its client plugin decodes them by the same declaration. This is the
+/// name every other crate knows them by.
+pub use key_roots_core::ui::KeyRootsUi;
 /// The one other writer of an `Account` row.
 pub const AUTH_SIG: psibase::AccountNumber = psibase::account!("auth-sig");
 
@@ -292,7 +309,11 @@ pub fn a_root(root: &[u8]) -> bool {
     psibase_app_keys::Xpub::decode(root).is_ok()
 }
 
-#[psibase::service(name = "key-roots", tables = "tables")]
+#[psibase::service(
+    name = "key-roots",
+    tables = "tables",
+    ui_events = "key_roots_core::ui::KeyRootsUi"
+)]
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
@@ -313,6 +334,18 @@ pub mod service {
         if result.is_err() {
             abort_message("a row could not be stored");
         }
+    }
+
+    /// Tells `account`, and nobody else, that its key for `app` is another
+    /// than it was: there (`on`, of `kind`), or removed.
+    fn tell(account: AccountNumber, app: AccountNumber, kind: u8, on: bool) {
+        KeyRootsUi::KeyPublished {
+            account,
+            app,
+            kind,
+            on,
+        }
+        .emit(&[account]);
     }
 
     /// Sets the SENDER's roots. `expectVersion`: the version of the roots
@@ -509,6 +542,7 @@ pub mod service {
             kind,
             key,
         }));
+        tell(account, app, kind, true);
     }
 
     /// Removes the SENDER's key for `app`. No row: nothing is done.
@@ -518,8 +552,9 @@ pub mod service {
     fn removeAppKey(app: AccountNumber) {
         let account = get_sender();
         let table = AppKeyTable::new();
-        if table.get_index_pk().get(&(account, app)).is_some() {
+        if let Some(row) = table.get_index_pk().get(&(account, app)) {
             table.erase(&(account, app));
+            tell(account, app, row.kind, false);
         }
     }
 

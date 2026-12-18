@@ -19,7 +19,7 @@ fn master(p: u8, account: AccountNumber) -> Master {
 }
 
 /// The first-contact key `account`'s vault makes from `p`.
-fn first(p: u8, account: AccountNumber) -> Vec<u8> {
+pub(crate) fn first(p: u8, account: AccountNumber) -> Vec<u8> {
     master(p, account)
         .first_contact()
         .unwrap()
@@ -30,7 +30,7 @@ fn first(p: u8, account: AccountNumber) -> Vec<u8> {
 }
 
 /// `account`'s plain key in `app`, as its vault makes it from `p`.
-fn plain(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
+pub(crate) fn plain(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
     let secret = master(p, account)
         .extension(app.value)
         .unwrap()
@@ -40,7 +40,7 @@ fn plain(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
 }
 
 /// `account`'s extended key in `app`.
-fn extended(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
+pub(crate) fn extended(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
     let key = master(p, account)
         .extension(app.value)
         .unwrap()
