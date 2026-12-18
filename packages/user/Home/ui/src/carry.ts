@@ -145,7 +145,7 @@ export interface Carrier {
     roleAnswer(asked: Asked, answer: { result: "proposed" | "sent" } | { refused: string }): void;
     /**
      * A SEND IN A ROLE, UNWOUND BY THE DOCK: `roles-wrap` (the `wrap` of the auth plugin of the account named, which
-     * the frame finds from the chain) and `roles-send` (what the bottom layer signs, sent as the person `as`).
+     * the frame finds from the chain) and `roles-send` (what the layer that answered keys sends: by the account in use, or by the person `as`).
      * Resolves with the frame's answer; rejects with its words.
      */
     roles(action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render" | "roles-working", as: string, payload: object): Promise<unknown>;

@@ -36,8 +36,9 @@
 //      (auth-delg::newAccount; no page of Home makes one: an action of auth-delg is sent from its own page) and
 //      entered by its row in the menu; a Save there brings up THE DOCK'S OWN SHEET, which lists every action the
 //      app asked for, in order,
-//      before any key is used; Cancel uses no key and sends nothing; one Approve is one transaction of the owner's,
-//      and the app is told it was SENT
+//      before any key is used; Cancel uses no key and sends nothing; one Approve is ONE TRANSACTION WHOSE EVERY ACTION
+//      IS SENT BY THE OWNED ACCOUNT, the app's own actions as they are (signed with the person's own key; no action
+//      of auth-delg wraps them), and the app is told it was SENT
 //
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, CommonApi, Profiles, AuthMulti and union-vote installed;
 // never somebody's demo). Like the other walks here, from a folder where `playwright-core` resolves,
@@ -159,8 +160,8 @@ const loadAt = async (app, wait = 60) => {
     for (let i = 0; i < wait && !(frame = frameOf(page, app)); i++) await page.waitForTimeout(500);
     return frame;
 };
-/** The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method". */
-const published = (from) => {
+/** The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method", and who sends each action. */
+const transactions = (from) => {
     const out = [];
     const seen = new Set();
     p.log.forEach((l, i) => {
@@ -173,10 +174,12 @@ const published = (from) => {
         const end = text.indexOf("Transaction applied");
         const part = end < 0 ? text : text.slice(0, end);
         const actions = part.slice(0, part.indexOf('"claims"') < 0 ? undefined : part.indexOf('"claims"'));
-        out.push([...actions.matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`));
+        out.push({ senders: [...actions.matchAll(/"sender": "([^"]+)"/g)].map((x) => x[1]), actions: [...actions.matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`) });
     });
     return out;
 };
+/** The same, each transaction as its actions alone. */
+const published = (from) => transactions(from).map((t) => t.actions);
 /** The Profile page's form, ready to type in (a new account's welcome page is left by its "Not now"). */
 const profileForm = async () => {
     let f = await loadAt("profiles", 120);
@@ -606,7 +609,7 @@ try {
         await page.waitForTimeout(8000);
         status = await f.locator("#save-status").innerText().catch(() => "?");
         say((await signedBefore()) === signed0 && applied() === before && published(from).length === 0 && (await prompts()) === prompts2 && !/Saved/.test(status) && !/^Proposed/.test(status), `k1. CANCEL USES NO KEY AND SENDS NOTHING: signed ${(await signedBefore()) - signed0}, applied ${applied() - before}, published ${JSON.stringify(published(from))}, passkey prompts ${(await prompts()) - prompts2}; the page: "${status}"`);
-        // k2. APPROVE: one press, one transaction of the owner's, and the app is told it was SENT.
+        // k2. APPROVE: one press, one transaction SENT BY THE OWNED ACCOUNT, the app's own actions, and the app is told it was SENT.
         const pressedBefore = approvals;
         ({ f, from, before } = await typeAndSave("Owned " + owned));
         await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 });
@@ -616,11 +619,12 @@ try {
         await f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
         await page.waitForTimeout(8000);
         sent = published(from);
+        const sentBy = transactions(from).map((t) => t.senders);
         status = await f.locator("#save-status").innerText().catch(() => "?");
         const noteUp = await page.locator("#role-note").count();
         await shot("k-owned-sent");
         const prompts3 = await prompts();
-        say(!refused && approvals - pressedBefore === 1 && (await signedBefore()) === signed0 + 1 && sent.length === 1 && /^auth-delg::actas$/i.test(sent[0].join()) && applied() - before === 1 && prompts3 - prompts2 <= 1, `k2. AFTER ONE APPROVE, ONE TRANSACTION OF THE OWNER'S: not sent: ${refused}; Approve pressed ${approvals - pressedBefore}; signed ${(await signedBefore()) - signed0}; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts ${prompts3 - prompts2}`);
+        say(!refused && approvals - pressedBefore === 1 && (await signedBefore()) === signed0 + 1 && sent.length === 1 && sent[0].join() === up.lines.map((line) => line.replace(" · ", "::")).join() && sentBy.length === 1 && sentBy[0].length === sent[0].length && sentBy[0].every((sender) => sender === owned) && applied() - before === 1 && prompts3 - prompts2 <= 1, `k2. AFTER ONE APPROVE, ONE TRANSACTION, EVERY ACTION SENT BY THE OWNED ACCOUNT ${owned}, THE APP'S OWN ACTIONS AS THE SHEET LISTED THEM: senders ${JSON.stringify(sentBy)}; not sent: ${refused}; Approve pressed ${approvals - pressedBefore}; signed ${(await signedBefore()) - signed0}; published ${JSON.stringify(sent)}; applied ${applied() - before}; passkey prompts ${prompts3 - prompts2}`);
         say(/Saved/.test(status) && !/Proposed/.test(status) && noteUp === 0, `k2. THE APP IS TOLD IT WAS SENT, and the dock says nothing of a proposal: the page: "${status}"; the dock's notice up: ${noteUp}`);
         // k3. THE MENU'S ROW, back as the person: whose it is, and no level.
         await menu();

@@ -128,7 +128,7 @@ export type Legacy = {
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
      */
     preferences?(account: string, token: () => Promise<string | undefined>): Promise<Record<string, unknown> | undefined>;
-    /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the bottom layer signs (supervisor.ts). Optional. */
+    /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the layer that answered keys sends (supervisor.ts). Optional. */
     rolesWrap?(origin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<unknown>;
     /** `acting`: the stack this frame confirmed for `person` (`roles-use`), or none: who may send is ./roles-wire.ts `whyNotSent`. */
     rolesSend?(origin: string, person: string, account: string, actions: WireAction[], acting: Acting | undefined): Promise<void>;

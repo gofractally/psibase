@@ -7,8 +7,9 @@
 //      nothing was told to `roles`)
 //   b  one press enters it: the bar says the account, the stack is confirmed by auth-delg's plugin (`level`)
 //   c  an app opened then is told the OWNED account, not the person
-//   d  one Save on the Profile page, as the owned account, is ONE transaction signed by the person whose one action
-//      is auth-delg::actAs; it is applied; the profile on the chain is the owned account's
+//   d  one Save on the Profile page, as the owned account, is ONE transaction WHOSE EVERY ACTION IS SENT BY THE
+//      OWNED ACCOUNT: the app's own actions as the dock's sheet listed them, signed with the person's own key (no
+//      action of auth-delg wraps them); it is applied; the profile on the chain is the owned account's
 //   e  the Wallet opened then is told the owned account
 //
 // The owned account is made from the command line (`auth-delg::newAccount(name, owner = the person)`, sent by the
@@ -72,7 +73,7 @@ const menu = async () => {
     const box = await page.locator("#me").boundingBox();
     await page.locator("#me").click({ position: { x: box.width - 8, y: box.height / 2 } });
 };
-/** The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method". */
+/** The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method", and who sends each (`senders`). */
 const published = (from) => {
     const out = [];
     const seen = new Set();
@@ -85,7 +86,7 @@ const published = (from) => {
         const end = text.indexOf("Transaction applied");
         const part = end < 0 ? text : text.slice(0, end);
         const actions = part.slice(0, part.indexOf('"claims"') < 0 ? undefined : part.indexOf('"claims"'));
-        out.push({ sender: /"sender": "([^"]+)"/.exec(actions)?.[1] ?? null, actions: [...actions.matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`) });
+        out.push({ senders: [...actions.matchAll(/"sender": "([^"]+)"/g)].map((x) => x[1]), actions: [...actions.matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`) });
     });
     return out;
 };
@@ -150,11 +151,14 @@ try {
     // (THE DOCK'S OWN APPROVAL SHEET, where Home has one for a send in a role no layer's page asked about: its
     // "Approve" is pressed once, where it is drawn. Home roles-core.ts `mustApprove`.)
     let approved = 0;
+    /** What the dock's sheet listed before the key was used: the app's actions, as "service::method". */
+    let listed = [];
     const done = f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ });
     for (const until = Date.now() + 90000; Date.now() < until && !(await done.count()); await page.waitForTimeout(250)) {
         const approve = page.locator("#ask-role-approve");
         if (approved || !(await approve.isVisible().catch(() => false))) continue;
         await shot("d-sheet");
+        listed = (await page.locator("#ask-approve-list .what").allInnerTexts()).map((line) => line.trim().replace(" · ", "::"));
         // (A PHONE'S FINGER: at a narrow width each of the sheet's two buttons is 44 high at the least. Home roles.css.)
         if (page.viewportSize().width < 500) {
             const sizes = await Promise.all(["#ask-role-approve", "#ask-role-close"].map(async (id) => ({ id, box: await page.locator(id).boundingBox() })));
@@ -168,16 +172,18 @@ try {
     await page.waitForTimeout(4000);
     await shot("d-saved");
     const sent = published(from);
-    const mine = sent.filter((t) => t.actions.some((a) => /^auth-delg::/i.test(a)));
+    // (The save's own transaction: the one that has an action of the Profile app.)
+    const mine = sent.filter((t) => t.actions.some((a) => /^profiles::/i.test(a)));
+    const wrapped = sent.filter((t) => t.actions.some((a) => /^auth-delg::/i.test(a)));
     const applied = p.log.slice(from).filter((l) => /Transaction applied/.test(l)).length;
     const onChain = JSON.stringify(reads("profiles", "getProfile", { account: shop }) ?? null).slice(0, 200);
     const personsOwn = JSON.stringify(reads("profiles", "getProfile", { account: name }) ?? null).slice(0, 200);
     say(
-        canSave && mine.length === 1 && mine[0].sender === name && mine[0].actions.length === 1 && mine[0].actions[0].toLowerCase() === "auth-delg::actas" && applied >= 1 && onChain.includes("Shop " + shop) && !personsOwn.includes("Shop " + shop),
-        `d. ONE SAVE AS THE OWNED ACCOUNT IS ONE TRANSACTION, auth-delg::actAs, SENT AND SIGNED BY THE PERSON, AND THE PROFILE CHANGED IS THE OWNED ACCOUNT'S: published ${JSON.stringify(sent)}; applied ${applied}; the chain's profile of ${shop}: ${onChain}; of the person: ${personsOwn}`,
+        canSave && approved === 1 && mine.length === 1 && wrapped.length === 0 && listed.length >= 1 && mine[0].actions.join() === listed.join() && mine[0].senders.length === mine[0].actions.length && mine[0].senders.every((sender) => sender === shop) && applied >= 1 && onChain.includes("Shop " + shop) && !personsOwn.includes("Shop " + shop),
+        `d. ONE SAVE AS THE OWNED ACCOUNT IS ONE TRANSACTION, EVERY ACTION SENT BY THE OWNED ACCOUNT ${shop} (none by the person, none of auth-delg), THE APP'S OWN ACTIONS AS THE SHEET LISTED THEM (${JSON.stringify(listed)}), AND THE PROFILE CHANGED IS THE OWNED ACCOUNT'S: published ${JSON.stringify(sent)}; applied ${applied}; the chain's profile of ${shop}: ${onChain}; of the person: ${personsOwn}`,
     );
     // d2. WHAT THE PERSON READS OF A SEND THAT RAN: that it was saved. Never "Proposed for <name> — waiting for
-    // approval": nothing waits, the owner's one transaction did it (Home asks the auth plugin's `working-on`).
+    // approval": nothing waits, the account's own one transaction did it.
     say(/Saved/.test(status) && !/Proposed|waiting for approval/.test(status) && !/Proposed|waiting for approval/.test(window_.note ?? ""), `d2. THE PERSON IS TOLD IT WAS SENT, not that it waits for approval: the page says "${status}"; the dock's sheet approved ${approved} time(s); the dock ${JSON.stringify(window_)}`);
 
     // e. THE WALLET IS TOLD THE OWNED ACCOUNT.
