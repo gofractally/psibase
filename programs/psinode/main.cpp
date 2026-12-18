@@ -12,6 +12,7 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/RunQueue.hpp>
 #include <psibase/Secrets.hpp>
+#include <psibase/TestVault.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
@@ -1843,34 +1844,35 @@ struct SignalWatcher
    std::jthread             thread;
 };
 
-void run(const std::string&              db_path,
-         const std::string&              db_template,
-         const DbConfig&                 db_conf,
-         AccountNumber                   producer,
-         std::shared_ptr<CompoundProver> prover,
-         std::string_view                passphrase,
-         std::vector<std::string>&       pkcs11_modules,
-         std::vector<listen_spec>        listen,
-         std::vector<MountArg>&          mountpoints,
-         Timeout&                        http_timeout,
-         std::size_t&                    service_threads,
-         std::uint64_t                   proof_timeout_ms,
-         std::vector<std::string>        root_ca,
-         std::string                     tls_cert,
-         std::string                     tls_key,
-         const PsinodeServiceConfig&     extra_options,
-         const psibase::UsageSettings&   usage_settings,
-         bool                            ui_events,
-         bool                            transaction_traces,
-         bool                            skip_consensus_record_wait,
-         bool                            insecure_test_mode,
-         std::chrono::seconds            consensus_record_wait_min,
-         std::chrono::seconds            consensus_record_wait_max,
-         std::chrono::seconds            confirm_retention,
-         std::uint32_t                   health_span,
-         bool&                           health_recorder,
-         const psibase::http::DeltaSync& delta_sync,
-         RestartInfo&                    runResult)
+void run(const std::string&                        db_path,
+         const std::string&                        db_template,
+         const DbConfig&                           db_conf,
+         AccountNumber                             producer,
+         std::shared_ptr<CompoundProver>           prover,
+         std::string_view                          passphrase,
+         std::vector<std::string>&                 pkcs11_modules,
+         std::vector<listen_spec>                  listen,
+         std::vector<MountArg>&                    mountpoints,
+         Timeout&                                  http_timeout,
+         std::size_t&                              service_threads,
+         std::uint64_t                             proof_timeout_ms,
+         std::vector<std::string>                  root_ca,
+         std::string                               tls_cert,
+         std::string                               tls_key,
+         const PsinodeServiceConfig&               extra_options,
+         const psibase::UsageSettings&             usage_settings,
+         bool                                      ui_events,
+         bool                                      transaction_traces,
+         bool                                      skip_consensus_record_wait,
+         bool                                      insecure_test_mode,
+         std::shared_ptr<psibase::SharedTestVault> test_vault,
+         std::chrono::seconds                      consensus_record_wait_min,
+         std::chrono::seconds                      consensus_record_wait_max,
+         std::chrono::seconds                      confirm_retention,
+         std::uint32_t                             health_span,
+         bool&                                     health_recorder,
+         const psibase::http::DeltaSync&           delta_sync,
+         RestartInfo&                              runResult)
 {
    ExecutionContext::registerHostFunctions();
 
@@ -1944,6 +1946,9 @@ void run(const std::string&              db_path,
        }};
    auto sharedState = std::make_shared<psibase::SharedState>(std::move(database), wasmCache);
    sharedState->setTrace(transaction_traces);
+   // A test node's vault: null unless the node was started with
+   // --insecure-test-mode and main() did not refuse it
+   sharedState->setTestVault(std::move(test_vault));
    auto system      = sharedState->getSystemContext();
    // The index requests of a block are run at the block's join
    // (BlockContext::writeRevision), on the chain's thread: what the Rust
@@ -3567,6 +3572,8 @@ int main(int argc, char* argv[])
          delta_sync.verifyProof = psibase::net::verifyDeltaProofOn;
       }
       RestartInfo restart;
+      // (made below, and only for --insecure-test-mode)
+      std::shared_ptr<psibase::SharedTestVault> test_vault;
       while (true)
       {
          restart.args.reset();
@@ -3628,6 +3635,16 @@ int main(int argc, char* argv[])
             if (auto refusal = testModeRefusal(extra_options.argv ? &*extra_options.argv : nullptr,
                                                extra_options.config, listen))
                throw std::runtime_error(*refusal);
+            // THE ONE PLACE A TEST VAULT IS MADE in psinode: after the
+            // refusal above did not throw. Once for the process: a soft
+            // restart keeps its secrets and epochs (a new process has
+            // neither; TestVault.hpp). Its key node.block-signing is a
+            // key of the node from here on, as on the Rust node.
+            if (!test_vault)
+            {
+               test_vault = std::make_shared<psibase::SharedTestVault>();
+               keys->add(std::make_shared<psibase::TestVaultProver>(test_vault));
+            }
             PSIBASE_LOG(psibase::loggers::generic::get(), warning)
                 << psibase::http::insecureTestModeWarning;
          }
@@ -3640,7 +3657,7 @@ int main(int argc, char* argv[])
          run(db_path, db_template, dbConfig, AccountNumber{producer}, keys, passphrase,
              pkcs11_modules, listen, mountpoints, http_timeout, service_threads, proof_timeout_ms,
              root_ca, tls_cert, tls_key, extra_options, usage_settings, ui_events,
-             transaction_traces, skip_consensus_record_wait, insecure_test_mode,
+             transaction_traces, skip_consensus_record_wait, insecure_test_mode, test_vault,
              std::chrono::seconds{consensus_record_wait_min},
              std::chrono::seconds{consensus_record_wait_max},
              std::chrono::seconds{confirm_retention}, health_span, health_recorder, delta_sync,

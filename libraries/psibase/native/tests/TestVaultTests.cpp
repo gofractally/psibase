@@ -5,6 +5,9 @@
 
 #include <psibase/TestVault.hpp>
 
+#include <psibase/block.hpp>
+#include <psibase/verifier.hpp>
+
 #include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 #include <openssl/x509.h>
@@ -553,4 +556,49 @@ TEST_CASE("test vault: what it has no passkeys for")
    CHECK(errorOf(vault.handle("x-admin", true, ask("nonsense"))) ==
          "nonsense is not a method of the node's vault");
    CHECK(vault.unlocked());
+}
+
+TEST_CASE("test vault: the node's block signing key")
+{
+   auto               vault = std::make_shared<SharedTestVault>();
+   TestVaultProver    prover{vault};
+   std::vector<Claim> claims;
+   prover.get(claims);
+   REQUIRE(claims.size() == 1);
+   const Claim claim = claims[0];
+   // the claim is the vault's key node.block-signing, with the verifier
+   // of its kind of key
+   CHECK(claim.rawData == vault->handle("node", true, ask("spki", "block-signing")).bytes);
+   CHECK(claim.rawData !=
+         vault->handle("x-admin", true, ask("account-key", "node.account.a")).bytes);
+   CHECK(claim.service == *verifierFor(std::span<const char>(claim.rawData)));
+   CHECK(isAllowedVerifier(claim.service, claim.rawData));
+   // it signs the SHA-256 of what it is given
+   const std::string data  = "a block's signed part";
+   auto              proof = prover.prove(data, claim);
+   REQUIRE(proof.size() == 64);
+   std::vector<char> digest(32);
+   unsigned int      length = 0;
+   REQUIRE(EVP_Digest(data.data(), data.size(), reinterpret_cast<unsigned char*>(digest.data()),
+                      &length, EVP_sha256(), nullptr) == 1);
+   CHECK(verifies(claim.rawData, digest, proof));
+   CHECK(static_cast<unsigned char>(proof[32]) < 0x80);
+   // not for another key, whatever its service
+   CHECK(prover.prove(data, Claim{claim.service, {1, 2, 3}}).empty());
+   CHECK(prover.prove(data, Claim{}).empty());
+   // the same claim under another allowed verifier's name is still this key
+   CHECK(prover.prove(data, Claim{AccountNumber{}, claim.rawData}) == proof);
+   std::vector<ClaimKey> keys;
+   prover.get(keys);
+   CHECK(keys.empty());
+   CHECK(!prover.remove(claim));
+   // a service cannot reach the key: `node.` is not its name to ask under
+   CHECK(errorOf(vault->handle("node", false, ask("sign", "block-signing", "", digestOf(1)))) ==
+         "node is the node's own name in the vault: a service does not ask under it");
+   // locked: no claim and no signature
+   vault->handle("x-admin", true, ask("lock"));
+   claims.clear();
+   prover.get(claims);
+   CHECK(claims.empty());
+   CHECK(prover.prove(data, claim).empty());
 }

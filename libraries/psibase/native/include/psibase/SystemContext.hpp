@@ -9,6 +9,7 @@ namespace psibase
    class EventIndexer;
    class IndexPartition;
    struct WatchdogManager;
+   class SharedTestVault;
    struct Sockets;
    struct Mount;
    class FileStore;
@@ -57,6 +58,10 @@ namespace psibase
       // the count of its record and no more. Used by the chain's thread
       // only.
       std::shared_ptr<IndexPartition> indexPartition;
+      // The vault of a test node (psibase/TestVault.hpp): what the host
+      // function `vault` asks. Null on every node that was not started
+      // with --insecure-test-mode: such a node has no vault yet.
+      std::shared_ptr<SharedTestVault> testVault;
 
    };  // SystemContext
 
@@ -104,6 +109,12 @@ namespace psibase
       /// Whether the contexts handed out from now on keep traces. Call
       /// before the first getSystemContext.
       void setTrace(bool trace);
+      /// The vault of a test node, for every context handed out, those
+      /// already handed out too. WHO CALLS THIS MAKES THE NODE A TEST NODE:
+      /// its keys are behind a value every build has. psinode calls it
+      /// only for --insecure-test-mode, after the refusals of
+      /// psibase/testMode.hpp; the tester for a chain whose test asked.
+      void setTestVault(std::shared_ptr<SharedTestVault> vault);
 
       std::unique_ptr<SystemContext> getSystemContext();
       void                           addSystemContext(std::unique_ptr<SystemContext> context);

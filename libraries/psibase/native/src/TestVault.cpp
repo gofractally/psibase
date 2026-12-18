@@ -1,5 +1,8 @@
 #include <psibase/TestVault.hpp>
 
+#include <psibase/block.hpp>
+#include <psibase/verifier.hpp>
+
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
 #include <openssl/ec.h>
@@ -778,5 +781,43 @@ namespace psibase
          return reply;
       }
       throw Refusal{r.method + " is not a method of the node's vault"};
+   }
+
+   std::vector<char> TestVaultProver::publicKey() const
+   {
+      // (asked as the node itself: `node.` is no service's name)
+      VaultRequest request;
+      request.method = "spki";
+      request.name   = "block-signing";
+      auto reply     = vault->handle("node", true, request);
+      return reply.error ? std::vector<char>{} : std::move(reply.bytes);
+   }
+
+   std::vector<char> TestVaultProver::prove(std::span<const char> data, const Claim& claim) const
+   {
+      auto spki = publicKey();
+      if (spki.empty() || claim.rawData != spki)
+         return {};
+      VaultRequest request;
+      request.method = "sign";
+      request.name   = "block-signing";
+      request.bytes.resize(32);
+      unsigned int length = 0;
+      if (!EVP_Digest(data.data(), data.size(),
+                      reinterpret_cast<unsigned char*>(request.bytes.data()), &length, EVP_sha256(),
+                      nullptr) ||
+          length != 32)
+         broken("SHA-256");
+      auto reply = vault->handle("node", true, request);
+      return reply.error ? std::vector<char>{} : std::move(reply.bytes);
+   }
+
+   void TestVaultProver::get(std::vector<Claim>& out) const
+   {
+      auto spki = publicKey();
+      if (spki.empty())
+         return;
+      if (auto service = verifierFor(std::span<const char>(spki)))
+         out.push_back(Claim{*service, std::move(spki)});
    }
 }  // namespace psibase

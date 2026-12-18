@@ -1,5 +1,6 @@
 #include <psibase/FileStore.hpp>
 #include <psibase/NativeFunctions.hpp>
+#include <psibase/TestVault.hpp>
 
 #include <psibase/EventIndexer.hpp>
 
@@ -2541,6 +2542,20 @@ namespace psibase
       check(code.flags & ExecutionContext::isLocal, Cause::refused,
             "Service is not allowed to ask the node's vault");
       const std::span<const char> request = bytesAt(requestPtr, len);
+      // A test node (--insecure-test-mode) has the test vault, and only a
+      // test node has: SharedState::setTestVault. The caller's account
+      // goes before every name a service gives; x-admin alone has the
+      // admin methods (the Rust node: native_functions.rs, `vault`).
+      if (auto& testVault = transactionContext.blockContext.systemContext.testVault)
+      {
+         VaultReply reply;
+         if (!psio::validate_pssz<VaultRequest>(request).ok())
+            reply.error = std::string(vaultNotARequest);
+         else
+            reply = testVault->handle(code.codeNum.str(), code.codeNum == AccountNumber{"x-admin"},
+                                      psio::from_pssz<VaultRequest>(psio::trusted{request}));
+         return setResult(*this, psio::to_pssz(reply));
+      }
       // This node has no vault yet. It answers as the Rust node's vault
       // answers a service before one is made (psinode-vault: `handle_packed`,
       // and `NodeVault::handle` in the state "none"). Nothing is written and

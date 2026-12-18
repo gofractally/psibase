@@ -23,12 +23,15 @@
 //    locked until the node is started again, and keys are neither taken in
 //    nor given out (`import`, `export`).
 
+#include <psibase/Prover.hpp>
 #include <psibase/vault.hpp>
 
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -131,5 +134,48 @@ namespace psibase
       std::map<std::string, KeyEntry>          _keys;
       std::map<std::string, std::vector<char>> _secrets;
       std::vector<Grant>                       _grants;
+   };
+
+   // One test vault for the node, asked from every thread that runs a
+   // node-local service and from the thread that signs blocks.
+   class SharedTestVault
+   {
+     public:
+      explicit SharedTestVault(std::string_view secret = test_vault::insecureTestSecret)
+          : _vault(secret)
+      {
+      }
+      VaultReply handle(std::string_view caller, bool admin, const VaultRequest& request)
+      {
+         std::lock_guard lock{_mutex};
+         return _vault.handle(caller, admin, request);
+      }
+      std::optional<std::string> setSecretForDevelopment(std::string_view      label,
+                                                         std::span<const char> value)
+      {
+         std::lock_guard lock{_mutex};
+         return _vault.setSecretForDevelopment(label, value);
+      }
+
+     private:
+      std::mutex _mutex;
+      TestVault  _vault;
+   };
+
+   // The vault's key `node.block-signing` as a key of the node: it signs a
+   // block whose producer's claim is that key, while the vault is unlocked
+   // (the Rust node's psinode-prover, VaultProver). The signature is of the
+   // SHA-256 of the data: r and s, s in the lower half.
+   struct TestVaultProver : Prover
+   {
+      explicit TestVaultProver(std::shared_ptr<SharedTestVault> vault) : vault(std::move(vault)) {}
+      std::vector<char> prove(std::span<const char> data, const Claim& claim) const override;
+      // (never removed: it is the node's own)
+      bool remove(const Claim&) override { return false; }
+      void get(std::vector<Claim>&) const override;
+      void get(std::vector<ClaimKey>&) const override {}
+      // The key's public half as DER; nothing while the vault is locked
+      std::vector<char>                publicKey() const;
+      std::shared_ptr<SharedTestVault> vault;
    };
 }  // namespace psibase
