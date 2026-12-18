@@ -16,7 +16,7 @@ import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from ".
 import { HistoryPages, first } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
 import { wakeAt } from "./lib/wake";
-import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
+import { CLOSED, type Page, PageContext, type Pending, type Sheet, words } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
@@ -36,16 +36,15 @@ export function App() {
 
     const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
-    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
-    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool", "rate"], "price"));
+    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "balances", "history", "pool"], "orders"));
+    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool"], "price"));
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
-    const [mode, setMode] = useState<Mode>("SPOT");
+    const [modeChosen, setMode] = useState<Mode>("SPOT");
     const [picked, setPicked] = useState<{ price: Price; n: number } | null>(null);
     const [marked, setMarkedId] = useState<OrderId | null>(null);
     const [pending, setPending] = useState<Pending[]>([]);
-    const [lendPreview, setLendPreview] = useState<number | null>(null);
     const [sheet, setSheet] = useState<Sheet | null>(null);
     const [toast, setToast] = useState<{ text: string; href?: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
@@ -57,10 +56,11 @@ export function App() {
     const orders = useLive(`orders:${user}`, user ? () => hooks.orders(null) : null) ?? [];
     const stops = useLive(`stops:${user}`, user ? () => hooks.stops(null) : null) ?? [];
     const balances = useLive(`balances:${user}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
-    const extras = useLive(`extras:${user}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
-    const marginBalances = useLive(`mbal:${user}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
-    const positions = useLive(`pos:${user}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
-    const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.margin_market(id) : null) ?? null;
+    // STAGE 2: the market says which of its parts are open; a view whose part is closed is not drawn and asks nothing.
+    const marketMargin = useLive(`mm:${id}`, id !== null ? () => hooks.market_margin(id) : null) ?? null;
+    const open = marketMargin?.open ?? CLOSED;
+    const position = useLive(`position:${user}:${id}`, user && id !== null && open.margin ? () => hooks.position(id) : null) ?? null;
+    const mode: Mode = open.margin ? modeChosen : "SPOT";
 
     // Dark, light or the device's: the person's setting.
     useEffect(() => {
@@ -155,30 +155,30 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} />
+                <Strip market={market} stamp={stamp} punit={punit} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
                 <ChartPanel
-                    market={market} book={book} mode={chart === "rate" && !margin ? "price" : chart} setMode={setChart} interval={interval} setInterval={setIv}
-                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} margin={margin}
-                    marked={markedOrder ? { order: markedOrder, lend: markedOrder.kind === "LEND" } : null} preview={lendPreview}
+                    market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
+                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom}
+                    marked={markedOrder ? { order: markedOrder, lend: false } : null}
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />
                 <OrderForm
-                    market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
-                    picked={picked} onPending={onPending} onLendPreview={setLendPreview}
+                    market={market} book={book} balances={balances} open={open} position={position} orderCount={orders.length} mode={mode} setMode={setMode}
+                    picked={picked} onPending={onPending}
                     onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                 />
                 <Account
-                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions}
-                    pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
+                    market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode}
+                    pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages}
                 />
-                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} />
+                <Details market={market} book={book} stamp={stamp} orders={orders} marketMargin={marketMargin} />
             </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} marginBalances={marginBalances} orders={orders} extras={extras} />
+            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} open={open} orders={orders} />
             {toast && (
                 <div id="toast" role="status" key={toast.n}>
                     {toast.text}

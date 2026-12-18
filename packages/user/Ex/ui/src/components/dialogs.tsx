@@ -1,17 +1,18 @@
 // THE SHEETS over the page: deposit and withdraw, transfer, entering and
-// leaving the pool, a sale of pool shares, a new market, an order's time,
-// and (stage 2) a lending order's move.
+// leaving the pool, a sale of pool shares, a new market, an order's time.
+// (Stage 2: a deposit or a withdrawal names Spot or the Margin account of the
+// market shown, and Transfer moves between the two, where margin is open.)
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import type { Balance, MarginBalance, Market, Order, OrderExtra, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
+import type { Balance, Market, Open, Order, Pocket, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
 import { amount as show, clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
 import { sharesWorth } from "../lib/pool";
-import { baseFloor, fit, rank } from "../lib/price";
+import { fit } from "../lib/price";
 import { useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, pairName, prices, tokenLabel, usePage, words } from "../view";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 
-type Common = { close: () => void; market: Market; balances: Balance[]; marginBalances: MarginBalance[]; orders: Order[]; extras: OrderExtra[] };
+type Common = { close: () => void; market: Market; balances: Balance[]; open: Open; orders: Order[] };
 
 export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     if (!sheet) return null;
@@ -23,7 +24,6 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     if (sheet.kind === "sell") return <SellShares key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "new") return <NewMarket key={key} {...common} shares={sheet.shares} />;
     if (sheet.kind === "expiry") return <Expiry key={key} {...common} order={sheet.order} />;
-    if (sheet.kind === "edit") return <EditLending key={key} {...common} order={sheet.order} />;
     return null;
 }
 
@@ -89,26 +89,31 @@ const Choice = <T extends string>({ id, items, value, set }: { id: string; items
 const least = (v: Quantity, tolerance: number): Quantity => (v * BigInt(1_000_000 - tolerance)) / 1_000_000n;
 
 // ---------------------------------------------------- deposit and withdraw
-function Fund({ what, token, close, market, balances, marginBalances }: Common & { what: "deposit" | "withdraw"; token: number }) {
-    const page = usePage(), { hooks, features } = page; // prettier-ignore
+function Fund({ what, token, close, market, balances, open }: Common & { what: "deposit" | "withdraw"; token: number }) {
+    const page = usePage(), { hooks } = page; // prettier-ignore
     const [text, setText] = useState("");
     const [side, setSide] = useState<Target>("SPOT");
     const row = balances.find((b) => b.token.id === token);
     const t = row?.token ?? [market.base, market.quote].find((x) => x.id === token);
+    // The Margin account is the shown market's own: offered for its two tokens, where its margin is open.
+    const here = open.margin && (token === market.base.id || token === market.quote.id);
+    const deposit = what === "deposit", mg = here && side === "MARGIN"; // prettier-ignore
+    const v = t ? parseAmount(text, t.precision) : 0n;
+    // Out of Margin: what can leave, and why an amount cannot, is the plugin's preview.
+    const out = useLive(`mvw:${market.id}:${token}:${v}`, mg && !deposit ? () => hooks.move_preview(market.id, token, "MARGIN", "WALLET", v > 0n ? v : null) : null);
     if (!t) return null;
-    const label = tokenLabel(t, page.markets), deposit = what === "deposit", mg = side === "MARGIN"; // prettier-ignore
-    const movable = marginBalances.find((b) => b.token.id === token)?.movable ?? 0n;
-    const max = deposit ? (row?.wallet ?? null) : mg ? movable : (row?.spot ?? 0n);
-    const v = parseAmount(text, t.precision);
+    const label = tokenLabel(t, page.markets);
+    const max = deposit ? (row?.wallet ?? null) : mg ? (out?.max ?? 0n) : (row?.spot ?? 0n);
     const send = () => {
         if (!v) return "Enter an amount";
-        if (max !== null && v > max) return deposit ? "More than in your wallet" : mg ? "Over the margin limit" : "Not enough balance";
-        if (deposit) return hooks.deposit(token, v, side, mg ? market.id : null, false);
-        return mg ? hooks.withdraw_margin(market.id, token, v) : hooks.withdraw(token, v);
+        if (deposit) return max !== null && v > max ? "More than in your wallet" : hooks.deposit(token, v, mg ? "MARGIN" : "SPOT", mg ? market.id : null, false);
+        if (!mg) return v > (max ?? 0n) ? "Not enough balance" : hooks.withdraw(token, v);
+        if (!out) return null;
+        return out.refused ? words(out.refused) : hooks.transfer(market.id, token, v, "MARGIN", "WALLET");
     };
     return (
-        <Frame title={(deposit ? "Deposit " : "Withdraw ") + label} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} close={close} send={send}>
-            {features.stage2 && <Choice id="d-side" items={deposit ? [["SPOT", "To Spot"], ["MARGIN", "To Margin"]] : [["SPOT", "From Spot"], ["MARGIN", "From Margin"]]} value={side} set={setSide} />}
+        <Frame title={(deposit ? "Deposit " : "Withdraw ") + label + (mg ? " · " + pairName(market, page.markets) : "")} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} close={close} send={send}>
+            {here && <Choice id="d-side" items={deposit ? [["SPOT", "To Spot"], ["MARGIN", "To Margin"]] : [["SPOT", "From Spot"], ["MARGIN", "From Margin"]]} value={side} set={setSide} />}
             <AmountField id="d-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
                 {max === null
@@ -120,24 +125,28 @@ function Fund({ what, token, close, market, balances, marginBalances }: Common &
 }
 
 // ---------------------------------------------------------------- transfer
-function Transfer({ token, close, market, balances, marginBalances }: Common & { token: number }) {
+/** Between Spot and the Margin account of the market shown. What can move, and why not, is the plugin's preview. */
+function Transfer({ token, close, market, balances }: Common & { token: number }) {
     const page = usePage(), { hooks } = page; // prettier-ignore
     const [text, setText] = useState("");
     const [dir, setDir] = useState<"in" | "out">("in");
-    const row = balances.find((b) => b.token.id === token), mrow = marginBalances.find((b) => b.token.id === token); // prettier-ignore
-    const t = row?.token ?? mrow?.token ?? [market.base, market.quote].find((x) => x.id === token);
+    const t = balances.find((b) => b.token.id === token)?.token ?? [market.base, market.quote].find((x) => x.id === token);
+    const from: Pocket = dir === "in" ? "SPOT" : "MARGIN", to: Pocket = dir === "in" ? "MARGIN" : "SPOT"; // prettier-ignore
+    const v = t ? parseAmount(text, t.precision) : 0n;
+    const pv = useLive(`mv:${market.id}:${token}:${from}:${v}`, () => hooks.move_preview(market.id, token, from, to, v > 0n ? v : null));
     if (!t) return null;
-    const label = tokenLabel(t, page.markets), max = dir === "in" ? (row?.spot ?? 0n) : (mrow?.movable ?? 0n), v = parseAmount(text, t.precision); // prettier-ignore
+    const label = tokenLabel(t, page.markets);
     const send = () => {
         if (!v) return "Enter an amount";
-        if (v > max) return dir === "in" ? "Not enough balance" : "Over the margin limit";
-        return dir === "in" ? hooks.to_margin(market.id, token, v) : hooks.to_spot(market.id, token, v);
+        if (!pv) return null;
+        if (pv.refused) return words(pv.refused);
+        return hooks.transfer(market.id, token, v, from, to);
     };
     return (
-        <Frame title={"Transfer " + label} ok="Transfer" done="Transferred" close={close} send={send}>
+        <Frame title={`Transfer ${label} · ${pairName(market, page.markets)}`} ok="Transfer" done="Transferred" close={close} send={send}>
             <Choice id="t-dir" items={[["in", "Spot → Margin"], ["out", "Margin → Spot"]]} value={dir} set={setDir} />
             <AmountField id="t-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
-            <div className="sum"><Max id="t-max" label={dir === "in" ? "Max" : "Can move"} atoms={max} token={t} unit={label} set={setText} /></div>
+            <div className="sum"><Max id="t-max" label="Max" atoms={pv?.max ?? 0n} token={t} unit={label} set={setText} /></div>
         </Frame>
     ); // prettier-ignore
 }
@@ -181,7 +190,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
 
 // --------------------------------------------------------------- exit pool
 function ExitPool({ id, close, balances }: Common & { id: number }) {
-    const page = usePage(), { hooks, settings, features } = page, m = page.markets.find((x) => x.id === id); // prettier-ignore
+    const page = usePage(), { hooks, settings } = page, m = page.markets.find((x) => x.id === id); // prettier-ignore
     const [text, setText] = useState("");
     if (!m) return null;
     const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
@@ -195,12 +204,11 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
         return hooks.exit_pool(id, shares, least(out.base, settings.tolerance), least(out.quote, settings.tolerance));
     };
     return (
-        <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} close={close} send={send}>
+        <Frame title="Exit pool" ok="Exit" done="Exited pool" close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
                 <div><span>You receive</span><b id="x-out">{shares > 0n ? `${px.base(out.base, 6)} ${b} + ${px.quote(out.quote, 2)} ${q}` : "—"}</b></div>
-                {features.stage2 && <div><span>Paid out</span><b>over 24 h</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -321,40 +329,6 @@ function Expiry({ order, close, orders }: Common & { order: bigint }) {
                 </div>
             )}
             <div style={{ height: 4 }} />
-        </Frame>
-    ); // prettier-ignore
-}
-
-// ----------------------------------------------------- lending order's move
-/** Toward the market: at once. Away from it, or smaller, while it is lent: by notice. */
-function EditLending({ order, close, orders, extras, balances }: Common & { order: bigint }) {
-    const page = usePage(), { hooks } = page, o = orders.find((x) => x.id === order), m = o && page.markets.find((x) => x.id === o.market); // prettier-ignore
-    const px = m ? prices(m) : null, sell = o?.side === "SELL", t = m && (sell ? m.base : m.quote); // prettier-ignore
-    const [price, setPrice] = useState(o && px ? String(+px.num(o.price).toFixed(px.qp)) : "");
-    const [text, setText] = useState(o && t ? fieldText(o.remaining, t.precision) : "");
-    const parsed = useLive(`ep:${o?.market}:${o?.side}:${price}`, o && price ? () => hooks.parse_price(o.market, o.side, price) : null);
-    if (!o || !m || !px || !t) return null;
-    const label = tokenLabel(t, page.markets), offered = parseAmount(text, t.precision), g = parsed?.rests_at ?? null; // prettier-ignore
-    const max = o.remaining + (balances.find((b) => b.token.id === t.id)?.spot ?? 0n);
-    const away = !!g && (sell ? rank(g) > rank(o.price) : rank(g) < rank(o.price));
-    const same = !!g && rank(g) === rank(o.price) && offered === o.remaining;
-    const cross = !!g && (sell ? !!m.best_bid && rank(g) <= rank(m.best_bid) : !!m.best_ask && rank(g) >= rank(m.best_ask));
-    const notice = (away || offered < o.remaining) && !!extras.find((x) => x.id === o.id)?.earning;
-    const send = () => {
-        if (!parsed || !g) return "Enter a price";
-        if (!offered) return "Enter an amount";
-        if (cross) return "This price would trade now";
-        if (offered > max) return "Not enough balance";
-        return hooks.move_lending_order(o.id, parsed.limit, sell ? offered : baseFloor(offered, g));
-    };
-    return (
-        <Frame title={"Edit " + pairName(m, page.markets)} ok={notice ? "Give notice" : "Move"} done={notice ? "Notice given" : "Moved"} disabled={same} close={close} send={send}>
-            <AmountField id="e-price" label="Price" unit={tokenLabel(m.quote, page.markets)} dec={px.qp} value={price} set={setPrice} />
-            <AmountField id="e-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
-            <div className="sum">
-                {parsed && <div><span>Rests at</span><b id="e-rests">{parsed.shown}</b></div>}
-                <Max id="e-max" label="Max" atoms={max} token={t} unit={label} set={setText} />
-            </div>
         </Frame>
     ); // prettier-ignore
 }

@@ -22,9 +22,9 @@
 // live" and the picture is read again only on the person's own action or a
 // navigation. PART 2 is what the confirmed
 // mock shows that plugin.schema does not answer yet; each line says what it
-// is for. PART 3 is stage 2 (margin, lending): shapes of the design
-// (exchange-design.md section 5), answered by the dummy only when its
-// `stage2` switch is on.
+// is for. PART 3 is stage 2 (margin, lending, the exit queue):
+// `mocks/trade/build2/plugin-2.schema`; each of its parts has its own switch
+// (`Open`), and a view whose part is closed is not drawn.
 //
 // AMOUNTS are whole numbers of a token's smallest unit (`Quantity`, a u64, a
 // bigint here). They become text with a decimal point only where they are
@@ -53,7 +53,9 @@ export type OrderKind = "STANDARD" | "POST_ONLY" | "LEND"; // LEND: stage 2
 export type Mode = "SPOT" | "MARGIN"; // MARGIN: stage 2
 /** A deposit's destination; MARGIN: stage 2. */
 export type Target = "SPOT" | "MARGIN";
-export type What = "DEPOSIT" | "WITHDRAW" | "PLACE" | "FILL" | "PAY" | "FEE" | "CLAIM" | "CANCEL" | "ENTER" | "EXIT" | "OTHER";
+export type What = "DEPOSIT" | "WITHDRAW" | "PLACE" | "FILL" | "PAY" | "FEE" | "CLAIM" | "CANCEL" | "ENTER" | "EXIT" | "OTHER"
+    // stage 2 (plugin-2.schema)
+    | "MOVE" | "BORROW" | "REPAY" | "COVER" | "REWARD" | "INTEREST"; // prettier-ignore
 export type ReceiptState = "APPLIED" | "NEEDS_USER" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
@@ -153,7 +155,13 @@ export type Stop = {
  * The person's funds for one token. `spot`: the EXCHANGE balance, which is what an order spends and where fills and
  * refunds land. `wallet`: outside the exchange, what a deposit can bring; null: the app may not read it.
  */
-export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity };
+export type Balance = {
+    token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity;
+    /** STAGE 2 (plugin-2.schema; absent where the plugin has none of it): in margin accounts (all markets) and owed there. */
+    margin?: Quantity; borrowed?: Quantity;
+    /** STAGE 2: interest lend orders may claim; proceeds of pool exits to claim. */
+    interest?: Quantity; exit_claimable?: Quantity;
+}; // prettier-ignore
 
 /**
  * One line of the person's history: what ONE action moved between the person and the exchange (a match), decoded.
@@ -279,7 +287,8 @@ export interface PluginIntents {
     withdraw(token: TokenId, amount: Quantity): Promise<Receipt>;
     create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
-    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity): Promise<Receipt>;
+    /** `mode` (stage 2; absent: SPOT): MARGIN pays from and into the Margin account of the market. */
+    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity, mode?: Mode): Promise<Receipt>;
     cancel(order: OrderId): Promise<Receipt>;
     cancel_all(market: MarketId): Promise<Receipt>;
     claim(order: OrderId): Promise<Receipt>;
@@ -315,7 +324,7 @@ export type Settings = {
     /** How far under the previewed result an entry, an exit or a sale of shares may end and still stand. */
     tolerance: Ppm;
 };
-/** What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the Stop order type with them. */
+/** What is switched on in the page itself. `stage2`: the Stop order type and the person's stops. (Margin, borrowing, lending and the exit queue are switched per market: `Open`, PART 3.) */
 export type Features = { stage2: boolean };
 
 export interface PageHooks {
@@ -333,46 +342,139 @@ export interface PageHooks {
 }
 
 // =============================================================== PART 3
-// Stage 2: margin, lending (exchange-design.md sections 4 and 5).
+// Stage 2 (margin, lending, the pool's exit queue): `mocks/trade/build2/plugin-2.schema`, type for type and field
+// for field, with the schema's own names; what keeps each field current is build2/live-2.md. Where the schema
+// EXTENDS a stage 1 type, the added fields are asked for apart (so that PART 1 stays stage 1's contract):
+//   Market  -> `market_margin(market)`: open, params, debt, clock, leaving, leaving_per_day
+//   Order   -> `lending(market)`: the lend orders with their added fields (`LendOrder`)
+//   Quote   -> `margin_quote(order, at_least)`: the fields of the schema's operation 19
+//   Balance -> its four added fields, absent where the plugin has none of stage 2
+// EVERY PART HAS ITS OWN SWITCH (`Open`, per market). A view whose part is closed is not drawn; with every part
+// closed the page is stage 1's. A plugin that has none of stage 2 answers `market_margin` with null: all closed.
 
-export type PpmPair = { base: Ppm; quote: Ppm };
-export type RateRule = { period: number; gain: Ppm; max_step: Ppm; floor: Ppm; ceiling: Ppm };
-/** A market's margin side. */
-export type MarginMarket = {
-    id: MarketId;
-    /** Collateral over what is borrowed, x 1000 (1250 = 1.25). */
-    creation_margin: number;
-    maintenance_margin: number;
-    borrowed: Pair;
-    utilisation: PpmPair;
-    utilisation_target: Ppm;
-    rate: PpmPair;
-    rate_rule: RateRule;
-    /** The earning threshold on each side: lendable orders inside it earn. */
-    edge: { bid: Price | null; ask: Price | null };
-    notice: number;
-};
-/** What stage 2 adds to an open order. */
-export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
-/** One token in the Margin account, and what of it may leave now (to the exchange balance or the wallet) without breaking the margin limit. */
-export type MarginBalance = { token: TokenInfo; amount: Quantity; movable: Quantity };
-export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair };
-/** Shares on their way out of a pool that lends. */
-export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
-/** What an order on the Margin account, or a Lend order, would add to its `Quote`. */
-export type MarginQuote = { earning: boolean | null; borrowed: Quantity | null; ratio_after: Ppm | null; line: Price | null; refused: string | null };
+export type Pocket = "WALLET" | "SPOT" | "MARGIN";
+export type PositionSide = "NONE" | "LONG" | "SHORT";
+export type PlanKind = "LEAVE" | "MOVE";
 
-export interface Stage2Hooks {
-    margin_market(id: MarketId): Live<MarginMarket | null>;
-    order_extras: Live<OrderExtra[]>;
-    margin_balances(market: MarketId): Live<MarginBalance[]>;
-    open_positions: Live<Position[]>;
+export type MarginParams = {
+    creation_margin_ppm: Ppm; maintenance_margin_ppm: Ppm; speed_ppm: Ppm; util_target_ppm: Ppm; debt_limit_ppm: Ppm; rate_period: number;
+    rate_floor_ppm: Ppm; rate_ceiling_ppm: Ppm; penalty_ppm: Ppm; notice_secs: number; exit_rate_ppm: Ppm; exit_day: number;
+    /** Everything else of the market's parameters, for Details. */
+    all: string;
+}; // prettier-ignore
+/** The parts that are open; the views hide what is closed. */
+export type Open = { margin: boolean; borrow: boolean; lend: boolean; exit_queue: boolean };
+/** One token's borrowing in a market: the header's Borrow rate and the rate view's two lines. */
+export type Debt = {
+    token: TokenInfo; borrowed: Quantity; pool: Quantity; utilisation_ppm: Ppm; target_ppm: Ppm; limit: Quantity; rate_ppm: Ppm; next_step: Time; climbing: boolean;
+    /** The depth chart's earning threshold as a price; null: nothing is borrowed. `earning_to`: the furthest level that earns now. */
+    earning_threshold: Ratio | null; earning_to: Price | null;
+    minimum_borrow: Quantity; minimum_lend: Quantity;
+}; // prettier-ignore
+/** The reference price and the two prices the pool does not trade beyond. */
+export type Clock = { reference: Ratio; band_low: Ratio | null; band_high: Ratio | null; time: Time };
+/** What stage 2 adds to a `Market`. `debt`: base, then quote. `leaving`: shares waiting to leave the pool, and shares a day that can. */
+export type MarketMargin = { id: MarketId; open: Open; params: MarginParams; debt: [Debt, Debt]; clock: Clock; leaving: Quantity; leaving_per_day: Quantity };
+
+/** One step of the depth chart: at this price, cumulative from the market: the pool's curve, all orders, the lendable part of them. */
+export type DepthPoint = { price: Ratio; pool: Quantity; orders: Quantity; lendable: Quantity };
+/** `threshold_*`: where lend orders stop earning, each side; null: nothing borrowed. `mine`: the person's lend orders in this span. */
+export type Depth = { bids: DepthPoint[]; asks: DepthPoint[]; threshold_bid: Ratio | null; threshold_ask: Ratio | null; mine: Price[] };
+
+/** A lend order: an `Order`, and what stage 2 adds to it. */
+export type LendOrder = Order & {
+    lendable: boolean; earning: boolean;
+    /** Interest it may claim now; what it has been paid. */
+    interest: Quantity; interest_paid: Quantity;
+    /** Null: no notice. With a notice: when it ends, and what the person planned. */
+    notice_ends: Time | null; plan: PlanKind | null; plan_limit: Ratio | null; plan_amount: Quantity | null; plan_auto: AutoState;
+    /** True: Edit and cancel work at once. False: the button reads Give notice. */
+    free: boolean;
+}; // prettier-ignore
+
+/** The person's margin account in one market: the position card. */
+export type Position = {
+    market: MarketId; side: PositionSide;
+    /** What is held (the card's Holding and Collateral) and what is owed (Borrowed). */
+    holding: Pair; borrowed: Pair;
+    /** Both in quote at the reference price. */
+    collateral_value: Quantity; borrowed_value: Quantity;
+    /** Borrowed over collateral; the limit for new borrowing (800,000 at 1.25); how much of the way to the line is used. */
+    ratio_ppm: Ppm | null; limit_ppm: Ppm; to_limit_ppm: Ppm | null;
+    /** Liq. price; null: nothing borrowed. */
+    line: Ratio | null;
+    at_risk: boolean;
+    /** The average price of the trades that built what is held; null when the history does not reach back. */
+    entry: Ratio | null;
+    rate_ppm: Ppm | null;
+    /** The most a transfer to Spot could move now. */
+    free: Pair;
+    /** In the margin account but not yet counted (a deposit made outside this app): the view offers Refresh. */
+    uncounted: Pair;
+}; // prettier-ignore
+
+/** The person leaving a pool. `done_by`: an estimate from the queue's size and rate as they stand. */
+export type Exit = { market: MarketId; asked: Quantity; waiting: Quantity; paid: Pair; claimable: Pair; done_by: Time | null };
+
+/** A Margin order before it is sent (the schema's operation 19): what would trade now, and the position after. */
+export type MarginQuote = {
+    base: Quantity; quote: Quantity; fee: Quantity;
+    /** The average price of what would trade now: quote / base. Null: nothing would. */
+    avg: Ratio | null;
+    at_most: Quantity;
+    /** What would be borrowed and paid back, and the position after. */
+    borrow: Quantity; repay: Quantity; ratio_after_ppm: Ppm | null; line_after: Ratio | null;
+    /** Liquidations of others this order would run first; why it stopped (0 no, 1 the level limit, 2 held for a borrower, 3 the pool at its limit). */
+    covers: number; stopped: number;
+    /** Base atoms that would not trade: in Margin nothing waits, so they are returned. */
+    returned: Quantity;
+    refused: string | null;
+}; // prettier-ignore
+/** A pay back before it is sent (operation 22). */
+export type PayBackQuote = { base: Quantity; quote: Quantity; fee: Quantity; avg: Ratio | null; repay: Quantity; ratio_after_ppm: Ppm | null; line_after: Ratio | null; refused: string | null };
+/** A transfer between pockets before it is sent: the dialog's Max and what it leaves. */
+export type MovePreview = { max: Quantity; ratio_after_ppm: Ppm | null; line_after: Ratio | null; refused: string | null };
+/** A lend order, or an edit of one, before it is sent. `earning` false: the form says Not earning at this price. `free` false: it needs notice, ending at `notice_ends`. */
+export type LendPreview = { earning: boolean; threshold: Ratio | null; free: boolean; notice_ends: Time | null; refused: string | null };
+export type PlanInput = { kind: PlanKind; limit: RatioInput | null; amount: Quantity | null; auto: boolean };
+
+export interface Stage2Queries {
+    /** Null: the plugin has none of stage 2 (every part is closed). */
+    market_margin(market: MarketId): Live<MarketMargin | null>;
+    /** At most 200 points a side. `span_ppm`: how far from the reference price the chart reaches (20,000, 100,000, 500,000, 2,000,000). */
+    depth(market: MarketId, span_ppm: Ppm): Live<Depth>;
+    position(market: MarketId): Live<Position | null>;
+    /** At most 100. */
+    positions: Live<Position[]>;
+    /** The person's lend orders, at most 256. */
+    lending(market: MarketId | null): Live<LendOrder[]>;
     exit(market: MarketId): Live<Exit | null>;
+    exits: Live<Exit[]>;
+    /** `quote` for an order with mode MARGIN. `at_least` null: the form's limit, which in Margin is the worst price. */
     margin_quote(order: OrderInput, at_least: Quantity | null): Live<MarginQuote>;
-    cancel_exit(market: MarketId): Promise<Receipt>;
+    /** `amount` null: all that is owed. */
+    pay_back_quote(market: MarketId, amount: Quantity | null, worst_price: RatioInput): Live<PayBackQuote>;
+    move_preview(market: MarketId, token: TokenId, from: Pocket, to: Pocket, amount: Quantity | null): Live<MovePreview>;
+    /** `order` null: a new lend order at (side, limit, amount). Set: an edit of it. */
+    lend_preview(market: MarketId, side: Side, limit: RatioInput, amount: Quantity, order: OrderId | null): Live<LendPreview>;
+}
+export interface Stage2Intents {
+    /** SPOT to MARGIN, MARGIN to SPOT, MARGIN to WALLET. (WALLET to MARGIN is `deposit`.) Any other pair is refused. */
+    transfer(market: MarketId, token: TokenId, amount: Quantity, from: Pocket, to: Pocket): Promise<Receipt>;
+    /** Sells collateral for what is owed. `amount` null: all of it. */
+    pay_back(market: MarketId, amount: Quantity | null, worst_price: RatioInput): Promise<Receipt>;
+    /** Counts what the margin account holds (a deposit made outside this app). */
+    refresh_margin(market: MarketId): Promise<Receipt>;
+    /** Edit of a lend order. */
     move_lending_order(order: OrderId, limit: RatioInput, amount: Quantity): Promise<Receipt>;
-    give_notice(order: OrderId): Promise<Receipt>;
-    pay_back(market: MarketId): Promise<Receipt>;
+    /** Notice, with what should happen at its end kept by the plugin. */
+    give_notice(order: OrderId, then: PlanInput): Promise<Receipt>;
+    /** Changes or clears (null) the plan; no transaction. */
+    set_notice_plan(order: OrderId, then: PlanInput | null): Promise<Receipt>;
+    claim_exit(market: MarketId): Promise<Receipt>;
+    cancel_exit(market: MarketId): Promise<Receipt>;
+    /** Details only (a keeper's tool). */
+    cover(market: MarketId, max: number): Promise<Receipt>;
 }
 
-export interface ExHooks extends PluginQueries, PluginIntents, PageHooks, Stage2Hooks {}
+export interface ExHooks extends PluginQueries, PluginIntents, PageHooks, Stage2Queries, Stage2Intents {}

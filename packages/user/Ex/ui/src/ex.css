@@ -165,6 +165,11 @@ th:first-child,td:first-child{text-align:left;padding-left:12px}
 td.act{padding-right:4px;width:1%}
 #acct td,#acct th{padding-left:7px;padding-right:7px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
 td.act .mini{padding:0 7px}
+/* (Balances with the Margin column: one column more in the same panel) */
+@media (min-width:701px){
+  #acct table.withmargin td,#acct table.withmargin th{padding-left:5px;padding-right:5px} #acct table.withmargin th:first-child,#acct table.withmargin td:first-child{padding-left:12px}
+  #acct table.withmargin td.act{padding-right:4px} #acct table.withmargin td.act .mini{padding:0 6px}
+}
 .l2{display:block;margin-top:2px} .show-n{display:none}
 #trades .cols,.tr{grid-template-columns:1.35fr 1fr 1fr} .tr span{white-space:nowrap}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2)}

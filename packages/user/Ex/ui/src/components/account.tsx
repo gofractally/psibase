@@ -1,18 +1,17 @@
-// THE PERSON'S OWN PANEL: open orders (and stops), positions, balances,
-// lending, history, and their part of the pool.
+// THE PERSON'S OWN PANEL: open orders (and stops), balances (with the Margin
+// accounts where margin is open), history, and their part of the pool.
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, MarginBalance, MarginMarket, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stop } from "../hooks";
+import type { Balance, Entry, Market, Mode, Open, Order, OrderId, Position, Seq, Stop } from "../hooks";
 import type { HistoryPages } from "../lib/history";
-import { amount, pct, shortStamp, stamp, trim, units } from "../lib/num";
+import { amount, shortStamp, stamp, trim, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive } from "../lib/use";
 import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
-import { RatioBar } from "./form";
 
-export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
+export type AccountTab = "orders" | "balances" | "history" | "pool";
 const MAX_ORDERS = 256;
 const PAGE = 25;
 
@@ -25,20 +24,15 @@ const CoinIcon = () => <Icon d={<><circle cx="24" cy="24" r="15" /><path d="M24 
 const Empty = ({ icon, children }: { icon: ReactNode; children?: ReactNode }) => <div className="empty">{icon}{children}</div>; // prettier-ignore
 
 export function Account(props: {
-    market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; balances: Balance[]; marginBalances: MarginBalance[]; positions: Position[];
-    pending: Pending[]; mode: Mode; margin: MarginMarket | null; tab: AccountTab; setTab: (t: AccountTab) => void;
+    market: Market; orders: Order[]; stops: Stop[]; balances: Balance[];
+    /** The parts of stage 2 open in the market shown, the person's Margin account in it, and which of Spot and Margin the form shows. */
+    open: Open; position: Position | null; mode: Mode;
+    pending: Pending[]; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
 }) {
-    const page = usePage(), { features } = page; // prettier-ignore
+    const page = usePage();
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
-    const tabs: [AccountTab, string][] = [
-        ["orders", "Open orders"],
-        ...(features.stage2 && props.mode === "MARGIN" ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
-        ["balances", "Balances"],
-        ...(features.stage2 ? ([["lending", "Lending"]] as [AccountTab, string][]) : []),
-        ["history", "History"],
-        ["pool", "Pool"],
-    ];
+    const tabs: [AccountTab, string][] = [["orders", "Open orders"], ["balances", "Balances"], ["history", "History"], ["pool", "Pool"]]; // prettier-ignore
     const tab = tabs.some(([t]) => t === props.tab) ? props.tab : "orders";
     // The newest rows of the history are held open here, whichever tab shows: what the live tail said is kept as it passes.
     const tail = useLive(`history:${page.user}`, page.user ? () => page.hooks.history(null, null, null, PAGE, null) : null);
@@ -54,7 +48,6 @@ export function Account(props: {
                         <button key={t} data-atab={t} aria-pressed={t === tab} onClick={() => props.setTab(t)}>
                             {text}
                             {t === "orders" && n > 0 && <span className={"n" + (cap ? " cap" : "")} id="n-orders">{cap ? `${n} / ${MAX_ORDERS}` : n}</span>}
-                            {t === "positions" && props.positions.length > 0 && <span className="n" id="n-pos">{props.positions.length}</span>}
                         </button>
                     ))}
                 </div>
@@ -62,9 +55,7 @@ export function Account(props: {
             <div id="acct">
                 {!page.user ? <Empty icon={<UserIcon />} />
                     : tab === "orders" ? <Orders {...props} />
-                    : tab === "positions" ? <Positions {...props} />
                     : tab === "balances" ? <Balances {...props} />
-                    : tab === "lending" ? <Lending {...props} />
                     : tab === "history" ? <History tail={tail ?? []} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
                     : <PoolTab {...props} />}
             </div>
@@ -73,7 +64,7 @@ export function Account(props: {
 }
 
 // ------------------------------------------------------------ open orders
-function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
+function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
     const page = usePage(), { hooks, features } = page; // prettier-ignore
     const [leaving, setLeaving] = useState<Set<OrderId>>(new Set());
     const M = (id: number) => page.markets.find((m) => m.id === id);
@@ -146,7 +137,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                     {props.orders.slice().reverse().map((o) => {
                         const m = M(o.market);
                         if (!m) return null;
-                        const px = prices(m), sell = o.side === "SELL", x = props.extras.find((e) => e.id === o.id), gone = leaving.has(o.id); // prettier-ignore
+                        const px = prices(m), sell = o.side === "SELL", gone = leaving.has(o.id); // prettier-ignore
                         const left = sell ? o.remaining : baseFloor(o.remaining, o.price);
                         const gets = sell ? m.quote : m.base;
                         const due = o.auto === "DUE";
@@ -157,7 +148,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                             <tr key={String(o.id)} data-mark={String(o.id)} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
                                 <td>
                                     {pairName(m, page.markets)}
-                                    {x?.mode === "MARGIN" ? <> <span className="tag">Margin</span></> : o.kind === "LEND" ? <> <span className="tag">Lend</span></> : o.kind === "POST_ONLY" ? <> <span className="tag">Post only</span></> : null}
+                                    {o.kind === "LEND" ? <> <span className="tag">Lend</span></> : o.kind === "POST_ONLY" ? <> <span className="tag">Post only</span></> : null}
                                     <span className="show-n l2">{sideTag(sell)}</span>
                                     {/* narrow: the order's time is under the market's name, and is pressed there to change it */}
                                     <button className={"mini when-n show-n" + (o.expires === null ? " dim" : "")} data-expires-n={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
@@ -190,44 +181,21 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
     ); // prettier-ignore
 }
 
-// -------------------------------------------------------------- positions
-function Positions(props: { positions: Position[]; marginBalances: MarginBalance[]; margin: MarginMarket | null }) {
-    const page = usePage(), pos = props.positions[0], m = pos && page.markets.find((x) => x.id === pos.market); // prettier-ignore
-    if (!pos || !m || !props.margin) return <Empty icon={<BoxIcon />}>No open position</Empty>;
-    const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
-    const held = (id: number) => props.marginBalances.find((x) => x.token.id === id)?.amount ?? 0n;
-    const two = (x: bigint, y: bigint) => [x > 0n ? px.base(x, 6) + " " + b : "", y > 0n ? px.quote(y, 2) + " " + q : ""].filter(Boolean).join(" · ") || "0";
-    const coll = units(held(m.quote.id), px.qp) + units(held(m.base.id), px.bp) * px.last;
-    const limit = 1e9 / props.margin.maintenance_margin, room = 1 - pos.ratio / limit; // prettier-ignore
-    const rate = pos.borrowed.base > 0n ? props.margin.rate.base : props.margin.rate.quote;
-    return (
-        <>
-            <div className="poshead">
-                <b>{pairName(m, page.markets)}</b>
-                <span className="dim">Margin ratio</span>
-                <RatioBar ratio={pos.ratio} limit={limit} />
-                {room < 0.05 && <span className="tag risk">▲ At risk</span>}
-                <span className="sp" />
-                <button className="close" id="closepos" onClick={() => void page.act(page.hooks.pay_back(m.id), "Paid back")}>Pay back</button>
-            </div>
-            <div className="posgrid">
-                <div className="stat"><small>Holding</small><b>{two(held(m.base.id), held(m.quote.id))}</b></div>
-                <div className="stat"><small>Borrowed</small><b>{two(pos.borrowed.base, pos.borrowed.quote)}</b></div>
-                <div className="stat"><small>Collateral</small><b>{trim(coll, 2)} {q}</b></div>
-                <div className="stat"><small>Margin ratio</small><b id="posratio">{(pos.ratio / 1e4).toFixed(1)}%</b></div>
-                <div className="stat"><small>Mark</small><b>{px.text(px.last)}</b></div>
-                <div className="stat"><small>Liq. price</small><b className={room < 0.06 ? "down" : ""}>{pos.line ? px.grid(pos.line) : "—"}</b></div>
-                <div className="stat"><small>Rate now</small><b>{pct(rate)}</b></div>
-                <div className="stat"><small>To limit {(limit / 1e4).toFixed(0)}%</small><b id="tolimit">{Math.max(0, (limit - pos.ratio) / 1e4).toFixed(1)}%</b></div>
-            </div>
-        </>
-    ); // prettier-ignore
-}
-
 // --------------------------------------------------------------- balances
-function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] }) {
-    const page = usePage(), { hooks, features } = page; // prettier-ignore
+/**
+ * STAGE 2: the Margin column is the token's amount in the person's Margin accounts (every market's), drawn where the
+ * market shown has margin open or something is held there. Transfer, and a withdrawal from Margin, are for the two
+ * tokens of the market shown: its Margin account is its own.
+ */
+function Balances(props: { market: Market; balances: Balance[]; open: Open; position: Position | null; mode: Mode }) {
+    const page = usePage(), { hooks } = page, { market } = props; // prettier-ignore
     const unread = props.balances.some((b) => b.wallet === null);
+    const margin = props.open.margin || props.balances.some((b) => (b.margin ?? 0n) > 0n);
+    // With Margin chosen a row's one action is Transfer; with Spot chosen it is stage 1's, and Transfer beside them.
+    const inMargin = props.open.margin && props.mode === "MARGIN";
+    // paid into the Margin account from outside this app, and not counted yet
+    const un = props.open.margin ? props.position?.uncounted : undefined;
+    const uncounted = un ? [un.base > 0n ? `${amount(un.base, market.base.precision, 6)} ${tokenLabel(market.base, page.markets)}` : "", un.quote > 0n ? `${amount(un.quote, market.quote.precision, 6)} ${tokenLabel(market.quote, page.markets)}` : ""].filter(Boolean).join(" + ") : "";
     if (!props.balances.length) {
         return (
             <Empty icon={<CoinIcon />}>
@@ -242,28 +210,34 @@ function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] 
                     <button className="mini" id="readwallet" onClick={() => void page.act(hooks.request_read(), "Wallet shown")}>Show wallet</button>
                 </div>
             )}
-            <table>
+            {uncounted && (
+                <div className="toolbar">
+                    <span className="dim" id="uncounted">Margin +{uncounted}</span>
+                    <button className="mini" id="refreshmargin" onClick={() => void page.act(hooks.refresh_margin(market.id), "Counted")}>Refresh</button>
+                </div>
+            )}
+            <table className={margin ? "withmargin" : undefined}>
                 <thead>
-                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th>Margin</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
+                    <tr><th>Token</th><th>{margin ? "Spot" : "Available"}</th>{margin && <th>Margin</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
                 </thead>
                 <tbody>
                     {props.balances.map((b) => {
                         const t = b.token, label = tokenLabel(t, page.markets), has = b.spot > 0n; // prettier-ignore
                         const of = page.markets.find((m) => m.share_token === t.id), on = of && page.markets.find((m) => m.base.id === t.id); // prettier-ignore
-                        const mg = props.marginBalances.find((x) => x.token.id === t.id)?.amount ?? 0n;
+                        const mg = b.margin ?? 0n, here = props.open.margin && (t.id === market.base.id || t.id === market.quote.id); // prettier-ignore
                         const worth = of && of.pool.shares > 0n ? units((poolSize(of.pool, false) * b.spot) / of.pool.shares, of.quote.precision) : 0;
                         return (
                             <tr key={t.id} data-token={t.id} {...(of ? { "data-share": t.id } : {})}>
                                 <td><b>{label}</b>{of && <span className="dim hide-n" data-share-worth style={{ display: "block", fontSize: 12 }}>≈ {trim(worth, 0)} {tokenLabel(of.quote, page.markets)}</span>}</td>
                                 <td data-available>{amount(b.spot, t.precision, 4)}</td>
-                                {features.stage2 && <td>{amount(mg, t.precision, t.precision)}</td>}
+                                {margin && <td data-margin>{amount(mg, t.precision, 4)}</td>}
                                 <td className="hide-n dim">{amount(b.in_orders, t.precision, t.precision)}</td>
                                 <td className="hide-n dim">{b.wallet === null ? "—" : amount(b.wallet, t.precision, t.precision)}</td>
                                 <td className="act">
-                                    <button className="mini" data-fund="deposit" onClick={() => page.open({ kind: "fund", what: "deposit", token: t.id })}>Deposit</button>
-                                    {(has || mg > 0n) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id })}>Withdraw</button>}
-                                    {on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
-                                    {features.stage2 && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
+                                    {!inMargin && <button className="mini" data-fund="deposit" onClick={() => page.open({ kind: "fund", what: "deposit", token: t.id })}>Deposit</button>}
+                                    {!inMargin && (has || (here && mg > 0n)) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id })}>Withdraw</button>}
+                                    {!inMargin && on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
+                                    {here && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
                                 </td>
                             </tr>
                         ); // prettier-ignore
@@ -274,53 +248,12 @@ function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] 
     ); // prettier-ignore
 }
 
-// ---------------------------------------------------------------- lending
-function Lending(props: { orders: Order[]; extras: OrderExtra[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
-    const page = usePage(), now = page.hooks.now(); // prettier-ignore
-    const rows = props.orders.filter((o) => o.kind === "LEND");
-    if (!rows.length) return <Empty icon={<CoinIcon />}>No lending orders</Empty>;
-    return (
-        <table>
-            <thead>
-                <tr><th>Market</th><th>Price</th><th className="hide-n">Amount</th><th className="hide-n">Earned</th><th /></tr>
-            </thead>
-            <tbody>
-                {rows.map((o) => {
-                    const m = page.markets.find((x) => x.id === o.market);
-                    if (!m) return null;
-                    const px = prices(m), sell = o.side === "SELL", t = sell ? m.base : m.quote, label = tokenLabel(t, page.markets), x = props.extras.find((e) => e.id === o.id); // prettier-ignore
-                    const left = x?.notice_ends ? Math.max(0, x.notice_ends - now) : 0, two = (v: number) => String(Math.floor(v)).padStart(2, "0"); // prettier-ignore
-                    const earned = `${amount(x?.interest ?? 0n, t.precision, 4)} ${label}`;
-                    const mark = () => props.setMarked(props.marked === o.id ? null : o.id);
-                    return (
-                        <tr key={String(o.id)} data-mark={String(o.id)} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
-                            <td>
-                                {pairName(m, page.markets)} <span className={"tag " + (sell ? "s" : "b")}>{sell ? "Sell" : "Buy"}</span>
-                                <span className="l2"><span className={"tag " + (x?.earning ? "b" : "")} data-earning={String(!!x?.earning)}>{x?.earning ? "● Earning" : "○ Not earning"}</span></span>
-                            </td>
-                            <td>{px.grid(o.price)}<span className="show-n l2 dim">+{earned}</span></td>
-                            <td className="hide-n">{amount(o.remaining, t.precision, 4)} {label}</td>
-                            <td className="hide-n">{earned}</td>
-                            <td className="act">
-                                {x?.notice_ends ? (
-                                    <span className="tag wait">{x.after_notice ? "Moves" : "Leaves"} in {two(left / 3600)}:{two((left % 3600) / 60)}</span>
-                                ) : (
-                                    <>
-                                        <button className="mini" data-edit={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "edit", order: o.id }); }}>Edit</button>
-                                        <button className="mini" data-notice={String(o.id)} onClick={(e) => { e.stopPropagation(); void page.act(page.hooks.give_notice(o.id), "Notice given"); }}>Give notice</button>
-                                    </>
-                                )}
-                            </td>
-                        </tr>
-                    ); // prettier-ignore
-                })}
-            </tbody>
-        </table>
-    ); // prettier-ignore
-}
-
 // ---------------------------------------------------------------- history
-const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", PLACE: "Order placed", PAY: "Paid", FEE: "Fee", CLAIM: "Collected", CANCEL: "Order cancelled", ENTER: "Enter pool", EXIT: "Exit pool", OTHER: "Other" };
+const WHAT: Record<string, string> = {
+    DEPOSIT: "Deposit", WITHDRAW: "Withdraw", PLACE: "Order placed", PAY: "Paid", FEE: "Fee", CLAIM: "Collected", CANCEL: "Order cancelled", ENTER: "Enter pool", EXIT: "Exit pool", OTHER: "Other",
+    // stage 2
+    MOVE: "Transfer", BORROW: "Borrowed", REPAY: "Paid back", COVER: "Liquidation", REWARD: "Reward", INTEREST: "Interest",
+}; // prettier-ignore
 
 /**
  * The newest rows come from the live tail; older ones are asked for a page at a time ("More"), and a page whose rows are
@@ -405,11 +338,10 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
 
 // ------------------------------------------------------------------- pool
 function PoolTab(props: { market: Market; balances: Balance[]; punit: number; setPunit: (u: number) => void }) {
-    const page = usePage(), { hooks, features } = page, m = props.market, px = prices(m); // prettier-ignore
+    const page = usePage(), { hooks } = page, m = props.market, px = prices(m); // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
     const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets), inBase = !!props.punit, unit = inBase ? b : q; // prettier-ignore
     const points = useLive(`poolh:${m.id}`, () => hooks.pool_history(m.id, 3600, 300, null));
-    const exit = useLive(`exit:${m.id}`, features.stage2 ? () => hooks.exit(m.id) : null);
     const share = props.balances.find((x) => x.token.id === m.share_token), mine = share?.spot ?? 0n; // prettier-ignore
     const part = m.pool.shares > 0n ? Number(mine) / Number(m.pool.shares) : 0;
     const size = units(poolSize(m.pool, inBase), inBase ? px.bp : px.qp);
@@ -443,17 +375,6 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
                         : <button className="ghost" data-pool="market" onClick={() => page.open({ kind: "new", shares: { token: m.share_token, of: m.id } })}>Create a market for these shares</button>)}
                 </div>
             </div>
-            {exit && (
-                <table>
-                    <tbody>
-                        <tr>
-                            <td><span className="tag wait">Exiting{exit.ends ? ` · ends ${shortStamp(exit.ends)}` : ""}</span></td>
-                            <td>{amount(exit.shares, m.base.precision, 4)} {pairName(m, page.markets)} Pool</td>
-                            <td className="act"><button className="mini" data-unredeem onClick={() => void page.act(hooks.cancel_exit(m.id), "Exit cancelled")}>Cancel</button></td>
-                        </tr>
-                    </tbody>
-                </table>
-            )}
         </>
     ); // prettier-ignore
 }

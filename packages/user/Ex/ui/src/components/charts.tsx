@@ -5,7 +5,7 @@
 import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
+import type { Candle, Level, Market, Order, PoolPoint, Ppm, Price, RatePoint } from "../hooks";
 import { fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
@@ -339,7 +339,7 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
 
 // ------------------------------------------------------------------- rate
 /** Stage 2. Above: the rate, a step line. Below: what is borrowed against the pool, and its target. One token at a time. */
-export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: RateRule; target: number; interval: number; readInto: HTMLElement | null }) {
+export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: { floor: Ppm; ceiling: Ppm }; target: number; interval: number; readInto: HTMLElement | null }) {
     return (
         <Plot label="Rate chart" readInto={readInto}>
             {(W, H, at) => {

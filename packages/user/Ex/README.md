@@ -53,6 +53,17 @@ is not there stops the packing.
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
 (`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
 
+The page's STAGE 2 views (`mocks/trade/build2`) are drawn from PART 3 of
+`ui/src/hooks.ts` (the shapes of `plugin-2.schema`), each only where its
+part is open in the market shown (`market_margin(id).open`); a closed part
+draws nothing. The live adapter (`hooks-live.ts`) answers every part closed
+until the plugin has stage 2. The dummy builds the parts in the landing
+order, and one it has not built cannot be opened (`BUILT` in
+`hooks-dummy.ts`: margin so far). The mock page takes
+`?open=margin,exit_queue,borrow,lend` (every market) and
+`?open.<market id>=...` (one market), and `exMock.set_open(market, parts)`
+while it runs.
+
 The join holds the mock to the real services: every query text the plugin
 sends and every event's bytes are equal on both along a seeded stream. The
 one place they part is listed in `tests/src/join/wire.rs` (`EXPECTED`):
@@ -61,8 +72,9 @@ one place they part is listed in `tests/src/join/wire.rs` (`EXPECTED`):
 ## Not built
 
 - STAGE 2: margin and lending. The service refuses them (`margin not
-  open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
-  switch, which is off.
+  open`, `bad kind`); the page draws a part's views only where the market
+  says the part is open, which nothing but the dummy hooks says yet; stops
+  stay behind its `stage2` switch, which is off.
 - THE PERSON'S HISTORY ON A CHAIN (`me.transfers`). It waits for Tokens'
   range read (step 3): `transfersIn(party, token_id?, counterparty?,
   before, limit)`, without `kind` and `tag_prefix`; `counterparty:

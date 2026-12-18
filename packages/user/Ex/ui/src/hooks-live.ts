@@ -6,8 +6,10 @@
 // which signs through Home's frame as it does for any app. Nothing here reads once, keeps a copy, or starts a
 // timer; `now()` is the device's clock, for "in 3 d" beside an order, and refreshes nothing.
 //
-// STAGE 2 (margin, lending) is on no network: its queries answer what an account without margin has, and its
-// intents are refused in the service's words (`margin not open`), as the plugin's own stage 2 intents are.
+// STAGE 2 (margin, lending, the exit queue) is on no network: `market_margin` answers null (every part closed),
+// the other queries what an account without margin has, and the intents are refused in the service's words
+// (`margin not open`), as the plugin's own stage 2 intents are. The plugin's schema (client-plugin/api) has none
+// of plugin-2.schema yet: when it does, each line below becomes a prepared query like the ones above.
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
@@ -104,7 +106,9 @@ export const hooks: H.ExHooks = {
     withdraw: (token, amount) => intent("withdraw", { token, amount: u64(amount) }),
     create_market: (base, quote, base_amount, quote_amount, fee_ppm) => intent("create_market", { base, quote, base_amount: u64(base_amount), quote_amount: u64(quote_amount), fee_ppm }),
     place_limit: (order) => intent("place_limit", { order: orderArg(order) }),
-    take: (market, side, amount, worst_price, at_least) => intent("take", { market, side, amount: u64(amount), worst_price: ratio(worst_price), at_least: u64(at_least) }),
+    // (the plugin's `take` has no mode yet: a take on the Margin account is refused here, in the service's words)
+    take: (market, side, amount, worst_price, at_least, mode) =>
+        mode === "MARGIN" ? notOpen() : intent("take", { market, side, amount: u64(amount), worst_price: ratio(worst_price), at_least: u64(at_least) }),
     cancel: (order) => intent("cancel", { order: u64(order) }),
     cancel_all: (market) => intent("cancel_all", { market }),
     claim: (order) => intent("claim", { order: u64(order) }),
@@ -132,15 +136,30 @@ export const hooks: H.ExHooks = {
     sign_in: () => void account.signIn(),
     refresh: () => void flag("refresh"),
 
-    // ---- stage 2: on no network
-    margin_market: () => fixed<H.MarginMarket | null>(null),
-    order_extras: fixed<H.OrderExtra[]>([]),
-    margin_balances: () => fixed<H.MarginBalance[]>([]),
-    open_positions: fixed<H.Position[]>([]),
+    // ---- stage 2 (hooks.ts PART 3): on no network. Every part is closed, so the page draws none of its views.
+    market_margin: () => fixed<H.MarketMargin | null>(null),
+    depth: () => fixed<H.Depth>({ bids: [], asks: [], threshold_bid: null, threshold_ask: null, mine: [] }),
+    position: () => fixed<H.Position | null>(null),
+    positions: fixed<H.Position[]>([]),
+    lending: () => fixed<H.LendOrder[]>([]),
     exit: () => fixed<H.Exit | null>(null),
-    margin_quote: () => fixed<H.MarginQuote>({ earning: null, borrowed: null, ratio_after: null, line: null, refused: NOT_OPEN }),
-    cancel_exit: notOpen,
+    exits: fixed<H.Exit[]>([]),
+    margin_quote: () => fixed<H.MarginQuote>({ base: 0n, quote: 0n, fee: 0n, avg: null, at_most: 0n, borrow: 0n, repay: 0n, ratio_after_ppm: null, line_after: null, covers: 0, stopped: 0, returned: 0n, refused: NOT_OPEN }),
+    pay_back_quote: () => fixed<H.PayBackQuote>({ base: 0n, quote: 0n, fee: 0n, avg: null, repay: 0n, ratio_after_ppm: null, line_after: null, refused: NOT_OPEN }),
+    move_preview: () => fixed<H.MovePreview>({ max: 0n, ratio_after_ppm: null, line_after: null, refused: NOT_OPEN }),
+    lend_preview: () => fixed<H.LendPreview>({ earning: false, threshold: null, free: true, notice_ends: null, refused: NOT_OPEN }),
+    // (the plugin's own three moves, which it refuses in the service's words until margin is open)
+    transfer: (market, token, amount, from, to) =>
+        from === "SPOT" && to === "MARGIN" ? intent("to_margin", { market, token, amount: u64(amount) })
+        : from === "MARGIN" && to === "SPOT" ? intent("to_spot", { market, token, amount: u64(amount) })
+        : from === "MARGIN" && to === "WALLET" ? intent("withdraw_margin", { market, token, amount: u64(amount) })
+        : notOpen(), // prettier-ignore
+    pay_back: notOpen,
+    refresh_margin: notOpen,
     move_lending_order: notOpen,
     give_notice: notOpen,
-    pay_back: notOpen,
+    set_notice_plan: notOpen,
+    claim_exit: notOpen,
+    cancel_exit: notOpen,
+    cover: notOpen,
 };

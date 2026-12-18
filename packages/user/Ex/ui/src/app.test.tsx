@@ -48,12 +48,12 @@ describe("the page", () => {
         expect(doc.querySelectorAll("#acct tr[data-mark]").length).toBe(4);
         expect(doc.querySelector("#go")?.textContent).toBe("Buy BTC");
     });
-    it("the one switch on: margin, lending, stops and the rate are there", async () => {
+    it("the one switch on: stops, and every part of stage 2 that is built (app-stage2.test.tsx holds each part)", async () => {
         const doc = await page("stage2=on");
-        expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
+        expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
-        expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);
-        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "Lending", "History", "Pool"]);
+        expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only"]);
+        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "History", "Pool"]);
         expect(texts(doc, "#modes button")).toEqual(["Spot", "Margin"]);
         expect(doc.querySelectorAll("#acct tr[data-stop]").length).toBe(1);
     });
