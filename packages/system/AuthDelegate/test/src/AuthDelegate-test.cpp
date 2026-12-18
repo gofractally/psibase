@@ -356,6 +356,42 @@ SCENARIO("An owner acts as an account it owns")
       CHECK(nftsOf(shop) == 16);
    }
 
+   // FAULT: the owner's SIGN-IN key does, in a transaction sent as the
+   // owned account, what for the owner itself only the OWNER key does
+   // (here: move the account to another auth service).
+   THEN("The sign-in key does for the owned account what it does for its owner, and no more")
+   {
+      REQUIRE(t.from(alice).with(signInKey).to<Accounts>().setAuthServ(AuthAny::service).failed(""));
+      REQUIRE(t.from(shop).with(signInKey).to<Accounts>().setAuthServ(AuthAny::service).failed(""));
+      CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthDelegate::service);
+      // With the owner key it is done, and then the account is no longer
+      // an owned one.
+      REQUIRE(t.from(shop).with(ownerKey).to<Accounts>().setAuthServ(AuthAny::service).succeeded());
+      CHECK(asAlice.to<Accounts>().getAuthOf(shop).returnVal() == AuthAny::service);
+      CHECK(asAlice.to<AuthDelegate>().mayAct(shop, alice).returnVal() == 0);
+   }
+
+   // FAULT: two deep (alice > shop > kiosk), the top owner's key does not
+   // sign for the account below, or somebody else's does; `ownerChain`
+   // names another account than the one that answers.
+   THEN("An account owned by an owned account is signed for by the top owner")
+   {
+      REQUIRE(t.from(kiosk).with(signInKey).to<Nft>().mint(std::optional<NID>{}).succeeded());
+      CHECK(nftsOf(kiosk) == 1);
+      CHECK(nftsOf(shop) == 0);
+      REQUIRE(t.from(kiosk).with(malloryKey).to<Nft>().mint(std::optional<NID>{}).failed(""));
+      REQUIRE(t.from(kiosk).with(signInKey).to<Accounts>().setAuthServ(AuthAny::service).failed(""));
+      CHECK(nftsOf(kiosk) == 1);
+
+      auto chain = asMallory.to<AuthDelegate>().ownerChain(kiosk).returnVal();
+      CHECK(chain.owners == std::vector<AccountNumber>{shop, alice});
+      CHECK(chain.authService == std::optional{AuthSig::AuthSig::service});
+      CHECK(!chain.more);
+      auto none = asMallory.to<AuthDelegate>().ownerChain(alice).returnVal();
+      CHECK(none.owners.empty());
+      CHECK(!none.authService.has_value());
+   }
+
    // FAULT: mayAct says a person may act as an account that is not
    // theirs; ownedBy names an account of another owner, leaves one out,
    // or does not keep to `from` and `most`.

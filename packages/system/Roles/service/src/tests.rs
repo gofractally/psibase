@@ -8,6 +8,8 @@
 
 #![allow(non_snake_case)]
 
+mod owned_send;
+
 use crate::tables::{Role, RoleTable};
 use crate::{Grant, Wrapper, APPROVE, PROPOSE, VIEW};
 use psibase::services::{accounts, auth_any, auth_delegate};

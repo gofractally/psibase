@@ -23,10 +23,50 @@ namespace SystemService
                                    ServiceMethod      action,
                                    std::vector<Claim> claims)
    {
-      auto owner = checkOwner(sender);
+      // (The sender must have an owner: the words of that refusal are kept.)
+      checkOwner(sender);
+      auto chain = ownerChain(sender);
+      if (chain.more)
+         abortMessage(std::format("{} is owned through more than {} accounts, one above another",
+                                  sender.str(), maxOwnerSteps));
+      if (!chain.authService)
+      {
+         // The chain ends at an owner nobody answers for.
+         auto last = chain.owners.back();
+         abortMessage(to<Accounts>().exists(last)
+                          ? std::format("{} does not have an owning account", last.str())
+                          : std::format("{} is not an account", last.str()));
+      }
 
       auto _ = recurse();
-      return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims));
+      return Actor<AuthInterface>{service, *chain.authService}.checkAuthSys(
+          flags, chain.owners.back(), std::move(action), std::move(claims));
+   }
+
+   OwnerChain AuthDelegate::ownerChain(psibase::AccountNumber account)
+   {
+      OwnerChain result;
+      auto       next = getOwner(account);
+      while (next)
+      {
+         if (result.owners.size() == maxOwnerSteps)
+         {
+            result.more = true;
+            return result;
+         }
+         result.owners.push_back(*next);
+         if (!to<Accounts>().exists(*next))
+            return result;
+         auto auth = to<Accounts>().getAuthOf(*next);
+         if (auth != service)
+         {
+            result.authService = auth;
+            return result;
+         }
+         next = getOwner(*next);
+      }
+      // An owner under this service with no owner of its own: nobody answers.
+      return result;
    }
 
    void AuthDelegate::canAuthUserSys(psibase::AccountNumber user)

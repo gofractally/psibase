@@ -1,5 +1,6 @@
 #[allow(warnings)]
 mod bindings;
+mod callers;
 mod errors;
 use errors::ErrorType::*;
 mod helpers;
@@ -79,7 +80,7 @@ impl signer::Keys for Chain {
 
 impl HookUserAuth for AuthSig {
     fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, Error> {
-        if !from_transact() {
+        if !caller_may(callers::Ask::Claim) {
             return Err(Unauthorized("on_user_auth_claim".to_string()).into());
         }
 
@@ -95,15 +96,26 @@ impl HookUserAuth for AuthSig {
         transaction_hash: Vec<u8>,
         claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
-        if !from_transact() {
+        if !caller_may(callers::Ask::Proof) {
             return Err(Unauthorized("get_proofs".to_string()).into());
         }
+        let for_owned = from_owned_account();
 
         // The key is the claim's, which the transact plugin hands back: the
         // account's key record is not read a second time (see `signer`).
         let public_key =
             signer::proof_key(&mut Chain, &account_name, claim.map(|claim| claim.raw_data))?;
-        let signature = AuthSig::sign(transaction_hash, public_key)?;
+        // (`sign` lets the transact plugin through and asks the person
+        // about anybody else; auth-delg's plugin was let in above, for the
+        // proof alone: `callers::may_ask`. Either way the signature is the
+        // host key store's, `host:crypto/keyvault.sign`, made with the key
+        // it keeps for this public key and refused when it keeps none.
+        // Remove the second arm with the old-style plugins.)
+        let signature = if for_owned {
+            HostCrypto::sign(&transaction_hash, &public_key)?
+        } else {
+            AuthSig::sign(transaction_hash, public_key)?
+        };
         Ok(Some(Proof { signature }))
     }
 }
@@ -447,7 +459,7 @@ impl roles::Guest for AuthSig {
         _said: Option<Vec<u8>>,
     ) -> Result<roles::WrapAnswer, HostTypes::Error> {
         // Its answer is taken as the account's: only the host asks.
-        if bindings::host::client::api::get_sender() != "home" {
+        if !caller_may(callers::Ask::Wrap) {
             return Err(Unauthorized("wrap".to_string()).into());
         }
         // The account's sign-in key, with the verifier it stored: 1 of 1.

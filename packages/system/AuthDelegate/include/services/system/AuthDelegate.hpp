@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/Table.hpp>
@@ -26,6 +27,22 @@ namespace SystemService
        Table<AuthDelegateRecord, &AuthDelegateRecord::account, AuthDelegateRecord::Secondary{}>;
    PSIO_REFLECT_TYPENAME(AuthDelegateTable)
 
+   /// The owners above an account under `auth-delg`, nearest first: each is the owner of the
+   /// one before, and all but the last are themselves under this service.
+   struct OwnerChain
+   {
+      /// At most `AuthDelegate::maxOwnerSteps`.
+      std::vector<psibase::AccountNumber> owners;
+      /// The auth service of the last of `owners`, which answers for
+      /// `account`; none: there is no such owner (no owner at all, an
+      /// owner that is no account, or `more`).
+      std::optional<psibase::AccountNumber> authService;
+      /// The last of `owners` is itself owned: the chain is longer than
+      /// is followed, and nobody answers for `account`.
+      bool more = false;
+   };
+   PSIO_REFLECT(OwnerChain, owners, authService, more)
+
    /// The `auth-delegate` service is an auth service that can be used to authenticate actions for accounts.
    ///
    /// Any account using this auth service must store in this service the name of
@@ -41,7 +58,12 @@ namespace SystemService
       /// This action is automatically called by `transact` when an account using this auth service submits a
       /// transaction.
       ///
-      /// This action forwards verification to the owning account
+      /// This action forwards verification to the owning account. An owner
+      /// that is itself under this service is passed over for its own owner,
+      /// at most `maxOwnerSteps` owners in all; the first one under another
+      /// auth service is asked, as itself. So the signatures that act for
+      /// the account at the top of a chain of owners act for every account
+      /// below it, in a transaction whose sender is that account.
       bool checkAuthSys(std::uint32_t               flags,
                         psibase::AccountNumber      sender,
                         ServiceMethod               action,
@@ -110,6 +132,14 @@ namespace SystemService
       /// The most accounts one `ownedBy` answers.
       static constexpr std::uint16_t maxOwnedAnswered = 64;
 
+      /// The most owners between an account and the one whose own auth
+      /// service answers for it: what the Roles query offers a person
+      /// (five levels, packages/system/Roles/query-service).
+      static constexpr std::size_t maxOwnerSteps = 5;
+
+      /// The chain of owners of `account` (see `OwnerChain`). A read.
+      OwnerChain ownerChain(psibase::AccountNumber account);
+
       /// The most actions one `actAs` holds: what the supervisor carries in
       /// one send (`MAX_ACTIONS`, packages/user/Supervisor/ui/src/host/roles-wire.ts).
       static constexpr std::size_t maxActAsActions = 16;
@@ -151,6 +181,7 @@ namespace SystemService
                 method(getOwner, owner),
                 method(checkOwner, owner),
                 method(actAs, account, actions),
+                method(ownerChain, account),
                 method(mayAct, role, person),
                 method(ownedBy, owner, from, most)
                 //

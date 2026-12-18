@@ -256,6 +256,13 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-delegate --test logic
 )
 
+# Who may ask auth-sig's plugin for `wrap`, a claim and a proof (the plugin
+# of auth-delg for the proof alone), and its other decisions, run natively.
+add_test(
+    NAME plugin-auth-sig-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-sig --lib
+)
+
 # auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
 # `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
 add_test(

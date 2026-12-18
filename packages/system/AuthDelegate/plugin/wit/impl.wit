@@ -1,12 +1,30 @@
 package auth-delegate:plugin;
 
+/// THE PROOF OF THE OWNER'S AUTH PLUGIN, asked through a `plugin-ref` (a
+/// dynamic link, as the transact plugin asks an auth plugin): the question
+/// this plugin is asked about an owned account, put to auth-sig's plugin
+/// under the name of the account at the top of the chain of owners. The
+/// function is the one of `transact-hook-user-auth`.
+interface owner-plugin {
+    use host:types/types.{error, plugin-ref, claim};
+    use transact:plugin/types.{proof};
+
+    on-user-auth-proof: func(plugin: plugin-ref, account-name: string, transaction-hash: list<u8>, claim: option<claim>) -> result<option<proof>, error>;
+}
+
 world impl {
     include host:client/imports;
     include host:http/imports;
+    include host:types/imports;
+    include host:crypto/imports;
+    include host:accounts/imports;
     include transact:plugin/hook-user-auth;
     include supervisor:roles/hook-auth;
     include transact:plugin/imports;
     include permissions:plugin/imports;
+
+    import auth-sig:plugin/queries;
+    import owner-plugin;
 
     export api;
     export queries;

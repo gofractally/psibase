@@ -110,6 +110,14 @@ pub fn get_partner_list(query: &str, partner: &str) -> Result<Vec<Status>, Commo
     Ok(accounts)
 }
 
-pub fn from_transact() -> bool {
-    Client::get_sender() == psibase::services::transact::SERVICE.to_string()
+/// Whether the plugin that calls now may ask `ask` (`callers::may_ask`).
+pub fn caller_may(ask: crate::callers::Ask) -> bool {
+    crate::callers::may_ask(ask, &Client::get_sender())
+}
+
+/// THE PLUGIN OF `auth-delg` ASKS FOR THE PROOF OF AN ACCOUNT'S OWNER: it
+/// is let in for the proof alone. Why, and what it rests on, is at
+/// `callers::may_ask`. Remove with the old-style plugins.
+pub fn from_owned_account() -> bool {
+    Client::get_sender() == crate::callers::OWNED_ACCOUNTS
 }

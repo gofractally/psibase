@@ -1654,7 +1654,9 @@ psibase_package(
         SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm
         EXPORT auth-delegate
     DEPENDS ${Plugins_DEP} AuthDelegateClientPlugin
-    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    # AuthSig: the plugin answers an owned account's claim from its owner's key record, which it reads through
+    # auth-sig's plugin (a plugin's imports are found through its package's dependencies).
+    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(

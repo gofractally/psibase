@@ -1,6 +1,33 @@
+/// The owners above an account, nearest first: each is the owner of the
+/// one before, and all but the last are themselves under this service.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct OwnerChain {
+    /// At most `MAX_OWNER_STEPS` (5).
+    pub owners: Vec<crate::AccountNumber>,
+    /// The auth service of the last of `owners`, which answers for the
+    /// account; none: there is no such owner.
+    pub authService: Option<crate::AccountNumber>,
+    /// The last of `owners` is itself owned: the chain is longer than
+    /// is followed, and nobody answers for the account.
+    pub more: bool,
+}
+
 #[crate::service(name = "auth-delg", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
+    use super::OwnerChain;
     use crate::{
         services::accounts::NewAccountMode, services::transact::ServiceMethod, AccountNumber,
         Action, Claim,
@@ -112,6 +139,14 @@ mod service {
     /// this runs in. If an action aborts, so does this.
     #[action]
     fn actAs(account: AccountNumber, actions: Vec<Action>) {
+        unimplemented!()
+    }
+
+    /// The chain of owners of `account`: the owners above it, nearest
+    /// first, and the auth service of the last of them, which answers for
+    /// `account`. A read.
+    #[action]
+    fn ownerChain(account: AccountNumber) -> OwnerChain {
         unimplemented!()
     }
 
