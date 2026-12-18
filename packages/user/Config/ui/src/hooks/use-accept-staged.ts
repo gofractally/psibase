@@ -1,5 +1,3 @@
-import { proposalMayHaveRun } from "@/lib/after-command";
-
 import { usePluginMutation } from "./use-plugin-mutation";
 
 export const useAcceptStaged = () =>
@@ -14,6 +12,5 @@ export const useAcceptStaged = () =>
             loading: "Accepting proposal",
             success: "Accepted proposal",
             isStagable: false,
-            onSuccess: proposalMayHaveRun,
         },
     );

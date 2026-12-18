@@ -19,9 +19,6 @@ export const useSetAccountSources = () =>
             onSuccess: (_, status) => {
                 if (status.type == "executed") {
                     queryClient.invalidateQueries({
-                        queryKey: QueryKey.sources(),
-                    });
-                    queryClient.invalidateQueries({
                         queryKey: QueryKey.availablePackages(),
                     });
                     queryClient.invalidateQueries({

@@ -27,27 +27,18 @@ const fetchToken = async (tokenId: number) => {
     return token;
 };
 
-/**
- * A token's public details, for a token the wallet does not hold. Read
- * each time a page that shows them opens (`staleTime: 0`, said here
- * because the shared query client's default is to read once:
- * gofractally/psibase#2583): its issuer can rename it, change its rules or
- * cancel it, and nothing tells this page of a token outside the wallet.
- */
+/** A token's public details, for a token the wallet does not hold. */
 export const useToken = (tokenId: number | undefined, enabled = true) =>
     useQuery({
         queryKey: QueryKey.token(tokenId),
         enabled: enabled && tokenId !== undefined,
-        staleTime: 0,
         queryFn: () => fetchToken(tokenId!),
     });
 
 /**
  * The token a person named, by its number ("3", "#3") or by what it is
  * called ("psi", "alice.gold", "alice.#7"); `null` if there is none.
- * Nothing is asked until the text has one of the forms. Asked each time
- * a page that names it opens (`staleTime: 0`, as `useToken`): a name that
- * found nothing can be given to a token later, and nothing tells the page.
+ * Nothing is asked until the text has one of the forms.
  */
 export const useFoundToken = (name: string) => {
     // (As typed: the plugin reads capitals as small letters.)
@@ -55,7 +46,6 @@ export const useFoundToken = (name: string) => {
     return useQuery({
         queryKey: QueryKey.tokenNamed(text),
         enabled: TOKEN_NAME_PATTERN.test(text),
-        staleTime: 0,
         queryFn: async () => {
             const token =
                 zPluginToken

@@ -473,7 +473,7 @@ const SWEEP = 32;
  * balances of the holders the issuer can list, a balance named by hand),
  * and last the token itself.
  */
-export const CancelIssuance = ({
+const CancelIssuance = ({
     token,
     user,
     onChanged,
@@ -485,7 +485,6 @@ export const CancelIssuance = ({
     const [daysText, setDaysText] = useState("30");
     const [confirming, setConfirming] = useState(false);
     const [account, setAccount] = useState("");
-    const queryClient = useQueryClient();
     const days = /^\d{1,2}$/.test(daysText) ? Number(daysText) : NaN;
     const daysOk = days >= 0 && days <= 30;
     const state = cancellation(token, user);
@@ -506,15 +505,7 @@ export const CancelIssuance = ({
             success: "Removed",
             error: "Could not remove",
         },
-        onSuccess: () => {
-            // What was removed is no longer a holder: the list below (and
-            // the issuer's list of holders) is read again. Nothing else
-            // would read it (gofractally/psibase#2583).
-            void queryClient.invalidateQueries({
-                queryKey: QueryKey.holders(user, token.id),
-            });
-            onChanged();
-        },
+        onSuccess: onChanged,
     });
     const holders = useQuery({
         queryKey: [...QueryKey.holders(user, token.id), "sweep"],

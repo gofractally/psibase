@@ -1,7 +1,5 @@
 import { useNavigate } from "react-router-dom";
 
-import { proposalMayHaveRun } from "@/lib/after-command";
-
 import { usePluginMutation } from "./use-plugin-mutation";
 
 export const useExecuteStaged = () => {
@@ -19,7 +17,6 @@ export const useExecuteStaged = () => {
             success: "Executed proposal",
             isStagable: false,
             onSuccess: () => {
-                proposalMayHaveRun();
                 navigate("/pending-transactions");
             },
         },
