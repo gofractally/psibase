@@ -31,9 +31,9 @@ struct UiEmitter : psibase::Service
    {
       static constexpr unsigned bit = 5;
       std::string               text;
+      PSIO_REFLECT(Note, text)
    };
 };
-PSIO_REFLECT(UiEmitter::Note, text)
 PSIO_REFLECT(UiEmitter,
              method(pub, bit, text),
              method(priv, bit, audience, text),

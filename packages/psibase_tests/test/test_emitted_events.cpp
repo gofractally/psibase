@@ -283,7 +283,7 @@ TEST_CASE("emitUi: an audience above 64 is one event for each 64 readers")
    }
 
    // To anybody: one event, with no readers
-   REQUIRE(emitter.typed({}, "for all").succeeded());
+   REQUIRE(emitter.typed(std::vector<AccountNumber>{}, "for all").succeeded());
    auto all = seen();
    REQUIRE(all.size() == 1);
    CHECK(all[0].isPublic);

@@ -111,12 +111,12 @@ TEST_CASE("accounts UI events: a manager and an owner that were set are told to 
                .failed("account does not have an owning account"));
    CHECK(c.seen() == Events{});
 
-   // Another manager, and the same again
-   REQUIRE(c.t.from(c.alice).to<AuthDelegate>().setOwner(bob).succeeded());
-   REQUIRE(c.accounts(c.alice).setManager(AuthDelegate::service).succeeded());
-   CHECK(c.seen() ==
-         Events{uiEvent(AccountsUi::ManagerSet{c.alice, AuthDelegate::service}, {c.alice})});
-   REQUIRE(c.accounts(c.alice).setManager(AuthDelegate::service).succeeded());
+   // Another manager, and the same again. (bob, who set no owner: what his
+   // manager approves is approved as his owner.)
+   REQUIRE(c.t.from(bob).to<AuthDelegate>().setOwner(c.alice).succeeded());
+   REQUIRE(c.accounts(bob).setManager(AuthDelegate::service).succeeded());
+   CHECK(c.seen() == Events{uiEvent(AccountsUi::ManagerSet{bob, AuthDelegate::service}, {bob})});
+   REQUIRE(c.accounts(bob).setManager(AuthDelegate::service).succeeded());
    CHECK(c.seen() == Events{});
 }
 
