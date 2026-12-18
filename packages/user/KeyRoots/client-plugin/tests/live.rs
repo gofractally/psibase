@@ -90,7 +90,7 @@ fn the_first_answers_are_the_devices_tables_and_the_directorys_rows_member_by_me
     let mut host = Host::start();
     let (a, b) = (published(0), published(1));
     bob_changed(&mut host, &a, &b);
-    host.node_has(40, &[("chat", 2), ("notes", 1)]);
+    host.node_has(40, &[("", 3), ("", 4), ("chat", 2), ("notes", 1)]);
     let both = Prepared::new(BOTH);
     let words = host.words_read();
 
@@ -103,7 +103,7 @@ fn the_first_answers_are_the_devices_tables_and_the_directorys_rows_member_by_me
     );
     assert_eq!(
         both.field(&first.answer, "publishedKeys"),
-        json!({"rows": [{"app": "chat", "kind": 2}, {"app": "notes", "kind": 1}], "more": false})
+        json!({"rows": [{"app": "", "kind": 3}, {"app": "", "kind": 4}, {"app": "chat", "kind": 2}, {"app": "notes", "kind": 1}], "more": false})
     );
     assert_eq!((first.block, first.followed, first.pending), (40, true, false));
     // The word `key_of` found the key changed by is held: the node is not read for it.
@@ -444,6 +444,28 @@ fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_a
     }
     assert_eq!(host.reads.len(), 1);
     assert!(host.items(query).is_empty());
+
+    // THE ACCOUNT'S OWN ROW (kind 3, no app) and ITS ROOTS (kind 4), each said by the directory: one read each,
+    // and the rows as the directory has them. That there are more keys than listed is the directory's word.
+    host.node_has(51, &[("", 3), ("chat", 2), ("notes", 2)]);
+    host.block(51, vec![own_row_published("alice", 3, true)]);
+    let next = host.item(query);
+    assert_eq!(
+        published.field(&next.answer, "publishedKeys"),
+        json!({"rows": [{"app": "", "kind": 3}, {"app": "chat", "kind": 2}, {"app": "notes", "kind": 2}], "more": false})
+    );
+    host.node_has(52, &[("", 3), ("", 4), ("chat", 2), ("notes", 2)]);
+    host.own_more = true;
+    host.block(52, vec![own_row_published("alice", 4, true)]);
+    let next = host.item(query);
+    assert_eq!(
+        published.field(&next.answer, "publishedKeys"),
+        json!({"rows": [{"app": "", "kind": 3}, {"app": "", "kind": 4}, {"app": "chat", "kind": 2}, {"app": "notes", "kind": 2}], "more": true})
+    );
+    // Another account's own row: nothing.
+    host.block(53, vec![own_row_published("bob", 3, false)]);
+    assert!(host.items(query).is_empty());
+    assert_eq!(host.own_reads(), vec![Some(47), Some(51), Some(52)]);
     assert_eq!((host.subscriptions.len(), host.pauses, host.words_read()), (1, 0, 0));
 }
 
@@ -664,41 +686,53 @@ fn with_nobody_signed_in_both_fields_say_so_and_nothing_is_asked() {
 }
 
 // FAULT: an answer of the directory that is not one, or a row that is
-// not a key (an app of no name, a kind that is none), is said as rows.
+// not a key (an app key with no app, a row of the account's own with an
+// app, a kind that is none), is said as rows; `more` is not the
+// directory's word.
 #[test]
 fn an_answer_that_is_not_the_directorys_is_a_failure_and_never_rows() {
-    use key_roots_client_plugin::picture::{rows_of, MAX_OWN_KEYS};
-    let rows = |text: &str| rows_of(text.as_bytes());
-    let good = rows(r#"{"data":{"myAppKeys":[{"app":"chat","kind":2},{"app":"notes","kind":1}]}}"#).unwrap();
+    use key_roots_client_plugin::picture::rows_of;
+    let said = |rows: &str, more: bool| {
+        rows_of(format!(r#"{{"data":{{"myPublishedKeys":{{"rows":{rows},"more":{more}}}}}}}"#).as_bytes())
+    };
+    let good = said(
+        r#"[{"app":"","kind":3},{"app":"","kind":4},{"app":"chat","kind":2},{"app":"notes","kind":1}]"#,
+        false,
+    )
+    .unwrap();
     assert_eq!(
         good.rows
             .iter()
             .map(|row| (row.app.as_str(), row.kind))
             .collect::<Vec<_>>(),
-        vec![("chat", 2), ("notes", 1)]
+        vec![("", 3), ("", 4), ("chat", 2), ("notes", 1)]
     );
     assert!(!good.more);
-    assert!(rows(r#"{"data":{"myAppKeys":[]}}"#).unwrap().rows.is_empty());
+    let none = said("[]", false).unwrap();
+    assert!(none.rows.is_empty() && !none.more);
+    // `more` is the directory's word, whatever the number of rows.
+    assert!(said(r#"[{"app":"chat","kind":2}]"#, true).unwrap().more);
+    for bad in [
+        r#"[{"app":"","kind":1}]"#,
+        r#"[{"app":"","kind":2}]"#,
+        r#"[{"app":"chat","kind":3}]"#,
+        r#"[{"app":"chat","kind":4}]"#,
+        r#"[{"app":"Not A Name","kind":1}]"#,
+        r#"[{"app":"chat","kind":0}]"#,
+        r#"[{"app":"","kind":0}]"#,
+        r#"[{"app":"chat","kind":5}]"#,
+        r#"[{"app":"chat","kind":257}]"#,
+        r#"[{"app":"chat"}]"#,
+    ] {
+        assert!(said(bad, false).is_err(), "{bad}");
+    }
     for bad in [
         "",
         "{}",
         r#"{"data":{}}"#,
-        r#"{"data":{"myAppKeys":[{"app":"","kind":1}]}}"#,
-        r#"{"data":{"myAppKeys":[{"app":"Not A Name","kind":1}]}}"#,
-        r#"{"data":{"myAppKeys":[{"app":"chat","kind":0}]}}"#,
-        r#"{"data":{"myAppKeys":[{"app":"chat","kind":3}]}}"#,
-        r#"{"data":{"myAppKeys":[{"app":"chat","kind":257}]}}"#,
-        r#"{"data":{"myAppKeys":[{"app":"chat"}]}}"#,
+        r#"{"data":{"myPublishedKeys":{"rows":[]}}}"#,
+        r#"{"data":{"myPublishedKeys":[]}}"#,
     ] {
-        assert!(rows(bad).is_err(), "{bad}");
+        assert!(rows_of(bad.as_bytes()).is_err(), "{bad}");
     }
-    // As many rows as the directory answers at most: there may be more, and that is said.
-    let many = |count: usize| {
-        let rows: Vec<Value> = (0..count)
-            .map(|n| json!({"app": format!("app{n}"), "kind": 1}))
-            .collect();
-        rows_of(json!({"data": {"myAppKeys": rows}}).to_string().as_bytes()).unwrap()
-    };
-    assert!(!many(MAX_OWN_KEYS - 1).more);
-    assert!(many(MAX_OWN_KEYS).more);
 }

@@ -13,9 +13,10 @@ type Query {
   """
   changedKeys: ChangedKeys
   """
-  The keys the signed-in account publishes, an app each, as the key
-  roots directory holds them. It is answered again when the
-  directory says one of them was published or removed. Only the
+  Every published key row of the signed-in account, as the key
+  roots directory holds them: its own row, its key roots, and its
+  key for each app. It is answered again when the directory says
+  one of them was published, replaced or removed. Only the
   directory's own view may open a query of it. It fails with
   `not-signed-in` if nobody is signed in, and with the reason, in
   words, if the directory could not be read.
@@ -64,26 +65,32 @@ type ChangedKey {
 }
 
 """
-The keys the signed-in account publishes, an app each, as the
-directory holds them.
+Every published key row of the signed-in account, as the directory
+holds them.
 """
 type PublishedKeys {
   """
-  One row for each app the account has a key for, in the order of
-  the apps' numbers.
+  The account's own row if it has one (kind 3), its key roots if it
+  has set any (kind 4), then one row for each app it has a key for
+  (kind 1 or 2), in the order of the apps' numbers, at most 256 of
+  them.
   """
   rows: [PublishedKey!]!
-  """
-  The directory answered as many rows as it answers at most (256):
-  the account may have more than these.
-  """
+  "The account has more app keys than the 256 that are listed."
   more: Boolean!
 }
 
-"A key the signed-in account publishes for an app."
+"A published key row of the signed-in account."
 type PublishedKey {
-  "The app the key is for."
+  """
+  The app the key is for; empty: the row is the account's own (its
+  first-contact key, or its key roots).
+  """
   app: String!
-  "1: a plain key. 2: an extended key."
+  """
+  1: the account's key for the app, a plain key. 2: the same, an
+  extended key. 3: the account's own row, its first-contact key.
+  4: the account's key roots.
+  """
   kind: Int!
 }

@@ -25,12 +25,13 @@
 //! A read that fails is the field's error, with the reason, until a later
 //! making of the list reads that key.
 //!
-//! THE PUBLISHED KEYS are the directory's (`myAppKeys` of its query
-//! service, which answers the asking account its own rows by the table's
-//! primary key). What makes the directory be asked:
+//! THE PUBLISHED KEYS are the directory's (`myPublishedKeys` of its query
+//! service, which answers the asking account every published key row of
+//! its own by the primary keys of the three tables). What makes the
+//! directory be asked:
 //! - THE FIRST QUERY that selects them: while one is open the plugin keeps
 //!   ONE subscription to its service, and the subscription's query is
-//!   `myAppKeys`: its answer is the first read.
+//!   `myPublishedKeys`: its answer is the first read.
 //! - AN EVENT ([`KeyRootsUi::KeyPublished`], read by the directory's own
 //!   declaration, [`event`]) that names the signed-in account: asked
 //!   again, once, at the block of the event or later. Several in one
@@ -65,10 +66,6 @@ use psibase_client_plugin::{
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The most rows the directory answers an account of its own keys
-/// (`r-key-roots`'s `MAX_OWN_KEYS`): an answer of that many may be cut.
-pub const MAX_OWN_KEYS: usize = 256;
 
 /// A noted key: the account, and the app (empty: the account's own key).
 pub type Noted = (String, String);
@@ -399,9 +396,10 @@ pub fn account(name: &str) -> Option<AccountNumber> {
         .filter(|account| account.value != 0)
 }
 
-/// The query the directory is asked: the asking account's own keys, by
-/// the primary key of its table (the account, then the app).
-pub const ASKED: &str = "query { myAppKeys { app kind } }";
+/// The query the directory is asked: every published key row of the
+/// asking account (its own row, its roots, its key for each app), and
+/// whether it has more app keys than are listed.
+pub const ASKED: &str = "query { myPublishedKeys { rows { app kind } more } }";
 
 /// The rows of an answer of the directory, as it wrote them. A refusal is
 /// the directory's own sentence; an answer that is not one, or a row that
@@ -413,10 +411,15 @@ pub fn rows_of(answer: &[u8]) -> Result<PublishedKeys> {
         kind: u32,
     }
     #[derive(Deserialize)]
+    struct Rows {
+        rows: Vec<Row>,
+        more: bool,
+    }
+    #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Data {
         #[serde(default)]
-        my_app_keys: Option<Vec<Row>>,
+        my_published_keys: Option<Rows>,
     }
     #[derive(Deserialize)]
     struct Refusal {
@@ -439,16 +442,22 @@ pub fn rows_of(answer: &[u8]) -> Result<PublishedKeys> {
             refusal.message.clone()
         }));
     }
-    let rows = answer
+    let said = answer
         .data
-        .and_then(|data| data.my_app_keys)
+        .and_then(|data| data.my_published_keys)
         .ok_or_else(|| Error::new("the key roots directory's answer has no list of keys"))?;
-    let mut keys = Vec::with_capacity(rows.len());
-    for row in rows {
-        let kind = u8::try_from(row.kind).unwrap_or(0);
-        if account(&row.app).is_none()
-            || (kind != key_roots_core::KIND_PLAIN && kind != key_roots_core::KIND_EXTENDED)
-        {
+    let mut keys = Vec::with_capacity(said.rows.len());
+    for row in said.rows {
+        // A key for an app names the app; the account's own row and its
+        // roots name none. Any other kind is not one.
+        let a_key = match u8::try_from(row.kind).unwrap_or(0) {
+            key_roots_core::KIND_PLAIN | key_roots_core::KIND_EXTENDED => {
+                account(&row.app).is_some()
+            }
+            key_roots_core::KIND_ACCOUNT | key_roots_core::KIND_ROOTS => row.app.is_empty(),
+            _ => false,
+        };
+        if !a_key {
             return Err(Error::new(
                 "the key roots directory's answer has a row that is not a key",
             ));
@@ -459,8 +468,8 @@ pub fn rows_of(answer: &[u8]) -> Result<PublishedKeys> {
         });
     }
     Ok(PublishedKeys {
-        more: keys.len() >= MAX_OWN_KEYS,
         rows: keys,
+        more: said.more,
     })
 }
 

@@ -1,6 +1,6 @@
 //! The host the live tests of the directory's plugin play: one device's
 //! tables, a node that answers what the plugin asks of the directory (an
-//! account's keys, `keysOf`; the signed-in account's own, `myAppKeys`),
+//! account's keys, `keysOf`; the signed-in account's own, `myPublishedKeys`),
 //! the subscription to the directory's events, the vault's opening of an
 //! answer, and what the plugin answered its askers. No node, no broker,
 //! no vault. It records every read it is asked to make.
@@ -26,7 +26,7 @@ pub const PANEL: &str = "key-roots/view";
 pub const APP: &str = "notes";
 
 /// What the plugin asks the directory for the signed-in account's keys.
-pub const OWN: &str = "query { myAppKeys { app kind } }";
+pub const OWN: &str = "query { myPublishedKeys { rows { app kind } more } }";
 
 /// Every member of both fields.
 pub const BOTH: &str = "{ changedKeys { keys { account app was now answer } more full } publishedKeys { rows { app kind } more } }";
@@ -73,9 +73,12 @@ pub struct Host {
     pub chain: BTreeMap<String, Vec<u8>>,
     /// Every account that is not in `chain` has this published key.
     pub anybody: Option<Vec<u8>>,
-    /// What the directory answers the signed-in account of its own keys: the app, the kind.
+    /// What the directory answers the signed-in account of its own rows: the app (empty: the account's own
+    /// row, or its roots), the kind.
     pub own: Vec<(String, u32)>,
-    /// The directory refuses `myAppKeys`, with this sentence.
+    /// The directory says that the account has more app keys than it listed.
+    pub own_more: bool,
+    /// The directory refuses `myPublishedKeys`, with this sentence.
     pub refusal: Option<String>,
     pub block: u32,
     /// The reads the plugin had the host make (`read`, `read_at`), in order.
@@ -112,6 +115,7 @@ impl Host {
             chain: BTreeMap::new(),
             anybody: None,
             own: Vec::new(),
+            own_more: false,
             refusal: None,
             block: 40,
             reads: Vec::new(),
@@ -148,14 +152,14 @@ impl Host {
             .or_else(|| self.anybody.clone())
     }
 
-    /// The directory's answer to `myAppKeys`, as the host gives it to a plugin.
+    /// The directory's answer to `myPublishedKeys`, as the host gives it to a plugin.
     fn own_answer(&self, rows: &[(String, u32)]) -> Vec<u8> {
         match &self.refusal {
             Some(sentence) => json!({"data": null, "errors": [{"message": sentence}]}),
-            None => json!({"data": {"myAppKeys": rows
+            None => json!({"data": {"myPublishedKeys": {"rows": rows
                 .iter()
                 .map(|(app, kind)| json!({"app": app, "kind": kind}))
-                .collect::<Vec<_>>()}}),
+                .collect::<Vec<_>>(), "more": self.own_more}}}),
         }
         .to_string()
         .into_bytes()
@@ -477,6 +481,20 @@ pub fn key_published_by(service: &str, whose: &str, app: &str, kind: u8, on: boo
 /// The directory says it.
 pub fn key_published(whose: &str, app: &str, kind: u8, on: bool) -> Vec<u8> {
     key_published_by("key-roots", whose, app, kind, on)
+}
+
+/// The directory says that a row of `whose` own (kind 3: its own row; kind 4: its roots; no app) was written
+/// (`on`) or removed.
+pub fn own_row_published(whose: &str, kind: u8, on: bool) -> Vec<u8> {
+    body(
+        "key-roots",
+        KeyRootsUi::KeyPublished {
+            account: account(whose),
+            app: AccountNumber::new(0),
+            kind,
+            on,
+        },
+    )
 }
 
 /// A query prepared against the schema the plugin publishes, as a view

@@ -82,28 +82,33 @@ pub struct ChangedKeys {
     pub full: Vec<String>,
 }
 
-/// A key the signed-in account publishes for an app.
-// (A row of the directory's `myAppKeys`, without the key.)
+/// A published key row of the signed-in account.
+// (A row of the directory's `myPublishedKeys`; the kinds are
+// `key-roots-core`'s.)
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct PublishedKey {
-    /// The app the key is for.
+    /// The app the key is for; empty: the row is the account's own (its
+    /// first-contact key, or its key roots).
     pub app: String,
-    /// 1: a plain key. 2: an extended key.
+    /// 1: the account's key for the app, a plain key. 2: the same, an
+    /// extended key. 3: the account's own row, its first-contact key.
+    /// 4: the account's key roots.
     pub kind: u32,
 }
 
-/// The keys the signed-in account publishes, an app each, as the
-/// directory holds them.
+/// Every published key row of the signed-in account, as the directory
+/// holds them.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct PublishedKeys {
-    /// One row for each app the account has a key for, in the order of
-    /// the apps' numbers.
+    /// The account's own row if it has one (kind 3), its key roots if it
+    /// has set any (kind 4), then one row for each app it has a key for
+    /// (kind 1 or 2), in the order of the apps' numbers, at most 256 of
+    /// them.
     pub rows: Vec<PublishedKey>,
-    /// The directory answered as many rows as it answers at most (256):
-    /// the account may have more than these.
+    /// The account has more app keys than the 256 that are listed.
     pub more: bool,
 }

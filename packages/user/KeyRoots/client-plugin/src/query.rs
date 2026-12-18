@@ -79,9 +79,10 @@ impl Root {
             .said("the keys that changed have not been listed yet")
     }
 
-    /// The keys the signed-in account publishes, an app each, as the key
-    /// roots directory holds them. It is answered again when the
-    /// directory says one of them was published or removed. Only the
+    /// Every published key row of the signed-in account, as the key
+    /// roots directory holds them: its own row, its key roots, and its
+    /// key for each app. It is answered again when the directory says
+    /// one of them was published, replaced or removed. Only the
     /// directory's own view may open a query of it. It fails with
     /// `not-signed-in` if nobody is signed in, and with the reason, in
     /// words, if the directory could not be read.
