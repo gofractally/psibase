@@ -375,6 +375,125 @@ fn the_prepares_and_commits_for_a_held_block_wait_behind_it_and_count() {
     assert!(!node.failed());
 }
 
+fn enveloped(destination: &str, message: &psinode_net::Message) -> psinode_net::Message {
+    psinode_net::Message::RoutingEnvelope(psinode_net::RoutingEnvelope {
+        destination: account(destination),
+        data: message.encode(),
+    })
+}
+
+/// The same for votes that come in routing envelopes, as a producer's
+/// votes do when it is not this node's neighbour. One for this node: its
+/// signature is verified in the block's state, which the node does not
+/// have while the block is held. One for another producer: this node
+/// verifies what it carries on in the same state. Both wait behind the
+/// block; neither is dropped as a message about an unknown block is.
+#[test]
+fn votes_in_envelopes_for_a_held_block_wait_behind_it() {
+    let (mut node, root) = at_view_5();
+    let now = clock_seconds();
+    let block1 = dated(make_block(&root, "b", 5), now + 35);
+    node.send_block(&block1);
+    let peer = peer_of(&node, node.link);
+    let dropped = node.node().stats.signed_dropped;
+    let verified = node.node().stats.signed_verified;
+    for producer in ["b", "c"] {
+        node.send(enveloped("a", &make_prepare(&block1, producer)));
+    }
+    for producer in ["b", "c", "d"] {
+        node.send(enveloped("a", &make_commit(&block1, producer)));
+    }
+    assert_eq!(node.node().held_on(peer), 6);
+    // What this node carries for `c`.
+    node.send(enveloped("c", &make_prepare(&block1, "d")));
+    assert_eq!(node.node().held_on(peer), 7);
+    assert_eq!(
+        node.node().stats.signed_dropped,
+        dropped,
+        "nothing is dropped"
+    );
+    assert_eq!(node.node().stats.signed_verified, verified);
+    // An envelope with a vote for another block does not wait: it is
+    // dropped now, as it was (the node does not have that block).
+    node.send(enveloped(
+        "a",
+        &make_prepare_id(&Checksum256::from([7u8; 32]), "b"),
+    ));
+    assert_eq!(node.node().held_on(peer), 7);
+    assert_eq!(node.node().stats.signed_dropped, dropped + 1);
+
+    node.sim.run_for(secs(5));
+    assert_eq!(node.node().held_on(peer), 0);
+    assert_eq!(node.head_id(), block1.id());
+    for producer in ["a", "b", "c"] {
+        assert!(
+            has_from(&node, &block1.id(), false, producer),
+            "prepare of {producer}"
+        );
+    }
+    assert_eq!(node.node().chain.commit_index(), block1.num());
+    // The five for this node and the one it carries were verified.
+    assert_eq!(node.node().stats.signed_dropped, dropped + 1);
+    assert!(node.node().stats.signed_verified >= verified + 6);
+    assert_eq!(node.node().stats.peers_disconnected_for_error, 0);
+    assert!(!node.failed());
+}
+
+/// A vote is held only for a block the node does not have. A block that
+/// is not ahead waits behind one of its connection that is, and comes
+/// by another connection meanwhile: the votes for it on the first
+/// connection are handled as they come, and do not fill it.
+#[test]
+fn a_vote_for_a_block_the_node_has_does_not_wait() {
+    let (mut node, root) = at_view_5();
+    let now = clock_seconds();
+    let far = dated(make_block(&root, "b", 5), now + 3600);
+    let block1 = make_block(&root, "b", 5);
+    node.send_block(&far);
+    node.send_block(&block1);
+    let peer = peer_of(&node, node.link);
+    assert_eq!(node.node().held_on(peer), 2);
+    assert!(!knows(&node, &block1.id()));
+    // While the node does not have it, a vote for it waits.
+    node.send(make_prepare(&block1, "c"));
+    assert_eq!(node.node().held_on(peer), 3);
+    let other = second_peer(&mut node);
+    send_on(&mut node, other, block1.message());
+    assert!(knows(&node, &block1.id()));
+    // (the vote that waited goes when its block's copy does)
+    let held = node.node().held_on(peer);
+    node.send(make_commit(&block1, "c"));
+    node.send(make_commit(&block1, "d"));
+    assert_eq!(node.node().held_on(peer), held, "they do not wait");
+    assert!(has_from(&node, &block1.id(), true, "c"));
+    assert!(has_from(&node, &block1.id(), true, "d"));
+    assert_eq!(node.node().stats.peers_disconnected_for_error, 0);
+    assert!(!node.failed());
+}
+
+/// The same bytes again on a connection wait once; other bytes under
+/// the same header (a later copy can carry what shows the block
+/// irreversible) wait as well.
+#[test]
+fn another_copy_of_a_held_block_waits_only_if_its_bytes_are_others() {
+    let (mut node, root) = at_view_5();
+    let now = clock_seconds();
+    let block1 = dated(make_block(&root, "b", 5), now + 35);
+    node.send_block(&block1);
+    node.send_block(&block1);
+    let peer = peer_of(&node, node.link);
+    assert_eq!(node.node().held_on(peer), 1);
+    let mut with_more = dated(make_block(&root, "b", 5), now + 35);
+    with_more.block.auxConsensusData = Some(vec![1, 2, 3].into());
+    assert_eq!(with_more.id(), block1.id());
+    node.send_block(&with_more);
+    assert_eq!(node.node().held_on(peer), 2);
+    node.sim.run_for(secs(5));
+    assert_eq!(node.node().held_on(peer), 0);
+    assert_eq!(node.head_id(), block1.id());
+    assert!(!node.failed());
+}
+
 /// The producer's side: `a` leads view 8 on a head that `b` dated 5 s
 /// ahead of `a`'s clock. (Not further: `a` would give up the view after
 /// 10 s without a block.)

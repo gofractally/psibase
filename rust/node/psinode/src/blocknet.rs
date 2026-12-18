@@ -160,6 +160,13 @@ impl HeldQueue {
             .any(|held| matches!(&held.item, HeldItem::Block { id: held, .. } if held == id))
     }
 
+    fn has_copy(&self, id: &Checksum256, bytes: &[u8]) -> bool {
+        self.entries.iter().any(|held| {
+            matches!(&held.item, HeldItem::Block { id: held, packed, .. }
+                if held == id && packed.as_slice() == bytes)
+        })
+    }
+
     /// The first entry that can be taken now: the first block if it is
     /// no longer ahead (blocks keep their order), or a message whose
     /// block is not held any more.
@@ -193,13 +200,24 @@ impl HeldQueue {
 }
 
 /// The block a message is about, if it is one that waits for a block
-/// that is held: a prepare, a commit, a state checksum. (A view change,
-/// a CFT message and the rest name no block by its id and never wait.)
+/// that is held: a prepare, a commit, a state checksum, bare or in a
+/// routing envelope. (A view change, a CFT message and the rest name no
+/// block by its id and never wait.)
 fn block_named(message: &Message) -> Option<Checksum256> {
     match message {
         Message::Prepare(msg) => msg.unpack().ok().map(|data| data.block_id),
         Message::Commit(msg) => msg.unpack().ok().map(|data| data.block_id),
         Message::StateChecksum(msg) => Some(msg.blockId),
+        // What an envelope carries, for this node or for another
+        // producer: this node verifies the signature of both in the
+        // block's state, which it does not have while the block is held,
+        // and dropped both for good.
+        Message::RoutingEnvelope(envelope) => {
+            match psinode_net::decode_native(&envelope.data).ok()?? {
+                Message::RoutingEnvelope(_) => None,
+                inner => block_named(&inner),
+            }
+        }
         _ => None,
     }
 }
@@ -947,9 +965,12 @@ impl Node {
         if self
             .held
             .get(&origin)
-            .is_some_and(|queue| queue.has_block(&id))
+            .is_some_and(|queue| queue.has_copy(&id, packed))
         {
-            // The same block again on this connection: it waits once.
+            // The same bytes again on this connection: they wait once.
+            // (Other bytes under the same header wait as well, behind
+            // the first: a later copy of a block can carry what shows it
+            // irreversible, which the first did not.)
             return Ok(());
         }
         // The same block from another peer waits on each connection; the
@@ -1021,6 +1042,13 @@ impl Node {
         let Some(block) = block_named(&message).filter(|id| queue.has_block(id)) else {
             return Err(message);
         };
+        // A block the node has (it came another way, and its copy here
+        // waits behind another block): the message is handled now. Held,
+        // such messages would fill the connection behind a block whose
+        // time does not come.
+        if self.chain.get_state(&block).is_some() {
+            return Err(message);
+        }
         let size = message.encode().len();
         Ok(self.hold(origin, size, HeldItem::Message { block, message }))
     }
