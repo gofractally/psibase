@@ -71,12 +71,14 @@ pub mod auth_interface {
     ///
     /// `transact` asks the owner only, with this flag, for an owner-level
     /// action (`accounts::setManager`, `accounts::setOwner`,
-    /// `transact::runAs`, and any action an account sends to a service
-    /// that is its manager or its owner); for any other action it asks the
-    /// manager without this flag and, if that answers `false`, the owner
-    /// with it. An account with no owner set has one authority, its
-    /// manager, asked once. A service with no notion of an owner ignores
-    /// the flag.
+    /// `transact::runAs`, and any action an account sends to the service
+    /// that is its manager); for any other action it asks the manager
+    /// without this flag and, only if that answers `false` and an owner is
+    /// set, the owner with it. An account with no owner set has one
+    /// authority, its manager. A service with no notion of an owner
+    /// ignores the flag. A service that may sit in an owner slot guards
+    /// its own settings with
+    /// [require_owner_authority](crate::services::transact::require_owner_authority).
     pub const OWNER_FLAG: u32 = 0x2000_0000;
 
     /// Authenticate a top-level action or a `runAs` action
@@ -384,6 +386,17 @@ mod service {
         unimplemented!()
     }
 
+    /// Whether the action now running, sent by `account` to the service
+    /// that calls this, runs under the authority of `account`'s owner
+    /// (gofractally/psibase#2593): a top-level action approved with
+    /// `OWNER_FLAG`, one the manager approved for an account with no owner
+    /// set, or the action of a `runAs` the owner stands behind. Answered
+    /// from memory, with one read only for an action the manager approved.
+    #[action]
+    fn authorizedAsOwner(account: crate::AccountNumber) -> bool {
+        unimplemented!()
+    }
+
     /// Returns true if executing a transaction
     #[action]
     fn isTransaction() -> bool {
@@ -427,6 +440,23 @@ mod service {
 }
 
 // TODO: inline functions in Transact.hpp
+
+/// For an auth service, in an action that changes the settings an account
+/// has with it: aborts unless the action, sent by the account to this
+/// service, runs under the authority of the account's owner
+/// (`transact::authorizedAsOwner`). One call of `transact`; a database
+/// read only for an action the manager approved. (C++:
+/// `SystemService::requireOwnerAuthority`.)
+pub fn require_owner_authority() {
+    use crate::service::ServiceWrapper;
+    let account = crate::get_sender();
+    if !Wrapper::call().authorizedAsOwner(account) {
+        crate::abort_message(&format!(
+            "this action needs the authority of the owner of {}",
+            account
+        ));
+    }
+}
 
 #[test]
 fn verify_schema() {
