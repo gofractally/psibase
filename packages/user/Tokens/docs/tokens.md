@@ -2702,7 +2702,7 @@ Source: `service/src/lib.rs:1248`, `core/src/actions.rs:1628`, `core/src/lib.rs:
 **Brief.** Takes the token's icon away.
 
 **Details.** Removes the token's row of `IconTable`. The file is the content store's and is
-not touched.
+not touched by this service (the wallet's plugin takes it out of the user's files).
 **Who may call.** The token's issuer.
 **Emits.** `IconRemoved` (token), public.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
@@ -6355,8 +6355,9 @@ Sets the token's icon.
 The image is stored in the content store (the Files app, `ipfs`), and the token is then given
 the stored file's handle. Two transactions: the Files app's, then this plugin's.
 
-1. The plugin checks the image by its own rule: `image/png`, `image/jpeg` or `image/webp`, not
-   empty, at most 32 KiB. (The token service keeps a handle and knows neither size nor type.)
+1. The plugin checks the image: `image/png`, `image/jpeg` or `image/webp`, not empty, at most
+   32 KiB (the size is the token service's limit too). It refuses, before anything is stored,
+   where the user is not the token's issuer or the token is cancelled.
 2. It asks the Files app's plugin whether the wallet may keep files for the user
    (`ipfs.apps.app_usage`). The first time it may not: the plugin asks for room
    (`app_request`, 1 MiB), the Files app asks the user once, and this call ends with the kind
@@ -6365,6 +6366,9 @@ the stored file's handle. Two transactions: the Files app's, then this plugin's.
    `apps/tokens/icons/<token>` (`app_write "icons/<token>"`), in place of the image stored
    there before.
 4. It sends `setIcon(token, the 36 bytes of the stored file's content id)`.
+5. Where that is not applied, it puts the user's files back as they were: the image is taken
+   out again (`app_remove`), or the image that was there before is written back. An outcome
+   that is not known leaves the image.
 
 The image is the user's file. If they delete it from their files, the token shows no icon. A
 page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`.
@@ -6377,8 +6381,9 @@ page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id t
 - Emits: the command events; then `token_changed` (`icon`). The receipt says "Icon set for
   <label> (<n> bytes)".
 - Refused when: not the own view; not signed in; the token rule; `The icon is empty`; `An icon may
-  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`; the
-  Files app's own refusals.
+  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`; `Only a
+  token's issuer sets its icon: <token> is issued by @<issuer>.`; `<token> is cancelled: its icon
+  cannot be changed.`; the Files app's own refusals.
 - See also: `remove_icon`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2574`;
@@ -6391,7 +6396,9 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2574`;
 
 Removes the token's icon.
 
-The image stays in the user's files (`apps/tokens/icons/<token>`), theirs to delete.
+Once `removeIcon` is applied, the image is taken out of the user's files too
+(`apps/tokens/icons/<token>`), where the file there is still the image that was the icon;
+another file there is left alone.
 
 - Arguments: `token` the number of a token the user issues, whose icon is taken away.
 - Caller: the wallet's own view (`OwnView`, `callers.rs:139`), signed in.
@@ -11356,9 +11363,10 @@ above; where a chapter says "not established", the point is listed here.
   in `tokens-client-api` (the crate depends on psio only, not on the SDK), with the
   constants of its own modules (`proxy`, `flag`). `TokenInfo.icon` is likewise plain bytes
   (36, or none), not a `ContentId`, and `TokenInfo.name` is text, not a `TokenName`.
-- `set_icon` is two transactions (the Files app's write, then `setIcon`). If the second
-  fails, the image stays in the user's files and the token keeps its old icon; nothing
-  undoes the write. Not shown by a test that was read.
+- `set_icon` is two transactions (the Files app's write, then `setIcon`): the Files app's
+  plugin cannot add its write to another plugin's transaction. If the second is not applied,
+  the plugin puts the user's files back as they were and the token keeps its old icon
+  (`setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which`).
 - `set_proxies` and `give_up_proxy` pass their bits to the service unchecked
   (`packages/user/Tokens/client-plugin/src/plugin.rs:4001`,
   `packages/user/Tokens/client-plugin/src/plugin.rs:4026`); what the service refuses was not read.
