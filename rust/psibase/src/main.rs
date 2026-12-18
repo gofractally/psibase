@@ -3922,9 +3922,8 @@ fn parse_args() -> Result<BasicArgs, anyhow::Error> {
     // Only the root handles external commands. Restore clap's help on
     // built-in commands after the root settings have propagated.
     for sub in command.get_subcommands_mut() {
-        *sub = std::mem::take(sub).defer(|cmd| {
-            cmd.disable_help_flag(false).disable_help_subcommand(false)
-        });
+        *sub = std::mem::take(sub)
+            .defer(|cmd| cmd.disable_help_flag(false).disable_help_subcommand(false));
     }
     command.build();
     Ok(BasicArgs::from_arg_matches(&command.get_matches())?)
