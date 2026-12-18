@@ -239,15 +239,12 @@ TEST_CASE("test vault: a name in the vault")
    CHECK(!test_vault::validLabel("a." + std::string(63, 'x')));
 }
 
-TEST_CASE("test vault: the two secrets are the Rust node's")
+TEST_CASE("test vault: the secret is the Rust node's")
 {
    CHECK(test_vault::insecureTestSecret.size() == 32);
    CHECK(test_vault::insecureTestSecret.substr(0, 30) == "psinode insecure test mode v1.");
    CHECK(test_vault::insecureTestSecret[30] == '\0');
    CHECK(test_vault::insecureTestSecret[31] == '\0');
-   CHECK(test_vault::testerSecret.size() == 32);
-   CHECK(test_vault::testerSecret.substr(0, 31) == "psitest vault unlock secret v1.");
-   CHECK(test_vault::testerSecret[31] == '\0');
 }
 
 TEST_CASE("test vault: a service's methods")
@@ -277,8 +274,9 @@ TEST_CASE("test vault: a service's methods")
    CHECK(vault.handle("x-files", false, ask("spki", "k2")).bytes != spki.bytes);
    // two vaults of the same secret make the same keys; of another, others
    CHECK(TestVault().handle("x-files", false, ask("spki", "k")).bytes == spki.bytes);
-   CHECK(TestVault(test_vault::testerSecret).handle("x-files", false, ask("spki", "k")).bytes !=
-         spki.bytes);
+   CHECK(TestVault(std::string_view{"another secret of 32 characters.", 32})
+             .handle("x-files", false, ask("spki", "k"))
+             .bytes != spki.bytes);
 
    CHECK(errorOf(vault.handle("x-files", false, ask("spki", "k", "1"))) ==
          "x-files.k has no epoch 1");
@@ -536,7 +534,7 @@ TEST_CASE("test vault: locked, it stays locked")
 // test asks, locked and unlocked again as often as it asks
 TEST_CASE("test vault: a tester's chain")
 {
-   TestVault vault{TestVault::NotMade{}, test_vault::testerSecret};
+   TestVault vault{TestVault::NotMade{}};
    CHECK(!vault.made());
    CHECK(!vault.unlocked());
    CHECK(vault.setSecretForDevelopment("x-a.t", std::string("v")) ==
@@ -553,6 +551,13 @@ TEST_CASE("test vault: a tester's chain")
    CHECK(key.size() == 91);
    // not the key a test node has under the same name
    CHECK(key != TestVault{}.handle("x-a", false, ask("spki", "k")).bytes);
+   // and not another chain's: every such vault has a master of its own
+   TestVault other{TestVault::NotMade{}};
+   other.unlockForDevelopment();
+   auto otherKey = other.handle("x-a", false, ask("spki", "k")).bytes;
+   CHECK(otherKey.size() == 91);
+   CHECK(otherKey != key);
+   CHECK(other.handle("x-a", false, ask("spki", "k")).bytes == otherKey);
    const std::string v = "typed";
    CHECK(!vault.setSecretForDevelopment("x-a.typed", v));
 
