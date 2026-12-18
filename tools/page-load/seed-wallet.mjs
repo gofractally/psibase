@@ -111,7 +111,7 @@ const pushAll = (actions, what) => {
 
 // How the service spells things. `act(sender, method, data)` is an action
 // of the service.
-const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
 const SPEC = {
     tokens: {
         amount: (units) => String(units),

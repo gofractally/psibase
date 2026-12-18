@@ -56,7 +56,7 @@ const { page } = p;
 
 const at = (id) => page.locator(`[data-testid="${id}"]`);
 const said = async (id) => ((await at(id).first().innerText({ timeout: T })) ?? "").replace(/\s+/g, " ").trim();
-/** A figure the page wrote ("1,076.7300 PSI") as a number. */
+/** A figure the page wrote ("1,076.7300 psi") as a number. */
 const num = (text) => parseFloat(text.replace(/,/g, "").replace(/^[^\d.+-]*/, ""));
 /** The history's rows: what each did (`kinds`), and its cells: when, action, disk, tokens, reserved after, in use after, average cost after, detail. */
 const rows = () => page.locator('[data-testid="history-row"]').evaluateAll((list) => list.map((row) => ({ kinds: (row.dataset.kind ?? "").split(" "), cells: Array.from(row.children, (cell) => cell.textContent.trim()) })));
@@ -79,10 +79,10 @@ const again = async () => {
     await at("again").click();
     await page.waitForTimeout(1500);
 };
-// (The fuel is said in the page's "Get resources" section, "13.7500PSI"; it was in the header.)
-const fuel = async () => num((await said("fuel-balance")).replace(/[^0-9.,]+$/, ""));
+// (The fuel is said in the page's "Get resources" section, "13.7500psi"; it was in the header.)
+const fuel = async () => num(await said("fuel-balance"));
 
-let symbol = "";
+let tokenLabel = "";
 
 await step(p, `a visitor is sent to sign in (this network's pages are for its accounts) and comes back to the page as ${NAME}`, async () => {
     await page.goto(`${PAGE}/`);
@@ -106,7 +106,7 @@ await step(p, "the tiles show the network's own figures, the charts the days the
     check(/^Disk surge\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.surge), `the surge tile: ${tiles.surge}`);
     check(/^Disk allocated\s*\d+%\s*of [\d,.]+ (MB|GB)/.test(tiles.allocated) && /in use, .* reserved, .* system/.test(tiles.allocated), `the allocation tile: ${tiles.allocated}`);
     check(/^Disk index\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.index), `the index tile: ${tiles.index}`);
-    symbol = tiles.spot.match(/([A-Z]+) \/ MB/)?.[1] ?? "";
+    tokenLabel = tiles.spot.match(/(\S+) \/ MB/)?.[1] ?? "";
     // The charts drew the days the node has (a new chain: today).
     for (const chart of ["allocated", "spot", "surge", "cpu", "net"]) check(/\d/.test(await said(`${chart}-figures`)), `the ${chart} chart shows no figures`);
     check(!/\d{7,}/.test(await page.locator("main").innerText()), "a count of bytes is shown");
@@ -129,7 +129,7 @@ if (process.env.BUILD && process.env.CHAIN) {
         await page.waitForTimeout(2500);
         await page.reload();
         const after = await waitFor("more fuel", async () => ((await fuel()) > before ? await fuel() : 0));
-        return `${before} → ${after} ${symbol}`;
+        return `${before} → ${after} ${tokenLabel}`;
     });
 }
 
@@ -171,7 +171,7 @@ await step(p, `reserve ${RESERVE} MB: the three parts of the price add up to the
     const after = await waitFor("the fuel after it", async () => ((await fuel()) < before ? await fuel() : 0));
     reserved = { total: paid, curve };
     await snap(p, "reserved");
-    return `quote ${curve} + ${network} + ${own} = ${total} ${symbol}; paid ${paid}; valued at ${value} if given back; fuel ${before} → ${after}`;
+    return `quote ${curve} + ${network} + ${own} = ${total} ${tokenLabel}; paid ${paid}; valued at ${value} if given back; fuel ${before} → ${after}`;
 });
 
 // ---- the terminal page: the same account's figures, and a file stored and unpinned
@@ -323,7 +323,7 @@ await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`,
     check(paid <= quoted + 1e-9 && quoted - paid <= quoted / 50, `the history says ${paid} was paid; the quote was ${quoted}`);
     await waitFor("the smaller reservation", async () => (await said("held")) !== heldBefore);
     await snap(p, "given-back");
-    return `quoted ${quoted} ${symbol} (the network keeps ${kept}); paid ${paid}; reserved ${heldBefore} → ${await said("held")}; fuel ${fuelBefore} → ${await fuel()}`;
+    return `quoted ${quoted} ${tokenLabel} (the network keeps ${kept}); paid ${paid}; reserved ${heldBefore} → ${await said("held")}; fuel ${fuelBefore} → ${await fuel()}`;
 });
 
 await step(p, "the network's figures follow the chain while the page is open, with nothing pressed", async () => {

@@ -5,6 +5,7 @@
 // reaches a supervisor any other way.
 import { account, clientPlugin } from "@psibase/common-lib";
 
+import { type Tag, tagArg } from "./addresses";
 import { thisApp } from "./host";
 
 type Plugin = ReturnType<
@@ -53,12 +54,13 @@ export const camel = (value: unknown): unknown => {
 
 /**
  * An address as the plugin takes one: with the member the plugin writes
- * itself (`name`, the tag as a name) present and empty.
+ * itself (`name`, the tag as a name) present and empty, and the tag as
+ * the plugin reads one (`tagArg`: exact, whatever its size).
  */
-export const pluginAddress = (a: { trustee: string; beneficiary: string; kind: number; tag: string }) => ({
+export const pluginAddress = (a: { trustee: string; beneficiary: string; kind: number; tag: Tag }) => ({
     trustee: a.trustee,
     beneficiary: a.beneficiary,
     kind: a.kind,
-    tag: a.tag,
+    tag: tagArg(a.tag),
     name: "",
 });

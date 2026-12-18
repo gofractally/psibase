@@ -1,13 +1,8 @@
-// The platform's private-key text format (WIF), which the password of a
-// passkey without a secret is written in. It is taken from the shared
-// library's source, this one module, so that nothing else of the library
-// (the client of Supervisor, messaging, prompts) is built into the vault's
-// files. fallback.ts takes the recovery of a passkey's public key the same
-// way.
+// The platform's private-key text format (WIF), which an account's signing
+// key is shown in. It is taken from the shared library's source, this one
+// module, so that nothing else of the library (the client of Supervisor,
+// messaging, prompts) is built into the vault's files.
 export {
-    WifError,
-    looksLikeWif,
-    wifDecode,
     wifEncode,
 } from "../../../../CommonApi/common/packages/common-lib/src/wif";
 

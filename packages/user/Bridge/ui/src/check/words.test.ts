@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { type Asked, answerWords, askView, readHeld, writeHeld, costWords, whoDelivers, askWhat, byItself, postView, fromNote, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
 
 const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
-const asked: Asked = { ok: true, why: "", token_name: "CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
+const asked: Asked = { ok: true, why: "", token_name: "cfe", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
 
 describe("the check window's words", () => {
     it("says what is asked, and from where, never by a chain's id alone", () => {
-        expect(askWhat(asked)).toBe("Can alice send 10.00 CFE to bob here?");
+        expect(askWhat(asked)).toBe("Can alice send 10.00 cfe to bob here?");
         // ONE PLAIN LINE: the name it has confirmed here. When, and what a name is worth, behind the (i).
         expect(fromWords(from)).toBe("From alphanet");
         expect(fromNote(from)).toBe("This network calls itself alphanet, as of 2026-12-08. That is what it calls itself: a name does not say who runs it.");
@@ -27,7 +27,7 @@ describe("the check window's words", () => {
     });
 
     it("says what is posted and what the receiver will see", () => {
-        expect(postWhat(asked)).toBe("10.00 CFE for bob");
+        expect(postWhat(asked)).toBe("10.00 cfe for bob");
         expect(postFrom(asked, "7")).toBe("From alphanet · sent as number 7");
         expect(posted(asked)).toBe("Arrived. bob can take it into their balance here.");
     });

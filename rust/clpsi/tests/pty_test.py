@@ -489,7 +489,7 @@ def landing(terminal, second_view=False):
     read off the screen but by `until`: what was written is read in
     pieces, and a piece may end in the middle of a screen.)"""
     second = '(second view: separate from the first)'
-    terminal.until(lambda s: 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and ' PSI' in s.text() and 'Ctrl-C leaves' in s.row(s.rows - 1)
+    terminal.until(lambda s: 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and ' psi' in s.text() and 'Ctrl-C leaves' in s.row(s.rows - 1)
                    and s.row(0).startswith(' clpsi  www │ %s' % terminal.user.name) and (second in s.row(0)) == second_view,
                    'the landing page (Your apps, the wallet\'s card with a balance, the way out)%s' % (', saying it is a second view' if second_view else ''))
     return terminal.screen.row(0)
@@ -721,7 +721,7 @@ def p5_the_process_dies(bob, broker, transcripts):
     while time.time() - seen < 0.8:
         terminal.pump(0.8 - (time.time() - seen))
     terminal.send(b'\r')
-    terminal.until(lambda s: s.entered >= 2 and 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and ' PSI' in s.text(),
+    terminal.until(lambda s: s.entered >= 2 and 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and ' psi' in s.text(),
                    'Enter: another broker process, and the landing page again')
     again = broker.pid()
     check(again and again != pid and broker.started() == started + 1 and broker.sockets() and len(broker.sockets()) == 1,
@@ -927,12 +927,12 @@ def p9_another_app_asks_for_a_payment(bob, broker, transcripts):
         # y: its plugin opens a transaction and asks the wallet's plugin for
         # the payment. Nothing is typed after that but ONE key.
         terminal.send(b'y')
-        terminal.until(lambda s: '@nft asks the wallet to move your tokens' in s.text() and 'a   Approve 1.5000 PSI for @nft' in s.text()
+        terminal.until(lambda s: '@nft asks the wallet to move your tokens' in s.text() and 'a   Approve 1.5000 psi for @nft' in s.text()
                        and 'd   Decline' in s.text() and 'You are now in tokens' in s.row(0) and 'F1 back, undecided' in s.row(s.rows - 1),
                        'the wallet\'s approval screen, in front by itself, naming the asker on the approve key')
         asked = terminal.screen.text()
-        check('Pay     1.5000 PSI' in asked and 'From    your balance (@bob)' in asked and 'To      @prod' in asked and 'Memo    tea' in asked,
-              'the screen came by itself, with exactly what is asked: 1.5000 PSI from @bob to @prod, memo tea')
+        check('Pay     1.5000 psi' in asked and 'From    your balance (@bob)' in asked and 'To      @prod' in asked and 'Memo    tea' in asked,
+              'the screen came by itself, with exactly what is asked: 1.5000 psi from @bob to @prod, memo tea')
         check('You have not approved anything for @nft on this device before.' in asked and not re.search(r'[0-9a-f]{32}', asked),
               'it says this is the first approval for @nft here, and shows no id')
         terminal.send(b'a')

@@ -53,7 +53,7 @@
   <text x="744" y="253" fill="#047857">the same four-function wasm boundary as every plugin</text>
 
   <rect x="1140" y="152" width="410" height="118" rx="8" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="1154" y="175" font-size="14" font-weight="700" fill="#064e3b">symbol · nft · sites · …</text>
+  <text x="1154" y="175" font-size="14" font-weight="700" fill="#064e3b">nft · sites · …</text>
   <text x="1154" y="195" fill="#065f46">each app's own client plugin, same rules</text>
   <text x="1154" y="218" fill="#64748b">wasm boundary of a plugin and of a view:</text>
   <text x="1154" y="236" fill="#64748b">imports  psi.send · psi.log · psi.now_ms</text>

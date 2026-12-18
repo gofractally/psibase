@@ -1885,14 +1885,18 @@ struct callbacks
       }
    }
 
+   // The time is a count of seconds in 32 unsigned bits, as a block's time
+   // is (issue 2581; testerApi.hpp). It was a 64-bit count of microseconds:
+   // the import's type changed with the unit, so a test module built for
+   // microseconds does not load here.
    void testerStartBlock(uint32_t          chain_index,
-                         int64_t           time_us,
+                         uint32_t          time_seconds,
                          uint64_t          producer,
                          psibase::TermNum  term,
                          psibase::BlockNum commitNum)
    {
       assert_chain(chain_index)
-          .startBlock(psibase::BlockTime{psibase::MicroSeconds{time_us}},
+          .startBlock(psibase::BlockTime{psibase::seconds32(time_seconds)},
                       psibase::AccountNumber{producer}, term, commitNum);
    }
 

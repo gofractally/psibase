@@ -202,7 +202,7 @@ const signUpThere = async (root, name) => {
     }
 };
 /** The Send form of the Token Bridge in `within`, filled and pressed. */
-const TOKEN = process.env.TOKEN ?? "PSI";
+const TOKEN = process.env.TOKEN ?? "psi";
 const fillAndSend = async (within, to) => {
     await within.locator("#send-to").fill(to);
     // (A token typed where the wallet has not let the bridge list them; else the first of the list.)
@@ -518,7 +518,7 @@ if (PHASE === "2") {
             seen.push(`${address} -> ${what}`);
         };
         const current = (id) => async () => (await t(id).getAttribute("aria-current").catch(() => null)) === "page";
-        await at("/?to=someone%40example.org&token=PSI&amount=2", current("nav-send"), "Send");
+        await at("/?to=someone%40example.org&token=psi&amount=2", current("nav-send"), "Send");
         await at("/send", current("nav-send"), "Send");
         await at("/", current("nav-send"), "Send (the front page)");
         await at("/history", current("nav-history"), "History");

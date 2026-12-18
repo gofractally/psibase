@@ -19,9 +19,11 @@ await step(c, `${C} signs up with a passkey that gives no secret: after the user
     await toFirstScreen(page);
     check((await passwordFieldsAt(page)) === "", "the first screen has a password field");
     const did = await signUp(c, C);
-    check(did.join() === "provider-page,name,keep-password", `the visitor had to: ${did.join(", ")}`);
+    // (As sign-in-flow.mjs holds a sign-up: the sign-up service's page, the invite's page for the name, then here the
+    // password shown once, and on to the app. A provider with a page of its own adds "provider-page".)
+    check(did.filter((d) => d !== "provider-page").join() === "how,name,keep-password,to-app,continue", `the visitor had to: ${did.join(", ")}`);
     check(c.keepForm.name === C && c.keepForm.readOnly && c.keepForm.autocomplete === "new-password", `the form: ${JSON.stringify(c.keepForm)}`);
-    check(/^[KL][1-9A-HJ-NP-Za-km-z]{51}$/.test(c.password ?? ""), "the password is not in the form a manager is told to save");
+    check(/^[0-9a-f]{128}$/.test(c.password ?? ""), "the password is not in the form a manager is told to save");
     check(c.visited.some((u) => new URL(u).host === VAULT_HOST && u.includes("/passkey.html")), "the password was not shown on the vault's page");
     check(prompts(c).create === 1, `passkeys made: ${prompts(c).create}`);
     check((await sessionSub(c)) === C, `the app's session is ${await sessionSub(c)}`);
@@ -85,7 +87,7 @@ await step(c, "a mistyped password is said to be wrong on the vault's page, wher
     check(mistyped.includes(`not the password this site made for ${C}`), `the vault's page said: "${mistyped}"`);
     check(new URL(page.url()).host === VAULT_HOST && (await page.locator("#fb-input").isVisible()), "the password screen went away");
     // Another account's password: well formed, and not this passkey's.
-    await page.fill("#fb-input", "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn");
+    await page.fill("#fb-input", "5a".repeat(64));
     await page.click('#fb-form button[type="submit"]');
     await page.waitForFunction(() => location.host.startsWith("supervisor.") && (document.getElementById("notice")?.textContent ?? "").trim().length > 0, null, { timeout: T });
     const wrong = await notice(page);

@@ -56,7 +56,7 @@ await step(p, "the token is created, and the page lists it under the tokens the 
     });
     check(loads === 0, `the page was loaded again ${loads} time(s)`);
     check((await owned().count()) === 1, `${await owned().count()} tokens are listed`);
-    await row.getByText(`${A}.TA`).first().waitFor({ timeout: T });
+    await row.getByText(`${A}.ta`).first().waitFor({ timeout: T });
     await row.getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
     check((await page.getByText(NONE).count()) === 0, "the page lists the token and says that the account issues none");
     await page.screenshot({ path: `${shots}/issue-listed.png`, fullPage: true });
@@ -71,7 +71,7 @@ await step(p, "after a reload the page still lists the token", async () => {
         throw new Error("the token is not listed after a reload either");
     });
     check((await owned().count()) === 1, `${await owned().count()} tokens are listed`);
-    await row.getByText(`${A}.TA`).first().waitFor({ timeout: T });
+    await row.getByText(`${A}.ta`).first().waitFor({ timeout: T });
     return `token ${await row.getAttribute("data-token")}`;
 });
 

@@ -76,16 +76,16 @@ fn deposit(account: AccountNumber) -> Address {
     Address {
         trustee: BRIDGE,
         beneficiary: account,
-        kind: KIND_DEPOSIT,
-        tag: String::new(),
+        kind: tokens::Kind(KIND_DEPOSIT),
+        tag: tokens::Tag::NONE,
     }
 }
 fn the_pool() -> Address {
     Address {
         trustee: BRIDGE,
         beneficiary: BRIDGE,
-        kind: KIND_POOL,
-        tag: String::new(),
+        kind: tokens::Kind(KIND_POOL),
+        tag: tokens::Tag::NONE,
     }
 }
 
@@ -187,7 +187,12 @@ impl Net {
         let chain = &self.chains[on];
         let t = tokens::Wrapper::push_from(chain, issuer());
         let token = t
-            .createWith(Precision::new(2).unwrap(), MAX_ISSUED.into(), settings, 0)
+            .createWith(
+                Precision::new(2).unwrap(),
+                MAX_ISSUED.into(),
+                tokens::TokenSettings(settings),
+                tokens::Proxies::NONE,
+            )
             .get()
             .unwrap();
         t.mint(token, 300_000.into(), memo("")).get().unwrap();
@@ -202,8 +207,8 @@ impl Net {
                 100_000.into(),
                 memo(""),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
             .unwrap();
@@ -333,8 +338,8 @@ impl Net {
                     amount.into(),
                     memo("to send"),
                     vec![],
-                    0,
-                    0,
+                    psibase::services::tokens::TransferFlags::NONE,
+                    psibase::services::tokens::Terms::NONE,
                 ),
                 Wrapper::pack_from(user).send(token, amount.into(), id(to), receiver, 1),
             ],
@@ -515,21 +520,23 @@ impl Net {
 
     /// A chain's block time, seconds since 1970: what relay reads.
     fn now(&self, on: usize) -> i64 {
-        self.chains[on]
-            .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
-            .unwrap()
-            .unwrap()
-            .current
-            .time
-            .floor::<psio::time::Seconds>()
-            .ticks()
+        psibase::seconds_of(
+            self.chains[on]
+                .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+                .unwrap()
+                .unwrap()
+                .current
+                .time,
+        )
+        .ticks()
     }
     /// Moves one chain's clock to `time`: what is pushed next runs then.
     /// (Each push ends its block and opens the next, a second on: after
     /// one push the clock may be there already.)
     fn at(&self, on: usize, time: i64) {
         if self.now(on) != time {
-            self.chains[on].start_block_at(TimePointUSec::from_ticks(time * 1_000_000));
+            self.chains[on]
+                .start_block_at(psibase::BlockTime::from_ticks(u32::try_from(time).unwrap()));
         }
         assert_eq!(self.now(on), time);
     }
@@ -545,8 +552,8 @@ impl Net {
             amount.into(),
             memo(""),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()
         .unwrap();

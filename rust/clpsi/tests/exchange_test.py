@@ -119,12 +119,11 @@ _NAMES = {}
 def tn(token):
     """HOW A TOKEN IS CALLED: the wallet's plugin's own label of it, asked of
     the wallet (never a name written in this test), so that what the
-    exchange shows is held to whatever the wallet's rule is on this chain.
-    A wallet whose record has no issuer's name yet says `#<number>`."""
+    exchange shows is held to what the wallet says on this chain."""
     if token not in _NAMES:
         info = wt.USERS[0].call('tokens', 'token', {'id': token})
-        # (The wallet's `TokenInfo::label`: the registered symbol, else the issuer's name of the token.)
-        _NAMES[token] = info['symbol'].upper() if info['symbol'] else (info.get('issuer_name') or '#%d' % token)
+        # (The wallet's `TokenInfo::label`: the issuer's name of the token, shown as given.)
+        _NAMES[token] = info['label']
     return _NAMES[token]
 
 
@@ -173,12 +172,12 @@ def tokens(sender, method, data):
 
 def own(account):
     """An account's own balance, as an address of the token ledger."""
-    return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+    return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '0'}
 
 
 def trading(account):
     """What the exchange holds for an account: `{exchange, account, 16}`."""
-    return {'trustee': 'exchange', 'beneficiary': account, 'kind': 16, 'tag': ''}
+    return {'trustee': 'exchange', 'beneficiary': account, 'kind': 16, 'tag': '0'}
 
 
 def transfer(sender, token, source, to, units, memo='test'):
@@ -207,12 +206,12 @@ def seed():
     push([tokens('maker', 'mint', {'token_id': base, 'amount': q(10 ** 12), 'memo': 'test'}),
           tokens('maker', 'mint', {'token_id': quote, 'amount': q(10 ** 13), 'memo': 'test'})])
     read = alice.call('exchange', 'token', {'id': base})
-    check((read['id'], read['symbol'], read['precision'], read['issuer'], read['firm'], read['refused']) == (base, '%s' % tn(base), 8, 'maker', False, ''),
-          'a token is read by its number: its precision, its number where it has no symbol, its issuer, and that it is not firm yet')
+    check((read['id'], read['label'], read['precision'], read['issuer'], read['firm'], read['refused']) == (base, '%s' % tn(base), 8, 'maker', False, ''),
+          'a token is read by its number: its precision, its label as the wallet gives it, its issuer, and that it is not firm yet')
     # FIRM tokens (so that the market takes margin): the issuer gives up
-    # taking from any address (0), freezing (1) and cancelling (2), each for
-    # good; a token made by `create` may proxy nothing.
-    push([tokens('maker', 'setTokenConf', {'token_id': token, 'index': right, 'enabled': True}) for token in (base, quote) for right in (0, 1, 2)])
+    # taking from any address (the setting 1), freezing (2) and cancelling
+    # (4), each for good; a token made by `create` may proxy nothing.
+    push([tokens('maker', 'setTokenConf', {'token_id': token, 'setting': right}) for token in (base, quote) for right in (1, 2, 4)])
     check(alice.call('exchange', 'token', {'id': base})['firm'], 'the token is firm now')
     # Before the exchange holds a token (it accepts it and offers trading
     # balances in it) nobody can deposit it: the token service refuses, in

@@ -21,7 +21,7 @@
 import { type Covers, INVITE_TERMS, invitationsCovered } from "./signup-count.ts";
 import { amountUnits } from "./signup-amounts.ts";
 
-/** The network's token in a boot of this tree's packages, and its decimal places (Genesis: PSI, 4). */
+/** The network's token in a boot of this tree's packages, and its decimal places (Genesis: psi, 4). */
 export const BOOT_TOKEN = 1;
 export const BOOT_TOKEN_PRECISION = 4;
 /** What the page has always offered as the amounts, in whole tokens (Setup, Sign-up; the Faucet). */
@@ -88,10 +88,10 @@ export const signupChoices = (fields: ChoiceFields, withPot: boolean): { choices
         }
     }
     const one = 10n ** BigInt(BOOT_TOKEN_PRECISION);
-    if (units.gift > GIFT_MOST * one) return { refusal: `${NAMES.gift}: a gift can be ${grouped(GIFT_MOST)} PSI at most.` };
+    if (units.gift > GIFT_MOST * one) return { refusal: `${NAMES.gift}: a gift can be ${grouped(GIFT_MOST)} psi at most.` };
     if (units.fund + units.pot > OPENING_MOST * one)
         return {
-            refusal: `${withPot ? "The sign-up account and the miner's pot together" : "The sign-up account"} can be paid ${grouped(OPENING_MOST)} PSI at most: your account starts with ${grouped(PRODUCER_STARTS_WITH)} PSI and pays ${withPot ? "both" : "it"}.`,
+            refusal: `${withPot ? "The sign-up account and the miner's pot together" : "The sign-up account"} can be paid ${grouped(OPENING_MOST)} psi at most: your account starts with ${grouped(PRODUCER_STARTS_WITH)} psi and pays ${withPot ? "both" : "it"}.`,
         };
     // (The gift as the node keeps it: the amount typed, without zeros that say nothing.)
     const gift = fields.gift.trim().replace(/^0+(?=\d)/, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { TicketCard } from "@/components/ticket-card";
 
 import { useShown, useTickets, useWaiting } from "@/hooks/use-escrow";
-import { type Ticket } from "@/lib/deal";
+import { type Ticket, ticketName } from "@/lib/deal";
 
 const PARTS = [
     { role: "buyer", title: "As the buyer" },
@@ -52,7 +52,7 @@ export const DealsPage = () => {
                         {over.map((row) => (
                             <li key={`${row.tokenId}-${row.ticket}`}>
                                 <Link to={`/ticket/${row.ticket}`} className="font-mono underline" data-testid="waiting-link">
-                                    {row.ticket.slice(0, 8)}…
+                                    {ticketName(row.ticket)}
                                 </Link>{" "}
                                 (token {row.tokenId})
                             </li>

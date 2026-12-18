@@ -466,7 +466,7 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
     // that is pending on a's own fork only.
     // (The proof is not part of a block's id: each block here is another
     // one, by its time.)
-    let later = |block: &TestBlock, by: i64| {
+    let later = |block: &TestBlock, by: u32| {
         let mut block = block.clone();
         block.block.block.header.time =
             psibase::BlockTime::from_ticks(block.block.block.header.time.ticks() + by);

@@ -1637,13 +1637,13 @@ impl ApiHandler for Exchange {
     }
     async fn offer(&self, token: u32) -> Result<Receipt> {
         let mut receipt = act::one("offer", psio::to_pssz(&(token,))).await?;
-        let symbol = token_of(token)
+        let label = token_of(token)
             .await
             .ok()
             .flatten()
-            .map_or("this token".to_string(), |t| t.symbol);
+            .map_or("this token".to_string(), |t| t.label);
         receipt.text =
-            logic::receipt_text(&format!("Have the exchange hold {symbol}"), receipt.block);
+            logic::receipt_text(&format!("Have the exchange hold {label}"), receipt.block);
         act::sent(&receipt.text, &receipt.id).await;
         Ok(receipt)
     }

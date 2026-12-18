@@ -5,7 +5,7 @@
 // who may move it otherwise are the plugin's, the same in the terminal
 // view; this page draws the records and hands a row's draft back. Nothing
 // here computes a word or an amount.
-import type { Fuel, TokenInfo } from "./schemas";
+import { type Fuel, type TokenInfo, zIcon, zTag } from "./schemas";
 
 import { z } from "zod";
 
@@ -14,10 +14,7 @@ export const zPluginToken = z
     .object({
         id: z.number().int(),
         precision: z.number().int(),
-        symbol: z.string(),
         name: z.string().default(""),
-        group: z.string().default(""),
-        issuer_name: z.string().default(""),
         label: z.string().default(""),
         issuer: z.string(),
         unrecallable: z.boolean(),
@@ -32,16 +29,13 @@ export const zPluginToken = z
         issued: z.string(),
         retired: z.string(),
         max_issued: z.string(),
-        icon_hash: z.string(),
+        icon: zIcon,
     })
     .transform(
         (t): TokenInfo => ({
             id: t.id,
             precision: t.precision,
-            symbol: t.symbol,
             name: t.name,
-            group: t.group,
-            issuerName: t.issuer_name,
             label: t.label,
             issuer: t.issuer,
             unrecallable: t.unrecallable,
@@ -56,7 +50,7 @@ export const zPluginToken = z
             issued: t.issued,
             retired: t.retired,
             maxIssued: t.max_issued,
-            iconHash: t.icon_hash,
+            icon: t.icon,
         }),
     );
 
@@ -64,7 +58,7 @@ const zAddress = z.object({
     trustee: z.string(),
     beneficiary: z.string(),
     kind: z.number().int(),
-    tag: z.string(),
+    tag: zTag,
     name: z.string(),
 });
 
@@ -224,13 +218,24 @@ export const fuelSaid = (fuel: Fuel | undefined) =>
         ? { token: fuel.token, credit: fuel.credit, waiting: fuel.waiting }
         : null;
 
+/**
+ * The fields of a form in which a NAME is typed: a token's or a
+ * sub-account's name (`name`, and `other`: the second of two
+ * sub-accounts) and a tag (a number, or at a person's own sub-account
+ * its name). A name has no capitals, and the plugin reads what is typed in lower case; so it is shown in
+ * lower case as it is typed, and a person sees the name that will be
+ * stored. Whether it is a name is still the plugin's to say (the field's
+ * `problem`): the page has no rule of its own.
+ */
+const NAMES = new Set(["name", "other", "tag"]);
+
 /** A draft with what the user typed into a form's field (`Draft::set`). */
 export const withTyped = (draft: Draft, field: string, value: string): Draft => {
     // The members a field's name goes to are the name itself, but for
     // the token and a keeper's type, which are typed as text.
     const member =
         field === "token" ? "token_text" : field === "type" ? "type_text" : field;
-    return { ...draft, [member]: value };
+    return { ...draft, [member]: NAMES.has(field) ? value.toLowerCase() : value };
 };
 
 /** Every row of a token's groups, the user's own balance first. */

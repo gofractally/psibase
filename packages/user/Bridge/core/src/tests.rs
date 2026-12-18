@@ -853,8 +853,7 @@ fn rule_only_a_token_its_issuer_cannot_take_or_cancel_is_accepted_for_sending() 
                     ISSUER,
                     &T::SetTokenConf {
                         token: t,
-                        index: token_flag::index(bit),
-                        enabled: true,
+                        setting: bit,
                     },
                 )
                 .unwrap();
@@ -1209,12 +1208,24 @@ fn attack_one_message_proven_on_two_channels_of_one_chain_id_counts_once() {
 }
 
 #[test]
-fn a_chain_whose_id_shares_a_vaults_16_bytes_is_refused() {
-    // A vault's tag is the first 16 bytes of a chain id. Chain C's id was
-    // ground to share them with chain B's; A's producers endorsed both.
+fn a_chain_whose_id_shares_a_vaults_8_bytes_is_refused() {
+    // A vault's tag is the first 8 bytes of a chain id, as one number.
+    assert_eq!(
+        vault_tag(&chain_id(B)),
+        u64::from_be_bytes(chain_id(B)[..8].try_into().unwrap())
+    );
+    // CHAINS WHOSE IDS DIFFER IN THOSE BYTES HAVE EACH THEIR OWN VAULT:
+    // in the last of the eight, too.
+    let mut near = chain_id(B);
+    near[7] ^= 1;
+    assert_ne!(vault_tag(&chain_id(B)), vault_tag(&near));
+    assert_ne!(vault(BRIDGE, &chain_id(B)), vault(BRIDGE, &near));
+    assert_ne!(vault_tag(&chain_id(A)), vault_tag(&chain_id(B)));
+    // Chain C's id was ground to share them with chain B's (it differs
+    // from the ninth byte on); A's producers endorsed both.
     let mut w = all_endorsed(3);
     let mut twin = chain_id(B);
-    twin[16..].copy_from_slice(&[0x77; 16]);
+    twin[8..].copy_from_slice(&[0x77; 24]);
     w.rename(C, twin);
     assert_eq!(vault(BRIDGE, &chain_id(B)), vault(BRIDGE, &twin));
     let t = w.home_token(A);
@@ -2697,11 +2708,180 @@ fn a_refund_of_a_transfer_this_bridge_could_not_have_sent_there_is_refused() {
 // ---- names ----
 
 /// The name the model's token ledger holds for a wrapped token on `on`.
-fn named(w: &World, on: usize, token: Tid) -> Option<(&str, &str)> {
+fn named(w: &World, on: usize, token: Tid) -> Option<String> {
     w.nodes[on]
         .names
         .get(&token)
-        .map(|(group, name)| (group.as_str(), name.as_str()))
+        .map(|name| payload::name_text(*name).expect("a name's code"))
+}
+
+/// A name's number.
+fn nn(text: &str) -> u64 {
+    let number = payload::name_number(text);
+    assert_ne!(number, 0, "{text} is a name");
+    number
+}
+
+/// [`wrapped_names`], as texts.
+fn names_for(network: &str, home: &str) -> Vec<String> {
+    wrapped_names(network, nn(home))
+        .into_iter()
+        .map(|name| payload::name_text(name).expect("a name's code"))
+        .collect()
+}
+
+/// What the rule is held to for every list it gives: each a name of at
+/// most 18 characters that ends in `-<home name>` WHOLE, with a network
+/// part that is a cut of the network's (and a digit, after the first);
+/// and THE LONGEST such cut: one more character of the network's part
+/// would be no name.
+fn held(network: &str, home: &str, names: &[String]) {
+    let part = network_part(network);
+    for (at, name) in names.iter().enumerate() {
+        assert!(name.len() <= NAME_MOST, "{name}");
+        let front = name
+            .strip_suffix(&format!("-{home}"))
+            .unwrap_or_else(|| panic!("{name} does not keep {home} whole"));
+        let kept = match at {
+            0 => front,
+            _ => front
+                .strip_suffix(|c: char| ('2'..='9').contains(&c))
+                .unwrap_or_else(|| panic!("{name}: no digit")),
+        };
+        assert!(!kept.is_empty() && part.starts_with(kept), "{name}");
+        if kept.len() < part.len() {
+            let longer = format!("{}{}-{home}", &part[..kept.len() + 1], &front[kept.len()..]);
+            assert_eq!(
+                payload::name_number(&longer),
+                0,
+                "{name} is cut more than it must be: {longer} is a name"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_tokens_name_is_its_networks_part_a_hyphen_and_its_home_name_as_one_name() {
+    // THE COMPOSITION, and the digits in their order.
+    assert_eq!(
+        names_for("open", "gold"),
+        [
+            "open-gold",
+            "open2-gold",
+            "open3-gold",
+            "open4-gold",
+            "open5-gold",
+            "open6-gold",
+            "open7-gold",
+            "open8-gold",
+            "open9-gold"
+        ]
+    );
+    assert_eq!(names_for("closed-network", "psi")[0], "closed-psi");
+    // The home name may have hyphens of its own: still one name (and here
+    // one that needs more than 64 bits whole, so the network gives a letter).
+    assert_eq!(payload::name_number("closed-usd-main"), 0);
+    assert_eq!(names_for("closed-network", "usd-main")[0], "close-usd-main");
+    // THE NETWORK PART: the first word of what the network calls itself, in lower case, from its first letter.
+    for (network, part) in [
+        ("open", "open"),
+        ("Closed", "closed"),
+        ("open-network", "open"),
+        ("closed-network", "closed"),
+        ("open.localhost", "open"),
+        ("averyveryverylongname", "averyveryverylon"),
+        ("42 Net2 x", "net2"),
+        ("", ""),
+        ("***", ""),
+        ("7", ""),
+    ] {
+        assert_eq!(network_part(network), part, "{network}");
+    }
+    // A network whose name gives no part: no name.
+    assert_eq!(names_for("***", "gold"), [] as [&str; 0]);
+    assert_eq!(names_for("", "gold"), [] as [&str; 0]);
+}
+
+#[test]
+fn the_network_part_is_cut_first_and_the_home_name_is_kept_whole() {
+    // 18 CHARACTERS: sixteen of the network, a hyphen, one of the name fit; a name of two takes one from the network.
+    let long = "ererererererererererer";
+    assert_eq!(names_for(long, "e")[0], "erererererererer-e");
+    assert_eq!(names_for(long, "er")[0], "ererererererere-er");
+    // 64 BITS: most texts need more than a name's number long before 18 characters, and the cut is the same one.
+    assert_eq!(names_for("averyveryverylongname", "a")[0], "averyveryver-a");
+    assert_eq!(names_for("zqxjkvzqxjkv", "gold")[0], "zqxjk-gold");
+    // A DIGIT NEEDS ROOM: the part gives it.
+    assert_eq!(names_for("zqxjkvzqxjkv", "gold")[1], "zqx2-gold");
+    assert_eq!(names_for("zqxjkvzqxjkv", "gold")[8], "zqx9-gold");
+    // DOWN TO ONE CHARACTER, the home name still whole; and no digit where even one character with it is too much.
+    assert_eq!(
+        names_for("averyveryverylongname", "usd-savings"),
+        ["a-usd-savings"]
+    );
+    for (network, home) in [
+        (long, "e"),
+        (long, "er"),
+        ("averyveryverylongname", "a"),
+        ("zqxjkvzqxjkv", "gold"),
+        ("averyveryverylongname", "usd-savings"),
+        ("open", "gold"),
+        ("closed-network", "psi"),
+    ] {
+        let names = names_for(network, home);
+        assert!(!names.is_empty(), "{network} {home}");
+        held(network, home, &names);
+    }
+    // A HOME NAME THAT LEAVES NO ROOM for one character and a hyphen: no name (it is never cut).
+    for home in [
+        "ererererererererer",
+        "inininininininini",
+        "stestestestestest",
+    ] {
+        assert_eq!(names_for("open", home), [] as [&str; 0], "{home}");
+    }
+}
+
+#[test]
+fn a_number_that_is_no_names_code_is_no_name() {
+    // What a name's number is: the text encodes back to it.
+    assert_eq!(payload::name_text(nn("psi")).as_deref(), Some("psi"));
+    assert_eq!(
+        payload::name_text(nn("usd-savings")).as_deref(),
+        Some("usd-savings")
+    );
+    // 0 is no name; 1 decodes to a text that is another number's (or none's); so does the number after psi's.
+    for number in [payload::NO_NAME, 1, u64::MAX, nn("psi") + 1] {
+        assert_eq!(payload::name_text(number), None, "{number}");
+        assert_eq!(wrapped_names("open", number), [] as [u64; 0], "{number}");
+    }
+    // Texts that are no name have the number 0.
+    for text in ["", "PSI", "1ab", "a--b", "a b", "abcdefghijklmnopqrs"] {
+        assert_eq!(payload::name_number(text), payload::NO_NAME, "{text}");
+    }
+
+    // A SENDING BRIDGE does not send such a number as a name, and a token with no name is sent with none.
+    let mut w = all_endorsed(2);
+    let (odd, none) = (w.home_token(A), w.home_token(A));
+    w.nodes[A].home_names.insert(odd, 1);
+    w.nodes[B]
+        .network_names
+        .insert(chain_id(A), "open".to_string());
+    for (at, token) in [odd, none].into_iter().enumerate() {
+        w.nodes[A]
+            .deposit_and_send(ALICE, token, 10, &chain_id(B), BOB)
+            .unwrap();
+        let Some(BridgePayload::Lock(lock)) = payload::unpack(&w.nodes[A].outbox[at].body) else {
+            panic!("a Lock")
+        };
+        assert_eq!(lock.name, payload::NO_NAME);
+        // Received all the same, and unnamed; nothing fails.
+        assert_eq!(w.receive(A, at, B), Ok(Outcome::Applied));
+        let wrapped = w.wrapped_on(B, A, token).unwrap();
+        assert_eq!(named(&w, B, wrapped), None);
+        assert_eq!(w.nodes[B].tx(|n| name(n, wrapped)), Ok(false));
+    }
+    w.check();
 }
 
 #[test]
@@ -2709,7 +2889,7 @@ fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_th
 ) {
     let mut w = all_endorsed(3);
     let t = w.home_token(A);
-    w.nodes[A].symbols.insert(t, "PSI".to_string());
+    w.nodes[A].home_names.insert(t, nn("psi"));
     // B has proven what A calls itself; C has not.
     w.nodes[B]
         .network_names
@@ -2721,17 +2901,17 @@ fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_th
         panic!("a Lock")
     };
     assert_eq!(
-        (payload::name_text(&lock.name).as_deref(), lock.issuer),
-        (Some("PSI"), ISSUER)
+        (payload::name_text(lock.name).as_deref(), lock.issuer),
+        (Some("psi"), ISSUER)
     );
     assert_eq!(w.receive(A, 0, B), Ok(Outcome::Applied));
     let wt = w.wrapped_on(B, A, t).unwrap();
-    // NAMED AT ITS FIRST ARRIVAL: the group is the network's confirmed name as the ledger takes it.
-    assert_eq!(named(&w, B, wt), Some(("open", "PSI")));
+    // NAMED AT ITS FIRST ARRIVAL: the network's confirmed name, a hyphen, its home name.
+    assert_eq!(named(&w, B, wt).as_deref(), Some("open-psi"));
     assert_eq!(
         w.nodes[B].heard[&wt],
         Heard {
-            name: payload::name_bytes("PSI"),
+            name: nn("psi"),
             issuer: ISSUER
         }
     );
@@ -2740,7 +2920,7 @@ fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_th
         .deposit_and_send(ALICE, t, 5, &chain_id(B), BOB)
         .unwrap();
     assert_eq!(w.receive(A, 1, B), Ok(Outcome::Applied));
-    assert_eq!(named(&w, B, wt), Some(("open", "PSI")));
+    assert_eq!(named(&w, B, wt).as_deref(), Some("open-psi"));
     w.check();
 
     // THE NETWORK'S NAME NOT PROVEN YET (on C): received all the same, unnamed; named later by anyone, once it is.
@@ -2756,8 +2936,8 @@ fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_th
         .insert(chain_id(A), "open-network".to_string());
     assert_eq!(w.nodes[C].tx(|n| name(n, wc)), Ok(true));
     assert_eq!(
-        named(&w, C, wc),
-        Some(("open", "PSI")),
+        named(&w, C, wc).as_deref(),
+        Some("open-psi"),
         "the first word of the network's name"
     );
     // A token the bridge did not make is not named by it.
@@ -2765,100 +2945,89 @@ fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_th
     w.check();
 }
 
+/// `count` tokens of chain `from`, each called `home` there, sent to
+/// chain `to` and received; the wrapped tokens, in order.
+fn arrive(w: &mut World, from: usize, to: usize, home: &str, count: usize) -> Vec<Tid> {
+    (0..count)
+        .map(|_| {
+            let token = w.home_token(from);
+            w.nodes[from].home_names.insert(token, nn(home));
+            w.nodes[from]
+                .deposit_and_send(ALICE, token, 10, &chain_id(to), BOB)
+                .unwrap();
+            let seq = w.nodes[from].outbox.len() - 1;
+            assert_eq!(w.receive(from, seq, to), Ok(Outcome::Applied));
+            w.wrapped_on(to, from, token).unwrap()
+        })
+        .collect()
+}
+
 #[test]
-fn two_networks_of_one_name_get_groups_apart_and_two_tokens_of_one_name_from_one_network_leave_the_second_unnamed(
+fn a_name_the_bridge_already_has_gets_a_digit_2_to_9_and_after_those_the_token_stays_unnamed() {
+    let mut w = all_endorsed(2);
+    w.nodes[B]
+        .network_names
+        .insert(chain_id(A), "open".to_string());
+    // TEN TOKENS OF ONE NETWORK, each called gold at home (ten issuers' names there, say).
+    let golds = arrive(&mut w, A, B, "gold", 10);
+    let names: Vec<_> = golds.iter().map(|token| named(&w, B, *token)).collect();
+    assert_eq!(
+        names[..9],
+        [
+            "open-gold",
+            "open2-gold",
+            "open3-gold",
+            "open4-gold",
+            "open5-gold",
+            "open6-gold",
+            "open7-gold",
+            "open8-gold",
+            "open9-gold"
+        ]
+        .map(|name| Some(name.to_string()))
+    );
+    // THE TENTH: received, and left unnamed; `name` says so and nothing fails.
+    assert_eq!(names[9], None);
+    assert_eq!(w.nodes[B].tx(|n| name(n, golds[9])), Ok(false));
+    // The names already given do not move: a later arrival of the first changes nothing.
+    assert_eq!(w.nodes[B].tx(|n| name(n, golds[0])), Ok(true));
+    assert_eq!(named(&w, B, golds[0]).as_deref(), Some("open-gold"));
+    w.check();
+}
+
+#[test]
+fn two_tokens_of_one_network_have_one_network_part_and_one_home_name_from_two_networks_is_told_apart_by_a_digit(
 ) {
     let mut w = all_endorsed(3);
-    // A and B both call themselves "open", as C has proven of each; each has a token called PSI.
-    let (ta, tb) = (w.home_token(A), w.home_token(B));
-    w.nodes[A].symbols.insert(ta, "PSI".to_string());
-    w.nodes[B].symbols.insert(tb, "PSI".to_string());
+    // A and B both call themselves "open", as C has proven of each.
     w.nodes[C]
         .network_names
         .insert(chain_id(A), "open".to_string());
     w.nodes[C]
         .network_names
-        .insert(chain_id(B), "open".to_string());
-    w.nodes[A]
-        .deposit_and_send(ALICE, ta, 10, &chain_id(C), BOB)
-        .unwrap();
-    w.nodes[B]
-        .deposit_and_send(ALICE, tb, 10, &chain_id(C), BOB)
-        .unwrap();
-    assert_eq!(w.receive(A, 0, C), Ok(Outcome::Applied));
-    assert_eq!(w.receive(B, 0, C), Ok(Outcome::Applied));
-    let (wa, wb) = (
-        w.wrapped_on(C, A, ta).unwrap(),
-        w.wrapped_on(C, B, tb).unwrap(),
-    );
-    assert_eq!(
-        (named(&w, C, wa), named(&w, C, wb)),
-        (Some(("open", "PSI")), Some(("open2", "PSI")))
-    );
-    // A SECOND TOKEN OF A called PSI too (an issuer's name there, say): received, and left unnamed here.
-    let ta2 = w.home_token(A);
-    w.nodes[A].symbols.insert(ta2, "PSI".to_string());
-    w.nodes[A]
-        .deposit_and_send(ALICE, ta2, 10, &chain_id(C), BOB)
-        .unwrap();
-    assert_eq!(w.receive(A, 1, C), Ok(Outcome::Applied));
-    let wa2 = w.wrapped_on(C, A, ta2).unwrap();
-    assert_eq!(named(&w, C, wa2), None);
-    assert_eq!(w.nodes[C].tx(|n| name(n, wa2)), Ok(false));
-    // A TOKEN WITH NO NAME AT HOME, or one that is no name by the ledger's rule: unnamed, and nothing fails.
-    let ta3 = w.home_token(A);
-    w.nodes[A].symbols.insert(ta3, "toolong7".to_string());
-    w.nodes[A]
-        .deposit_and_send(ALICE, ta3, 10, &chain_id(C), BOB)
-        .unwrap();
-    let Some(BridgePayload::Lock(lock)) = payload::unpack(&w.nodes[A].outbox[2].body) else {
-        panic!("a Lock")
-    };
-    assert_eq!(lock.name, payload::NO_NAME);
-    assert_eq!(w.receive(A, 2, C), Ok(Outcome::Applied));
-    assert_eq!(named(&w, C, w.wrapped_on(C, A, ta3).unwrap()), None);
+        .insert(chain_id(B), "Open-Network".to_string());
+    // TWO TOKENS OF ONE NETWORK: the same part, by the same rule.
+    let psi_a = arrive(&mut w, A, C, "psi", 1)[0];
+    let gold_a = arrive(&mut w, A, C, "gold", 1)[0];
+    assert_eq!(named(&w, C, psi_a).as_deref(), Some("open-psi"));
+    assert_eq!(named(&w, C, gold_a).as_deref(), Some("open-gold"));
+    // THE SAME HOME NAME FROM THE OTHER NETWORK: a digit, for that name only.
+    let psi_b = arrive(&mut w, B, C, "psi", 1)[0];
+    assert_eq!(named(&w, C, psi_b).as_deref(), Some("open2-psi"));
+    // ITS OTHER TOKENS have the plain part: nothing here says "open2" is network B.
+    let silver_b = arrive(&mut w, B, C, "silver", 1)[0];
+    assert_eq!(named(&w, C, silver_b).as_deref(), Some("open-silver"));
+    // A HOME NAME SO LONG THAT NO DIGIT HAS ROOM: one name only, the first to arrive has it, the other stays unnamed.
+    assert_eq!(names_for("open", "usd-savings"), ["o-usd-savings"]);
+    let savings_a = arrive(&mut w, A, C, "usd-savings", 1)[0];
+    let savings_b = arrive(&mut w, B, C, "usd-savings", 1)[0];
+    assert_eq!(named(&w, C, savings_a).as_deref(), Some("o-usd-savings"));
+    assert_eq!(named(&w, C, savings_b), None);
+    assert_eq!(w.nodes[C].tx(|n| name(n, savings_b)), Ok(false));
+    // Which network each is of is the bridge's record, not its name.
+    assert_eq!(w.nodes[C].homes[&psi_b].home_chain, chain_id(B));
+    assert_eq!(w.nodes[C].homes[&psi_a].home_chain, chain_id(A));
     w.check();
-}
-
-#[test]
-fn a_name_is_the_ledgers_and_a_group_is_a_networks_name_cut_to_its_letters() {
-    for (text, is) in [
-        ("PSI", true),
-        ("A", true),
-        ("USD2", true),
-        ("ABCDEF", true),
-        ("ABCDEFG", false),
-        ("", false),
-        ("psi", false),
-        ("1AB", false),
-        ("A-B", false),
-        ("A B", false),
-    ] {
-        assert_eq!(payload::is_name(text), is, "{text}");
-        assert_eq!(
-            payload::name_text(&payload::name_bytes(text)).as_deref(),
-            is.then_some(text),
-            "{text}"
-        );
-    }
-    // Bytes that are no name: something after a zero, a small letter.
-    assert_eq!(payload::name_text(b"A\0B\0\0\0"), None);
-    assert_eq!(payload::name_text(b"psi\0\0\0"), None);
-    assert_eq!(payload::name_text(&payload::NO_NAME), None);
-    for (network, group) in [
-        ("open", "open"),
-        ("Closed", "closed"),
-        ("open-network", "open"),
-        ("closed-network", "closed"),
-        ("open.localhost", "open"),
-        ("averyveryverylongname", "averyveryver"),
-        ("42 Net2 x", "net2"),
-        ("", ""),
-        ("***", ""),
-        ("7", ""),
-    ] {
-        assert_eq!(group_from(network), group, "{network}");
-    }
 }
 
 // ---- the bytes ----
@@ -2877,7 +3046,7 @@ fn the_bodies_bytes() {
             maxIssued: 1_000_000,
             amount: 10_0000,
             receiver: 0x0102030405060708,
-            name: payload::name_bytes("PSI"),
+            name: nn("psi"),
             issuer: 0x2122232425262728,
             sender,
         })
@@ -2899,6 +3068,17 @@ fn the_bodies_bytes() {
     for (what, p) in &all {
         println!("{what}: {}", hex(&payload::pack(p).unwrap()));
     }
+    // THE EXACT SIZES: the alternative's number, the record's fixed size
+    // in one byte, then the record: 36 of the token, 1, 8, 8, 8, the 8 of
+    // the name's number, 8 of the issuer (77); a sender adds its offset
+    // (1) and its 8.
+    assert_eq!(payload::pack(&all[2].1).unwrap().len(), 2 + 77);
+    assert_eq!(payload::pack(&all[0].1).unwrap().len(), 2 + 78 + 8);
+    // The name's number, least significant byte first, where the name is.
+    assert_eq!(
+        payload::pack(&all[0].1).unwrap()[2 + 61..2 + 69],
+        nn("psi").to_le_bytes()
+    );
     // WITH its sender: what every send carries.
     assert_eq!(hex(&payload::pack(&all[0].1).unwrap()), LOCK_WITH_SENDER);
     assert_eq!(hex(&payload::pack(&all[1].1).unwrap()), RETURN_WITH_SENDER);
@@ -2941,14 +3121,13 @@ fn the_bodies_bytes() {
     assert_eq!(payload::unpack(&bytes), None);
 }
 
-/// What the bodies were BEFORE `sender` was added (pinned then): an
-/// absent trailing optional adds nothing to them, and the old bytes are
-/// read as a message with no sender.
-const LOCK_BEFORE_SENDER: &str = "004baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a08601000000000008070605040302015053490000002827262524232221";
+/// The bodies WITHOUT a sender: an absent trailing optional adds nothing
+/// to them, and they are read as a message with no sender.
+const LOCK_BEFORE_SENDER: &str = "004daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a0860100000000000807060504030201ce5f2000000000002827262524232221";
 const RETURN_BEFORE_SENDER: &str = "0134aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201";
 // The alternative's number, the record's fixed size in one byte, the
 // members in order; a sender that is there: its offset, then its number.
-const LOCK_WITH_SENDER: &str = "004caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a086010000000000080706050403020150534900000028272625242322214c1817161514131211";
+const LOCK_WITH_SENDER: &str = "004eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a0860100000000000807060504030201ce5f20000000000028272625242322214e1817161514131211";
 const RETURN_WITH_SENDER: &str = "0135aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201351817161514131211";
 // The number, the 32 bytes of the hash.
 const NOTICE: &str =
@@ -3067,7 +3246,7 @@ fn another_body(r: &mut Rng, body: &[u8]) -> Vec<u8> {
     other
 }
 
-/// Five HONEST chains, the last with an id ground to share its first 16
+/// Five HONEST chains, the last with an id ground to share its first 8
 /// bytes with chain 0's; every two with two channels each way. No channel
 /// is endorsed at the start; producers endorse channel 0 as the run goes
 /// (and try to endorse a second, which relay refuses). THE CLOCK GOES ON:
@@ -3088,7 +3267,7 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
     let mut r = Rng(seed);
     let mut w = World::new(N, |_, _| false);
     let mut twin = chain_id(0);
-    twin[16..].copy_from_slice(&[0x77; 16]);
+    twin[8..].copy_from_slice(&[0x77; 24]);
     w.rename(4, twin);
     let chain_id = |n: usize| if n == 4 { twin } else { chain_id(n) };
     let mut can_freeze: Vec<Tid> = Vec::new();

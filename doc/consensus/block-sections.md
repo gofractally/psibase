@@ -366,7 +366,7 @@ block. A database that was followed without them stays marked (section 5).
 transaction with no subjective data and no proofs, a proof of no bytes, and
 an item of subjective data of no bytes). The last is a first block: block
 2, `previous` zero, transactions without claims. Bytes and hashes are lower-case
-hex; `time` is decimal text, in microseconds.
+hex; `time` is decimal text, in seconds.
 
 | Member | |
 |---|---|

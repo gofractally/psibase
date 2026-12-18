@@ -90,7 +90,7 @@ terminal view under the same rules, a principle is being broken somewhere.
   so the plugin must return to the host first; either the compiler remembers where it was,
   which is `async`, or the host does by switching stacks, which is JSPI.)
 - **Typed proxies, psio packing.** An interface is declared once; a proxy packs the arguments
-  (pssz), sends, awaits and unpacks: `symbol.price(name).await`. Authors never see
+  (pssz), sends, awaits and unpacks: `profiles.profile(account).await`. Authors never see
   serialization. The transport is one generic "send" and one generic "deliver".
 - **Written like a service**, so front end and back end are one developer experience:
 
@@ -211,7 +211,8 @@ gofractally/psibase#2311.
 
 A plugin opens a transaction and adds actions **of its own service only**. It may pass the
 handle to another app's plugin in a message, which adds its own service's actions; only the
-opener submits. So "buy a symbol and pay for it" is one transaction built by two plugins, and
+opener submits. So "give a token an icon" (the file stored by sites' plugin, the icon set by the
+wallet's) is one transaction built by two plugins, and
 the rule that a plugin acts only on its own service holds.
 
 ### Evidence in a transaction
@@ -312,7 +313,7 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 
 *What storage costs* is asked of the same plugin by any other: `vserver`'s client plugin has
 `disk_cost(bytes)`, which answers the price now, written with the billing token's decimals
-and symbol (`0.0153 PSI`), of taking that many billed bytes of objective storage from the
+and label (`0.0153 psi`), of taking that many billed bytes of objective storage from the
 market. A plugin can query only its own service, so this is how one shows a price before the
 user stores something. A transaction is charged once, for the net of the rows it adds and
 removes, and a row is billed what the node counts it as: with `n = key + value`,
@@ -621,7 +622,7 @@ arguments, whoever made them:
 
 | # | service | method | arguments (pssz) | what is required |
 |---|---|---|---|---|
-| 1 | `tokens` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: u8` (1 a merkle event is asked for, 2 the transfer waits), with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 31, "" }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; the bytes are the canonical packing of those arguments |
+| 1 | `tokens` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: TransferFlags, terms: Terms` (each one byte; flags: 1 a merkle event is asked for, 2 the transfer waits; terms: the terms the sender expects of the escrow it pays into, 0 for nothing stated), with `Address { trustee: Account, beneficiary: Account, kind: Kind (one byte), tag: Tag (a 64-bit number, 0 for none) }`, 25 bytes | `from` = `{ u, u, 0, 0 }` (the user's own balance); `to` = `{ vserver, u, 31, 0 }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; `terms` 0; the bytes are the canonical packing of those arguments |
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
@@ -1760,10 +1761,9 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   the browser's half; a chooser on a terminal ATTACHED to a broker process is drawn by that
   process (same machine, same user) from the directory the terminal said it was started in;
   a folder kept on the device whole; a clipboard.
-- Client plugins for symbol, nft, sites and profiles, each in `packages/user/<App>/client-plugin`
-  (interface in `api/`), and terminal views for symbol and profiles (`cli-view`).
-- The tokens client plugin complete: the issuer's commands, a symbol bought in one transaction
-  with its payment (through symbol's plugin), an icon (through sites'), ownership (through
+- Client plugins for nft, sites and profiles, each in `packages/user/<App>/client-plugin`
+  (interface in `api/`), and a terminal view for profiles (`cli-view`).
+- The tokens client plugin complete: the issuer's commands, an icon (stored through the Files app, `ipfs`), ownership (through
   nft's), deposits and withdrawals, standing permissions for other apps with payments under
   them, another app's read of balances; and its terminal view with a screen or a command for
   each. `clpsi` shows a transaction that crosses apps with its arguments decoded by the
@@ -1854,7 +1854,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   (`host::door` in `rust/psibase_client_plugin`, `host/door.ts` in the Supervisor; the same
   session, floor and block stamp). Forum's query service serves `/pql` and `/pql-schema`
   only; its client plugin sends text. Not run against a node or in a browser yet.
-  The query services of Tokens, Symbol, Nft, Profiles and Contacts serve `/pql` and
+  The query services of Tokens, Nft, Profiles and Contacts serve `/pql` and
   `/pql-schema` only as well (no async-graphql, `serve_graphql` or GraphiQL in them); their
   plugins and pages send the same text as before. For them the psibase Rust library has the
   pql forms of its two pagers: `TableQuery::pql()` and `EventQuery::pql()`
@@ -1890,12 +1890,12 @@ tests):
   how its own plugin said the user allowed it, `once` or `standing`, on that plugin's word). An
   action another app's plugin adds WITHOUT that word is asked about in the terminal and
   refused in a browser, as before: the wallet's `deposit_into`, `withdraw_from` and
-  `accept_into`, and every joining method of nft, symbol and sites, are such today. The rule,
+  `accept_into`, and every joining method of nft and sites, are such today. The rule,
   what the host now trusts, and the list of every such method are in
   `packages/user/Supervisor/SHARED-TRANSACTION.md`; `rust/psibase_broker/tests/allowed_sites.rs`
   holds the list of the lines that say the word. See `packages/user/Tokens/client-plugin/README.md`.
 - The landing page as an app: `packages/user/Www/client-plugin` and `cli-view`; `card()` in
-  the tokens, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
+  the tokens and profiles client plugins; `clpsi` with no app opens `www`, F1 comes
   back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The
   host's sign-in screen (`rust/clpsi/src/signin.rs`): an account whose key is in the vault
   (the passphrase asked by the host), or an account name and a key file; a key that is not

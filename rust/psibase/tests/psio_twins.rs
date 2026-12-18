@@ -15,7 +15,8 @@
 //! here until Rust declares it.
 #![allow(non_upper_case_globals)]
 
-use psibase::services::token_types::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{ContentId, Decimal, Precision, Quantity, TokenName};
+use psibase::services::tokens::{Amount, Tag, Volume};
 use psibase::*;
 use psio::pssz::schema_ir::{self, schema_for, AnyType, AnyValue as V, ToPsszSchema};
 use std::collections::BTreeSet;
@@ -361,6 +362,28 @@ fn rust_and_cpp_declare_the_same_types() {
     same_key::<Decimal>(&f, "Decimal");
     same_text::<Decimal>(&f, "Decimal");
     same_serde_text::<Decimal>(&f, "Decimal");
+    // A token's name and a content id: their texts in JSON, their bytes in
+    // PSSZ. (A content id is not a key in Rust.)
+    same_schema_and_bytes::<TokenName>(&mut f, "TokenName");
+    same_key::<TokenName>(&f, "TokenName");
+    same_text::<TokenName>(&f, "TokenName");
+    same_serde_text::<TokenName>(&f, "TokenName");
+    same_schema_and_bytes::<ContentId>(&mut f, "ContentId");
+    same_text::<ContentId>(&f, "ContentId");
+    same_serde_text::<ContentId>(&f, "ContentId");
+    // The token ledger's amount, volume and tag: their decimal digits in a
+    // string in JSON, their number in PSSZ. (A volume is not a key in Rust.)
+    same_schema_and_bytes::<Amount>(&mut f, "Amount");
+    same_key::<Amount>(&f, "Amount");
+    same_text::<Amount>(&f, "Amount");
+    same_serde_text::<Amount>(&f, "Amount");
+    same_schema_and_bytes::<Volume>(&mut f, "Volume");
+    same_text::<Volume>(&f, "Volume");
+    same_serde_text::<Volume>(&f, "Volume");
+    same_schema_and_bytes::<Tag>(&mut f, "Tag");
+    same_key::<Tag>(&f, "Tag");
+    same_text::<Tag>(&f, "Tag");
+    same_serde_text::<Tag>(&f, "Tag");
 
     // Core records (slice R3).
     same_schema_and_bytes::<BlockHeaderCode>(&mut f, "BlockHeaderCode");
@@ -838,7 +861,8 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(sites: storeSys);
     arguments!(producers: setProducers);
     arguments!(http_server: registerServer);
-    arguments!(tokens: transfer, setOrder);
+    arguments!(tokens: transfer, setOrder, setOffer, setTokenConf, allowHolder, denyHolder,
+               forgetHolder, setIcon, createNamed);
     arguments!(nft: mint);
     arguments!(x_proxy: onError);
     arguments!(x_peers: errP2P);
@@ -905,7 +929,7 @@ fn rust_views_name_parameters_as_the_implementation_does() {
         "producers" => producers, "setcode" => setcode, "sites" => sites, "transact" => transact,
         "verify-bls" => verify_bls, "verify-br1" => verify_br1, "verify-k1" => verify_k1, "verify-r1" => verify_r1, "x-admin" => x_admin, "x-db" => x_db, "x-http" => x_http,
         "x-keys" => x_keys, "x-packages" => x_packages, "x-sites" => x_sites,
-        "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx, "symbol" => symbol,
+        "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx,
         "tokens" => tokens, "vserver" => virtual_server, "wsauth" => ws_auth,
     }
 

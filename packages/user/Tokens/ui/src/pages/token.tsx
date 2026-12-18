@@ -2,7 +2,7 @@ import type { Draft, GroupRow } from "@/lib/groups";
 
 import { Info } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 
 import { AcceptToken, IssuerTerms } from "@/components/accept-token";
 import { Actions } from "@/components/actions";
@@ -34,7 +34,13 @@ import { isZero } from "@/lib/decimal";
 import { rowsOf } from "@/lib/groups";
 import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
-import { acceptedIn, stateOf, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    acceptedIn,
+    stateOf,
+    tokenCalled,
+    tokenName,
+    tokenOf,
+} from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
@@ -123,14 +129,22 @@ const CancelledToken = ({
 };
 
 /**
- * /token/<number>, or /token/<symbol>, which goes on to the number: a
- * token's number never changes, and its symbol can.
+ * /token/<number>, or /token?token=<what the token is called> ("psi",
+ * "alice.gold", "alice.#7"), which goes on to the number: the address
+ * of a token's screen is its number, which never changes.
+ *
+ * WHAT A TOKEN IS CALLED IS NEVER IN THE PATH: a label has a dot wherever
+ * it is `issuer.name`, and the site answers a path whose last name has a
+ * dot as a file's ("Not found"), so `/token/alice.gold` could not be
+ * opened as a document. It is read from the query, as `/send` reads it.
  */
 export const TokenPage = () => {
     const { id = "" } = useParams();
-    const bySymbol = /^[A-Za-z]{3,7}$/.test(id);
-    const found = useFoundToken(bySymbol ? id : "");
-    if (!bySymbol) {
+    const [query] = useSearchParams();
+    const called = tokenCalled(id, query.get("token") ?? "");
+    const byName = called !== "";
+    const found = useFoundToken(called);
+    if (!byName) {
         // A screen of its own for each token: what was opened on one
         // (its details) is not open on the next.
         return (
@@ -427,7 +441,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     <div className="px-5 pb-3 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
                         <TokenIcon
                             tokenId={tokenId}
-                            iconHash={token.iconHash}
+                            icon={token.icon}
                             className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                         />
                         <div className="min-w-0">

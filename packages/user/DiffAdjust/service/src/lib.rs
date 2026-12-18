@@ -98,10 +98,7 @@ pub mod tables {
             let sender = get_sender();
             Nft::call().credit(nft_id, sender, "RateLimit administration NFT".into());
 
-            let last_updated = TransactSvc::call()
-                .currentBlock()
-                .time
-                .floor::<psibase::psio::time::Seconds>()
+            let last_updated = psibase::seconds_of(TransactSvc::call().currentBlock().time)
                 + psibase::Seconds::from_ticks(1); // See comment in check_difficulty_increase
 
             let new_instance = Self::new(
@@ -180,10 +177,7 @@ pub mod tables {
         }
 
         pub fn check_difficulty_decrease(&mut self) -> u64 {
-            let now = TransactSvc::call()
-                .currentBlock()
-                .time
-                .floor::<psibase::psio::time::Seconds>();
+            let now = psibase::seconds_of(TransactSvc::call().currentBlock().time);
             let seconds_elapsed = (now.ticks() - self.last_update.ticks()).max(0) as u32;
             let windows_elapsed = seconds_elapsed / self.window_seconds;
             if windows_elapsed > 0 {
@@ -231,10 +225,7 @@ pub mod tables {
                 // updates happens at the "end" of the block. Without this, a one-second block window would
                 // cause a decrease every block, because an increase zeroes out the activity_count, so each block
                 // would consider a window to have elapsed.
-                self.last_update = TransactSvc::call()
-                    .currentBlock()
-                    .time
-                    .floor::<psibase::psio::time::Seconds>()
+                self.last_update = psibase::seconds_of(TransactSvc::call().currentBlock().time)
                     + psibase::Seconds::from_ticks(1);
                 self.save();
             }

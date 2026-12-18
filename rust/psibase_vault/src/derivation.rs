@@ -10,9 +10,13 @@
 //! ```text
 //! H(purpose, fields...) = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields... )
 //!
-//! passkey secret = out1[32] || out2[32]   the passkey's two PRF answers of ONE use of it
-//!                                         (a secret typed in its place is these 64 bytes)
-//! root        = H(1, passkeySecret[64])
+//! W, the secret everything is made of: 64 bytes, and no network is in it
+//!   a passkey that answers : W = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ),
+//!                            `answer`: the passkey's answer to its ONE PRF input
+//!   a secret key, typed    : W = the 64 bytes typed, as they are
+//!   a passkey's password   : W = the 64 bytes of the password, as they are (a passkey that
+//!                            answers nothing works with a password of 64 random bytes)
+//! root        = H(1, W[64])
 //! owner seed  = H(3, root[64],      account u64le, ownerSeq  u64le)
 //! active seed = H(4, ownerSeed[64], account u64le, activeSeq u64le)
 //! guest seed  = H(2, root[64])
@@ -34,9 +38,11 @@ use sha2::{Digest, Sha512};
 
 pub const SUITE: u32 = 3;
 
-/// The passkey's two PRF inputs, both asked in one use of it.
-pub const PRF_INPUT_FIRST: &str = "psibase/prf/application-key/v1";
-pub const PRF_INPUT_SECOND: &str = "psibase/prf/application-key/v1/2";
+/// The passkey's PRF input: the one input asked of it.
+pub const PRF_INPUT: &str = "psibase/prf/application-key/v1";
+
+/// What a passkey's answer is hashed with to make W ([`passkey_secret`]).
+pub const PASSKEY_SECRET_LABEL: &str = "psibase/vault/passkey-secret/v1\n";
 
 /// What each use of `H` is for.
 pub mod purpose {
@@ -62,7 +68,7 @@ pub mod verifier {
     pub const P384: u64 = 1040347462321838848;
 }
 
-/// A root, a seed, a passkey's secret: 64 bytes.
+/// The secret W, a root, a seed: 64 bytes.
 pub type Wide = [u8; 64];
 
 fn h(chain_id: &[u8; 32], purpose: u8, fields: &[&[u8]]) -> Wide {
@@ -85,15 +91,46 @@ fn leading32(mut wide: Wide) -> [u8; 32] {
     out
 }
 
-/// The root of a passkey's secret: its two answers, the first then the
-/// second, or the 64 bytes typed in their place.
-pub fn root(chain_id: &[u8; 32], passkey_secret: &Wide) -> Wide {
-    h(chain_id, purpose::ROOT, &[passkey_secret])
+/// W of a passkey's answer: the 32 bytes the passkey gave, made 64. No
+/// network is in it.
+pub fn passkey_secret(answer: &[u8; 32]) -> Wide {
+    let mut hash = Sha512::new();
+    hash.update(PASSKEY_SECRET_LABEL.as_bytes());
+    hash.update(answer);
+    hash.finalize().into()
 }
 
-/// The root of a passkey's two answers.
-pub fn root_from_outputs(chain_id: &[u8; 32], first: &[u8; 32], second: &[u8; 32]) -> Wide {
-    h(chain_id, purpose::ROOT, &[first, second])
+/// W as a secret key is written: 128 small hex characters.
+pub fn exported_secret_key(secret: &Wide) -> String {
+    secret.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The 64 bytes of a secret key as it is typed: hex digits, with spaces,
+/// line ends, capitals and a leading `0x` as a person pastes them; nothing
+/// where what is left is not exactly 128 hex digits.
+pub fn typed_secret_key(text: &str) -> Option<Wide> {
+    let text = text.trim_start();
+    let text = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    let digits: Vec<u8> = text
+        .chars()
+        .filter_map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect();
+    if digits.len() != 128 {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    for (byte, pair) in out.iter_mut().zip(digits.chunks(2)) {
+        *byte = (pair[0] << 4) | pair[1];
+    }
+    Some(out)
+}
+
+/// The root of W on one network. `secret`: W, however it was arrived at.
+pub fn root(chain_id: &[u8; 32], secret: &Wide) -> Wide {
+    h(chain_id, purpose::ROOT, &[secret])
 }
 
 pub fn guest_seed(chain_id: &[u8; 32], root: &Wide) -> Wide {

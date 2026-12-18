@@ -1,0 +1,2775 @@
+{
+  "source": "established by reading client-plugin/src and plugin/src at 1c5eb75da4",
+  "types": {
+    "Summary": {
+      "user": {
+        "origin": "local",
+        "from": "The account signed in, as the host says it.",
+        "where": "client-plugin/src/state.rs:1164"
+      },
+      "block": {
+        "origin": "local",
+        "from": "The block the plugin's tables are current as of: its sync position.",
+        "where": "client-plugin/src/state.rs:1165"
+      },
+      "status": {
+        "origin": "local",
+        "from": "The plugin's own sync status (starting, live, answered, stale, failed).",
+        "where": "client-plugin/src/state.rs:1166"
+      },
+      "reason": {
+        "origin": "local",
+        "from": "The reason the plugin recorded for its sync status, such as the node's refusal.",
+        "where": "client-plugin/src/state.rs:1167"
+      },
+      "balances": {
+        "origin": "derived",
+        "from": "Count of balance lines in the first page the plugin holds.",
+        "where": "client-plugin/src/state.rs:1158"
+      },
+      "waiting_for_me": {
+        "origin": "derived",
+        "from": "Count of waiting transfers the plugin holds whose receiver is the signed-in user.",
+        "where": "client-plugin/src/state.rs:1159"
+      },
+      "waiting_from_me": {
+        "origin": "derived",
+        "from": "Count of waiting transfers the plugin holds, less those for the user.",
+        "where": "client-plugin/src/state.rs:1160"
+      },
+      "held_for_me": {
+        "origin": "derived",
+        "from": "Count of rows the plugin holds that others keep for the user.",
+        "where": "client-plugin/src/state.rs:1161"
+      },
+      "open_requests": {
+        "origin": "local",
+        "from": "Count of the plugin's own commands that were asked and have no outcome yet.",
+        "where": "client-plugin/src/state.rs:1172"
+      },
+      "more_balances": {
+        "origin": "derived",
+        "from": "True when the query service said the user's list goes on past the first page the plugin holds.",
+        "where": "plugin/src/logic.rs:2350"
+      },
+      "more_waiting": {
+        "origin": "derived",
+        "from": "True when either of the user's two lists goes on past the first page the plugin holds.",
+        "where": "plugin/src/logic.rs:2351"
+      },
+      "more_held": {
+        "origin": "derived",
+        "from": "True when the query service said the user's list goes on past the first page the plugin holds.",
+        "where": "plugin/src/logic.rs:2352"
+      }
+    },
+    "TokenInfo": {
+      "id": {
+        "origin": "stored",
+        "from": "The token's number, as the query service gives it.",
+        "where": "plugin/src/logic.rs:2255"
+      },
+      "precision": {
+        "origin": "stored",
+        "from": "The token's stored decimal places.",
+        "where": "plugin/src/logic.rs:2256"
+      },
+      "symbol": {
+        "origin": "stored",
+        "from": "The stored symbol, as its name text (empty for none).",
+        "where": "plugin/src/logic.rs:2257"
+      },
+      "name": {
+        "origin": "stored",
+        "from": "The name its issuer gave the token, as stored (empty for none).",
+        "where": "plugin/src/logic.rs:2258"
+      },
+      "group": {
+        "origin": "stored",
+        "from": "The group of the issuer's name, as stored (empty for none).",
+        "where": "plugin/src/logic.rs:2259"
+      },
+      "issuer_name": {
+        "origin": "derived",
+        "from": "One text built from the issuer's account, the group and name, and the token's number.",
+        "where": "plugin/src/logic.rs:2260"
+      },
+      "label": {
+        "origin": "derived",
+        "from": "The symbol in capitals, else the issuer's name of the token, else # and its number.",
+        "where": "client-plugin/src/state.rs:521"
+      },
+      "unrecallable": {
+        "origin": "stored",
+        "from": "One bit of the token's stored flags, as yes or no.",
+        "where": "plugin/src/logic.rs:2262"
+      },
+      "issued": {
+        "origin": "derived",
+        "from": "Decimal text made from the stored issued amount and the token's precision.",
+        "where": "plugin/src/logic.rs:2271"
+      },
+      "retired": {
+        "origin": "derived",
+        "from": "Decimal text made from the stored retired amount and the token's precision.",
+        "where": "plugin/src/logic.rs:2272"
+      },
+      "max_issued": {
+        "origin": "derived",
+        "from": "Decimal text made from the stored maximum and the token's precision.",
+        "where": "plugin/src/logic.rs:2273"
+      },
+      "icon_hash": {
+        "origin": "stored",
+        "from": "The stored icon hash as hex text; empty for no icon.",
+        "where": "plugin/src/logic.rs:2274"
+      },
+      "unfreezable": {
+        "origin": "stored",
+        "from": "One bit of the token's stored flags, as yes or no.",
+        "where": "plugin/src/logic.rs:2263"
+      },
+      "issuer": {
+        "origin": "stored",
+        "from": "The stored issuer account, as its name.",
+        "where": "plugin/src/logic.rs:2261"
+      },
+      "approves_holders": {
+        "origin": "stored",
+        "from": "The accept bit of the stored proxies value, as yes or no.",
+        "where": "plugin/src/logic.rs:2265"
+      },
+      "open_to_all": {
+        "origin": "derived",
+        "from": "True when the stored may_proxy value does not have the accept bit.",
+        "where": "plugin/src/logic.rs:2266"
+      },
+      "issuer_sees_all": {
+        "origin": "stored",
+        "from": "One bit of the token's stored flags, as yes or no.",
+        "where": "plugin/src/logic.rs:2270"
+      },
+      "uncancellable": {
+        "origin": "stored",
+        "from": "One bit of the token's stored flags, as yes or no.",
+        "where": "plugin/src/logic.rs:2264"
+      },
+      "proxies": {
+        "origin": "stored",
+        "from": "The stored proxies bits, unchanged.",
+        "where": "plugin/src/logic.rs:2267"
+      },
+      "may_proxy": {
+        "origin": "stored",
+        "from": "The stored may_proxy bits, unchanged.",
+        "where": "plugin/src/logic.rs:2268"
+      },
+      "cancelled": {
+        "origin": "stored",
+        "from": "The stored cancellation time, unchanged (0 for not cancelled).",
+        "where": "plugin/src/logic.rs:2269"
+      }
+    },
+    "TokenStats": {
+      "transfers": {
+        "origin": "stored",
+        "from": "The query service's count, as digits.",
+        "where": "plugin/src/logic.rs:560"
+      },
+      "volume": {
+        "origin": "derived",
+        "from": "Decimal text made from the query service's volume and the token's precision.",
+        "where": "plugin/src/logic.rs:561"
+      },
+      "custody_moves": {
+        "origin": "stored",
+        "from": "The query service's count, as digits.",
+        "where": "plugin/src/logic.rs:562"
+      },
+      "custody_volume": {
+        "origin": "derived",
+        "from": "Decimal text made from the query service's volume and the token's precision.",
+        "where": "plugin/src/logic.rs:563"
+      },
+      "holders": {
+        "origin": "stored",
+        "from": "The query service's count of holders.",
+        "where": "plugin/src/logic.rs:564"
+      },
+      "issued": {
+        "origin": "derived",
+        "from": "Decimal text made from the query service's issued amount and the token's precision.",
+        "where": "plugin/src/logic.rs:565"
+      },
+      "retired": {
+        "origin": "derived",
+        "from": "Decimal text made from the query service's retired amount and the token's precision.",
+        "where": "plugin/src/logic.rs:566"
+      },
+      "day": {
+        "origin": "stored",
+        "from": "The day number the query service gives.",
+        "where": "plugin/src/logic.rs:567"
+      }
+    },
+    "BalanceLine": {
+      "token": {
+        "origin": "derived",
+        "from": "The token's details as the plugin holds them (see TokenInfo); only the number is set when they are not known.",
+        "where": "client-plugin/src/plugin.rs:2071"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the amount of the user's own balance row and the token's precision.",
+        "where": "plugin/src/logic.rs:2311"
+      },
+      "held_for_me": {
+        "origin": "derived",
+        "from": "Sum of the rows the plugin holds that others keep for the user, as decimal text.",
+        "where": "plugin/src/logic.rs:2312"
+      },
+      "held_for_others": {
+        "origin": "derived",
+        "from": "Sum of the rows the plugin holds that the user keeps for others, as decimal text.",
+        "where": "plugin/src/logic.rs:2313"
+      },
+      "state": {
+        "origin": "derived",
+        "from": "Ask, accept or reject, read from the stored terms of the user's own balance row.",
+        "where": "client-plugin/src/state.rs:565"
+      },
+      "frozen": {
+        "origin": "stored",
+        "from": "The frozen bit of the stored orders of the user's own balance row.",
+        "where": "plugin/src/logic.rs:2315"
+      },
+      "accepted": {
+        "origin": "derived",
+        "from": "True when the user's own balance row of the token exists.",
+        "where": "plugin/src/logic.rs:2316"
+      }
+    },
+    "PendingTransfer": {
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the waiting row.",
+        "where": "client-plugin/src/plugin.rs:184"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The token's label, made from its symbol or issuer's name; Token # and the number when not known.",
+        "where": "client-plugin/src/plugin.rs:183"
+      },
+      "creditor": {
+        "origin": "stored",
+        "from": "The trustee of the waiting row (its sender), as an account name.",
+        "where": "plugin/src/logic.rs:2324"
+      },
+      "debitor": {
+        "origin": "stored",
+        "from": "The beneficiary of the waiting row (its receiver), as an account name.",
+        "where": "plugin/src/logic.rs:2325"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "plugin/src/logic.rs:2326"
+      },
+      "memo": {
+        "origin": "stored",
+        "from": "The memo of the sending transfer, read from its event or the history; empty when not known.",
+        "where": "plugin/src/logic.rs:2327"
+      },
+      "tag": {
+        "origin": "stored",
+        "from": "The row's stored tag, as hex text.",
+        "where": "plugin/src/logic.rs:2328"
+      },
+      "incoming": {
+        "origin": "derived",
+        "from": "True when the row's receiver is the signed-in user.",
+        "where": "client-plugin/src/plugin.rs:185"
+      },
+      "frozen": {
+        "origin": "stored",
+        "from": "The frozen bit of the row's stored orders.",
+        "where": "plugin/src/logic.rs:2329"
+      },
+      "settling": {
+        "origin": "local",
+        "from": "Set while the row is in a transaction this plugin sent and has not heard of (accept_all).",
+        "where": "client-plugin/src/plugin.rs:182"
+      }
+    },
+    "Held": {
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the row.",
+        "where": "client-plugin/src/plugin.rs:198"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The token's label, made from its symbol or issuer's name; Token # and the number when not known.",
+        "where": "client-plugin/src/plugin.rs:197"
+      },
+      "custodian": {
+        "origin": "stored",
+        "from": "The trustee of the row, as an account name.",
+        "where": "plugin/src/logic.rs:2336"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "plugin/src/logic.rs:2339"
+      },
+      "kind": {
+        "origin": "stored",
+        "from": "The row's stored kind.",
+        "where": "plugin/src/logic.rs:2340"
+      },
+      "tag": {
+        "origin": "stored",
+        "from": "The row's stored tag, as hex text.",
+        "where": "plugin/src/logic.rs:2341"
+      },
+      "withdrawable": {
+        "origin": "stored",
+        "from": "The beneficiary-withdraws bit of the row's stored terms.",
+        "where": "plugin/src/logic.rs:2342"
+      },
+      "whole_only": {
+        "origin": "stored",
+        "from": "The all-or-nothing bit of the row's stored terms.",
+        "where": "plugin/src/logic.rs:2343"
+      },
+      "frozen": {
+        "origin": "stored",
+        "from": "The frozen bit of the row's stored orders.",
+        "where": "plugin/src/logic.rs:2344"
+      }
+    },
+    "EscrowTerms": {
+      "trustee_withdraws": {
+        "origin": "stored",
+        "from": "One bit of the address's stored terms, as yes or no; as an argument it is the caller's input.",
+        "where": "plugin/src/logic.rs:1115"
+      },
+      "beneficiary_withdraws": {
+        "origin": "stored",
+        "from": "One bit of the address's stored terms, as yes or no; as an argument it is the caller's input.",
+        "where": "plugin/src/logic.rs:1116"
+      },
+      "strangers_deposit": {
+        "origin": "stored",
+        "from": "One bit of the address's stored terms, as yes or no; as an argument it is the caller's input.",
+        "where": "plugin/src/logic.rs:1117"
+      },
+      "kept_at_zero": {
+        "origin": "stored",
+        "from": "One bit of the address's stored terms, as yes or no; as an argument it is the caller's input.",
+        "where": "plugin/src/logic.rs:1118"
+      },
+      "all_or_nothing": {
+        "origin": "stored",
+        "from": "One bit of the address's stored terms, as yes or no; as an argument it is the caller's input.",
+        "where": "plugin/src/logic.rs:1119"
+      }
+    },
+    "SubAccount": {
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the row.",
+        "where": "client-plugin/src/plugin.rs:3248"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The token's label, made from its symbol or issuer's name.",
+        "where": "client-plugin/src/plugin.rs:3247"
+      },
+      "name": {
+        "origin": "derived",
+        "from": "The tag's bytes read as text; else the name this device recorded for the tag; else the tag's first 8 hex digits.",
+        "where": "client-plugin/src/plugin.rs:484"
+      },
+      "named": {
+        "origin": "derived",
+        "from": "True when the tag reads as a name or this device recorded a name for it.",
+        "where": "client-plugin/src/plugin.rs:484"
+      },
+      "tag": {
+        "origin": "stored",
+        "from": "The row's stored tag, as hex text.",
+        "where": "client-plugin/src/plugin.rs:3251"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "client-plugin/src/plugin.rs:3252"
+      },
+      "keep_when_empty": {
+        "origin": "derived",
+        "from": "True when the row's stored kind is 16 (kept), false for 17.",
+        "where": "client-plugin/src/plugin.rs:3253"
+      }
+    },
+    "Address": {
+      "trustee": {
+        "origin": "stored",
+        "from": "The address's trustee, as an account name; as an argument it is the caller's input.",
+        "where": "client-plugin/src/plugin.rs:2484"
+      },
+      "beneficiary": {
+        "origin": "stored",
+        "from": "The address's beneficiary, as an account name; as an argument it is the caller's input.",
+        "where": "client-plugin/src/plugin.rs:2485"
+      },
+      "kind": {
+        "origin": "stored",
+        "from": "The address's stored kind.",
+        "where": "client-plugin/src/plugin.rs:2486"
+      },
+      "tag": {
+        "origin": "stored",
+        "from": "The address's stored tag, as hex text (empty for none).",
+        "where": "client-plugin/src/plugin.rs:2487"
+      },
+      "name": {
+        "origin": "derived",
+        "from": "The tag's bytes read as text when they are a valid name; else empty.",
+        "where": "client-plugin/src/plugin.rs:901"
+      }
+    },
+    "Limits": {
+      "each": {
+        "origin": "local",
+        "from": "The limit a payment, as the app asked it or as the user gave it; kept on this device.",
+        "where": "client-plugin/src/plugin.rs:699"
+      },
+      "total": {
+        "origin": "local",
+        "from": "The limit in all, as the app asked it or as the user gave it; kept on this device.",
+        "where": "client-plugin/src/plugin.rs:700"
+      },
+      "days": {
+        "origin": "local",
+        "from": "The window in days, as the app asked it or as the user gave it; kept on this device.",
+        "where": "client-plugin/src/plugin.rs:701"
+      }
+    },
+    "Requested": {
+      "id": {
+        "origin": "local",
+        "from": "The id the plugin gave the request when it recorded it (random).",
+        "where": "client-plugin/src/plugin.rs:967"
+      },
+      "asker": {
+        "origin": "local",
+        "from": "The origin of the page that asked, recorded with the request.",
+        "where": "client-plugin/src/plugin.rs:968"
+      },
+      "sender": {
+        "origin": "local",
+        "from": "The app whose plugin sent the request, recorded with it.",
+        "where": "client-plugin/src/plugin.rs:969"
+      },
+      "user": {
+        "origin": "local",
+        "from": "The account the request was asked of, recorded with it.",
+        "where": "client-plugin/src/plugin.rs:970"
+      },
+      "what": {
+        "origin": "local",
+        "from": "The kind of request, recorded with it.",
+        "where": "client-plugin/src/plugin.rs:971"
+      },
+      "token": {
+        "origin": "local",
+        "from": "The token number the asking app named.",
+        "where": "client-plugin/src/plugin.rs:972"
+      },
+      "amount": {
+        "origin": "local",
+        "from": "The asked amount, normalized to the token's places when the request was recorded.",
+        "where": "client-plugin/src/plugin.rs:978"
+      },
+      "units": {
+        "origin": "local",
+        "from": "The asked amount in the smallest unit, as digits; empty when the request is no payment.",
+        "where": "client-plugin/src/plugin.rs:973"
+      },
+      "from": {
+        "origin": "local",
+        "from": "The source the app named (the user's balance when it named none), recorded with the request.",
+        "where": "client-plugin/src/plugin.rs:979"
+      },
+      "to": {
+        "origin": "local",
+        "from": "The destination the app named, recorded with the request.",
+        "where": "client-plugin/src/plugin.rs:980"
+      },
+      "memo": {
+        "origin": "local",
+        "from": "The memo the app gave, recorded with the request.",
+        "where": "client-plugin/src/plugin.rs:981"
+      },
+      "standing": {
+        "origin": "local",
+        "from": "While pending, the limits the app asked for; once decided, the limits the user gave.",
+        "where": "client-plugin/src/plugin.rs:962"
+      },
+      "made": {
+        "origin": "local",
+        "from": "The device's clock when the request was recorded.",
+        "where": "client-plugin/src/plugin.rs:983"
+      },
+      "expires": {
+        "origin": "local",
+        "from": "The time until which it can be decided, set when recorded; 0 for none.",
+        "where": "client-plugin/src/plugin.rs:984"
+      },
+      "state": {
+        "origin": "local",
+        "from": "Pending, approved or declined, from the decision recorded on this device.",
+        "where": "client-plugin/src/plugin.rs:985"
+      },
+      "first_time": {
+        "origin": "local",
+        "from": "True when this device has no record of an approval for this asker, sender and destination.",
+        "where": "client-plugin/src/plugin.rs:986"
+      },
+      "first_approved": {
+        "origin": "local",
+        "from": "When this device first recorded such an approval, if it has.",
+        "where": "client-plugin/src/plugin.rs:987"
+      },
+      "back": {
+        "origin": "local",
+        "from": "Once decided, the return path the app gave with the request.",
+        "where": "client-plugin/src/plugin.rs:989"
+      }
+    },
+    "Back": {
+      "back": {
+        "origin": "local",
+        "from": "The return path the asking app gave, or empty when the host already took the person back.",
+        "where": "client-plugin/src/plugin.rs:878"
+      }
+    },
+    "AcceptanceOf": {
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the balance row.",
+        "where": "client-plugin/src/plugin.rs:4549"
+      },
+      "state": {
+        "origin": "derived",
+        "from": "Rejected when the balance's state is reject, else accepted.",
+        "where": "client-plugin/src/plugin.rs:4550"
+      }
+    },
+    "Acceptance": {
+      "token": {
+        "origin": "derived",
+        "from": "The token's details from the same query (see TokenInfo).",
+        "where": "client-plugin/src/plugin.rs:2261"
+      },
+      "accepted": {
+        "origin": "derived",
+        "from": "True when the user's own balance row of the token exists.",
+        "where": "plugin/src/logic.rs:743"
+      },
+      "standing": {
+        "origin": "stored",
+        "from": "What the issuer recorded for the account (none, approved, rejected), as a word.",
+        "where": "client-plugin/src/plugin.rs:2263"
+      },
+      "refused": {
+        "origin": "derived",
+        "from": "True when not accepted, the issuer recorded rejected, and the token's may_proxy has the accept bit.",
+        "where": "plugin/src/logic.rs:699"
+      }
+    },
+    "Activity": {
+      "kind": {
+        "origin": "derived",
+        "from": "A word chosen from the two addresses and the actor of the stored movement; reported for the issuer's own.",
+        "where": "plugin/src/logic.rs:2572"
+      },
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the history entry.",
+        "where": "plugin/src/logic.rs:2588"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The token's label, made from its symbol or issuer's name.",
+        "where": "client-plugin/src/plugin.rs:1572"
+      },
+      "from_holder": {
+        "origin": "stored",
+        "from": "The trustee of the address the funds left.",
+        "where": "plugin/src/logic.rs:2589"
+      },
+      "from_owner": {
+        "origin": "stored",
+        "from": "The beneficiary of the address the funds left.",
+        "where": "plugin/src/logic.rs:2590"
+      },
+      "to_holder": {
+        "origin": "stored",
+        "from": "The trustee of the address the funds went to.",
+        "where": "plugin/src/logic.rs:2592"
+      },
+      "to_owner": {
+        "origin": "stored",
+        "from": "The beneficiary of the address the funds went to.",
+        "where": "plugin/src/logic.rs:2593"
+      },
+      "effect": {
+        "origin": "derived",
+        "from": "Incoming, outgoing or neither, from whether either address is the user's own balance.",
+        "where": "plugin/src/logic.rs:2577"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the entry's stored amount and the token's precision.",
+        "where": "plugin/src/logic.rs:2599"
+      },
+      "memo": {
+        "origin": "stored",
+        "from": "The entry's memo.",
+        "where": "plugin/src/logic.rs:2600"
+      },
+      "time": {
+        "origin": "stored",
+        "from": "The time of the entry's block, as the query service gives it.",
+        "where": "plugin/src/logic.rs:2601"
+      },
+      "from_kind": {
+        "origin": "stored",
+        "from": "The kind of the address the funds left.",
+        "where": "plugin/src/logic.rs:2591"
+      },
+      "to_kind": {
+        "origin": "stored",
+        "from": "The kind of the address the funds went to.",
+        "where": "plugin/src/logic.rs:2594"
+      },
+      "waiting_tag": {
+        "origin": "derived",
+        "from": "The tag of whichever of the two addresses is a waiting transfer; else empty.",
+        "where": "plugin/src/logic.rs:2578"
+      },
+      "sent_memo": {
+        "origin": "derived",
+        "from": "For an entry that ended a waiting transfer: the memo of the entry that sent it, paired by the plugin.",
+        "where": "plugin/src/logic.rs:2687"
+      },
+      "by": {
+        "origin": "stored",
+        "from": "The account whose act the movement was.",
+        "where": "plugin/src/logic.rs:2597"
+      }
+    },
+    "Request": {
+      "id": {
+        "origin": "local",
+        "from": "The plugin's own counter of commands since it was loaded.",
+        "where": "client-plugin/src/state.rs:1267"
+      },
+      "what": {
+        "origin": "local",
+        "from": "A short description the plugin wrote from the command's arguments.",
+        "where": "client-plugin/src/state.rs:1268"
+      },
+      "status": {
+        "origin": "local",
+        "from": "Asked, confirmed or failed, as the plugin recorded the command's outcome.",
+        "where": "client-plugin/src/state.rs:1269"
+      },
+      "error": {
+        "origin": "local",
+        "from": "The failure's text as the host gave it, recorded by the plugin.",
+        "where": "client-plugin/src/state.rs:1294"
+      },
+      "transaction": {
+        "origin": "local",
+        "from": "The id of the applied transaction as the host gave it, recorded by the plugin.",
+        "where": "client-plugin/src/state.rs:1290"
+      },
+      "at": {
+        "origin": "local",
+        "from": "The device's clock when the command was asked.",
+        "where": "client-plugin/src/state.rs:1272"
+      },
+      "kind": {
+        "origin": "local",
+        "from": "The failure's kind as the host gave it, recorded by the plugin.",
+        "where": "client-plugin/src/state.rs:1295"
+      }
+    },
+    "Receipt": {
+      "request": {
+        "origin": "local",
+        "from": "The id of the plugin's request row for this command.",
+        "where": "client-plugin/src/plugin.rs:355"
+      },
+      "transaction": {
+        "origin": "stored",
+        "from": "The id of the applied transaction, as the host reports it.",
+        "where": "client-plugin/src/plugin.rs:357"
+      },
+      "block": {
+        "origin": "stored",
+        "from": "The block the host says the transaction was applied in, if it says.",
+        "where": "client-plugin/src/plugin.rs:356"
+      },
+      "text": {
+        "origin": "derived",
+        "from": "A sentence built from the command's arguments, the token's name and the block.",
+        "where": "client-plugin/src/plugin.rs:358"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the sentence.",
+        "where": "client-plugin/src/plugin.rs:361"
+      }
+    },
+    "StandingPayment": {
+      "at": {
+        "origin": "local",
+        "from": "The device's clock when the payment was counted against the permission.",
+        "where": "client-plugin/src/plugin.rs:1170"
+      },
+      "amount": {
+        "origin": "local",
+        "from": "The counted amount, written with the token's precision.",
+        "where": "client-plugin/src/plugin.rs:1171"
+      },
+      "memo": {
+        "origin": "local",
+        "from": "The memo recorded with the counted payment.",
+        "where": "client-plugin/src/plugin.rs:1172"
+      }
+    },
+    "StandingPermission": {
+      "app": {
+        "origin": "local",
+        "from": "The app the permission is for, kept on this device.",
+        "where": "client-plugin/src/plugin.rs:1156"
+      },
+      "token_id": {
+        "origin": "local",
+        "from": "The token the permission is for, kept on this device.",
+        "where": "client-plugin/src/plugin.rs:1157"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The token's label, made from its symbol or issuer's name.",
+        "where": "client-plugin/src/plugin.rs:1158"
+      },
+      "each": {
+        "origin": "local",
+        "from": "The permission's limit a payment, written with the token's precision.",
+        "where": "client-plugin/src/plugin.rs:1159"
+      },
+      "total": {
+        "origin": "local",
+        "from": "The permission's limit in all, written with the token's precision.",
+        "where": "client-plugin/src/plugin.rs:1160"
+      },
+      "days": {
+        "origin": "local",
+        "from": "The permission's window in days.",
+        "where": "client-plugin/src/plugin.rs:1161"
+      },
+      "taken": {
+        "origin": "local",
+        "from": "What the permission's own record says was taken within the window, as of the device's clock.",
+        "where": "client-plugin/src/plugin.rs:1162"
+      },
+      "left": {
+        "origin": "local",
+        "from": "The total less what was taken within the window, as of the device's clock.",
+        "where": "client-plugin/src/plugin.rs:1163"
+      },
+      "since": {
+        "origin": "local",
+        "from": "When the permission was given, by the device's clock.",
+        "where": "client-plugin/src/plugin.rs:1164"
+      },
+      "payments": {
+        "origin": "local",
+        "from": "The recent payments the permission recorded, newest first.",
+        "where": "client-plugin/src/plugin.rs:1165"
+      },
+      "to": {
+        "origin": "local",
+        "from": "The destination a payment permission is for; none for a permission to pay the app itself.",
+        "where": "client-plugin/src/plugin.rs:4973"
+      }
+    },
+    "Asking": {
+      "id": {
+        "origin": "local",
+        "from": "The id the plugin gave the request.",
+        "where": "client-plugin/src/plugin.rs:711"
+      },
+      "app": {
+        "origin": "local",
+        "from": "The app whose plugin asked, recorded with the request.",
+        "where": "client-plugin/src/plugin.rs:712"
+      },
+      "origin": {
+        "origin": "local",
+        "from": "The origin of the page that asked, recorded with the request.",
+        "where": "client-plugin/src/plugin.rs:713"
+      },
+      "what": {
+        "origin": "local",
+        "from": "The kind of request, recorded with it.",
+        "where": "client-plugin/src/plugin.rs:714"
+      },
+      "status": {
+        "origin": "local",
+        "from": "Waiting, allowed, declined, expired or overtaken, as recorded on this device.",
+        "where": "client-plugin/src/plugin.rs:715"
+      },
+      "token_id": {
+        "origin": "local",
+        "from": "The token number the asking app named.",
+        "where": "client-plugin/src/plugin.rs:716"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The token's label, made from its symbol or issuer's name; empty for a request to read balances.",
+        "where": "client-plugin/src/plugin.rs:705"
+      },
+      "each": {
+        "origin": "local",
+        "from": "The limit asked; for a decided permission, the limit the user gave.",
+        "where": "client-plugin/src/plugin.rs:717"
+      },
+      "total": {
+        "origin": "local",
+        "from": "The limit asked; for a decided permission, the limit the user gave.",
+        "where": "client-plugin/src/plugin.rs:718"
+      },
+      "days": {
+        "origin": "local",
+        "from": "The days asked; for a decided permission, the days the user gave.",
+        "where": "client-plugin/src/plugin.rs:719"
+      },
+      "asked_at": {
+        "origin": "local",
+        "from": "The device's clock when the request was recorded.",
+        "where": "client-plugin/src/plugin.rs:720"
+      },
+      "asked_of": {
+        "origin": "local",
+        "from": "The account the request was asked of, recorded with it.",
+        "where": "client-plugin/src/plugin.rs:721"
+      },
+      "decide_by": {
+        "origin": "local",
+        "from": "The time until which it can be decided, set when recorded.",
+        "where": "client-plugin/src/plugin.rs:722"
+      },
+      "amount": {
+        "origin": "local",
+        "from": "For a payment request, the asked amount as recorded.",
+        "where": "client-plugin/src/plugin.rs:710"
+      }
+    },
+    "BalanceReader": {
+      "app": {
+        "origin": "local",
+        "from": "The app the user was asked about, kept on this device.",
+        "where": "client-plugin/src/plugin.rs:5250"
+      },
+      "allowed": {
+        "origin": "local",
+        "from": "The user's answer, kept on this device.",
+        "where": "client-plugin/src/plugin.rs:5251"
+      }
+    },
+    "HeldSymbol": {
+      "symbol": {
+        "origin": "resolved",
+        "app": "symbol",
+        "method": "free_symbols",
+        "from": "The symbol's name, as the symbol app's plugin gives it.",
+        "where": "client-plugin/src/plugin.rs:2854"
+      },
+      "offered": {
+        "origin": "resolved",
+        "app": "symbol",
+        "method": "free_symbols",
+        "from": "Whether it is offered, as the symbol app's plugin gives it.",
+        "where": "client-plugin/src/plugin.rs:2854"
+      }
+    },
+    "Price": {
+      "symbol": {
+        "origin": "resolved",
+        "app": "symbol",
+        "method": "quote",
+        "from": "The symbol's name, as the symbol app's plugin quotes it.",
+        "where": "client-plugin/src/plugin.rs:2864"
+      },
+      "taken": {
+        "origin": "resolved",
+        "app": "symbol",
+        "method": "quote",
+        "from": "Whether the symbol is taken, as the symbol app's plugin says.",
+        "where": "client-plugin/src/plugin.rs:2864"
+      },
+      "for_sale": {
+        "origin": "derived",
+        "from": "True when the symbol app's quote says not taken, on sale and open.",
+        "where": "client-plugin/src/plugin.rs:2881"
+      },
+      "token_id": {
+        "origin": "resolved",
+        "app": "symbol",
+        "method": "quote",
+        "from": "The token the price is in, as the symbol app's plugin says.",
+        "where": "client-plugin/src/plugin.rs:2864"
+      },
+      "token": {
+        "origin": "derived",
+        "from": "The label of the token the quote names, made from that token's chain details; empty when it names none.",
+        "where": "client-plugin/src/plugin.rs:2874"
+      },
+      "price": {
+        "origin": "derived",
+        "from": "Decimal text made from the symbol app's quoted price and that token's precision.",
+        "where": "client-plugin/src/plugin.rs:2875"
+      }
+    },
+    "UserBalance": {
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the balance.",
+        "where": "client-plugin/src/plugin.rs:4664"
+      },
+      "symbol": {
+        "origin": "stored",
+        "from": "The token's stored symbol, as its name text.",
+        "where": "client-plugin/src/plugin.rs:4665"
+      },
+      "precision": {
+        "origin": "stored",
+        "from": "The token's stored decimal places.",
+        "where": "client-plugin/src/plugin.rs:4666"
+      },
+      "balance": {
+        "origin": "derived",
+        "from": "Decimal text made from the user's own balance and the token's precision.",
+        "where": "client-plugin/src/plugin.rs:4667"
+      }
+    },
+    "Source": {
+      "what": {
+        "origin": "derived",
+        "from": "Balance, sub-account or holding, chosen from the row's address.",
+        "where": "client-plugin/src/plugin.rs:4631"
+      },
+      "from": {
+        "origin": "derived",
+        "from": "The row's address with the signed-in user as beneficiary; empty for the balance.",
+        "where": "client-plugin/src/plugin.rs:4637"
+      },
+      "name": {
+        "origin": "derived",
+        "from": "For a sub-account, its name read from the tag or recorded on this device; else empty.",
+        "where": "client-plugin/src/plugin.rs:4625"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "client-plugin/src/plugin.rs:4645"
+      },
+      "units": {
+        "origin": "stored",
+        "from": "The row's amount in the smallest unit.",
+        "where": "client-plugin/src/plugin.rs:4620"
+      },
+      "whole_only": {
+        "origin": "stored",
+        "from": "The all-or-nothing bit of the row's stored terms.",
+        "where": "client-plugin/src/plugin.rs:4647"
+      }
+    },
+    "OneBalance": {
+      "units": {
+        "origin": "stored",
+        "from": "The user's own balance in the smallest unit.",
+        "where": "client-plugin/src/plugin.rs:4576"
+      },
+      "text": {
+        "origin": "derived",
+        "from": "Decimal text made from the balance and the token's precision.",
+        "where": "client-plugin/src/plugin.rs:4566"
+      }
+    },
+    "AddressState": {
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision; zero when there is no row.",
+        "where": "plugin/src/logic.rs:450"
+      },
+      "exists": {
+        "origin": "derived",
+        "from": "True when the query found a row at the address.",
+        "where": "plugin/src/logic.rs:451"
+      },
+      "frozen": {
+        "origin": "stored",
+        "from": "The frozen bit of the row's stored orders.",
+        "where": "plugin/src/logic.rs:452"
+      }
+    },
+    "HolderRow": {
+      "account": {
+        "origin": "stored",
+        "from": "The trustee of the holder's own balance row.",
+        "where": "plugin/src/logic.rs:834"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "plugin/src/logic.rs:835"
+      },
+      "frozen": {
+        "origin": "stored",
+        "from": "The frozen bit of the row's stored orders.",
+        "where": "plugin/src/logic.rs:836"
+      }
+    },
+    "HolderPage": {
+      "holders": {
+        "origin": "derived",
+        "from": "The rows of the query service's page (see HolderRow).",
+        "where": "client-plugin/src/plugin.rs:2315"
+      },
+      "next": {
+        "origin": "derived",
+        "from": "The last account of the page when the query service says more follow; else empty.",
+        "where": "plugin/src/logic.rs:840"
+      }
+    },
+    "CustodyTerms": {
+      "takes_deposits": {
+        "origin": "derived",
+        "from": "True when the row or the custodian's offer has terms and the row is not frozen.",
+        "where": "plugin/src/logic.rs:397"
+      },
+      "withdrawable": {
+        "origin": "derived",
+        "from": "True when those terms (the row's, else the offer's) have the beneficiary-withdraws bit.",
+        "where": "plugin/src/logic.rs:398"
+      },
+      "whole_only": {
+        "origin": "derived",
+        "from": "True when those terms (the row's, else the offer's) have the all-or-nothing bit.",
+        "where": "plugin/src/logic.rs:399"
+      },
+      "opened": {
+        "origin": "derived",
+        "from": "True when the row exists.",
+        "where": "plugin/src/logic.rs:400"
+      },
+      "held": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision; zero when there is no row.",
+        "where": "plugin/src/logic.rs:402"
+      },
+      "block": {
+        "origin": "stored",
+        "from": "The block the node stamped its answer with; 0 when it gave none.",
+        "where": "client-plugin/src/plugin.rs:3672"
+      },
+      "frozen": {
+        "origin": "stored",
+        "from": "The frozen bit of the row's stored orders.",
+        "where": "plugin/src/logic.rs:391"
+      }
+    },
+    "Person": {
+      "account": {
+        "origin": "resolved",
+        "app": "profiles",
+        "method": "profile",
+        "from": "The account, as the profiles app's plugin answers it.",
+        "where": "client-plugin/src/plugin.rs:2842"
+      },
+      "display_name": {
+        "origin": "resolved",
+        "app": "profiles",
+        "method": "profile",
+        "from": "The display name, as the profiles app's plugin answers it.",
+        "where": "client-plugin/src/plugin.rs:2842"
+      },
+      "avatar": {
+        "origin": "resolved",
+        "app": "profiles",
+        "method": "profile",
+        "from": "The picture, as the profiles app's plugin answers it.",
+        "where": "client-plugin/src/plugin.rs:2842"
+      }
+    },
+    "Draft": {
+      "kind": {
+        "origin": "local",
+        "from": "The caller's input: which form; in a row's action or a link, the plugin sets it.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "token": {
+        "origin": "local",
+        "from": "The caller's input; a form completes it with the number of the token it found.",
+        "where": "client-plugin/src/ticket.rs:1483"
+      },
+      "token_text": {
+        "origin": "local",
+        "from": "The caller's input as typed; a form fills in the number when it is empty.",
+        "where": "client-plugin/src/ticket.rs:1485"
+      },
+      "account": {
+        "origin": "local",
+        "from": "The caller's input; in a row's action the plugin puts the row's other party here.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "beneficiary": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "amount": {
+        "origin": "local",
+        "from": "The caller's input; a form rewrites it with the token's places.",
+        "where": "client-plugin/src/ticket.rs:796"
+      },
+      "memo": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "name": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "other": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "type_text": {
+        "origin": "local",
+        "from": "The caller's input; in a row's action the plugin puts the row's kind here.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "tag": {
+        "origin": "local",
+        "from": "The caller's input; in a row's action the plugin puts the row's tag here.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "each": {
+        "origin": "local",
+        "from": "The caller's input, or what a link's query said.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "total": {
+        "origin": "local",
+        "from": "The caller's input, or what a link's query said.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "days": {
+        "origin": "local",
+        "from": "The caller's input, or what a link's query said.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "option": {
+        "origin": "local",
+        "from": "The caller's input; in a row's action the plugin sets the choice the button stands for.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "second": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "from": {
+        "origin": "local",
+        "from": "The caller's input; in a row's action the plugin puts the row's address here.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "to": {
+        "origin": "local",
+        "from": "The caller's input; in a row's action the plugin puts the row's address here.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "require_ack": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "from_now_on": {
+        "origin": "local",
+        "from": "The caller's input, returned as given.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "fixed": {
+        "origin": "local",
+        "from": "Set by the plugin when it reads a link: the fields the link fixed. Else the caller's input.",
+        "where": "client-plugin/src/show.rs:1579"
+      }
+    },
+    "Choice": {
+      "value": {
+        "origin": "derived",
+        "from": "The symbol, issuer's name or number of a token the user holds some of.",
+        "where": "client-plugin/src/ticket.rs:609"
+      },
+      "label": {
+        "origin": "derived",
+        "from": "That token's name and the user's balance of it, grouped in thousands.",
+        "where": "client-plugin/src/ticket.rs:610"
+      }
+    },
+    "Field": {
+      "name": {
+        "origin": "derived",
+        "from": "Fixed by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:565"
+      },
+      "label": {
+        "origin": "derived",
+        "from": "Fixed words chosen by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:566"
+      },
+      "unit": {
+        "origin": "derived",
+        "from": "The token's name, for an amount field.",
+        "where": "client-plugin/src/ticket.rs:671"
+      },
+      "value": {
+        "origin": "local",
+        "from": "The draft's value for the field as the caller gave it; a few forms fill it from chain values.",
+        "where": "client-plugin/src/ticket.rs:567"
+      },
+      "placeholder": {
+        "origin": "derived",
+        "from": "Fixed words, or an example amount with the token's places.",
+        "where": "client-plugin/src/ticket.rs:672"
+      },
+      "problem": {
+        "origin": "derived",
+        "from": "A sentence the plugin writes when the value cannot be used, checked against what it holds.",
+        "where": "client-plugin/src/ticket.rs:568"
+      },
+      "optional": {
+        "origin": "derived",
+        "from": "Fixed by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:569"
+      },
+      "choices": {
+        "origin": "derived",
+        "from": "The tokens the user holds some of, for a token field of a form that spends.",
+        "where": "client-plugin/src/ticket.rs:616"
+      },
+      "fixed": {
+        "origin": "local",
+        "from": "Set when the draft's list of fixed fields names this field.",
+        "where": "client-plugin/src/ticket.rs:570"
+      }
+    },
+    "Form": {
+      "kind": {
+        "origin": "local",
+        "from": "The draft's kind, returned as given.",
+        "where": "client-plugin/src/ticket.rs:755"
+      },
+      "title": {
+        "origin": "derived",
+        "from": "Words chosen by the plugin for the form's kind, some with the amount or token.",
+        "where": "client-plugin/src/ticket.rs:756"
+      },
+      "fields": {
+        "origin": "derived",
+        "from": "The fields the plugin builds for the form's kind (see Field).",
+        "where": "client-plugin/src/ticket.rs:1508"
+      },
+      "note": {
+        "origin": "derived",
+        "from": "A sentence the plugin writes for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:800"
+      },
+      "caution": {
+        "origin": "derived",
+        "from": "A warning the plugin writes for some forms from what it read.",
+        "where": "client-plugin/src/ticket.rs:966"
+      },
+      "problem": {
+        "origin": "derived",
+        "from": "A sentence the plugin writes when the form cannot be sent, from the draft and what it read.",
+        "where": "client-plugin/src/ticket.rs:765"
+      },
+      "confirm": {
+        "origin": "derived",
+        "from": "Lines the plugin writes to be confirmed, such as a symbol's price.",
+        "where": "client-plugin/src/ticket.rs:1207"
+      },
+      "action": {
+        "origin": "derived",
+        "from": "The button's word, chosen by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:757"
+      },
+      "doing": {
+        "origin": "derived",
+        "from": "Words chosen by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:758"
+      },
+      "done": {
+        "origin": "derived",
+        "from": "Words chosen by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:759"
+      },
+      "failed": {
+        "origin": "derived",
+        "from": "Words chosen by the plugin for the form's kind.",
+        "where": "client-plugin/src/ticket.rs:760"
+      },
+      "ready": {
+        "origin": "derived",
+        "from": "True when no field is missing, nothing has a problem and the token was found.",
+        "where": "client-plugin/src/ticket.rs:1504"
+      },
+      "draft": {
+        "origin": "local",
+        "from": "The caller's draft, completed with the token's number and normalized amounts.",
+        "where": "client-plugin/src/ticket.rs:761"
+      },
+      "offers": {
+        "origin": "derived",
+        "from": "Actions the plugin offers beside the button, when the draft said from_now_on.",
+        "where": "client-plugin/src/ticket.rs:1063"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the form's sentences.",
+        "where": "client-plugin/src/ticket.rs:1509"
+      },
+      "asks": {
+        "origin": "derived",
+        "from": "For a draft a link fixed: a sentence saying what is asked.",
+        "where": "client-plugin/src/ticket.rs:815"
+      },
+      "decline": {
+        "origin": "derived",
+        "from": "For a draft a link fixed: the word of the button that does not do it.",
+        "where": "client-plugin/src/ticket.rs:824"
+      }
+    },
+    "RowAction": {
+      "label": {
+        "origin": "derived",
+        "from": "The button's word, chosen by the plugin from the row's state.",
+        "where": "client-plugin/src/show.rs:1010"
+      },
+      "primary": {
+        "origin": "derived",
+        "from": "Chosen by the plugin: the action it puts forward for the row.",
+        "where": "client-plugin/src/show.rs:1011"
+      },
+      "form": {
+        "origin": "derived",
+        "from": "Chosen by the plugin: whether something is asked before the draft is placed.",
+        "where": "client-plugin/src/show.rs:1012"
+      },
+      "draft": {
+        "origin": "derived",
+        "from": "A draft the plugin fills from the row: its token, other party, kind, tag and amount.",
+        "where": "client-plugin/src/show.rs:1013"
+      }
+    },
+    "Shown": {
+      "what": {
+        "origin": "derived",
+        "from": "Words built from the token's name, the sub-account's name or the other party.",
+        "where": "client-plugin/src/show.rs:1171"
+      },
+      "detail": {
+        "origin": "derived",
+        "from": "A second line built from the balance's state or the address's kind and tag.",
+        "where": "client-plugin/src/show.rs:1172"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "The row's amount grouped in thousands, with the token's name.",
+        "where": "client-plugin/src/show.rs:1173"
+      },
+      "figure": {
+        "origin": "derived",
+        "from": "The row's amount grouped in thousands.",
+        "where": "client-plugin/src/show.rs:1174"
+      },
+      "status": {
+        "origin": "derived",
+        "from": "A note built from the row's terms, frozen bit and what waits.",
+        "where": "client-plugin/src/show.rs:1175"
+      },
+      "actions": {
+        "origin": "derived",
+        "from": "The actions the plugin offers for the row, from its amount, terms and kind.",
+        "where": "client-plugin/src/show.rs:1176"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the row's words.",
+        "where": "client-plugin/src/show.rs:1177"
+      }
+    },
+    "AccountRow": {
+      "token": {
+        "origin": "derived",
+        "from": "The token's details as the plugin holds them (see TokenInfo).",
+        "where": "client-plugin/src/show.rs:1163"
+      },
+      "token_name": {
+        "origin": "derived",
+        "from": "The token's label, or Token # and its number when it has neither symbol nor issuer's name.",
+        "where": "client-plugin/src/show.rs:1164"
+      },
+      "address": {
+        "origin": "derived",
+        "from": "The row's address; the beneficiary is the signed-in user.",
+        "where": "client-plugin/src/show.rs:1165"
+      },
+      "keeper": {
+        "origin": "derived",
+        "from": "The row's trustee when it is another account; else empty.",
+        "where": "client-plugin/src/show.rs:1166"
+      },
+      "group": {
+        "origin": "derived",
+        "from": "Yours, or Kept by and the keeper's name.",
+        "where": "client-plugin/src/show.rs:1167"
+      },
+      "route": {
+        "origin": "derived",
+        "from": "A path of the wallet's own pages built from the token number, trustee, kind and tag.",
+        "where": "client-plugin/src/show.rs:1162"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "client-plugin/src/show.rs:1168"
+      },
+      "spendable": {
+        "origin": "derived",
+        "from": "True for the user's own balance when it is not zero.",
+        "where": "client-plugin/src/show.rs:1169"
+      },
+      "shown": {
+        "origin": "derived",
+        "from": "The row's display words (see Shown).",
+        "where": "client-plugin/src/show.rs:1170"
+      }
+    },
+    "FuelSaid": {
+      "token": {
+        "origin": "local",
+        "from": "The caller's input: no code in the plugin fills it.",
+        "where": "client-plugin/src/show.rs:2061"
+      },
+      "credit": {
+        "origin": "local",
+        "from": "The caller's input: no code in the plugin fills it.",
+        "where": "client-plugin/src/show.rs:2061"
+      },
+      "waiting": {
+        "origin": "local",
+        "from": "The caller's input; the plugin shows it as the amount of a fuel row.",
+        "where": "client-plugin/src/show.rs:2571"
+      }
+    },
+    "Mark": {
+      "text": {
+        "origin": "derived",
+        "from": "Fixed words chosen from the row's terms, orders and frozen bit.",
+        "where": "client-plugin/src/show.rs:1892"
+      },
+      "tone": {
+        "origin": "derived",
+        "from": "A tone word chosen with the text.",
+        "where": "client-plugin/src/show.rs:1893"
+      }
+    },
+    "GroupRow": {
+      "address": {
+        "origin": "derived",
+        "from": "The row's address, with its name read from the tag.",
+        "where": "client-plugin/src/show.rs:2257"
+      },
+      "key": {
+        "origin": "derived",
+        "from": "The address's four parts joined with slashes.",
+        "where": "client-plugin/src/show.rs:2258"
+      },
+      "what": {
+        "origin": "derived",
+        "from": "Balance, sub, waiting, fuel or holding, chosen from the address.",
+        "where": "client-plugin/src/show.rs:2266"
+      },
+      "party": {
+        "origin": "derived",
+        "from": "The other account of the address: its trustee or its beneficiary; empty for the user's own.",
+        "where": "client-plugin/src/show.rs:2259"
+      },
+      "name": {
+        "origin": "derived",
+        "from": "A name built from the memo, the tag, the kind or a name recorded on this device.",
+        "where": "client-plugin/src/show.rs:2267"
+      },
+      "memo": {
+        "origin": "stored",
+        "from": "For a waiting transfer, the memo its sender gave, read from the history.",
+        "where": "client-plugin/src/show.rs:2268"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "Decimal text made from the row's stored amount and the token's precision.",
+        "where": "client-plugin/src/show.rs:2260"
+      },
+      "figure": {
+        "origin": "derived",
+        "from": "The amount grouped in thousands; a fixed phrase when the issuer's contract did not answer.",
+        "where": "client-plugin/src/show.rs:2261"
+      },
+      "note": {
+        "origin": "derived",
+        "from": "A sentence chosen from the row's frozen bit, terms, the token's cancellation and local settling.",
+        "where": "client-plugin/src/show.rs:2277"
+      },
+      "detail": {
+        "origin": "derived",
+        "from": "Lines for a fuel row, built from what the caller said of fuel.",
+        "where": "client-plugin/src/show.rs:2355"
+      },
+      "marks": {
+        "origin": "derived",
+        "from": "Marks chosen from the row's terms, orders and frozen bit (see Mark).",
+        "where": "client-plugin/src/show.rs:2502"
+      },
+      "actions": {
+        "origin": "derived",
+        "from": "The actions the plugin offers for the row, from its amount, terms and the user's acceptance.",
+        "where": "client-plugin/src/show.rs:2284"
+      },
+      "more": {
+        "origin": "derived",
+        "from": "Further actions the plugin offers for the row.",
+        "where": "client-plugin/src/show.rs:2507"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the row's words.",
+        "where": "client-plugin/src/show.rs:2508"
+      }
+    },
+    "Group": {
+      "id": {
+        "origin": "derived",
+        "from": "Fixed by the plugin: yours, held-for-you or held-by-you.",
+        "where": "client-plugin/src/show.rs:2638"
+      },
+      "heading": {
+        "origin": "derived",
+        "from": "Fixed words for the group.",
+        "where": "client-plugin/src/show.rs:2639"
+      },
+      "role": {
+        "origin": "derived",
+        "from": "Fixed words for the group.",
+        "where": "client-plugin/src/show.rs:2640"
+      },
+      "party_heading": {
+        "origin": "derived",
+        "from": "Fixed words for the group.",
+        "where": "client-plugin/src/show.rs:2641"
+      },
+      "name_heading": {
+        "origin": "derived",
+        "from": "Fixed word: Name.",
+        "where": "client-plugin/src/show.rs:2642"
+      },
+      "amount_heading": {
+        "origin": "derived",
+        "from": "Fixed word: Amount.",
+        "where": "client-plugin/src/show.rs:2643"
+      },
+      "total": {
+        "origin": "derived",
+        "from": "Sum of the group's row amounts, grouped in thousands.",
+        "where": "client-plugin/src/show.rs:2644"
+      },
+      "total_note": {
+        "origin": "derived",
+        "from": "A fixed phrase when the query service said more rows exist than were read.",
+        "where": "client-plugin/src/show.rs:2645"
+      },
+      "empty": {
+        "origin": "derived",
+        "from": "Fixed words when the group has no rows.",
+        "where": "client-plugin/src/show.rs:2646"
+      },
+      "rows": {
+        "origin": "derived",
+        "from": "The group's rows, sorted by the plugin (see GroupRow).",
+        "where": "client-plugin/src/show.rs:2651"
+      }
+    },
+    "Groups": {
+      "token": {
+        "origin": "derived",
+        "from": "The token's details (see TokenInfo).",
+        "where": "client-plugin/src/show.rs:2687"
+      },
+      "token_name": {
+        "origin": "derived",
+        "from": "The token's label, or Token # and its number.",
+        "where": "client-plugin/src/show.rs:2688"
+      },
+      "title": {
+        "origin": "derived",
+        "from": "The token's name, with its issuer's name of it when it has a symbol.",
+        "where": "client-plugin/src/show.rs:2682"
+      },
+      "accepted": {
+        "origin": "derived",
+        "from": "True when the user's own balance row of the token exists.",
+        "where": "client-plugin/src/show.rs:2689"
+      },
+      "refused": {
+        "origin": "derived",
+        "from": "True when not accepted, the issuer recorded rejected, and may_proxy has the accept bit.",
+        "where": "client-plugin/src/show.rs:2690"
+      },
+      "balance": {
+        "origin": "derived",
+        "from": "The row of the user's own balance (see GroupRow).",
+        "where": "client-plugin/src/show.rs:2691"
+      },
+      "yours": {
+        "origin": "derived",
+        "from": "The balance and the user's sub-accounts, as a group.",
+        "where": "client-plugin/src/show.rs:2692"
+      },
+      "held_for_you": {
+        "origin": "derived",
+        "from": "The rows others keep for the user, as a group.",
+        "where": "client-plugin/src/show.rs:2693"
+      },
+      "held_by_you": {
+        "origin": "derived",
+        "from": "The rows the user keeps for others, as a group.",
+        "where": "client-plugin/src/show.rs:2702"
+      },
+      "to_claim": {
+        "origin": "derived",
+        "from": "A sentence built from the waiting rows' sum and senders when the token is not accepted.",
+        "where": "client-plugin/src/show.rs:2711"
+      },
+      "notes": {
+        "origin": "derived",
+        "from": "Sentences written when the token is cancelled or run by its issuer's contract.",
+        "where": "client-plugin/src/show.rs:2712"
+      },
+      "more": {
+        "origin": "derived",
+        "from": "A fixed phrase when the query service said more rows exist than were read.",
+        "where": "client-plugin/src/show.rs:2713"
+      },
+      "block": {
+        "origin": "stored",
+        "from": "The block the query service answered the rows at.",
+        "where": "client-plugin/src/plugin.rs:2563"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the sentences.",
+        "where": "client-plugin/src/show.rs:2719"
+      }
+    },
+    "Figure": {
+      "id": {
+        "origin": "derived",
+        "from": "Fixed by the plugin: yours, held-for-you or held-by-you.",
+        "where": "client-plugin/src/show.rs:2014"
+      },
+      "label": {
+        "origin": "derived",
+        "from": "Fixed words for the figure.",
+        "where": "client-plugin/src/show.rs:2015"
+      },
+      "figure": {
+        "origin": "derived",
+        "from": "Sum of the rows the plugin holds for that group, grouped in thousands.",
+        "where": "client-plugin/src/show.rs:2016"
+      },
+      "zero": {
+        "origin": "derived",
+        "from": "True when that sum is zero.",
+        "where": "client-plugin/src/show.rs:2017"
+      }
+    },
+    "TokenFigures": {
+      "token": {
+        "origin": "derived",
+        "from": "The token's details as the plugin holds them (see TokenInfo).",
+        "where": "client-plugin/src/show.rs:2045"
+      },
+      "token_name": {
+        "origin": "derived",
+        "from": "The token's label, or Token # and its number.",
+        "where": "client-plugin/src/show.rs:2046"
+      },
+      "route": {
+        "origin": "derived",
+        "from": "A path of the wallet's own pages built from the token number.",
+        "where": "client-plugin/src/show.rs:2032"
+      },
+      "figures": {
+        "origin": "derived",
+        "from": "The three sums (see Figure).",
+        "where": "client-plugin/src/show.rs:2033"
+      },
+      "waiting": {
+        "origin": "derived",
+        "from": "True when something of the token waits for the user.",
+        "where": "client-plugin/src/show.rs:2038"
+      },
+      "to_claim": {
+        "origin": "derived",
+        "from": "A sentence built from the waiting sum and senders when the token is not accepted.",
+        "where": "client-plugin/src/show.rs:2039"
+      },
+      "status": {
+        "origin": "derived",
+        "from": "A fixed phrase when the token's stored cancellation time is not 0.",
+        "where": "client-plugin/src/show.rs:2040"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the sentences.",
+        "where": "client-plugin/src/show.rs:2047"
+      }
+    },
+    "Home": {
+      "user": {
+        "origin": "local",
+        "from": "The account signed in, as the host says it.",
+        "where": "client-plugin/src/show.rs:893"
+      },
+      "title": {
+        "origin": "derived",
+        "from": "Count of the tokens the plugin lists for the user, in words.",
+        "where": "client-plugin/src/show.rs:894"
+      },
+      "waiting": {
+        "origin": "derived",
+        "from": "Count of the waiting transfers for the user, in words.",
+        "where": "client-plugin/src/show.rs:895"
+      },
+      "banner": {
+        "origin": "derived",
+        "from": "A sentence built from the newest incoming waiting transfer's sender, amount and token.",
+        "where": "client-plugin/src/show.rs:905"
+      },
+      "banner_memo": {
+        "origin": "stored",
+        "from": "The memo of the newest incoming waiting transfer.",
+        "where": "client-plugin/src/show.rs:910"
+      },
+      "banner_hint": {
+        "origin": "derived",
+        "from": "Fixed words, set when there is a banner.",
+        "where": "client-plugin/src/show.rs:911"
+      },
+      "banner_token": {
+        "origin": "stored",
+        "from": "The token number of the newest incoming waiting transfer.",
+        "where": "client-plugin/src/show.rs:912"
+      },
+      "empty": {
+        "origin": "derived",
+        "from": "Fixed words when nobody is signed in or no token is listed.",
+        "where": "client-plugin/src/show.rs:896"
+      },
+      "liveness": {
+        "origin": "local",
+        "from": "The plugin's sync status in words (see Liveness).",
+        "where": "client-plugin/src/show.rs:901"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The sender written into the banner.",
+        "where": "client-plugin/src/show.rs:913"
+      }
+    },
+    "WaitingRow": {
+      "transfer": {
+        "origin": "derived",
+        "from": "The waiting transfer (see PendingTransfer).",
+        "where": "client-plugin/src/plugin.rs:2646"
+      },
+      "shown": {
+        "origin": "derived",
+        "from": "The row's display words and actions (see Shown).",
+        "where": "client-plugin/src/plugin.rs:2645"
+      }
+    },
+    "ActivityRow": {
+      "title": {
+        "origin": "derived",
+        "from": "A sentence built from the entry's kind, its two addresses, the amount and the signed-in user.",
+        "where": "client-plugin/src/show.rs:692"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the title.",
+        "where": "client-plugin/src/show.rs:693"
+      },
+      "memo": {
+        "origin": "stored",
+        "from": "The entry's memo.",
+        "where": "client-plugin/src/show.rs:694"
+      },
+      "sent_memo": {
+        "origin": "derived",
+        "from": "The memo of the entry that sent the waiting transfer this entry ended.",
+        "where": "client-plugin/src/show.rs:695"
+      },
+      "amount": {
+        "origin": "derived",
+        "from": "The entry's amount grouped in thousands, with the token's name.",
+        "where": "client-plugin/src/show.rs:696"
+      },
+      "figure": {
+        "origin": "derived",
+        "from": "The amount grouped in thousands, with a sign from the effect.",
+        "where": "client-plugin/src/show.rs:697"
+      },
+      "sign": {
+        "origin": "derived",
+        "from": "A sign chosen from the effect.",
+        "where": "client-plugin/src/show.rs:698"
+      },
+      "effect": {
+        "origin": "derived",
+        "from": "A word chosen from the effect on the user's own balance.",
+        "where": "client-plugin/src/show.rs:699"
+      },
+      "kind": {
+        "origin": "derived",
+        "from": "The entry's kind word (see Activity).",
+        "where": "client-plugin/src/show.rs:700"
+      },
+      "token_id": {
+        "origin": "stored",
+        "from": "The token number of the history entry.",
+        "where": "client-plugin/src/show.rs:701"
+      },
+      "token_name": {
+        "origin": "derived",
+        "from": "The token's label, or Token # and its number.",
+        "where": "client-plugin/src/show.rs:702"
+      },
+      "time": {
+        "origin": "stored",
+        "from": "The time of the entry's block, as the query service gives it.",
+        "where": "client-plugin/src/show.rs:703"
+      },
+      "day": {
+        "origin": "derived",
+        "from": "The part of the block time before the T.",
+        "where": "client-plugin/src/show.rs:704"
+      },
+      "clock": {
+        "origin": "derived",
+        "from": "The first 8 characters of the block time after the T.",
+        "where": "client-plugin/src/show.rs:705"
+      },
+      "activity": {
+        "origin": "derived",
+        "from": "The entry itself (see Activity).",
+        "where": "client-plugin/src/show.rs:706"
+      }
+    },
+    "Liveness": {
+      "state": {
+        "origin": "local",
+        "from": "Chosen from the plugin's sync status and how long ago it last heard from the node.",
+        "where": "client-plugin/src/show.rs:827"
+      },
+      "label": {
+        "origin": "local",
+        "from": "A fixed word for the state.",
+        "where": "client-plugin/src/show.rs:828"
+      },
+      "title": {
+        "origin": "local",
+        "from": "A fixed sentence for the state.",
+        "where": "client-plugin/src/show.rs:829"
+      },
+      "text": {
+        "origin": "local",
+        "from": "A line built from the state, the blocks, the reason and when news last came.",
+        "where": "client-plugin/src/show.rs:830"
+      },
+      "head": {
+        "origin": "local",
+        "from": "The highest block the plugin's subscription has brought.",
+        "where": "client-plugin/src/show.rs:831"
+      },
+      "block": {
+        "origin": "local",
+        "from": "The block the plugin's tables are current as of.",
+        "where": "client-plugin/src/show.rs:832"
+      },
+      "heard": {
+        "origin": "local",
+        "from": "The device's clock time when news last came, as HH:MM:SS.",
+        "where": "client-plugin/src/show.rs:833"
+      },
+      "quiet_ms": {
+        "origin": "local",
+        "from": "Milliseconds since news last came, by the device's clock.",
+        "where": "client-plugin/src/show.rs:834"
+      },
+      "stall_ms": {
+        "origin": "local",
+        "from": "A constant of the plugin: 5000.",
+        "where": "client-plugin/src/show.rs:835"
+      }
+    },
+    "Typed": {
+      "amount": {
+        "origin": "derived",
+        "from": "The caller's text rewritten with the token's places.",
+        "where": "client-plugin/src/show.rs:337"
+      },
+      "text": {
+        "origin": "derived",
+        "from": "That amount grouped in thousands.",
+        "where": "client-plugin/src/show.rs:335"
+      },
+      "units": {
+        "origin": "derived",
+        "from": "The amount in the token's smallest unit, as digits; empty when no token was named.",
+        "where": "client-plugin/src/show.rs:338"
+      },
+      "zero": {
+        "origin": "derived",
+        "from": "True when the amount is zero.",
+        "where": "client-plugin/src/show.rs:336"
+      },
+      "problem": {
+        "origin": "derived",
+        "from": "A sentence saying why the caller's text is not an amount; else empty.",
+        "where": "client-plugin/src/show.rs:342"
+      }
+    },
+    "Linked": {
+      "what": {
+        "origin": "local",
+        "from": "Which page or request the caller's route names.",
+        "where": "client-plugin/src/show.rs:1560"
+      },
+      "draft": {
+        "origin": "local",
+        "from": "A draft filled from the query text of the caller's link.",
+        "where": "client-plugin/src/show.rs:1561"
+      },
+      "problem": {
+        "origin": "derived",
+        "from": "A sentence saying what the link lacks; else empty.",
+        "where": "client-plugin/src/show.rs:1527"
+      },
+      "user": {
+        "origin": "local",
+        "from": "The account the link's query names.",
+        "where": "client-plugin/src/show.rs:1706"
+      },
+      "back": {
+        "origin": "local",
+        "from": "The return address the link gave, kept when it is on the asking app's own site.",
+        "where": "client-plugin/src/show.rs:1582"
+      },
+      "back_refused": {
+        "origin": "derived",
+        "from": "True when the link's return address is not on the asking app's site.",
+        "where": "client-plugin/src/show.rs:1582"
+      },
+      "back_note": {
+        "origin": "derived",
+        "from": "A sentence saying where the person goes afterwards.",
+        "where": "client-plugin/src/show.rs:1736"
+      },
+      "user_note": {
+        "origin": "derived",
+        "from": "A sentence written when the link names an account other than the one signed in.",
+        "where": "client-plugin/src/show.rs:1764"
+      },
+      "names": {
+        "origin": "derived",
+        "from": "The accounts the plugin wrote into the notes.",
+        "where": "client-plugin/src/show.rs:1743"
+      }
+    },
+    "Card": {
+      "title": {
+        "origin": "local",
+        "from": "The fixed text \"Wallet\".",
+        "where": "client-plugin/src/plugin.rs:2037"
+      },
+      "lines": {
+        "origin": "derived",
+        "from": "One line for each of the first two balances the plugin holds (amount as decimal text and the token's label), then \"and more\" where there are more; or a fixed line where nobody is signed in or nothing is held.",
+        "where": "client-plugin/src/plugin.rs:2048"
+      },
+      "notice": {
+        "origin": "derived",
+        "from": "A sentence made from the plugin's count of transfers waiting for the user; empty where none waits.",
+        "where": "client-plugin/src/plugin.rs:2062"
+      }
+    }
+  },
+  "methods": {
+    "login": {
+      "class": "write",
+      "why": "Starts the task that subscribes to the token service and keeps the plugin's tables current.",
+      "caller": "Only the host (the broker): the sender must be the host (client-plugin/src/plugin.rs:2013).",
+      "where": "client-plugin/src/plugin.rs:2009"
+    },
+    "summary": {
+      "class": "read",
+      "why": "Waits for the first answer and returns counts from the plugin's own state.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2022"
+    },
+    "card": {
+      "class": "read",
+      "why": "Returns a card built from the plugin's balance table and summary.",
+      "caller": "The landing page's plugin (www) or the wallet's own view (card::for_this_caller, client-plugin/src/plugin.rs:2033).",
+      "where": "client-plugin/src/plugin.rs:2029"
+    },
+    "balances": {
+      "class": "read",
+      "why": "Returns rows from the local balance table; later pages are one query of the node.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2067"
+    },
+    "waiting": {
+      "class": "read",
+      "why": "Returns rows from the local waiting table; later pages are one query of the node.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2116"
+    },
+    "held_for_me": {
+      "class": "read",
+      "why": "Returns rows from the local held table; later pages are one query of the node.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2152"
+    },
+    "token": {
+      "class": "read",
+      "why": "Returns the token from the local table, else from one query of the node.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2184"
+    },
+    "token_stats": {
+      "class": "read",
+      "why": "One query of the query service, amounts written with the token's precision.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2193"
+    },
+    "find_token": {
+      "class": "read",
+      "why": "Looks the token up by number, symbol or issuer's name with queries of the node.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2209"
+    },
+    "pql": {
+      "class": "read",
+      "why": "Answers a compiled query from what the plugin holds, else from the node; it only caches token details in memory.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2188"
+    },
+    "issued_tokens": {
+      "class": "read",
+      "why": "Returns rows from the local table of tokens the user issues; later pages are a query.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2243"
+    },
+    "acceptance_state": {
+      "class": "read",
+      "why": "One query of the node for the user's row, the issuer's record and the token.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:2256"
+    },
+    "history": {
+      "class": "read",
+      "why": "One read of the query service's history for the signed-in user.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2270"
+    },
+    "permissions": {
+      "class": "read",
+      "why": "Returns rows from the local table of standing permissions.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2809"
+    },
+    "requests": {
+      "class": "read",
+      "why": "Returns rows from the plugin's local table of its own commands.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2888"
+    },
+    "symbols": {
+      "class": "read",
+      "why": "Asks the symbol app's plugin for the user's free symbols.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2852"
+    },
+    "symbol_price": {
+      "class": "read",
+      "why": "Asks the symbol app's plugin for a quote and writes the price with the token's precision.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2863"
+    },
+    "profile_of": {
+      "class": "read",
+      "why": "Asks the profiles app's plugin for the account's profile.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2837"
+    },
+    "home": {
+      "class": "read",
+      "why": "Builds the home page's words from what the plugin holds.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2389"
+    },
+    "accounts": {
+      "class": "read",
+      "why": "Builds account rows from what the plugin holds.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2439"
+    },
+    "groups": {
+      "class": "read",
+      "why": "Queries the node for the token's addresses and builds the three groups.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:2445"
+    },
+    "figures": {
+      "class": "read",
+      "why": "Sums the rows the plugin holds, by token.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2567"
+    },
+    "waiting_rows": {
+      "class": "read",
+      "why": "Returns the waiting transfers with display words and actions.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2618"
+    },
+    "activity": {
+      "class": "read",
+      "why": "Reads the history and builds a display row for each entry.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2334"
+    },
+    "token_history": {
+      "class": "read",
+      "why": "One read of the query service's whole history of a token.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2274"
+    },
+    "address_history": {
+      "class": "read",
+      "why": "One read of the query service's history of one address.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2279"
+    },
+    "address_at": {
+      "class": "read",
+      "why": "One query of the node for the row at an address.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2292"
+    },
+    "holders": {
+      "class": "read",
+      "why": "One query of the node for a page of the token's holders.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:2309"
+    },
+    "holder": {
+      "class": "read",
+      "why": "One query of the node for what the issuer recorded for an account.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2328"
+    },
+    "form": {
+      "class": "read",
+      "why": "Form builder: reads what the plugin holds, and for some forms the node or the symbol plugin; changes nothing.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2651"
+    },
+    "place": {
+      "class": "write",
+      "why": "Checks the draft with the form and then runs the command it names, which sends a transaction or changes a local setting.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:2665"
+    },
+    "amount_typed": {
+      "class": "read",
+      "why": "Pure calculation on the caller's text with the token's precision.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2782"
+    },
+    "link": {
+      "class": "read",
+      "why": "Pure calculation: reads the caller's route and query into a draft.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2790"
+    },
+    "link_to": {
+      "class": "read",
+      "why": "Pure calculation: builds a link from a draft.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2797"
+    },
+    "link_back": {
+      "class": "read",
+      "why": "Pure calculation: builds a return link.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2801"
+    },
+    "liveness": {
+      "class": "read",
+      "why": "Returns the plugin's sync status in words.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:2805"
+    },
+    "send": {
+      "class": "write",
+      "why": "Builds and submits a transfer transaction from the user's balance.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:2897"
+    },
+    "accept": {
+      "class": "write",
+      "why": "Submits a transfer of the waiting row into the user's balance, with accept first if needed.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246). Checked in settle (:1327).",
+      "where": "client-plugin/src/plugin.rs:2940"
+    },
+    "decline": {
+      "class": "write",
+      "why": "Submits a transfer of the waiting row back to its sender.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246). Checked in settle (:1327).",
+      "where": "client-plugin/src/plugin.rs:3023"
+    },
+    "cancel": {
+      "class": "write",
+      "why": "Submits a transfer of the user's waiting row back into the user's balance.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246). Checked in settle (:1327).",
+      "where": "client-plugin/src/plugin.rs:3044"
+    },
+    "accept_all": {
+      "class": "write",
+      "why": "Submits one transaction of transfers for every claimable waiting row and marks them settling.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:2968"
+    },
+    "accept_all_form": {
+      "class": "read",
+      "why": "Form builder for accept_all; changes nothing.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257). Checked in form (:2652).",
+      "where": "client-plugin/src/plugin.rs:2657"
+    },
+    "withdraw": {
+      "class": "write",
+      "why": "Builds and submits a transfer from a custodian's holding to the user's balance.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3064"
+    },
+    "deposit": {
+      "class": "write",
+      "why": "Builds and submits a transfer from the user's balance to a custodian's holding.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3116"
+    },
+    "deposit_for": {
+      "class": "write",
+      "why": "Builds and submits a transfer to a custodian's holding for another account.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3738"
+    },
+    "burn": {
+      "class": "write",
+      "why": "Builds and submits a burn transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3677"
+    },
+    "set_token_state": {
+      "class": "write",
+      "why": "Builds and submits a setState transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3708"
+    },
+    "accept_token": {
+      "class": "write",
+      "why": "Builds and submits an accept transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3693"
+    },
+    "create": {
+      "class": "write",
+      "why": "Builds and submits a create transaction (through create_with).",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246). Checked in create_with (:3799).",
+      "where": "client-plugin/src/plugin.rs:3789"
+    },
+    "create_with": {
+      "class": "write",
+      "why": "Builds and submits a create or createWith transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3793"
+    },
+    "create_named": {
+      "class": "write",
+      "why": "Builds and submits a createNamed transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3840"
+    },
+    "set_issuer_name": {
+      "class": "write",
+      "why": "Builds and submits a setName transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3898"
+    },
+    "create_proxied": {
+      "class": "write",
+      "why": "Builds and submits a createWith transaction with issuer routing.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3914"
+    },
+    "set_holder": {
+      "class": "write",
+      "why": "Builds and submits a setHolder transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4077"
+    },
+    "mint": {
+      "class": "write",
+      "why": "Builds and submits a mint transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4112"
+    },
+    "take": {
+      "class": "write",
+      "why": "Builds and submits a transfer out of another address by the issuer's right.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4135"
+    },
+    "freeze": {
+      "class": "write",
+      "why": "Builds and submits a freeze transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4190"
+    },
+    "set_proxies": {
+      "class": "write",
+      "why": "Builds and submits a setProxies transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4001"
+    },
+    "give_up_proxy": {
+      "class": "write",
+      "why": "Builds and submits a giveUpProxy transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4026"
+    },
+    "cancel_token": {
+      "class": "write",
+      "why": "Builds and submits a cancel transaction for the token.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4051"
+    },
+    "sweep": {
+      "class": "write",
+      "why": "Builds and submits a sweep transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3957"
+    },
+    "set_flag": {
+      "class": "write",
+      "why": "Builds and submits a setTokenConf, setProxies or giveUpProxy transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4233"
+    },
+    "set_icon": {
+      "class": "write",
+      "why": "One transaction: the sites plugin stores the image, setIcon is added, the sites plugin removes the copy.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4292"
+    },
+    "remove_icon": {
+      "class": "write",
+      "why": "Builds and submits a removeIcon transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4334"
+    },
+    "buy_symbol": {
+      "class": "write",
+      "why": "One transaction: a payment into the symbol service's escrow, then the symbol plugin's buy_for.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4348"
+    },
+    "name_token": {
+      "class": "write",
+      "why": "One transaction built by the symbol plugin's assign.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4420"
+    },
+    "unname_token": {
+      "class": "write",
+      "why": "One transaction built by the symbol plugin's unassign.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4444"
+    },
+    "sub_accounts": {
+      "class": "read",
+      "why": "Returns the user's sub-accounts from the local held table; later pages are a query.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3179"
+    },
+    "sub_accounts_of": {
+      "class": "read",
+      "why": "One read of the node for the user's sub-accounts of a token.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:3260"
+    },
+    "create_sub_account": {
+      "class": "write",
+      "why": "Submits setOffer and a transfer in one transaction, then records the name on this device.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3314"
+    },
+    "sub_deposit": {
+      "class": "write",
+      "why": "Builds and submits a transfer from the balance into a sub-account.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3377"
+    },
+    "sub_withdraw": {
+      "class": "write",
+      "why": "Builds and submits a transfer from a sub-account into the balance.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3402"
+    },
+    "sub_move": {
+      "class": "write",
+      "why": "Builds and submits a transfer between two sub-accounts.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3427"
+    },
+    "name_sub_account": {
+      "class": "write",
+      "why": "Looks the sub-account up and may record its name on this device; sends nothing.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3469"
+    },
+    "set_offer": {
+      "class": "write",
+      "why": "Builds and submits a setOffer transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3493"
+    },
+    "transfer": {
+      "class": "write",
+      "why": "Builds and submits a transfer between two addresses.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3518"
+    },
+    "set_order": {
+      "class": "write",
+      "why": "Builds and submits a setOrder transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3568"
+    },
+    "set_up_escrow": {
+      "class": "write",
+      "why": "Submits one or two setOrder actions in one transaction.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3599"
+    },
+    "custody": {
+      "class": "read",
+      "why": "One read of the node for a custodian's offer and the user's row there.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:3651"
+    },
+    "watch": {
+      "class": "write",
+      "why": "Adds or removes the token in the device's watch list and republishes the tables.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:4464"
+    },
+    "allow": {
+      "class": "write",
+      "why": "Writes a standing permission to the device's table and vouches for the app with the host.",
+      "caller": "Only the wallet's own pages, with somebody signed in (own_view_only, client-plugin/src/plugin.rs:257; signed_in, :246).",
+      "where": "client-plugin/src/plugin.rs:4472"
+    },
+    "revoke": {
+      "class": "write",
+      "why": "Erases the standing permission from the device's table.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:4485"
+    },
+    "payment_permissions": {
+      "class": "read",
+      "why": "Returns rows from the local table of payment permissions.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:4949"
+    },
+    "revoke_payment": {
+      "class": "write",
+      "why": "Erases a payment permission from the device's table.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:4978"
+    },
+    "decisions": {
+      "class": "write",
+      "why": "Returns the requests kept on this device; side effect: marks a waiting request past its time as expired.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:4835"
+    },
+    "request": {
+      "class": "write",
+      "why": "Returns one request; side effect: erases a payment request past its time, or marks a request expired.",
+      "caller": "Only a view of the wallet itself, and only for a request asked of the signed-in user (own_view, client-plugin/src/plugin.rs:750; found, :769).",
+      "where": "client-plugin/src/plugin.rs:4853"
+    },
+    "decide": {
+      "class": "write",
+      "why": "Records the person's decision on this device; may write a read grant or a standing permission.",
+      "caller": "Only a view of the wallet itself, and only for a request asked of the signed-in user (own_view, client-plugin/src/plugin.rs:750; found, :769).",
+      "where": "client-plugin/src/plugin.rs:4857"
+    },
+    "decide_standing": {
+      "class": "write",
+      "why": "Writes a standing permission with the given limits and records the request as allowed.",
+      "caller": "Only a view of the wallet itself, and only for a request asked of the signed-in user (own_view, client-plugin/src/plugin.rs:750; found, :769).",
+      "where": "client-plugin/src/plugin.rs:4891"
+    },
+    "cancel_request": {
+      "class": "write",
+      "why": "Marks the caller's own waiting request as overtaken on this device.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434). The request must be the caller's own (:5211).",
+      "where": "client-plugin/src/plugin.rs:5206"
+    },
+    "readers": {
+      "class": "read",
+      "why": "Returns the signed-in user's rows from the local table of read grants.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:5243"
+    },
+    "forget_reader": {
+      "class": "write",
+      "why": "Erases a read grant from the device's table.",
+      "caller": "Only the wallet's own pages: the request's origin must be the tokens app (own_view_only, client-plugin/src/plugin.rs:257).",
+      "where": "client-plugin/src/plugin.rs:5255"
+    },
+    "request_read": {
+      "class": "write",
+      "why": "Returns the recorded answer, or records a request and asks the person in the wallet.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434). It must also be the app the page is in (:4505).",
+      "where": "client-plugin/src/plugin.rs:4501"
+    },
+    "acceptance": {
+      "class": "read",
+      "why": "One query of the node for whether the user has accepted the token.",
+      "caller": "Another app's plugin that the signed-in user let read balances on this device (readers_app, client-plugin/src/plugin.rs:1422).",
+      "where": "client-plugin/src/plugin.rs:4533"
+    },
+    "acceptances": {
+      "class": "read",
+      "why": "Returns the accepted tokens from the local balance table.",
+      "caller": "Another app's plugin that the signed-in user let read balances on this device (readers_app, client-plugin/src/plugin.rs:1422).",
+      "where": "client-plugin/src/plugin.rs:4538"
+    },
+    "balances_of_user": {
+      "class": "read",
+      "why": "Returns balances from the local balance table.",
+      "caller": "Another app's plugin that the signed-in user let read balances on this device (readers_app, client-plugin/src/plugin.rs:1422).",
+      "where": "client-plugin/src/plugin.rs:4653"
+    },
+    "issued_by_user": {
+      "class": "read",
+      "why": "Returns rows from the local table of tokens the user issues.",
+      "caller": "Another app's plugin that the signed-in user let read balances on this device (readers_app, client-plugin/src/plugin.rs:1422).",
+      "where": "client-plugin/src/plugin.rs:2251"
+    },
+    "balance_of_user": {
+      "class": "read",
+      "why": "Returns one balance from the local table, else from one query of the node.",
+      "caller": "Another app's plugin that the signed-in user let read balances on this device (readers_app, client-plugin/src/plugin.rs:1422).",
+      "where": "client-plugin/src/plugin.rs:4560"
+    },
+    "sources_of_user": {
+      "class": "read",
+      "why": "Lists the balance and the holdings the user can pay from, from local tables.",
+      "caller": "Another app's plugin that the signed-in user let read balances on this device (readers_app, client-plugin/src/plugin.rs:1422).",
+      "where": "client-plugin/src/plugin.rs:4581"
+    },
+    "pay": {
+      "class": "write",
+      "why": "Counts the payment against the standing permission on this device and submits a transfer to the app.",
+      "caller": "Another app's plugin that is the app the page is in, for the user it expects, with a standing permission (client-plugin/src/plugin.rs:4681-4690).",
+      "where": "client-plugin/src/plugin.rs:4673"
+    },
+    "my_permission": {
+      "class": "read",
+      "why": "Returns the caller's own standing permission from the local table.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434).",
+      "where": "client-plugin/src/plugin.rs:4735"
+    },
+    "give_up": {
+      "class": "write",
+      "why": "Erases the caller's own standing permissions for the token from the device's tables.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434).",
+      "where": "client-plugin/src/plugin.rs:4748"
+    },
+    "request_permission": {
+      "class": "write",
+      "why": "Returns a recorded decision and erases it, or records a request and asks the person.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434). It must also be the app the page is in (:4782).",
+      "where": "client-plugin/src/plugin.rs:4772"
+    },
+    "request_payment": {
+      "class": "write",
+      "why": "Adds the transfer to the caller's transaction when allowed; else records a request and asks the person.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434). Further limits on source and destination (:5017-5047).",
+      "where": "client-plugin/src/plugin.rs:4987"
+    },
+    "to_units": {
+      "class": "read",
+      "why": "Pure calculation with the token's precision.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:5262"
+    },
+    "to_decimal": {
+      "class": "read",
+      "why": "Pure calculation with the token's precision.",
+      "caller": "Any caller: the method checks none.",
+      "where": "client-plugin/src/plugin.rs:5266"
+    },
+    "accept_into": {
+      "class": "write",
+      "why": "Adds an accept action to the caller's transaction when allowed; else records a request and asks the person.",
+      "caller": "Another app's plugin only, not a page, the host or the wallet (calling_app, client-plugin/src/plugin.rs:434).",
+      "where": "client-plugin/src/plugin.rs:5343"
+    },
+    "refuel": {
+      "class": "write",
+      "why": "Adds a transfer into the user's fuel holding to the caller's transaction.",
+      "caller": "Only the resource app's plugin, vserver (client-plugin/src/plugin.rs:5280-5281).",
+      "where": "client-plugin/src/plugin.rs:5273"
+    },
+    "first_fuel": {
+      "class": "read",
+      "why": "One query of the node for the user's first fuel.",
+      "caller": "Only the resource app's plugin, vserver (client-plugin/src/plugin.rs:5330-5331).",
+      "where": "client-plugin/src/plugin.rs:5329"
+    }
+  },
+  "calls": [
+    {
+      "app": "profiles",
+      "method": "profile",
+      "where": "client-plugin/src/plugin.rs:2842",
+      "why": "Reads an account's display name and picture for profile_of."
+    },
+    {
+      "app": "symbol",
+      "method": "free_symbols",
+      "where": "client-plugin/src/plugin.rs:2854",
+      "why": "Lists the symbols the user holds that are on no token, for symbols."
+    },
+    {
+      "app": "symbol",
+      "method": "quote",
+      "where": "client-plugin/src/plugin.rs:2864",
+      "why": "Reads a symbol's price and availability for symbol_price."
+    },
+    {
+      "app": "symbol",
+      "method": "quote",
+      "where": "client-plugin/src/plugin.rs:4352",
+      "why": "Checks the price against the most the user allowed before buy_symbol pays."
+    },
+    {
+      "app": "symbol",
+      "method": "buy_for",
+      "where": "client-plugin/src/plugin.rs:4411",
+      "why": "Adds the purchase of the symbol to the same transaction as the payment in buy_symbol."
+    },
+    {
+      "app": "symbol",
+      "method": "assign",
+      "where": "client-plugin/src/plugin.rs:4436",
+      "why": "Puts a symbol on a token in name_token."
+    },
+    {
+      "app": "symbol",
+      "method": "unassign",
+      "where": "client-plugin/src/plugin.rs:4456",
+      "why": "Takes the symbol off a token in unname_token."
+    },
+    {
+      "app": "sites",
+      "method": "store",
+      "where": "client-plugin/src/plugin.rs:4322",
+      "why": "Stores the icon's image on the user's site so setIcon can take it, in set_icon."
+    },
+    {
+      "app": "sites",
+      "method": "remove",
+      "where": "client-plugin/src/plugin.rs:4326",
+      "why": "Removes the user's copy of the icon in the same transaction, in set_icon."
+    },
+    {
+      "app": "sites",
+      "method": "upload",
+      "where": "plugin/src/plugin.rs:1073",
+      "why": "Legacy plugin: stores the icon's image before setIcon."
+    },
+    {
+      "app": "sites",
+      "method": "remove",
+      "where": "plugin/src/plugin.rs:1075",
+      "why": "Legacy plugin: removes the user's copy of the icon."
+    },
+    {
+      "app": "accounts",
+      "method": "get_current_user",
+      "where": "plugin/src/plugin.rs:62",
+      "why": "Legacy plugin: asks the host's accounts plugin who is signed in (also at lines 67, 266, 278, 1523)."
+    }
+  ],
+  "contacts": "Tokens calls no Contacts plugin today: the only matches for \"contacts\" under packages/user/Tokens are a CSS selector (ui/src/wallet.css:80) and its test (ui/src/lib/quiet.test.ts:53); packages/user/Contacts mentions tokens only in ui/MOCK.md:264 and test/contacts_clpsi_test.py:52, neither a call."
+}

@@ -62,8 +62,29 @@ pub struct EmittedEvent {
     pub event: Vec<u8>,
 }
 
-fn one_second() -> psibase::MicroSeconds {
-    psibase::MicroSeconds::from_ticks(1_000_000)
+/// A block's time in microseconds since 1970 (what clocks, logs and the
+/// UI's block event count in).
+pub fn block_micros(time: BlockTime) -> i64 {
+    i64::from(time.ticks()) * 1_000_000
+}
+
+/// The refusal of a block's time that 32 bits of seconds cannot hold
+/// (gofractally/psibase#2581).
+pub const BLOCK_TIME_RANGE: &str = "a block's time must be within 1970 to 2106";
+
+/// The second after `time`: the time of the next block when none is
+/// given, and what the status row says of the block after the head.
+fn second_after(time: BlockTime) -> Result<BlockTime> {
+    match time.ticks().checked_add(1) {
+        Some(next) => Ok(BlockTime::from_ticks(next)),
+        None => Err(Error::msg(BLOCK_TIME_RANGE)),
+    }
+}
+
+/// A block's time is at most 2^32 - 2: the status row a block leaves
+/// names the second after it, on every node.
+fn check_block_time(time: BlockTime) -> Result<()> {
+    check(time.ticks() < u32::MAX, BLOCK_TIME_RANGE)
 }
 
 /// A `StatusRow` as the C++ default-constructs it.
@@ -106,18 +127,6 @@ enum DeltaAttest {
 }
 
 /// C++ `singleProducer(status, producer)`.
-/// The time of a block is a whole number of seconds
-/// (gofractally/psibase#2580): with "later than its parent's" that is at
-/// most one block a second, so the seconds of a block's time are its
-/// own, and `getSequence` numbers by them. For a block made here and a
-/// block received alike, the first block too.
-fn check_whole_seconds(time: BlockTime) -> Result<()> {
-    check(
-        time.ticks().rem_euclid(1_000_000) == 0,
-        "a block's time must be a whole number of seconds",
-    )
-}
-
 impl BlockContext {
     /// Marks every verify service, of the state and of the consensus, as
     /// one this block touched, so that `update_auth_services` compares the
@@ -609,9 +618,20 @@ impl BlockContext {
     }
 
     fn status(&self) -> Result<Option<StatusRow>> {
-        Ok(self
+        // A database of a node from before a change of the row's form
+        // (the last: a block's time in 32 bits, gofractally/psibase#2581)
+        // is not read and not converted: the node says so and stops.
+        match self
             .db
-            .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
+            .kv_get_raw(StatusRow::DB, &psio::to_key(&nt::status_key()))?
+        {
+            None => Ok(None),
+            Some(bytes) => psio::from_pssz(&bytes).map(Some).map_err(|e| {
+                Error::msg(format!(
+                    "the status row of this database cannot be read ({e}): it was not written by a node of this version"
+                ))
+            }),
+        }
     }
 
     // TODO (C++): (or elsewhere) graceful shutdown when db size hits threshold
@@ -636,17 +656,19 @@ impl BlockContext {
             current.header.blockNum = head.header.blockNum + 1;
             if let Some(time) = time {
                 check(time > head.header.time, "block is in the past")?;
-                check_whole_seconds(time)?;
+                check_block_time(time)?;
                 current.header.time = time;
             } else {
-                current.header.time = head.header.time + one_second();
+                let time = second_after(head.header.time)?;
+                check_block_time(time)?;
+                current.header.time = time;
             }
         } else {
             self.is_genesis_block.set(true);
             self.need_genesis_action.set(true);
             current.header.blockNum = 2;
             if let Some(time) = time {
-                check_whole_seconds(time)?;
+                check_block_time(time)?;
                 current.header.time = time;
             }
         }
@@ -831,7 +853,7 @@ impl BlockContext {
         }
         let transaction = psibase::Transaction {
             tapos: Tapos {
-                expiration: (header.time + one_second()).ceil::<psio::time::Seconds>(),
+                expiration: psibase::TimePointSec::from_ticks(i64::from(header.time.ticks()) + 1),
                 ..Default::default()
             },
             actions: vec![Action {
@@ -1372,7 +1394,7 @@ impl BlockContext {
         // block.
         status.current.previous = block_id;
         status.current.blockNum = head.header.blockNum + 1;
-        status.current.time = head.header.time + one_second();
+        status.current.time = second_after(head.header.time)?;
         status.head = Some(head);
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;

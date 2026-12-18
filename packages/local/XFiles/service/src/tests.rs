@@ -153,7 +153,7 @@ fn now_ms(chain: &Chain) -> u64 {
         .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
         .unwrap()
         .unwrap();
-    (status.current.time.ticks() / 1000) as u64
+    u64::from(status.current.time.ticks()) * 1000
 }
 
 /// A chain with the host registered at psibase.io and this node configured as it, by an administrator who
@@ -173,7 +173,7 @@ fn set_up(chain: &mut Chain) -> Vault {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    chain.start_block_at(TimePointUSec::from_ticks(wall * 1_000_000));
+    chain.start_block_at(psibase::BlockTime::from_ticks(u32::try_from(wall).unwrap()));
     for who in [HOSTA, HOSTB, ALICE, BOB, CAROL] {
         chain.new_account(who).unwrap();
     }
@@ -4139,8 +4139,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
             5_000_000.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()
         .unwrap();
@@ -4164,8 +4164,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
             paid.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()
         .unwrap();
@@ -4269,8 +4269,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
                 amount.into(),
                 "".into(),
                 vec![],
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             )
             .get()
             .unwrap();

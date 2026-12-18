@@ -13,7 +13,7 @@ describe("the page's words", () => {
         expect(diskText(100)).toBe("0.000100 MB");
     });
     it("reads a figure the plugin wrote", () => {
-        expect(num("1,076.7300 PSI")).toBe(1076.73);
+        expect(num("1,076.7300 psi")).toBe(1076.73);
         expect(num("16.8200")).toBe(16.82);
         expect(num("")).toBe(0);
     });

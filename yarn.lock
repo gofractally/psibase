@@ -2413,6 +2413,19 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/page-queries-example-ui@workspace:tools/page-queries-example/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/page-queries-example-ui@workspace:tools/page-queries-example/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    eslint: "npm:^9.15.0"
+    psio: "workspace:*"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/permissions-ui@workspace:packages/user/Permissions/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/permissions-ui@workspace:packages/user/Permissions/ui"
@@ -11519,6 +11532,12 @@ __metadata:
   checksum: 10c0/ed01729fd4d094eab619cd7e17ce3698b3413b31eb102c4904f9875e677cd207392795d5b4adee9cec359dfd31c44d5ad7595a3a3ad51c40250e141512281c58
   languageName: node
   linkType: hard
+
+"psio@workspace:*, psio@workspace:packages/psio-pql-runtime":
+  version: 0.0.0-use.local
+  resolution: "psio@workspace:packages/psio-pql-runtime"
+  languageName: unknown
+  linkType: soft
 
 "pump@npm:^3.0.0":
   version: 3.0.4

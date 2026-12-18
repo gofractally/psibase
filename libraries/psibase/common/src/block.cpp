@@ -7,8 +7,12 @@ namespace psibase
 {
    namespace
    {
-      // The members before newConsensus
-      constexpr std::size_t headerFixedMembers = 156;
+      // The members before newConsensus: previous, blockNum, time,
+      // producer, term, commitNum and three hashes. (152 since a block's
+      // time is 4 bytes, issue 2581; 156 before.)
+      constexpr std::size_t headerFixedMembers = 152;
+      static_assert(headerFixedMembers ==
+                    32 + 4 + sizeof(BlockTime::rep) + 8 + 4 + 4 + 32 + 32 + 32);
       // newConsensus is place 0, authCode place 1, previousDelta place 2,
       // deltaSet place 3
       constexpr std::size_t authCodePlace = 1;

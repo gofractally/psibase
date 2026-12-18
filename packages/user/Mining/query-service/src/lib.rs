@@ -19,6 +19,16 @@ mod service {
 
     const MINING: AccountNumber = mining::SERVICE;
 
+    /// What a token is called, by the token service's rule (its query
+    /// type `Token.label`): `psibase::services::token_types::label`.
+    /// Empty: no such token.
+    fn token_label(token: u32) -> String {
+        let Some(issuer) = Tokens::call().getToken(token).map(|row| row.issuer) else {
+            return String::new();
+        };
+        psibase::services::tokens::label_of(token, issuer)
+    }
+
     fn state(rows: &Rows) -> Option<State> {
         rows.state.get_index_pk().get(&())
     }
@@ -37,10 +47,12 @@ mod service {
         first_window: u32,
         keep: u32,
         /// Of the token service, about that token: how many of an
-        /// amount's digits are after the point, and the name its issuer
-        /// gave it (empty: none). Shown; nothing is decided by them.
+        /// amount's digits are after the point, and what it is called
+        /// (the token service's `label`: "alice.GOLD"; "alice.#7" while
+        /// its issuer has not named it; empty: no such token). Shown;
+        /// nothing is decided by them.
         precision: u8,
-        token_name: String,
+        token_label: String,
         /// WHAT THE POT IS PAID FROM: the service's own balance of that
         /// token now, LESS what accounts have earned and not claimed
         /// (`owed`); decimal text in its smallest units. Windows are
@@ -62,7 +74,7 @@ mod service {
         amount: String,
         /// Of the token service, about that token (as `rules`').
         precision: u8,
-        token_name: String,
+        token_label: String,
     }
 
     /// WHAT TO COMMIT TO NOW: the newest block the service has noted
@@ -174,9 +186,7 @@ mod service {
                 first_window: s.first,
                 keep: s.keep,
                 precision: Tokens::call().getToken(s.token).map_or(0, |t| t.precision),
-                token_name: Tokens::call()
-                    .getName(s.token)
-                    .map_or(String::new(), |n| n.name),
+                token_label: token_label(s.token),
                 holds: if s.token == 0 {
                     "0".to_string()
                 } else {
@@ -204,16 +214,14 @@ mod service {
                     precision: Tokens::call()
                         .getToken(row.token)
                         .map_or(0, |t| t.precision),
-                    token_name: Tokens::call()
-                        .getName(row.token)
-                        .map_or(String::new(), |n| n.name),
+                    token_label: token_label(row.token),
                 },
                 None => Earned {
                     account,
                     token: 0,
                     amount: "0".to_string(),
                     precision: 0,
-                    token_name: String::new(),
+                    token_label: String::new(),
                 },
             }
         }

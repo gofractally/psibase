@@ -2,6 +2,7 @@
 
 #include <psibase/ExecutionContext.hpp>
 #include <psibase/db.hpp>
+#include <psibase/nativeTables.hpp>
 
 namespace psibase
 {
@@ -58,6 +59,21 @@ namespace psibase
       std::shared_ptr<IndexPartition> indexPartition;
 
    };  // SystemContext
+
+   /// The status row of a database's head as a node reads it when it opens
+   /// the database: the first row it reads. A row that cannot be read was
+   /// not written by a node of this version (a block's time was 8 bytes
+   /// before gofractally/psibase#2581, and every row that holds a header
+   /// changed with it). The node refuses the database and says so:
+   ///   the status row of this database cannot be read (<the reader's
+   ///   words>): it was not written by a node of this version
+   /// (the Rust node says the same). It is the one check there is of the
+   /// version of a database; nothing reads a database of another version.
+   /// `db` has a session.
+   std::optional<StatusRow> readStatusAtOpen(Database& db);
+   /// The same of a database that was just opened, before anything is
+   /// written to it.
+   void checkStatusAtOpen(SharedDatabase database);
 
    struct SharedStateImpl;
    struct SharedState

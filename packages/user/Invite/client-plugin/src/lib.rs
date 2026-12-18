@@ -463,7 +463,7 @@ impl ApiHandler for Plugin {
             let into = tokens_client_api::Address {
                 trustee: api::SERVICE.to_string(),
                 beneficiary: user.clone(),
-                kind: KIND_DEPOSIT,
+                kind: KIND_DEPOSIT.value(),
                 ..Default::default()
             };
             let asked = others::wallet::Proxy(Remote::new(WALLET).timeout(0))

@@ -71,9 +71,9 @@ interface types {
     record fuel-quote {
         /// A decimal amount of the billing token ("24.4150").
         amount: string,
-        /// The billing token's symbol as the symbol service has it ("psi");
-        /// empty if it has none.
-        symbol: string,
+        /// What the billing token is called: the tokens service's label of
+        /// it ("alice.GOLD").
+        label: string,
         /// Whether the signed-in user's balance covers it now.
         affordable: bool,
     }

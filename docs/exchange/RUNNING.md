@@ -72,10 +72,11 @@ when spending or withdrawing; unknown transaction outcomes are never retried.
 The financial service always derives the actor from `get_sender()`.
 
 BTC and USD are **local demonstration assets**, not externally redeemable
-bitcoin or dollars. BTC has eight decimals; USD has four. The legitimate
-native `symbol` service reserves and maps `btc` and `usd` to their actual
-token IDs. Display names come from those mappings, not caller-provided labels.
-After issuance and mapping, the tokens are made unrecallable and their
+bitcoin or dollars. BTC has eight decimals; USD has four. A token is called
+by its issuer's name of it: the label the Tokens service gives for the token's
+number (the issuer's account, then the name it gave the token). Display names
+come from that label, not from caller-provided text; there is no symbol
+service. After issuance and naming, the tokens are made unrecallable and their
 administration NFTs are burned. Their transferability can no longer be
 changed by an issuer.
 
@@ -220,7 +221,7 @@ producer account before setting that account's authentication.
 The platform-independent WASM libraries and baseline packages come from the
 official `v0.29.0-pre` SDK. Relevant services with newer interfaces are built
 from current source and overlaid before the first chain boot. This includes
-Accounts, Invite/RInvite, Tokens, NFT, Symbol, DiffAdjust, NameMarket,
+Accounts, Invite/RInvite, Tokens, NFT, DiffAdjust, NameMarket,
 VirtualServer and Credentials. The overlay also translates old package
 initialization arguments from `requireMatch` to the current account `mode`.
 The exchange package is copied into the overlay, freezing its chosen build.

@@ -16,13 +16,11 @@ world impl {
     import accounts:plugin/api;
     import tokens:plugin/queries;
     import packages:plugin/private-api;
-    import symbol:plugin/admin;
     include staged-tx:plugin/imports;
     export branding;
     export producers;
     export packaging;
     export settings;
-    export symbol;
     export virtual-server;
     export staged;
     export sites;

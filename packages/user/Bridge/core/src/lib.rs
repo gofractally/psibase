@@ -152,16 +152,27 @@ pub fn pool(bridge: Account) -> Addr {
     Addr::escrow(bridge, bridge, KIND_POOL)
 }
 
-/// The vault for one foreign chain: its tag is the first 16 bytes of the
+/// The vault for one foreign chain: its tag is the first 8 bytes of the
 /// chain's id.
 pub fn vault(bridge: Account, chain: &ChainId) -> Addr {
     Addr::tagged(bridge, bridge, KIND_VAULT, vault_tag(chain))
 }
 
-pub fn vault_tag(chain: &ChainId) -> u128 {
-    let mut first = [0u8; 16];
-    first.copy_from_slice(&chain[..16]);
-    u128::from_be_bytes(first)
+/// A vault's tag: the first 8 bytes of the chain's id, as a number (a
+/// tag is 64 bits, a chain id 256).
+///
+/// TWO CHAINS NEVER SHARE A VAULT, whatever their ids: the bridge keeps
+/// the chain each tag was first used for (`Chain::vault_chain`) and
+/// refuses a second chain under the same tag (`VaultTaken`). So what 64
+/// bits decide is only whether a chain can be SERVED here: two honest
+/// chains' ids share their first 8 bytes with odds of 1 in 2^64 for a
+/// pair; and whoever makes a chain can grind its id (about 2^64 tries
+/// for a chosen chain's tag) to have this bridge refuse one of the two,
+/// the later one. Never funds.
+pub fn vault_tag(chain: &ChainId) -> u64 {
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&chain[..8]);
+    u64::from_be_bytes(first)
 }
 
 /// A wrapped token's supply, as the invariant and the pages mean it: what
@@ -182,23 +193,73 @@ pub struct Wrapped {
 /// it carried: its name there and its issuer there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Heard {
-    pub name: [u8; 6],
+    /// The number of its name there ([`payload::Lock::name`]); 0: none.
+    pub name: u64,
     pub issuer: Account,
 }
 
-/// THE GROUP of a network's tokens here, from its confirmed name: THE
-/// FIRST WORD of it as the token ledger takes one (from its first
-/// letter, the run of `a`-`z` and `0`-`9`, at most 12). A network's name
-/// is an account's name there (eight characters or more), so a network
-/// that wants its tokens called `open` calls itself `open-network`.
-/// Empty: the name gives none.
-pub fn group_from(network: &str) -> String {
+/// The most characters a token's name has (the token ledger's rule).
+pub const NAME_MOST: usize = 18;
+
+/// THE NETWORK PART of the names of a network's tokens here, from its
+/// confirmed name: THE FIRST WORD of it, in lower case (from its first
+/// letter, the run of `a`-`z` and `0`-`9`), at most what a name has room
+/// for beside a hyphen and one character. A network that calls itself
+/// `open-network` gives `open`. Empty: the name gives none.
+pub fn network_part(network: &str) -> String {
     let name = network.to_lowercase();
     name.chars()
         .skip_while(|c| !c.is_ascii_lowercase())
         .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .take(12)
+        .take(NAME_MOST - 2)
         .collect()
+}
+
+/// THE NAMES A WRAPPED TOKEN MAY BE GIVEN HERE, in the order they are
+/// tried: ONE name of the token ledger each (at most [`NAME_MOST`]
+/// characters, a 64-bit number), `<network part>-<home name>`.
+///
+/// - `network`: what the source network calls itself, as proven here
+///   ([`network_part`] of it).
+/// - `home`: the number of the token's name on its home chain, as its
+///   `Lock` carried it. 0, or a number that is no name's code: no names.
+///
+/// THE HOME NAME IS KEPT WHOLE. Where the whole does not fit (or has no
+/// 64-bit code), THE NETWORK PART IS CUT, from its end, down to one
+/// character; if that is still too much, there is no such name.
+///
+/// The first is the plain one (`open-gold`). The others are for when the
+/// bridge already has a token of that name: A DIGIT 2 TO 9 AFTER THE
+/// NETWORK PART (`open2-gold` .. `open9-gold`), the part cut by one more
+/// character where the digit needs the room.
+///
+/// THERE IS NO RECORD OF A NETWORK'S PART: two tokens of one network
+/// have the same part only because this rule gives the same answer for
+/// the same network name. Two networks whose names cut to the same
+/// letters are NOT told apart as networks: their tokens are told apart
+/// name by name, by the digit (`open-gold` and `open2-gold` may be the
+/// same home name from two networks, while `open-silver` is the second
+/// network's own), and equally a second token of ONE network with the
+/// same home name gets a digit. Which network a token came from is the
+/// bridge's own record of it (its home chain), never read from its name.
+pub fn wrapped_names(network: &str, home: u64) -> Vec<u64> {
+    let part = network_part(network);
+    let Some(home) = payload::name_text(home) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for digit in ["", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        // The longest cut of the network part that gives a name.
+        let name = (1..=part.len())
+            .rev()
+            .map(|kept| payload::name_number(&format!("{}{digit}-{home}", &part[..kept])))
+            .find(|number| *number != payload::NO_NAME);
+        // (A part that ends in a digit, cut, can give one text twice.)
+        if let Some(name) = name.filter(|name| !names.contains(name)) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// What the bridge reads of a token's record.
@@ -279,7 +340,7 @@ pub mod reason {
     pub const BAD_PRECISION: u8 = 9;
     /// A `Lock` that would mint past the wrapped token's maximum.
     pub const PAST_MAXIMUM: u8 = 10;
-    /// A chain whose id shares its vault's 16 bytes with another chain's.
+    /// A chain whose id shares its vault's 8 bytes with another chain's.
     pub const VAULT_TAKEN: u8 = 11;
     /// An alternative this version of the bridge cannot read.
     pub const UNKNOWN_ALTERNATIVE: u8 = 12;
@@ -528,14 +589,9 @@ pub trait Chain {
     /// What a wrapped token's home chain last said of it; and keeping it.
     fn heard(&self, local: Tid) -> Option<Heard>;
     fn put_heard(&mut self, local: Tid, heard: &Heard);
-    /// THE GROUP this bridge gave a chain's tokens (once, for good), the
-    /// chain a group was given to, and giving one.
-    fn group_of(&self, chain: &ChainId) -> Option<String>;
-    fn chain_of_group(&self, group: &str) -> Option<ChainId>;
-    fn put_group(&mut self, chain: &ChainId, group: &str);
     /// The chain a vault's tag was first used for.
-    fn vault_chain(&self, tag: u128) -> Option<ChainId>;
-    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId);
+    fn vault_chain(&self, tag: u64) -> Option<ChainId>;
+    fn set_vault_chain(&mut self, tag: u64, chain: &ChainId);
     /// The void recorded from a notice accepted on `channel` for this
     /// chain's message `seq`. Kept for good: a notice can be sent again
     /// at any time.
@@ -579,16 +635,15 @@ pub trait Chain {
     fn set_offer(&mut self, token: Tid, kind: u8, terms: u8) -> Result<()>;
     fn create(&mut self, precision: u8, max_issued: Amount, flags: u8) -> Result<Tid>;
     fn mint(&mut self, token: Tid, amount: Amount, memo: &str) -> Result<()>;
-    /// WHAT A TOKEN OF THIS CHAIN IS CALLED HERE, for a `Lock` of it: its
-    /// registered symbol in capitals where that is a name
-    /// ([`payload::is_name`]), else its issuer's name for it; none.
-    fn home_name(&mut self, token: Tid) -> Option<String>;
+    /// WHAT A TOKEN OF THIS CHAIN IS CALLED HERE, for a `Lock` of it: the
+    /// number of its issuer's name for it; 0: it has none.
+    fn home_name(&mut self, token: Tid) -> u64;
     /// The token ledger's issuer names: whether a token has one, whether
-    /// the bridge has a token of that group and name, and naming one
-    /// (once, for good).
+    /// the bridge has a token of that name (a name's number), and naming
+    /// one (once, for good).
     fn is_named(&mut self, token: Tid) -> bool;
-    fn name_taken(&mut self, group: &str, name: &str) -> bool;
-    fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()>;
+    fn name_taken(&mut self, name: u64) -> bool;
+    fn set_name(&mut self, token: Tid, name: u64) -> Result<()>;
     /// What is at an address the bridge is a party of.
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look>;
     /// `terms`: what the transfer expects of the destination, and what a
@@ -706,9 +761,10 @@ pub fn send<C: Chain>(
             )?;
             // ITS NAME AND ITS ISSUER HERE, read by the bridge itself: the
             // receiving chain names its wrapped form from them.
-            let name = c
-                .home_name(token)
-                .map_or(payload::NO_NAME, |name| payload::name_bytes(&name));
+            // (A number that is no name's code is not sent as a name.)
+            let name = Some(c.home_name(token))
+                .filter(|number| payload::name_text(*number).is_some())
+                .unwrap_or(payload::NO_NAME);
             let lock = Lock {
                 token: TokenRef { home: here, token },
                 precision: info.precision,
@@ -1038,55 +1094,28 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
     Ok(Outcome::Refunded)
 }
 
-/// NAMES A WRAPPED TOKEN in the token ledger, once: group = the source
-/// network's confirmed name ([`group_from`]; a digit added where another
-/// network here already has that group), name = what its home chain
-/// calls it. Nothing is done, and nothing fails, where it cannot be
-/// named YET (the network's name is not proven, or the home chain gave
-/// no name) or AT ALL (the bridge already has a token of that group and
-/// name: a second home token of one name from one network stays
-/// unnamed). True: it has a name after this.
-fn name_wrapped<C: Chain>(
-    c: &mut C,
-    channel: &ChannelId,
-    local: Tid,
-    home_chain: &ChainId,
-) -> Result<bool> {
+/// NAMES A WRAPPED TOKEN in the token ledger, once: the first of
+/// [`wrapped_names`] (the source network's confirmed name, what its home
+/// chain calls it) that the bridge has no token of yet. Nothing is done,
+/// and nothing fails, where it cannot be named YET (the network's name
+/// is not proven) or AT ALL (the home chain gave no name, the home name
+/// leaves no room for a network part, or the plain name and each of its
+/// digits 2 to 9 are taken). True: it has a name after this.
+fn name_wrapped<C: Chain>(c: &mut C, channel: &ChannelId, local: Tid) -> Result<bool> {
     if c.is_named(local) {
         return Ok(true);
     }
-    let Some(name) = c
-        .heard(local)
-        .and_then(|heard| payload::name_text(&heard.name))
-    else {
+    let Some(heard) = c.heard(local) else {
         return Ok(false);
     };
-    let group = match c.group_of(home_chain) {
-        Some(group) => group,
-        None => {
-            let base = group_from(&c.network_name(channel));
-            if base.is_empty() {
-                return Ok(false);
-            }
-            let mut group = base.clone();
-            for n in 2..=9u8 {
-                if c.chain_of_group(&group).is_none() {
-                    break;
-                }
-                group = format!("{}{n}", &base[..base.len().min(11)]);
-            }
-            if c.chain_of_group(&group).is_some() {
-                return Ok(false);
-            }
-            c.put_group(home_chain, &group);
-            group
+    let network = c.network_name(channel);
+    for name in wrapped_names(&network, heard.name) {
+        if !c.name_taken(name) {
+            c.set_name(local, name)?;
+            return Ok(true);
         }
-    };
-    if c.name_taken(&group, &name) {
-        return Ok(false);
     }
-    c.set_name(local, &group, &name)?;
-    Ok(true)
+    Ok(false)
 }
 
 /// NAMES A WRAPPED TOKEN that could not be named when it arrived (the
@@ -1098,7 +1127,7 @@ pub fn name<C: Chain>(c: &mut C, local: Tid) -> Result<bool> {
     let channel = c
         .endorsed(&wrapped.home_chain)
         .ok_or(Error::NoEndorsedChannel)?;
-    name_wrapped(c, &channel, local, &wrapped.home_chain)
+    name_wrapped(c, &channel, local)
 }
 
 /// DECLARES TO RELAY THE CHANNEL THE BRIDGE ACCEPTS a chain's messages
@@ -1192,7 +1221,7 @@ pub fn receive<C: Chain>(
             if c.heard(local) != Some(heard) {
                 c.put_heard(local, &heard);
             }
-            name_wrapped(c, channel, local, &lock.token.home)?;
+            name_wrapped(c, channel, local)?;
             give_out(
                 c,
                 local,

@@ -434,8 +434,14 @@ pub trait ToServiceSchema {
 }
 
 /// The text forms of psibase's custom types for schema-driven JSON
-/// (`psio::pssz::dynamic`): `AccountNumber` and `MethodNumber` as their
-/// names.
+/// (`psio::pssz::dynamic`): `AccountNumber`, `MethodNumber` and a token's
+/// `TokenName` as their names, a `ContentId` as the content id's text, and
+/// the token ledger's `Amount`, `Volume` and `Tag` as their decimal digits
+/// in a string (a JSON number does not hold 64 bits, still less 128).
+/// The same ids, with the same texts, are in C++ `psibase::psibase_types()`,
+/// in the browser host's table (`packages/user/Supervisor/ui/src/host/
+/// pql.ts`) and in the Config page's (`packages/user/Config/ui/src/lib/
+/// action-arguments.ts`): a type added here is added there.
 pub fn schema_handlers() -> CustomHandlers {
     let mut handlers = CustomHandlers::new();
     handlers
@@ -444,6 +450,21 @@ pub fn schema_handlers() -> CustomHandlers {
     handlers
         .add_type::<MethodNumber>()
         .expect("MethodNumber is a custom type");
+    handlers
+        .add_type::<crate::services::token_types::TokenName>()
+        .expect("TokenName is a custom type");
+    handlers
+        .add_type::<crate::services::token_types::ContentId>()
+        .expect("ContentId is a custom type");
+    handlers
+        .add_type::<crate::services::tokens::Amount>()
+        .expect("Amount is a custom type");
+    handlers
+        .add_type::<crate::services::tokens::Volume>()
+        .expect("Volume is a custom type");
+    handlers
+        .add_type::<crate::services::tokens::Tag>()
+        .expect("Tag is a custom type");
     handlers
 }
 

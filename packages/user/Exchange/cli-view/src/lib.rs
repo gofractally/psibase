@@ -466,9 +466,9 @@ fn book(d: &Desk, height: usize, out: &mut Drawing) {
         Line::styled(
             format!(
                 "  {:>14} {:>16} {:>16}",
-                format!("Price {}", market.quote.symbol),
-                format!("Amount {}", market.base.symbol),
-                format!("Total {}", market.quote.symbol)
+                format!("Price {}", market.quote.label),
+                format!("Amount {}", market.base.label),
+                format!("Total {}", market.quote.label)
             ),
             head(),
         ),
@@ -640,7 +640,7 @@ fn bars(d: &Desk, width: usize, height: usize, out: &mut Drawing) {
         Span::styled(
             format!(
                 "{:>width$} ",
-                format!("vol {}", market.base.symbol),
+                format!("vol {}", market.base.label),
                 width = AXIS
             ),
             dim(),
@@ -673,9 +673,9 @@ fn bars(d: &Desk, width: usize, height: usize, out: &mut Drawing) {
         interval_name(api::INTERVALS[d.interval]),
         last.label,
         last.close_text,
-        market.quote.symbol,
+        market.quote.label,
         last.volume_text,
-        market.base.symbol,
+        market.base.label,
         last.trades,
         if last.complete {
             ""
@@ -807,7 +807,7 @@ fn funds(d: &Desk, out: &mut Drawing) {
     for held in &d.funds {
         out.line(Line::from(format!(
             "  {:<10} {:<34} as of block {}",
-            held.token.symbol, held.held_text, held.block
+            held.token.label, held.held_text, held.block
         )));
     }
     out.line(Line::from(""));

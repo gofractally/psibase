@@ -405,7 +405,7 @@ store (`rust/node/psinode-storage/src/layout.rs`). Its keys, all of them:
 | `01 <block id> 11`, `12`, `13` | A tree: `events1`, `events2`, `events3`. Written only once the thread has stored something |
 | `01 <block id> 20` | Reserved. Never written |
 | `01 <block id> 21` | 40 bytes: the id of the block's delta (32), then its size as a little-endian `u64`. Not a tree |
-| `02 <part>` | Trees: the state the head was produced on, parts as in a block's entry. Only on a node that produced its head, until the head moves |
+| `02 <part>` | The state the head was produced on, parts as in a block's entry: the trees `02 00`, `02 01`, `02 10` and, where the block's entry would have them, `02 11` to `02 13`; and `02 21`, what names the delta of the block before the head (40 bytes as in `01 <block id> 21`, not a tree; absent when that block has no delta). The head is run again on these alone, so the parent's own entry may be pruned. Only on a node that produced its head, until the head moves |
 | `ff` then the text `psibase-storage-format` | The store's identity string and a line feed |
 
 **A store after a snapshot load of block N** has, in the fork database,

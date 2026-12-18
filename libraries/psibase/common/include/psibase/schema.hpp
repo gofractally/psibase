@@ -357,7 +357,13 @@ namespace psibase
                                                    const char*&                       msg);
 
    /// The handlers of the custom types every psibase schema may name:
-   /// `AccountNumber` and `MethodNumber` (their text form and invariant).
+   /// `AccountNumber`, `MethodNumber`, a token's `TokenName`, a
+   /// `ContentId`, and the token ledger's `Amount`, `Volume` and `Tag`
+   /// (their text form and invariant). The same ids, with the same texts,
+   /// are in Rust `psibase::schema_handlers()`, in the browser host's table
+   /// (packages/user/Supervisor/ui/src/host/pql.ts) and in the Config
+   /// page's (packages/user/Config/ui/src/lib/action-arguments.ts): a type
+   /// added here is added there.
    psio::pssz_ir::CustomHandlers psibase_types();
 
    /// An action as JSON: what the "Action" handler of `action_types` reads

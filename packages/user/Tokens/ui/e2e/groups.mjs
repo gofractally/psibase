@@ -20,7 +20,7 @@ export const groupTotal = (main, id) =>
 
 /**
  * The rows of a group that match: `what`, `trustee`, `beneficiary`, `kind`,
- * `tag` (each optional; `tag: ""` is the one without a tag). A locator: `.first()`, `.count()` as needed.
+ * `tag` (each optional; a tag is its decimal digits, and `tag: "0"` is the one without a tag). A locator: `.first()`, `.count()` as needed.
  */
 export const rows = (main, id, { what, trustee, beneficiary, kind, tag } = {}) => {
     let selector = '[data-testid="address-row"]';

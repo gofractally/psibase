@@ -4,9 +4,9 @@ import { useNavigate } from "react-router-dom";
 import { AccountName } from "@/components/account-name";
 
 import { act, useAct, useAgents, useSetAside, useShown, useToken } from "@/hooks/use-escrow";
-import { durationText, memoBytes, newSeed, termSeconds, tokenLabel } from "@/lib/deal";
+import { durationText, memoBytes, newSeed, newestOpened, termSeconds, tokenLabel } from "@/lib/deal";
 import { escrow } from "@/lib/plugin";
-import { getTickets } from "@/lib/queries";
+import { getOpened } from "@/lib/queries";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -44,9 +44,9 @@ const SetAside = ({ tokenId, label }: { tokenId: number | null; label: string })
             ) : (
                 <ul className="space-y-1">
                     {rows.data.map((row) => (
-                        <li key={row.seed} data-testid="set-aside-row" className="flex items-center gap-2">
+                        <li key={row.seed.toString()} data-testid="set-aside-row" className="flex items-center gap-2">
                             <span>
-                                {row.amount} {label} under {row.seed.replace(/^0+/, "")}
+                                {row.amount} {label} under {row.seed.toString()}
                             </span>
                             <Button
                                 type="button"
@@ -88,17 +88,15 @@ export const NewDealPage = () => {
     const tokenId = /^\d{1,9}$/.test(tokenText.trim()) ? Number(tokenText.trim()) : null;
     const token = useToken(tokenId);
     const term = termSeconds(count, unit);
-    // The escrow makes the ticket's id when the transaction runs; the
-    // plugin answers the seed it drew, which is the id's last 8 digits.
-    // The new ticket is found by them among the buyer's own (asked a few
-    // times: the answer may be read a block before the ticket is there).
+    // The escrow gives the ticket its number when the transaction runs;
+    // the plugin answers the seed the deal was opened under. The new
+    // ticket is found by the buyer and that seed (asked a few times: the
+    // answer may be read a block before the ticket is there).
     const { mutate, isPending } = useAct((seed) => {
         void (async () => {
             for (let attempt = 0; attempt < 5; attempt++) {
-                const found = (await getTickets(user).catch(() => null))?.edges.find(
-                    ({ node }) => node.buyer === user && node.id.endsWith(String(seed)),
-                );
-                if (found) return navigate(`/ticket/${found.node.id}`);
+                const found = newestOpened(await getOpened(user, Number(seed)).catch(() => []), user, Number(seed));
+                if (found) return navigate(`/ticket/${found.id}`);
                 await new Promise((resolve) => setTimeout(resolve, 1000));
             }
             navigate("/");

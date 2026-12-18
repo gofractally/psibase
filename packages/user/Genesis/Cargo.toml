@@ -1,6 +1,6 @@
 [package]
 name = "genesis-pkg"
-description = "What a booted network starts with: the default token PSI, resource billing in it switched on, and the rest held until a producer releases it."
+description = "What a booted network starts with: the default token psi, issued by the account psi, resource billing in it switched on, and the rest held until a producer releases it."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -11,6 +11,9 @@ publish.workspace = true
 [package.metadata.psibase]
 package-name = "Genesis"
 services = ["genesis"]
+# `psi`: the account that issues the network's token, which is named after
+# it (the token is called `psi`). A plain account, with no code.
+accounts = ["psi"]
 
 [lib]
 crate-type = ["rlib"]

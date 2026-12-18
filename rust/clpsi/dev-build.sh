@@ -7,8 +7,8 @@
 #   <out>/echo/client/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
 #   <out>/shop/client/client-plugin.wasm      the echo plugin once more, as another app: a shop
 #   <out>/shop/cli/cli.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
-#   <out>/symbol|nft|sites|profiles|contacts/client/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
-#   <out>/symbol|profiles|contacts/cli/cli.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
+#   <out>/nft|sites|profiles|contacts/client/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
+#   <out>/profiles|contacts/cli/cli.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
 #   <out>/www/client/client-plugin.wasm, cli/cli.wasm   packages/user/Www/client-plugin, cli-view   (wasm32-unknown-unknown)
 #   <out>/ipfs/client/client-plugin.wasm, cli/cli.wasm   packages/user/Ipfs/client-plugin (wasm32-wasip1), cli-view (wasm32-unknown-unknown)
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
@@ -35,13 +35,13 @@ OUT=${1:-${TMPDIR:-/tmp}/clpsi-dev}
 # The vault's module goes beside clpsi: that is where its process finds it.
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rust/release/vault.wasm"
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
-    cargo build --release -p tokens-client-plugin -p symbol-client-plugin -p nft-client-plugin \
+    cargo build --release -p tokens-client-plugin -p nft-client-plugin \
         -p sites-client-plugin -p profiles-client-plugin -p contacts-client-plugin -p ipfs-client-plugin --target wasm32-wasip1)
 # The landing page: no chain crate in it, so no WASI.
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
     cargo build --release -p www-client-plugin --target wasm32-unknown-unknown)
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
-    cargo build --release -p tokens-cli-view -p symbol-cli-view -p profiles-cli-view -p www-cli-view -p contacts-cli-view -p ipfs-cli-view --target wasm32-unknown-unknown)
+    cargo build --release -p tokens-cli-view -p profiles-cli-view -p www-cli-view -p contacts-cli-view -p ipfs-cli-view --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-plugin" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 # The resource service's client plugin (a workspace of its own): fuel.
@@ -59,8 +59,8 @@ mkdir -p "$OUT/future"
 put() { mkdir -p "$(dirname "$2")"; cp "$1" "$2"; }
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/future/client/client-plugin.wasm"
 put "$TARGET/echo-future/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/future/cli/cli.wasm"
-mkdir -p "$OUT/tokens" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles" "$OUT/contacts"
-for app in symbol nft sites profiles contacts; do
+mkdir -p "$OUT/tokens" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/nft" "$OUT/sites" "$OUT/profiles" "$OUT/contacts"
+for app in nft sites profiles contacts; do
     put "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client/client-plugin.wasm"
 done
 put "$TARGET/user/wasm32-wasip1/release/tokens_client_plugin.wasm" "$OUT/tokens/client/client-plugin.wasm"
@@ -68,7 +68,6 @@ put "$TARGET/user/wasm32-unknown-unknown/release/tokens_cli_view.wasm" "$OUT/tok
 mkdir -p "$OUT/ipfs"
 put "$TARGET/user/wasm32-wasip1/release/ipfs_client_plugin.wasm" "$OUT/ipfs/client/client-plugin.wasm"
 put "$TARGET/user/wasm32-unknown-unknown/release/ipfs_cli_view.wasm" "$OUT/ipfs/cli/cli.wasm"
-put "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli/cli.wasm"
 put "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli/cli.wasm"
 put "$TARGET/user/wasm32-unknown-unknown/release/contacts_cli_view.wasm" "$OUT/contacts/cli/cli.wasm"
 put "$TARGET/user/wasm32-unknown-unknown/release/www_client_plugin.wasm" "$OUT/www/client/client-plugin.wasm"

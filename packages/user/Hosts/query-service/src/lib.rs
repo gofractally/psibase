@@ -185,8 +185,8 @@ mod service {
         /// account's own transfer: trustee, kind and tag (the beneficiary
         /// is the account).
         trustee: String,
-        kind: u32,
-        tag: String,
+        kind: psibase::services::tokens::Kind,
+        tag: psibase::services::tokens::Tag,
     }
 
     /// One month's claims of a host on an account's deposit.
@@ -233,7 +233,7 @@ mod service {
         let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let time = psio::PsszView::<BlockHeader>::trusted(&header).time();
-        (i64::from_le_bytes(time.bytes()[..8].try_into().unwrap()) / 1_000_000) as u32
+        u32::from_le_bytes(time.bytes()[..4].try_into().unwrap())
     }
 
     fn display_name(account: AccountNumber) -> String {
@@ -679,7 +679,7 @@ mod service {
                     })
                     .to_string(),
                 trustee: HOSTS.to_string(),
-                kind: hosts::deposits::KIND_DEPOSIT as u32,
+                kind: hosts::deposits::KIND_DEPOSIT,
                 tag: address.tag,
             })
         }

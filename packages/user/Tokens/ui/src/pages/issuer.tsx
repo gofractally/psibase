@@ -1,13 +1,15 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { useRef, useState } from "react";
+
+import { type NeedsUser, needsUser } from "@psibase/common-lib";
 import { Link } from "react-router-dom";
 
 import { AmountDialog } from "@/components/amount-dialog";
-import { Info, TokenName } from "@/components/info";
+import { TokenName } from "@/components/info";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
-import { TokenSymbol } from "@/components/token-symbol";
+import { TokenNameField } from "@/components/token-name-field";
 
 import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
@@ -28,6 +30,7 @@ import {
     normalizeAmount,
     toUnits,
 } from "@/lib/decimal";
+import { appCalled } from "@/lib/host";
 import {
     CANCELLED,
     PROXY,
@@ -44,10 +47,9 @@ import {
     zHolderPage,
     zHolderStanding,
 } from "@/lib/schemas";
-import { callWallet, callWalletAs } from "@/lib/plugin";
-import { ACCOUNT_PATTERN, ISSUER_NAME_PATTERN, tokenName } from "@/lib/wallet";
+import { callWallet, callWalletAs, walletPlugin } from "@/lib/plugin";
+import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
 
-import { cn } from "@shared/lib/utils";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -94,6 +96,10 @@ const useRefreshOwned = (user: string) => {
 const CreateToken = ({ user }: { user: string }) => {
     const refresh = useRefreshOwned(user);
     const [nameText, setNameText] = useState("");
+    // Why the last one was not created, in the words it was refused
+    // with (a text that is no name: the plugin's sentence), until the
+    // name is changed.
+    const [refused, setRefused] = useState("");
     const [precisionText, setPrecisionText] = useState("4");
     const [maxIssued, setMaxIssued] = useState("");
     // Whether the issuer may read every balance and transfer of the token:
@@ -110,6 +116,9 @@ const CreateToken = ({ user }: { user: string }) => {
             success: "Token created",
             error: "Could not create the token",
         },
+        // Whether the name is one is the plugin's to say: its words, as
+        // given, stay in the form until the name is changed.
+        onError: (error) => setRefused(error.message),
         onSuccess: () => {
             setNameText("");
             setMaxIssued("");
@@ -119,9 +128,9 @@ const CreateToken = ({ user }: { user: string }) => {
             refresh();
         },
     });
-    // What the issuer calls the token: in capitals, as it will be shown.
-    const name = nameText.trim().toUpperCase();
-    const nameOk = ISSUER_NAME_PATTERN.test(name);
+    // What the issuer calls the token, as typed (in small letters). The
+    // page has no rule for it: the plugin reads it and says what is wrong.
+    const name = nameText.trim();
 
     const precision = /^\d{1,2}$/.test(precisionText)
         ? Number(precisionText)
@@ -143,7 +152,7 @@ const CreateToken = ({ user }: { user: string }) => {
         }
     }
     const ready =
-        nameOk && precisionOk && normalized !== null && maxError === null;
+        name !== "" && precisionOk && normalized !== null && maxError === null;
 
     return (
         <Card>
@@ -162,6 +171,7 @@ const CreateToken = ({ user }: { user: string }) => {
                         e.preventDefault();
                         if (!ready || normalized === null || create.isPending)
                             return;
+                        setRefused("");
                         create.mutate([
                             name,
                             precision,
@@ -171,47 +181,23 @@ const CreateToken = ({ user }: { user: string }) => {
                         ]);
                     }}
                 >
-                    <div className="space-y-1.5">
-                        <Label
-                            htmlFor="create-name"
-                            className="flex items-center gap-1"
-                        >
-                            Name
-                            <Info about="About a token's name">
-                                A short name of your choosing, up to 6 letters
-                                and digits. Your token is shown as your account
-                                and this name, like <b>{user}.GOLD</b>, so two
-                                issuers can use the same name without being
-                                mistaken for each other. You can also register
-                                a short symbol for it later.
-                            </Info>
-                        </Label>
-                        <Input
-                            id="create-name"
-                            data-testid="create-name"
-                            value={nameText}
-                            onChange={(e) => setNameText(e.target.value)}
-                            placeholder="GOLD"
-                            maxLength={6}
-                            autoCapitalize="characters"
-                            className="w-32 uppercase"
-                        />
+                    <TokenNameField
+                        user={user}
+                        value={nameText}
+                        onChange={(typed) => {
+                            setNameText(typed);
+                            setRefused("");
+                        }}
+                    />
+                    {refused !== "" && (
                         <p
-                            data-testid="create-name-hint"
-                            className={cn(
-                                "text-xs",
-                                nameText.trim() === "" || nameOk
-                                    ? "text-muted-foreground"
-                                    : "text-destructive",
-                            )}
+                            role="alert"
+                            data-testid="create-refused"
+                            className="text-destructive text-sm"
                         >
-                            {nameText.trim() !== "" && !nameOk
-                                ? "Up to 6 letters and digits, starting with a letter."
-                                : nameOk
-                                  ? `Your token will be shown as ${user}.${name}. This cannot be changed later.`
-                                  : "This cannot be changed later."}
+                            {refused}
                         </p>
-                    </div>
+                    )}
                     <div className="space-y-1.5">
                         <Label htmlFor="create-precision">Decimal places</Label>
                         <Input
@@ -764,15 +750,24 @@ const Holders = ({
                 await callWallet("holder", { token: token.id, account: name }),
             ),
     });
-    const setFlag = useCommand(commands.setFlag, {
+    const setFlag = useCommand(commands.setApprovesHolders, {
         toast: { loading: "Saving", success: "Saved", error: "Could not save" },
         onSuccess: onChanged,
     });
-    const setHolder = useCommand(commands.setHolder, {
+    // Three commands, one for each thing an issuer says of an account.
+    const saying = {
         toast: { loading: "Saving", success: "Saved", error: "Could not save" },
         onSuccess: () => void recorded.refetch(),
-    });
-    const busy = setHolder.isPending || !named || !recorded.isSuccess;
+    };
+    const allowHolder = useCommand(commands.allowHolder, saying);
+    const denyHolder = useCommand(commands.denyHolder, saying);
+    const forgetHolder = useCommand(commands.forgetHolder, saying);
+    const busy =
+        allowHolder.isPending ||
+        denyHolder.isPending ||
+        forgetHolder.isPending ||
+        !named ||
+        !recorded.isSuccess;
     const now = recorded.data;
 
     return (
@@ -802,11 +797,7 @@ const Holders = ({
                             checked={token.approvesHolders}
                             disabled={setFlag.isPending}
                             onCheckedChange={(on) =>
-                                setFlag.mutate([
-                                    token.id,
-                                    "approves-holders",
-                                    on,
-                                ])
+                                setFlag.mutate([token.id, on])
                             }
                         />
                     </div>
@@ -826,12 +817,9 @@ const Holders = ({
                             <Button
                                 variant="outline"
                                 disabled={busy || now === "approved"}
+                                data-testid="holder-allow"
                                 onClick={() =>
-                                    setHolder.mutate([
-                                        token.id,
-                                        name,
-                                        "approved",
-                                    ])
+                                    allowHolder.mutate([token.id, name])
                                 }
                             >
                                 Approve
@@ -839,12 +827,9 @@ const Holders = ({
                             <Button
                                 variant="outline"
                                 disabled={busy || now === "rejected"}
+                                data-testid="holder-deny"
                                 onClick={() =>
-                                    setHolder.mutate([
-                                        token.id,
-                                        name,
-                                        "rejected",
-                                    ])
+                                    denyHolder.mutate([token.id, name])
                                 }
                             >
                                 Reject
@@ -852,8 +837,9 @@ const Holders = ({
                             <Button
                                 variant="ghost"
                                 disabled={busy || now === "none"}
+                                data-testid="holder-forget"
                                 onClick={() =>
-                                    setHolder.mutate([token.id, name, "none"])
+                                    forgetHolder.mutate([token.id, name])
                                 }
                             >
                                 Clear
@@ -1233,13 +1219,20 @@ const IconUpload = ({
 }) => {
     const input = useRef<HTMLInputElement>(null);
     const [file, setFile] = useState<File | null>(null);
+    // The Files app's question, where it must be answered first: the
+    // image is kept in the account's own files, and the first time Files
+    // asks the person to let the wallet keep files there.
+    const [need, setNeed] = useState<NeedsUser | null>(null);
 
+    // THE PLUGIN DOES THE STORING (`set_icon`): the page hands it the
+    // image's bytes and its type, and names no address.
     const setIcon = useCommand(commands.setIcon, {
         toast: {
             loading: "Uploading the icon",
             success: "Icon set",
             error: "Could not set the icon",
         },
+        onError: (error) => setNeed(needsUser(error)),
         onSuccess: () => {
             setFile(null);
             if (input.current) input.current.value = "";
@@ -1284,12 +1277,13 @@ const IconUpload = ({
                     onClick={async () => {
                         if (!file || problem !== null) return;
                         const image = new Uint8Array(await file.arrayBuffer());
+                        setNeed(null);
                         setIcon.mutate([token.id, image, file.type]);
                     }}
                 >
                     Upload
                 </Button>
-                {token.iconHash !== "" && (
+                {token.icon !== "" && (
                     <Button
                         variant="ghost"
                         disabled={busy}
@@ -1299,6 +1293,27 @@ const IconUpload = ({
                     </Button>
                 )}
             </div>
+            {need && (
+                <div
+                    className="bg-muted/50 space-y-2 rounded-md border p-3"
+                    data-testid="icon-needs-you"
+                    data-app={need.app}
+                >
+                    <p className="text-sm">{need.sentence}</p>
+                    <p className="text-muted-foreground text-sm">
+                        Nothing was stored. Once you have answered, choose
+                        the image and upload it again.
+                    </p>
+                    <Button
+                        type="button"
+                        size="sm"
+                        data-testid="icon-decide"
+                        onClick={() => walletPlugin().proceed(need)}
+                    >
+                        Answer in {appCalled(need.app)}
+                    </Button>
+                </div>
+            )}
             <p
                 className={
                     problem
@@ -1310,7 +1325,7 @@ const IconUpload = ({
                     ? `${problem} (${formatBytes(file!.size)})`
                     : file
                       ? `${file.name}, ${formatBytes(file.size)}`
-                      : `PNG, JPEG or WebP, at most ${formatBytes(MAX_ICON_BYTES)}. Anyone can see it.`}
+                      : `PNG, JPEG or WebP, at most ${formatBytes(MAX_ICON_BYTES)}. It is kept in your own files, where anyone can see it; the first time, Files asks you to let the wallet keep it there.`}
             </p>
         </div>
     );
@@ -1349,7 +1364,8 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             refresh();
         },
     });
-    const setFlag = useCommand(commands.setFlag, {
+    // Given up for good: there is nothing here that turns one off again.
+    const giveUp = useCommand(commands.giveUp, {
         toast: {
             loading: "Saving",
             success: "Saved",
@@ -1371,7 +1387,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     return (
         <Card data-testid="owned-token" data-token={token.id}>
             <CardHeader className="flex flex-row items-center gap-3">
-                <TokenIcon tokenId={token.id} iconHash={token.iconHash} />
+                <TokenIcon tokenId={token.id} icon={token.icon} />
                 <CardTitle className="flex-1">
                     <Link to={`/token/${token.id}`} className="hover:underline">
                         <TokenName tokenId={token.id} />
@@ -1462,8 +1478,6 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
 
                 <SeenByIssuer token={token} user={user} />
 
-                <TokenSymbol token={token} />
-
                 <IconUpload token={token} onDone={refresh} />
             </CardContent>
 
@@ -1542,14 +1556,10 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                             <AlertDialogCancel>Not now</AlertDialogCancel>
                             <AlertDialogAction
                                 variant="destructive"
-                                disabled={setFlag.isPending}
+                                disabled={giveUp.isPending}
                                 onClick={(e) => {
                                     e.preventDefault();
-                                    setFlag.mutate([
-                                        token.id,
-                                        confirming,
-                                        true,
-                                    ]);
+                                    giveUp.mutate([token.id, confirming]);
                                 }}
                             >
                                 {PERMANENT[confirming].confirm}

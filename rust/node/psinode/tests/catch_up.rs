@@ -933,7 +933,7 @@ fn a_forged_branch_inside_a_stretch_is_refused_and_the_other_is_taken() {
             let forge = |node: &mut Node| {
                 let (id, message) = changed(frame, |b| {
                     b.block.header.time =
-                        psibase::TimePointUSec::from_ticks(b.block.header.time.ticks() + 1)
+                        psibase::BlockTime::from_ticks(b.block.header.time.ticks() + 1)
                 });
                 node.harness.recv(0, message).unwrap();
                 id

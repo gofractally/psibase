@@ -275,7 +275,7 @@ namespace
       BlockContext* start(BlockNum irreversible = 2)
       {
          ++seconds;
-         chain->start_block(TimePointSec{Seconds{seconds}}, AccountNumber{"a"}, TermNum{0},
+         chain->start_block(blockTimeFromSeconds(seconds), AccountNumber{"a"}, TermNum{0},
                             irreversible);
          auto* bc = chain->getBlockContext();
          REQUIRE(bc != nullptr);

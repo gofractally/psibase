@@ -24,7 +24,7 @@ test('the page goes to another app only on the person\'s press, in ONE place, an
   // The account is the library's: its rounds, not addresses built here.
   for(const round of ['who.signIn()','who.signOut()','who.switchTo(chosen)'])assert.ok(app.includes(round),round);
   // No token is called by a bare number.
-  assert.deepEqual(app.match(/Token #|symbol: `#/g),null);
+  assert.deepEqual(app.match(/Token #|label: `#/g),null);
 });
 test('a deep link names a market by its number; a kept draft\'s market comes first',()=>{
   assert.equal(initialMarket('?market=101',null),'101');
@@ -114,22 +114,6 @@ test('the page carries its own icon, for the dock: an SVG in the document itself
   const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
   assert.match(html,/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,%3Csvg/);
 });
-
-test('the (i) beside a symbol shows what the wallet says stands beside it, and nothing where the wallet gives none',async()=>{
-  const {readFile}=await import('node:fs/promises');
-  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
-  const made=/const tokenNote = (t => [^\n]+);/.exec(app);
-  assert.ok(made,'tokenNote is one function');
-  const esc=text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-  const tokenNote=new Function('esc',`return ${made[1]}`)(esc);
-  assert.equal(tokenNote({symbol:'PSI',note:''}),'');
-  assert.equal(tokenNote(undefined),'');
-  assert.match(tokenNote({symbol:'PSI',note:'genesis.PSI'}),/class="info"[^>]*data-tip="genesis\.PSI: the name its issuer gave it\.">i<\/button>/);
-  assert.doesNotMatch(tokenNote({symbol:'X',note:'<b>'}),/<b>/);
-  // Used where the account's tokens are listed.
-  assert.ok((app.match(/\$\{tokenNote\(t\)\}/g)||[]).length>=2);
-});
-
 test('a first visit: the funds ticket never asks about "token 0", and an exchange with no market says what to do first',async()=>{
   const {readFile}=await import('node:fs/promises');
   const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');

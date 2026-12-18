@@ -189,6 +189,27 @@ pub fn node_system_context(
     Ok(system_context)
 }
 
+/// A database of a node from before a change of the status row's form is
+/// not read and not converted: said when the store is opened, in the words
+/// `BlockContext::status` has for it, before any thread reads a row. A store
+/// with no status row (a new one) passes.
+pub fn check_status_row(shared: &SharedDatabase) -> Result<(), String> {
+    let reading = psinode_native::db::Database::new(shared.clone(), shared.get_head());
+    let _session = reading.start_read().map_err(|e| e.to_string())?;
+    if let Some(bytes) = reading
+        .kv_get_raw(
+            psibase::StatusRow::DB,
+            &psio::to_key(&psibase::status_key()),
+        )
+        .map_err(|e| e.to_string())?
+    {
+        psio::from_pssz::<psibase::StatusRow>(&bytes).map_err(|e| {
+            format!("the status row of this database cannot be read ({e}): it was not written by a node of this version")
+        })?;
+    }
+    Ok(())
+}
+
 pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDatabase), String> {
     let dir = &settings.database;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -213,6 +234,7 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
     if recovering {
         log::info!(target: "psinode", "The database is recovered");
     }
+    check_status_row(&shared)?;
     let usage = shared.storage_usage();
     log::info!(target: "psinode",
         "Storage size {} MiB, may grow to {} MiB ({})",
@@ -1841,7 +1863,7 @@ fn publish_health(node: &Node) {
     counters.set_head(
         *head.block_id() != psibase::Checksum256::default(),
         head.block_num(),
-        (head.info.header.time.ticks() / 1_000_000).clamp(0, u32::MAX as i64) as u32,
+        head.info.header.time.ticks(),
         node.chain.commit_index(),
     );
     counters.set_peers(node.peers.len());

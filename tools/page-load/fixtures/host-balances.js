@@ -9,7 +9,7 @@ const draw = () => {
         ...(rows.size
             ? [...rows.values()].map((b) => {
                   const li = document.createElement("li");
-                  li.textContent = `Token #${b.token.id} ${b.token.symbol} ${b.amount}`;
+                  li.textContent = `Token #${b.token.id} ${b.token.label} ${b.amount}`;
                   return li;
               })
             : [Object.assign(document.createElement("li"), { textContent: "You have no tokens yet" })]),
