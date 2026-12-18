@@ -24,22 +24,57 @@ pub fn is_sub_account(account: &str) -> bool {
     account.contains('+')
 }
 
-/// The registry's rows as this app's own view is answered them: without
-/// the rows of sub-accounts ([`is_sub_account`]). That the registry left
-/// rows out of its answer (`more`, which it says on its last row) is said
-/// on the last row that is answered here.
-pub fn shown(rows: &[Role]) -> Vec<Role> {
-    let cut = rows.iter().any(|row| row.more == Some(true));
-    let mut shown: Vec<Role> = rows
+/// A row of the registry's answer, as either way of asking says it (the
+/// live schema's, and the one-shot call's): what leaving rows out needs
+/// of it.
+pub trait Row: Clone {
+    fn account(&self) -> &str;
+    /// The registry left rows out of its answer: it says so on its last row.
+    fn more(&self) -> bool;
+    fn set_more(&mut self, more: bool);
+}
+
+impl Row for Role {
+    fn account(&self) -> &str {
+        &self.account
+    }
+    fn more(&self) -> bool {
+        self.more == Some(true)
+    }
+    fn set_more(&mut self, more: bool) {
+        self.more = more.then_some(true);
+    }
+}
+
+impl Row for crate::api::Role {
+    fn account(&self) -> &str {
+        &self.account
+    }
+    fn more(&self) -> bool {
+        self.more
+    }
+    fn set_more(&mut self, more: bool) {
+        self.more = more;
+    }
+}
+
+/// The registry's rows as they are answered, by the live query and by the
+/// one-shot call alike: without the rows of sub-accounts
+/// ([`is_sub_account`]). That the registry left rows out of its answer
+/// (`more`, which it says on its last row) is said on the last row that is
+/// answered here. (If no row is left to say it on, it is not said.)
+pub fn shown<R: Row>(rows: &[R]) -> Vec<R> {
+    let cut = rows.iter().any(Row::more);
+    let mut shown: Vec<R> = rows
         .iter()
-        .filter(|row| !is_sub_account(&row.account))
-        .map(|row| Role {
-            more: None,
-            ..row.clone()
-        })
+        .filter(|row| !is_sub_account(row.account()))
+        .cloned()
         .collect();
+    for row in &mut shown {
+        row.set_more(false);
+    }
     if let (true, Some(last)) = (cut, shown.last_mut()) {
-        last.more = Some(true);
+        last.set_more(true);
     }
     shown
 }

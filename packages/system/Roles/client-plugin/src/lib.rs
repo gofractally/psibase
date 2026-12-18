@@ -79,7 +79,8 @@ pub fn roles_query(who: &str) -> Result<String> {
     ))
 }
 
-/// The rows of an answer. A refusal is the registry's own sentence.
+/// The rows of an answer, without those of a service's own sub-accounts
+/// (`query::shown`). A refusal is the registry's own sentence.
 pub fn read_roles(answer: &str) -> Result<Vec<Role>> {
     let value: Value = serde_json::from_str(answer)
         .map_err(|_| Error::new("the registry's answer is not an answer"))?;
@@ -111,16 +112,22 @@ pub fn read_roles(answer: &str) -> Result<Vec<Role>> {
             more: row["more"].as_bool().unwrap_or(false),
         };
         // A row that names no account, or a level that is not one, is not a role.
-        if !is_account(&role.account)
-            || !matches!(role.level.as_str(), "view" | "propose" | "approve")
-        {
+        // (A service's own sub-account, `ex+1`, is named as the chain writes one.)
+        let named = if query::is_sub_account(&role.account) {
+            picture::account(&role.account).is_some()
+        } else {
+            is_account(&role.account)
+        };
+        if !named || !matches!(role.level.as_str(), "view" | "propose" | "approve") {
             return Err(Error::new(
                 "the registry's answer has a row that is not a role",
             ));
         }
         roles.push(role);
     }
-    Ok(roles)
+    // A service's own sub-accounts are not roles a person acts as: left out
+    // here as in the live answer, by the same function.
+    Ok(query::shown(&roles))
 }
 
 impl ApiHandler for Roles {

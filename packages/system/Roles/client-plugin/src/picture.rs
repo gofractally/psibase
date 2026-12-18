@@ -131,11 +131,12 @@ pub fn followed() -> bool {
 // ------------------------------------------------- the registry's answer
 
 /// The account `name`, if it is an account's name as the chain writes one
-/// (a service's sub-account, `roles+1`, is one; the empty name is none).
+/// (a service's sub-account, `roles+1`, is one; the empty name is none,
+/// and neither is a sub-account of it, `+1`).
 pub fn account(name: &str) -> Option<AccountNumber> {
     AccountNumber::from_exact(name)
         .ok()
-        .filter(|account| account.value != 0)
+        .filter(|account| account.base().value != 0)
 }
 
 /// The query the registry is asked: every field of a row.

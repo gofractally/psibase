@@ -103,6 +103,7 @@ fn only_a_name_as_the_chain_writes_one_is_an_account() {
     // (`roles+0` and `roles+01` have a number, and it is not their name's.)
     for name in [
         "",
+        "+1",
         "Alice",
         "a--b",
         "roles+",

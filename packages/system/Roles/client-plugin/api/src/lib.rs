@@ -54,7 +54,8 @@ interface! {
     pub trait Api = "roles" {
         fn login(user: String, service: String, chain: String);
         /// The accounts `who` may act as. `who` is the signed-in person,
-        /// or a role they hold.
+        /// or a role they hold. A service's own sub-accounts (a name
+        /// with a `+`) are left out, as in the live answer.
         fn roles_of(who: String) -> Vec<Role>;
 
         /// A LIVE QUERY (the module [`live`]): `query` is a prepared
