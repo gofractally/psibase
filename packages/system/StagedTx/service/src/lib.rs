@@ -218,11 +218,15 @@ pub mod service {
                 {
                     abort_message(&format!("Authorization for {} failed", action.sender));
                 }
-                // Run by the transaction service, which asks the same
-                // question at the action's level (an accepter stands
+                // Run by the transaction service, which asks a SECOND
+                // question, at the action's level (an accepter stands
                 // behind it as a manager does: an owner-level action of an
-                // account that set an owner is not run on that) and knows
-                // under whose authority the action runs.
+                // account that set an owner is not run on that), and knows
+                // under whose authority the action runs. It does not
+                // replace the check above: for an accepter that is the
+                // sender and set no owner it asks no auth service, and the
+                // check above is where the sender's own service is asked
+                // (auth-sig refuses a control action there).
                 Transact::call().runAsAuthorized(action, accepters.clone());
             });
 
