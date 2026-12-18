@@ -704,11 +704,7 @@ fn the_words_are_the_pages() {
         page.contains("    self: \"Signed in\",\n"),
         "the page's ACCESS_WORDS does not say: Signed in"
     );
-    for words in [
-        "Apps you always trust",
-        "No app is trusted.",
-        "Don't allow",
-    ] {
+    for words in ["Apps you always trust", "No app is trusted.", "Don't allow"] {
         assert!(page.contains(words), "the page does not say: {words}");
     }
     let mut open = Open::new(
