@@ -329,3 +329,61 @@ fn an_act_as_names_every_action_inside_it_in_order() {
         "Give this account to bob"
     );
 }
+
+// FAULT: the claim or the proof of an owned account is answered to a
+// plugin other than transact: auth-sig's plugin lets THIS plugin ask for a
+// signature by the owner's key, so any plugin that reached this hook would
+// get one over a hash of its choosing.
+#[test]
+fn the_hooks_answer_the_transact_plugin_and_nobody_else() {
+    assert!(only_transact("transact"));
+    for other in [
+        "home",
+        "auth-delg",
+        "auth-sig",
+        "auth-multi",
+        "supervisor",
+        "evil-app",
+        "",
+        "transact ",
+        "Transact",
+        "transact2",
+    ] {
+        assert!(!only_transact(other), "{other:?}");
+    }
+    assert_eq!(TRANSACT, psibase::services::transact::SERVICE.to_string());
+}
+
+// FAULT: the hash passed to auth-sig's plugin is not the hash this plugin
+// was given (another one, a shorter one, an empty one): the person's key
+// would sign something other than the transaction they approved. Or the
+// ask goes to another plugin or interface, or under the owned account's
+// name instead of the owner's.
+#[test]
+fn the_proof_is_asked_of_the_owners_plugin_with_the_hash_as_given() {
+    let owner = answers("alice", "auth-sig");
+    let hash: Vec<u8> = (0u8..32)
+        .map(|i| i.wrapping_mul(7).wrapping_add(3))
+        .collect();
+    let ask = proof_ask(&owner, &hash);
+    assert_eq!(ask.hash, hash);
+    assert_eq!(
+        (
+            ask.service.as_str(),
+            ask.plugin,
+            ask.interface,
+            ask.account.as_str()
+        ),
+        ("auth-sig", "plugin", "transact-hook-user-auth", "alice")
+    );
+    // Whatever it is given, of whatever length: nothing is cut or filled.
+    for given in [
+        vec![],
+        vec![0u8; 32],
+        vec![0xff; 32],
+        vec![1u8; 31],
+        vec![2u8; 64],
+    ] {
+        assert_eq!(proof_ask(&owner, &given).hash, given);
+    }
+}

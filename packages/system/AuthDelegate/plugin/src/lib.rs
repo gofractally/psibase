@@ -81,32 +81,36 @@ fn answerer_of(account: &str) -> Result<logic::Answerer, Error> {
 // what is here is the least that lets an owned account send directly.)
 impl HookUserAuth for AuthDelegate {
     fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, Error> {
-        if !from_transact() {
+        if !logic::only_transact(&bindings::host::client::api::get_sender()) {
             return Err(Unauthorized("on_user_auth_claim").into());
         }
         Ok(Some(claim_of(&answerer_of(&account_name)?)?))
     }
 
+    // THE PROOF IS PASSED TO AUTH-SIG'S PLUGIN, which lets this plugin (and
+    // no other but transact) ask for one. WHY: the transact plugin asks the
+    // sender's auth plugin for the proof; for an owned account that is this
+    // plugin, which has no key; the signature is the owner's, and only
+    // auth-sig's plugin may have the host's key store make one. It rests on
+    // two things held here: nobody but transact is answered, and the hash
+    // passed on is the hash given, unchanged (`logic::only_transact`,
+    // `logic::proof_ask`). REMOVE WITH THE OLD-STYLE PLUGINS.
     fn on_user_auth_proof(
         account_name: String,
         transaction_hash: Vec<u8>,
         claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
-        if !from_transact() {
+        if !logic::only_transact(&bindings::host::client::api::get_sender()) {
             return Err(Unauthorized("on_user_auth_proof").into());
         }
-        let owner = answerer_of(&account_name)?;
+        let ask = logic::proof_ask(&answerer_of(&account_name)?, &transaction_hash);
         owner_plugin::on_user_auth_proof(
-            PluginRef::new(&owner.auth_service, "plugin", "transact-hook-user-auth"),
-            &owner.account,
-            &transaction_hash,
+            PluginRef::new(&ask.service, ask.plugin, ask.interface),
+            &ask.account,
+            &ask.hash,
             claim.as_ref(),
         )
     }
-}
-
-fn from_transact() -> bool {
-    bindings::host::client::api::get_sender() == psibase::services::transact::SERVICE.to_string()
 }
 
 impl Api for AuthDelegate {

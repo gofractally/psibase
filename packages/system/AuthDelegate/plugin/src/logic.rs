@@ -144,6 +144,43 @@ pub fn answerer(account: &str, data: &Value) -> Result<Answerer, String> {
     })
 }
 
+/// The plugin that puts together the transaction the person approved.
+pub const TRANSACT: &str = "transact";
+
+/// The claim and the proof of an owned account are asked by the transact
+/// plugin and by nobody else: the proof ends in a signature by the OWNER's
+/// key (auth-sig's plugin lets this plugin ask for it, and rests on this
+/// check: packages/system/AuthSig/plugin/src/callers.rs).
+pub fn only_transact(sender: &str) -> bool {
+    sender == TRANSACT
+}
+
+/// What is asked of the owner's auth plugin for the proof of an owned
+/// account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofAsk {
+    /// The plugin asked: `plugin` of this service, its interface `interface`.
+    pub service: String,
+    pub plugin: &'static str,
+    pub interface: &'static str,
+    /// Under whose name: the owner that answers.
+    pub account: String,
+    /// The hash to sign: THE ONE THIS PLUGIN WAS GIVEN, byte for byte.
+    pub hash: Vec<u8>,
+}
+
+/// The proof's ask, passed on: to the plugin of `owner`'s auth service,
+/// under `owner`'s name, with the hash as it was given.
+pub fn proof_ask(owner: &Answerer, hash: &[u8]) -> ProofAsk {
+    ProofAsk {
+        service: owner.auth_service.clone(),
+        plugin: "plugin",
+        interface: "transact-hook-user-auth",
+        account: owner.account.clone(),
+        hash: hash.to_vec(),
+    }
+}
+
 /// The owner's one key signs for the accounts it owns: it is under
 /// `KEYED_ACCOUNTS`. Any other owner (a shared account, say) is answered
 /// `NOT_ONE_KEY` for now.
