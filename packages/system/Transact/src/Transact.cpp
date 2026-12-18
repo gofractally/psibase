@@ -6,6 +6,7 @@
 #include <services/system/AuthAny.hpp>
 #include <services/system/CpuLimit.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
 #include <services/system/VirtualServer.hpp>
 
@@ -580,6 +581,9 @@ namespace SystemService
       //   2. accounts::setOwner
       //   3. transact::runAs
       //   4. any action sent to the account's manager
+      //   5. any action sent to setcode: an account's code speaks as the
+      //      account, so setting it (or consenting to it, or staging it)
+      //      is its owner's
       // (An action sent to the account's OWNER, where that is another
       // service, is not told here: that service asks `authorizedAsOwner`.)
       //
@@ -600,6 +604,10 @@ namespace SystemService
          {
             if (method == MethodNumber{} || method == MethodNumber{"runAs"})
                return true;
+         }
+         else if (service == SetCode::service)
+         {
+            return true;
          }
          return service == manager;
       }
