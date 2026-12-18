@@ -15,6 +15,7 @@ pub mod wide;
 // Stage 2 (actions-2.md): the sub-stages 2a, 2b, 2f.
 pub mod check2;
 pub mod clock;
+pub mod debt;
 pub mod params;
 pub mod stage2;
 

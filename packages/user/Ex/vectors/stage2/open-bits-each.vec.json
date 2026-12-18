@@ -31,7 +31,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1, 35]
+            "fields": [1, 35, 0]
           }
         ]
       }
@@ -48,7 +48,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [3, 35]
+            "fields": [3, 35, 0]
           }
         ]
       }
@@ -65,7 +65,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [35, 35]
+            "fields": [35, 35, 0]
           }
         ]
       }
@@ -86,7 +86,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [35, 35]
+            "fields": [35, 35, 0]
           }
         ]
       }

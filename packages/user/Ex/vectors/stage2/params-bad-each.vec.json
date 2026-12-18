@@ -1891,6 +1891,54 @@
           "maintenanceMarginPpm": 1055000,
           "speedPpm": 50000,
           "slowWindow": 600,
+          "utilTargetPpm": 0,
+          "debtLimitPpm": 500000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxUpPpm": 50000,
+          "rateMaxDownPpm": 50000,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateStepsMax": 512,
+          "accrueMax": 3600,
+          "equityCutPpm": 250000,
+          "minDebtPpm": 100,
+          "minLendPpm": 1000,
+          "positionCapPpm": 0,
+          "protectWeakest": false,
+          "penaltyPpm": 1000,
+          "coverRewardPpm": 500000,
+          "coverStepPpm": 100000,
+          "coversPerAction": 2,
+          "coverMax": 8,
+          "coverLevelsMax": 8,
+          "edgeWalkMax": 32,
+          "earnStep": 4,
+          "noticeSecs": 86400,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "surchargeCapPpm": 0,
+          "nochaseWindow": 0,
+          "supportFactorPpm": 1000000,
+          "supportSharePpm": 500000
+        }
+      },
+      "expect": { "refused": "bad params" }
+    },
+    {
+      "time": 1040,
+      "sender": "ex",
+      "action": "setParams",
+      "args": {
+        "market": 0,
+        "params": {
+          "creationMarginPpm": 1250000,
+          "maintenanceMarginPpm": 1055000,
+          "speedPpm": 50000,
+          "slowWindow": 600,
           "utilTargetPpm": 105573,
           "debtLimitPpm": 500000,
           "ratePeriod": 3600,
@@ -1929,7 +1977,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1040,
+      "time": 1041,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -1977,7 +2025,7 @@
       "expect": { "refused": "bad params" }
     },
     {
-      "time": 1041,
+      "time": 1042,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2076,7 +2124,7 @@
       }
     },
     {
-      "time": 1042,
+      "time": 1043,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2175,7 +2223,7 @@
       }
     },
     {
-      "time": 1043,
+      "time": 1044,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2274,7 +2322,7 @@
       }
     },
     {
-      "time": 1044,
+      "time": 1045,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2373,7 +2421,7 @@
       }
     },
     {
-      "time": 1045,
+      "time": 1046,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2472,7 +2520,7 @@
       }
     },
     {
-      "time": 1046,
+      "time": 1047,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2571,7 +2619,7 @@
       }
     },
     {
-      "time": 1047,
+      "time": 1048,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2670,7 +2718,7 @@
       }
     },
     {
-      "time": 1048,
+      "time": 1049,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2769,7 +2817,7 @@
       }
     },
     {
-      "time": 1049,
+      "time": 1050,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2868,7 +2916,7 @@
       }
     },
     {
-      "time": 1050,
+      "time": 1051,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -2967,7 +3015,106 @@
       }
     },
     {
-      "time": 1051,
+      "time": 1052,
+      "sender": "ex",
+      "action": "setParams",
+      "args": {
+        "market": 0,
+        "params": {
+          "creationMarginPpm": 1250000,
+          "maintenanceMarginPpm": 1055000,
+          "speedPpm": 50000,
+          "slowWindow": 600,
+          "utilTargetPpm": 1,
+          "debtLimitPpm": 500000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxUpPpm": 50000,
+          "rateMaxDownPpm": 50000,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateStepsMax": 512,
+          "accrueMax": 3600,
+          "equityCutPpm": 250000,
+          "minDebtPpm": 100,
+          "minLendPpm": 1000,
+          "positionCapPpm": 0,
+          "protectWeakest": false,
+          "penaltyPpm": 1000,
+          "coverRewardPpm": 500000,
+          "coverStepPpm": 100000,
+          "coversPerAction": 2,
+          "coverMax": 8,
+          "coverLevelsMax": 8,
+          "edgeWalkMax": 32,
+          "earnStep": 4,
+          "noticeSecs": 86400,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "surchargeCapPpm": 0,
+          "nochaseWindow": 0,
+          "supportFactorPpm": 1000000,
+          "supportSharePpm": 500000
+        }
+      },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "paramsChanged",
+            "fields": [
+              0,
+              {
+                "creationMarginPpm": 1250000,
+                "maintenanceMarginPpm": 1055000,
+                "speedPpm": 50000,
+                "slowWindow": 600,
+                "utilTargetPpm": 1,
+                "debtLimitPpm": 500000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxUpPpm": 50000,
+                "rateMaxDownPpm": 50000,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateStepsMax": 512,
+                "accrueMax": 3600,
+                "equityCutPpm": 250000,
+                "minDebtPpm": 100,
+                "minLendPpm": 1000,
+                "positionCapPpm": 0,
+                "protectWeakest": false,
+                "penaltyPpm": 1000,
+                "coverRewardPpm": 500000,
+                "coverStepPpm": 100000,
+                "coversPerAction": 2,
+                "coverMax": 8,
+                "coverLevelsMax": 8,
+                "edgeWalkMax": 32,
+                "earnStep": 4,
+                "noticeSecs": 86400,
+                "exitRatePpm": 50000,
+                "exitDay": 86400,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 8,
+                "surchargeCapPpm": 0,
+                "nochaseWindow": 0,
+                "supportFactorPpm": 1000000,
+                "supportSharePpm": 500000
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1053,
       "sender": "ex",
       "action": "setParams",
       "args": {

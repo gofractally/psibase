@@ -290,6 +290,21 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
         }
+        // C3 and its gate: the rate and `stepped` move only in a clock step
+        // that advanced, only while BORROW is open, and `stepped` never
+        // passes the clock nor goes back.
+        for t in 0..2 {
+            let (was, is) = (&b.debt[t], &m2.debt[t]);
+            if (was.rate, was.stepped) != (is.rate, is.stepped) && !(m2.time > b.time && after.s2.is_open(bit::BORROW)) {
+                return fail(format!("C3: market {id} token {t}: the rate went from {} (stepped {}) to {} (stepped {}) with BORROW closed, or without a clock step", was.rate, was.stepped, is.rate, is.stepped));
+            }
+            if is.stepped < was.stepped || is.stepped > m2.time {
+                return fail(format!("C3: market {id} token {t}: `stepped` went from {} to {} at {}", was.stepped, is.stepped, m2.time));
+            }
+            if is.stepped != was.stepped && is.stepped < after.s2.borrow_since {
+                return fail(format!("C3: market {id} token {t}: the rate stepped from a time before BORROW opened ({})", after.s2.borrow_since));
+            }
+        }
         if m2.params != b.params && !sets_params {
             return fail(format!("rule 21: the parameters of market {id} changed in {action:?}"));
         }
@@ -301,6 +316,9 @@ pub fn check_step(before: &Model, sender: &str, action: &Action, after: &Model, 
     }
     if (after.s2.open, after.s2.built) != (before.s2.open, before.s2.built) && !sets_open {
         return fail(format!("rule 20: the open parts changed in {action:?}"));
+    }
+    if after.s2.borrow_since != before.s2.borrow_since && !(sets_open && after.s2.is_open(bit::BORROW) && !before.s2.is_open(bit::BORROW)) {
+        return fail(format!("rule 20: the time BORROW opened changed in {action:?}"));
     }
     if after.s2.defaults != before.s2.defaults && !sets_params {
         return fail(format!("rule 21: the defaults changed in {action:?}"));

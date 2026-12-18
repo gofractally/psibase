@@ -136,22 +136,34 @@ faults! {
     ExitMoveDoubles = "exit-queue", "a row that moves to the joining generation keeps its waiting shares in the old one too";
     SliceLeftoverToOne = "exit-queue", "the shares a slice cannot split all given to the oldest generation, not one each";
     ExitDustToReserve = "exit-claim", "the rounding a generation leaves added to the reserves, not to the fee pots";
+    // Stage 2, run 2: the rate (C3) and its gate.
+    RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
+    RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
 }
 
-/// A set of planted faults.
+/// A set of planted faults (the enum has more than 128 of them).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Faults(pub u128);
+pub struct Faults(pub [u128; 2]);
 
 impl Faults {
-    pub const NONE: Faults = Faults(0);
+    pub const NONE: Faults = Faults([0, 0]);
+    fn place(f: Fault) -> (usize, u128) {
+        let i = f as u8 as usize;
+        (i / 128, 1u128 << (i % 128))
+    }
     pub fn has(self, f: Fault) -> bool {
-        self.0 & (1u128 << f as u8) != 0
+        let (word, bit) = Faults::place(f);
+        self.0[word] & bit != 0
     }
-    pub fn with(self, f: Fault) -> Faults {
-        Faults(self.0 | (1u128 << f as u8))
+    pub fn with(mut self, f: Fault) -> Faults {
+        let (word, bit) = Faults::place(f);
+        self.0[word] |= bit;
+        self
     }
-    pub fn without(self, f: Fault) -> Faults {
-        Faults(self.0 & !(1u128 << f as u8))
+    pub fn without(mut self, f: Fault) -> Faults {
+        let (word, bit) = Faults::place(f);
+        self.0[word] &= !bit;
+        self
     }
     pub fn one(f: Fault) -> Faults {
         Faults::NONE.with(f)

@@ -451,3 +451,30 @@ kept as a guard no input reaches (the vector `exit-queue-overflow` is gone).
 `CancelKeepsStake` had stopped failing its family (a cancel by a generation's only row removes
 the generation with it): `exit-claim-cancel` gained a cancel beside a row that stays.
 
+
+### C3's gate: the rate does not step before borrowing is open
+
+The coordinator's ruling on run 1's open point (C1, "NOT DECIDED, for 2c"). As landed
+(`actions-2.md` C1, C3, rules 3, 20, 21; `service-2.schema` `Config.borrowSince`; `live-2.md`):
+
+- C3 runs only while the bit BORROW is open. `Config.borrow_since` is the time of the `setOpen`
+  that last turned BORROW on. In C1, first, while BORROW is open, for each token with
+  `stepped < borrow_since`: `rate = rate_initial_ppm`, `stepped = borrow_since`; then C4, then C3.
+  That is "the rate is `rate_initial_ppm` and `stepped` the opening's time when BORROW opens" for
+  every market, without `setOpen` touching any market (I13): each learns it at its next clock
+  step, which sends event 7. Until then a read answers the stored figures.
+- Event 17 carries `borrowSince` (a picture needs it for "next step"); the six run 1 vectors
+  with a `setOpen` step changed by that one field. No rate moves in any 2a, 2b or 2f vector.
+- No event 7 at `createMarket`: a picture starts a new market's debt from its event 16
+  (`rateInitialPpm`) and event 8 (`time`). `tests/common/picture2.rs` does exactly that.
+- The text did not decide, and what the model does: a step's time is the end of its period;
+  `SD` and `R[t]` are the same for all the steps one clock step catches up; "at the debt limit"
+  needs `SD > 0`; `util_target_ppm >= 1` is now a condition of rule 21 (C3 divides by it); a step
+  of 5% from under 20 ppm is 0.
+- C4 is in the clock step too (it charges nothing while nothing is owed; its vectors come with
+  borrowing). `src/debt.rs` holds C3 and C4 as pure functions.
+- Vectors `rate-gate`, `rate-idle`, `rate-catch-up`, `modelOnly` with `config.built` 47 until
+  BORROW and COVER are in `built`. Faults `RateBeforeBorrow`, `RateOneStepPerBlock` (family
+  `rate`), both seen red; `tests/hand2.rs` `the_rate_starts_when_borrowing_opens` types the
+  figures (47,500 is section 7's first C3 pin, from the model).
+- `Faults` is 256 bits wide (the enum passed 128 names).

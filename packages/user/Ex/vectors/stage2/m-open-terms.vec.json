@@ -122,7 +122,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1, 35]
+            "fields": [1, 35, 0]
           }
         ]
       }

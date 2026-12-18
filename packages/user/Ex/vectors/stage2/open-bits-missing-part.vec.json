@@ -24,7 +24,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [46, 1023]
+            "fields": [46, 1023, 1004]
           }
         ]
       }
@@ -42,7 +42,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [62, 1023]
+            "fields": [62, 1023, 1004]
           }
         ]
       }
@@ -62,7 +62,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [958, 1023]
+            "fields": [958, 1023, 1004]
           }
         ]
       }
@@ -79,7 +79,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1023, 1023]
+            "fields": [1023, 1023, 1004]
           }
         ]
       }
@@ -96,7 +96,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1003, 1023]
+            "fields": [1003, 1023, 1004]
           }
         ]
       }
@@ -115,7 +115,7 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [43, 1023]
+            "fields": [43, 1023, 1004]
           }
         ]
       }
@@ -130,6 +130,12 @@
         "query": "public { config { open built } }",
         "answer": {
           "public": { "config": { "open": 43, "built": 1023 } }
+        }
+      },
+      {
+        "query": "public { config { borrowSince } }",
+        "answer": {
+          "public": { "config": { "borrowSince": 1004 } }
         }
       }
     ]

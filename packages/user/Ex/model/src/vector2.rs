@@ -104,6 +104,9 @@ pub fn action_json(a: &Action2) -> (&'static str, Value) {
 
 pub fn event2(e: &Event2) -> Value {
     let (name, fields) = match e {
+        Event2::DebtChanged { market, token, debt, shares, rate_ppm, stepped, notice_until, acc, lend_in, owed, earn, weak, time } => {
+            ("debtChanged", json!([market, token, s(debt), s(shares), rate_ppm, stepped, notice_until, s(acc), s(lend_in), s(owed), earn.0, earn.1, s(weak.0), s(weak.1), time]))
+        }
         Event2::ClockChanged { market, slow, time } => ("clockChanged", json!([market, s(slow), time])),
         Event2::PositionChanged { account, market, held, shares, lend_orders } => ("positionChanged", json!([account, market, s(held[0]), s(held[1]), s(shares[0]), s(shares[1]), lend_orders])),
         Event2::QueueChanged { market, generation, qr, qs, acc, retired, paid_at, open } => ("queueChanged", json!([market, generation, s(qr), s(qs), s(acc[0]), s(acc[1]), s(retired), paid_at, open])),
@@ -111,7 +114,7 @@ pub fn event2(e: &Event2) -> Value {
             ("exitChanged", json!([account, market, generation, s(stake), s(acc0[0]), s(acc0[1]), s(taken[0]), s(taken[1]), s(owed[0]), s(owed[1]), s(shares_in), s(burnt)]))
         }
         Event2::ParamsChanged { market, params } => ("paramsChanged", json!([market, params_json(params)])),
-        Event2::OpenChanged { open, built } => ("openChanged", json!([open, built])),
+        Event2::OpenChanged { open, built, borrow_since } => ("openChanged", json!([open, built, borrow_since])),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -152,6 +155,9 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
     let st = &m.s2;
     let names = |p: &MarginParams| p.fields().iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ");
     queries.push(json!({ "query": "public { config { open built } }", "answer": { "public": { "config": { "open": st.open, "built": st.built } } } }));
+    if st.borrow_since != 0 {
+        queries.push(json!({ "query": "public { config { borrowSince } }", "answer": { "public": { "config": { "borrowSince": st.borrow_since } } } }));
+    }
     if st.defaults != MarginParams::default() {
         queries.push(json!({ "query": format!("public {{ config {{ defaults {{ {} }} }} }}", names(&st.defaults)), "answer": { "public": { "config": { "defaults": params_json(&st.defaults) } } } }));
     }
@@ -165,6 +171,21 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
             "query": format!("public {{ market(id: {id}) {{ clock {{ time slow referenceReserves {{ base quote }} }} }} }}"),
             "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
         }));
+        // The figures of debt, once BORROW is open or anything of them has moved.
+        let moved = |d: &crate::stage2::Debt| (d.sd, d.ds, d.icarry, d.notice_until, d.owed, d.a, d.lin, d.earn_edge, d.lost) != (0, 0, 0, 0, 0, 0, 0, 0, 0) || d.rate != m2.params.rate_initial_ppm;
+        if st.is_open(crate::params::bit::BORROW) || m2.debt.iter().any(moved) {
+            let debts: Vec<Value> = [mk.base, mk.quote].into_iter().enumerate().map(|(t, token)| {
+                let d = &m2.debt[t];
+                let weak = st.weak_figures(*id, t);
+                let earning = if d.earn_edge == 0 { Value::Null } else { let p = crate::math::Price::from_rank(d.earn_edge); json!({ "m": p.m, "x": p.x }) };
+                let weakest = if weak == (0, 0) { Value::Null } else { json!({ "collateral": s(weak.0), "shares": s(weak.1) }) };
+                json!({ "token": token, "debt": s(d.sd), "shares": s(d.ds), "ratePpm": d.rate, "stepped": d.stepped, "noticeUntil": d.notice_until, "acc": s(d.a), "lendIn": s(d.lin), "owed": s(d.owed), "earning": earning, "weakest": weakest })
+            }).collect();
+            queries.push(json!({
+                "query": format!("public {{ market(id: {id}) {{ debt {{ token debt shares ratePpm stepped noticeUntil acc lendIn owed earning {{ m x }} weakest {{ collateral shares }} }} }} }}"),
+                "answer": { "public": { "market": { "debt": debts } } }
+            }));
+        }
         let q = &m2.queue;
         let live: Vec<Value> = q.live().iter().map(|(g, _)| {
             let gen = &q.gens[g];

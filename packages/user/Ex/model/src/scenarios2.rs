@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 const MARGIN: u32 = 1;
 const BAND: u32 = 2;
 const QUEUE: u32 = 32;
+/// Every part of 2a to 2d and 2f: MARGIN, BAND, BORROW, COVER, QUEUE.
+const DEBT: u32 = 47;
 
 fn s2(name: &str, rules: &[&str], note: &str, open: u32) -> V {
     let mut v = vec(name, rules, note);
@@ -103,6 +105,89 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(clock_and_band());
     out.extend(queue());
     out.extend(across());
+    out.extend(rates());
+    out
+}
+
+/// What a vector needs while BORROW and COVER are not in the build's `built`.
+fn later_build(v: V) -> V {
+    let mut v = v.model_only("`config.built` is 47: this vector opens BORROW, which needs COVER; a build that has 2c and 2d plays it as it stands.");
+    v.v["config"]["built"] = json!(DEBT);
+    v
+}
+
+// ----- C3: the rate ---------------------------------------------------------------
+
+fn rates() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        later_build(s2(
+            "rate-gate",
+            &["C1", "C3", "20"],
+            "C3's gate: the rate does not step before borrowing is open. The market is made at 1000 with BORROW closed; five whole periods later a poke runs the clock step and nothing of the rate moves (no event 7). `ex` opens BORROW at 19001: from then on the rate is `rate_initial_ppm` and `stepped` is 19001, which the market learns at its next clock step (20801: event 7 for both tokens, `stepped` 19001, the rate still 50,000). One period after 19001 it steps once: nothing is owed, so 5% down, to 47,500. A market made while BORROW is open starts at its own `createMarket`. BORROW closed again: no step, however long; opened again at 40004: the rate is back at `rate_initial_ppm` and steps from there.",
+            35,
+        ))
+        .usual()
+        .wait(18_000)
+        .step("carol", poke(1))
+        .step("ex", set_open(DEBT))
+        .wait(1_800)
+        .step("carol", poke(1))
+        .wait(1_800)
+        .step("carol", poke(1))
+        .step("bob", create(1, 2, 1_000_000_000, 100_000_000_000, 2000))
+        .wait(3_600)
+        .step("carol", poke(2))
+        .step("ex", set_open(DEBT - 4))
+        .wait(7_200)
+        .step("carol", poke(1))
+        .at(40_004)
+        .step("ex", set_open(DEBT))
+        .wait(3_599)
+        .step("carol", poke(1))
+        .step("carol", poke(1))
+        .done(),
+    );
+    out.push(
+        later_build(s2(
+            "rate-idle",
+            &["C3"],
+            "C3 with nothing owed (`u = 0`): `dev = 125,000 * (0 - 105,573) / 105,573 = -125,000`, clamped to -50,000: the rate falls 5% a period, each step from the rate the step before left (50,000; 47,500; 45,125; 42,868; ...), a step for every whole period that passed since `stepped` whatever the number of blocks, and it stops at `rate_floor_ppm` (5,000). A second action of the same block steps nothing.",
+            DEBT,
+        ))
+        .usual()
+        .wait(3_600)
+        .step("carol", poke(1))
+        .same()
+        .step("carol", poke(1))
+        .wait(3_599)
+        .step("carol", poke(1))
+        .wait(1)
+        .step("carol", poke(1))
+        .wait(10_800)
+        .step("carol", poke(1))
+        .wait(360_000)
+        .step("carol", poke(1))
+        .done(),
+    );
+    out.push(
+        later_build(s2(
+            "rate-catch-up",
+            &["C3", "21"],
+            "C3's bound: at most `rate_steps_max` steps are caught up in one clock step, and if more periods had passed `stepped` is the time of that clock step (the rest of the gap is not stepped later). With the floor at 1 and 512 steps allowed: 513 periods after `createMarket` one poke steps 512 times and `stepped` is the poke's time. Then with `rate_steps_max` 2 and a higher rate to see it: two periods and 100 s later two steps, `stepped` two periods on (not the poke's time); three periods and 100 s later two steps and `stepped` is the poke's time.",
+            DEBT,
+        ))
+        .defaults(&[("rateFloorPpm", 1)])
+        .usual()
+        .wait(513 * 3_600)
+        .step("carol", poke(1))
+        .step("ex", set_params(1, &[("rateStepsMax", 2), ("rateFloorPpm", 40_000)]))
+        .wait(7_300)
+        .step("carol", poke(1))
+        .wait(10_900)
+        .step("carol", poke(1))
+        .done(),
+    );
     out
 }
 
@@ -179,6 +264,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
         &[("exitGenerationsMax", 32)],
         &[("coverStepPpm", 1), ("coversPerAction", 8), ("coverMax", 32), ("coverLevelsMax", 32), ("edgeWalkMax", 256), ("earnStep", 32), ("rateStepsMax", 4_096)],
         &[("coverStepPpm", 1_000_000), ("coversPerAction", 0), ("coverMax", 0), ("coverLevelsMax", 1), ("edgeWalkMax", 1), ("earnStep", 1), ("rateStepsMax", 0)],
+        &[("utilTargetPpm", 1)],
         &[("utilTargetPpm", 1_000_000), ("rateGainPpm", 1_000_000), ("rateMaxUpPpm", 1_000_000), ("rateMaxDownPpm", 1_000_000), ("equityCutPpm", 1_000_000), ("minDebtPpm", 1_000_000), ("minLendPpm", 1_000_000), ("positionCapPpm", 1_000_000), ("penaltyPpm", 1_000_000), ("coverRewardPpm", 1_000_000), ("surchargeCapPpm", 1_000_000), ("supportFactorPpm", 1_000_000), ("supportSharePpm", 1_000_000), ("protectWeakest", 1)],
     ];
     let bad: &[(&str, u64)] = &[
@@ -221,6 +307,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ("surchargeCapPpm", 1_000_001),
         ("supportFactorPpm", 1_000_001),
         ("supportSharePpm", 1_000_001),
+        ("utilTargetPpm", 0),
     ];
     let mut v = s2(
         "params-bad-each",

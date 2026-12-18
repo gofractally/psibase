@@ -148,24 +148,25 @@ fn a_pool_leg_ends_at_the_band_to_the_atom() {
 /// 9b's second bound, `R[t] >= SD[t]`: nothing can be lent in this build,
 /// so the debt is SET here (a state no action reaches yet; 2c makes it).
 /// With 1,000,000 base of the pool's 1,000,000,000 not lent, a buy of
-/// 5,000,000 gets 1,000,000 and the result says 3; and so for quote.
+/// 5,000,000 gets 1,000,000 and the result says 3; and so for quote. (The
+/// takes are in the block of the state set, so no interest is charged on it.)
 #[test]
 fn a_pool_leg_never_pays_out_what_is_lent() {
     let mut m = state("clock-average", 1);
     m.s2.markets.get_mut(&1).unwrap().debt[0].sd = 999_000_000;
     m.s2.markets.get_mut(&1).unwrap().debt[1].sd = 99_990_000_000;
     let buy = Action::Take { market: 1, mode: 0, side: 0, amount: 5_000_000, worst_price: ANY_BUY, at_least: 0 };
-    let (next, out) = m.step(1001, "bob", &buy).unwrap();
+    let (next, out) = m.step(1000, "bob", &buy).unwrap();
     let Answer::Take(r) = &out.result else { panic!("a take") };
     assert_eq!((r.base, next.markets[&1].x, out.more.take.map(|t| t.stopped)), (1_000_000, 999_000_000, Some(3)));
     // A sell pays out quote: 10,000,000 of it is not lent.
     let sell = Action::Take { market: 1, mode: 0, side: 1, amount: 5_000_000, worst_price: ANY_SELL, at_least: 0 };
-    let (next, out) = m.step(1001, "bob", &sell).unwrap();
+    let (next, out) = m.step(1000, "bob", &sell).unwrap();
     assert!(next.markets[&1].y >= 99_990_000_000 && next.markets[&1].y < 99_990_000_000 + 200, "{}", next.markets[&1].y);
     assert_eq!(out.more.take.map(|t| t.stopped), Some(3));
     // Planted: the leg ignores what is lent; the step check reports it.
     m.faults = Faults::one(Fault::LegIgnoresLent);
-    let (next, out) = m.step(1001, "bob", &buy).unwrap();
+    let (next, out) = m.step(1000, "bob", &buy).unwrap();
     assert_eq!(next.markets[&1].x, 995_000_000);
     let trouble = check_invariants(&m, "bob", &buy, &next, &out).unwrap_err();
     assert!(trouble.contains("paid out what is lent"), "{trouble}");
@@ -443,4 +444,36 @@ fn the_parts_this_build_has() {
     // ...unless the fault of the family is planted.
     m.faults = Faults::one(Fault::BorrowOpensWithoutQueue);
     assert!(m.step(2000, "ex", &open(2 | 4 | 8)).is_ok());
+}
+
+/// actions-2.md section 7, C3, first pin, from the model: `rate = 50,000`,
+/// nothing owed (`u = 0`): `dev = 125,000 * (0 - 105,573) / 105,573 =
+/// -125,000`, clamped to -50,000: `50,000 - 50,000 * 50,000 / 1,000,000 =
+/// 47,500`. And the gate: with BORROW closed five periods change nothing;
+/// the rate of a market starts at the time BORROW opened (19,001), so the
+/// step falls due at 22,601 and not a second earlier.
+#[test]
+fn the_rate_starts_when_borrowing_opens() {
+    assert_eq!(50_000u64 - 50_000 * 50_000 / 1_000_000, 47_500);
+    let rate = |steps, faults| {
+        let m = at("rate-gate", steps, faults);
+        let d = &m.s2.markets[&1].debt;
+        ((d[0].rate, d[0].stepped), (d[1].rate, d[1].stepped))
+    };
+    // Five periods after `createMarket`, BORROW closed: as made.
+    assert_eq!(rate(2, Faults::NONE), ((50_000, 1_000), (50_000, 1_000)));
+    // BORROW opened at 19,001; the clock step of 20,801 starts the rate there.
+    assert_eq!(rate(4, Faults::NONE), ((50_000, 19_001), (50_000, 19_001)));
+    assert_eq!(19_001 + 3_600, 22_601);
+    assert_eq!(rate(5, Faults::NONE), ((47_500, 22_601), (47_500, 22_601)));
+    // Planted: the rate steps from `createMarket`. Five steps of 5% down by
+    // 19,000 (50,000; 47,500; 45,125; 42,869; 40,726; 38,690), and a sixth by 22,601.
+    let planted = Faults::one(Fault::RateBeforeBorrow);
+    assert_eq!(rate(2, planted), ((38_690, 19_000), (38_690, 19_000)));
+    assert_ne!(rate(5, planted), rate(5, Faults::NONE));
+    // Three periods in one clock step are three steps (`rate-idle`, its poke at 19,000)...
+    let idle = |faults| at("rate-idle", 6, faults).s2.markets[&1].debt[0].rate;
+    assert_eq!(idle(Faults::NONE), 38_690);
+    // ...and not one step a block.
+    assert_eq!(idle(Faults::one(Fault::RateOneStepPerBlock)), 42_869);
 }

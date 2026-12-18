@@ -150,6 +150,9 @@ pub struct State {
     /// Rule 20: the parts that are open, and the parts this build has.
     pub open: u32,
     pub built: u32,
+    /// Rule 20 (A2, run 2): the time of the `setOpen` that last opened
+    /// BORROW. The rate of a market starts there (C3's gate).
+    pub borrow_since: u32,
     /// What a new market starts with.
     pub defaults: MarginParams,
     pub markets: BTreeMap<u32, Market2>,
@@ -161,11 +164,28 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
-        State { open: 0, built: bit::BUILT, defaults: MarginParams::default(), markets: BTreeMap::new(), positions: BTreeMap::new(), exits: BTreeMap::new() }
+        State { open: 0, built: bit::BUILT, borrow_since: 0, defaults: MarginParams::default(), markets: BTreeMap::new(), positions: BTreeMap::new(), exits: BTreeMap::new() }
     }
 
     pub fn is_open(&self, part: u32) -> bool {
         self.open & part == part
+    }
+
+    /// THE WEAKEST INDEX's first entry for token `t` of a market: the
+    /// position owing `t` with the least collateral per debt share, by
+    /// `(rkey, account)`. `skip`: an account passed over (K1: the sender's).
+    /// (The model keeps no index: it reads the positions.)
+    pub fn weakest(&self, market: u32, t: usize, skip: Option<&str>) -> Option<(&String, &Position)> {
+        self.positions
+            .iter()
+            .filter(|((a, mk), p)| *mk == market && p.ds[t] > 0 && Some(a.as_str()) != skip)
+            .min_by_key(|((a, _), p)| (crate::debt::rkey(p.held[1 - t], p.ds[t]), a.clone()))
+            .map(|((a, _), p)| (a, p))
+    }
+
+    /// Event 7's `weakC`, `weakS`: `held[c]` and `ds[t]` of `weakest(t)`; both 0: none.
+    pub fn weak_figures(&self, market: u32, t: usize) -> (u64, u128) {
+        self.weakest(market, t, None).map_or((0, 0), |(_, p)| (p.held[1 - t], p.ds[t]))
     }
 
     /// live-2.md derivation 7: `(waiting, claimable)` of an exit. Nothing
@@ -246,6 +266,8 @@ impl Action2 {
 /// keeps its variants: events 0 to 6 are a declared shape.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Event2 {
+    /// 7: once per token whose figures of debt or whose weakest position changed.
+    DebtChanged { market: u32, token: u32, debt: u64, shares: u128, rate_ppm: u32, stepped: u32, notice_until: u32, acc: u128, lend_in: u64, owed: u64, earn: (u16, i8), weak: (u64, u128), time: u32 },
     /// 8.
     ClockChanged { market: u32, slow: i64, time: u32 },
     /// 10: to the account only.
@@ -257,13 +279,15 @@ pub enum Event2 {
     /// 16; `market = 0`: the defaults.
     ParamsChanged { market: u32, params: MarginParams },
     /// 17.
-    OpenChanged { open: u32, built: u32 },
+    /// `borrow_since`: the time BORROW was last opened (C3's gate).
+    OpenChanged { open: u32, built: u32, borrow_since: u32 },
 }
 
 impl Event2 {
     /// Its number in actions-2.md section 5.
     pub fn number(&self) -> u8 {
         match self {
+            Event2::DebtChanged { .. } => 7,
             Event2::ClockChanged { .. } => 8,
             Event2::PositionChanged { .. } => 10,
             Event2::QueueChanged { .. } => 12,
@@ -571,10 +595,13 @@ impl Run {
         let now = self.time;
         let f = self.f();
         let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+        let borrow = self.m.s2.is_open(bit::BORROW) && !f.has(Fault::RateBeforeBorrow);
+        let since = self.m.s2.borrow_since;
         let Some(m2) = self.m.s2.markets.get_mut(&mk) else { return Ok(()) };
         if now <= m2.time {
             return Ok(());
         }
+        let pool = self.m.markets.get_mut(&mk).expect("market");
         let dt = if f.has(Fault::ClockIgnoresGap) { 1 } else { now - m2.time };
         // C2: the average moves toward the price the last action of an earlier block left.
         if f.has(Fault::AverageAfterTrade) {
@@ -582,7 +609,38 @@ impl Run {
         } else {
             m2.slow = clock::slow_after(m2.slow, x, y, m2.params.slow_window, dt);
         }
-        // C4, C3 (2c) and C6 (2e) are not in this build: nothing is owed.
+        // For each token C4, then C3. (C6 is 2e.)
+        let p = m2.params;
+        for t in 0..2 {
+            let d = &mut m2.debt[t];
+            // The gate (A2, run 2): the rate starts when BORROW opens. A
+            // market that has not had a clock step since then starts here.
+            if borrow && d.stepped < since {
+                d.rate = p.rate_initial_ppm;
+                d.stepped = since;
+            }
+            // C4: interest, at the rate before this step's C3.
+            let (i, carry) = crate::debt::interest(d.sd, d.rate, dt, p.accrue_max, d.icarry);
+            d.icarry = carry;
+            if i > 0 {
+                if let Some(sd) = d.sd.checked_add(i) {
+                    let il = crate::debt::lenders_part(i, p.equity_cut_ppm, d.lin, d.sd);
+                    d.sd = sd;
+                    if il > 0 {
+                        d.a += ((il as u128) << 64) / d.lin as u128;
+                        d.owed += il;
+                    }
+                    let pot = if t == 0 { &mut pool.fx } else { &mut pool.fy };
+                    *pot = add(*pot, i - il)?;
+                }
+            }
+            // C3: only while BORROW is open.
+            if borrow || f.has(Fault::RateBeforeBorrow) {
+                let r = [x, y][t];
+                let to = if f.has(Fault::RateOneStepPerBlock) { now.min(d.stepped.saturating_add(p.rate_period)) } else { now };
+                (d.rate, d.stepped) = crate::debt::rate_after(d.rate, d.stepped, to, d.sd, r, d.notice_until, &p);
+            }
+        }
         m2.time = now;
         self.x2.clock.push(mk);
         // C5.
@@ -1206,6 +1264,10 @@ impl Run {
         if missing {
             return no("missing part");
         }
+        if bits & bit::BORROW != 0 && self.m.s2.open & bit::BORROW == 0 {
+            // C3's gate: the rate of every market starts here (each at its next clock step).
+            self.m.s2.borrow_since = self.time;
+        }
         self.m.s2.open = bits;
         self.x2.opened = true;
         Ok(())
@@ -1305,6 +1367,20 @@ impl Run {
             }
             events.push(e);
         }
+        // 7: per token (base, quote) whose figures of debt or whose weakest position changed.
+        for (mk, m2) in &is.markets {
+            let Some(b) = was.markets.get(mk) else { continue };
+            let pool = &self.m.markets[mk];
+            for (t, token) in [pool.base, pool.quote].into_iter().enumerate() {
+                let (d, weak) = (&m2.debt[t], is.weak_figures(*mk, t));
+                let figures = |d: &Debt| (d.sd, d.ds, d.rate, d.stepped, d.notice_until, d.a, d.lin, d.owed, d.earn_edge);
+                if figures(d) == figures(&b.debt[t]) && weak == was.weak_figures(*mk, t) {
+                    continue;
+                }
+                let earn = if d.earn_edge == 0 { (0, 0) } else { (crate::math::Price::from_rank(d.earn_edge).m, crate::math::Price::from_rank(d.earn_edge).x) };
+                events.push(Event2::DebtChanged { market: *mk, token, debt: d.sd, shares: d.ds, rate_ppm: d.rate, stepped: d.stepped, notice_until: d.notice_until, acc: d.a, lend_in: d.lin, owed: d.owed, earn, weak, time: m2.time });
+            }
+        }
         // 10: the positions that changed (others' first: none in this build), then the sender's.
         let mut keys: Vec<&(String, u32)> = was.positions.keys().chain(is.positions.keys()).filter(|k| was.positions.get(*k) != is.positions.get(*k)).collect();
         keys.extend(self.x2.said.iter());
@@ -1328,7 +1404,7 @@ impl Run {
         }
         // 17.
         if self.x2.opened {
-            events.push(Event2::OpenChanged { open: is.open, built: is.built });
+            events.push(Event2::OpenChanged { open: is.open, built: is.built, borrow_since: is.borrow_since });
         }
         More { events, take: self.x2.take, pool_legs: std::mem::take(&mut self.x2.pool_legs), slices: std::mem::take(&mut self.x2.slices) }
     }

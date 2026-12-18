@@ -243,6 +243,8 @@ impl MarginParams {
             && (1..=256).contains(&p.edge_walk_max)
             && (1..=32).contains(&p.earn_step)
             && p.rate_steps_max <= 4_096
+            // C3 divides by it (A2, run 2).
+            && p.util_target_ppm >= 1
             // Every `_ppm` not named above.
             && [p.util_target_ppm, p.rate_gain_ppm, p.rate_max_up_ppm, p.rate_max_down_ppm, p.equity_cut_ppm, p.min_debt_ppm, p.min_lend_ppm, p.position_cap_ppm, p.penalty_ppm, p.cover_reward_ppm, p.surcharge_cap_ppm, p.support_factor_ppm, p.support_share_ppm]
                 .iter()
