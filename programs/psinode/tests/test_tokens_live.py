@@ -293,9 +293,14 @@ class TestTokensLive(unittest.TestCase):
     async def test_live_view(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
         a.boot(packages=['Minimal', 'Explorer'])
-        # The packages built beside psinode, unless told otherwise.
+        # The packages of the node's installation: the one the run names
+        # (PSINODE_RS_PREFIX, as psinode-rs itself takes it when its
+        # binary is not in an installation's bin), else the one built
+        # beside psinode; unless told otherwise.
+        installation = os.environ.get('PSINODE_RS_PREFIX') or os.path.dirname(
+            shutil.which(testutil.args.psinode))
         packages = os.environ.get('TOKENS_PACKAGES') or os.path.join(
-            os.path.dirname(shutil.which(testutil.args.psinode)), 'share', 'psibase', 'packages')
+            installation, 'share', 'psibase', 'packages')
         a.install(sources=[packages], packages=['Tokens'])
         a.install_local(['XEvents'])
         # The accounts only: the test numbers its own tokens from 1, so

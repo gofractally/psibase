@@ -402,6 +402,9 @@ def step_node_test(args):
     env['PSINODE_RS_PREFIX'] = args.build
     env['PATH'] = os.path.join(args.build, 'rust', 'release') + os.pathsep + env.get('PATH', '')
     if args.pythonpath:
+        # (the test runs in its own directory: a relative path would name
+        # another place there)
+        args.pythonpath = os.path.abspath(args.pythonpath)
         env['PYTHONPATH'] = os.pathsep.join([args.pythonpath] + ([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
     argv = [sys.executable, script, '--psinode=' + args.psinode_rs,
             '--test-packages=' + os.path.join(args.build, 'test-packages')] + args.rest

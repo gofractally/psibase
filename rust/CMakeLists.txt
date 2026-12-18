@@ -989,6 +989,21 @@ set_tests_properties(rust-node-send-files PROPERTIES
     TIMEOUT 400
 )
 
+# The Tokens app's live view on psinode-rs: the query's answer and the
+# service's events, applied in order, are what the query answers afterwards
+# (programs/psinode/tests/test_tokens_live.py; its event numbers are the
+# service's). About 150 s.
+add_test(
+    NAME rust-node-tokens-live
+    COMMAND ${rust_node_python_test} --test test_tokens_live --time-limit 600
+)
+set_tests_properties(rust-node-tokens-live PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # A P-384 key made by the command line signs a transaction that the
 # verify-384 service accepts, on psinode-rs, on a chain that names VerifyP384;
 # and a chain of the Minimal set has no verify-384 and refuses such a key as
