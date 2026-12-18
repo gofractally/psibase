@@ -1768,15 +1768,20 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "event-wire",
+ "ex-cli-view",
+ "ex-client-plugin",
+ "ex-mock-backends",
  "ex-model",
  "ex-pkg",
  "psibase",
  "psibase-user-workspace-hack",
+ "psibase_client_plugin",
  "psibase_macros",
  "psibase_service",
  "psio",
  "serde",
  "serde_json",
+ "tokens-client-api",
 ]
 
 [[package]]
