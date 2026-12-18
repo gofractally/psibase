@@ -32,8 +32,8 @@
 // window showing it. Each window writes down what it shows and when at every change of its page (it looks only);
 // both read the device's one clock.
 //
-// THE TERMINAL (`clpsi open profiles`, ../../cli-view) is NOT WALKED HERE: its outline is at the end of this file,
-// printed as NOT RUN lines.
+// THE TERMINAL (`clpsi open profiles`, ../../cli-view) is not walked here: it has a walk of its own beside this
+// file, terminal.mjs (the terminal view beside the open page, a change each way).
 //
 // One engine and ONE SIZE a run (VIEW); with no VIEW, both sizes one after the other. Presses are made where the
 // thing is drawn: one that is not in the window, or that something is drawn over, or (narrow) that is smaller than
@@ -616,55 +616,5 @@ await step("13. Home's Appearance is the page's: Dark, then Light, each after a 
     return `Dark: ${dark.colours}; Light: ${light.colours}`;
 });
 
-// ------------------------------------------------------------------ the terminal: an outline, NOT RUN
-// The terminal view (`clpsi open profiles`, packages/user/Profiles/cli-view) watches the same plugin's live queries
-// and follows the same rules as the page. Its probe, to be written beside
-// packages/user/KeyNotes/e2e/key-roots-terminal.mjs (its `clpsi` helpers and its sign-in through the browser):
-//   a. the account of this walk signs a terminal in through the browser (the Vault's cli-login page), with a scratch
-//      clpsi home of the probe's own (never ~/.clpsi);
-//   b. `clpsi open profiles --headless --size 120x30 --keys "until:Your_profile dump"`: the screen has "Your
-//      profile", "Display name  <the name saved in step 5>", "Picture        (none)   (c: choose one — PNG, JPEG, WebP
-//      or GIF, at most 100 KiB)", and no word of BUILT;
-//   c. LIVE, the browser to the terminal: with the view open (`--keys "until:Your_profile dump until:<the new
-//      name> dump"`, the wait bounded at 5 s), the name is changed and saved on the page meanwhile; the second dump
-//      has the new name WITHIN A FEW SECONDS of the page's "Saved" (the terminal is another instance of the plugin:
-//      it learns of the change from the service's event, not from a read), and no key was sent to the terminal
-//      between the dumps;
-//   d. LIVE, the terminal to the browser, WITHIN A FEW SECONDS: the page is open in the browser (step 6's mark
-//      still on it) and is only looked at, as the second window is: it writes down what it shows and when. In the
-//      terminal: `--keys "until:Your_profile e …the edit's keys… Enter until:Saved dump"`; the first dump after
-//      Enter has "(saving…)" on the heading. The page shows the new name, on its card and in its form, with nothing
-//      pressed in it and without having been loaded again; from the terminal's "Saved" to the page showing it is
-//      measured and printed as a FELT line (RED above 5 s: there is no wait of a minute or more anywhere), the
-//      page's note "Not updating by itself right now. …" ([data-testid=not-followed]) is NOT shown, and the
-//      passkey is not asked for in the browser;
-//   i. NOT UPDATING BY ITSELF (a node started with room for no subscriber more, or the walk's own way to fill it):
-//      the page shows the note "Not updating by itself right now. It refreshes when you open this page or make a
-//      change." under the card, and the terminal view the same words with "this view". A name saved in the terminal
-//      does NOT show in the open page while it is only looked at (30 s); it shows when the page is opened again
-//      (Home's account menu, "Profile"), and when something is saved on the page. When the node has room again the
-//      note goes by itself, on the page and in the terminal, and step d holds again;
-//   e. a picture set on the page shows as "Picture        yes   (c: choose another, p: remove it)" in the open view,
-//      and `p` there removes it: the page's letter is back without a reload;
-//   g. a picture CHOSEN IN THE TERMINAL: `c` opens clpsi's own chooser of files (rust/clpsi/src/files.rs; headless:
-//      the file the probe names for the next chooser), the plugin reads the file from the host, and the view says
-//      "Your picture was set"; the page open in the browser shows the picture without a reload. A file that is no
-//      picture: "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image."; one over 100 KiB: "That
-//      file is <n> KiB: a picture is at most 100 KiB."; nothing chosen: "No file was chosen";
-//   h. an app said no to (step for the approval page, "Don't allow") is listed under "Apps you said no to" with its
-//      date; ↓ to it shows "(a: allow, g: ask me again)" on its line; `g` says "<app> is asked about again the next
-//      time it wants to read profiles" and the line goes, on the page's "Apps you said no to" as well;
-//   f. the passkey's prompts in the browser during c to e are counted and printed: none is expected, the terminal's
-//      vault signs.
-for (const part of [
-    "the terminal view shows the profile (clpsi open profiles): outline b at the end of this file",
-    "the terminal view follows a change made in the browser with no key pressed: outline c",
-    "a change made in the terminal shows in the browser's open page within a few seconds, nothing pressed there: outline d",
-    "while the node sends no changes the page and the terminal say so, and show a change when opened or after a save: outline i",
-    "the picture, set in the browser and removed in the terminal: outline e",
-    "a picture chosen in the terminal with the host's chooser shows in the browser: outline g",
-    "an app said no to is listed in the terminal and asked about again from there: outline h",
-])
-    notRun(part);
-
+// (The terminal view, `clpsi open profiles`, beside the open page: terminal.mjs, a walk of its own.)
 await finish();

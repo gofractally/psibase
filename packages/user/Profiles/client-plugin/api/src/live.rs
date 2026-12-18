@@ -17,7 +17,7 @@
 //! type Query {
 //!   # ---- this app's own view, and another app's plugin that was let read ----
 //!   profile(account: String!): Profile        # null: the account has made none
-//!   profiles(accounts: [String!]!): [Profile!]    # one for each, in order; at most 200
+//!   profiles(accounts: [String!]!): [Profile]     # one for each, in order; null: it has made none; at most 200
 //!   provider(account: String!): String        # "": it has named none
 //!   # ---- another app's plugin: about itself ----
 //!   permission(what: String!): Permission
@@ -39,6 +39,9 @@
 //!
 //! `profiles(accounts)` is ONE STREAM for all the accounts a page shows: it
 //! is answered again when the profile of any of them changes, whole.
+//! Its answer has one entry for each account asked, in the order asked; an
+//! account that has made no profile is NULL at its place (the rule of
+//! gofractally/psibase#2583 for a query of many by key).
 //!
 //! Each item says the block it is as of, and `pending`: it includes what
 //! the user did here and the chain has not yet said (their own profile,

@@ -180,11 +180,12 @@ impl Root {
         Ok(self.held(&name))
     }
 
-    /// The profiles of several accounts in one answer: one for each, in
-    /// the order given. An account that has made none (or a name that is no
-    /// account) has its `account` and the rest empty. At most 200 accounts.
-    /// Who may select it, and how it fails, is as for `profile`.
-    fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Profile>, String> {
+    /// The profiles of several accounts in one answer: one entry for each,
+    /// in the order given. An account that has made none (or a name that
+    /// is no account) is null at its place. At most 200 accounts; more is
+    /// this field's failure, not a shorter answer. Who may select it, and
+    /// how it fails, is as for `profile`.
+    fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Option<Profile>>, String> {
         self.may_read()?;
         if accounts.len() > live::MAX_PROFILES {
             return Err(format!(
@@ -194,14 +195,7 @@ impl Root {
         }
         Ok(accounts
             .into_iter()
-            .map(|asked| {
-                self::account(&asked)
-                    .and_then(|name| self.held(&name))
-                    .unwrap_or(Profile {
-                        account: asked,
-                        ..Profile::default()
-                    })
-            })
+            .map(|asked| self::account(&asked).and_then(|name| self.held(&name)))
             .collect())
     }
 
