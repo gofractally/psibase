@@ -307,17 +307,7 @@ pub mod read {
     /// Where a chunk's bytes are: 0 objective, 1 replicated; -1: not
     /// stored. A node or a folder is objective.
     pub fn tier(cid: &Cid) -> i32 {
-        if cid.is_raw() {
-            ChunkTable::with_service(IPFS)
-                .get_index_pk()
-                .get(&cid.digest)
-                .filter(|c| c.refs > 0)
-                .map_or(-1, |c| c.tier as i32)
-        } else if stored(cid) {
-            0
-        } else {
-            -1
-        }
+        store::stored_whole(IPFS, cid).map_or(-1, |found| found.tier as i32)
     }
 
     pub fn stored(cid: &Cid) -> bool {
@@ -327,52 +317,16 @@ pub mod read {
     /// A stored chunk, file or folder as an entry that names it would
     /// have it (without a name), and a file's bytes. None: not stored.
     pub fn stat(cid: &Cid) -> Option<(Entry, u64)> {
-        if cid.is_raw() {
-            let chunk = ChunkTable::with_service(IPFS)
-                .get_index_pk()
-                .get(&cid.digest)
-                .filter(|c| c.refs > 0)?;
-            return Some((
-                Entry {
-                    name: String::new(),
-                    cid: *cid,
-                    tsize: chunk.size as u64,
-                    kind: FILE,
-                    encoding: core::PLAIN,
-                },
-                chunk.size as u64,
-            ));
-        }
-        if let Some(node) = NodeTable::with_service(IPFS)
-            .get_index_pk()
-            .get(&cid.digest)
-        {
-            return (node.refs > 0 && !node.releasing).then(|| {
-                (
-                    Entry {
-                        name: String::new(),
-                        cid: *cid,
-                        tsize: node.tsize,
-                        kind: FILE,
-                        encoding: core::PLAIN,
-                    },
-                    node.size,
-                )
-            });
-        }
-        let folder = FolderTable::with_service(IPFS)
-            .get_index_pk()
-            .get(&cid.digest)
-            .filter(|f| f.refs > 0 && !f.releasing)?;
+        let found = store::stored_whole(IPFS, cid)?;
         Some((
             Entry {
                 name: String::new(),
                 cid: *cid,
-                tsize: folder.tsize,
-                kind: FOLDER,
+                tsize: found.tsize,
+                kind: found.kind,
                 encoding: core::PLAIN,
             },
-            0,
+            found.size,
         ))
     }
 
@@ -1252,10 +1206,29 @@ mod service {
             if !inner.is_empty() {
                 return Some(not_found());
             }
+            // `?filename=<name>` (as IPFS gateways take it): the file is
+            // answered AS A FILE OF THAT NAME IN A FOLDER IS
+            // (`/ipfs/<folder id>/<name>`): the same call, so the same
+            // type, the same headers and the same confinement, and no
+            // type that a folder naming these bytes so would not give.
+            // The stored bytes are sent as they are (an id names them):
+            // no encoding is read from the name.
+            let name = match arg(query, "filename") {
+                Some(name) => match unescape(name).filter(|name| !name.contains('/')) {
+                    Some(name) => name,
+                    None => {
+                        return Some(json(
+                            400,
+                            serde_json::json!({ "error": "filename-is-not-a-name" }),
+                        ))
+                    }
+                },
+                None => String::new(),
+            };
             return Some(any_origin_may_read(file_reply(
                 request,
                 &cid,
-                "",
+                &name,
                 false,
                 true,
                 ipfs::core::PLAIN,
@@ -1368,6 +1341,85 @@ mod service {
         request: HttpRequest,
     ) -> Option<HttpReply> {
         site::serve_as(account, &folder, &request, false)
+    }
+
+    /// ONE FILE OF AN APP'S FOLDER IN A PERSON'S FILES, for that app's own
+    /// server to answer on the app's own host (a profile's picture at
+    /// `profiles.<network>/avatar/<account>`, gofractally/psibase#2592):
+    /// the file at `apps/<app>/<path>` of `account`'s files.
+    ///
+    /// WHO MAY ASK: `app` itself, a sub-account of it (`<app>+1`), or the
+    /// server `app` registered with the http service (`getServer(app)`).
+    /// The caller is the sender of this call, which the chain sets, in a
+    /// query as in a transaction. Anybody else is refused. `path` is
+    /// inside the app's folder (names, no `.` or `..`): nothing else of
+    /// the person's files can be named.
+    ///
+    /// THE FILE IS THE PERSON'S, NOT THE APP'S, and it is answered as
+    /// somebody's file is on the Files host (`file_reply`), never as a
+    /// page of the app: the type its name says by `core::shown_as` (a
+    /// picture's ending: that picture's type; a page, a script, any text:
+    /// `text/plain`; what the table does not know: bytes), `ETag`: its
+    /// content id, `Cache-Control: no-cache`, `X-Content-Type-Options:
+    /// nosniff` and `Content-Security-Policy: sandbox; default-src
+    /// 'none'`. A request whose `If-None-Match` names the id is answered
+    /// 304 with no body. Nothing in the person's folder is a setting here
+    /// (`serveSite` reads `_csp`, `_spa` and `index.html` from the folder
+    /// it serves, which is right for a site's owner and wrong for a
+    /// person's file on an app's host).
+    ///
+    /// None: no file is at that path (nothing, or a folder), or the
+    /// request is not a GET or HEAD: the caller's own 404 applies.
+    #[action]
+    fn serveAppFile(
+        app: AccountNumber,
+        account: AccountNumber,
+        path: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
+        let caller = get_sender();
+        if caller != app
+            && !(caller.is_subaccount() && caller.base() == app)
+            && psibase::services::http_server::Wrapper::call().getServer(app) != Some(caller)
+        {
+            abort_message(&format!(
+                "{caller} is not the app {app} nor its server: an app's folder in a person's files is served to that app only"
+            ));
+        }
+        if request.method != "GET" && request.method != "HEAD" {
+            return None;
+        }
+        let inside = match ipfs::core::split_path(&path) {
+            Ok(names) if !names.is_empty() => names,
+            Ok(_) => abort_message("name a file inside the app's folder"),
+            Err(fault) => abort_message(fault),
+        };
+        let app = app.to_string();
+        let mut names = vec![ipfs::apps::APPS, app.as_str()];
+        names.extend(&inside);
+        let entry = ipfs::store::find(read::IPFS, account, &names)
+            .filter(|entry| entry.kind == ipfs::FILE)?;
+        if site::names_tag(&request, &entry.cid.to_string()) {
+            return Some(HttpReply {
+                status: 304,
+                contentType: String::new(),
+                body: Vec::new().into(),
+                headers: vec![
+                    HttpHeader::new("ETag", &format!("\"{}\"", entry.cid)),
+                    HttpHeader::new("Cache-Control", "no-cache"),
+                    HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"),
+                    HttpHeader::new("X-Content-Type-Options", "nosniff"),
+                ],
+            });
+        }
+        Some(file_reply(
+            &request,
+            &entry.cid,
+            inside.last().copied().unwrap_or(""),
+            true,
+            false,
+            entry.encoding,
+        ))
     }
 
     #[action]
