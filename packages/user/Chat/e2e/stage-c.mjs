@@ -293,7 +293,7 @@ const meter = async (list) => {
         return { rows, blocks: made.length, busy: busy.length };
     };
 };
-const costWords = (m) => `${m.rows.map((r) => `${r.label}: ${r.transactions} transaction(s)${r.did.length ? ` (${r.did.join("; ")})` : ""}, ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} PSI of fuel`}`).join("; ")}; ${m.blocks} blocks made meanwhile, ${m.busy} with a transaction`;
+const costWords = (m) => `${m.rows.map((r) => `${r.label}: ${r.transactions} transaction(s)${r.did.length ? ` (${r.did.join("; ")})` : ""}, ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} psi of fuel`}`).join("; ")}; ${m.blocks} blocks made meanwhile, ${m.busy} with a transaction`;
 const free = (m) => m.busy === 0 && m.blocks >= 3 && m.rows.every((r) => r.transactions === 0 && (r.cost === null || r.cost === 0));
 
 // ------------------------------------------------------------------ what the page says of its connections

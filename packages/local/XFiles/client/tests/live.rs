@@ -1159,8 +1159,7 @@ fn read_levels_and_what_is_left_at_a_real_node() {
     let number = number_of(&host).unwrap();
     let deposit = |amount: u64| {
         let (ok, said) = push(&reader, "tokens", "transfer", &format!(
-            "{{\"token_id\":1,\"from\":{{\"trustee\":\"{reader}\",\"beneficiary\":\"{reader}\",\"kind\":0,\"tag\":\"\"}},\"to\":{{\"trustee\":\"hosts\",\"beneficiary\":\"{reader}\",\"kind\":16,\"tag\":\"{:032x}\"}},\"amount\":{{\"value\":{amount}}},\"memo\":\"\",\"data\":\"\",\"flags\":0,\"terms\":0}}",
-            number as u128
+            "{{\"token_id\":1,\"from\":{{\"trustee\":\"{reader}\",\"beneficiary\":\"{reader}\",\"kind\":0,\"tag\":\"0\"}},\"to\":{{\"trustee\":\"hosts\",\"beneficiary\":\"{reader}\",\"kind\":16,\"tag\":\"{number}\"}},\"amount\":{{\"value\":{amount}}},\"memo\":\"\",\"data\":\"\",\"flags\":0,\"terms\":0}}"
         ));
         assert!(ok, "the account's own transfer to its deposit: {said}");
     };

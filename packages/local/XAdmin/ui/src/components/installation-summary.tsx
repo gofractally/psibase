@@ -104,7 +104,7 @@ export const InstallationSummary = ({
                     {signup && (
                         <div className="mt-4 grid gap-2" data-testid="create-signup">
                             <p className="text-muted-foreground text-sm">
-                                For new people, in PSI. You can leave these as they are.
+                                For new people, in psi. You can leave these as they are.
                             </p>
                             {AMOUNTS.filter(({ field }) => field !== "pot" || signup.withPot).map(({ field, label }) => (
                                 <div key={field} className="flex items-center justify-between gap-3">

@@ -7,7 +7,7 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 interface Props {
     resources: UserResources | null | undefined;
-    symbol: string;
+    tokenLabel: string;
     precision: number;
     isPending?: boolean;
     className?: string;
@@ -25,7 +25,7 @@ export const formatUnits = (value: number, precision: number) =>
  */
 export const ResourceBuffer = ({
     resources,
-    symbol,
+    tokenLabel,
     precision,
     isPending,
     className,
@@ -63,7 +63,7 @@ export const ResourceBuffer = ({
                         {formatUnits(balance, precision)}
                     </span>
                     <span className="text-muted-foreground text-sm">
-                        / {formatUnits(bufferCapacity, precision)} {symbol}
+                        / {formatUnits(bufferCapacity, precision)} {tokenLabel}
                     </span>
                 </div>
                 <span

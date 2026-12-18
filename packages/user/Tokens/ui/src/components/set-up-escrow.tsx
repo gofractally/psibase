@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { useCommand } from "@/hooks/use-command";
-import { FIRST_TRUSTEE_KIND, tagOfName } from "@/lib/addresses";
+import { FIRST_TRUSTEE_KIND, TAG_NOTE, typedTag } from "@/lib/addresses";
 import { type TermsArg, commands } from "@/lib/commands";
 import { ACCOUNT_PATTERN } from "@/lib/wallet";
 
@@ -53,15 +53,19 @@ export const SetUpEscrow = ({
 
     const who = beneficiary.trim();
     const kindNumber = /^\d{1,3}$/.test(kind.trim()) ? Number(kind) : NaN;
-    const tag = tagOfName(name);
+    // A tag as a person types one: nothing, or a number. A WORD IS
+    // REFUSED, in the plugin's sentence: an escrow held for somebody else
+    // is listed by its tag's number, never by a word (a word is a tag
+    // only at a person's own sub-accounts).
+    const { tag, problem: tagProblem } = typedTag(name);
     const problem = !ACCOUNT_PATTERN.test(who)
         ? who === ""
             ? null
             : "That is not an account's name."
         : !(kindNumber >= FIRST_TRUSTEE_KIND && kindNumber <= 255)
           ? `A kind of your own is a number from ${FIRST_TRUSTEE_KIND} to 255.`
-          : tag === undefined
-            ? "A tag is a name of at most 16 bytes, or 32 hex digits."
+          : tagProblem !== undefined
+            ? tagProblem
             : !terms.trusteeWithdraws && !terms.beneficiaryWithdraws
               ? "Somebody has to be able to take the funds out: you, the beneficiary, or both."
               : !order && !terms.keptAtZero
@@ -139,15 +143,26 @@ export const SetUpEscrow = ({
                     />
                 </div>
                 <div className="space-y-1.5">
-                    <Label htmlFor="set-up-tag">Tag (optional name)</Label>
+                    <Label htmlFor="set-up-tag">Tag (optional: a number)</Label>
                     <Input
                         id="set-up-tag"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
+                        inputMode="numeric"
                         autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        aria-describedby="set-up-tag-note"
                     />
                 </div>
             </div>
+            <p
+                id="set-up-tag-note"
+                className="text-muted-foreground text-xs"
+                data-testid="set-up-tag-note"
+            >
+                {TAG_NOTE}
+            </p>
             <div className="space-y-2">
                 {term("trusteeWithdraws", "I may withdraw")}
                 {term("beneficiaryWithdraws", "The beneficiary may withdraw")}

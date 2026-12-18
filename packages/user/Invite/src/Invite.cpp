@@ -161,10 +161,9 @@ namespace
    // What is held for the new accounts of one invite.
    TokensAddress heldFor(AccountNumber inviter, uint32_t inviteId)
    {
-      auto address = TokensAddress::held(Invite::service, inviter, Invite::kindHeld);
-      // A tag is 16 bytes and not all zero
-      address.tag = std::format("{:032x}", static_cast<uint64_t>(inviteId) + 1);
-      return address;
+      // A tag is a 64-bit number and 0 is "no tag": the invite's id, plus one.
+      return TokensAddress::tagged(Invite::service, inviter, Invite::kindHeld,
+                                   Tokens::Tag{static_cast<std::uint64_t>(inviteId) + 1});
    }
 
    void moveFunds(std::uint32_t token, TokensAddress from, TokensAddress to_, Quantity amount,
@@ -173,7 +172,7 @@ namespace
       if (amount.value > 0)
          to<Tokens>().transfer(token, std::move(from), std::move(to_), amount,
                                 psibase::Memo{std::string{memo}}, std::vector<std::uint8_t>{},
-                                std::uint8_t{0}, std::uint8_t{0});
+                                Tokens::TransferFlags{}, Tokens::Terms{});
    }
 }  // namespace
 
@@ -188,11 +187,9 @@ void Invite::openDeposits()
    // it back out, in part; this service takes from it.
    to<Tokens>().setOffer(
        token, kindDeposit,
-       std::optional<std::uint8_t>{
-           std::uint8_t(Terms::trusteeWithdraws | Terms::beneficiaryWithdraws)});
+       std::optional<Terms>{Terms::trusteeWithdraws | Terms::beneficiaryWithdraws});
    // What an invite holds: this service's alone to move, in part; gone when empty.
-   to<Tokens>().setOffer(token, kindHeld,
-                          std::optional<std::uint8_t>{std::uint8_t(Terms::trusteeWithdraws)});
+   to<Tokens>().setOffer(token, kindHeld, std::optional<Terms>{Terms::trusteeWithdraws});
 }
 
 uint32_t Invite::createInvite(uint32_t             inviteId,
@@ -500,7 +497,7 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
       if (gift->gift.value > 0)
          to<Tokens>().transfer(gift->token, held, TokensAddress::own(newAccount), gift->gift,
                                psibase::Memo{"Welcome gift from " + invite->inviter.str()},
-                               std::vector<std::uint8_t>{}, Tokens::Flag::wait, std::uint8_t{0});
+                               std::vector<std::uint8_t>{}, Tokens::TransferFlags::wait, Tokens::Terms{});
       // The favor shown is recorded: both, in the inviter's favor. ONLY HERE,
       // and only for the account `auth-sig` has just made above: the inviter
       // is the invite's own record of who paid, the newcomer never an account

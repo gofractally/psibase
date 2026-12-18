@@ -16,6 +16,7 @@ if(DEFINED IS_NATIVE)
         delta_attest.cpp
         state_checksum.cpp
         push_refusal.cpp
+        zip.cpp
     )
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
     # also read.

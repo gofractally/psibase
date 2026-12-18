@@ -36,7 +36,7 @@ export const whoDelivers = (now: { user: string; here: string; sender: string; t
     differs: now.user && now.sender && now.sender !== now.user ? differs(now.sender, now.there, now.user) : "",
 });
 
-/** "Can alice send 10.00 CFE to bob here?" */
+/** "Can alice send 10.00 cfe to bob here?" */
 export const askWhat = (asked: Asked): string =>
     `Can ${asked.sender || "the sender"} send ${asked.amount} ${asked.token_name} to ${asked.receiver || "nobody"} here?`;
 
@@ -82,7 +82,7 @@ export const askView = (now: { starting: boolean; signedIn: boolean; known: bool
     return { ...nothing, yes: true, first: now.user ? `${FIRST_TIME} ${costWords(now.user)}` : FIRST_TIME };
 };
 
-/** "10.00 CFE for bob" */
+/** "10.00 cfe for bob" */
 export const postWhat = (asked: Asked): string => `${asked.amount} ${asked.token_name} for ${asked.receiver}`;
 export const postFrom = (asked: Asked, seq: string): string => `${fromWords(asked.from)} · sent as number ${seq}`;
 export const POSTING = "Receiving…";

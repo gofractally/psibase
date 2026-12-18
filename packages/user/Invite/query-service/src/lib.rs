@@ -275,6 +275,7 @@ pub mod tokens_query {
     #[psibase::service(name = "tokens+1", dispatch = false)]
     #[allow(non_snake_case, unused_variables)]
     pub mod held {
+        use psibase::services::tokens::{Kind, Orders, Tag, Terms};
         use psibase::AccountNumber;
 
         #[derive(
@@ -292,12 +293,12 @@ pub mod tokens_query {
         pub struct HeldRow {
             pub token_id: u32,
             pub beneficiary: AccountNumber,
-            pub kind: u8,
-            /// Empty, or the 32 hex digits of the tag.
-            pub tag: String,
+            pub kind: Kind,
+            /// The address's tag; 0 for none.
+            pub tag: Tag,
             pub amount: u64,
-            pub terms: u8,
-            pub orders: u8,
+            pub terms: Terms,
+            pub orders: Orders,
         }
 
         #[derive(
@@ -315,8 +316,8 @@ pub mod tokens_query {
         pub struct HeldKey {
             pub token_id: u32,
             pub beneficiary: AccountNumber,
-            pub kind: u8,
-            pub tag: String,
+            pub kind: Kind,
+            pub tag: Tag,
         }
 
         #[derive(
@@ -467,15 +468,14 @@ mod service {
         psibase::seconds_of(transact::Wrapper::call().currentBlock().time).ticks()
     }
 
-    /// What a token is called: its symbol, or the name its issuer gave it, or its number.
+    /// What a token is called, by the tokens service's rule (its query
+    /// type `Token.label`): `psibase::services::token_types::label`.
+    /// `#number` alone where there is no such token.
     fn label_of(token: u32, row: &Option<tokens::TokenRow>) -> String {
-        if let Some(row) = row.as_ref().filter(|row| row.symbol.value != 0) {
-            return row.symbol.to_string().to_ascii_uppercase();
-        }
-        match tokens::Wrapper::call().getName(token) {
-            Some(name) if !name.name.is_empty() => name.name,
-            _ => format!("#{token}"),
-        }
+        let Some(issuer) = row.as_ref().map(|row| row.issuer) else {
+            return format!("#{token}");
+        };
+        tokens::label_of(token, issuer)
     }
 
     /// Compare the registered spelling, including on the hash path. A
@@ -813,20 +813,20 @@ mod service {
             let after = held::HeldKey {
                 token_id: gift.token,
                 beneficiary: gift.account,
-                kind: 0,
-                tag: "f".repeat(32),
+                kind: tokens::Kind::NONE,
+                tag: tokens::Tag(u64::MAX),
             };
             let page = held::Wrapper::call().heldBy(invite::SERVICE, Some(after), 8);
             let waits = page.rows.into_iter().find(|row| {
                 row.token_id == gift.token
                     && row.beneficiary == gift.account
-                    && row.kind == tokens::KIND_PENDING
+                    && row.kind == tokens::Kind::WAITING
                     && row.amount == gift.gift.value
             })?;
             let from = tokens::Address {
                 trustee: invite::SERVICE,
                 beneficiary: gift.account,
-                kind: tokens::KIND_PENDING,
+                kind: tokens::Kind::WAITING,
                 tag: waits.tag,
             };
             let accept = tokens::Wrapper::pack_from(gift.account).accept(gift.token);
@@ -837,8 +837,8 @@ mod service {
                 Quantity::new(waits.amount),
                 "".to_string().try_into().ok()?,
                 vec![],
-                0,
-                0,
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
             );
             let precision = tokens::Wrapper::call()
                 .getToken(gift.token)

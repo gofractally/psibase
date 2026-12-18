@@ -13,8 +13,8 @@ use tokens_client_plugin::api::{self, Address, Limits};
 const VIEW: &str = "tokens/view";
 
 const SNAPSHOT: &str = r#"{"data":{
-  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -318,8 +318,8 @@ fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
             psibase::services::token_types::Quantity::new(units),
             memo,
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .rawData
         .to_vec()
@@ -445,7 +445,7 @@ fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     assert!(list.nodes().any(|a| a.id == id
         && a.what == "payment"
         && a.amount.as_deref() == Some("1.5000")
-        && a.token == "PSI"));
+        && a.token == "psi"));
 }
 
 #[test]
@@ -1220,21 +1220,30 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
             ..buy("1", "shop")
         },
     );
-    // Nothing, not an amount, more places than the token has; no such account; a tag that is none.
+    // Nothing, not an amount, more places than the token has; no such account.
+    // (A tag was text and could be malformed; it is a number now: that refusal went with the text.)
     for amount in ["0", "", "x", "1.00001"] {
         refused(&mut store, buy(amount, "bob"));
     }
     refused(&mut store, buy("1", "Not An Account"));
-    refused(
-        &mut store,
+    // An address of no type with a tag (a tag needs a type), as where it
+    // goes and as where it comes from: the logic's own refusal.
+    let tagged = |account: &str| Address {
+        tag: 7,
+        ..Address::own(account)
+    };
+    for buy in [
         Buy {
-            to: Address {
-                tag: "zz".into(),
-                ..Address::own("bob")
-            },
+            to: tagged("bob"),
             ..buy("1", "bob")
         },
-    );
+        Buy {
+            from: tagged("alice"),
+            ..buy("1", "bob")
+        },
+    ] {
+        assert_eq!(refused(&mut store, buy), "Query failed: not an address");
+    }
     // To where it comes from.
     refused(&mut store, buy("1", "alice"));
     // Limits that could not be given.
@@ -1258,6 +1267,32 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
             from: Address::held("shop", "alice", 16),
             ..buy("1", "alice")
         },
+    );
+}
+
+/// WHAT THE USER IS ASKED ABOUT SAYS AN APP'S TAG AS ITS NUMBER: an
+/// exchange's market 3 is "tag 3" on the approval screen, though 3 is
+/// the code of a word, and whatever name the app wrote beside it.
+#[test]
+fn a_request_says_an_apps_tag_as_its_number_whatever_name_the_app_gave() {
+    let mut store = wallet_of_alice();
+    let id = recorded(
+        &mut store,
+        "shop",
+        &Buy {
+            to: Address {
+                tag: 3,
+                name: "savings".into(),
+                ..Address::held("shop", "alice", 16)
+            },
+            ..buy("1", "shop")
+        },
+    );
+    let asked = request(&mut store, &id).unwrap();
+    assert_eq!((asked.to.tag, asked.to.name.as_str()), (3, ""));
+    assert_eq!(
+        asked.to.words(),
+        "what shop holds for alice (type 16 tag 3)"
     );
 }
 
@@ -1342,55 +1377,84 @@ fn an_app_asks_to_bring_home_only_what_it_holds_for_the_user_and_only_to_the_use
     );
 }
 
+/// A sub-account's name is its tag: the name's 64-bit code, the coder of
+/// a token's name (`psio::compress_name`). No capitals, no spaces, no
+/// other script, 18 characters at most; what is no such name is refused
+/// with the API's two sentences; a tag that is no name's code is shown as
+/// its decimal number.
 #[test]
-fn a_name_is_a_tag_as_it_is_written() {
-    assert_eq!(
-        api::tag_of_name("savings").unwrap(),
-        "736176696e6773000000000000000000"
-    );
-    assert_eq!(
-        api::name_of_tag("736176696e6773000000000000000000").as_deref(),
-        Some("savings")
-    );
-    // 16 bytes exactly; a letter of two bytes counts as two.
-    assert_eq!(api::tag_of_name("sixteen bytes ok").unwrap().len(), 32);
-    assert_eq!(
-        api::name_of_tag(&api::tag_of_name("été 2026").unwrap()).as_deref(),
-        Some("été 2026")
-    );
-    for (name, why) in [
-        ("seventeen bytes!!", "17 bytes long"),
-        ("ééééééééé", "18 bytes long"),
-        ("", "at least one character"),
-        (" savings", "no space at its beginning or end"),
-        ("savings ", "no space at its beginning or end"),
-        ("sav\0ings", "printable characters only"),
-        ("sav\tings", "printable characters only"),
-    ] {
-        let said = api::tag_of_name(name).unwrap_err();
-        assert!(said.contains(why), "{name:?}: {said}");
+fn a_name_is_a_tag_as_its_64_bit_code() {
+    let code = psio::compress_name::name_to_number;
+    for name in ["savings", "rent-2027", "a", "rainy-day"] {
+        assert_ne!(code(name), 0, "{name}: the coder knows it");
+        assert_eq!(api::tag_of_name(name), Ok(code(name)), "{name}");
+        // Shown as the name at the user's own sub-account, of either of
+        // the wallet's types; as its number anywhere else.
+        for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
+            assert_eq!(api::tag_name(code(name), kind, true).as_deref(), Some(name));
+            assert_eq!(api::tag_text(code(name), kind, true), name);
+        }
+        assert_eq!(api::tag_text(code(name), 16, false), code(name).to_string());
     }
-    // Compared exactly: no case folding.
-    assert_ne!(
-        api::tag_of_name("Savings").unwrap(),
-        api::tag_of_name("savings").unwrap()
-    );
-    // A tag that is not a name is shown as what it is: a hash, zeros
-    // inside, a zero first, not UTF-8.
-    for tag in [
-        "9f86d081884c7d659a2feaa0c55ad015",
-        "73610076696e67730000000000000000",
-        "00736176696e67730000000000000000",
-        "ff000000000000000000000000000000",
+    // Not a name: a capital, a space, another script, 19 characters,
+    // nothing, a space at an end, a digit first, two hyphens together.
+    for name in [
+        "Savings",
+        "my savings",
+        "été",
+        "abcdefghijklmnopqrs",
         "",
-        "7361",
+        " savings",
+        "1st",
+        "a--b",
     ] {
-        assert_eq!(api::name_of_tag(tag), None, "{tag}");
+        assert_eq!(
+            api::tag_of_name(name),
+            Err(api::NOT_A_NAME.to_string()),
+            "{name:?}"
+        );
     }
+    // The right shape, and a code that does not fit 64 bits.
+    assert_eq!(
+        api::tag_of_name("q9q9q9q9q9q9q9q9q9"),
+        Err(api::NAME_TOO_LONG.to_string())
+    );
+    // A tag that is no name's code is shown as its decimal number, the
+    // whole of it (this one is above 2^53); no tag is shown as nothing.
+    for (tag, text) in [
+        (0x9f86_d081_884c_7d65u64, "11495104353665842533"),
+        (1, "1"),
+        (0xa1, "161"),
+        (0, ""),
+    ] {
+        assert_eq!(
+            api::tag_name(tag, api::sub_account::KEPT, true),
+            None,
+            "{tag}"
+        );
+        assert_eq!(api::tag_text(tag, api::sub_account::KEPT, true), text);
+        assert_eq!(api::tag_of_text(text), Ok(tag));
+    }
+    // A small number may be a name's code too (167 is "ck"'s): it is that
+    // name only as the tag of a sub-account of the user's own. An app's
+    // tag 167, and a waiting transfer's, is the number 167.
+    assert_eq!(api::tag_text(0xa7, api::sub_account::KEPT, true), "ck");
+    assert_eq!(api::tag_text(0xa7, 16, false), "167");
+    assert_eq!(
+        api::tag_text(0xa7, tokens_core::kind::WAITING, false),
+        "167"
+    );
+    assert_eq!(api::tag_of_text("ck"), Ok(0xa7));
+    assert_eq!(api::tag_of_text("167"), Ok(0xa7));
+    // 18 characters is the most a name has, and most that long do not fit.
+    assert_eq!(
+        api::tag_of_name("abcdefghijklmnopqr"),
+        Err(api::NAME_TOO_LONG.to_string())
+    );
 }
 
 #[test]
-fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_in_words() {
+fn a_sub_account_is_made_under_its_names_code_as_the_tag_and_what_is_no_name_is_refused_in_words() {
     let mut store = wallet_of_alice();
     let make = |store: &mut Store, name: &str| {
         broker::request(
@@ -1402,21 +1466,32 @@ fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_
         );
         host_serves(store)
     };
-    let out = make(&mut store, "a name that is too long");
-    let reply = out
-        .iter()
-        .find(|e| e.in_reply_to == Some(700))
-        .expect("refused at once");
-    let said = psio::from_pssz::<String>(&reply.body).unwrap();
-    assert!(
-        said.contains("a sub-account's name")
-            && said.contains("23 bytes long")
-            && said.contains("16 bytes at most"),
-        "{said}"
-    );
-    assert!(!out.iter().any(|e| e.method == "submit"), "nothing is sent");
+    // A space inside, another script, 19 characters: refused at once with
+    // the API's sentence, and nothing is sent. The same for a name of the
+    // right shape whose code needs more than 64 bits.
+    for (name, why) in [
+        ("my savings", api::NOT_A_NAME),
+        ("épargne", api::NOT_A_NAME),
+        ("abcdefghijklmnopqrs", api::NOT_A_NAME),
+        ("q9q9q9q9q9q9q9q9q9", api::NAME_TOO_LONG),
+    ] {
+        let out = make(&mut store, name);
+        let reply = out
+            .iter()
+            .find(|e| e.in_reply_to == Some(700))
+            .expect("refused at once");
+        assert_eq!(reply.method, ERROR, "{name}");
+        assert_eq!(
+            psio::from_pssz::<String>(&reply.body).unwrap(),
+            format!("a sub-account's name: {why}"),
+            "{name}"
+        );
+        assert!(!out.iter().any(|e| e.method == "submit"), "nothing is sent");
+    }
 
-    let out = make(&mut store, "savings");
+    // Typed with capitals and spaces around it: the name is the same name
+    // in lower case, and its code is the tag.
+    let out = make(&mut store, " Savings ");
     let submit = out
         .iter()
         .find(|e| e.method == "submit")
@@ -1436,8 +1511,8 @@ fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_
     let to = tokens::Address {
         trustee: alice,
         beneficiary: alice,
-        kind: api::sub_account::PASSING,
-        tag: "736176696e6773000000000000000000".to_string(),
+        kind: tokens::Kind(api::sub_account::PASSING),
+        tag: tokens::Tag(psio::compress_name::name_to_number("savings")),
     };
     let expected = tokens::Wrapper::pack().transfer(
         1,
@@ -1446,13 +1521,24 @@ fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_
         psibase::services::token_types::Quantity::new(50000),
         psibase::Memo::try_from(String::new()).unwrap(),
         vec![],
-        0,
-        0,
+        tokens::TransferFlags::NONE,
+        tokens::Terms::NONE,
     );
     assert_eq!(
         actions[1].data,
         expected.rawData.to_vec(),
-        "the escrow's tag is the name's own bytes, zero padded: no hash"
+        "the escrow's tag is the code of the name in lower case"
+    );
+    assert_eq!(
+        actions[0].data,
+        tokens::Wrapper::pack()
+            .setOffer(
+                1,
+                tokens::Kind(api::sub_account::PASSING),
+                Some(tokens::Terms(api::sub_account::PASSING_TERMS))
+            )
+            .rawData
+            .to_vec()
     );
 }
 

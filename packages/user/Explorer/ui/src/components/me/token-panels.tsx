@@ -67,20 +67,17 @@ export const TokenBalances = ({
                                         "border-primary/40 bg-primary/10 text-primary",
                                 )}
                             >
-                                {(b.symbol ?? String(b.id))
-                                    .slice(0, 3)
-                                    .toUpperCase()}
+                                #{b.id}
                             </span>
                             <span className="flex min-w-0 flex-col leading-tight">
                                 <span className="truncate text-sm font-medium">
-                                    {b.symbol
-                                        ? b.symbol.toUpperCase()
-                                        : `Token #${b.id}`}
+                                    {b.label}
                                 </span>
-                                <span className="text-muted-foreground font-mono text-[10px]">
-                                    id {b.id}
-                                    {isBilling && " · billing token"}
-                                </span>
+                                {isBilling && (
+                                    <span className="text-muted-foreground font-mono text-[10px]">
+                                        billing token
+                                    </span>
+                                )}
                             </span>
                         </span>
                         <span className="font-mono text-sm tabular-nums">

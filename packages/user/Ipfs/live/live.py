@@ -365,12 +365,12 @@ def estimate_upload(data, name, tier, rows):
 
 
 def billing_part():
-    own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': ''}
-    fuel = lambda who, units: ('transfer', {'token_id': token, 'from': own('prod'), 'to': {'trustee': 'vserver', 'beneficiary': who, 'kind': 31, 'tag': ''}, 'amount': {'value': units}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0})
+    own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': '0'}
+    fuel = lambda who, units: ('transfer', {'token_id': token, 'from': own('prod'), 'to': {'trustee': 'vserver', 'beneficiary': who, 'kind': 31, 'tag': '0'}, 'amount': {'value': units}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0})
     if not (graphql('query { price(bytes: 1) { billed } }') or {}).get('price', {}).get('billed'):
         ok, said = push('prod', ('create', {'precision': 4, 'max_issued': {'value': 10 ** 15}}), service='tokens', trace=True)
         token = created_token(said) if ok else 0
-        ok = ok and push('prod', ('mint', {'token_id': token, 'amount': {'value': 10 ** 15}, 'memo': 'issue'}), *[('setTokenConf', {'token_id': token, 'index': i, 'enabled': True}) for i in range(3)], service='tokens')[0]
+        ok = ok and push('prod', ('mint', {'token_id': token, 'amount': {'value': 10 ** 15}, 'memo': 'issue'}), ('setTokenConf', {'token_id': token, 'setting': 7}), service='tokens')[0]
         ok = ok and push('vserver', ('init_billing', {'fee_receiver': 'prod', 'token': token}), service='vserver')[0]
         ok = ok and push('prod', *[fuel(who, 10 ** 13 if who == 'alice' else 10 ** 11) for who in ('vserver', 'prod', 'alice', 'bob', 'accounts', 'root')], service='tokens')[0]
         ok = ok and push('vserver', ('enable_billing', {}), service='vserver')[0]

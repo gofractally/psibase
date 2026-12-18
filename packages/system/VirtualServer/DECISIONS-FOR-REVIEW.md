@@ -71,7 +71,7 @@ interface as built is `INTERFACE.md`):
    nothing a user could be billed for (so nothing can arrive after the accounts are
    closed), and the invite's estimate of what creating an account costs stays right. The
    unpaid bytes cannot be farmed: a row is made only by taking an escrow, whose own row
-   (96 bytes) its funder paid for, and a row made on the system account is never refunded
+   (80 bytes of key and value, billed 117) its funder paid for, and a row made on the system account is never refunded
    to a user. Other choice: the payer pays for its credit row like any write; the first
    transaction of every account and of every credential then costs one row more, and
    `Invite`'s constant for `createAccount` has to grow.

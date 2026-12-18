@@ -119,9 +119,9 @@ fn connection<T>(rows: Vec<T>) -> Connection<T> {
 }
 
 const NOT_SIGNED_IN: &str = "not-signed-in: sign in first";
-const SENT_TEXT: &str = "10.00 CFE is locked here. bob receives 10.00 CFE on the other chain, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
+const SENT_TEXT: &str = "10.00 cfe is locked here. bob receives 10.00 cfe on the other chain, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
 const RECEIVED_TEXT: &str = "Received: 10.00 #12 is in your balance.";
-const TAKEN_BACK_TEXT: &str = "Taken back: 10.00 CFE is in your balance again.";
+const TAKEN_BACK_TEXT: &str = "Taken back: 10.00 cfe is in your balance again.";
 
 impl Played {
     fn serve(&mut self) {
@@ -498,7 +498,7 @@ fn progress(seq: u64, state: &str) -> api::Progress {
         to_chain: there(),
         seq,
         token: 7,
-        token_name: "CFE".to_string(),
+        token_name: "cfe".to_string(),
         amount: "10.00".to_string(),
         units: 1000,
         receiver: "bob".to_string(),
@@ -552,14 +552,14 @@ fn holdings() -> api::Holdings {
             },
             api::WrappedToken {
                 token: 8,
-                token_name: "TEA".to_string(),
+                token_name: "tea".to_string(),
                 home_chain: "cc".repeat(32),
                 home_token: 1,
             },
         ],
         locked: vec![api::Locked {
             token: 7,
-            token_name: "CFE".to_string(),
+            token_name: "cfe".to_string(),
             chain: there(),
             amount: "1240.00".to_string(),
             units: 124_000,
@@ -663,7 +663,7 @@ fn nobody_signed_in_sees_what_is_here_and_is_told_to_sign_in() {
     );
     // The wrapped tokens are shown to anybody.
     let screen = played.key("h").to_string();
-    assert!(screen.contains("#12") && screen.contains("TEA"), "{screen}");
+    assert!(screen.contains("#12") && screen.contains("tea"), "{screen}");
 }
 
 // ---- send ----
@@ -687,7 +687,7 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     );
     let said_below = words(&screen);
     for sentence in [
-        "Token: its symbol or its number. To: name@network, as in bob@closed.localhost.",
+        "Token: its name or its number. To: name@network, as in bob@closed.localhost.",
         "Your tokens are held here, and the receiver gets the same amount on the other network. It can be sent back at any time.",
         "If it does not arrive in the days you give it (1 to 22) you can take it back.",
         "Enter sends. The first time you send to a network it is shown to you first; Enter again sends to it.",
@@ -716,8 +716,8 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     );
     // It is ON ITS WAY: that screen, the transfer selected, said plainly in green, with where it is finished.
     assert!(screen.starts_with("On its way"), "{screen}");
-    assert_eq!(played.row_with("▸"), "▸ 10.00 CFE to bob number 0");
-    assert_eq!(played.green, "Sent 10 CFE to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 cfe to bob number 0");
+    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
     assert_eq!(played.red, "");
     assert!(
         played
@@ -782,7 +782,7 @@ fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
     // THE TERMINAL CLIENT finished it on the other network: its own words are shown after what was sent.
     assert_eq!(
         played.green,
-        "Sent 10 CFE to bob@new.example. Arrived on new.example."
+        "Sent 10 cfe to bob@new.example. Arrived on new.example."
     );
 }
 
@@ -947,7 +947,7 @@ fn on_its_way_says_of_each_transfer_what_this_chain_knows_and_what_can_be_done()
             played.row_with("▸"),
             format!(
                 "▸ 10.00 {} to bob number {at}",
-                if at == 6 { "#12" } else { "CFE" }
+                if at == 6 { "#12" } else { "cfe" }
             )
         );
         assert_eq!(steps(&screen), two, "transfer {at}:\n{screen}");
@@ -1875,10 +1875,10 @@ fn wrapped_tokens_and_what_is_locked_are_shown_and_a_wrapped_token_is_sent_back_
     let screen = played.key("h").to_string();
     assert!(screen.starts_with("Tokens from other networks"), "{screen}");
     assert_eq!(played.row_with("▸"), "▸ #12 token 3 at home b send back");
-    assert_eq!(played.row_with("TEA"), "TEA token 1 at home b send back");
+    assert_eq!(played.row_with("tea"), "tea token 1 at home b send back");
     assert_eq!(
         played.row_below("Held here for other networks"),
-        "CFE 1240.00"
+        "cfe 1240.00"
     );
     assert_eq!(
         played.rows_below("Held here for other networks", 2),

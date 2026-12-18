@@ -3,6 +3,7 @@
 #include <map>
 #include <optional>
 #include <psibase/AccountNumber.hpp>
+#include <psibase/GetSchemaFn.hpp>
 #include <psibase/block.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/siteFiles.hpp>
@@ -74,28 +75,30 @@ namespace psibase
       // returns {target path, mime-type}
       static std::pair<std::string_view, std::string_view> dataFileInfo(std::string_view path);
 
-      void genesis(std::vector<GenesisService>& out);
+      void genesis(std::vector<GenesisService>& out) const;
       bool hasService(AccountNumber service) const;
-      void installCode(std::vector<Action>& actions);
-      void setSchema(std::vector<Action>& actions);
-      void storeData(std::vector<Action>& actions);
+      void installCode(std::vector<Action>& actions) const;
+      void setSchema(std::vector<Action>& actions) const;
+      void storeData(std::vector<Action>& actions) const;
       // Whether the package keeps a site in Files (`site-store = "files"`):
       // its pages are under site/<account>/ in the archive.
       bool hasSite() const;
       // The package's sites as they will be stored in Files, one for each
       // account that has one.
-      std::vector<site_files::SitePlan> sitePlans();
+      std::vector<site_files::SitePlan> sitePlans() const;
       // The actions that put the package's sites in Files on a chain that
       // is being booted: everything, in order, sent by the app's account,
       // ending with setPath("/site", id). The `ipfs` service must be
       // installed by then.
-      void storeSite(std::vector<Action>& actions);
-      void regServer(std::vector<Action>& actions);
-      void postinstall(std::vector<Action>& actions, std::span<const PackagedService> packages);
-      void commitInstall(std::vector<Action>& actions, AccountNumber sender);
-      bool needsUI();
+      void storeSite(std::vector<Action>& actions) const;
+      void regServer(std::vector<Action>& actions) const;
+      void postinstall(std::vector<Action>&             actions,
+                       std::span<const PackagedService> packages) const;
+      void postinstall(std::vector<Action>& actions, const GetSchemaFn& schemas) const;
+      void commitInstall(std::vector<Action>& actions, AccountNumber sender) const;
+      bool needsUI() const;
 
-      std::vector<char> manifest();
+      std::vector<char> manifest() const;
 
       std::vector<char>                                                    buf;
       zip::ZipReader                                                       archive;
@@ -109,6 +112,12 @@ namespace psibase
       std::vector<std::pair<AccountNumber, zip::FileHeader>>               data;
       std::vector<std::pair<AccountNumber, zip::FileHeader>>               site;
       std::optional<zip::FileHeader>                                       postinstallScript;
+   };
+
+   struct PackageSchemas
+   {
+      std::span<const PackagedService> packages;
+      const ServiceSchema*             operator()(AccountNumber service) const;
    };
 
    // Sorts packages in the correct order for installation

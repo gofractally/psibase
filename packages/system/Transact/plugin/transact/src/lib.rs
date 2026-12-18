@@ -12,13 +12,12 @@ use open_tx_table::OpenTx;
 mod user_auth;
 
 use transact::plugin::hook_handlers::*;
-use transact::plugin::types::Claim as ImportClaim;
 
 use host::client::api as Client;
 use host::http::api as Server;
-use host::types::types::{self as HostTypes, BodyTypes, PluginRef};
+use host::types::types::{self as HostTypes, BodyTypes, Claim, PluginRef};
 
-use exports::transact::plugin::types::{Action as ExportAction, Claim as ExportClaim};
+use exports::transact::plugin::types::Action as ExportAction;
 use exports::transact::plugin::{
     api::Guest as Api, auth::Guest as Auth, authorized::Guest as Authorized, hooks::Guest as Hooks,
     network::Guest as Network,
@@ -173,7 +172,7 @@ fn flush_propose_latch() -> Result<(), HostTypes::Error> {
 struct Chain;
 
 impl user_auth::Asks for Chain {
-    type Claim = ImportClaim;
+    type Claim = Claim;
     type Proof = transact::plugin::types::Proof;
     type Error = HostTypes::Error;
 
@@ -183,11 +182,7 @@ impl user_auth::Asks for Chain {
             .auth_service)
     }
 
-    fn claim(
-        &mut self,
-        auth_service: &str,
-        user: &str,
-    ) -> Result<Option<ImportClaim>, HostTypes::Error> {
+    fn claim(&mut self, auth_service: &str, user: &str) -> Result<Option<Claim>, HostTypes::Error> {
         let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
         on_user_auth_claim(plugin_ref, user)
     }
@@ -197,15 +192,15 @@ impl user_auth::Asks for Chain {
         auth_service: &str,
         user: &str,
         tx_hash: &[u8; 32],
-        claim: Option<&ImportClaim>,
+        claim: Option<&Claim>,
     ) -> Result<Option<transact::plugin::types::Proof>, HostTypes::Error> {
         let plugin_ref = PluginRef::new(auth_service, "plugin", "transact-hook-user-auth");
         on_user_auth_proof(plugin_ref, user, tx_hash, claim)
     }
 }
 
-impl From<ImportClaim> for psibase::Claim {
-    fn from(claim: ImportClaim) -> Self {
+impl From<Claim> for psibase::Claim {
+    fn from(claim: Claim) -> Self {
         psibase::Claim {
             service: claim.verify_service.parse().unwrap(),
             rawData: claim.raw_data.clone(),
@@ -252,7 +247,7 @@ impl Api for TransactPlugin {
         schedule_action(Client::get_sender(), method_name, packed_args)
     }
 
-    fn add_signature(claim: ExportClaim) -> Result<(), HostTypes::Error> {
+    fn add_signature(claim: Claim) -> Result<(), HostTypes::Error> {
         OpenTx::add_claim(psibase::Claim {
             service: claim.verify_service.parse().unwrap(),
             rawData: claim.raw_data,
@@ -260,7 +255,7 @@ impl Api for TransactPlugin {
         Ok(())
     }
 
-    fn add_evidence(claim: ExportClaim, proof: Vec<u8>) -> Result<(), HostTypes::Error> {
+    fn add_evidence(claim: Claim, proof: Vec<u8>) -> Result<(), HostTypes::Error> {
         OpenTx::check_connection(bindings::host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
         let service = claim
@@ -351,7 +346,7 @@ impl Auth for TransactPlugin {
         }];
 
         let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;
-        let claims: Vec<ImportClaim> = user_auth.claim().cloned().into_iter().collect();
+        let claims: Vec<Claim> = user_auth.claim().cloned().into_iter().collect();
 
         let claims: Vec<psibase::Claim> = claims.into_iter().map(Into::into).collect();
 

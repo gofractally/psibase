@@ -46,7 +46,7 @@
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
 //   [WALK_BROWSER=webkit] [VIEW=1280x800 | 390x844]
-//   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 10000 = 1 PSI: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
+//   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
 //
@@ -90,9 +90,9 @@ const ACCOUNTS_MADE = 5;
     const found = /"retval":\s*\{\s*"value":\s*"?(\d+)"?/.exec(trace)?.[1];
     const has = found === undefined ? NaN : Number(found);
     const wants = ACCOUNTS_MADE * Number(FUEL_EACH);
-    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " PSI"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} PSI of fuel each`);
+    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " psi"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} psi of fuel each`);
     if (!(has >= wants)) {
-        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} PSI this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
+        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} psi this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
         process.exit(2);
     }
 }

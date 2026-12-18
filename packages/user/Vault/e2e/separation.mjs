@@ -638,16 +638,16 @@ await step(`the key is nowhere but the vault: with the vault's copy of ${A}'s ac
     await p.close();
     check(removed >= 1, "the vault kept no key to remove");
     log.length = 0;
-    await continueAs("symbol", A);
+    await continueAs("ipfs", A);
     // Nothing could sign, which the page finds out; the account's passkey
     // is then asked for on the vault's host, the vault derives the key
     // again, and the app is entered.
-    await page.waitForFunction(() => location.host.startsWith("symbol."), null, { timeout: 60000 });
+    await page.waitForFunction(() => location.host.startsWith("ipfs."), null, { timeout: 60000 });
     check(log.some((l) => l.includes("No key for this account is kept in this browser")), "the login did not fail for want of the key first");
     check(prompts(`vault.${root}`) === 1 && prompts() === 1, `the passkey was asked for ${prompts()} times, ${prompts(`vault.${root}`)} of them at the vault`);
     const end = Date.now() + T;
-    while ((await sessionSub(`symbol.${root}`)) !== A) {
-        check(Date.now() < end, `the app was entered as ${await sessionSub(`symbol.${root}`)}`);
+    while ((await sessionSub(`ipfs.${root}`)) !== A) {
+        check(Date.now() < end, `the app was entered as ${await sessionSub(`ipfs.${root}`)}`);
         await page.waitForTimeout(200);
     }
     const said = `entered as ${A} after its passkey`;

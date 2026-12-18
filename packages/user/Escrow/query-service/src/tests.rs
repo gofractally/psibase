@@ -13,7 +13,9 @@ const ALICE: u64 = account!("alice").value;
 const BOB: u64 = account!("bob").value;
 const CAROL: u64 = account!("carol").value;
 const DAVE: u64 = account!("dave").value;
-const ID: &str = "000102030405060708090a0b0c0d0e0f";
+/// A ticket's number, and one of the upper half of the 64 bits: what a
+/// stored event has of it is a negative number.
+const ID: u64 = 0x8000_0000_0000_0007;
 
 fn name(account: u64) -> String {
     AccountNumber::new(account).to_string()
@@ -60,7 +62,7 @@ fn transfer(
     data: &str,
     by: u64,
 ) -> serde_json::Value {
-    let tag = |kind: u8| if kind == 0 { "" } else { ID };
+    let tag = |kind: u8| if kind == 0 { 0 } else { stored(ID) };
     serde_json::json!({
         "ROWID": rowid, "token_id": 7, "a": name(from.0), "b": name(from.1), "c": name(to.0), "d": name(to.1),
         "from_kind": from.2, "to_kind": to.2, "from_tag": tag(from.2), "to_tag": tag(to.2),
@@ -79,7 +81,7 @@ fn said(
     memo: &str,
 ) -> serde_json::Value {
     serde_json::json!({
-        "ROWID": rowid.to_string(), "ticket": ID, "token_id": 7, "buyer": name(parties.buyer), "seller": name(parties.seller),
+        "ROWID": rowid.to_string(), "ticket": stored(ID), "token_id": 7, "buyer": name(parties.buyer), "seller": name(parties.seller),
         "agent": name(parties.agent), "by": name(by), "step": step, "expires": 5000, "disputed": disputed, "proposer": "",
         "prop_seller": "0", "prop_buyer": "0", "closed": closed, "memo": memo, "data": "0a0b",
     })
@@ -232,7 +234,31 @@ fn a_stored_transfer_is_read_whatever_way_the_numbers_are_written() {
         );
         assert_eq!(
             (t.to.trustee, t.to.beneficiary, t.to.kind, t.to.tag),
-            (ESCROW, BOB, KIND_HELD, 0x000102030405060708090a0b0c0d0e0f)
+            (ESCROW, BOB, KIND_HELD, ID)
+        );
+        assert_eq!(t.from.tag, ID, "the funding row's tag in this fixture");
+    }
+    // A TAG COLUMN IS THE TAG'S BITS AS A SIGNED NUMBER: a number, or its digits; 0 is no tag.
+    assert!(stored(ID) < 0);
+    let mut digits = transfer(11, funding(ALICE), held(BOB), 1, "", "", ESCROW);
+    digits["from_tag"] = "7".into();
+    digits["to_tag"] = stored(ID).to_string().into();
+    let got =
+        transfers_from_json(&serde_json::Value::Array(vec![digits.clone()]).to_string()).unwrap();
+    assert_eq!((got[0].from.tag, got[0].to.tag), (7, ID));
+    let none = transfer(12, own(ALICE), own(BOB), 1, "", "", ALICE);
+    let got = transfers_from_json(&serde_json::Value::Array(vec![none]).to_string()).unwrap();
+    assert_eq!((got[0].from.tag, got[0].to.tag), (0, 0));
+    for bad in [
+        serde_json::json!("0x7"),
+        serde_json::json!("abc"),
+        serde_json::Value::Null,
+    ] {
+        digits["to_tag"] = bad;
+        assert!(
+            transfers_from_json(&serde_json::Value::Array(vec![digits.clone()]).to_string())
+                .is_err(),
+            "a tag is a number, never hex text"
         );
     }
     assert!(transfers_from_json("{}").is_err());
@@ -240,8 +266,26 @@ fn a_stored_transfer_is_read_whatever_way_the_numbers_are_written() {
     assert_eq!(unhex("0A0b"), Some(vec![10, 11]));
     assert_eq!(unhex("0"), None);
     assert_eq!(unhex("zz"), None);
-    assert_eq!(tag_value(""), Some(0));
-    assert_eq!(tag_value("12"), None);
+    // A TICKET'S NUMBER IN TEXT: decimal digits, not 0, 64 bits.
+    assert_eq!(number_text(ID), "9223372036854775815");
+    assert_eq!(number_value(&number_text(ID)), Some(ID));
+    assert_eq!(number_value("12"), Some(12));
+    assert_eq!(number_value(&u64::MAX.to_string()), Some(u64::MAX));
+    for bad in [
+        "",
+        "0",
+        "012",
+        "+12",
+        "-1",
+        " 12",
+        "1e3",
+        "0x0c",
+        "c",
+        "18446744073709551616",
+        "000102030405060708090a0b0c0d0e0f",
+    ] {
+        assert_eq!(number_value(bad), None, "{bad}");
+    }
 }
 
 #[test]
@@ -295,7 +339,7 @@ fn only_a_transfer_the_escrow_sent_is_a_step() {
     assert_eq!(alike.what, What::Moved);
     // And in one the escrow did send, but that touches no row of a ticket.
     let mut elsewhere = transfer(22, own(ESCROW), own(BOB), 1, "", &forged, ESCROW);
-    elsewhere["to_tag"] = "".into();
+    elsewhere["to_tag"] = 0.into();
     assert_eq!(read(elsewhere).what, What::Moved);
     // A party collecting has no envelope and is no step.
     assert_eq!(
@@ -492,10 +536,13 @@ fn a_finished_tickets_readers_are_decided_from_its_events() {
 }
 
 #[test]
-fn an_id_used_again_does_not_open_the_earlier_deal_to_the_new_parties() {
+fn events_of_other_parties_under_one_number_do_not_open_the_earlier_deal_to_them() {
+    // (THE ESCROW GIVES NO NUMBER TWICE, so its events never say this.
+    // What a reader is given does not rest on that: it is decided by the
+    // parties of the deal an event belongs to.)
     // alice and bob's deal, never disputed, refunded and closed. Its
-    // agent carol knows the id, and opens a deal of her own under it,
-    // with dave as the seller and erin as the agent.
+    // agent carol knows the number; say a deal of her own were recorded
+    // under it, with dave as the seller and erin as the agent.
     let erin = account!("erin").value;
     let (mut transfers, mut stepped) = a_deal(false);
     transfers.push(transfer(
@@ -621,7 +668,7 @@ fn a_ticket_whose_token_stored_no_transfers_is_read_from_the_escrows_own_events(
     assert_eq!(history(Some(DAVE), Some((deal(), false)), &[]), None);
 }
 
-fn row(token: u32, beneficiary: u64, kind: u8, tag: u128, amount: u64) -> Row {
+fn row(token: u32, beneficiary: u64, kind: u8, tag: u64, amount: u64) -> Row {
     Row {
         token,
         beneficiary,

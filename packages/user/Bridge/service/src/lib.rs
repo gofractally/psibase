@@ -49,8 +49,10 @@ pub mod tables {
     }
 
     /// WHAT A WRAPPED TOKEN'S HOME CHAIN SAYS OF IT, as the last `Lock`
-    /// of it carried: its name there (empty: none) and its issuer there.
-    /// The home bridge reads both itself; no sender says them.
+    /// of it carried: the number of its name there (the token ledger's
+    /// `TokenName`; 0: none; a number that is no name's code is read as
+    /// none) and its issuer there. The home bridge reads both itself; no
+    /// sender says them.
     #[table(name = "HeardTable", index = 4)]
     #[derive(
         Debug,
@@ -68,37 +70,8 @@ pub mod tables {
         /// The local (wrapped) token.
         #[primary_key]
         pub token: u32,
-        pub homeName: String,
+        pub homeName: u64,
         pub homeIssuer: psibase::AccountNumber,
-    }
-
-    /// THE GROUP OF A NETWORK'S TOKENS HERE: the middle part of their
-    /// names in the token ledger ("open" in bridge.open.PSI). Given once
-    /// to a chain, from the name it has proven here; no two chains have
-    /// one group.
-    #[table(name = "GroupTable", index = 5)]
-    #[derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::PsszView,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        psio::Serde,
-    )]
-    pub struct GroupRow {
-        #[primary_key]
-        pub chain: Checksum256,
-        pub group: String,
-    }
-    impl GroupRow {
-        #[secondary_key(1)]
-        fn by_group(&self) -> String {
-            self.group.clone()
-        }
     }
 
     /// A TOKEN OF THIS CHAIN OPENED TO DEPOSITS at the bridge (`open`).
@@ -126,9 +99,9 @@ pub mod tables {
     }
 
     /// THE CHAIN A VAULT IS FOR. A vault's tag in the token service is
-    /// the first 16 bytes of a chain id (a tag is 16 bytes, a chain id
+    /// the first 8 bytes of a chain id (a tag is 8 bytes, a chain id
     /// 32, and a chain id can be ground). Written the first time a token
-    /// is locked for a chain; a second chain with the same 16 bytes is
+    /// is locked for a chain; a second chain with the same 8 bytes is
     /// refused. One row for each foreign chain.
     #[table(name = "VaultTable", index = 1)]
     #[derive(
@@ -144,14 +117,14 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct VaultRow {
-        pub tagHi: u64,
-        pub tagLo: u64,
+        /// The vault's tag: the chain id's first 8 bytes, as a number.
+        pub tag: u64,
         pub chain: Checksum256,
     }
     impl VaultRow {
         #[primary_key]
-        fn pk(&self) -> (u64, u64) {
-            (self.tagHi, self.tagLo)
+        fn pk(&self) -> u64 {
+            self.tag
         }
     }
 
@@ -196,7 +169,7 @@ pub mod tables {
     /// token), written in place by every crossing; no row and no event is
     /// added for a transfer. For display only: no rule reads it. An amount
     /// is 128 bits, as two halves.
-    #[table(name = "TotalsTable", index = 6)]
+    #[table(name = "TotalsTable", index = 5)]
     #[derive(
         Debug,
         Clone,

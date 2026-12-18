@@ -34,7 +34,7 @@ pub struct Card {
     /// letters no account (`inviter` is the account that host signs people
     /// up as: nobody to the one who is shown the picture).
     pub from_host: bool,
-    /// The amounts with their token's label, as a person reads them: `100 PSI`.
+    /// The amounts with their token's label, as a person reads them: `100 psi`.
     pub fuel: String,
     pub gift: String,
     pub state: String,
@@ -582,8 +582,8 @@ mod tests {
             network: "psibase".into(),
             inviter: "dantheman".into(),
             from_host: false,
-            fuel: "100 PSI".into(),
-            gift: "100 PSI".into(),
+            fuel: "100 psi".into(),
+            gift: "100 psi".into(),
             state: state.into(),
         }
     }
@@ -731,7 +731,7 @@ mod tests {
         );
         // Two chips: their fill left of their lettering, and white lettering in them.
         assert_eq!(picture.at(MARGIN as u32 + 12, 478 + 34), [0x3a, 0x3f, 0x7a]);
-        let second = MARGIN as u32 + text_width("100 PSI fuel", 34) + 56 + 18;
+        let second = MARGIN as u32 + text_width("100 psi fuel", 34) + 56 + 18;
         assert_eq!(picture.at(second + 12, 478 + 34), [0x3a, 0x3f, 0x7a]);
         assert!((MARGIN as u32..second).any(|x| picture.at(x, 478 + 34) == [0xff, 0xff, 0xff]));
         // Between the chips: the background.
@@ -779,7 +779,7 @@ mod tests {
         other.inviter = "satstack".into();
         assert_ne!(png(&other), png(&card("open")));
         let mut other = card("open");
-        other.gift = "5 PSI".into();
+        other.gift = "5 psi".into();
         assert_ne!(png(&other), png(&card("open")));
         // A name as long as an account's can be still fits beside the identicon, and nothing is drawn outside the picture.
         let mut long = card("open");

@@ -14,45 +14,32 @@ In psibase blockchains, an Action Script may be written to bundle all the action
 
 ### Example
 
-Consider an app that wants to create a new token with a symbol. A user is presented with a form that lets them select the properties of the new token, the name of the symbol, and a button labeled, "Create."
+Consider an app that wants to create a new token and issue its first supply. A user is presented with a form that lets them select the properties of the new token, how much of it to issue, and a button labeled, "Create."
 
 To accomplish this, the following steps would be required:
-1. Look up how much the symbol costs
-2. transfer@tokens: Pay the price in to what the symbol service holds for the user
-3. create@symbol: Buy the symbol (its NFT is offered to the user)
-4. debit@nft: Accept the symbol's NFT
-5. create@tokens: Create a new token, of which the user is the issuer
-6. Look up the number of the newly created token
-7. credit@nft: Offer the symbol's NFT to the symbol service
-8. assign@symbol: Put the symbol on the new token, by its number
+1. create@tokens: Create a new token, of which the user is the issuer
+2. Look up the number of the newly created token
+3. mint@tokens: Issue the first supply of the new token, by its number
 
-Notice that the lookup in step 6 requires that prior actions were completed, and is required to run the rest of the actions in this sequence. Regardless of any arrangement of these actions and operations, the minimum number of transactions required to run this sequence without Action Scripts would be 2. The second transaction could not even be constructed until the first one completed. This delay means various user errors could result in partial execution of the sequence, leaving the user with a token without a symbol, or a symbol without a token.
+Notice that the lookup in step 2 requires that the prior action was completed, and is required to run the rest of the actions in this sequence. Regardless of any arrangement of these actions and operations, the minimum number of transactions required to run this sequence without Action Scripts would be 2. The second transaction could not even be constructed until the first one completed. This delay means various user errors could result in partial execution of the sequence, leaving the user with a token of which nothing was issued.
 
 With Action Scripts, the entire sequence can be shrunk down to:
-1. Look up how much the symbol costs
-2. transfer@tokens: Pay the price in to what the symbol service holds for the user
-3. create@symbol: Buy the symbol
-4. debit@nft: Accept the symbol's NFT
-5. newToken@symbol: Creates a new token, and puts the symbol on it
+1. newToken@issuance: Creates a new token, and issues its first supply
 
 This sequence contains only actions whose arguments are known in advance, so it fits in a single transaction which will execute atomically.
 
-To implement the newToken@symbol Action Script, the c++ code would be significantly simpler, due to the ability to receive action return values.
+To implement the newToken@issuance Action Script (`issuance` standing for the app's own service), the c++ code would be significantly simpler, due to the ability to receive action return values.
 
 ```cpp
-// Symbol.cpp (pseudocode)
+// Issuance.cpp (pseudocode)
 
-uint32_t Symbol::newToken(SID symbolId, Precision p, Quantity maxIssued)
+uint32_t Issuance::newToken(Precision p, Quantity maxIssued, Quantity first)
 {
     // Create new token as the sender, who is its issuer
     auto tid = senderAt<Tokens>().create(p, maxIssued);
 
-    // Offer the symbol's NFT to the symbol service
-    auto symbolNft = getSymbol(symbolId).ownerNft;
-    senderAt<Nft>().credit(symbolNft, Symbol::service, "Give symbol to symbol");
-
-    // Put the symbol on the token
-    assign(tid, symbolId);
+    // Issue the first supply, as the sender
+    senderAt<Tokens>().mint(tid, first, "first issue");
     return tid;
 }
 

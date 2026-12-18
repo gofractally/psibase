@@ -136,8 +136,8 @@
 // SHAPE, checked from the bytes alone:
 //   exactly two actions, in this order, each sent by `u`:
 //     1. tokens `transfer(token_id, from, to, amount, memo, data,
-//        flags, terms)` with from = { u, u, kind 0, tag "" } (the user's
-//        own balance), to = { vserver, u, kind 31, tag "" } (the user's
+//        flags, terms)` with from = { u, u, kind 0, tag 0 } (the user's
+//        own balance), to = { vserver, u, kind 31, tag 0 } (the user's
 //        OWN fuel escrow), 0 < amount <= the capacity of the user's own
 //        auto-fill setting on the chain, which must be ON (threshold
 //        percent not 0), token_id = the network's billing token,
@@ -566,8 +566,8 @@ const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): st
     const transfer = transferOf(prefix[0].data);
     if (!transfer) return "the fuel transfer's arguments are not a transfer's";
     const { from, to } = transfer;
-    if (from.trustee !== user || from.beneficiary !== user || from.kind !== 0 || from.tag !== "") return "the fuel transfer is not from the user's own balance";
-    if (to.trustee !== number(FUEL_APP) || to.beneficiary !== user || to.kind !== KIND_FUEL || to.tag !== "") return "the fuel transfer is not to the user's own fuel";
+    if (from.trustee !== user || from.beneficiary !== user || from.kind !== 0 || from.tag !== 0n) return "the fuel transfer is not from the user's own balance";
+    if (to.trustee !== number(FUEL_APP) || to.beneficiary !== user || to.kind !== KIND_FUEL || to.tag !== 0n) return "the fuel transfer is not to the user's own fuel";
     if (transfer.token !== bound.token) return "the fuel transfer is not of the billing token";
     if (transfer.amount <= 0n || transfer.amount > bound.capacity) return "the fuel transfer is more than the user's auto-fill setting allows";
     if (transfer.data.length !== 0 || transfer.flags !== 0 || transfer.terms !== 0) return "the fuel transfer carries what a refill does not";
@@ -903,7 +903,7 @@ export const BILLING_QUERY = "query { getBillingConfig { enabled token } }";
  * smallest unit, in decimal digits. It is what the top-up level is where the user chose none on this device.
  */
 export const FIRST_FUEL_QUERY = (user: string, token: number) =>
-    `query { history(trustee: "${FUEL_APP}", beneficiary: "${user}", kind: ${KIND_FUEL}, tag: "", user: "${user}", first: 1, tokenId: ${token}) { edges { node { tokenId c d toKind toTag amount } } } }`;
+    `query { history(trustee: "${FUEL_APP}", beneficiary: "${user}", kind: ${KIND_FUEL}, tag: "0", user: "${user}", first: 1, tokenId: ${token}) { edges { node { tokenId c d toKind toTag amount } } } }`;
 
 const U64_MOST = 2n ** 64n - 1n;
 /** An amount in the smallest unit from a string that is ALL DIGITS; anything else is undefined. */
@@ -969,7 +969,7 @@ export const readAutoFill = async (
     const edges = history?.history?.edges;
     if (!Array.isArray(edges)) return no(COULD_NOT_ASK);
     const first = edges[0]?.node;
-    const into = first && first.tokenId === config.token && first.c === FUEL_APP && first.d === user && first.toKind === KIND_FUEL && /^0*$/.test(String(first.toTag ?? ""));
+    const into = first && first.tokenId === config.token && first.c === FUEL_APP && first.d === user && first.toKind === KIND_FUEL && first.toTag === "0";
     if (!into) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");
     const capacity = wholeUnits(first.amount);
     if (capacity === undefined) return no("the account's first fuel is not a whole number of the billing token's smallest unit: it is not guessed");

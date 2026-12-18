@@ -303,7 +303,7 @@ try {
     };
     /** How it travelled, from what was counted: nothing by the chain is the direct channel. */
     const travelled = (rows) => (!rows ? "not measured" : rows.every((r) => r.transactions === 0) ? "DIRECT, over the channel: no transaction" : "MAILBOX, by the chain");
-    const costWords = (rows) => rows.map((r) => `${r.account}: ${r.transactions} transaction(s), ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} PSI of fuel`}`).join("; ");
+    const costWords = (rows) => rows.map((r) => `${r.account}: ${r.transactions} transaction(s), ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} psi of fuel`}`).join("; ");
     const measured = {};
 
     const wait = (d, what, fn, ms = 60000) => until(what, fn, ms, 200);
@@ -819,7 +819,7 @@ try {
     console.log(`TIME the first open of Chat (plugin wasm 1.4 MB, Files' question answered by the automation, two transactions: the seed's file and setKeys): ${who.map(([d, n]) => `${n} ${(d.firstOpen / 1000).toFixed(1)} s`).join(", ")}; opened again after a reload: ${(measured.reopenMs / 1000).toFixed(1)} s`);
     for (const d of [A, B, C]) {
         const r = await resources(d);
-        if (r) console.log(`FUEL ${d.account} (${d.label}) has ${r.balance} PSI of fuel left (a new account is given 10.25 by the sponsor here); its devices of this walk pushed ${d.label === "bob2" ? `${d.pushed.length} (the second device only)` : d.pushed.length} transactions`);
+        if (r) console.log(`FUEL ${d.account} (${d.label}) has ${r.balance} psi of fuel left (a new account is given 9.4 by the sponsor here); its devices of this walk pushed ${d.label === "bob2" ? `${d.pushed.length} (the second device only)` : d.pushed.length} transactions`);
     }
 } catch (e) {
     if (!/stopped \(/.test(e.message)) say(false, "the walk ended early", e.message.split("\n")[0].slice(0, 500));

@@ -381,7 +381,7 @@ class Chain:
                 # full; a load at the ceiling would price its hot senders
                 # out. "Congested" is set to a level no block reaches.
                 def address(trustee, beneficiary, kind):
-                    return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
+                    return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
                 self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                             'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', 'vserver', 31),
                                      'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}],
@@ -465,7 +465,7 @@ class Chain:
         mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
         # (the sender of a transaction pays for it: `producers` needs fuel)
         def address(trustee, beneficiary, kind):
-            return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
+            return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
         self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                     'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
                              'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
@@ -568,7 +568,7 @@ class Chain:
                 raise Exception('create %s: %s' % (ISSUER, (r.stdout + r.stderr)[-500:]))
 
             def address(trustee, beneficiary, kind):
-                return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
+                return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
             self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                         'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
                                  'amount': {'value': 500000 * 10000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}

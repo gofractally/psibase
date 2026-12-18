@@ -434,15 +434,16 @@ pub mod tables {
     )]
     pub struct Credit {
         pub account: AccountNumber,
-        /// The reserve's tag.
-        pub reserve: String,
+        /// The reserve's tag: 64 bits made from its name
+        /// (`res_sub_tag`), the tag of its escrow in the token service.
+        pub reserve: psibase::services::tokens::Tag,
         /// In the billing token's smallest unit.
         pub credit: u64,
     }
     impl Credit {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, String) {
-            (self.account, self.reserve.clone())
+        fn pk(&self) -> (AccountNumber, psibase::services::tokens::Tag) {
+            (self.account, self.reserve)
         }
     }
 

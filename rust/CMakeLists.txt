@@ -307,6 +307,16 @@ add_test(
 )
 set_tests_properties(Profiles-ui-tests PROPERTIES TIMEOUT 600)
 
+# The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
+# files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
+# runs the first with its modules given by name.
+add_test(
+    NAME Supervisor-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
+)
+set_tests_properties(Supervisor-ui-tests PROPERTIES TIMEOUT 600)
+
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its

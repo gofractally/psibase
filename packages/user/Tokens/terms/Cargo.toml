@@ -1,6 +1,6 @@
 [package]
 name = "tokens-terms"
-description = "The terms page every token issuer serves: /token/<symbol or number>/terms (gofractally/psibase#2404, decision 33)"
+description = "The terms page every token issuer serves: /token/<name or number>/terms (gofractally/psibase#2404, decision 33)"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

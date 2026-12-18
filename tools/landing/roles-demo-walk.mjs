@@ -21,7 +21,7 @@
 //   Wallet, which does not open for a role account yet.)
 // PART 5, the same service on both rungs: lholdings (2 of larimerllc and carol). carol proposes its name; alice, as
 //   larimerllc, presses Approve on lholdings' page: a proposal at larimerllc; bob approves and sends; carol sends.
-// PART 2, the owner's story: tradeunion (a union that votes) pays the printer 500 PSI, carried by larimerllc's vote.
+// PART 2, the owner's story: tradeunion (a union that votes) pays the printer 500 psi, carried by larimerllc's vote.
 //   dave's motion is pushed from the command line (a payment is moved from the Wallet opened as tradeunion, and the
 //   Wallet does not open for a role account yet: the one step of the walk that is not pressed on a page);
 //   everything after it is pressed on the pages: alice, acting as
@@ -129,7 +129,7 @@ const writeStory = (ended) => {
 <p style="margin:8px 0 0;color:#555">For a second person at the same time use a private window or another browser profile, as the walk does (one browser each). These clicks were made in a headless browser; the device's passkey prompt in step 3 is the one thing it does not show.</p>
 </div>
 <p style="margin:0 0 10px"><b>1. A company three people run.</b> Alice, Bob and Carol share the account <b>larimerllc</b>; two of the three must approve anything it does. Alice picks larimerllc from her account menu, changes its profile and presses Save. Nothing is sent: the account's own page asks her why, shows exactly what would be sent, and her answer becomes a proposal. Bob sees "1 waiting" in his menu, reads the proposal and presses "Approve and send". The company's profile has changed. Nobody signed as the company; the company paid the fee.</p>
-<p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 PSI. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 PSI more, once. Erin, who did nothing, sees what her union did.</p>
+<p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 psi. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 psi more, once. Erin, who did nothing, sees what her union did.</p>
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
 <p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
 <p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change. Alice is acting as larimerllc with the Profile form open when she is taken out: she presses nothing, and her screen says "You are no longer acting as larimerllc. You are now yourself, alice." and waits for her OK. The union does the same when its votes change: Erin's open union page shows her new votes and the new total by itself.</p>
@@ -404,11 +404,11 @@ try {
     const known = motions().map((m) => m.id);
     const printerBefore = psiOf("printer");
     let motion, second;
-    await step(null, "", "dave moves, at tradeunion, to pay the printer 500 PSI, with his 20 votes for", "command line", async () => {
+    await step(null, "", "dave moves, at tradeunion, to pay the printer 500 psi, with his 20 votes for", "command line", async () => {
         push("dave", { sender: "dave", service: "union-vote", method: "propose", data: { account: "tradeunion", title: "Pay the printer", voteYes: true, actions: [{ sender: "tradeunion", service: "tokens", method: "transfer", rawData: pack("transfer", "tradeunion", "printer", "5000000", "Pay the printer") }] } });
         motion = (await until("the motion", motions, (all) => all.some((m) => !known.includes(m.id)))).find((m) => !known.includes(m.id));
         check(motion.yes === 20 && !motion.passed, `the motion: ${JSON.stringify(motion)}`);
-        return `motion ${motion.id} "Pay the printer": tradeunion → tokens::transfer 500 PSI to printer; 20 of 60 yes. Signed by dave with his key file: a payment can only be moved from the Wallet opened as tradeunion, and the Wallet does not open for a role account yet.`;
+        return `motion ${motion.id} "Pay the printer": tradeunion → tokens::transfer 500 psi to printer; 20 of 60 yes. Signed by dave with his key file: a payment can only be moved from the Wallet opened as tradeunion, and the Wallet does not open for a role account yet.`;
     });
 
     await step(alice, "alice-votes-as-llc", "alice, acting as larimerllc, opens the motion on the union's page and presses \"Vote yes\": larimerllc's own service asks why", "page", async () => {
@@ -452,7 +452,7 @@ try {
         check(m.passed && m.state === "open", `the motion: ${JSON.stringify(m)}`);
         check(psiOf("printer") === printerBefore, "the printer was paid before the motion was carried out");
         await bob.page.waitForTimeout(2500);
-        return `motion ${m.id}: ${m.yes} of ${m.total} yes, passed, not carried out yet; the printer still has ${printerBefore.toFixed(4)} PSI`;
+        return `motion ${m.id}: ${m.yes} of ${m.total} yes, passed, not carried out yet; the printer still has ${printerBefore.toFixed(4)} psi`;
     });
 
     dave = await castMember("dave");
@@ -468,7 +468,7 @@ try {
         return `the page: "${body.slice(0, 220)}"`;
     });
 
-    await step(dave, "dave-carried-out", 'dave presses "Send it now": the union\'s own send, with no signature, paid by the union; the printer has 500 PSI more', "page", async () => {
+    await step(dave, "dave-carried-out", 'dave presses "Send it now": the union\'s own send, with no signature, paid by the union; the printer has 500 psi more', "page", async () => {
         const f = frameOf(dave.page, "union-vote");
         await f.click('[data-act="execute"]');
         const m = await until("the motion carried out", () => motions().find((x) => x.id === motion.id), (x) => x.state === "executed", 60000);
@@ -476,7 +476,7 @@ try {
         check(Math.abs(after - printerBefore - 500) < 0.00005, `the printer had ${printerBefore}, has ${after}`);
         await motionPage(dave);
         await dave.page.waitForTimeout(1500);
-        return `motion ${m.id}: ${m.state}; the printer had ${printerBefore.toFixed(4)} PSI, has ${after.toFixed(4)}`;
+        return `motion ${m.id}: ${m.state}; the printer had ${printerBefore.toFixed(4)} psi, has ${after.toFixed(4)}`;
     });
 
     erin = await castMember("erin");
@@ -583,7 +583,7 @@ try {
     // ---------------------------------------------------------------- part 4: the union's own page, three deep
     const fourthKnown = motions().map((m) => m.id);
     let banner;
-    await step(null, "", "dave moves, at tradeunion, to buy a banner for 100 PSI, with his 20 votes for", "command line", async () => {
+    await step(null, "", "dave moves, at tradeunion, to buy a banner for 100 psi, with his 20 votes for", "command line", async () => {
         push("dave", { sender: "dave", service: "union-vote", method: "propose", data: { account: "tradeunion", title: "Buy a banner", voteYes: true, actions: [{ sender: "tradeunion", service: "tokens", method: "transfer", rawData: pack("transfer", "tradeunion", "printer", "1000000", "A banner") }] } });
         banner = (await until("the motion", motions, (all) => all.some((m) => !fourthKnown.includes(m.id)))).find((m) => !fourthKnown.includes(m.id));
         check(banner.yes === 20 && !banner.passed, `the motion: ${JSON.stringify(banner)}`);

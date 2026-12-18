@@ -13,7 +13,7 @@ use trust::*;
 // Other plugins
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::host::types::types as HostTypes;
-use bindings::host::types::types::{Keypair, Pem};
+use bindings::host::types::types::{Claim, Keypair, Pem};
 use bindings::transact::plugin::api as Transact;
 
 // Exported interfaces
@@ -427,8 +427,9 @@ impl From<types::Status> for AccountStatus {
 // stack: its own key signs, and nothing is asked on a page.
 mod roles {
     pub use crate::bindings::exports::supervisor::roles::roles_hook_auth::Guest;
+    pub use crate::bindings::host::types::types::Claim;
     pub use crate::bindings::supervisor::roles::types::{
-        Action, Claim, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
+        Action, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
     };
 }
 

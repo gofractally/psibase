@@ -188,8 +188,8 @@ async fn push_setup(
             Quantity::from(args.fund),
             "burst-transfer".into(),
             Vec::new(),
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         ));
     }
 
@@ -234,8 +234,8 @@ async fn transfer_impl(
             Quantity::from(1u64),
             memo.try_into()?,
             Vec::new(),
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         ));
     }
     let trx = build_transaction(actions, ref_block);

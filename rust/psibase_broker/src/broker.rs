@@ -6446,7 +6446,7 @@ mod tests {
         });
         poke(&mut broker, "shop");
         let serving = tokens.last().request;
-        let body = psio::to_pssz(&(action("transfer"), "shop: 5 PSI a payment".to_string()));
+        let body = psio::to_pssz(&(action("transfer"), "shop: 5 psi a payment".to_string()));
         tokens.send_next(host_request("submit_under", 7, body, serving));
         let calls = poke(&mut broker, "tokens");
         assert_eq!(calls[0].method, SUBMIT);
@@ -6465,7 +6465,7 @@ mod tests {
         assert!(broker
             .log
             .iter()
-            .any(|line| line.contains("shop: 5 PSI a payment")));
+            .any(|line| line.contains("shop: 5 psi a payment")));
     }
 
     #[test]

@@ -581,8 +581,8 @@ amount is in the token's smallest units (10,000,000 is 1,000.0000):
 ```sh
 cat > fuel.json <<JSON
 [{"sender":"<you>","service":"tokens","method":"transfer","data":{"token_id":<token>,
-  "from":{"trustee":"<you>","beneficiary":"<you>","kind":0,"tag":""},
-  "to":{"trustee":"vserver","beneficiary":"<app>","kind":31,"tag":""},
+  "from":{"trustee":"<you>","beneficiary":"<you>","kind":0,"tag":"0"},
+  "to":{"trustee":"vserver","beneficiary":"<app>","kind":31,"tag":"0"},
   "amount":{"value":10000000},"memo":"fuel","data":"","flags":0,"terms":0}}]
 JSON
 psibase push -s dev.pem $NODE - < fuel.json

@@ -42,7 +42,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
     const earned = earnedShown(e.earned);
     const { mutate: signIn } = useConnectAccount();
     const mining = m.phase === "mining" || m.phase === "paused" || m.phase === "starting";
-    const token = m.work?.tokenName || "PSI";
+    const token = m.work?.tokenLabel ?? "";
     const precision = m.work?.precision ?? 0;
     const taken = m.found.filter((f) => f.state !== "refused" && f.state !== "dropped");
     const usesGraphics = m.engine === "gpu" && m.graphics.state === "ready";
@@ -131,7 +131,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                         <Figure id="wait" label="A proof is expected" value={m.wait ? waitWords(m.wait) : "—"} note={m.wait ? "at this rate" : undefined} />
                         <Figure id="target" label="Target" value={m.work ? shortHex(m.work.target) : "—"} note={m.expected ? `one hash in ${rateWords(m.expected)}` : undefined} />
                         <Figure id="proofs" label="Proofs taken" value={String(taken.length)} note={m.notSent > 0 ? `${m.notSent} more found and not sent: one is sent at a time` : undefined} />
-                        <Figure id="pot" label="A window's pot" value={m.work ? `${amountWords(m.work.pot, precision)} ${token}` : "Shown when you start"} note="shared by its proofs" />
+                        <Figure id="pot" label="A window's pot" value={m.work ? `${amountWords(m.work.pot, precision)} ${token}`.trim() : "Shown when you start"} note="shared by its proofs" />
                     </div>
 
                     {/* THE HONEST LINE: said whenever the wait is long, in plain words. */}
@@ -194,7 +194,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                                 <li key={i} data-state={f.state} className="flex items-baseline justify-between gap-3 border-b py-1 last:border-b-0">
                                     <span className="font-mono text-xs">{f.state === "refused" || f.state === "dropped" ? "a proof" : shortHex(f.hash)}</span>
                                     <span className={f.state === "refused" || f.state === "dropped" ? "text-muted-foreground" : ""}>
-                                        {f.state === "credited" && f.amount > 0n ? `earned ${amountWords(f.amount, precision)} ${token}` : stateWords[f.state]}
+                                        {f.state === "credited" && f.amount > 0n ? `earned ${amountWords(f.amount, precision)} ${token}`.trim() : stateWords[f.state]}
                                         {f.state === "refused" && f.note ? `: ${f.note}` : ""}
                                     </span>
                                 </li>

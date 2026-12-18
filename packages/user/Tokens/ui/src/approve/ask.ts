@@ -15,13 +15,19 @@ import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts
 //     record of the user's press (`first_time`, `first_approved`). This
 //     page never works it out from anything else.
 
+import { NO_TAG, tagOf } from "../lib/addresses";
+
 /** Where funds are, as the token service addresses them. */
 export type Address = {
     trustee: string;
     beneficiary: string;
     kind: number;
-    /** Empty, or 32 hex digits. */
-    tag: string;
+    /**
+     * The tag, as the plugin wrote it: a number of 64 bits, 0 for none (a
+     * bare number up to 2^53 - 1, else its decimal digits in a string).
+     * Read with `tagOf` only: never as a float.
+     */
+    tag: number | string;
     /** The tag as the name it is, when it is one (the plugin's word); else empty. */
     name: string;
 };
@@ -73,19 +79,17 @@ export type Requested = {
  */
 export type TokenFacts = { issuer: string; unrecallable: boolean; unfreezable: boolean };
 
-/** A request with the label of its token ("PSI", "#7"), which the page reads from the plugin. */
+/** A request with the label of its token ("alice.gold", "#7"), which the page reads from the plugin. */
 export type Asking = Requested & { label: string; facts?: TokenFacts };
 
 /**
- * How a token is called: what the wallet's plugin worked out (`label`:
- * its symbol on this network, or else its issuer's name of it); "#7" for
- * a token the plugin could not read.
+ * How a token is called: the wallet's plugin's `label`, as it is; "#7"
+ * for a token the plugin could not read.
  */
 export const labelOf = (
-    token: { label?: string; symbol?: string } | null | undefined,
+    token: { label?: string } | null | undefined,
     id: number,
-): string =>
-    token?.label || (token?.symbol ? token.symbol.toUpperCase() : `#${id}`);
+): string => token?.label || `#${id}`;
 
 /** What the page shows. */
 export type Screen =
@@ -241,16 +245,20 @@ export const sender = (ask: Requested): string | undefined =>
 
 /** An account's own balance: itself as both, no type, no tag. */
 const isOwn = (a: Address) =>
-    a.trustee === a.beneficiary && a.kind === 0 && a.tag === "";
+    a.trustee === a.beneficiary && a.kind === 0 && tagOf(a.tag) === NO_TAG;
 
 /**
  * How a sub-account is called. Its name is its tag (the owner's rule: the
  * name is kept where the hash would be), and the PLUGIN says which tags
  * are names (`name`): one rule, in one place. A tag that is no name is
- * told apart by its first digits.
+ * told apart by its number, whole and in decimal digits (never hex, never
+ * cut short: two tags that differ in their last digit are two accounts).
  */
-const called = (a: Address): string =>
-    a.name ? ` “${a.name}”` : a.tag ? ` ${a.tag.slice(0, 8)}…` : "";
+const called = (a: Address): string => {
+    if (a.name) return ` “${a.name}”`;
+    const tag = tagOf(a.tag);
+    return tag === undefined || tag === NO_TAG ? "" : ` tagged ${tag}`;
+};
 
 /**
  * A sentence in which the account names are marked, so that the page shows
@@ -300,7 +308,7 @@ export const staysMine = (ask: Requested, me: string): boolean =>
 export const receiver = (ask: Requested, me: string): string | undefined =>
     ask.to && ask.to.beneficiary !== me ? ask.to.beneficiary : undefined;
 
-/** "5.0000 PSI" */
+/** "5.0000 psi" */
 export const amountText = (ask: Asking): string =>
     `${ask.amount} ${ask.label}`.trim();
 
@@ -550,7 +558,7 @@ export function decimal(count: bigint, precision: number): string {
 
 /**
  * What the user has and what is left, when the payment comes out of their
- * own balance: "You have 12.0000 PSI. After this: 7.0000 PSI." Or that it
+ * own balance: "You have 12.0000 psi. After this: 7.0000 psi." Or that it
  * cannot be paid. Nothing when the balance is not known.
  */
 export function balanceText(

@@ -6,6 +6,11 @@
 
 pub mod errors;
 pub mod logic;
+/// The tests of `logic`. Declared here and not in `logic.rs`, which the
+/// client plugin's crate includes by path: they are this crate's alone.
+#[cfg(test)]
+#[path = "logic/tests.rs"]
+mod logic_tests;
 pub mod standing;
 
 #[cfg(target_family = "wasm")]

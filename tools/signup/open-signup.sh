@@ -77,13 +77,13 @@ def walk(x):
 walk(json.load(sys.stdin))')
 [ -n "$TOKEN" ] && [ "$TOKEN" != None ] || { echo "the chain has no network token: is the Genesis package installed?" >&2; exit 1; }
 
-own() { printf '{"trustee":"%s","beneficiary":"%s","kind":0,"tag":""}' "$1" "$1"; }
+own() { printf '{"trustee":"%s","beneficiary":"%s","kind":0,"tag":"0"}' "$1" "$1"; }
 pay() { # to (an address, JSON), amount, memo
     printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":%s,"to":%s,"amount":{"value":%s},"memo":"%s","data":"","flags":0,"terms":0}}]' \
         "$TOKEN" "$(own prod)" "$1" "$2" "$3" | push
 }
 # (What the billing service, `vserver`, holds for an account as fuel: its kind 31.)
-pay "{\"trustee\":\"vserver\",\"beneficiary\":\"$INVITER\",\"kind\":31,\"tag\":\"\"}" "$INVITER_FUEL" "fuel for the sign-up service"
+pay "{\"trustee\":\"vserver\",\"beneficiary\":\"$INVITER\",\"kind\":31,\"tag\":\"0\"}" "$INVITER_FUEL" "fuel for the sign-up service"
 
 # The node sees the account once it has the block.
 for _ in $(seq 1 120); do

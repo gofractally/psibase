@@ -27,8 +27,11 @@ amount and what the row's terms let the user do; `↑↓` step through the
 rows, the row's actions are done by the keys the line below says, `i`
 shows the token's facts, and after a form the token's screen comes back;
 `2` Waiting (`a` accept, `d` decline, `c` take back), `3` Activity (paged
-history), `4` Requests; `s` the send form; `:` a command line (`:send bob 5 psi lunch`,
-`:burn 1 psi`, `:accept psi`, `:watch 3`, `:token psi`, `:q`); `q` leaves.
+history), `4` Requests; `s` the send form; `:` a command line (`:send bob 5 alice.gold lunch`,
+`:send bob 5 psi`, `:burn 1 #3`, `:accept mybank.usd-savings`, `:watch 3`,
+`:token 3`, `:create gold 4 1000000`, `:q`: a token is written as what it is
+called, `psi`, `alice.gold` or `alice.#3`, or as its number; a name is in
+small letters, and capitals typed are read as small); `q` leaves.
 The mouse selects a row, switches tabs, scrolls.
 
 ## Whose words
@@ -73,7 +76,7 @@ It imports `psi.send`, `psi.log`, `psi.now_ms` and nothing else.
 
 ```sh
 cd packages/user && cargo test -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # native: keys and events in, the frame's text out
-clpsi --dev tokens=<dir> open tokens --headless --keys 'until:PSI dump'
+clpsi --dev tokens=<dir> open tokens --headless --keys 'until:Yours dump'
 rust/clpsi/tests/wallet_test.py                        # the screens against a real node
 ```
 
@@ -83,8 +86,16 @@ A token's details say whether it can be cancelled (or that it is
 "cancelled, to be removed") and who runs it: "the network's own rules, for
 good", or "its issuer's contract" with what the contract is asked about now
 and may come to be. The Issuer tab's list marks a cancelled token the same
-way. `:flag` takes `uncancellable`, `approves-holders` and `open-to-all`
-beside the two it took. There is no screen here for setting what a token
+way. `:flag <token> <setting> on` takes `unrecallable`, `unfreezable`,
+`uncancellable` and `open-to-all`, each given up for good (`off` is refused
+by the plugin in words, and the Issuer tab's `f` key only gives up taking
+back: on a token that has, it says so and asks nothing);
+`approves-holders` alone is turned `on` and `off`. What an issuer records
+for an account is `:holder allow|deny|forget <token> <account>`. A token's
+facts (`i`) say its icon as the content id's text of the image in the
+Files app, or `none`; a tag is shown as its decimal number, and as a name
+only where it is a sub-account of the user's own that has one (the
+plugin writes that name: the view never reads a number as a name). There is no screen here for setting what a token
 proxies, for cancelling one or for removing a cancelled one: the wallet's
 pages have them.
 

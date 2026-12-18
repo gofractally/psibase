@@ -1,17 +1,17 @@
 #!/bin/bash
 # Makes an account the command line acts as (nobody signs for it), with
-# what it needs on the demo chain (see demo-chain.sh): 100.0000 PSI of
-# fuel, and 100.0000 PSI in its own balance. Billing is on from the boot,
+# what it needs on the demo chain (see demo-chain.sh): 100.0000 psi of
+# fuel, and 100.0000 psi in its own balance. Billing is on from the boot,
 # so an account without fuel cannot send a transaction.
 #
 #   fund.sh <account>
 #
 # NOTHING LANDS IN AN ACCOUNT'S BALANCE WITHOUT ITS OWN ACT, and holding a
 # token means having accepted its issuer's terms (gofractally/psibase#2404).
-# Somebody who signs up in a browser is sent 100.0000 PSI that WAIT, held
-# by genesis, until they accept PSI in their wallet and claim them. This
+# Somebody who signs up in a browser is sent 100.0000 psi that WAIT, held
+# by genesis, until they accept psi in their wallet and claim them. This
 # account has no wallet and no person: the command line is its only hand.
-# So the account itself, pushed here as its sender, accepts PSI and lets
+# So the account itself, pushed here as its sender, accepts psi and lets
 # payments of it land; then the treasury pays it. (No welcome is asked for
 # it: a welcome waits, and is claimed by its tag, which a wallet reads.)
 #
@@ -28,7 +28,7 @@ P() { "$BUILD/rust/release/psibase" "$@" -a "http://${PSIBASE_HOST:-psibase.loca
 P create -i "$WHO" 2>&1 | tail -1
 # Making an account that exists says nothing: a file in the chain's
 # directory records which this has funded.
-[ ! -f "$CHAIN/funded-$WHO" ] || { echo "$WHO was funded already (give.sh sends more PSI, fuel.sh more fuel)"; exit 0; }
+[ ! -f "$CHAIN/funded-$WHO" ] || { echo "$WHO was funded already (give.sh sends more psi, fuel.sh more fuel)"; exit 0; }
 CHAIN=$CHAIN BUILD=$BUILD "$HERE/fuel.sh" "$WHO" > /dev/null
 P push - > /dev/null <<JSON
 [{"sender":"$WHO","service":"tokens","method":"accept","data":{"token_id":$TOKEN}},
@@ -36,4 +36,4 @@ P push - > /dev/null <<JSON
 JSON
 CHAIN=$CHAIN BUILD=$BUILD "$HERE/give.sh" "$WHO" > /dev/null
 touch "$CHAIN/funded-$WHO"
-echo "$WHO has accepted PSI (its own act, by the command line), and has 100.0000 PSI and fuel"
+echo "$WHO has accepted psi (its own act, by the command line), and has 100.0000 psi and fuel"

@@ -24,10 +24,10 @@ use psibase::services::virtual_server::{
 };
 use psibase::{account, tester::PRODUCER_ACCOUNT, AccountNumber, Chain, Push, ServiceWrapper};
 
-/// What a row of the token service's escrows is billed as: a key of 48
-/// bytes and a value of 48 (the tag is two fixed words, whatever it is),
-/// 96 + 12 + 36.
-const ESCROW_ROW: i64 = 144;
+/// What a row of the token service's escrows is billed as: a key of 40
+/// bytes and a value of 40 (the tag is one fixed 64-bit word, whatever it
+/// is), which the node counts as 80 + 12 + 25 = 117.
+const ESCROW_ROW: i64 = psibase::storage_cost(40, 40) as i64;
 
 const INVITE: AccountNumber = psibase::services::invite::SERVICE;
 const CAROL: AccountNumber = account!("carol");
@@ -632,7 +632,7 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
             "{why}"
         );
         // (The system's net besides the transaction's record: the escrow
-        // row, 96 bytes of key and value in the token service and so 144.)
+        // row, 80 bytes of key and value in the token service and so 117.)
         assert_eq!(
             system_writes(&records_before, &chain, &refill.trace),
             vec![ESCROW_ROW],
@@ -670,8 +670,8 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
             5u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     assert_eq!(own_balance(&chain, token, erin), her_balance + 5);
@@ -685,8 +685,8 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
             1u64.into(),
             "".into(),
             vec![],
-            0,
-            0
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE
         )
         .get()
         .is_err());
@@ -819,8 +819,8 @@ fn a_reserve_has_its_accounts_inviter(chain: Chain) -> Result<(), psibase::Error
             50_0000u64.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         )
         .get()?;
     let before = (due(&chain, BOB), holdings(&chain, token, ALICE, true));

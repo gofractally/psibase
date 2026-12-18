@@ -317,3 +317,256 @@ fn rpc_identifiers_match_their_schema_and_numeric_callers() {
         Wrapper::pack().readqvi().method
     );
 }
+
+/// A token's name and a content id through `schema_handlers()`: the JSON
+/// the schema-driven codec writes of a record that holds them is the JSON
+/// the Rust type writes, and reads back to the same bytes. The numbers and
+/// texts here are the ones `libraries/psibase/common/tests/leaf_types.cpp`
+/// (C++ `psibase_types()`) and `packages/user/Supervisor/ui/src/host/
+/// pql.test.ts` (the browser host's table) hold: one value, three readers.
+#[test]
+fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
+    use psibase::services::token_types::{ContentId, TokenName};
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Named {
+        issuer: AccountNumber,
+        name: TokenName,
+        icon: ContentId,
+    }
+
+    // 1, raw, sha2-256, 32 bytes: 0, 1, 2 ... 31.
+    let mut handle = [0u8; 36];
+    handle[..4].copy_from_slice(&[1, 0x55, 0x12, 32]);
+    for (i, b) in handle[4..].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    const ICON: &str = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+    const NAME: u64 = 13531888208054955;
+    const PSSZ: &str = concat!(
+        "34",
+        "0092b086d4c58b0a",
+        "ab0ac83d2e133000",
+        "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    );
+    let value = Named {
+        issuer: "mybank".parse().unwrap(),
+        name: TokenName::from_exact("usd-savings").unwrap(),
+        icon: ContentId::new(handle),
+    };
+    assert_eq!(value.name.value, NAME);
+    let typed = psio::to_ijson(&value);
+    assert_eq!(
+        typed,
+        format!(r#"{{"issuer":"mybank","name":"usd-savings","icon":"{ICON}"}}"#)
+    );
+    assert_eq!(psio::from_ijson::<Named>(&typed).unwrap(), value);
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Named>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let bytes = psio::to_pssz(&value);
+    // The record's one header byte, then the account's 8 bytes, the
+    // name's 8 and the content id's 36, inline.
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    assert_eq!(hex(&bytes), PSSZ);
+    let (text, _) =
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, &bytes, &handlers).unwrap();
+    assert_eq!(text, typed);
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, typed.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+
+    // Text that is no name, and text that is no content id, is no value:
+    // through the schema as for the type.
+    let with = |from: &str, to: &str| {
+        let text = typed.replacen(from, to, 1);
+        assert_ne!(text, typed);
+        assert!(psio::from_ijson::<Named>(&text).is_err(), "typed: {text}");
+        assert!(
+            dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, text.as_bytes(), &handlers)
+                .is_err(),
+            "by schema: {text}"
+        );
+    };
+    for bad in ["USD", "1usd", "usd--savings", "abcdefghijklmnopqrs", ""] {
+        with("usd-savings", bad);
+    }
+    // The record under the id is not the value either.
+    with(r#""usd-savings""#, &format!(r#"{{"value":"{NAME}"}}"#));
+    let hex = hex(&handle);
+    let upper = ICON.to_uppercase();
+    // (The last: another codec than raw and dag-pb, written as a content id is.)
+    for bad in [
+        hex.as_str(),
+        "bafk",
+        upper.as_str(),
+        "",
+        "bafyreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4",
+    ] {
+        with(ICON, bad);
+    }
+}
+
+/// An amount, a volume and a tag through `schema_handlers()`: each is its
+/// decimal digits in a string, as the Rust type writes it, and reads back
+/// to the same bytes; what the type's reader refuses, the schema's refuses.
+/// The numbers and texts here are the ones `libraries/psibase/common/tests/
+/// leaf_types.cpp` (C++ `psibase_types()`), `packages/user/Supervisor/ui/
+/// src/host/pql.test.ts` (the browser host's table) and `packages/user/
+/// Config/ui/src/lib/action-arguments.test.ts` hold: one value, four readers.
+///
+/// THE FAULT this keeps out: with no handler for the id, the node's text
+/// door answered a `Volume` as a JSON number (a reader that holds numbers
+/// as floats loses its digits above 2^53) and an `Amount` or a `Tag` as a
+/// bare number where typed code writes a string.
+#[test]
+fn an_amount_a_volume_and_a_tag_are_their_digits_in_a_string_through_a_schema() {
+    use psibase::services::tokens::{Amount, Tag, Volume};
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Sums {
+        amount: Amount,
+        volume: Volume,
+        tag: Tag,
+    }
+
+    // The largest of each but the tag, which is "0" for none: every one of
+    // the first two is far above 2^53.
+    const AMOUNT: &str = "18446744073709551615";
+    const VOLUME: &str = "340282366920938463463374607431768211455";
+    const PSSZ: &str = concat!(
+        "20",
+        "ffffffffffffffff",
+        "ffffffffffffffffffffffffffffffff",
+        "0000000000000000"
+    );
+    let value = Sums {
+        amount: Amount(u64::MAX),
+        volume: Volume(u128::MAX),
+        tag: Tag::NONE,
+    };
+    let typed = psio::to_ijson(&value);
+    assert_eq!(
+        typed,
+        format!(r#"{{"amount":"{AMOUNT}","volume":"{VOLUME}","tag":"0"}}"#)
+    );
+    assert_eq!(psio::from_ijson::<Sums>(&typed).unwrap(), value);
+    // (serde writes the same.)
+    assert_eq!(
+        serde_json::to_string(&(value.amount, value.volume, value.tag)).unwrap(),
+        format!(r#"["{AMOUNT}","{VOLUME}","0"]"#)
+    );
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Sums>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let bytes = psio::to_pssz(&value);
+    // The record's one header byte, then 8, 16 and 8 bytes, inline.
+    assert_eq!(hex(&bytes), PSSZ);
+    let by_schema = |bytes: &[u8]| {
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, bytes, &handlers)
+            .unwrap()
+            .0
+    };
+    let to_bytes = |text: &str| {
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, text.as_bytes(), &handlers)
+    };
+    assert_eq!(by_schema(&bytes), typed);
+    assert_eq!(to_bytes(&typed).unwrap(), bytes);
+    // In plain JSON as in interoperable JSON: the same strings. (Plain
+    // JSON writes a bare 128-bit integer as a number, which is where a
+    // volume lost its digits.)
+    assert_eq!(psio::to_json(&value), typed);
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::Json>(&schema, &root, &bytes, &handlers)
+            .unwrap()
+            .0,
+        typed
+    );
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::Json>(&schema, &root, typed.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+
+    // Other values: small ones, the first number a float does not hold
+    // (2^53 + 1), and a tag that is one.
+    const SMALL: &str = concat!(
+        "20",
+        "3930000000000000",
+        "01000000000020000000000000000000",
+        "0700000000000000"
+    );
+    let small = r#"{"amount":"12345","volume":"9007199254740993","tag":"7"}"#;
+    assert_eq!(by_schema(&unhex(SMALL)), small);
+    assert_eq!(hex(&to_bytes(small).unwrap()), SMALL);
+    assert_eq!(
+        psio::from_ijson::<Sums>(small).unwrap(),
+        Sums {
+            amount: Amount(12345),
+            volume: Volume((1 << 53) + 1),
+            tag: Tag(7),
+        }
+    );
+
+    // What is not the digits of a number written once is no value: through
+    // the schema as for the type. `from` is the member's whole value in
+    // `typed`, quotes included.
+    let with = |from: &str, to: &str| {
+        let text = typed.replacen(from, to, 1);
+        assert_ne!(text, typed);
+        assert!(psio::from_ijson::<Sums>(&text).is_err(), "typed: {text}");
+        assert!(to_bytes(&text).is_err(), "by schema: {text}");
+    };
+    // An empty text, a leading zero, a sign, a space, a fraction, an
+    // exponent, hex, digits of another script, a letter.
+    const NOT_DIGITS: [&str; 13] = [
+        "", "00", "01", "+1", "-1", "-0", " 1", "1 ", "1.0", "1e3", "0x10", "\u{0661}", "1a",
+    ];
+    for (member, more) in [
+        // 2^64, and a number of 21 digits.
+        (
+            format!(r#""{AMOUNT}""#),
+            ["18446744073709551616", "100000000000000000000"],
+        ),
+        // 2^128, and a number of 40 digits.
+        (
+            format!(r#""{VOLUME}""#),
+            [
+                "340282366920938463463374607431768211456",
+                "1000000000000000000000000000000000000000",
+            ],
+        ),
+        (
+            r#""tag":"0""#.to_string(),
+            ["18446744073709551616", "100000000000000000000"],
+        ),
+    ] {
+        let quoted = |bad: &str| {
+            if member.starts_with(r#""tag""#) {
+                format!(r#""tag":"{bad}""#)
+            } else {
+                format!(r#""{bad}""#)
+            }
+        };
+        for bad in NOT_DIGITS.iter().chain(more.iter()) {
+            with(&member, &quoted(bad));
+        }
+        // A bare number is not the value either: a reader is never given
+        // sometimes a number and sometimes a string.
+        let bare = quoted("5").replace(r#""5""#, "5");
+        with(&member, &bare);
+    }
+}

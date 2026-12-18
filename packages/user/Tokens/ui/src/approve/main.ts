@@ -55,7 +55,7 @@ type Page = {
     last: number | null;
     before: string | null;
 };
-type TokenInfo = { id: number; precision: number; symbol: string; issuer?: string; unrecallable?: boolean; unfreezable?: boolean };
+type TokenInfo = { id: number; precision: number; label?: string; issuer?: string; unrecallable?: boolean; unfreezable?: boolean };
 type BalanceLine = { token: TokenInfo; amount: string };
 type Methods = {
     /**

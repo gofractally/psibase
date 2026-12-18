@@ -396,9 +396,9 @@ interface! {
         /// What a transaction that adds `bytes` billed bytes of objective
         /// storage, net, is charged for them now: the amount as the
         /// service writes it, with the billing token's decimals, and the
-        /// token's symbol ("0.0153 PSI"; the amount alone when the token
-        /// has no symbol). For any plugin or view: a plugin can query only
-        /// its own service, and this is how another one shows a price.
+        /// token's label ("0.0153 psi"). For any plugin or view: a plugin
+        /// can query only its own service, and this is how another one
+        /// shows a price.
         /// A row's billed bytes are what the node counts it as
         /// (`psibase::storage_cost(key, value)`; the service's query
         /// `rowCost`),
@@ -699,16 +699,16 @@ async fn quote(bytes: u64) -> Result<disk::Quote> {
     )
 }
 
-/// An amount as the service wrote it, with the billing token's symbol.
-pub fn priced(amount: &str, symbol: &str) -> String {
-    if symbol.is_empty() {
+/// An amount as the service wrote it, with the billing token's label.
+pub fn priced(amount: &str, label: &str) -> String {
+    if label.is_empty() {
         amount.to_string()
     } else {
-        format!("{amount} {}", symbol.to_uppercase())
+        format!("{amount} {label}")
     }
 }
 
-/// `diskCost` of `bytes`, with the billing token's symbol.
+/// `diskCost` of `bytes`, with the billing token's label.
 async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
     let (enabled, token) = billing().await?;
     if token.is_none() || !enabled {
@@ -716,14 +716,14 @@ async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
     }
     let data = data(
         &host::query(&format!(
-            "query {{ {field}(bytes: {bytes}) billingToken {{ symbol }} }}"
+            "query {{ {field}(bytes: {bytes}) billingToken {{ label }} }}"
         ))
         .await?,
     )?;
     let (_, amount) = units(&data[field])?;
     Ok(priced(
         &amount,
-        data["billingToken"]["symbol"].as_str().unwrap_or(""),
+        data["billingToken"]["label"].as_str().unwrap_or(""),
     ))
 }
 
@@ -1700,8 +1700,9 @@ mod tests {
     }
 
     #[test]
-    fn a_price_is_the_amount_with_the_tokens_symbol() {
-        assert_eq!(priced("0.0153", "psi"), "0.0153 PSI");
+    fn a_price_is_the_amount_with_the_tokens_label_as_it_is_given() {
+        assert_eq!(priced("0.0153", "psi"), "0.0153 psi");
+        assert_eq!(priced("0.0153", "alice.GOLD"), "0.0153 alice.GOLD");
         assert_eq!(priced("12", ""), "12");
     }
 

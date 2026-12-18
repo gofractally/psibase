@@ -34,8 +34,8 @@ corners.
 
 `icons/TEMPLATE.svg` has the grid and the safe area. `icons/` holds the
 network's own family: the store, the tutorial app, the wallet, Files, the
-vault, profile, resources, the bridge, networks, exchange, symbols,
-contacts, and the Bitcoin wallet, Bitcoin bridge and Ethereum bridge
+vault, profile, resources, the bridge, networks, exchange, contacts, and
+the Bitcoin wallet, Bitcoin bridge and Ethereum bridge
 (`icons/CREDITS.md` says what those three are built on).
 
 ### The format, and what the store refuses

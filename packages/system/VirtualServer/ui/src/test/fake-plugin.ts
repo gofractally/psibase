@@ -22,7 +22,7 @@ const grouped = (value: number) => {
     const [whole, fraction] = fixed(Math.abs(value)).split(".");
     return `${value < 0 ? "-" : ""}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction}`;
 };
-const psi = (value: number) => `${grouped(value)} PSI`;
+const psi = (value: number) => `${grouped(value)} psi`;
 const disk = (bytes: number) => (bytes >= 1000 * MB ? `${(bytes / (1000 * MB)).toFixed(1)} GB` : `${(bytes / MB).toFixed(1)} MB`);
 
 export class FakePlugin implements ResourcesPlugin {
@@ -88,7 +88,7 @@ export class FakePlugin implements ResourcesPlugin {
             this.move("useReserved", 23.4 * MB, 0, TODAY, "from your reservation"),
             this.move("giveBack", 100 * MB, 753.22, TODAY - 9, "paid into your fuel", 133.2 * MB),
             this.move("free", 40 * MB, 0, TODAY - 18, "returned to your reserved disk at what it cost you", 233.2 * MB),
-            this.move("reserve", 256 * MB, -2191.99, TODAY - 77, "from the curve; curve 2,191.9900 PSI + surge 0.0000 PSI", 256 * MB),
+            this.move("reserve", 256 * MB, -2191.99, TODAY - 77, "from the curve; curve 2,191.9900 psi + surge 0.0000 psi", 256 * MB),
         ];
         return this;
     }
@@ -211,7 +211,7 @@ export class FakePlugin implements ResourcesPlugin {
     private overview(): Overview {
         if (!this.billing) {
             return {
-                billing: false, symbol: "", cpu_text: "", cpu_usage_pct: "", net_text: "", net_usage_pct: "", cpu: "", net: "", capacity: 0, in_use: 0, reserved: 0, system: 0, left: 0,
+                billing: false, token_label: "", cpu_text: "", cpu_usage_pct: "", net_text: "", net_usage_pct: "", cpu: "", net: "", capacity: 0, in_use: 0, reserved: 0, system: 0, left: 0,
                 capacity_text: "", in_use_text: "", reserved_text: "", system_text: "", pool_text: "", left_text: "", pool: 0, allocated_pct: 0, spot: "", spot_text: "", surge: "", surge_text: "",
                 surge_on: false, surge_pct: "", index: "", index_text: "", index_window: "", block: 0,
             };
@@ -220,10 +220,10 @@ export class FakePlugin implements ResourcesPlugin {
         const left = this.capacity - this.system - this.inUse - this.networkReserved - this.pool;
         return {
             billing: true,
-            symbol: "PSI",
-            cpu_text: "8.10 PSI / ms",
+            token_label: "psi",
+            cpu_text: "8.10 psi / ms",
             cpu_usage_pct: "42.0000",
-            net_text: "0.90 PSI / kB",
+            net_text: "0.90 psi / kB",
             net_usage_pct: "1.2500",
             cpu: "8.10",
             net: "0.90",
@@ -247,7 +247,7 @@ export class FakePlugin implements ResourcesPlugin {
             surge_on: surge > 0,
             surge_pct: `${this.surgePpm / 10_000}%`,
             index: "16.4400",
-            index_text: "16.4400 PSI / MB",
+            index_text: "16.4400 psi / MB",
             index_window: "1 day",
             block: 1_796_000,
         };
@@ -321,7 +321,7 @@ export class FakePlugin implements ResourcesPlugin {
             taken_text: "1.2 MB",
             allowance_text: "4.2 MB",
             history_on: this.historyOn,
-            history_price_text: "0.0100 PSI",
+            history_price_text: "0.0100 psi",
         };
     }
 

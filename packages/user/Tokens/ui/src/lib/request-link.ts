@@ -1,7 +1,6 @@
 // A payment request is a link to the payer's own wallet with the transfer
 // filled in: /send?to=<account>&token=<id>&amount=<decimal>&memo=<text>.
-// A link this app makes names the token by number, which never changes;
-// one written by hand may name it by symbol (token=cfe).
+// A link names the token by its number, which never changes.
 // Nothing about it is on chain, and it is the only place this app puts
 // anything in an address.
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
@@ -10,8 +9,6 @@ import { MAX_MEMO_BYTES, byteLength } from "./decimal";
 export type PaymentRequest = {
     to?: string;
     token?: number;
-    /** The token by symbol, where the link gave no number. */
-    symbol?: string;
     amount?: string;
     memo?: string;
 };
@@ -25,7 +22,6 @@ const decimal = (text: string | null): string | undefined => {
     if (!text || !DECIMAL.test(text)) return undefined;
     return text.startsWith(".") ? `0${text}` : text;
 };
-const SYMBOL = /^[A-Za-z]{3,7}$/;
 
 export function buildRequestLink(origin: string, request: PaymentRequest) {
     const params = new URLSearchParams();
@@ -48,8 +44,6 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
     const token = params.get("token");
     if (token && /^[1-9]\d{0,9}$/.test(token) && Number(token) <= 0xffffffff) {
         request.token = Number(token);
-    } else if (token && SYMBOL.test(token)) {
-        request.symbol = token.toLowerCase();
     }
     const amount = params.get("amount");
     const written = decimal(amount);
@@ -60,7 +54,7 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
 }
 
 // An invoice is another app's request to be paid, opened in the payer's
-// own wallet: /invoice?to=<account>&token=<id or symbol>&amount=<decimal>
+// own wallet: /invoice?to=<account>&token=<id>&amount=<decimal>
 // &memo=<text>&return=<address>. The wallet shows who is to be paid, how
 // much and what for; the user pays or declines there, on the wallet's own
 // page, and is then sent back to the app.
@@ -75,9 +69,7 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
 // address. The app learns that it was paid from the chain.
 export type Invoice = {
     to: string;
-    token?: number;
-    /** The token by symbol, where the address gave no number. */
-    symbol?: string;
+    token: number;
     amount: string;
     memo: string;
     /** Where to go afterwards, if the address is one the wallet follows. */
@@ -96,14 +88,13 @@ export function parseInvoice(
 ): { invoice: Invoice } | { problem: string } {
     const asked = parseRequest(params);
     if (!asked.to) return { problem: "It does not say who is to be paid." };
-    if (asked.token === undefined && asked.symbol === undefined)
+    if (asked.token === undefined)
         return { problem: "It does not say which token." };
     if (!asked.amount || !/[1-9]/.test(asked.amount))
         return { problem: "It does not say how much." };
     const invoice: Invoice = {
         to: asked.to,
         token: asked.token,
-        symbol: asked.symbol,
         amount: asked.amount,
         memo: asked.memo ?? "",
     };
@@ -151,7 +142,7 @@ export function invoiceReturn(
 
 // A permission request is an app asking to take payments from the user's
 // balance without the wallet's page each time, opened in the user's own
-// wallet: /permission-request?app=<account>&token=<id or symbol>
+// wallet: /permission-request?app=<account>&token=<id>
 // &each=<decimal>&total=<decimal>&days=<1 to 366>&user=<account>
 // &return=<address>. The wallet shows what is asked; the user allows or
 // declines on the wallet's own page, and is then sent back to the app,
@@ -161,9 +152,7 @@ export function invoiceReturn(
 // user: a request that does not say everything is not shown as one.
 export type PermissionRequest = {
     app: string;
-    token?: number;
-    /** The token by symbol, where the address gave no number. */
-    symbol?: string;
+    token: number;
     /** The most one payment may be, and the most in any `days` days. */
     each: string;
     total: string;
@@ -186,11 +175,7 @@ export function parsePermissionRequest(
     const named = parseRequest(
         new URLSearchParams({ token: params.get("token") ?? "" }),
     );
-    const symbol = params.get("symbol");
-    const bySymbol =
-        named.symbol ??
-        (symbol && SYMBOL.test(symbol) ? symbol.toLowerCase() : undefined);
-    if (named.token === undefined && bySymbol === undefined)
+    if (named.token === undefined)
         return { problem: "It does not say which token." };
     const amount = (name: string) => {
         const text = decimal(params.get(name));
@@ -214,7 +199,6 @@ export function parsePermissionRequest(
         request: {
             app,
             token: named.token,
-            symbol: named.token === undefined ? bySymbol : undefined,
             each,
             total,
             days: Number(days),
@@ -232,7 +216,7 @@ export const daysText = (days: number) =>
 // exchange, a bridge) holds for them; a withdrawal takes it back. The
 // custodian's own app sends the user here for it, and so does the
 // wallet's list of what is held:
-//   /deposit?custodian=<account>&kind=<16 to 255>&token=<id or symbol>
+//   /deposit?custodian=<account>&kind=<16 to 255>&token=<id>
 //       &amount=<decimal>&return=<address>
 //   /withdraw?  the same parts
 // `amount` and `return` may be left out. Nothing else is read: no memo,
@@ -249,9 +233,7 @@ export type CustodyRequest = {
     custodian: string;
     /** Which of the custodian's holdings: a type it gave a meaning. */
     kind: number;
-    token?: number;
-    /** The token by symbol, where the address gave no number. */
-    symbol?: string;
+    token: number;
     /** A suggested amount, for the user to see and change. */
     amount?: string;
     returnTo?: string;
@@ -296,15 +278,14 @@ export function parseCustody(
             amount: params.get("amount") ?? "",
         }),
     );
-    if (asked.token === undefined && asked.symbol === undefined)
+    if (asked.token === undefined)
         return { problem: "It does not say which token." };
     return {
         request: {
             custodian,
             kind: Number(kind),
             token: asked.token,
-            symbol: asked.symbol,
-            amount: asked.amount,
+                amount: asked.amount,
             ...returnOf(params, custodian, root),
         },
     };

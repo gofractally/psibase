@@ -30,6 +30,11 @@ pub struct PsibaseMetadata {
     flags: Vec<String>,
     dependencies: HashMap<String, String>,
     services: Option<Vec<String>>,
+    /// Accounts the package has besides its services' own: plain accounts
+    /// with no code, made when the package is installed (by a boot, or by
+    /// `psibase install`), owned as the package's service accounts are.
+    /// Read from the package's root crate.
+    accounts: Vec<String>,
     postinstall: Option<Vec<PrettyAction>>,
     /// Actions run once, at the very end of a boot that includes the package:
     /// after every package is installed and the system accounts exist.
@@ -42,6 +47,27 @@ pub struct PsibaseMetadata {
     /// package's code). A package that says `"files"` depends on `Ipfs`.
     #[serde(rename = "site-store")]
     site_store: Option<String>,
+}
+
+/// A package's accounts: its services' accounts, then the plain accounts
+/// its root crate names (`accounts = [...]`), each an account's exact
+/// name and none twice.
+fn with_extra_accounts(
+    services: &[AccountNumber],
+    extra: &[String],
+) -> Result<Vec<AccountNumber>, anyhow::Error> {
+    let mut accounts = services.to_vec();
+    for name in extra {
+        let account = AccountNumber::from_exact(name)
+            .map_err(|_| anyhow!("accounts: {name:?} is not an account name"))?;
+        if accounts.contains(&account) {
+            return Err(anyhow!(
+                "accounts: {name} is named twice, or is one of the package's services"
+            ));
+        }
+        accounts.push(account);
+    }
+    Ok(accounts)
 }
 
 impl PsibaseMetadata {
@@ -536,7 +562,7 @@ impl<'a> PackageBuilder<'a> {
             depends,
         } = self;
 
-        let (package_name, package_version, package_description, package_scope) = {
+        let (package_name, package_version, package_description, package_scope, extra_accounts) = {
             let root = metadata.packages.get(root.repr.as_str()).unwrap();
             let root_meta: PsibaseMetadata = get_metadata(root)?;
             let name = root_meta.package_name.unwrap_or_else(|| root.name.clone());
@@ -546,11 +572,12 @@ impl<'a> PackageBuilder<'a> {
                 root.version.to_string(),
                 root.description.clone(),
                 scope,
+                root_meta.accounts,
             )
         };
 
         let services: Vec<_> = service_wasms.iter().map(|p| p.0).collect();
-        let accounts = services.clone();
+        let accounts = with_extra_accounts(&services, &extra_accounts)?;
 
         let crate_to_account: HashMap<&str, AccountNumber> = service_crates
             .iter()
@@ -975,6 +1002,34 @@ async fn build_packages_together(
 
 #[cfg(test)]
 mod tests {
+
+    // A package's plain accounts come after its services', by their exact
+    // names; a name that is none, and one that is there already, are
+    // refused (an account made twice would be a second owner's).
+    #[test]
+    fn a_packages_plain_accounts_follow_its_services() {
+        use psibase::account;
+        let services = [account!("genesis")];
+        let named = |names: &[&str]| {
+            super::with_extra_accounts(
+                &services,
+                &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(named(&[]).unwrap(), vec![account!("genesis")]);
+        assert_eq!(
+            named(&["psi"]).unwrap(),
+            vec![account!("genesis"), account!("psi")]
+        );
+        for refused in [
+            &["PSI"][..],
+            &["not an account"],
+            &["genesis"],
+            &["psi", "psi"],
+        ] {
+            assert!(named(refused).is_err(), "{refused:?}");
+        }
+    }
 
     // A folder's files are listed in the order of their names at every
     // depth, whatever order they were made in.

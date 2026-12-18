@@ -381,8 +381,8 @@ fn payment(
         services::token_types::Quantity::new(amount),
         Memo::new(memo.to_string()).map_err(|e| e.to_string())?,
         Vec::new(),
-        0,
-        0,
+        services::tokens::TransferFlags::NONE,
+        services::tokens::Terms::NONE,
     ))
 }
 

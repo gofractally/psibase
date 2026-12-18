@@ -1,7 +1,7 @@
 // THE PRODUCTION WALK, PART 2 (A): A PERSON. On the chain part 1 leaves running (packages/local/XAdmin/ui/e2e: a
 // node started as an operator starts it, its vault made and unlocked by the admin's passkey, the chain made through
 // the admin page), a person signs up BY PASSKEY through an invite, lands in Home, and sends a second person one
-// PSI: a transaction signed in their own browser, which the second person's own session then reads from the chain.
+// psi: a transaction signed in their own browser, which the second person's own session then reads from the chain.
 //
 // Nothing here is given a key, a flag or a secret. Everything it knows of the chain is THE HAND-OFF, one object
 // (part 1's last act):

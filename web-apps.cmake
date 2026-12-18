@@ -175,13 +175,6 @@ add_page_build(Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
 )
 set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 
-# The symbol app's page: plain files copied by Node alone, as the
-# Exchange's.
-add_page_build(Symbol_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui
-    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/dist/index.html
-    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
-)
-
 # PSIO's JavaScript (the pinned external/psio/js), built once for the build
 # directory: what prepares a page's queries (tools/pql-prepare.mjs and the
 # compiler it imports, dist/pql-prepare.js) and what a page ships to send

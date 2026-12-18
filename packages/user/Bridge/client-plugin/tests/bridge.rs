@@ -58,21 +58,17 @@ fn account(name: &str) -> AccountNumber {
     AccountNumber::from_exact(name).unwrap()
 }
 
-/// A token of this chain as the wallet knows it.
-fn token(id: u32, symbol: &str, unrecallable: bool, uncancellable: bool) -> TokenInfo {
-    let info = TokenInfo {
+/// A token of this chain as the wallet knows it: `label` is what the
+/// wallet calls it.
+fn token(id: u32, label: &str, unrecallable: bool, uncancellable: bool) -> TokenInfo {
+    TokenInfo {
         id,
         precision: 2,
-        symbol: symbol.to_string(),
+        label: label.to_string(),
         unrecallable,
         uncancellable,
         max_issued: "10000000.00".to_string(),
         ..TokenInfo::default()
-    };
-    // (The wallet works the label out itself, by its one rule.)
-    TokenInfo {
-        label: info.label(),
-        ..info
     }
 }
 
@@ -338,9 +334,9 @@ impl Host {
             tokens: vec![
                 token(7, "cfe", true, true),
                 token(8, "tea", true, true),
-                token(9, "", false, true),
-                token(10, "cnc", true, false),
-                token(12, "", true, true),
+                token(9, "#9", false, true),
+                token(10, "CNC", true, false),
+                token(12, "#12", true, true),
             ],
             balances: Vec::new(),
             read_granted: true,
@@ -752,10 +748,7 @@ impl Host {
                         &self
                             .tokens
                             .iter()
-                            .find(|t| {
-                                t.id.to_string() == name
-                                    || (!t.symbol.is_empty() && t.symbol == name)
-                            })
+                            .find(|t| t.id.to_string() == name || t.label.to_lowercase() == name)
                             .cloned(),
                     ),
                 )
@@ -810,7 +803,7 @@ impl Host {
                             trustee: "bridge".to_string(),
                             beneficiary: self.user.clone(),
                             kind: 16,
-                            tag: String::new(),
+                            tag: 0,
                             name: String::new()
                         },
                         "from: what the bridge holds for the user"
@@ -821,7 +814,7 @@ impl Host {
                             trustee: self.user.clone(),
                             beneficiary: self.user.clone(),
                             kind: 0,
-                            tag: String::new(),
+                            tag: 0,
                             name: String::new()
                         },
                         "to: the user's own balance, and nowhere else"
@@ -844,8 +837,8 @@ impl Host {
                             let from = Address {
                                 trustee: bridge,
                                 beneficiary: me,
-                                kind: 16,
-                                tag: String::new(),
+                                kind: psibase::services::tokens::Kind(16),
+                                tag: psibase::services::tokens::Tag::NONE,
                             };
                             let action = Tokens::pack().transfer(
                                 a.token,
@@ -854,8 +847,8 @@ impl Host {
                                 Quantity::new(units),
                                 Memo::new(a.memo).unwrap(),
                                 vec![],
-                                0,
-                                0,
+                                psibase::services::tokens::TransferFlags::NONE,
+                                psibase::services::tokens::Terms::NONE,
                             );
                             self.open.get_mut(&a.tx).unwrap().push(Act {
                                 service: "tokens".to_string(),
@@ -875,7 +868,7 @@ impl Host {
                         trustee: "bridge".to_string(),
                         beneficiary: self.user.clone(),
                         kind: 16,
-                        tag: String::new(),
+                        tag: 0,
                         name: String::new()
                     },
                     "to: what the bridge holds for the user"
@@ -898,8 +891,8 @@ impl Host {
                         let to = Address {
                             trustee: bridge,
                             beneficiary: me,
-                            kind: a.to.kind,
-                            tag: String::new(),
+                            kind: psibase::services::tokens::Kind(a.to.kind),
+                            tag: psibase::services::tokens::Tag::NONE,
                         };
                         let action = Tokens::pack().transfer(
                             a.token,
@@ -908,8 +901,8 @@ impl Host {
                             Quantity::new(units),
                             Memo::new(a.memo).unwrap(),
                             vec![],
-                            0,
-                            0,
+                            psibase::services::tokens::TransferFlags::NONE,
+                            psibase::services::tokens::Terms::NONE,
                         );
                         self.open.get_mut(&a.tx).unwrap().push(Act {
                             service: "tokens".to_string(),
@@ -975,9 +968,9 @@ impl Host {
                             cursor: format!("C{i}"),
                             node: tokens_client_api::UserBalance {
                                 token_id: *token_id,
-                                symbol: info.map(|t| t.symbol.clone()).unwrap_or_default(),
                                 precision: info.map_or(0, |t| t.precision),
                                 balance: balance.clone(),
+                                ..Default::default()
                             },
                         }
                     });
@@ -1675,7 +1668,7 @@ impl Host {
                 trustee: trustee.to_string(),
                 beneficiary: self.user.clone(),
                 kind: from.kind,
-                tag: from.tag.clone(),
+                tag: from.tag,
                 name: String::new(),
             },
         };
@@ -1939,7 +1932,7 @@ fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction_and
     assert_eq!(receipt.seq, Some(0));
     assert_eq!(
         receipt.text,
-        "10.00 CFE is held here. bob receives the same amount on the other network, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with."
+        "10.00 cfe is held here. bob receives the same amount on the other network, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with."
     );
     assert_eq!(host.events, ["transfers_changed"]);
 
@@ -1978,7 +1971,7 @@ fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction_and
             row.receiver.as_str(),
             row.locked
         ),
-        (there(), 0, 7, "CFE", "10.00", 1000, "bob", true)
+        (there(), 0, 7, "cfe", "10.00", 1000, "bob", true)
     );
     assert_eq!(
         (
@@ -2340,7 +2333,7 @@ fn a_transfer_sent_is_said_as_sent_and_no_more_is_known_on_the_sending_chain() {
             sent.link.clone(),
             sent.has_body
         ),
-        ("10.00", "CFE", "bob", receipt.link.clone(), true)
+        ("10.00", "cfe", "bob", receipt.link.clone(), true)
     );
     // THE BRIDGE IS ASKED FIRST whether it was voided: its channel for
     // that chain, and its voids on that channel from this number.
@@ -2447,7 +2440,7 @@ fn a_transfer_from_another_chain_is_shown_with_how_far_it_is_and_what_its_body_s
             home.amount.as_str(),
             home.receiver.as_str()
         ),
-        (7, "CFE", "4.00", "bob")
+        (7, "cfe", "4.00", "bob")
     );
     // A wrapped token that has never arrived here: no token yet; the
     // amount is written with the decimal places the transfer itself says
@@ -2737,7 +2730,7 @@ fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and
     let proof = host.proof_of(&there(), 5);
     assert!(proof.checkpoint.is_none());
     let received = host.receive(&there(), 5, &text(&body)).unwrap();
-    assert_eq!((received.text.as_str(), received.taken), ("Received: 4.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.", false));
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 4.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.", false));
     assert_eq!(host.applied[1..], [vec![logic::receive(&proof, &body)]]);
 }
 
@@ -2786,7 +2779,7 @@ fn receiving_for_somebody_else_is_one_transaction_and_says_who_it_waits_for() {
     let received = host.receive(&there(), 1, &text(&body)).unwrap();
     assert_eq!(
         received.text,
-        "Received: 7.00 TEA is waiting for bob, who takes it into their balance."
+        "Received: 7.00 tea is waiting for bob, who takes it into their balance."
     );
     assert_eq!(host.names(), [["bridge.receive"], ["bridge.receive"]]);
 }
@@ -3212,12 +3205,12 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
     let (channel, seq, bytes): (Checksum256, u64, Vec<u8>) =
         psio::from_pssz(&host.applied[2][0].data).unwrap();
     assert_eq!((channel, seq, bytes), (on_there, 0, body.clone()));
-    assert_eq!(taken.text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
+    assert_eq!(taken.text, "Given back: 10.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
     assert_eq!(
         host.deposits(),
         vec![Deposit {
             token: 7,
-            token_name: "CFE".to_string(),
+            token_name: "cfe".to_string(),
             amount: "10.00".to_string(),
             units: 1000
         }]
@@ -3316,7 +3309,7 @@ fn take_back_refuses_before_anything_is_signed_what_cannot_be_taken_back() {
         host.status(&there(), 0).unwrap().state,
         state::CAN_TAKE_BACK
     );
-    assert_eq!(host.take_back(&there(), 0).unwrap().text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
+    assert_eq!(host.take_back(&there(), 0).unwrap().text, "Given back: 10.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
 }
 
 #[test]
@@ -3497,7 +3490,7 @@ fn the_tokens_a_person_can_send_are_the_wallets_balances_each_with_whether_the_b
         listed,
         [
             // A token of this chain its issuer has let go of: it can be sent.
-            one(7, "CFE", "120.00", "", ""),
+            one(7, "cfe", "120.00", "", ""),
             // The core's own sentences for the two it refuses.
             one(
                 9,
@@ -3993,7 +3986,7 @@ fn where_the_wallet_needs_the_person_nothing_is_signed_and_its_failure_is_passed
     // and refuses `needs-user` with its id. The bridge adds nothing to
     // that: the page reads the app and the id out of these very words.
     let mut host = Host::start();
-    let wallets = "needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 CFE: that is yours to decide, in tokens";
+    let wallets = "needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 cfe: that is yours to decide, in tokens";
     host.pays = Pays::NeedsUser(wallets.to_string());
     assert_eq!(
         host.send("cfe", "10", &there(), "bob", 7),
@@ -4091,13 +4084,13 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
         vec![logic::refund(&channel_bytes(&there()), 0, &body)]
     );
     assert_eq!(host.names()[1], ["bridge.refund"]);
-    assert_eq!(given.text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
+    assert_eq!(given.text, "Given back: 10.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
     // IT IS IN THE DEPOSIT, where the person sees it and takes it out.
     assert_eq!(
         host.deposits(),
         vec![Deposit {
             token: 7,
-            token_name: "CFE".to_string(),
+            token_name: "cfe".to_string(),
             amount: "10.00".to_string(),
             units: 1000
         }]
@@ -4334,26 +4327,61 @@ fn the_bridge_says_of_a_token_what_this_chain_holds_and_nothing_it_does_not_know
         (wrapped.home.chain.as_str(), wrapped.home.provider.as_str()),
         (there().as_str(), "chainb.example")
     );
-    // NOT KNOWN HERE: a transfer does not carry its symbol or its issuer there.
+    // NOT KNOWN HERE: a transfer does not carry its name or its issuer there.
     assert_eq!(
-        (wrapped.home_symbol.as_str(), wrapped.home_issuer.as_str()),
+        (wrapped.home_name.as_str(), wrapped.home_issuer.as_str()),
         ("", "")
     );
     assert_eq!(wrapped.same_name, "");
     // ANOTHER BRIDGE TOKEN HERE HAS THE NAME THIS ONE WOULD HAVE: said, by that token as it is shown.
     host.same_name.insert(12, 8);
-    assert_eq!(about(&mut host, "12").same_name, "TEA");
+    assert_eq!(about(&mut host, "12").same_name, "tea");
     host.same_name.clear();
-    // A token of this chain, by its symbol: it is no bridge token.
-    let own = about(&mut host, "CFE");
+    // A token of this chain, by its name: it is no bridge token.
+    let own = about(&mut host, "cfe");
     assert_eq!(
         (own.exists, own.bridged, own.token, own.token_name.as_str()),
-        (true, false, 7, "CFE")
+        (true, false, 7, "cfe")
     );
     assert_eq!(own.home, ChainSeen::default());
     // No such token, nothing, or what is no name: said as that, not as a failure.
     for none in ["nosuch", "", "   ", &"x".repeat(40)] {
         assert_eq!(about(&mut host, none), About::default());
+    }
+    // A BRIDGE TOKEN BY THE NAME THE BRIDGE GAVE IT, as the wallet's link to its terms has it
+    // (`https://bridge.<network>/token/alpha-psi/terms` for the token the wallet calls `bridge.alpha-psi`): the
+    // word is the bridge's own name of a token. (The fault, met in the browser: the word handed to the wallet as
+    // a person types one, which reads it as the token `alpha-psi` of an account `alpha-psi`, so the page the
+    // wallet's own link opens said "no such token".)
+    host.tokens.push(token(14, "bridge.alpha-psi", true, true));
+    host.wrapped.push((there(), 1, 14));
+    let named = about(&mut host, "alpha-psi");
+    assert_eq!(
+        (
+            named.exists,
+            named.bridged,
+            named.token,
+            named.token_name.as_str(),
+            named.home_token
+        ),
+        (true, true, 14, "bridge.alpha-psi", 1)
+    );
+    // (A word under which the bridge has no token is still read as the wallet reads it: `cfe` above.)
+    assert_eq!(
+        logic::named_by_bridge("alpha-psi").as_deref(),
+        Some("bridge.alpha-psi")
+    );
+    for as_typed in [
+        "12",
+        "#12",
+        "alice.gold",
+        "alice.#7",
+        "",
+        "Gold",
+        "two words",
+        &"x".repeat(19),
+    ] {
+        assert_eq!(logic::named_by_bridge(as_typed), None, "{as_typed}");
     }
     // NOBODY NEED BE SIGNED IN, and nothing is signed.
     host.nothing_signed();
@@ -4441,15 +4469,16 @@ fn a_no_in_the_wallet_to_a_take_is_said_once_and_it_stays_held_by_the_bridge() {
 #[test]
 fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
     let mut host = Host::start();
-    let rent = "72656e74000000000000000000000000".to_string();
-    let wallets = |what: &str, trustee: &str, kind: u8, tag: &str, name: &str, amount: &str| {
+    // (The tag of the sub-account named `rent`: the name's code.)
+    let rent = tokens_client_api::tag_of_name("rent").unwrap();
+    let wallets = |what: &str, trustee: &str, kind: u8, tag: u64, name: &str, amount: &str| {
         tokens_client_api::Source {
             what: what.to_string(),
             from: tokens_client_api::Address {
                 trustee: trustee.to_string(),
                 beneficiary: "alice".to_string(),
                 kind,
-                tag: tag.to_string(),
+                tag,
                 name: name.to_string(),
             },
             name: name.to_string(),
@@ -4467,15 +4496,12 @@ fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
     host.sources = vec![
         (
             7,
-            wallets("sub-account", "alice", 16, &rent, "rent", "40.00"),
+            wallets("sub-account", "alice", 16, rent, "rent", "40.00"),
         ),
-        (7, wallets("holding", "shop", 20, "", "", "2.50")),
+        (7, wallets("holding", "shop", 20, 0, "", "2.50")),
         // What the bridge itself already holds for her to send: said as that.
-        (7, wallets("holding", "bridge", 16, "", "", "3.00")),
-        (
-            8,
-            wallets("sub-account", "alice", 17, &rent, "rent", "9.00"),
-        ),
+        (7, wallets("holding", "bridge", 16, 0, "", "3.00")),
+        (8, wallets("sub-account", "alice", 17, rent, "rent", "9.00")),
     ];
     let listed = host.sendable().unwrap();
     assert_eq!(
@@ -4521,7 +4547,8 @@ fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
 fn a_send_is_paid_from_the_place_named_and_what_the_bridge_already_holds_is_sent_without_the_wallet(
 ) {
     let mut host = Host::start();
-    let rent = "72656e74000000000000000000000000".to_string();
+    // (The tag of the sub-account named `rent`: the name's code.)
+    let rent = tokens_client_api::tag_of_name("rent").unwrap();
     // FROM A SUB-ACCOUNT: the wallet is asked to move it from there (the played wallet checks `from`).
     host.send_from(
         "cfe",
@@ -4547,7 +4574,7 @@ fn a_send_is_paid_from_the_place_named_and_what_the_bridge_already_holds_is_sent
         PaidFrom {
             trustee: "bridge".to_string(),
             kind: 16,
-            tag: String::new(),
+            tag: 0,
         },
     )
     .unwrap();
@@ -4676,7 +4703,7 @@ fn take_moves_all_that_is_in_the_deposit_and_refuses_an_empty_one() {
     );
     assert_eq!(
         host.take(7),
-        Err("nothing of CFE waits in your deposit".to_string())
+        Err("nothing of cfe waits in your deposit".to_string())
     );
     assert!(host.applied.is_empty() && host.open.is_empty());
     host.deposits.insert(12, 250);
@@ -4689,7 +4716,7 @@ fn take_moves_all_that_is_in_the_deposit_and_refuses_an_empty_one() {
             .iter()
             .map(|d| (d.token, d.token_name.as_str(), d.units))
             .collect::<Vec<_>>(),
-        vec![(7, "CFE", 40), (12, "#12", 250)]
+        vec![(7, "cfe", 40), (12, "#12", 250)]
     );
     assert_eq!(
         listed[1],
@@ -4737,13 +4764,13 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
                 w.home_token
             ))
             .collect::<Vec<_>>(),
-        [(12, "#12", there(), 3), (8, "TEA", third(), 1)]
+        [(12, "#12", there(), 3), (8, "tea", third(), 1)]
     );
     assert_eq!(
         holdings.locked,
         vec![Locked {
             token: 7,
-            token_name: "CFE".to_string(),
+            token_name: "cfe".to_string(),
             chain: there(),
             amount: "1240.00".to_string(),
             units: 124_000
@@ -4894,7 +4921,7 @@ fn what_another_chains_page_asks_is_judged_here_and_said_as_it_reads() {
         maxIssued: 1_000_000_000,
         amount: 100_000,
         receiver: account("bob").value,
-        name: payload::name_bytes("PSI"),
+        name: payload::name_number("psi"),
         issuer: 0,
         sender: Some(account("carol").value),
     };
@@ -4906,7 +4933,7 @@ fn what_another_chains_page_asks_is_judged_here_and_said_as_it_reads() {
         .unwrap();
     assert_eq!(
         (asked_named.token_name.as_str(), asked_named.amount.as_str()),
-        ("PSI", "10.0000")
+        ("psi", "10.0000")
     );
     assert_eq!(
         (asked.from.chain.as_str(), asked.here.as_str()),
@@ -5070,7 +5097,7 @@ fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
     host.networks_json = format!(
         r#"[{{"chain":"{there}","channel":"{channel}","name":"closed-net","nameTime":"1797000000","endorsed":true,"anyOneProducer":false,"changes":2,"tokens":[
               {{"token":7,"wrapped":false,"homeName":"","homeIssuer":"","standing":"60000","totals":{sent}}},
-              {{"token":12,"wrapped":true,"homeName":"GOLD","homeIssuer":"issuer","standing":"250","totals":{received}}}]}}]"#,
+              {{"token":12,"wrapped":true,"homeName":"gold","homeIssuer":"issuer","standing":"250","totals":{received}}}]}}]"#,
         there = there(),
         channel = "a2".repeat(32),
         sent = totals_json((3, 155_000), (1, 40_000), 1, (2, 1000)),
@@ -5101,7 +5128,7 @@ fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
     assert!(host.queries.last().unwrap().contains(&"a2".repeat(32)));
     // All its tokens together.
     assert_eq!((closed.sent.as_str(), closed.received.as_str()), ("3", "3"));
-    // A token of this network: held here for that one, written in the token's places (CFE has 2).
+    // A token of this network: held here for that one, written in the token's places (cfe has 2).
     let cfe = &closed.tokens[0];
     assert_eq!(
         (
@@ -5109,7 +5136,7 @@ fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
             cfe.received_here,
             cfe.standing.as_str()
         ),
-        ("CFE", false, "600.00")
+        ("cfe", false, "600.00")
     );
     assert_eq!(
         (
@@ -5135,7 +5162,7 @@ fn the_networks_are_listed_as_their_cards_show_them_for_anybody() {
             gold.home_issuer.as_str(),
             gold.standing.as_str()
         ),
-        ("#12", true, "GOLD", "issuer", "2.50")
+        ("#12", true, "gold", "issuer", "2.50")
     );
     assert_eq!(gold.received_amount, "3000000000000000000000.00");
     // Only proposed: no name yet, no address on this device, nothing crossed.

@@ -108,7 +108,7 @@ namespace
       {
          return from.transfer(token, TokensAddress::own(alice.id), TokensAddress::own(bob.id),
                               Quantity{std::uint64_t{10'000}}, psibase::Memo{"warm"},
-                              std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0});
+                              std::vector<std::uint8_t>{}, Tokens::TransferFlags{}, Tokens::Terms{});
       };
       REQUIRE(a.mint(token, Quantity{1'000'000'000'000u}, psibase::Memo{"supply"}).succeeded());
       if (kind != Kind::waiting)
@@ -142,7 +142,7 @@ namespace
                        .rawData = psio::to_pssz(std::tuple(
                            token, TokensAddress::own(alice.id), TokensAddress::own(bob.id),
                            Quantity{std::uint64_t{1}}, psibase::Memo{std::to_string(i)},
-                           std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0}))};
+                           std::vector<std::uint8_t>{}, Tokens::TransferFlags{}, Tokens::Terms{}))};
          if (kind == Kind::null_action)
             // The id only makes each transaction distinct; the service ignores it.
             action = Action{.sender  = alice.id,

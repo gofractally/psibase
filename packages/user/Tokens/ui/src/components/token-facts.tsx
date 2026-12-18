@@ -75,14 +75,8 @@ export const TokenFacts = ({ token }: { token: TokenInfo }) => {
                 />
                 <Fact label="Decimal places" value={String(token.precision)} />
                 <Fact label="Issuer" value={token.issuer} />
-                {token.issuerName !== "" && (
-                    <Fact label="Its issuer calls it" value={token.issuerName} />
-                )}
-                {token.symbol !== "" && (
-                    <Fact
-                        label="Registered name on this network"
-                        value={token.symbol.toUpperCase()}
-                    />
+                {token.label !== "" && (
+                    <Fact label="Called" value={token.label} />
                 )}
                 <Fact label="Number" value={`#${token.id}`} />
             </dl>
