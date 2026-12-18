@@ -364,11 +364,11 @@ kind `out-of-fuel`.
   owning plugin says the decision is made the page comes down and the call is answered. If the
   person closes it, the supervisor only relays the close to the owning plugin and keeps no
   decision of its own: the call that waited is answered with that PLUGIN's own refusal. One at
-  a time. Nobody navigates. (`Supervisor/ui/src/host/host.ts:1344-1361` at `b2fabdf1a5`, with
+  a time. Nobody navigates. (`Supervisor/ui/src/host/host.ts:1344-1361` at `243cf76d99`, with
   `dock-present` sent at `:1359`; the release at `:1421-1430`; the close at `:607-617`.)
 - **For a page on a host of its own in a browser, a request made for another app's page
   comes back to that page, with its id.** (This was "in a browser ... always"; it is narrowed
-  by the dock, above; `host.ts:1362-1384` at `b2fabdf1a5`.) The user is looking at the asking
+  by the dock, above; `host.ts:1362-1384` at `243cf76d99`.) The user is looking at the asking
   app's tab, and a page cannot bring another app's page to the front. So there `present`, asked while serving a chain of requests that
   ANOTHER app's page started (the broker's stamp of the origin is not the plugin's own app),
   is never a presentation, whether or not a page of the asked app happens to be open: the
@@ -1552,21 +1552,25 @@ On `bytemaster/head` as of 2 December 2026:
   `LIVE_ITEM_MAX_BYTES`); Home carrying it to the supervisor's frame and back in bytes
   (`Home/ui/src/carry.ts`). The dock's approval slot with the call held (`host.ts`,
   `dock-present` / `dock-dismiss`; `Home/ui/src/main.ts`, "ASKING").
-  *On the Profiles branch (`claude/profiles-live`, `b2fabdf1a5`), not on head:* `Live.followed`;
+  *On the Profiles branch (`claude/profiles-live`, `243cf76d99`), not on head:* `Live.followed`;
   Profiles as the first app: a published schema with a `Query` root and descriptions
   (`packages/user/Profiles/client-plugin/api/schema.graphql`), `live` and pending state in the
   plugin, the service's public `Changed` event with bounded text and its fold, a page
   (`ui/src/plugin-live.ts`) and a terminal view (`cli-view`) on the same queries, a list form
-  (`profiles(accounts)`; at that commit a miss is not null, which is being corrected before it
-  lands), the field `permission(what)` and the method
+  (`profiles(accounts)` in a live query: a miss is null at its place,
+  `client-plugin/src/query.rs:183-188`; the plugin's CALL of the same name, which other apps'
+  plugins use, still answers a miss as an empty profile until a follow-up aligns it), the field `permission(what)` and the method
   `request_permission(what, why)`. Its page prepares its queries with a Vite plugin of its own
-  (`ui/pql-prepared.vite.ts`), which is interim.
+  (`ui/pql-prepared.vite.ts`), which is interim. Its walks: `ui/e2e/live.mjs` (the page) and
+  `ui/e2e/terminal.mjs` (the terminal view beside the open page, a change each way).
+  *On that branch's base, with the train (`a822760a17`), not on head:* the page build step
+  `psibase_page_queries` (`web-apps.cmake:266`), the workspace package for the run time
+  (`packages/psio-pql-runtime`, imported as `psio/pql-runtime`) and the example
+  `tools/page-queries-example`. No app's page uses the step yet.
   *Not built:* `Mutation` and `Subscription` roots (intents are methods a page calls, in
   JSON); the caller class of a field refused by the broker (Profiles decides it inside the
-  plugin); a field resolved from another app's plugin; the page build step
-  `psibase_page_queries` with the workspace package for the run time (on the local branch
-  `claude/psio-pin-2`); typed cursors in the pinned PSIO (gofractally/psio#31: not
-  established); a terminal walk in the tree; any app but Profiles. Most plugins still send
+  plugin); a field resolved from another app's plugin; typed cursors in the pinned PSIO (gofractally/psio#31: not
+  established); any app but Profiles. Most plugins still send
   query text and read JSON (`host.query`).
 - **Evidence in a transaction (a candidate, not on head when this was written):**
   `host.submit_with` and its bounds in the runtime; the broker's rules (the host's list of

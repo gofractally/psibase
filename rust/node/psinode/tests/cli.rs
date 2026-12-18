@@ -279,6 +279,9 @@ fn a_node_started_on_the_stock_config() {
             .arg("db")
             .args(extra)
             .env_remove("PSINODE_RS_PRINT_CONFIG")
+            // (the installation is the one this test made, whatever the
+            // environment of the run names)
+            .env_remove("PSINODE_RS_PREFIX")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
