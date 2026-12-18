@@ -19,8 +19,6 @@ export const hooks = makeDummy({
     stage2: query.get("stage2") === "on",
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
-    // ?auto=off: no permission in advance; an order's time and a stop ask when they come
-    auto: query.get("auto") !== "off",
     // ?state=needs-user: the wallet must ask before a token's first deposit
     needsUser: query.get("state") === "needs-user",
     tick: query.get("tick") === "off" ? 0 : 3000,

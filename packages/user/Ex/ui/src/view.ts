@@ -2,7 +2,7 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { amount, fixed, gridNumber, priceDecimals, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -94,4 +94,19 @@ const WORDS: Record<string, string> = {
     "over the margin limit": "Over the margin limit",
     "would breach maintenance margin": "Over the margin limit",
 };
+// What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
+export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";
+export const WHILE_THIS_DEVICE = "while this app is open on this device";
+/** An order's time on its row: the app cancels it then (the person's permission, given with the time), or asks then. */
+export function expiryWords(auto: AutoState, at: string): { says: string; whileOpen: string | null } {
+    if (auto === "NONE") return { says: "Until cancelled", whileOpen: null };
+    if (auto === "DUE") return { says: "Expired: cancel?", whileOpen: null };
+    return auto === "ARMED" ? { says: "cancels at " + at, whileOpen: WHILE_ANY_DEVICE } : { says: "asks at " + at, whileOpen: null };
+}
+/** A waiting stop on its row: the app sends it when its price is reached (the person's permission, given when it was placed), or asks then. */
+export function stopWords(sell: boolean, state: StopState, here: boolean, price: string): { says: string; whileOpen: string | null } | null {
+    if (state === "ARMED") return { says: `${sell ? "sells" : "buys"} when the price reaches ${price}`, whileOpen: here ? WHILE_THIS_DEVICE : null };
+    return state === "ASK" ? { says: `asks when the price reaches ${price}`, whileOpen: null } : null;
+}
+
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);

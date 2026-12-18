@@ -69,6 +69,43 @@ describe("the page", () => {
         expect(doc.querySelector("#msg")?.textContent).toBe("");
         expect(doc.querySelector("#est")?.textContent).toBe("638.2813 USD");
     });
+    it("an order with a time says the app cancels it then, in the contract's words; the person withdraws that on the open order and the row asks", async () => {
+        const doc = await page("");
+        const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`) as HTMLButtonElement;
+        // (the dummy's order 9102 has a time and the person's permission; 9101 has no time)
+        expect(when("9102").textContent).toMatch(/^cancels at \d\d-\d\d \d\d:\d\dwhile this app is open on one of your devices$/);
+        expect(when("9101").textContent).toBe("Until cancelled");
+        await act(async () => when("9102").click());
+        const then = doc.querySelector("#e-then") as HTMLSelectElement;
+        expect([then.value, doc.querySelector("#e-while")?.textContent]).toEqual(["cancel", "while this app is open on one of your devices"]);
+        await act(async () => {
+            then.value = "ask";
+            then.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(doc.querySelector("#e-while")).toBeNull();
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect(when("9102").textContent).toMatch(/^asks at \d\d-\d\d \d\d:\d\d$/);
+        // and given again, by the same sheet
+        await act(async () => when("9102").click());
+        expect((doc.querySelector("#e-then") as HTMLSelectElement).value).toBe("ask");
+    });
+    it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
+        const doc = await page("stage2=on");
+        expect(doc.querySelector("#exp-does")).toBeNull();
+        const expires = doc.querySelector("#expires") as HTMLSelectElement;
+        await act(async () => {
+            expires.value = "3600";
+            expires.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \d{4}-\d\d-\d\d \d\d:\d\d while this app is open on one of your devices$/);
+        // (the dummy's stop s311: a sell stop of this device, armed)
+        expect(doc.querySelector('#acct [data-does="s311"]')?.textContent).toBe("sells when the price reaches 61,000.00while this app is open on this device");
+        await act(async () => (doc.querySelectorAll(".types button")[2] as HTMLButtonElement).click());
+        await type(doc.querySelector("#price") as HTMLInputElement, "61000");
+        // (the form opens on Buy)
+        expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
+    });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");
         expect(doc.querySelector("#go")?.textContent).toBe("Sign in");

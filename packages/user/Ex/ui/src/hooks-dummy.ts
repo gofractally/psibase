@@ -31,8 +31,6 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
-    /** False: no permission in advance; every expiration and stop asks at its time. */
-    auto?: boolean;
     /** The wallet must ask first: a token's first deposit answers NEEDS_USER with the wallet's page; sent again, it is applied. */
     needsUser?: boolean;
 };
@@ -64,7 +62,7 @@ const N = (v: bigint): number => Number(v);
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 type Lv = Level & { lendable: Quantity };
-type Ord = Omit<Order, "auto"> & { /** The permission for the one later cancel is held. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"] };
+type Ord = Omit<Order, "auto"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"] };
 type Ent = Omit<Entry, "final">;
 type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: number };
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T. */
@@ -74,12 +72,14 @@ type M = {
     /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
 }; // prettier-ignore
 
+/** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
+export const TAPE_KEPT = 194;
+
 export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
     const stage2 = !!options.stage2;
     const delay = options.delay ?? 0;
     const T0 = Date.now();
-    const autoOn = options.auto !== false;
     let skew = 0;
     const now = (): Time => skew + (options.frozen ? NOW : NOW + Math.floor((Date.now() - T0) / 1000));
 
@@ -213,7 +213,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const p = step(gridOf(s.price, s), sell ? away + 1 : -away), px = priceOf(p, s), left = base * (1 - filled); // prettier-ignore
         return {
             id, market: mk, side, kind: lend && stage2 ? "LEND" : "STANDARD", price: p, remaining: sell ? B(left * unit(s.base)) : B(left * px * unit(s.quote)),
-            claimable: sell ? B(base * filled * px * unit(s.quote)) : B(base * filled * unit(s.base)), expires, open: true, autoOn, due: false,
+            claimable: sell ? B(base * filled * px * unit(s.quote)) : B(base * filled * unit(s.base)), expires, open: true, autoOn: true, due: false,
             mode: "SPOT", earning: false, interest: lend && stage2 ? B(left * (sell ? unit(s.base) : px * unit(s.quote)) * 0.0021) : 0n, notice_ends: null, after_notice: null,
         }; // prettier-ignore
     }
@@ -269,10 +269,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         ];
         if (show === "expiring") {
             orders[2].expires = NOW + 2;
-            orders[0].expires = NOW + 3;
+            // (this one the person asked to be asked about: its permission is withdrawn)
+            Object.assign(orders[0], { expires: NOW + 3, autoOn: false });
         }
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
-        if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: autoOn ? "ARMED" : "ASK", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
+        if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
     }
@@ -586,7 +587,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (t.base > 0n) {
             const trade: Trade = { seq: (BigInt(block + 1) << 32n) | BigInt(m.trades.length & 0xffff), side, base: t.base, quote: t.quote, time: now() };
             m.trades.unshift(trade);
-            if (m.trades.length > 500) m.trades.length = 500;
+            if (m.trades.length > TAPE_KEPT) m.trades.length = TAPE_KEPT;
             fold(m, trade);
         }
         edges(m);
@@ -606,7 +607,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (q.rests > 0n && g) {
             const offered = buy ? quoteCeil(q.rests, g) : q.rests;
             pays(order.mode, buy ? m.quote : m.base, offered);
-            const o: Ord = { id: nextOrder++, market: m.id, side: order.side, kind: order.kind, price: g, remaining: offered, claimable: 0n, expires: order.expires, open: true, autoOn: order.auto && autoOn, due: false, mode: order.mode, earning: false, interest: 0n, notice_ends: null, after_notice: null };
+            const o: Ord = { id: nextOrder++, market: m.id, side: order.side, kind: order.kind, price: g, remaining: offered, claimable: 0n, expires: order.expires, open: true, autoOn: order.auto, due: false, mode: order.mode, earning: false, interest: 0n, notice_ends: null, after_notice: null };
             orders.push(o);
             addToLevel(m.id, order.side, g, offered, order.kind === "LEND");
             edges(m);
@@ -745,7 +746,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         stamp: open<Stamp>(["STAMP"], () => ({ block, live })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
         stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
-        auto_permission: open<boolean>([], () => autoOn),
+        auto_permission: open<boolean>([], () => true),
         balances: (asked) => open<Balance[]>(["BALANCES", "ORDERS", "SESSION"], () => balanceRows(asked)),
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
@@ -827,13 +828,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
             if (time !== null && time <= now()) return "expired";
-            Object.assign(o, { expires: time, autoOn: auto && autoOn, due: false });
+            Object.assign(o, { expires: time, autoOn: auto, due: false });
         }, "ORDERS"), // prettier-ignore
         place_stop: (stop) => send(0, () => {
             if (!markets.has(stop.market)) return "no market";
             if (stop.trigger.quote <= 0n || stop.trigger.base <= 0n || stop.worst_price.quote <= 0n || stop.worst_price.base <= 0n) return "bad price";
             if (stop.amount <= 0n) return "zero amount";
-            stops = [{ id: "s" + nextOrder++, market: stop.market, side: stop.side, trigger: stop.trigger, amount: stop.amount, worst_price: stop.worst_price, at_least: stop.at_least, state: stop.auto && autoOn ? "ARMED" : "ASK", made: now(), device: "this", here: true, watching: live, tx: null, refused: null }, ...stops];
+            stops = [{ id: "s" + nextOrder++, market: stop.market, side: stop.side, trigger: stop.trigger, amount: stop.amount, worst_price: stop.worst_price, at_least: stop.at_least, state: stop.auto ? "ARMED" : "ASK", made: now(), device: "this", here: true, watching: live, tx: null, refused: null }, ...stops];
         }, "STOPS"), // prettier-ignore
         cancel_stop: (id) => send(0, () => {
             const s = stops.find((s) => s.id === id);
