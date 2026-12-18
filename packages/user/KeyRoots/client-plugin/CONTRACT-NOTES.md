@@ -88,25 +88,45 @@ is opened, or when one of the rows of the table above happens.
 
 ### `publishedKeys`
 
-The directory's rows of the signed-in account's own app keys: `rows`, one
-for each app (`app`, its name; `kind`, 1 plain, 2 extended), in the order
-of the apps' numbers, and `more`. They are read from the directory's query
-service, `myAppKeys`, which answers the asking account its own rows by the
-table's primary key (account, then app): one range of an index, no scan.
-`more` is true when the directory answered as many rows as it answers at
-most (256): the account may have more. (The directory does not say whether
-it cut its answer; saying so exactly needs a query added to its query
-service that reads one row more.)
+Every published key row of the signed-in account, as the directory holds
+them, without the keys: `rows` (`app`, `kind`) and `more`.
+
+| `kind` | the row | `app` | constant (`key-roots-core`) |
+|---|---|---|---|
+| 1 | the account's key for an app, plain (`AppKey`) | the app | `KIND_PLAIN` |
+| 2 | the account's key for an app, extended (`AppKey`) | the app | `KIND_EXTENDED` |
+| 3 | the account's own row, its first-contact key (`Account`) | empty | `KIND_ACCOUNT` |
+| 4 | the account's two key roots (`Roots`) | empty | `KIND_ROOTS` |
+
+1 and 2 are what the directory stores in an app key's row and takes in
+`publishAppKey`, which takes no other number; 3 and 4 are never stored and
+no app key can have them. They are the numbers the Supervisor's frame and
+Home use for the same rows (`KIND_ACCOUNT = 3`, `KIND_ROOTS = 4`,
+`Supervisor/ui/src/host/publish-roots.ts`; `app` `""`, `ACCOUNT_ROW`).
+WHERE THEY DO NOT LINE UP: the frame lists a row of kind 3 or 4 ONLY when
+it holds a key this device's passkey does not make (`other`), and it has a
+kind 0 for a key that was removed and is held; the directory lists rows 3
+and 4 whenever they are there, and knows neither `other` nor kind 0.
+
+The order is: kind 3 if there, kind 4 if there, then the app keys in the
+order of the apps' numbers, at most 256 of them. `more` is exact: the
+account has more app keys than the 256 listed.
+
+They are read from the directory's query service, `myPublishedKeys`, which
+answers the asking account alone: its row of `Account` and of `Roots` by
+their primary key (the account), and one range of `AppKey`'s primary key
+(the account, then the app), read one row past what is listed so that
+`more` is known. At most 259 rows, no scan. (`myAppKeys` is unchanged.)
 
 What makes the directory be asked:
 
 - THE FIRST QUERY that selects the field: while one is open the plugin
-  keeps one subscription to its service whose query is `myAppKeys`; its
-  answer is the first read.
-- THE DIRECTORY'S EVENT `KeyPublished` that names the signed-in account:
-  one read, at the block of the event or later. Several in one block are
-  one read. An event of another account, or the same record from another
-  service, is nothing.
+  keeps one subscription to its service whose query is `myPublishedKeys`;
+  its answer is the first read.
+- THE DIRECTORY'S EVENT `KeyPublished` that names the signed-in account
+  (any kind): one read, at the block of the event or later. Several in one
+  block are one read. An event of another account, or the same record from
+  another service, is nothing.
 - `refresh`: one read, now.
 - A QUERY OPENED while the events are not followed, or while the last read
   is a failure: one read, now.
@@ -131,21 +151,32 @@ plugin by the same declaration.
 KeyPublished { account: AccountNumber, app: AccountNumber, kind: u8, on: bool }   // bit 0
 ```
 
-- AUDIENCE: `account`, and nobody else. Never public.
-- EMITTED by `publishAppKey` when it writes a row (`on` true, the row's
-  kind) and by `removeAppKey` when it removes one (`on` false, the removed
-  row's kind). Publishing over a row that is there and removing a row that
-  is not write nothing and emit nothing. `publishAppKey` only creates, so a
-  key is replaced by removing it and publishing another: two events.
-- NOT EMITTED by any other action (`set`, `publishAccount`,
-  `publishStatement`, `initAccount`, `removeAccount`): the service names
-  kinds only for app keys, so the account's first-contact key and its roots
-  have no event.
+- AUDIENCE: `account`, and nobody else. Never public. (`initAccount` is
+  sent by `auth-sig`: the new account is told, not the sender.)
+- EMITTED only where the stored row changed:
+
+  | action | when | `kind` | `app` | `on` |
+  |---|---|---|---|---|
+  | `publishAppKey` | it wrote the row (there was none) | the row's, 1 or 2 | the app | true |
+  | `removeAppKey` | it removed a row | the removed row's | the app | false |
+  | `publishAccount` | it wrote the row (there was none) | 3 | none (0) | true |
+  | `initAccount` | it wrote the new account's row | 3 | none (0) | true |
+  | `removeAccount` | it removed a row | 3 | none (0) | false |
+  | `set` | it wrote a pair (the first, or a replacement) | 4 | none (0) | true |
+
+  An action that finds the row there and leaves it (`publishAppKey`,
+  `publishAccount`, `set` "from none" over a pair), a removal of no row,
+  and anything refused emit nothing. `publishAppKey` only creates, so an
+  app key is replaced by removing it and publishing another: two events.
+  Roots are never removed: kind 4 is always `on`.
+- NOT EMITTED by `publishStatement`: it fills a member of the account's
+  own row, no key row is added or removed, and nothing uses a statement
+  key yet.
 - COST: 19 bytes of data, 58 bytes as the record the service hands the
   node (with its one reader and what names the event): one host call and
   one copy of those bytes into the block's buffer, in the transaction that
   changes the row. The node stores none of it. A transaction that changes
-  no app key row pays nothing.
+  none of these rows pays nothing.
 - The service's declared actions, tables and events of before are
   unchanged: `service/declared-shapes.json` was written before the event
   was added and a test compares the service's declarations with it. (A UI
@@ -179,8 +210,13 @@ Today Home calls `changed_keys` once and again 4 s after start
 4. Adopt and Dismiss stay `ask("key-roots", "adopt_key" | "dismiss_key",
    { account, app, now })`. The open query is answered again without the
    key: Home reads nothing after the press.
-5. The Settings rows of app keys are the newest answer of `publishedKeys`
-   (`{ app, kind }`, which is a `KeyRow`).
+5. The Settings rows are the newest answer of `publishedKeys`: each is
+   `{ app, kind }`, which is a `KeyRow` with Home's own numbers (1, 2 an
+   app's key; 3 the account's own row and 4 its roots, both with `app`
+   `""`). `more`: say that there are more than the 256 listed. What the
+   field cannot say (`other`, and the rows of kind 0) Home still takes
+   from the Supervisor's frame, and lays over these rows by `app` and
+   `kind`: see below.
 6. Call `refresh` (`ask("key-roots", "refresh")`) on a press of the person
    ("Check again"), and nowhere else. It answers nothing; what it read is
    in the open queries' next answers. With no query open it reads nothing.
@@ -191,32 +227,51 @@ Today Home calls `changed_keys` once and again 4 s after start
 ## What a page still cannot be told
 
 - WHETHER A PUBLISHED KEY IS THIS DEVICE'S (`other` on a Settings row), and
-  the rows of a key that was removed and is held (kind 0). They are marks
-  the Supervisor's frame keeps on this device in the host's own table
-  (`packages/user/Supervisor/ui/src/host/publications.ts`), not the
-  plugin's: the vault answers a plugin only about its own app's key. The
-  field therefore has no `other`.
-- THE ACCOUNT'S FIRST-CONTACT KEY AND ITS ROOTS (Home's rows of kind 3 and
-  4): the directory has no event for them and the field does not list
-  them. They stay the frame's.
+  THE ROWS OF A KEY THAT WAS REMOVED AND IS HELD (kind 0: no row on the
+  chain). They are marks the Supervisor's frame keeps on this device in
+  the host's own table (`packages/user/Supervisor/ui/src/host/publications.ts`,
+  `MARKS_TABLE`), not the plugin's: the vault answers a plugin only about
+  its own app's key. The field therefore has no `other` and no row of
+  kind 0. (The frame shows rows of kind 3 and 4 only when they are
+  `other`; the field lists them whenever they are there.)
 - A KEY OF SOMEBODY ELSE THAT CHANGED ON THE CHAIN and that no plugin on
   this device has asked for since: nobody here is told (`KeyPublished` goes
   to the account whose key it is). It is found when an app's plugin next
   calls `key_of` for that account. For a key that is already listed,
   `refresh` reads its word again.
-- WHAT ANOTHER INSTANCE OF THE PLUGIN WROTE. There is one instance of the
-  plugin for each host (`rust/psibase_broker/src/broker.rs`, `members`:
-  one member for each app's address), and one host for all of a person's
-  tabs where the browser shares a SharedWorker between them
-  (`Supervisor/ui/src/host/frame.ts`, "PLAN A"). Then another app's
-  `key_of` runs in the instance that holds the query, and the query is
-  answered again directly. Where there is more than one host for the
-  person (Safari: one for each app's page, `host/remote.ts`; a browser
-  without SharedWorker: one for each tab; a role in use: one for each
-  account told, `host/acting.ts` `hostKey`), a key noted by the instance
-  of another host is not announced to this one. It is listed when a query
-  is opened here or on `refresh`, if this host reads the same tables. No
-  channel between hosts was added.
+- WHAT ANOTHER HOST'S INSTANCE OF THE PLUGIN NOTED. There is one instance
+  of the plugin for each host (`rust/psibase_broker/src/broker.rs`,
+  `members`: one member for each app's address). Where the person's pages
+  share one host (a SharedWorker for all their tabs,
+  `Supervisor/ui/src/host/frame.ts`, "PLAN A"), another app's `key_of`
+  runs in the instance that holds the query, and the query is answered
+  again directly. Where there is more than one host, nothing announces
+  one host's finding to another (no channel was added), and whether it
+  shows at all depends on whether the two read the same tables. A host
+  keeps a plugin's tables in IndexedDB of the supervisor's origin, a row
+  for each [chain, user, app, table, key]
+  (`Supervisor/ui/src/host/tables.ts`, `indexedDbBackend`), and neither
+  the host nor the plugin keeps a copy of a row: every making of the list
+  reads the database. So:
+  - A BROWSER WITHOUT SharedWorker (a host in each tab's frame): the same
+    database for the same user, so the same tables. A key another tab's
+    plugin noted is listed here at the next opened query or `refresh`
+    (and at any other making of the list: see the table above), not
+    before.
+  - SAFARI (one host for each app's top-level page, `host/remote.ts`):
+    NOT the same tables. IndexedDB at the supervisor's origin is there per
+    top-level origin, and an app's tables "are seen only under that app's
+    own pages" (`host/tables.ts`, the note "ON SAFARI"). In Safari the
+    changed-keys list in Home follows the plugins that run under Home's
+    own page (the apps opened in Home's frame). What a plugin under
+    another app's own top-level page noted is NOT listed here, neither at
+    the next opened query nor on `refresh`; it is found here when a plugin
+    under Home's page next calls `key_of` for that account.
+  - A ROLE IN USE (its own host, `host/acting.ts` `hostKey`): NOT the same
+    tables. That host's tables are the role account's
+    (`host/deps.ts`, `indexedDbBackend(chain, env.told ?? user)`): a key
+    noted while acting as the role is listed for the role, not for the
+    person.
 - That an app is full is said when it becomes so; which keys were not
   remembered because of it is not known to anybody.
 
@@ -235,10 +290,9 @@ Today Home calls `changed_keys` once and again 4 s after start
 
 - No node and no browser ran: the fields were run against the plugin's
   played host (`tests/live.rs`, `tests/common`).
-- That the node runs the subscription's query (`myAppKeys`) as the
+- That the node runs the subscription's query (`myPublishedKeys`) as the
   signed-in account for a plugin of `key-roots` was not run on a node. The
   query service answers only a request of the account's own session at
   `key-roots`' address.
-- The service's chain tests of who is told (`service/src/event_tests.rs`)
-  are compiled with the suite but were not run where they were written:
-  the borrowed package set did not boot with this tree's tester.
+- Safari's and a role's separate tables are stated from the tree's own
+  notes and code (above), not from a run in a browser.
