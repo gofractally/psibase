@@ -19,9 +19,10 @@ if(DEFINED IS_NATIVE)
         zip.cpp
     )
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
-    # also read.
+    # also read; name.cpp the account names that the Rust coder writes.
     target_compile_definitions(psibase-common-tests PRIVATE
         PSIBASE_WIF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/wif-vectors.json"
+        PSIBASE_ACCOUNT_NAME_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/account-names.json"
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-header-v2.json"
         PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-sections.json"
         PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/delta-attest.json"
