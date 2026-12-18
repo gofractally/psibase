@@ -41,6 +41,7 @@ import {
     acceptedIn,
     MAX_TOKEN_LABEL_LENGTH,
     TOKEN_NAME_PATTERN,
+    notIssuersToken,
     followsToken,
     listedBalances,
     noteTokens,
@@ -868,6 +869,16 @@ describe("the wallet a plugin answers with", () => {
             "psi+1+2.gold",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(bad), bad).toBe(false);
+        }
+        // A NUMBER WRITTEN WITH AN ACCOUNT THAT IS NOT ITS ISSUER is the
+        // plugin's to refuse; its sentence is shown as it is, however the
+        // failure carries it, and no other failure is taken for it.
+        const said = "bob.#3 is not a token: token 3 is alice.gold.";
+        expect(notIssuersToken(new Error(said))).toBe(said);
+        expect(notIssuersToken(new Error(`refused: ${said}`))).toBe(said);
+        expect(notIssuersToken(new Error("psi+1.#12 is not a token: token 12 is psi."))).toBe("psi+1.#12 is not a token: token 12 is psi.");
+        for (const other of [new Error("Query failed: 500"), new Error("There is no token 0"), new Error("That is not a token. Write what it is called, like psi or alice.gold, or its number."), null, undefined, "x"]) {
+            expect(notIssuersToken(other)).toBeNull();
         }
         // THE LONGEST LABEL is 33 characters: each part from its own rule.
         expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);

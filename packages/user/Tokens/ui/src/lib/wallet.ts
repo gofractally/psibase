@@ -133,6 +133,18 @@ export const TOKEN_NAME_PATTERN = new RegExp(
 );
 
 /**
+ * THE PLUGIN'S REFUSAL OF A NUMBER WRITTEN WITH AN ACCOUNT THAT IS NOT ITS
+ * ISSUER (`find_token`: "bob.#3 is not a token: token 3 is alice.gold."),
+ * out of what a failed lookup says; null: it failed for another reason.
+ * The sentence is the plugin's own and is shown as it is: the page reads
+ * no token out of it.
+ */
+export const notIssuersToken = (error: unknown): string | null => {
+    const said = error instanceof Error ? error.message : String(error ?? "");
+    return /\S+\.#[1-9]\d{0,9} is not a token: token [1-9]\d{0,9} is \S+\.$/.exec(said)?.[0] ?? null;
+};
+
+/**
  * THE TOKEN AN ADDRESS OF A TOKEN'S SCREEN NAMES BY WHAT IT IS CALLED:
  * `/token?token=alice.gold` (`asked`: the query's `token`). Empty where
  * the path has a name after `/token/` (`id`: a path names a token by its
