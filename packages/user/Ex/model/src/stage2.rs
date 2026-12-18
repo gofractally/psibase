@@ -729,7 +729,7 @@ impl Run {
             // C4: interest, at the rate before this step's C3.
             // PLANTED (InterestAfterStep): at the rate C3 is about to leave.
             let charged = if f.has(Fault::InterestAfterStep) && borrow { crate::debt::rate_after(d.rate, d.stepped, now, d.sd, [x, y][t], d.notice_until, &p).0 } else { d.rate };
-            let (i, carry) = crate::debt::interest(d.sd, charged, dt, p.accrue_max, d.icarry);
+            let (i, carry) = crate::debt::interest(d.sd, charged, dt, if f.has(Fault::InterestWholeGap) { u32::MAX } else { p.accrue_max }, d.icarry);
             d.icarry = carry;
             if i > 0 {
                 if let Some(sd) = d.sd.checked_add(i) {

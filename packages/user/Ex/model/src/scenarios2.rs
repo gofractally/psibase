@@ -316,6 +316,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
             .step("bob", take_m(1, BUY, 1000, ANY_BUY, 0))
             .step("bob", order(1, 1, BUY, 1000, p(790), 0))
             .step("bob", pay_back(1, 0, ANY_SELL))
+            .step("bob", cover(1, 1))
             .step("alice", claim_exit(1))
             .step("alice", cancel_exit(1))
             .step("alice", exit(1, 1_000_000, (0, 0)))
@@ -1449,6 +1450,140 @@ fn covers() -> Vec<(String, Value)> {
             .step("dave", enter(1, 1_000_000, 0, 0))
             .step("dave", cover(1, 1))
             .done(),
+    );
+    out.push(
+        outside(s2("cover-step-tenth", &["14", "K3", "K4", "K5", "C2", "I8"], "K3 and K4. Bob owes about 503,000,000 quote and is outside his line (the pool was sold 4% down and a day passed). Dave's `cover` with `max` 1 makes one step: `T` is a tenth of the debt; bob's base is sold into the pool, best price first, until `T` is raised (the last leg takes the least base that reaches it); what was raised repays without passing through bob's row; the penalty is taken from his collateral, half to dave (MARGIN -> SPOT, `reward`), half to the pot with the pool's part. The cover carries the average (`slow` moves by the pool's own move). Events 13, 3 and 10. `cover` with `max` 8 then makes eight steps (the most `cover_max` allows) and returns 8; the next makes the one step still wanted and returns 1; after it `nothing to cover`. Ten steps in all: a long that the pool's fall put 4% outside is covered for two thirds of what it owed before it is inside again.", DEBT), 5_000_000, 20_000_000, 86_400)
+            .step("dave", cover(1, 1))
+            .step("dave", cover(1, 8))
+            .step("dave", cover(1, 8))
+            .step("dave", cover(1, 8))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-step-minimum", &["14", "K3", "K4"], "K3's minimum: bob owes about 50,000,000 quote; a tenth of it is under `ceil(R[quote] * min_debt_ppm / PPM)` (about 10,000,000), so a step covers that minimum instead.", DEBT), 500_000, 20_000_000, 86_400)
+            .step("dave", cover(1, 1))
+            .step("dave", cover(1, 1))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-step-whole", &["14", "K3", "K4"], "K3's remainder: bob owes about 15,000,000 quote; after the minimum step less than the minimum would be left, so the step covers ALL of it (`T = D`): his debt shares go, what is left of his collateral stays in his margin row, and he may take it to spot.", DEBT), 150_000, 20_000_000, 86_400)
+            .step("dave", cover(1, 1))
+            .step("dave", cover(1, 1))
+            .step("bob", to_spot(1, 1, 1_000))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-penalty-own", &["14", "K5", "K4"], "K5: the penalty is `penalty_ppm` of the collateral SOLD (fees apart), half to whoever sent the action, half to the pot. A person covering their own position still pays it: bob sends `cover` himself; the reward comes back to his SPOT row, the pot's half does not.", DEBT), 5_000_000, 20_000_000, 86_400)
+            .step("bob", cover(1, 1))
+            .done(),
+    );
+    out.push(
+        outside(s2("wall-cover-step", &["S1", "S2", "I10", "K4", "14"], "The wall across a cover step: bob has funds in SPOT and in MARGIN; dave's `cover` debits bob's MARGIN row of market 1 and nothing else of bob's (S2: a look or a cover step of (a, M) may debit that row); the reward goes to dave's SPOT row.", DEBT), 5_000_000, 20_000_000, 86_400)
+            .step("dave", cover(1, 2))
+            .done(),
+    );
+    out.push(
+        outside(s2("cover-before-take", &["K1", "9", "K3", "K5"], "K1: before a trade's own legs, at most `covers_per_action` (2) cover steps, the sender's own position passed over, the reward to the sender. Bob is far outside his line (he needs more than two steps). Dave buys 1,000,000 base: two cover steps of bob come first (`covers` 2 in the result; their events before the take's), then his own legs, on the pool the covers left. Bob's own take covers nobody. Carol's take covers two more. A resting order covers nobody. Dave's margin take with no collateral is `over the margin limit`: the two cover steps K1 made before it are undone with the refused action.", DEBT), 5_000_000, 40_000_000, 86_400)
+            .step("dave", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .step("bob", take(1, BUY, 1_000, ANY_BUY, 0))
+            .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
+            .step("dave", post(1, BUY, 1_000_000, p(700)))
+            .step("dave", take_m(1, BUY, 1_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        margins(
+            long(
+                long(
+                    s2("cover-order-weakest", &["14", "K3", "M1", "M2", "I8"], "Rule 14's order. Carol is long with ample collateral (the oldest debt, never outside). Bob is long and dave short. Dave takes collateral back to his line, to the atom, and in that block alice buys 2,000,000 base: a day on the average has followed the pool up and dave is outside. Bob then takes collateral back to his line (no trade: nobody is covered), and a day later the interest has put him outside too. `cover` with `max` 0 and 9 is `bad number`; in market 9 `no market`. With `max` 3: the weakest owing quote first (bob, not carol who has owed longest), then, bob being inside again, the weakest owing base (dave); the third look finds nobody, and 2 is returned. Then M1 first: carol borrows the price of 20,000,000 base more and bob is outside again; a stranger deposits 100,000,000 quote into his margin row; the cover's look counts it and it repays: he is inside, `nothing to cover`.", DEBT)
+                        .usual()
+                        .wallet("carol", 2, 100_000_000)
+                        .step("alice", post(1, SELL, 100_000_000, p(801))),
+                    "carol",
+                    100_000_000,
+                    5_000_000,
+                ),
+                "bob",
+                10_000_000,
+                5_000_000,
+            ),
+            "dave",
+        )
+        .step("dave", to_margin(1, 2, 1_000_000_000))
+        .step("dave", take_m(1, SELL, 2_000_000, ANY_SELL, 0))
+        .wait(3_600)
+        .then(|v| {
+            let n = v.most("dave", 1, 1_300_000_000, |n| to_spot(1, 2, n));
+            vec![("dave", to_spot(1, 2, n))]
+        })
+        .same()
+        .step("alice", take(1, BUY, 2_000_000, ANY_BUY, 0))
+        .wait(86_400)
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .wait(86_400)
+        .step("alice", cover(1, 0))
+        .same()
+        .step("alice", cover(1, 9))
+        .same()
+        .step("alice", cover(9, 1))
+        .same()
+        .step("alice", cover(1, 3))
+        .same()
+        .step("carol", take_m(1, BUY, 20_000_000, ANY_BUY, 0))
+        .same()
+        .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 100_000_000))
+        .same()
+        .step("alice", cover(1, 1))
+        .done(),
+    );
+    out.push(
+        outside(s2("loss-pot-then-reserve", &["K6", "K3", "K4", "K5", "I1'", "14"], "K6. Bob is at his line and sells base from his SPOT row into the pool to the band's edge, six blocks 600 s apart: nobody else trades, and his own trades never cover his own position (K1 passes over the sender's). The pool is about a quarter under where he borrowed and his collateral is worth less than his debt. Dave's `cover` steps sell it; in the step where it cannot pay another atom the rest of the debt is a loss (event 15): taken from the fee pot first, then from the reserve; `LOST` stays 0 (the reserve is far from its floor). Bob's shares go; the penalty of that step is capped by what collateral is left.", DEBT), 5_000_000, 2_000_000, 600)
+            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+            .step("dave", cover(1, 8))
+            .step("dave", cover(1, 8))
+            .step("dave", cover(1, 8))
+            .done(),
+    );
+    out.push(
+        lend_build(long(
+            long(
+                s2("cover-before-k2", &["K2", "K1", "9", "6L", "W", "M3"], "K2 and K2a on a build with LEND. Carol owes 9% of the pool's quote, so the pool alone holds a new long only with much collateral. Dave lends a bid of 50,000,000 base at 99. Bob is long and takes collateral back to the atom at which he is inside only by reaching that bid. Alice sells 30,000,000 base: the pool leg runs down to 99 and the legs END at the bid (K2: the weakest is inside and needs it), `stopped = 2`, the rest returned; in the same block she buys 5,000,000 back. An hour later bob is outside his line (interest, and the average has followed the pool). His own sale from SPOT covers nobody (K1 passes over the sender's own position) and ends at the bid all the same (K2a: the weakest is not inside), `stopped = 2`. Alice's buy then covers him one step first (K1, `covers` 1): he is inside again. Her sale after it covers nobody, and K2 ends her legs at the bid again.", LENDS)
+                    .usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801)))
+                    .step("dave", lend(1, BUY, 50_000_000, p(792))),
+                "carol",
+                500_000_000,
+                90_000_000,
+            ),
+            "bob",
+            10_000_000,
+            5_000_000,
+        ))
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .step("alice", take(1, SELL, 30_000_000, ANY_SELL, 0))
+        .same()
+        .step("alice", take(1, BUY, 5_000_000, ANY_BUY, 0))
+        .wait(3_600)
+        .step("bob", take(1, SELL, 30_000_000, ANY_SELL, 0))
+        .step("alice", take(1, BUY, 5_000_000, ANY_BUY, 0))
+        .step("alice", take(1, SELL, 30_000_000, ANY_SELL, 0))
+        .done(),
     );
     out
 }

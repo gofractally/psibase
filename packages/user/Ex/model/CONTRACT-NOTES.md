@@ -869,3 +869,140 @@ that put one allowed-looking figure in the place of another, 27,000 actions each
 reference, `toSpot` by the creation test, the loss from OWED, the oldest covered first, K1
 without its limit, K1 covering the sender's own. The vector families (and `tests/k2.rs` for
 the last) hold those; the streams' invariants do not, and the report says so.
+
+### 2d whole: covers, K1 before a trade, the loss
+
+Families (each a script of `src/scenarios2.rs`; 150 vectors in all, `ex-vec coverage`: 0 not
+covered; K1 to K6, rule 14 and `cover`'s four refusals are now looked for):
+
+| family | vectors | planted fault, seen red by `ex-vec faults` |
+|---|---|---|
+| `cover-step` | `cover-step-tenth` (10 steps: 1, 8, 1, then `nothing to cover`), `cover-step-minimum`, `cover-step-whole` (the excess of 60 quote goes back to the margin row) | the average not moved by the cover: 3 of its family |
+| `cover-penalty` | `cover-penalty-own` (a person covering their own position) | the reward paid out of the pool's row |
+| `cover-order` | `cover-order-weakest` (quote before base, not the oldest; `max`; `bad number`, `no market`; M1 first: a stranger's deposit makes it `nothing to cover`) | the oldest covered first; a cover that does not count the rows first |
+| `cover-before` | `cover-before-enter`, `cover-before-take` (two steps before the legs; the sender's own passed over; a resting order covers nobody; a refused take undoes K1's covers), `cover-before-k2` (`modelOnly`, built 63: K2 and K2a both end a sale at the lend bid, `stopped = 2`) | cover steps after the legs (3 of 3); K1 without its limit; K1 covering the sender's own |
+| `loss` | `loss-pot-then-reserve` (six blocks of the borrower's own selling, then 19 cover steps; the last books 72,604,858) | the loss taken from the reserve before the pot |
+| `wall` | `wall-cover-step` | a cover step taking from a SPOT row |
+
+`LOST` (K6's third stage) and "the loss taken from `OWED`" are held by a hand test on a state set
+by hand (`a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost`): no script brings a
+reserve to its floor with debt still owed, and nothing is owed to lenders before 2e. That fault
+stays `later:loss` for a vector. New planted faults: `LossReserveFirst`, `InterestWholeGap`
+(family `interest`), `LineAtPool` (held by `tests/adv.rs`).
+
+What the vectors showed that the text does not say:
+
+- A long that the pool's fall put 4% outside its line needs TEN cover steps to be inside again
+  and has two thirds of its debt covered (`cover-step-tenth`): a step of a tenth sells the
+  collateral at the fallen price with fee and penalty, so the margin grows by about 0.6% a step.
+- A cover's own sale moves the price for the next look: covering a long (base sold) carried the
+  average down far enough to put a short at its line back inside (`cover-order-weakest` is
+  written so that it does not).
+- A refused action undoes the cover steps K1 made before it (`cover-before-take`'s last step;
+  NOT DECIDED whether they should stand: actions-2.md K2, the run 3 line).
+- A refused action also undoes its clock step: interest is booked only by an accepted action
+  (found by `adv-weakest`: hourly refused borrows left a parked position inside for ever).
+
+### The adversarial reports of 2c and 2d (`tests/adv.rs`, on K2 + K2a)
+
+Pool 100,000,000 a side, fee 1,000 ppm, defaults of actions-2.md P. Worth is at the price
+outside (1). Each promise is asserted, and `each_promise_fails_with_its_fault` sees each fail
+with a fault planted (ten faults; listed in the test).
+
+**adv-drain.** The debt limit holds: with one long owing 10% the most another can borrow brings
+`SD` to exactly half of `R`. The founder then asks for all his shares: `R >= SD` after every
+slice (least room 34.1% of `R`; 25.9% with an arbitrageur), K6 booked 0, nothing unpaid. But the
+shrinking pool puts the borrowers outside and they are covered into it. Nobody else trading for
+20 days: 63 cover steps, the founder and the large borrower together +15,734,721, the honest
+long (collateral five times her debt) -15,841,096, the keeper +106,374. With an arbitrageur
+after every cover: 22 steps, founder and borrower -642,366, the long -1,022,254, the arbitrageur
++1,647,733. Avoidable by her: yes, by `payBack` while the queue pays out (5% a day, in event 12).
+
+**adv-weakest** (D25). `protect_weakest` OFF (the default): a borrow of 25% of the reserve above
+a long at her line is accepted and puts her far outside (`z` falls from 80 to 55 millions: only
+collateral 2.2 times the debt would have stayed inside). 16 cover steps: she loses 3,217,726
+of a position owing 20,000,000. The attacker's second account covers her and he buys the pool
+back in the same block: he +3,131,849 (pool members +85,876). If an arbitrageur gets the buy
+instead: attacker -15,530, arbitrageur +3,147,379; she loses the same. If the attacker holds the
+pool's shares: +3,217,725. I8 holds throughout (nothing unpaid). `protect_weakest` ON: that
+borrow is `over the margin limit`. But then a position of the least debt (12,012 quote) parked
+at its line makes EVERY borrow of that token `over the margin limit`, the least debt included,
+until interest puts it outside: 26 hours with a poke an hour (for ever with no accepted action),
+at a cost to the parker of 28 atoms. The owner's choice (D25) is between these two.
+
+**adv-cover-grief.** A push inside one block covers nothing (the trigger is the average) and
+costs the pusher 5,133. A self-cover costs exactly `sold + fee + pen - reward` of collateral
+(1,021 more than `payBack` of the same amount: `pen - reward`). Seven dust positions at their
+line: a taker's 4 trades carried them, at most 2 cover steps and 6 transfers an action, 14
+forced transfers in all; the griefers paid 247 (17.6 a forced transfer), the taker gained 40.
+A push HELD across blocks (the pusher sells to the band's edge in every 6 s block): with nobody
+else trading the average reaches a long with 0.1%, 1%, 3% spare collateral after 3, 17, 48
+blocks; one cover step of her; he then buys the pool back: he +343,927 / +373,747 / +440,584,
+she -374,424 / -405,027 / -473,595. With an arbitrageur first in every block she is covered all the same
+(the average takes the pool as the block LEFT it, and his sale is the last action): she
+-3,003,188 to -3,460,697 over 300 blocks, but he pays 256 to 299 millions for it.
+
+**adv-clock.** The band ended every push (I14). Dragging the average 5% down in 100 blocks of
+6 s costs the pusher 765,789 with nobody else trading (153,782 a percent, all fees to the pool)
+and 15,596,520 with an arbitrageur first in each block (3,132,020 a percent). Long gaps are
+cheap: 3 blocks 600 s apart drag it 9.27% for 23,529 (2,537 a percent) alone, 584,153 against
+an arbitrageur who trades only once a block; 3 blocks an hour apart: 14.23% for 25,174.
+
+**adv-gap.** One hour of interest is the most a step charges. A month with one poke at its end
+charged 28 where hourly pokes charged 2,443 (5% of the reserve owed, the rate at its floor), and
+114 where they charged 8,913,770 (20% owed: over the target the rate climbs to its ceiling,
+500% a year, in four days). Gains: whoever owes; loses: the pool's members; avoidable by one
+poke an hour by anybody.
+
+**adv-deposit.** A stranger's 2,000,000 of the owed token into a margin row just before a cover:
+the cover's look counts it, it repays (her debt -1,999,999), the cover is `nothing to cover`.
+The stranger loses all of it; the keeper is not paid a reward of 1,021 he had not earned. One
+atom into each of 12 margin rows: the owners' next `toMargin` sends at most 2 transfers (bound
+3) and they are 12 atoms richer. (12 rows, not 10,000: no action reads another account's row.)
+
+**adv-backlog.** 60 longs owing 40% of the reserve between them, 0% to 15% over their lines;
+the price outside falls 30% in 33 minutes; an arbitrageur trades in every block. Blocks of 6 s,
+covers by K1 alone: 204 cover steps, never more than 1 position outside, none longer than 6 s,
+K6 booked 0. With a keeper: 166 steps. Blocks of 60 s: all 60 outside at once, the longest
+3,060 s, 297,688 would have been unpaid at the worst moment, K6 booked 0 in the end. Blocks of
+600 s: 390,515 at the worst moment, K6 booked 0.
+
+### The walk: K1 as written does not keep up with a walked pool (STOP, measured, not decided)
+
+The residual of the K2a tables, measured (`adv_walk_residual`): longs at their line, no lend
+level, and one seller who sells to the band's edge in each of 12 blocks, then buys the pool
+back. Figures: K6 booked / what the borrowers lost / what the walker gained (the table is the test's
+own output, run of 2026-12-18).
+
+| setting | as written | covers 8 an action | steps of 25% | whole steps | band 2.5% | margin 1.10 | one keeper | an arbitrageur first in every block |
+|---|---|---|---|---|---|---|---|---|
+| 1 long owing 10M, blocks 6 s | 0 / 241,092 / +227,224 | 0 / 241,092 / +227,224 | 0 / 206,556 / +193,273 | 0 / 1,756,322 / +1,721,974 | 0 / 38,275 / +31,879 | 0 / 149,588 / +137,890 | 0 / 241,092 / +227,224 | 0 / 241,092 / -1,658,378 |
+| 1 long owing 10M, blocks 60 s | 0 / 675,435 / +651,128 | 0 / 675,435 / +651,128 | 0 / 564,680 / +541,320 | 0 / 1,756,323 / +1,717,110 | 0 / 196,340 / +183,010 | 0 / 557,985 / +535,331 | 0 / 675,435 / +651,128 | 0 / 675,435 / -4,153,019 |
+| 1 long owing 10M, blocks 600 s | 237,186 / 3,055,336 / +3,304,531 | 8,236 / 3,055,336 / +2,991,192 | 20,941 / 3,055,336 / +3,007,939 | 0 / 1,135,717 / +1,066,205 | 0 / 1,484,143 / +1,441,840 | 28,178 / 3,611,571 / +3,572,503 | 25,998 / 3,055,336 / +3,012,576 | 0 / 3,017,869 / -19,630,740 |
+| 1 long owing 40M, blocks 6 s | 0 / 400,229 / +382,780 | 0 / 400,229 / +382,780 | 0 / 1,756,557 / +1,721,974 | 0 / 31,636,489 / +31,482,311 | 0 / 285,001 / +270,536 | 0 / 400,229 / +382,780 | 0 / 400,229 / +382,780 | 0 / 400,229 / -4,983,716 |
+| 1 long owing 40M, blocks 60 s | 0 / 2,200,229 / +2,157,949 | 0 / 2,200,229 / +2,157,949 | 0 / 1,136,035 / +1,097,388 | 0 / 26,871,416 / +26,718,085 | 0 / 175,672 / +158,875 | 0 / 2,200,229 / +2,157,949 | 0 / 2,200,229 / +2,157,949 | 0 / 2,200,229 / -7,727,837 |
+| 1 long owing 40M, blocks 600 s | 0 / 21,181,304 / +21,036,137 | 0 / 21,181,304 / +21,036,137 | 0 / 19,292,427 / +19,150,256 | 0 / 26,871,513 / +26,681,379 | 0 / 5,366,573 / +5,294,708 | 0 / 18,651,814 / +18,513,988 | 0 / 21,181,304 / +21,036,137 | 0 / 21,181,304 / -33,389,925 |
+| 20 longs owing 40M, blocks 6 s | 0 / 54,220 / +45,330 | 0 / 143,988 / +132,460 | 0 / 162,395 / +150,307 | 0 / 1,229,583 / +1,200,801 | 0 / 21,663 / +16,212 | 0 / 54,220 / +45,330 | 0 / 54,220 / +45,330 | 0 / 54,220 / -1,081,375 |
+| 20 longs owing 40M, blocks 60 s | 0 / 477,897 / +456,040 | 0 / 727,052 / +702,029 | 0 / 1,293,487 / +1,260,929 | 0 / 19,929,271 / +19,807,454 | 0 / 108,806 / +97,685 | 0 / 441,571 / +420,324 | 0 / 477,897 / +456,040 | 0 / 457,342 / -3,697,580 |
+| 20 longs owing 40M, blocks 600 s | 0 / 40,875,828 / +40,662,137 | 0 / 27,600,096 / +27,430,802 | 0 / 33,244,639 / +33,056,174 | 774,879 / 43,903,644 / +45,236,713 | 0 / 5,845,050 / +5,770,639 | 0 / 37,452,614 / +37,249,552 | 0 / 25,839,096 / +25,666,580 | 0 / 33,312,112 / -16,817,613 |
+
+Two things, and they are not the same size:
+
+1. **The pool's loss (K6).** As written it appears in one setting of nine: one long owing 10% of
+   the reserve, the walker's blocks 600 s apart, nobody else trading for two hours: 237,186, or
+   2.37% of what was owed. K1 covers two steps of a tenth an action while the walker takes the
+   pool 5% down an action; the position stood outside for 4,200 s. No count of K1 closes it
+   (8 an action: 8,236; a keeper: 25,998; steps of 25%: 20,941); whole steps close it here and
+   open it with twenty positions (774,879). A band of 2.5% (`speed_ppm` 25,000) leaves 0 in all
+   nine. An arbitrageur in every block leaves 0 in all nine.
+2. **The borrowers' loss.** In every setting the covers sell the borrowers' collateral into the
+   walked pool and the walker buys it back: he takes between 45,330 (72 s of walking) and
+   40,662,137 (two hours: all the equity the twenty longs had). No candidate closes this; the
+   band of 2.5% cuts it by 1.4 to 12.5 times. What stands against it is not a rule: with an arbitrageur first in every block
+   the walker loses in all nine settings, 1,081,375 to 33,389,925, between half of and twenty
+   times what the borrowers lose. The borrowers lose the same either way, because the average
+   takes the pool as the block left it and the walker's sale is its last action.
+
+Not decided here: whether K1's purpose includes a market nobody arbitrages for minutes; whether
+the band should be narrower; whether a cover step should have a worst price (it has none: K4).
+

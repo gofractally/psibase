@@ -115,7 +115,7 @@ fn main() -> ExitCode {
             for (text, why) in ex_model::vector2::UNREACHABLE2 {
                 println!("stage 2 `{text}`: NO VECTOR CAN REACH IT in this build: {why}");
             }
-            println!("stage 2, not looked for yet (2d: built, its families not written; 2e, 2g: not built): {}", ex_model::vector2::LATER2.join(", "));
+            println!("stage 2, not looked for yet (2e, 2g: not built): {}", ex_model::vector2::LATER2.join(", "));
             bad = missing.len();
         }
         _ => {

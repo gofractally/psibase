@@ -594,3 +594,49 @@ fn collateral_leaves_down_to_the_line_not_the_creation_margin() {
     let planted = at("m-move-line", 8, Faults::one(Fault::ToSpotByCreation));
     assert_eq!(planted.s2.positions[&("bob".to_string(), 1)].held[0], 15_000_000, "with the fault nothing left the margin account");
 }
+
+/// K6's third stage, and its order. No vector reaches `LOST` (a script
+/// cannot bring a reserve to its floor with debt still owed) and none
+/// has lenders' interest owed before 2e, so this is a state set by hand
+/// on `loss-pot-then-reserve`: bob's collateral is gone (the row and its
+/// count), the quote pot holds 500, the quote reserve stands 1,000 over
+/// its floor, 700 is owed to lenders. One cover step books all he owes
+/// as a loss: the pot, then the reserve to its floor, then `LOST`;
+/// `OWED` is not touched. Answers (pot, reserve over its floor, LOST,
+/// OWED, what bob owed).
+fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
+    use ex_model::math::MIN_Y;
+    use ex_model::stage2::Action2;
+    use ex_model::Address;
+    let mut m = at("loss-pot-then-reserve", 8, faults);
+    let bob = ("bob".to_string(), 1);
+    let owed_by_bob = m.debt(1, 1, m.s2.positions[&bob].ds[1]);
+    assert!(owed_by_bob > 500_000_000, "{owed_by_bob}");
+    m.s2.positions.get_mut(&bob).unwrap().held[0] = 0;
+    m.ledger.rows.get_mut(&(Address::margin("bob", 1), 1)).unwrap().amount = 0;
+    {
+        let mk = m.markets.get_mut(&1).unwrap();
+        mk.fy = 500;
+        mk.y = MIN_Y + 1_000;
+    }
+    m.s2.markets.get_mut(&1).unwrap().debt[1].owed = 700;
+    // In the block of the vector's last step taken (1007): no interest is added to the pot.
+    let (next, out) = m.step(1_007, "dave", &Action::Two(Action2::Cover { market: 1, max: 1 })).expect("the cover");
+    assert_eq!(out.more.losses.len(), 1);
+    assert_eq!(next.s2.positions.get(&bob).map_or(0, |p| p.ds[1]), 0, "his shares are gone");
+    let d = &next.s2.markets[&1].debt[1];
+    assert_eq!(d.sd, 0, "nobody else owed quote");
+    (next.markets[&1].fy, next.markets[&1].y - MIN_Y, d.lost, d.owed, out.more.losses[0].2)
+}
+
+#[test]
+fn a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost() {
+    let (pot, over_floor, lost, owed, loss) = a_loss_on_a_state_set_by_hand(Faults::NONE);
+    assert_eq!((pot, over_floor, owed), (0, 0, 700));
+    assert_eq!(lost, loss - 1_500, "what the pot and the reserve could not pay");
+    // No vanity: the two planted faults of K6 change these figures.
+    let from_owed = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LossFromOwed));
+    assert_eq!((from_owed.3, from_owed.2), (0, loss - 2_200), "planted: OWED pays first");
+    let reserve_first = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LossReserveFirst));
+    assert_eq!((reserve_first.0, reserve_first.2), (500, loss - 1_000), "planted: the pot is passed over");
+}

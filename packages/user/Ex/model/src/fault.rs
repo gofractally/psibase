@@ -142,13 +142,15 @@ faults! {
     // Stage 2, run 2: the rate (C3) and its gate.
     RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
     RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
-    // Stage 2, run 2: borrowing and covers (2c, 2d). `K2Off` and `K2aOff`
-    // are held by tests/k2.rs. The others WAIT for their family's vectors ("later:" and
-    // the family's name): the model has the place they bend, and nothing
-    // holds them yet.
+    // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` and
+    // `K2aOff` are held by tests/k2.rs, the others by their vector family.
+    // `LossFromOwed` waits for a vector ("later:"): nothing is owed to
+    // lenders before 2e; until then a hand test on a state set by hand
+    // holds it (tests/hand2.rs).
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
     K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
-    K1CoversOwn = "later:cover-before", "K1 does not pass over the sender's own position";
+    K1CoversOwn = "cover-before", "K1 does not pass over the sender's own position";
+    LineAtPool = "", "M3 read at the pool as it stands instead of the reference reserves (a push inside one block moves the line)";
     DepthNotReached = "line", "depth counted from a level the position does not reach";
     CreationAtReference = "creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";
     DebtLimitOff = "creation", "M4 (d) not tested: a borrow may take SD over the debt limit";
@@ -157,16 +159,18 @@ faults! {
     ProtectWeakestOff = "creation", "M4 (g) not tested: a borrow may put another account's weakest outside its line";
     RepayLowersByAmount = "repay", "SD lowered by r instead of drop";
     SharesAfterDebt = "borrow", "a borrow's shares worked out after SD was raised";
-    CoverOldestFirst = "later:cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
-    CoverWithoutCount = "later:cover-order", "a cover does not count the rows first (M1)";
-    K1Unbounded = "later:cover-before", "K1 without its limit";
+    CoverOldestFirst = "cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
+    CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
+    K1Unbounded = "cover-before", "K1 without its limit";
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
-    AverageNotCarried = "later:cover-step", "the average not moved by the cover";
-    RewardFromPool = "later:cover-penalty", "the reward paid out of the pool's row";
-    CoverFromSpot = "later:wall", "a cover step taking from a SPOT row";
+    AverageNotCarried = "cover-step", "the average not moved by the cover";
+    RewardFromPool = "cover-penalty", "the reward paid out of the pool's row";
+    CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossFromOwed = "later:loss", "the loss taken from OWED";
+    LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
     PayBackPenalty = "payback", "a penalty charged on payBack";
     InterestAfterStep = "interest", "interest charged at the rate after the step";
+    InterestWholeGap = "interest", "interest charged for the whole gap, not for at most accrue_max";
     ToSpotByCreation = "m-move", "toSpot tested by the creation test";
 }
 

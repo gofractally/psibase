@@ -152,7 +152,8 @@ impl Model {
     /// from the pool as it stands and the clock's average.
     pub fn line(&self, mk: u32, t: usize) -> Line {
         let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
-        let rr = self.s2.reference_reserves(mk, m.x, m.y);
+        // PLANTED (LineAtPool): the pool as it stands.
+        let rr = if self.faults.has(Fault::LineAtPool) { [m.x, m.y] } else { self.s2.reference_reserves(mk, m.x, m.y) };
         let p = &m2.params;
         Line { t, rr: rr[t], kr: w(rr[0]).mul(w(rr[1])), sd: m2.debt[t].sd, ff: p.maintenance_margin_ppm as u64 + m.fee_ppm as u64 + p.penalty_ppm as u64 }
     }
@@ -812,7 +813,8 @@ impl Run {
         let m = self.m.markets.get_mut(&mk).expect("market");
         let floor = if t == 0 { min_x(m.bp) as u64 } else { MIN_Y };
         let (pot, reserve) = if t == 0 { (&mut m.fx, &mut m.x) } else { (&mut m.fy, &mut m.y) };
-        let from_pot = left.min(*pot);
+        // PLANTED (LossReserveFirst): the pot is passed over.
+        let from_pot = if f.has(Fault::LossReserveFirst) { 0 } else { left.min(*pot) };
         *pot -= from_pot;
         left -= from_pot;
         let from_reserve = left.min(reserve.saturating_sub(floor));

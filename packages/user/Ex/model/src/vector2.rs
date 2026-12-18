@@ -242,7 +242,7 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
 
 /// The rule names of actions-2.md that the sub-stages built (2a, 2b, 2c, 2f
 /// and rules 20, 21) hold: each must be in the `rules` of a stage 2 vector.
-pub const RULES2: &[&str] = &["P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19", "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2", "M3", "M4", "15", "I7", "I8"];
+pub const RULES2: &[&str] = &["P", "C1", "C2", "C5", "M1", "4n", "6m", "9b", "9m", "12", "18", "18s", "18b", "18c", "19", "20", "21", "22", "23", "S2", "I1'", "I5'", "I9", "I10", "I12", "I13", "I14", "C3", "C4", "M2", "M3", "M4", "15", "I7", "I8", "K1", "K2", "K3", "K4", "K5", "K6", "14"];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each
 /// must be the refusal of a step of a stage 2 vector. `take(margin)`: a
@@ -288,6 +288,10 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("payBack", "bad price"),
     ("payBack", "nothing owed"),
     ("payBack", "nothing done"),
+    ("cover", "no market"),
+    ("cover", "not open"),
+    ("cover", "bad number"),
+    ("cover", "nothing to cover"),
     ("placeLimit", "margin cannot rest"),
     ("placeLimit", "margin not open"),
     ("exitPool", "no market"),
@@ -319,8 +323,8 @@ pub const UNREACHABLE2: &[(&str, &str)] = &[
 /// The rule names and texts not looked for yet: 2d (built, its families
 /// are written next), 2e and 2g (not built).
 pub const LATER2: &[&str] = &[
-    "C6", "W", "L1", "L2", "K1", "K2", "K3", "K4", "K5", "K6", "6L", "7L", "14", "16", "16b", "17", "29", "30", "31", "32", "I11", "I15",
-    "lender cannot borrow", "borrower cannot lend", "lend too small", "nothing to cover", "notice needed", "not needed", "notice given", "no notice", "not lendable",
+    "C6", "W", "L1", "L2", "6L", "7L", "16", "16b", "17", "29", "30", "31", "32", "I11", "I15",
+    "lender cannot borrow", "borrower cannot lend", "lend too small", "notice needed", "not needed", "notice given", "no notice", "not lendable",
 ];
 
 fn name(v: &Value) -> String {

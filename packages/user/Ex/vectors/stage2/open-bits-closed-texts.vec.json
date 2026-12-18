@@ -134,10 +134,11 @@
       "args": { "market": 1, "amount": "0", "worstPrice": { "quote": "1", "base": "18446744073709551615" } },
       "expect": { "refused": "margin not open" }
     },
-    { "time": 1009, "sender": "alice", "action": "claimExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
-    { "time": 1010, "sender": "alice", "action": "cancelExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
+    { "time": 1009, "sender": "bob", "action": "cover", "args": { "market": 1, "max": 1 }, "expect": { "refused": "not open" } },
+    { "time": 1010, "sender": "alice", "action": "claimExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
+    { "time": 1011, "sender": "alice", "action": "cancelExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
     {
-      "time": 1011,
+      "time": 1012,
       "sender": "alice",
       "action": "exitPool",
       "args": { "market": 1, "shares": "1000000", "atLeast": { "base": "0", "quote": "0" } },
@@ -152,11 +153,11 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1011]
+            "fields": [1, "1870079266324480", 1012]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1011]
+            "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1012]
           },
           {
             "name": "balanceChanged",
@@ -174,7 +175,7 @@
       }
     },
     {
-      "time": 1012,
+      "time": 1013,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "46000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
@@ -188,11 +189,11 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1012]
+            "fields": [1, "1870079266324480", 1013]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "953000000", "104722035677", "999000000", "0", "4822036", 1012]
+            "fields": [1, "953000000", "104722035677", "999000000", "0", "4822036", 1013]
           },
           {
             "name": "traded",
@@ -205,8 +206,8 @@
               "46000000",
               0,
               { "m": 3687186175, "x": -25 },
-              1012,
-              "55834574848"
+              1013,
+              "60129542144"
             ]
           },
           {
@@ -221,7 +222,7 @@
       }
     },
     {
-      "time": 1013,
+      "time": 1014,
       "sender": "carol",
       "action": "poke",
       "args": { "market": 1 },
@@ -232,13 +233,13 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870143075260389", 1013]
+            "fields": [1, "1870143075260389", 1014]
           }
         ]
       }
     },
     {
-      "time": 1014,
+      "time": 1015,
       "sender": "ex",
       "action": "setOpen",
       "args": { "bits": 1 },
@@ -255,14 +256,14 @@
       }
     },
     {
-      "time": 1015,
+      "time": 1016,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": { "refused": "borrowing not open" }
     },
     {
-      "time": 1016,
+      "time": 1017,
       "sender": "bob",
       "action": "placeLimit",
       "args": {
@@ -321,7 +322,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1013, "slow": "1870143075260389", "referenceReserves": { "base": "953000000", "quote": "104722035677" } }
+              "clock": { "time": 1014, "slow": "1870143075260389", "referenceReserves": { "base": "953000000", "quote": "104722035677" } }
             }
           }
         }
