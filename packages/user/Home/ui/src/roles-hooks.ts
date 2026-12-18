@@ -8,7 +8,7 @@
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
 import { type Who, throughHome } from "./asks";
-import { type WorkingState, couldNotAsk, roleUse } from "./roles-core";
+import { type WorkingState, couldNotAsk, heldAsPerson, roleUse } from "./roles-core";
 
 /**
  * THE HEIGHT OF A LAYER'S FRAME from what its page says it wants (`wrap-height`): that, and never more than the screen
@@ -157,12 +157,16 @@ export interface RolesHooks {
     /**
      * THE VAULT SIGNS ONE TRANSACTION of the actions the relay ended at, with the keys that satisfy the set the
      * layer answered, and it goes out. `id`: the number the account in use's service gave what now waits there.
+     * `actions`: every one sent by the layer that ended it (roles-core.ts `relaySend`). `account`: that layer itself
+     * where it is the account in use and what the app sent goes out as it is; else the layer whose auth service
+     * answered these actions (the one above the layer that sends).
      */
-    /** `answeredBy`: the layer whose auth service answered these actions (the one above the layer that signs); none where what the app sent is signed as it is. */
-    sign(person: string, actions: Action[], keys: string[], answeredBy: string | undefined): Promise<{ id: number }>;
-    /** THE VAULT: which of these keys it holds. */
-    /** `account`: whose keys they are (the layer that answered them). */
-    vaultHolds(keys: string[], account: string, person: string): Promise<string[]>;
+    sign(person: string, actions: Action[], keys: string[], account: string): Promise<{ id: number }>;
+    /**
+     * THE VAULT: which of these keys it holds. `account`: whose keys they are (the layer that answered them).
+     * `sends`: what that layer is to send (the person's own service is asked what it signs with, for these).
+     */
+    vaultHolds(keys: string[], account: string, person: string, sends: Action[]): Promise<string[]>;
     /** THE HOST'S OPTIONAL QUESTION: what is waiting that `app` sent as `account`. */
     sentAndWaiting(account: string, app: string): Promise<Waiting[]>;
 }
@@ -275,8 +279,6 @@ export const tellRole = async (stack: readonly string[], atLeast?: number): Prom
 const wire = (a: Action) => ({ sender: a.sender, service: a.service, method: a.method, data: typeof a.data === "string" ? a.data : "" });
 /** How each layer page that is up is told something. */
 const pages = new WeakMap<HTMLIFrameElement, (message: object) => void>();
-/** NOT BUILT against the chain yet: said by name, so that nothing pretends. */
-export const NOT_BUILT = "not built";
 
 /** How long the dock waits for an auth service's `working-on` after a send: the app's call is not held longer for it. */
 export const WORKING_WAIT_MS = 5000;
@@ -386,15 +388,22 @@ export const roles: RolesHooks = {
             frame.src = `${origin}${page.path}`;
         }),
     pageTold: (frame, short) => pages.get(frame)?.({ type: "wrap-short", held: short.held, needed: short.needed }),
-    // WHAT THE BOTTOM LAYER SIGNS IS SENT, as the signed-in person, by the supervisor's frame.
-    sign: async (_person, actions, _keys, answeredBy) => {
-        if (!answeredBy) throw new Error(NOT_BUILT);
-        await request("roles-send", { account: answeredBy, actions: actions.map(wire) });
+    // WHAT THE LAYER THAT ENDED IT SENDS IS SENT by the supervisor's frame, with the sender each action names: the
+    // account in use (what its app asked for, as it is) or the person (a layer's own answer). WHO MAY BE THE SENDER IS
+    // THE FRAME'S TO REFUSE (Supervisor host/roles-wire.ts `whyNotSent`); the key is the person's own either way.
+    sign: async (_person, actions, _keys, account) => {
+        await request("roles-send", { account, actions: actions.map(wire) });
         return { id: 0 };
     },
-    // NOT BUILT: the vault cannot be asked which keys it holds. The person's own keys are taken to be on this device
-    // (if they are not, the signing fails and nothing is sent); any other account's are taken not to be.
-    vaultHolds: (keys, account, person) => Promise.resolve(account === person ? keys.slice(0, 1) : []),
+    // NOT BUILT: the vault cannot be asked which keys it holds. The person's own key is taken to be on this device (if
+    // it is not, the signing fails and nothing is sent) and NO OTHER KEY IS. Where a layer other than the person
+    // answered the keys (an account the person owns answers its owner's), the person's own sign-in service is asked
+    // what it signs with, and only that one key of the set counts (roles-core.ts `heldAsPerson`).
+    vaultHolds: async (keys, account, person, sends) => {
+        if (account === person) return keys.slice(0, 1);
+        const own = await roles.wrap(person, sends.map((action) => ({ ...action, sender: person })), undefined).catch(() => undefined);
+        return heldAsPerson(keys, own && "answer" in own ? own.answer : undefined);
+    },
     // AN ACCOUNT SERVICE'S PAGE ASKS (main.ts `working-on`): the service's own line and where it shows it. A service
     // that keeps nothing waiting, or could not be asked: no answer, and the page shows nothing.
     workingOn: async (account, action) => {
