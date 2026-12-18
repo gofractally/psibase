@@ -24,6 +24,5 @@ world = "impl"
 "host:accounts" = { path = "../accounts/wit/world.wit" }
 "host:crypto" = { path = "../crypto/wit/world.wit" }
 "host:types" = { path = "../types/wit/world.wit" }
-"accounts:query" = { path = "../../../../system/Accounts/plugin/query/wit/world.wit" }
 "transact:query-auth" = { path = "../../../../system/Transact/plugin/query-auth/wit/world.wit" }
 "auth-sig:plugin" = { path = "../../../../system/AuthSig/plugin/wit/world.wit" }

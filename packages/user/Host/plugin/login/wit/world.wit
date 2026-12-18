@@ -27,76 +27,16 @@ interface api {
 
 /// Callable by host, the supervisor and the accounts plugin, as each function says.
 interface admin {
-    use host:types/types.{error, pem};
+    use host:types/types.{error};
 
-    record credential {
-        /// The name of the account
-        account: string,
-        /// The private key in PEM format used to authorize the account
-        key: pem,
-    }
-
-    /// Import a pre-existing account(s) to this device.
-    /// Callable only by host.
-    ///
-    /// Importing an account requires both the name of the account and its corresponding private
-    /// key in PEM format. The private key will be verified to ensure that it can be used to
-    /// authorize the account.
-    ///
-    /// Returns:
-    /// * On success, returns nothing,
-    /// * If any credentials fail validation, returns a list of tuples containing the account name
-    ///   and the error that caused the failure.
-    ///
-    /// Any credentials that fails validation will not be imported.
-    import-existing: func(credentials: list<credential>) -> result<_, list<tuple<string, error>>>;
-
-    /// Takes over an account that the supervisor has just created: stores its key on this
-    /// device and logs the account in to the active app.
-    /// Callable only by the supervisor.
-    ///
-    /// Parameters:
-    /// * `account`: The name of an existing account that uses the `auth-sig` auth service
-    /// * `private-key`: The P-256 or secp256k1 private key of the account, PKCS #8 in PEM format
-    ///
-    /// The account and key are verified before anything is stored. On success:
-    /// * the key is in the key vault and the account is known to this device, as after
-    ///   `import-existing`,
-    /// * the active app is one of the account's connected apps, and
-    /// * the account is logged in to the active app, as after `login-to-app`.
-    ///
-    /// If the login fails after the key was verified, the key stays imported and the account
-    /// stays known to this device, but it is neither connected nor logged in to the active app
-    /// and whoever was logged in to it before still is.
-    adopt-account: func(account: string, private-key: string) -> result<_, error>;
-
-    /// As `adopt-account`, for the app that is named instead of the active app. For a
-    /// page of the supervisor that is not a prompt (the sign-in page), which has no
-    /// active app of its own.
+    /// Takes over an account whose active key the key vault already holds: the vault
+    /// derived it from the account's passkey, or the account's auth service imported it
+    /// (its `session.import-credential`).
     /// Callable only by the supervisor.
     ///
     /// Parameters:
     /// * `app`: The app to log the account in to
-    /// * `account`: The name of an existing account that uses the `auth-sig` auth service
-    /// * `private-key`: The account's ACTIVE private key (P-256 or secp256k1), PKCS #8 in
-    ///   PEM format. It is compared with the account's active key as a curve point.
-    ///
-    /// The account and key are verified before anything is stored. On success the key is
-    /// in the key vault, the account is known to this device, `app` is one of its
-    /// connected apps, and it is logged in to `app` (query token and app cookie
-    /// included). If the login fails after the key was verified, the key stays imported
-    /// and the account stays known to this device, but it is neither connected nor logged
-    /// in to `app`, and whoever was logged in to it before still is.
-    adopt-account-for: func(app: string, account: string, private-key: string) -> result<_, error>;
-
-    /// As `adopt-account-for`, for an account whose active key the key vault already
-    /// holds: the vault derived it from the account's passkey and kept it, and it was
-    /// never anywhere else, so there is no private key to pass.
-    /// Callable only by the supervisor.
-    ///
-    /// Parameters:
-    /// * `app`: The app to log the account in to
-    /// * `account`: The name of an existing account that uses the `auth-sig` auth service
+    /// * `account`: The name of an existing account
     ///
     /// The account is logged in to `app` first, which the key vault signs with the
     /// account's active key: if it does not hold that key, the login fails and nothing

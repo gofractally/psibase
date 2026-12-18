@@ -8,6 +8,7 @@ mod logic;
 use errors::ErrorType::*;
 use exports::auth_delegate::plugin::api::{Error, Guest as Api};
 use exports::auth_delegate::plugin::queries::Guest as Queries;
+use exports::auth_delegate::plugin::session::{Guest as Session, Pem};
 use exports::transact_hook_user_auth::{Guest as HookUserAuth, Proof};
 use host::http::api::post_graphql_get_json;
 use host::types::types::Claim;
@@ -55,6 +56,12 @@ impl HookUserAuth for AuthDelegate {
         _claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
         Err(NotYetImplemented("get_proofs"))?
+    }
+}
+
+impl Session for AuthDelegate {
+    fn import_credential(account_name: String, _private_key: Pem) -> Result<(), Error> {
+        Err(UsedThroughOwner(account_name))?
     }
 }
 

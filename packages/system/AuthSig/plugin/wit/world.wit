@@ -157,10 +157,21 @@ interface queries {
     get-partner-requests: func(partner: string) -> result<list<account-status>, error>;
 }
 
+interface session {
+    use host:types/types.{error, pem};
+
+    /// Verifies that `private-key` can authorize `account-name`, and imports
+    /// `private-key` onto this device.
+    ///
+    /// Can only be called by `host` and `supervisor`.
+    import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
+}
+
 world imports {
     import keyvault;
     import actions;
     import api;
     import queries;
     import partner;
+    import session;
 }

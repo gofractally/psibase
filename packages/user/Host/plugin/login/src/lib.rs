@@ -9,7 +9,7 @@ mod session;
 use errors::ErrorType::NotConnected;
 use helpers::*;
 
-use bindings::exports::host::login::admin::{Credential, Guest as Admin};
+use bindings::exports::host::login::admin::Guest as Admin;
 use bindings::exports::host::login::api::Guest as Api;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
@@ -61,21 +61,6 @@ impl Api for HostLogin {
 }
 
 impl Admin for HostLogin {
-    fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
-        check_caller(&[HOST_APP], "import-existing@host:login/admin");
-        import::import_existing(credentials)
-    }
-
-    fn adopt_account(account: String, private_key: String) -> Result<(), Error> {
-        check_caller(&["supervisor"], "adopt-account@host:login/admin");
-        import::adopt_account(account, private_key, &Client::get_active_app())
-    }
-
-    fn adopt_account_for(app: String, account: String, private_key: String) -> Result<(), Error> {
-        check_caller(&["supervisor"], "adopt-account-for@host:login/admin");
-        import::adopt_account(account, private_key, &app)
-    }
-
     fn adopt_vault_account_for(app: String, account: String) -> Result<(), Error> {
         check_caller(&["supervisor"], "adopt-vault-account-for@host:login/admin");
         import::adopt_vault_account(account, &app)
