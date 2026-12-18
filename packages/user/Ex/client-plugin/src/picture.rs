@@ -35,7 +35,9 @@ pub enum Ev {
 
 pub const DAY: u32 = 86_400;
 pub const INTERVALS: [u32; 6] = [60, 300, 900, 3600, 14_400, 86_400];
-/// The trades of a market the node keeps, and the picture.
+/// The trades of a market the picture keeps. The device's own bound: the
+/// node keeps fewer, one ring row a market (`ex_index::tape::TAPE`, list
+/// (16)), and what the device has heard is its own (live.md 5, `trades`).
 pub const TAPE_KEPT: usize = 500;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;

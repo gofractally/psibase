@@ -15,25 +15,32 @@ pub const THREAD: u32 = 2;
 /// The most gas the indexing of one record may use (the sender is billed
 /// this much, used or not).
 ///
-/// MEASURED (build/runs/gas.py, by bisection on the test of the bounds):
-/// the worst record is recorded at 691,250 gas and lost at 690,000. The
-/// worst record is a trade that starts a new candle and a new point in all
-/// six intervals with all twelve lists and the tape full: 15 rows written
-/// and 13 removed. The work is a fixed number of rows of fixed size:
-/// nothing a record holds (amounts, levels crossed, the market, the time)
-/// adds to it; a record only chooses between the branches, and this one
-/// takes the dearest of each. The limit is the measured figure and 45%:
-/// the count is the compiled code's, so a new compiler or library moves
-/// it, and the test of the bounds fails if it ever passes the limit.
+/// MEASURED (build/runs/gas.py, by bisection on the two tests named), with
+/// the tape as one ring row a market (list (16)):
+/// the worst record is recorded at 678,750 gas and lost at 677,500. It is
+/// a trade that starts a new candle and a new point in all six intervals
+/// with all twelve lists full: 15 rows written and 12 removed, the ring's
+/// 8 KB row read and put back with one record changed (the test of the
+/// bounds, `only_the_newest_trades_candles_and_points_are_kept`). The
+/// other dear record, a market's first trade, which packs its ring row
+/// whole, with its six lists of points full, is recorded at 615,078 and
+/// lost at 611,406 (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`).
+/// With one row a trade the worst was 691,250. The work is a fixed number
+/// of rows of fixed size: nothing a record holds (amounts, the market, the
+/// time) and nothing the ring holds adds to it; a record only chooses
+/// between the branches, and these take the dearest of each. The limit is
+/// the measured figure and 47%: the count is the compiled code's, so a new
+/// compiler or library moves it, and the two tests fail if it ever passes
+/// the limit.
 pub const GAS: u64 = 1_000_000;
 
 pub const TRADED: u8 = 0;
 pub const POOL: u8 = 1;
 
-/// One record. `TRADED`: a trade (event 3) with the pool as the action
+/// One record. `TRADED`: a trade (event 3, but `poolBase` and `levels`,
+/// which the index does not keep: list (16)) with the pool as the action
 /// left it. `POOL`: a pool changed without a trade (event 1); `side`,
-/// `traded_base`, `traded_quote`, `fee`, `pool_base`, `levels` and `seq`
-/// are 0.
+/// `traded_base`, `traded_quote`, `fee` and `seq` are 0.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema)]
 pub struct Record {
     pub kind: u8,
@@ -45,8 +52,6 @@ pub struct Record {
     pub traded_base: u64,
     pub traded_quote: u64,
     pub fee: u64,
-    pub pool_base: u64,
-    pub levels: u32,
     pub seq: u64,
     /// The pool's rows after the action: reserve plus pot of each token
     /// (X + FX, Y + FY), and the shares T.

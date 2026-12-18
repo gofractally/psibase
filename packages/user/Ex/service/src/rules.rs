@@ -185,8 +185,6 @@ fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
         traded_base: 0,
         traded_quote: 0,
         fee: 0,
-        pool_base: 0,
-        levels: 0,
         seq: 0,
         base: p.x.saturating_add(p.fx),
         quote: p.y.saturating_add(p.fy),
@@ -671,7 +669,7 @@ impl<'a, W: World> Act<'a, W> {
             // One record for the index service: the trade, and the pool as
             // the action left it.
             if !self.dry {
-                let r = crate::index::Record { kind: crate::index::TRADED, px, side, traded_base: base, traded_quote: quote, fee, pool_base, levels, seq, ..pool_record(&self.p, time) };
+                let r = crate::index::Record { kind: crate::index::TRADED, px, side, traded_base: base, traded_quote: quote, fee, seq, ..pool_record(&self.p, time) };
                 self.w.index(r);
             }
         } else if pool_changed && !self.dry {

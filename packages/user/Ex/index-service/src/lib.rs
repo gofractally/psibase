@@ -8,35 +8,42 @@
 //! `candles`, `poolPoints`, a market's `last`, `prevClose`, `day`, and
 //! `indexBlock`).
 //!
-//! EVERYTHING IS BOUNDED PER MARKET, and every query is one seek and a
-//! run of rows in key order (no query filters rows it has read).
-//! Bytes are a row's key plus its packed value, as measured:
+//! EVERYTHING IS BOUNDED PER MARKET. The tape is ONE row a market, a
+//! ring of its newest 194 trades ([`tape`]; actions.md list (16)): the
+//! queries of it read that one row. Every other list is one seek and a run
+//! of rows in key order (no query filters rows it has read). Bytes are a
+//! row's key plus its packed value, as measured (the lines `MEASURE` of
+//! the test of the bounds):
 //!
 //! | Table | Key | Kept per market | A trade writes |
 //! |---|---|---|---|
-//! | trades | (market, seq) | the newest 500 | 1 new row, 84 bytes; the oldest is removed when full |
+//! | tape | market | 1 row: the ring, 194 records of 42 bytes | the row, 8,177 bytes (15 + 8,162), one record of it changed; it is made, whole, by the market's first trade |
 //! | candles | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 84 bytes: 504, rewritten in place; a new row only when an interval starts |
 //! | points | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 76 bytes: 456, likewise |
-//! | markets | market | 1 | 1 row, 107 bytes, in place |
+//! | markets | market | 1 | 1 row, 111 bytes, in place |
 //! | head | (one row for the service) | 1 | 16 bytes, in place |
 //!
-//! A trade: 15 rows written, 1,167 bytes, of which 84 are new until the
-//! tape is full and none after, but for the candle and the point of an
-//! interval that starts (160 bytes each interval, until its 1,440 are
-//! full). A pool change without a trade: 8 rows, 579 bytes (the points,
-//! the market, the head). A market at its bounds holds 500 trades, 8,640
-//! candles and 8,640 points: 1.42 MB, whatever is traded. The record `ex`
-//! hands over is 86 bytes in the block.
+//! A trade: 15 rows written, 9,264 bytes, none of them new after the
+//! market's first trade but for the candle and the point of an interval
+//! that starts (160 bytes each interval, until its 1,440 are full). A pool
+//! change without a trade: 8 rows, 583 bytes (the points, the market, the
+//! head). A market at its bounds holds its ring, 8,640 candles and 8,640
+//! points: 1.39 MB, whatever is traded. The record `ex` hands over is 74
+//! bytes in the block (it was 86 with `poolBase` and `levels`, which the
+//! index no longer keeps).
 //!
-//! THE WORK OF ONE RECORD IS FIXED: at most 15 rows written and 13 removed,
-//! each of a fixed size, whatever the record holds. Its gas limit,
-//! `ex::index::GAS`, is derived from the measured worst record, which the
-//! test `only_the_newest_trades_candles_and_points_are_kept` runs.
+//! THE WORK OF ONE RECORD IS FIXED: at most 15 rows written and 12 removed,
+//! each of a fixed size, whatever the record holds and however many trades
+//! the ring holds (a trade overwrites one record of the row where it lies;
+//! none is unpacked). Its gas limit, `ex::index::GAS`, is derived from the
+//! measured worst record, which the test
+//! `only_the_newest_trades_candles_and_points_are_kept` runs.
+
+pub mod tape;
+pub use tape::TAPE;
 
 /// The intervals of candles and points, in seconds.
 pub const INTERVALS: [u32; 6] = [60, 300, 900, 3600, 14400, 86400];
-/// The trades kept of one market.
-pub const TRADES_KEPT: u32 = 500;
 /// The candles, and the points, kept of one market and interval.
 pub const KEPT: u32 = 1440;
 /// The length of a day, for `prevClose` and `day`.
@@ -47,26 +54,22 @@ pub mod tables {
     use ex::Px;
     use serde::{Deserialize, Serialize};
 
-    /// A trade of the tape.
-    #[table(name = "TradeTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
-    pub struct TradeRow {
-        pub market: u32,
-        pub seq: u64,
-        pub side: u8,
-        pub base: u64,
-        pub quote: u64,
-        pub fee: u64,
-        pub pool_base: u64,
-        pub levels: u32,
-        pub px: Px,
-        pub time: u32,
-    }
-    impl TradeRow {
+    /// The tape of one market: a ring of its newest trades in ONE row
+    /// ([`crate::tape`] has the layout, the ring and the row's size).
+    ///
+    /// Table 0 was the tape as one row a trade (`TradeTable`, key (market,
+    /// seq)), removed by list (16); the table macro allows no gap in the
+    /// numbers, so the ring has its number. A ring's key (market) is no
+    /// key of the old table, and nothing reads a range of this one.
+    #[table(name = "TapeTable", index = 0)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+    pub struct TapeRow {
         #[primary_key]
-        fn pk(&self) -> (u32, u64) {
-            (self.market, self.seq)
-        }
+        pub market: u32,
+        /// The trades of this market ever written: trade `k` (from 0) is
+        /// in slot `k mod TAPE`.
+        pub written: u64,
+        pub ring: [crate::tape::TapeTrade; crate::tape::TAPE],
     }
 
     /// A candle: open, high, low, close as the price reached (`px`) of the
@@ -114,14 +117,14 @@ pub mod tables {
     }
 
     /// What is kept once per market: how many rows of each bounded list
-    /// it has, its last trade, and the last trade of the day before the
-    /// last trade's day.
+    /// it has (the tape is no list of rows: its count is in its own row),
+    /// its last trade, and the last trade of the day before the last
+    /// trade's day.
     #[table(name = "MarketTable", index = 3)]
     #[derive(Debug, Clone, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
     pub struct MarketRow {
         #[primary_key]
         pub market: u32,
-        pub trades: u32,
         pub candles: Vec<u32>,
         pub points: Vec<u32>,
         /// The records of this market indexed: `ex` counts those it handed
@@ -156,7 +159,7 @@ pub fn higher(a: ex::Px, b: ex::Px) -> bool {
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
-    use crate::{higher, DAY, INTERVALS, KEPT, TRADES_KEPT};
+    use crate::{higher, tape, DAY, INTERVALS, KEPT};
     use ex::index::{Record, POOL, TRADED};
     use psibase::*;
 
@@ -179,16 +182,14 @@ pub mod service {
         let mut m = markets.get_index_pk().get(&r.market).unwrap_or(MarketRow { market: r.market, candles: vec![0; INTERVALS.len()], points: vec![0; INTERVALS.len()], ..Default::default() });
 
         if r.kind == TRADED {
-            // The tape: the newest TRADES_KEPT.
-            let trades = TradeTable::new();
-            trades.put(&TradeRow { market: r.market, seq: r.seq, side: r.side, base: r.traded_base, quote: r.traded_quote, fee: r.fee, pool_base: r.pool_base, levels: r.levels, px: r.px, time: now }).unwrap();
-            m.trades += 1;
-            if m.trades > TRADES_KEPT {
-                if let Some(oldest) = trades.get_index_pk().range((r.market, 0)..=(r.market, u64::MAX)).next() {
-                    trades.remove(&oldest);
-                    m.trades -= 1;
-                }
-            }
+            // The tape: the market's one row, read as bytes, the next slot
+            // of its ring written in place, and put back (`tape::write`).
+            // A market's row is made by its first trade, with every slot.
+            let rows = TapeTable::new();
+            let key = rows.serialize_key(0, &r.market).data;
+            let mut row = kv_get_bytes(rows.handle(), &key).unwrap_or_else(|| psio::to_pssz(&TapeRow::empty(r.market)));
+            tape::write(&mut row, &tape::TapeTrade { seq: r.seq, time: now, side: r.side, base: r.traded_base, quote: r.traded_quote, fee: r.fee, px: r.px.into() });
+            kv_put_bytes(rows.handle(), &key, &row);
             // The candles.
             let px = r.px;
             let candles = CandleTable::new();
