@@ -495,3 +495,10 @@ Even though signing keys have moved to the vault, the host-only frame still keep
   - (b) Hand a terminal-scoped key, derived and revocable, instead of P.
   - (c) Remove the paste path.
   - (d) Add a way to revoke a terminal's copy, for example a rotation of P's derivation epoch.
+
+### Core WebAssembly modules and psio schema (no Components or WIT)
+
+- All wasm modules in the new architecture are plain core WebAssembly modules, not WebAssembly Components.
+- There is no transpilation of wasm modules.
+- WIT files are completely eliminated — there are no `.wit` files anywhere in the architecture.
+- The psio schema replaces WIT as the typed interface, with each plugin exporting a schema of its methods, events, and tables via a dedicated `schema` export generated from Rust declarations at build time.
