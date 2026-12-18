@@ -1325,6 +1325,15 @@ cargo_psibase_package(
 # was packed with whatever was there from an earlier build.
 add_dependencies(Exchange_ext ExchangeClientPlugin)
 
+# Ex, the new exchange (stage 1): the service `ex`, its query service `ex+1`
+# and its index service `ex+2`. In the package index, so `psibase install Ex`
+# finds it; in none of the default packages a chain boots with.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Ex.psi
+    PATH packages/user/Ex
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Genesis.psi
@@ -2571,7 +2580,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2608,6 +2617,7 @@ install(
           ${SERVICE_DIR}/Events.psi
           ${SERVICE_DIR}/EventsService.psi
           ${SERVICE_DIR}/Evaluations.psi
+          ${SERVICE_DIR}/Ex.psi
           ${SERVICE_DIR}/Exchange.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
