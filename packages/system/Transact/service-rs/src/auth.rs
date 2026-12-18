@@ -233,14 +233,15 @@ impl AuthState {
 /// Whether `requester` may act as `sender` for `action` and for each of
 /// the actions it asks to be allowed (`matched`: a consent in force covers
 /// `action` already). Aborts if not. Returns whether `action` was authorized
-/// through the sender's owner (false if `matched`: it was not asked about).
+/// through the sender's owner (false if `matched`: it was not asked about),
+/// and the same of each of `allowed_actions`.
 pub fn check_run_as_auth(
     requester: AccountNumber,
     sender: AccountNumber,
     action: ServiceMethod,
     allowed_actions: &[ServiceMethod],
     matched: bool,
-) -> bool {
+) -> (bool, Vec<bool>) {
     let mut state = AuthState::default();
     let mut roots: Vec<usize> = Vec::new();
     if !matched {
@@ -254,7 +255,14 @@ pub fn check_run_as_auth(
     if roots.iter().any(|root| !state.vertices[*root].authorized) {
         abort_message("runAs: caller is not authorized");
     }
-    !matched && state.vertices[roots[0]].by_owner
+    let allowed_by_owner = roots[if matched { 0 } else { 1 }..]
+        .iter()
+        .map(|root| state.vertices[*root].by_owner)
+        .collect();
+    (
+        !matched && state.vertices[roots[0]].by_owner,
+        allowed_by_owner,
+    )
 }
 
 /// Whether the authorizers stand behind every one of the targets

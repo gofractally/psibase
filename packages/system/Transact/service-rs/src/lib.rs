@@ -591,9 +591,13 @@ pub mod service {
         // The authority the action runs under (`authorizedAsOwner`). No
         // check of authority: the owner's.
         let mut by = ApprovedBy::Owner;
+        // Which of `allowedActions` are consented to with the sender's
+        // owner's authority: only those cover an owner-level action later.
+        let mut allowed_by_owner = vec![true; allowedActions.len()];
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
             by = ApprovedBy::Other;
+            allowed_by_owner = vec![false; allowedActions.len()];
             // WHO NEEDS NO FURTHER AUTHORITY to act as the sender: the
             // sender itself, the account it is a sub-account of, and the
             // sender's owner (its manager, where no owner is set).
@@ -601,60 +605,105 @@ pub mod service {
             // The sender's MANAGER, where an owner is set that is another
             // service, needs none for what is not owner-level
             // (gofractally/psibase#2593); an owner-level action, or one it
-            // asks to be allowed, is the owner's to authorize, as it is
-            // for any other requester.
+            // asks to be allowed (a pattern that covers one counts), is
+            // the owner's to authorize, as it is for any other requester.
             let manager = accounts().getAuthOf(action.sender);
             let mut free = false;
             // What is checked, if not everything: `action` itself unless
-            // `action_free`, and these of `allowedActions`.
+            // `action_free`, and these of `allowedActions` (by their
+            // places).
             let mut action_free = false;
-            let mut allowed_checked: Option<Vec<ServiceMethod>> = None;
+            let mut checked_places: Option<Vec<usize>> = None;
             if requester == action.sender {
                 // The sender itself: under the authority it runs under now
                 free = true;
-                let running = running_authority();
+                let mut running = running_authority();
                 if running.sender == action.sender {
+                    // (What it consents to must be known now: the
+                    // manager's approval is the owner's only where no
+                    // owner is set.)
+                    if running.by == ApprovedBy::Manager && !allowedActions.is_empty() {
+                        running.by = if owner_row_of(action.sender).is_some() {
+                            ApprovedBy::Other
+                        } else {
+                            ApprovedBy::Owner
+                        };
+                        set_running_authority(running);
+                    }
                     by = running.by;
                 }
+                allowed_by_owner = vec![by == ApprovedBy::Owner; allowedActions.len()];
             } else if requester == action.sender.base() {
                 free = true;
                 by = ApprovedBy::Owner;
+                allowed_by_owner = vec![true; allowedActions.len()];
             } else {
                 let owner = owner_row_of(action.sender);
                 if requester == owner.unwrap_or(manager) {
                     free = true;
                     by = ApprovedBy::Owner;
+                    allowed_by_owner = vec![true; allowedActions.len()];
                 } else if requester == manager {
                     action_free = !is_owner_level(manager, action.service, action.method);
-                    let checked: Vec<ServiceMethod> = allowedActions
-                        .iter()
-                        .filter(|a| is_owner_level(manager, a.service, a.method))
-                        .cloned()
+                    let places: Vec<usize> = (0..allowedActions.len())
+                        .filter(|place| {
+                            let allowed = &allowedActions[*place];
+                            is_owner_level(manager, allowed.service, allowed.method)
+                        })
                         .collect();
-                    free = action_free && checked.is_empty();
-                    allowed_checked = Some(checked);
+                    free = action_free && places.is_empty();
+                    checked_places = Some(places);
                 }
             }
             if !free {
-                let matched = action_free
-                    || run_as_matches(action.sender, requester, action.service, action.method);
-                if check_run_as_auth(
+                let owner_level = is_owner_level(manager, action.service, action.method);
+                // A consent in force covers the action: an owner-level
+                // action only if the consent was given with the owner's
+                // authority.
+                let (matched, matched_by_owner) = if action_free {
+                    (true, false)
+                } else {
+                    run_as_matches(
+                        action.sender,
+                        requester,
+                        action.service,
+                        action.method,
+                        owner_level,
+                    )
+                };
+                let checked: Vec<ServiceMethod> = match &checked_places {
+                    Some(places) => places
+                        .iter()
+                        .map(|place| allowedActions[*place].clone())
+                        .collect(),
+                    None => allowedActions.clone(),
+                };
+                let (action_by_owner, checked_by_owner) = check_run_as_auth(
                     requester,
                     action.sender,
                     ServiceMethod {
                         service: action.service,
                         method: action.method,
                     },
-                    allowed_checked.as_deref().unwrap_or(&allowedActions),
+                    &checked,
                     matched,
-                ) {
+                );
+                match &checked_places {
+                    Some(places) => {
+                        for (place, by_owner) in places.iter().zip(checked_by_owner) {
+                            allowed_by_owner[*place] = by_owner;
+                        }
+                    }
+                    None => allowed_by_owner = checked_by_owner,
+                }
+                if action_by_owner || matched_by_owner {
                     by = ApprovedBy::Owner;
                 }
             }
         }
 
-        for allowed in &allowedActions {
-            run_as_count(action.sender, action.service, allowed, 1);
+        for (allowed, by_owner) in allowedActions.iter().zip(&allowed_by_owner) {
+            run_as_count(action.sender, action.service, allowed, 1, *by_owner);
         }
         let outer = running_authority();
         set_running_authority(RunningAuthority {
@@ -664,8 +713,8 @@ pub mod service {
         });
         let result = call_action(&action);
         set_running_authority(outer);
-        for allowed in &allowedActions {
-            run_as_count(action.sender, action.service, allowed, -1);
+        for (allowed, by_owner) in allowedActions.iter().zip(&allowed_by_owner) {
+            run_as_count(action.sender, action.service, allowed, -1, *by_owner);
         }
         result
     }

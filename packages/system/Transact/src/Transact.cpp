@@ -582,16 +582,23 @@ namespace SystemService
       //   4. any action sent to the account's manager
       // (An action sent to the account's OWNER, where that is another
       // service, is not told here: that service asks `authorizedAsOwner`.)
+      //
+      // `service` and `method` may be the pattern of a consent
+      // (`allowedActions` of runAs), where the null name stands for any: a
+      // pattern that COVERS an owner-level action is owner-level.
       bool isOwnerLevel(AccountNumber manager, AccountNumber service, MethodNumber method)
       {
+         if (service == AccountNumber{})
+            return true;
          if (service == Accounts::service)
          {
-            if (method == MethodNumber{"setManager"} || method == MethodNumber{"setOwner"})
+            if (method == MethodNumber{} || method == MethodNumber{"setManager"} ||
+                method == MethodNumber{"setOwner"})
                return true;
          }
          else if (service == Transact::service)
          {
-            if (method == MethodNumber{"runAs"})
+            if (method == MethodNumber{} || method == MethodNumber{"runAs"})
                return true;
          }
          return service == manager;
@@ -630,7 +637,15 @@ namespace SystemService
 
       friend auto operator<=>(const RunAsKey&, const RunAsKey&) = default;
    };
-   boost::container::flat_map<RunAsKey, uint32_t> runAsMap;
+   // A consent in force: how many times it was given, and how many of
+   // those with the sender's owner's authority. One given with the
+   // manager's alone covers no owner-level action.
+   struct RunAsConsent
+   {
+      uint32_t count   = 0;
+      uint32_t byOwner = 0;
+   };
+   boost::container::flat_map<RunAsKey, RunAsConsent> runAsMap;
 
    struct AuthVertex;
    using AuthItem = std::pair<const psibase::AccountNumber, AuthVertex>;
@@ -836,24 +851,27 @@ namespace SystemService
       }
    };
 
-   // Returns whether `action` was authorized through the sender's owner
-   // (false if `matched`: it was not asked about).
-   bool checkRunAsAuth(psibase::AccountNumber     requester,
-                       psibase::AccountNumber     sender,
-                       ServiceMethod              action,
-                       std::vector<ServiceMethod> allowedActions,
-                       bool                       matched)
+   // Aborts unless `requester` stands behind `sender` for `action` (not
+   // asked about if `matched`) and for each of `allowed`. Returns whether
+   // `action` was authorized through the sender's owner; `allowedByOwner`
+   // says the same of each of `allowed`.
+   bool checkRunAsAuth(psibase::AccountNumber            requester,
+                       psibase::AccountNumber            sender,
+                       ServiceMethod                     action,
+                       const std::vector<ServiceMethod>& allowed,
+                       bool                              matched,
+                       std::vector<bool>&                allowedByOwner)
    {
       AuthState             state;
       std::vector<AuthItem> roots;
-      roots.reserve(allowedActions.size() + 1);
+      roots.reserve(allowed.size() + 1);
       if (!matched)
       {
          roots.emplace_back(sender, AuthVertex{});
          roots.back().second.action = &action;
          state.addRoot(&roots.back());
       }
-      for (ServiceMethod& act : allowedActions)
+      for (const ServiceMethod& act : allowed)
       {
          roots.emplace_back(sender, AuthVertex{});
          roots.back().second.action = &act;
@@ -868,6 +886,9 @@ namespace SystemService
             abortMessage("runAs: caller is not authorized");
          }
       }
+      allowedByOwner.clear();
+      for (std::size_t i = matched ? 0 : 1; i < roots.size(); ++i)
+         allowedByOwner.push_back(roots[i].second.byOwner);
       return !matched && roots.front().second.byOwner;
    }
 
@@ -896,9 +917,13 @@ namespace SystemService
       // The authority the action runs under (`authorizedAsOwner`). No
       // check of authority: the owner's.
       auto by = ApprovedBy::owner;
+      // Which of `allowedActions` are consented to with the sender's
+      // owner's authority: only those cover an owner-level action later.
+      std::vector<bool> allowedByOwner(allowedActions.size(), true);
       if (transactStatus && transactStatus->enforceAuth)
       {
          by = ApprovedBy::other;
+         allowedByOwner.assign(allowedActions.size(), false);
          // WHO NEEDS NO FURTHER AUTHORITY to act as the sender: the sender
          // itself, the account it is a sub-account of, and the sender's
          // owner (its manager, where no owner is set).
@@ -906,24 +931,34 @@ namespace SystemService
          // The sender's MANAGER, where an owner is set that is another
          // service, needs none for what is not owner-level
          // (gofractally/psibase#2593); an owner-level action, or one it
-         // asks to be allowed, is the owner's to authorize, as it is for
-         // any other requester.
+         // asks to be allowed (a pattern that covers one counts), is the
+         // owner's to authorize, as it is for any other requester.
          auto manager = to<Accounts>().getAuthOf(action.sender);
          bool free    = false;
          // What is checked, if not everything: `action` itself unless
-         // `actionFree`, and these of `allowedActions`.
-         bool                                      actionFree = false;
-         std::optional<std::vector<ServiceMethod>> allowedChecked;
+         // `actionFree`, and these of `allowedActions` (by their places).
+         bool                              actionFree = false;
+         std::optional<std::vector<size_t>> checkedPlaces;
          if (requester == action.sender)
          {
             // The sender itself: under the authority it runs under now
             free = true;
-            by   = runningAuthority.sender == action.sender ? runningAuthority.by : ApprovedBy::other;
+            if (runningAuthority.sender == action.sender)
+            {
+               // (What it consents to must be known now: the manager's
+               // approval is the owner's only where no owner is set.)
+               if (runningAuthority.by == ApprovedBy::manager && !allowedActions.empty())
+                  runningAuthority.by =
+                      ownerRowOf(action.sender) ? ApprovedBy::other : ApprovedBy::owner;
+               by = runningAuthority.by;
+            }
+            allowedByOwner.assign(allowedActions.size(), by == ApprovedBy::owner);
          }
          else if (requester == action.sender.base())
          {
             free = true;
             by   = ApprovedBy::owner;
+            allowedByOwner.assign(allowedActions.size(), true);
          }
          else
          {
@@ -932,55 +967,89 @@ namespace SystemService
             {
                free = true;
                by   = ApprovedBy::owner;
+               allowedByOwner.assign(allowedActions.size(), true);
             }
             else if (requester == manager)
             {
-               actionFree     = !isOwnerLevel(manager, action.service, action.method);
-               allowedChecked = allowedActions;
-               std::erase_if(*allowedChecked,
-                             [&](const ServiceMethod& a)
-                             { return !isOwnerLevel(manager, a.service, a.method); });
-               free = actionFree && allowedChecked->empty();
+               actionFree = !isOwnerLevel(manager, action.service, action.method);
+               checkedPlaces.emplace();
+               for (std::size_t i = 0; i < allowedActions.size(); ++i)
+                  if (isOwnerLevel(manager, allowedActions[i].service, allowedActions[i].method))
+                     checkedPlaces->push_back(i);
+               free = actionFree && checkedPlaces->empty();
             }
          }
 
          if (!free)
          {
-            bool matched = actionFree;
+            bool ownerLevel = isOwnerLevel(manager, action.service, action.method);
+            // A consent in force covers the action: an owner-level action
+            // only if the consent was given with the owner's authority.
+            bool matched        = actionFree;
+            bool matchedByOwner = false;
             if (!matched)
             {
                auto it = runAsMap.lower_bound(RunAsKey{action.sender, requester, {}, {}});
                while (it != runAsMap.end() &&  //
                       it->first.sender == action.sender && it->first.authorizedSender == requester)
                {
-                  if (it->second &&  //
-                      (!it->first.receiver.value || it->first.receiver == action.service) &&
+                  if ((!it->first.receiver.value || it->first.receiver == action.service) &&
                       (!it->first.method.value || it->first.method == action.method))
                   {
-                     matched = true;
-                     break;
+                     if (it->second.byOwner)
+                        matched = matchedByOwner = true;
+                     else if (it->second.count && !ownerLevel)
+                        matched = true;
                   }
                   ++it;
                }
             }
 
-            if (checkRunAsAuth(requester, action.sender,
+            std::vector<ServiceMethod> checked;
+            if (checkedPlaces)
+            {
+               for (auto place : *checkedPlaces)
+                  checked.push_back(allowedActions[place]);
+            }
+            std::vector<bool> checkedByOwner;
+            bool actionByOwner =
+                checkRunAsAuth(requester, action.sender,
                                ServiceMethod{action.service, action.method},
-                               allowedChecked ? *allowedChecked : allowedActions, matched))
+                               checkedPlaces ? checked : allowedActions, matched, checkedByOwner);
+            if (checkedPlaces)
+            {
+               for (std::size_t i = 0; i < checkedPlaces->size(); ++i)
+                  allowedByOwner[(*checkedPlaces)[i]] = checkedByOwner[i];
+            }
+            else
+               allowedByOwner = std::move(checkedByOwner);
+            if (actionByOwner || matchedByOwner)
                by = ApprovedBy::owner;
          }  // if (!free)
       }  // if(enforceAuth)
 
-      for (auto& a : allowedActions)
-         ++runAsMap[{action.sender, action.service, a.service, a.method}];
+      for (std::size_t i = 0; i < allowedActions.size(); ++i)
+      {
+         auto& consent = runAsMap[{action.sender, action.service, allowedActions[i].service,
+                                   allowedActions[i].method}];
+         ++consent.count;
+         if (allowedByOwner[i])
+            ++consent.byOwner;
+      }
 
       auto outer       = runningAuthority;
       runningAuthority = {action.sender, action.service, by};
       auto result      = call(action);
       runningAuthority = outer;
 
-      for (auto& a : allowedActions)
-         --runAsMap[{action.sender, action.service, a.service, a.method}];
+      for (std::size_t i = 0; i < allowedActions.size(); ++i)
+      {
+         auto& consent = runAsMap[{action.sender, action.service, allowedActions[i].service,
+                                   allowedActions[i].method}];
+         --consent.count;
+         if (allowedByOwner[i])
+            --consent.byOwner;
+      }
 
       return result;
    }  // Transact::runAs

@@ -413,17 +413,24 @@ pub fn owner_row_of(account: AccountNumber) -> Option<AccountNumber> {
 ///   4. any action sent to the account's manager
 /// (An action sent to the account's OWNER, where that is another service,
 /// is not told here: that service asks `authorizedAsOwner`.)
+///
+/// `service` and `method` may be the pattern of a consent (`allowedActions`
+/// of runAs), where the null name stands for any: a pattern that COVERS an
+/// owner-level action is owner-level.
 pub fn is_owner_level(
     manager: AccountNumber,
     service: AccountNumber,
     method: MethodNumber,
 ) -> bool {
+    if service.value == 0 {
+        return true;
+    }
     if service == accounts::SERVICE {
-        if method == method!("setManager") || method == method!("setOwner") {
+        if method.value == 0 || method == method!("setManager") || method == method!("setOwner") {
             return true;
         }
     } else if service == TRANSACT {
-        if method == method!("runAs") {
+        if method.value == 0 || method == method!("runAs") {
             return true;
         }
     }
@@ -468,26 +475,40 @@ pub fn set_running_authority(authority: RunningAuthority) {
 }
 
 // The consents of runAs in force: (the account acted as, the service that
-// may act as it, the service and the method it may call) and how many
-// times. An entry stays when its count returns to 0.
-static mut RUN_AS: BTreeMap<(u64, u64, u64, u64), u32> = BTreeMap::new();
+// may act as it, the service and the method it may call), how many times
+// each was given, and how many of those with the account's owner's
+// authority: a consent given with the manager's alone covers no
+// owner-level action. An entry stays when its counts return to 0.
+static mut RUN_AS: BTreeMap<(u64, u64, u64, u64), (u32, u32)> = BTreeMap::new();
 
+/// Whether a consent in force covers the action, and whether one given
+/// with the owner's authority does. `owner_level`: the action is
+/// owner-level, and only a consent of the owner's covers it.
 pub fn run_as_matches(
     sender: AccountNumber,
     requester: AccountNumber,
     service: AccountNumber,
     method: MethodNumber,
-) -> bool {
+    owner_level: bool,
+) -> (bool, bool) {
+    let mut matched = false;
+    let mut by_owner = false;
     unsafe {
-        RUN_AS
+        for (key, (count, owner_count)) in RUN_AS
             .range((sender.value, requester.value, 0, 0)..)
             .take_while(|(key, _)| key.0 == sender.value && key.1 == requester.value)
-            .any(|(key, count)| {
-                *count != 0
-                    && (key.2 == 0 || key.2 == service.value)
-                    && (key.3 == 0 || key.3 == method.value)
-            })
+        {
+            if (key.2 == 0 || key.2 == service.value) && (key.3 == 0 || key.3 == method.value) {
+                if *owner_count != 0 {
+                    matched = true;
+                    by_owner = true;
+                } else if *count != 0 && !owner_level {
+                    matched = true;
+                }
+            }
+        }
     }
+    (matched, by_owner)
 }
 
 pub fn run_as_count(
@@ -495,17 +516,21 @@ pub fn run_as_count(
     authorized: AccountNumber,
     allowed: &ServiceMethod,
     by: i32,
+    by_owner: bool,
 ) {
     unsafe {
-        let count = RUN_AS
+        let counts = RUN_AS
             .entry((
                 sender.value,
                 authorized.value,
                 allowed.service.value,
                 allowed.method.value,
             ))
-            .or_insert(0);
-        *count = count.wrapping_add(by as u32);
+            .or_insert((0, 0));
+        counts.0 = counts.0.wrapping_add(by as u32);
+        if by_owner {
+            counts.1 = counts.1.wrapping_add(by as u32);
+        }
     }
 }
 
