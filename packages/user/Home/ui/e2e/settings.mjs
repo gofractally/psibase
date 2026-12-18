@@ -20,6 +20,7 @@
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory: its socket and psi-token> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//   [WALK_PROXY=http://127.0.0.1:<port>: a proxy that takes the chain's names to the node, where no name server is asked]
 //       node settings.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -103,9 +104,12 @@ const step = async (label, fn) => {
 };
 
 // ------------------------------------------------------------------ the browser
+// (WALK_PROXY: where no name server is to be asked for the chain's names, a proxy on this machine that takes the
+// browser's connections to them to the node. The browser's own TLS goes through it untouched.)
+const proxied = process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {};
 if (ENGINE === "webkit") {
     browser = await pw.webkit.launch({ headless: true });
-    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: Hh } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: Hh }, ...proxied });
     await firstContact(context, "webkit");
 } else {
     const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
@@ -113,7 +117,7 @@ if (ENGINE === "webkit") {
     const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
     const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
     browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
-    context = await browser.newContext({ viewport: { width: W, height: Hh } });
+    context = await browser.newContext({ viewport: { width: W, height: Hh }, ...proxied });
 }
 soft = await softPasskeys(context, { prf: true });
 let opened;
