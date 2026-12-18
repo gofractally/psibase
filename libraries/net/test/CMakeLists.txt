@@ -49,11 +49,7 @@ consensus_test(test_consensus-cft cft)
 consensus_test(test_consensus-bft bft)
 
 # Blocks dated ahead of a node's clock (test_block_ahead.cpp)
-add_test(
-    NAME test_consensus-ahead
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[ahead]"
-)
+consensus_test(test_consensus-ahead ahead)
 
 target_compile_definitions(test_consensus PRIVATE
     PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/block-sections.json"
