@@ -1368,7 +1368,7 @@ impl Run {
         self.stopped2(&l);
         // PLANTED (CoversAfterLegs): K1's cover steps come here, after the action's own legs.
         if l.k1 && self.f().has(Fault::CoversAfterLegs) {
-            l.covers = self.k1(mk)?;
+            l.covers = self.k1(mk, true)?;
         }
         Ok(l)
     }
@@ -1989,7 +1989,7 @@ impl Run {
         }
         // PLANTED (CoversAfterLegs): K1's cover steps come here, after the conversion's legs.
         if f.has(Fault::CoversAfterLegs) && excess.is_ne() && self.m.s2.markets.contains_key(&mk) {
-            self.k1(mk)?;
+            self.k1(mk, true)?;
         }
         // Rule 4 (list 8): a conversion that traded is on the tape.
         let (cb, cq) = (

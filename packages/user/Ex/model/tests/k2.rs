@@ -19,9 +19,9 @@
 //! * `the_weakest_is_the_takers_own_and_out_of_reach`: the route K2 alone
 //!   does not see (the weakest outside its line and reaching no level).
 //!   K2a closes it; planted off, 1,384,106 is unpaid again.
-//! * `the_walkers_own_position`: what separates "K1 passes over the
-//!   sender's own position" (the rule) from "K1 covers it too" (candidate
-//!   B of run 2, not adopted; here the planted `K1CoversOwn`).
+//! * `the_walkers_own_position`: what separates "K1 covers the sender's
+//!   own position too" (the rule since run 4, candidate B) from "K1 passes
+//!   over it" (the rule before; here the planted `K1PassesOwn`).
 //! * `streams_of_takers`: seeded variations.
 //! * `what_k2a_costs_a_taker`: D29's measure with trades of ordinary size.
 //!
@@ -425,7 +425,7 @@ struct Route {
 /// collateral back to the atom at which she still reaches that bid. An
 /// hour's interest later she does not reach it: she is the weakest,
 /// outside, and W holds nothing for her. Then `seller` sells `sale` base
-/// (as Mallory: K1 passes over the sender's own position, and Ann, the
+/// (as Mallory: with B planted off K1 passes over the sender's own position, and Ann, the
 /// next, is inside), the covers come, and the pool is traded back to the
 /// price outside: by an arbitrageur, or by the seller when nobody else trades.
 fn own_weakest_out_of_reach(rules: Rules, seller: &str, sale: u64, arbitrageur: bool) -> Route {
@@ -562,7 +562,27 @@ fn the_weakest_is_the_takers_own_and_out_of_reach() {
             "{other:?}"
         );
 
-        // THE RULES AS ADOPTED: K2a ends her sale at the bid; nothing is unpaid, nothing booked, and it costs her.
+        // A ALONE (run 3's rules; B planted off): K1 covers nobody, K2a ends her sale at the
+        // bid; nothing is unpaid, nothing booked, and it costs her.
+        let a = show(a_alone(), "mal", 21_000_000, arbitrageur);
+        assert_eq!((a.weakest.as_str(), a.inside, a.reached), ("mal", false, 0));
+        assert_eq!(
+            (a.covers_first, a.stopped, a.short, a.booked),
+            (0, 2, 0, 0),
+            "{a:?}"
+        );
+        assert!(
+            a.sold < 1_000_000 && a.attacker < 0 && a.victims.abs() < 1_000 && a.pool >= 0,
+            "{a:?}"
+        );
+        // B ALONE (K2a planted off): K1 covers her own position first; she is inside again and
+        // reaches the bid, and K2's first sentence ends her sale there.
+        let b = show(b_alone(), "mal", 21_000_000, arbitrageur);
+        assert!(
+            b.covers_first >= 1 && b.stopped == 2 && b.short == 0 && b.booked == 0,
+            "{b:?}"
+        );
+        // THE RULES AS ADOPTED (A and B): her own sale covers her first, then ends at the bid.
         let adopted = show(ADOPTED, "mal", 21_000_000, arbitrageur);
         assert_eq!(
             (adopted.weakest.as_str(), adopted.inside, adopted.reached),
@@ -572,30 +592,24 @@ fn the_weakest_is_the_takers_own_and_out_of_reach() {
             (
                 adopted.covers_first,
                 adopted.stopped,
+                adopted.sold,
                 adopted.short,
                 adopted.booked
             ),
-            (0, 2, 0, 0),
+            (1, 2, 190_680, 0, 0),
             "{adopted:?}"
         );
         assert!(
-            adopted.sold < 1_000_000
-                && adopted.attacker < 0
-                && adopted.victims.abs() < 1_000
-                && adopted.pool >= 0,
+            adopted.attacker < 0 && adopted.victims.abs() < 1_000 && adopted.pool >= 0,
             "{adopted:?}"
         );
-        // With K1 covering the sender's own position as well (not adopted): also nothing unpaid.
-        let b = show(own(), "mal", 21_000_000, arbitrageur);
-        assert!(
-            b.covers_first >= 1 && b.stopped == 2 && b.short == 0 && b.booked == 0,
-            "{b:?}"
-        );
+        // On this route A adds nothing to B: the same run to the atom.
+        assert_eq!(adopted, b, "A and B against B alone");
     }
 }
 
 // ---------------------------------------------------------------------------
-// 3b. What separates the rule (K1 passes over the sender's own position) from run 2's candidate B.
+// 3b. What separates the rule (K1 covers the sender's own position too) from the rule before run 4.
 
 /// What a walk by a borrower came to.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -616,7 +630,7 @@ struct Walk {
 /// Mallory is the only borrower: a long of 10,000,000 quote back at her
 /// line (no lend level anywhere). She sells base to the band's edge,
 /// `blocks` blocks 600 s apart, and nobody else trades meanwhile: under
-/// the rule her own sales never cover her own position. Then a keeper
+/// the rule before run 4 her own sales never cover her own position. Then a keeper
 /// covers what is there, and she (nobody else trades) or an arbitrageur
 /// trades the pool back to the price outside.
 fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk {
@@ -679,7 +693,7 @@ fn the_walkers_own_position() {
     for blocks in [3u32, 6, 10] {
         for arbitrageur in [false, true] {
             let mut runs = vec![];
-            for rules in [ADOPTED, own()] {
+            for rules in [a_alone(), ADOPTED] {
                 let r = walks_her_own_position(rules, blocks, arbitrageur);
                 println!(
                     "{} | {blocks:>6} | {:>15} | {:>14} | {:>12} | {:>21.1}% | {:>12} | {:>9} | {:>+10} | {:>+10} | {:>+10}",
@@ -696,9 +710,29 @@ fn the_walkers_own_position() {
                 );
                 runs.push(r);
             }
-            // The rule: her own actions never cover her own position. With `K1CoversOwn` they do.
+            // The rule (run 4): her own sales cover her own position. With `K1PassesOwn`
+            // planted (the rule before) they never do.
             assert_eq!(runs[0].own_covers, 0, "{:?}", runs[0]);
             assert!(runs[1].own_covers > 0, "{:?}", runs[1]);
+            // What each leaves unpaid at its worst moment, and what K6 books when the covers
+            // come: (her own covers, the keeper's covers after, worst unpaid, K6 booked).
+            let (before, rule) = match blocks {
+                3 => ((0, 6, 0, 0), (4, 0, 0, 0)),
+                6 => ((0, 27, 582_122, 582_276), (10, 3, 0, 0)),
+                _ => ((0, 17, 1_674_537, 1_674_538), (18, 21, 179_653, 179_755)),
+            };
+            let got = |r: &Walk| (r.own_covers, r.late_covers, r.worst, r.booked);
+            assert_eq!(got(&runs[0]), before, "B planted off, {blocks} blocks");
+            assert_eq!(got(&runs[1]), rule, "the rules, {blocks} blocks");
+            // Who pays what is left: the pool, and it is the walker's gain only while nobody
+            // else trades the pool back.
+            assert_eq!(runs[1].pool < 0, blocks == 10, "{:?}", runs[1]);
+            assert_eq!(
+                runs[1].walker > 0,
+                blocks == 10 && !arbitrageur,
+                "{:?}",
+                runs[1]
+            );
         }
     }
 }
@@ -1035,7 +1069,8 @@ fn streams_of_takers() {
         let adopted = streams(ADOPTED, seeds, borrows);
         let alone = streams(no_k2a(), seeds, borrows);
         let neither = streams(off(), seeds, borrows);
-        let both = streams(own(), seeds, borrows);
+        // Run 3's rules (B planted off): the streams did not separate them from A and B.
+        let a_only = streams(a_alone(), seeds, borrows);
         // The line (M3, I8): after a step that leaves the weakest inside it, nothing is unpaid,
         // whatever K2 is. (What K2 and K2a have to do is keep a trade from putting the weakest outside.)
         assert_eq!(
@@ -1043,13 +1078,13 @@ fn streams_of_takers() {
                 adopted.short_inside,
                 alone.short_inside,
                 neither.short_inside,
-                both.short_inside
+                a_only.short_inside
             ),
             (0, 0, 0, 0)
         );
         // K2a: no take of a lendable level leaves the weakest outside. Planted off there are such
         // takes (the directed test pins one); with K2 off as well, many times more.
-        assert_eq!((adopted.unprotected, both.unprotected), (0, 0));
+        assert_eq!((adopted.unprotected, a_only.unprotected), (0, 0));
         assert!(
             alone.unprotected > 0 && neither.unprotected > 5 * alone.unprotected,
             "such takes: K2 alone {}, neither {}",

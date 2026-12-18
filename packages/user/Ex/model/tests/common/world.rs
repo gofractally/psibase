@@ -32,30 +32,40 @@ pub struct Rules {
     pub name: &'static str,
     pub faults: Faults,
 }
-/// actions-2.md: K2 and K2a.
+/// actions-2.md as adopted in run 4: K2, K2a (candidate A), and K1 does
+/// not pass over the sender's own position (candidate B).
 pub const ADOPTED: Rules = Rules {
-    name: "K2 and K2a     ",
+    name: "K2, K2a and B  ",
     faults: Faults::NONE,
 };
-/// K2 alone (run 2's "as written").
-pub fn no_k2a() -> Rules {
+/// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
+pub fn a_alone() -> Rules {
+    Rules {
+        name: "B planted off  ",
+        faults: Faults::one(Fault::K1PassesOwn),
+    }
+}
+/// A planted off, B stays ("B alone"): K2a not applied.
+pub fn b_alone() -> Rules {
     Rules {
         name: "K2a planted off",
         faults: Faults::one(Fault::K2aOff),
     }
 }
-/// Neither: any trade takes any lend level.
-pub fn off() -> Rules {
+/// K2 alone (run 2's "as written"): K2a and B planted off.
+pub fn no_k2a() -> Rules {
     Rules {
-        name: "K2, K2a off    ",
-        faults: Faults::one(Fault::K2Off).with(Fault::K2aOff),
+        name: "K2a, B off     ",
+        faults: Faults::one(Fault::K2aOff).with(Fault::K1PassesOwn),
     }
 }
-/// Run 2's candidate B on top (not adopted): K1 does not pass over the sender's own position.
-pub fn own() -> Rules {
+/// None of the three: any trade takes any lend level, K1 passes over the sender's own.
+pub fn off() -> Rules {
     Rules {
-        name: "K1 covers own  ",
-        faults: Faults::one(Fault::K1CoversOwn),
+        name: "K2, K2a, B off ",
+        faults: Faults::one(Fault::K2Off)
+            .with(Fault::K2aOff)
+            .with(Fault::K1PassesOwn),
     }
 }
 

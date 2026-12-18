@@ -1095,3 +1095,86 @@ exchange's stage 1 as it is and stage 2 as run 3 left it.
   reward of a cover of a stranger's position: no personal event of `ex` reaches the sender.
   Written there as a dated line; nothing in the model depends on it.
 
+
+### (i) K1 does not pass over the sender's own position (candidate B is a rule)
+
+`src/debt.rs` `k1(mk, taking)`. Before an action's own TAKING legs (a take, a margin take, a
+`placeLimit` that takes, an `enterPool` that converts) K1 covers the weakest position that is
+outside its line whoever owns it. The reward of a cover of one's own position comes back to
+one's SPOT row; the pot's half of the penalty does not (K5 as it was: `cover-penalty-own`).
+
+**A reading.** The coordinator's line says "K1 runs only before an action's own TAKING legs,
+so paying back or adding collateral is never preceded by a cover of one's own position".
+Rule 15 (`payBack`) lists K1. The model keeps K1 in rule 15 and there, and only there, still
+skips the sender's own position: a person paying back covers strangers as before and is
+never covered themselves first. The other reading is "rule 15 runs no K1": then `payBack`
+stops covering strangers too. Not taken: it removes covers nobody asked to remove. Adding
+collateral (`toMargin`, `credit`) never ran K1.
+
+**Planted faults.** `K1PassesOwn` (family `cover-before`): the rule before run 4.
+`PayBackCoversOwn` (family `payback`): `payBack` covers the sender's own position too.
+`K1CoversOwn` is gone (it was candidate B as a fault; B is the rule).
+
+**The walker again** (`tests/k2.rs`, `the_walkers_own_position`; the band is still 5% here):
+Mallory is the only borrower, a long of 10,000,000 quote at her line, no lend level anywhere.
+She sells to the band's edge in each block, blocks 600 s apart, nobody else trades. Then a
+keeper covers what is left and the pool is traded back to the price outside (by her when
+nobody else trades). All figures in quote atoms.
+
+| rules | blocks | her own covers | keeper's covers after | pool's price when she stopped | worst unpaid | K6 booked | walker, nobody else trades | walker, with an arbitrageur | pool |
+|---|---|---|---|---|---|---|---|---|---|
+| B planted off (run 3's rules) | 3 | 0 | 6 | 89.0% | 0 | 0 | -27,466 | -1,207,973 | +24,697 |
+| the rules (A and B) | 3 | 4 | 0 | 82.9% | 0 | 0 | -20,773 | -896,833 | +20,773 |
+| B planted off | 6 | 0 | 27 | 80.8% | 582,122 | 582,276 | +665,484 | -4,207,136 | -671,939 |
+| the rules | 6 | 10 | 3 | 70.1% | 0 | 0 | -43,345 | -3,606,927 | +42,665 |
+| B planted off | 10 | 0 | 17 | 70.9% | 1,674,537 | 1,674,538 | +2,146,052 | -6,026,767 | -2,152,409 |
+| the rules | 10 | 18 | 21 | 58.6% | 179,653 | 179,755 | +170,178 | -8,005,017 | -171,312 |
+
+Read: B closes the walk of 3 and of 6 blocks and cuts the 10-block one to a ninth; it does
+not close it. With B the pool's price ends LOWER (58.6% against 70.9% after 10 blocks): her
+own covers sell her collateral into the pool with no band. What is left after 10 blocks is
+the walk of K1 (3), which the band's width decides (piece (ii)).
+
+**The blind route again** (`the_weakest_is_the_takers_own_and_out_of_reach`: Mallory, the
+weakest, outside her line and reaching no lend level, sells 21,000,000 base).
+
+| rules | K1 covers first | sold | stopped | unpaid after the sale | K6 booked | Mallory, nobody else trades | with an arbitrageur |
+|---|---|---|---|---|---|---|---|
+| K2 alone (K2a and B planted off) | 0 | 21,000,000 | 0 | 1,384,106 | 1,364,259 | +2,245,570 | -427,109 |
+| A alone (B planted off) | 0 | 491,887 | 2 | 0 | 0 | -4,419 | -6,487 |
+| B alone (K2a planted off) | 1 | 190,680 | 2 | 0 | 0 | -1,154 | -3,071 |
+| the rules (A and B) | 1 | 190,680 | 2 | 0 | 0 | -1,154 | -3,071 |
+
+On this route A adds nothing to B (the same run to the atom, asserted): her own sale covers
+her one step, she is inside and reaches the bid again, and K2's first sentence ends the sale
+there. A still closes what B does not: a weakest that is still outside after K1's two steps.
+
+**Vectors that changed, and why** (4 of 151; the rest are byte-equal):
+
+| vector | what changed | why |
+|---|---|---|
+| `cover-before-take` | bob's own take of 1,000 base now has `covers` 2 (was 0), with its events 13, 3, 10 and transfers; the steps after it follow | the rule itself |
+| `cover-before-k2` | bob's own sale from SPOT now has `covers` 1 and K2 ends it at the bid (was: no cover, K2a ended it); alice's buy after it covers nobody (was 1) | the rule; K2a is no longer shown by this vector (one step puts bob inside); K2a stays held by `tests/k2.rs` |
+| `loss-pot-then-reserve` | the script: carol (not bob) sells to the band's edge for six blocks, on a market whose band is set to 5% in the vector's config; K6 books 32,616,859 | the old script built its loss on "bob's own sales never cover him", which is no longer so; the new one builds it on the walk K1 (3) describes, and names the band so that the default's change (ii) does not move it |
+| `payback-outside-and-band` | the note only | it gave "K1 passes over the sender's own position" as the reason; the reason is now rule 15's own |
+
+**The streams** (`streams_of_takers`, 60 seeds of 40 steps here; the 300-seed run is for
+another machine: `K2_SEEDS=300`). They do not separate A alone from A and B, as in run 3.
+
+| rules | borrows and payBacks in the stream | streams with something unpaid | worst | K6 booked | takes of a lendable level that left the weakest outside |
+|---|---|---|---|---|---|
+| the rules (A and B) | no | 1 of 60 | 68,935 | 0 | 0 |
+| B planted off (A alone) | no | 1 | 68,935 | 0 | 0 |
+| K2a and B planted off | no | 4 | 2,079,356 | 0 | 8 |
+| K2, K2a and B planted off | no | 48 | 7,853,479 | 15,949,359 | 91 |
+| the rules (A and B) | yes | 1 | 8,873 | 0 | 0 |
+| B planted off (A alone) | yes | 1 | 8,875 | 0 | 0 |
+| K2a and B planted off | yes | 1 | 8,875 | 0 | 1 |
+| K2, K2a and B planted off | yes | 37 | 6,265,889 | 5,730,405 | 96 |
+
+**Fault to red, piece (i).**
+
+| planted fault | what goes red |
+|---|---|
+| `K1PassesOwn` (the rule before run 4) | vectors `cover-before-take`, `cover-before-k2`; `tests/k2.rs` `the_walkers_own_position` (her own covers 4 / 10 / 18 become 0, worst unpaid 0 / 0 / 179,653 becomes 0 / 582,122 / 1,674,537: the test runs the engine both ways and pins both) and `the_weakest_is_the_takers_own_and_out_of_reach` (covers first 1 becomes 0, sold 190,680 becomes 491,887) |
+| `PayBackCoversOwn` | vector `payback-outside-and-band` (a cover step of bob comes before his own `payBack`) |

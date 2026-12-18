@@ -149,7 +149,8 @@ faults! {
     // holds it (tests/hand2.rs).
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
     K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
-    K1CoversOwn = "cover-before", "K1 does not pass over the sender's own position";
+    K1PassesOwn = "cover-before", "K1 passes over the sender's own position before a take (the rule before run 4)";
+    PayBackCoversOwn = "payback", "payBack's K1 covers the sender's own position too";
     LineAtPool = "", "M3 read at the pool as it stands instead of the reference reserves (a push inside one block moves the line)";
     DepthNotReached = "line", "depth counted from a level the position does not reach";
     CreationAtReference = "creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";

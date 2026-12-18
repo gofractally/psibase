@@ -17,6 +17,9 @@ use serde_json::{json, Value};
 const MARGIN: u32 = 1;
 const BAND: u32 = 2;
 const QUEUE: u32 = 32;
+/// The blocks of `loss-pot-then-reserve`'s fall: at the edge of a band of
+/// 5% each block, about a fifth in all.
+const FALL_BLOCKS: u32 = 6;
 /// Every part of 2a to 2d and 2f: MARGIN, BAND, BORROW, COVER, QUEUE.
 const DEBT: u32 = 47;
 /// And LEND (2e).
@@ -1603,7 +1606,7 @@ fn pay_backs() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        long(s2("payback-outside-and-band", &["15", "9b", "M3", "12"], "Rule 15 is never refused for margin, and the band applies to it. Bob buys from alice's ask and takes collateral back to his line. Carol sells a little into the pool (0.4% down; bob is inside, K1 covers nobody); a day later the average has followed the pool and bob is outside his line: one atom of collateral may not leave (`over the margin limit`). His own `payBack` of a part is accepted all the same (K1 passes over the sender's own position). With a worst price over the market's it does nothing (`nothing done`). Carol then sells into the pool to the band's edge (`stopped = 3`; bob is inside again, so K1 covers nobody); bob's `payBack` of the rest sells only what the band lets the pool take (`stopped = 3`).", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
+        long(s2("payback-outside-and-band", &["15", "9b", "M3", "12"], "Rule 15 is never refused for margin, and the band applies to it. Bob buys from alice's ask and takes collateral back to his line. Carol sells a little into the pool (0.4% down; bob is inside, K1 covers nobody); a day later the average has followed the pool and bob is outside his line: one atom of collateral may not leave (`over the margin limit`). His own `payBack` of a part is accepted all the same, and no cover of his own position comes before it (rule 15's K1 passes over the sender's own position: paying back is never preceded by a cover of one's own position). With a worst price over the market's it does nothing (`nothing done`). Carol then sells into the pool to the band's edge (`stopped = 3`; bob is inside again, so K1 covers nobody); bob's `payBack` of the rest sells only what the band lets the pool take (`stopped = 3`).", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
             .then(|v| {
                 let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
                 vec![("bob", to_spot(1, 1, n))]
@@ -1682,7 +1685,7 @@ fn covers() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        outside(s2("cover-before-take", &["K1", "9", "K3", "K5"], "K1: before a trade's own legs, at most `covers_per_action` (2) cover steps, the sender's own position passed over, the reward to the sender. Bob is far outside his line (he needs more than two steps). Dave buys 1,000,000 base: two cover steps of bob come first (`covers` 2 in the result; their events before the take's), then his own legs, on the pool the covers left. Bob's own take covers nobody. Carol's take covers two more. A resting order covers nobody. Dave's margin take with no collateral is `over the margin limit`: the two cover steps K1 made before it are undone with the refused action.", DEBT), 5_000_000, 40_000_000, 86_400)
+        outside(s2("cover-before-take", &["K1", "9", "K3", "K5"], "K1: before a trade's own legs, at most `covers_per_action` (2) cover steps, the reward to the sender; the sender's own position is covered like any other (run 4: K1 does not pass over it). Bob is far outside his line (he needs more than four steps). Dave buys 1,000,000 base: two cover steps of bob come first (`covers` 2 in the result; their events before the take's), then his own legs, on the pool the covers left. Bob's own take of 1,000 base covers his own position two steps more: the reward comes back to his SPOT row, the pot's half of the penalty does not. Carol's take covers two more. A resting order covers nobody. Dave's margin take with no collateral is `over the margin limit`: the two cover steps K1 made before it are undone with the refused action.", DEBT), 5_000_000, 40_000_000, 86_400)
             .step("dave", take(1, BUY, 1_000_000, ANY_BUY, 0))
             .step("bob", take(1, BUY, 1_000, ANY_BUY, 0))
             .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
@@ -1738,28 +1741,23 @@ fn covers() -> Vec<(String, Value)> {
         .step("alice", cover(1, 1))
         .done(),
     );
-    out.push(
-        outside(s2("loss-pot-then-reserve", &["K6", "K3", "K4", "K5", "I1'", "14"], "K6. Bob is at his line and sells base from his SPOT row into the pool to the band's edge, six blocks 600 s apart: nobody else trades, and his own trades never cover his own position (K1 passes over the sender's). The pool is about a quarter under where he borrowed and his collateral is worth less than his debt. Dave's `cover` steps sell it; in the step where it cannot pay another atom the rest of the debt is a loss (event 15): taken from the fee pot first, then from the reserve; `LOST` stays 0 (the reserve is far from its floor). Bob's shares go; the penalty of that step is capped by what collateral is left.", DEBT), 5_000_000, 2_000_000, 600)
-            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
-            .wait(600)
-            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
-            .wait(600)
-            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
-            .wait(600)
-            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
-            .wait(600)
-            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
-            .wait(600)
-            .step("bob", take(1, SELL, 100_000_000, ANY_SELL, 0))
+    out.push({
+        let mut v = outside(s2("loss-pot-then-reserve", &["K6", "K3", "K4", "K5", "I1'", "14", "K1"], "K6, on a market whose band is 5% a block (`speedPpm` 50,000 in this vector's config). Bob is at his line. Carol sells base into the pool to the band's edge, six blocks 600 s apart, and nobody trades back: K1 covers bob before each of her sales (one step, then two a sale) and does not keep up with the fall (actions-2.md K1 (3), the walk). The pool is about a fifth under where he borrowed and his collateral is worth less than his debt. Dave's `cover` steps sell what is left; in the step where it cannot pay another atom the rest of the debt is a loss (event 15): taken from the fee pot first, then from the reserve; `LOST` stays 0 (the reserve is far from its floor). Bob's shares go; the penalty of that step is capped by what collateral is left.", DEBT).defaults(&[("speedPpm", 50_000)]), 5_000_000, 2_000_000, 600);
+        // One sale to the band's edge in each block.
+        for _ in 0..FALL_BLOCKS {
+            v = v
+                .step("carol", take(1, SELL, 100_000_000, ANY_SELL, 0))
+                .wait(600);
+        }
+        v.step("dave", cover(1, 8))
             .step("dave", cover(1, 8))
             .step("dave", cover(1, 8))
-            .step("dave", cover(1, 8))
-            .done(),
-    );
+            .done()
+    });
     out.push(
         lend_build(long(
             long(
-                s2("cover-before-k2", &["K2", "K1", "9", "6L", "W", "M3"], "K2 and K2a on a build with LEND. Carol owes 9% of the pool's quote, so the pool alone holds a new long only with much collateral. Dave lends a bid of 50,000,000 base at 99. Bob is long and takes collateral back to the atom at which he is inside only by reaching that bid. Alice sells 30,000,000 base: the pool leg runs down to 99 and the legs END at the bid (K2: the weakest is inside and needs it), `stopped = 2`, the rest returned; in the same block she buys 5,000,000 back. An hour later bob is outside his line (interest, and the average has followed the pool). His own sale from SPOT covers nobody (K1 passes over the sender's own position) and ends at the bid all the same (K2a: the weakest is not inside), `stopped = 2`. Alice's buy then covers him one step first (K1, `covers` 1): he is inside again. Her sale after it covers nobody, and K2 ends her legs at the bid again.", LENDS)
+                s2("cover-before-k2", &["K2", "K1", "9", "6L", "W", "M3"], "K2 and K2a on a build with LEND. Carol owes 9% of the pool's quote, so the pool alone holds a new long only with much collateral. Dave lends a bid of 50,000,000 base at 99. Bob is long and takes collateral back to the atom at which he is inside only by reaching that bid. Alice sells 30,000,000 base: the pool leg runs down to 99 and the legs END at the bid (K2: the weakest is inside and needs it), `stopped = 2`, the rest returned; in the same block she buys 5,000,000 back. An hour later bob is outside his line (interest, and the average has followed the pool). His own sale from SPOT covers his own position one step first (run 4: K1 does not pass over the sender's own position; `covers` 1): he is inside again, reaches the bid, and K2 ends his legs there, `stopped = 2`. Alice's buy then covers nobody. Her sale after it covers nobody, and K2 ends her legs at the bid again. (K2a, which ends the legs at a lendable level while the weakest is still outside after K1, is held by the model's `tests/k2.rs`: one cover step is enough here.)", LENDS)
                     .usual()
                     .step("alice", post(1, SELL, 100_000_000, p(801)))
                     .step("dave", lend(1, BUY, 50_000_000, p(792))),

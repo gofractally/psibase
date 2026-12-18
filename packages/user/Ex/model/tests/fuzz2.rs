@@ -1156,7 +1156,9 @@ fn the_shadow_alone_sees_a_leaver_paid_short() {
 /// place of another: `SharesAfterDebt`, `InterestAfterStep`,
 /// `PayBackPenalty`, `CreationAtReference`, `ToSpotByCreation`,
 /// `LossFromOwed`, `CoverOldestFirst`, `K1Unbounded`, `K1CoversOwn`
-/// (27,000 actions each, 2026-12-18, no invariant failed). Those are
+/// (27,000 actions each, 2026-12-18, no invariant failed; `K1CoversOwn`
+/// is the rule since run 4, and its opposite `K1PassesOwn` was not put
+/// through these streams). Those are
 /// held by their vector families and by `tests/k2.rs`, not here.
 #[test]
 fn the_streams_find_each_planted_fault() {

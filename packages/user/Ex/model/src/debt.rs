@@ -567,9 +567,12 @@ impl Run {
         Ok(false)
     }
 
-    /// K1: before a trade, up to `covers_per_action` cover steps; the
-    /// sender's own position is passed over.
-    pub(crate) fn k1(&mut self, mk: u32) -> R<u32> {
+    /// K1: before a trade, up to `covers_per_action` cover steps. Run 4
+    /// (the coordinator's (i), candidate B): before an action's own TAKING
+    /// legs (`taking`) the sender's own position is covered like any other.
+    /// `payBack` (rule 15) still passes over it: paying back is never
+    /// preceded by a cover of one's own position.
+    pub(crate) fn k1(&mut self, mk: u32, taking: bool) -> R<u32> {
         if !self.m.s2.is_open(bit::COVER) {
             return Ok(0);
         }
@@ -579,8 +582,13 @@ impl Run {
             self.par(mk).covers_per_action
         };
         let mut n = 0;
-        // PLANTED (K1CoversOwn): the sender's own position is not passed over.
-        let pass_own = !self.f().has(Fault::K1CoversOwn);
+        // PLANTED (K1PassesOwn): the rule before run 4, the sender's own position
+        // passed over before a take. PLANTED (PayBackCoversOwn): `payBack` covers it too.
+        let pass_own = if taking {
+            self.f().has(Fault::K1PassesOwn)
+        } else {
+            !self.f().has(Fault::PayBackCoversOwn)
+        };
         while n < most && self.cover_one(mk, pass_own)? {
             n += 1;
         }
@@ -596,7 +604,7 @@ impl Run {
         }
         l.k1 = true;
         if !self.f().has(Fault::CoversAfterLegs) {
-            l.covers = self.k1(mk)?;
+            l.covers = self.k1(mk, true)?;
         }
         self.k2_start(mk, buy);
         Ok(true)
@@ -613,7 +621,7 @@ impl Run {
         let excess = w(base).mul(w(ry)).cmp(&w(quote).mul(w(rx)));
         if excess.is_ne() {
             if !self.f().has(Fault::CoversAfterLegs) {
-                self.k1(mk)?;
+                self.k1(mk, true)?;
             }
             // Too much base: the conversion sells it, into the bids.
             self.k2_start(mk, excess.is_lt());
@@ -1175,7 +1183,7 @@ impl Run {
         let Some(t) = (0..2).find(|t| p.ds[*t] > 0) else {
             return no("nothing owed");
         };
-        let covers = self.k1(mk)?;
+        let covers = self.k1(mk, false)?;
         let mut p = self.position_of(&who, mk);
         let c = 1 - t;
         let m = self.m.markets[&mk].clone();
