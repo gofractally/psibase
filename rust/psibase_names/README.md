@@ -11,7 +11,7 @@ through `+255`. The low byte holds the subaccount number.
 
 An arithmetic code that fits in 55 bits can be read back directly. Otherwise
 bit 63 is set and those 55 bits hold the low bits of SeaHash. Without the
-account table, hashed IDs print as `#` and 16 lowercase hex digits of the
+account table, hashed IDs print as `#` and 13 lower-case base32 characters (a-z, 2-7) of the
 tagged primary ID, with the usual subaccount suffix. This diagnostic form
 is accepted as an ID. Register a new account with the original spelling.
 The account row stores that spelling using `pack_account_name`, a lossless

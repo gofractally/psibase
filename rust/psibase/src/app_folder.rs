@@ -382,7 +382,7 @@ mod tests {
         assert!(id.is_hashed());
         app.check_account(id).unwrap();
         assert!(app.check_account(account!("another")).is_err());
-        assert!(AppManifest::parse(r##"{"account":"#866c01c5bde3a700"}"##).is_err());
+        assert!(AppManifest::parse(r##"{"account":"#im3abyw66hjya"}"##).is_err());
     }
 
     #[test]

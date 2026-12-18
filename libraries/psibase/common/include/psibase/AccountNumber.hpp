@@ -38,7 +38,7 @@ namespace psibase
       /// Construct from 64-bit value
       ///
       /// This doesn't validate the number. [str] writes a malformed
-      /// arithmetic code as # and 16 hex digits, as it does a hash.
+      /// arithmetic code as # and 13 base32 characters, as it does a hash.
       constexpr explicit AccountNumber(uint64_t value) : value(value) {}
 
       /// Construct from string (name)
@@ -64,7 +64,7 @@ namespace psibase
 
       constexpr bool isHashed() const { return (value & detail::accountHashFlag) != 0; }
 
-      /// Get a readable name or # followed by 16 lowercase hex digits of
+      /// Get a readable name or # followed by 13 lower-case base32 characters of
       /// the base ID (a hash, or a code that spells no name). A subaccount
       /// appends + and its decimal number. Only the null account is empty.
       std::string str() const { return number_to_name(value); }

@@ -2577,14 +2577,14 @@ fn a_hashed_recipient_is_the_registered_name_only() {
     assert!(hashed.is_hashed());
     assert_eq!(
         registered_name_query(hashed),
-        "query { registeredName(account: \"#b196094bd0f1eb00\") }"
+        "query { registeredName(account: \"#ldfqjjpipd2ya\") }"
     );
     assert!(names_recipient("0ff1ciai", hashed, Some("0ff1ciai")));
     // Nobody registered it, another name has it, or the number was typed.
     assert!(!names_recipient("0ff1ciai", hashed, None));
     assert!(!names_recipient("0ff1ciai", hashed, Some("another-name-1")));
     assert!(!names_recipient(
-        "#b196094bd0f1eb00",
+        "#ldfqjjpipd2ya",
         hashed,
         Some("0ff1ciai")
     ));

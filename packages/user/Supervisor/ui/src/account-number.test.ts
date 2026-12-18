@@ -4,6 +4,10 @@ import vectors from "../../../../../doc/consensus/vectors/account-names.json";
 import { accountResolver } from "../../../../shared-ui/lib/account-resolver";
 import { accountName, accountNumber, accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 
+// "#" and 13 characters of lower-case RFC 4648 base32: the number big-endian, the first character its top 4 bits.
+// (Written apart from the coder's own.)
+const base32 = (id: bigint) => "#" + Array.from({ length: 13 }, (_, i) => "abcdefghijklmnopqrstuvwxyz234567"[Number((id >> BigInt(60 - 5 * i)) & 31n)]).join("");
+
 describe("AccountNumber", () => {
     // The rows every coder reads (written by rust/psibase_names; the C++ and Python readers check the same file).
     // THE FAULT this keeps out: this coder giving another number than the node's for some class of name.
@@ -35,7 +39,7 @@ describe("AccountNumber", () => {
         ];
         for (const [name, id] of cases) {
             expect(accountNumber(name)).toBe(id);
-            const base = id >> 63n ? "#" + id.toString(16) : name;
+            const base = id >> 63n ? base32(id) : name;
             for (let sub = 0n; sub <= 255n; ++sub) {
                 const suffix = sub ? "+" + sub : "";
                 expect(accountName(id | sub)).toBe(base + suffix);
@@ -47,26 +51,26 @@ describe("AccountNumber", () => {
 
     it("keeps wire syntax out of names, rejects invalid subaccounts and malformed IDs", () => {
         for (const text of ["", "ALICE", "a--b", "-a", "a-", "a ", "猫", "a".repeat(25), "+1", "alice+0", "alice+01", "alice+256",
-            "alice+", "a+1+1", "#0000000000000000", "#8000000000000001", "#8000000000000F00", "#8000"]) {
+            "alice+", "a+1+1", "#aaaaaaaaaaaaa", "#iaaaaaaaaaaab", "#8000000000000F00", "#8000"]) {
             expect(accountNumberFromString(text)).toBe(0n);
         }
         expect(accountNumber("alice+1")).toBe(0n);
-        expect(accountNumber("#8000000000000000")).toBe(0n);
+        expect(accountNumber("#iaaaaaaaaaaaa")).toBe(0n);
         for (const bad of [-1n, 0n, 1n << 64n]) expect(accountName(bad)).toBe("");
     });
 
     it("writes a malformed ID in hex, which parses back, and refuses the hex of a spelled ID", () => {
         const cases: [bigint, string][] = [
-            [1n, "#0000000000000000+1"],
-            [256n, "#0000000000000100"],
-            [0x09178f0000000107n, "#09178f0000000100+7"],
-            [(1n << 63n) - 1n, "#7fffffffffffff00+255"],
+            [1n, "#aaaaaaaaaaaaa+1"],
+            [256n, "#aaaaaaaaaaaia"],
+            [0x09178f0000000107n, "#asf4paaaaaaia+7"],
+            [(1n << 63n) - 1n, "#h7777777777ya+255"],
         ];
         for (const [id, text] of cases) {
             expect(accountName(id)).toBe(text);
             expect(accountNumberFromString(text)).toBe(id);
         }
-        for (const text of ["#09178f0000000000", "#09178f0000000000+7", "#0b1f639e7d000000"]) expect(accountNumberFromString(text)).toBe(0n);
+        for (const text of ["#asf4paaaaaaaa", "#asf4paaaaaaaa+7", "#awh3dtz6qaaaa"]) expect(accountNumberFromString(text)).toBe(0n);
     });
 });
 

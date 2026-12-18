@@ -32,13 +32,15 @@ TEST_CASE("account text is canonical")
                      "a+256",
                      "a+999999999999999",
                      "#",
-                     "#0000000000000000",
-                     "#8000000000000001",
-                     "#FFFFFFFFFFFFFF00",
-                     "#fffffffffffffg00",
-                     "#800000000000000",
-                     "#80000000000000000",
-                     "#8000000000000000+01"})
+                     "#aaaaaaaaaaaaa",
+                     "#iaaaaaaaaaaab",
+                     "#P7777777777YA",     // upper case
+                     "#p7777777777y1",     // 1 is not in the alphabet
+                     "#q7777777777ya",     // more than 64 bits
+                     "#iaaaaaaaaaaa",      // 12 characters
+                     "#iaaaaaaaaaaaaa",    // 14 characters
+                     "#8000000000000000",  // the hex form is not read
+                     "#iaaaaaaaaaaaa+01"})
    {
       INFO(name);
       CHECK_FALSE(isAccountNumberText(name));
@@ -52,18 +54,18 @@ TEST_CASE("account text is canonical")
       std::uint64_t id;
       const char*   text;
    };
-   for (auto [id, text] : {Malformed{1, "#0000000000000000+1"},
-                           Malformed{256, "#0000000000000100"},
-                           Malformed{0x09178f0000000107ull, "#09178f0000000100+7"},
-                           Malformed{(std::uint64_t{1} << 63) - 1, "#7fffffffffffff00+255"}})
+   for (auto [id, text] : {Malformed{1, "#aaaaaaaaaaaaa+1"},
+                           Malformed{256, "#aaaaaaaaaaaia"},
+                           Malformed{0x09178f0000000107ull, "#asf4paaaaaaia+7"},
+                           Malformed{(std::uint64_t{1} << 63) - 1, "#h7777777777ya+255"}})
    {
       INFO(text);
       CHECK(AccountNumber{id}.str() == text);
       CHECK(isAccountNumberText(text));
       CHECK(AccountNumber(text).value == id);
    }
-   static_assert(AccountNumber("#09178f0000000100+7").value == 0x09178f0000000107ull);
-   for (auto text : {"#09178f0000000000", "#09178f0000000000+7", "#0300000000000000"})
+   static_assert(AccountNumber("#asf4paaaaaaia+7").value == 0x09178f0000000107ull);
+   for (auto text : {"#asf4paaaaaaaa", "#asf4paaaaaaaa+7", "#agaaaaaaaaaaa"})
    {
       INFO(text);
       CHECK_FALSE(isAccountNumberText(text));
@@ -71,7 +73,7 @@ TEST_CASE("account text is canonical")
    }
    CHECK_FALSE(isAccountNumberText(std::string_view("alice\0", 6)));
    CHECK_FALSE(isAccountName("alice+1"));
-   CHECK_FALSE(isAccountName("#8000000000000000"));
+   CHECK_FALSE(isAccountName("#iaaaaaaaaaaaa"));
    CHECK(AccountNumber::withSeparator("alice/7", "/") == "alice+7"_a);
    CHECK(AccountNumber::withSeparator("alice/07", "/").value == 0);
    CHECK(number_to_name("alice+7"_a.value, "/") == "alice/7");
@@ -118,18 +120,18 @@ TEST_CASE("account arithmetic codes match the pinned model")
    }
    // Unused arithmetic bits must be zero: such an ID has no spelling, and
    // neither has a subaccount of the null account. Both are written in hex.
-   CHECK(AccountNumber{"alice"_a.value | 0x100}.str() == "#09178f0000000100");
-   CHECK(AccountNumber{255}.str() == "#0000000000000000+255");
+   CHECK(AccountNumber{"alice"_a.value | 0x100}.str() == "#asf4paaaaaaia");
+   CHECK(AccountNumber{255}.str() == "#aaaaaaaaaaaaa+255");
 }
 
 TEST_CASE("account hash fallback round trips as tagged hex")
 {
    static_assert("0ff1ciai"_a.value == 0xb196094bd0f1eb00ull);  // 56 bits
    static_assert("abcdefghijklmnopqrstuvwx"_a.value == 0x866c01c5bde3a700ull);
-   static_assert("abcdefghijklmnopqrstuvwx+255"_a == "#866c01c5bde3a700+255"_a);
-   CHECK("abcdefghijklmnopqrstuvwx+255"_a.str() == "#866c01c5bde3a700+255");
-   CHECK(AccountNumber{UINT64_MAX}.str() == "#ffffffffffffff00+255");
-   CHECK(AccountNumber{"#8000000000000000"}.value == 0x8000000000000000ull);
+   static_assert("abcdefghijklmnopqrstuvwx+255"_a == "#im3abyw66hjya+255"_a);
+   CHECK("abcdefghijklmnopqrstuvwx+255"_a.str() == "#im3abyw66hjya+255");
+   CHECK(AccountNumber{UINT64_MAX}.str() == "#p7777777777ya+255");
+   CHECK(AccountNumber{"#iaaaaaaaaaaaa"}.value == 0x8000000000000000ull);
 
    std::string s;
    for (unsigned n = 1; n <= 24; ++n)
@@ -163,7 +165,7 @@ TEST_CASE("full base-38 names are lossless and reject malformed padding")
    CHECK(unpackAccountName(packAccountName("alice") + 1).empty());
    CHECK(unpackAccountName(0).empty());
    CHECK(packAccountName("alice+1") == 0);
-   CHECK(packAccountName("#8000000000000000") == 0);
+   CHECK(packAccountName("#iaaaaaaaaaaaa") == 0);
    for (auto name : {"a", "0", "a-0", "1234567890abcdefghijklmn", "abcdefghijklmnopqrstuvwx"})
    {
       CHECK(unpackAccountName(packAccountName(name)) == name);
@@ -200,7 +202,7 @@ TEST_CASE("method names round trip through direct codes and canonical hash liter
       REQUIRE(MethodNumber{id.str()} == id);
    }
    auto fallback = MethodNumber{"someVeryLongMethodNameThatHashes"};
-   REQUIRE(fallback.str() == "#d1a24054a986cd32");
+   REQUIRE(fallback.str() == "#ndisaksuyntjs");
    REQUIRE(MethodNumber{fallback.str()} == fallback);
    REQUIRE(MethodNumber{0}.str().empty());
 }

@@ -263,7 +263,7 @@ mod tests {
             ("abc123", 0x0c13_9484_0000_0000),
             ("spiderman", 0x2c99_8346_a400_0000),
             ("brucewayne", 0x5cd9_ac23_6552_0000),
-            ("#866c01c5bde3a700", 0x866c_01c5_bde3_a700),
+            ("#im3abyw66hjya", 0x866c_01c5_bde3_a700),
         ] {
             let account = AccountNumber::from_exact(base).unwrap();
             assert_eq!(account.value, number);
@@ -284,7 +284,7 @@ mod tests {
         let name = "abcdefghijklmnopqrstuvwx+255";
         let id = AccountNumber::from_exact(name).unwrap();
         assert!(id.is_hashed());
-        assert_eq!(id.to_string(), "#866c01c5bde3a700+255");
+        assert_eq!(id.to_string(), "#im3abyw66hjya+255");
         assert_eq!(AccountNumber::from_exact(&id.to_string()).unwrap(), id);
         assert_eq!(id.value, 0x866c_01c5_bde3_a7ff);
         assert!(AccountNumber::from_exact("a+0").is_err());

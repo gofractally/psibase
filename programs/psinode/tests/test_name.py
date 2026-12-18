@@ -17,26 +17,26 @@ class TestName(unittest.TestCase):
             ("abcdefghijk", 0xa1be8b7143eea400),
             ("0123456789abcdefghijklmn", 0xd9a27b319e8f2c00),
         ]:
-            text = base if expected < (1 << 63) else f"#{expected:016x}"
+            text = base if expected < (1 << 63) else "#" + "".join("abcdefghijklmnopqrstuvwxyz234567"[(expected >> (60 - 5 * i)) & 31] for i in range(13))
             for sub in (range(256) if base else [0]):
                 suffix = f"+{sub}" if sub else ""
                 self.assertEqual(name.account_to_number(base + suffix), expected + sub)
                 self.assertEqual(name.account_to_number(text + suffix), expected + sub)
                 self.assertEqual(name.number_to_account(expected + sub), text + suffix)
         for invalid in ("a+0", "a+256", "a+01", "a+-1", "a--b", "-a", "a-", "a" * 25,
-                        "#0000000000000000", "#8000000000000001"):
+                        "#aaaaaaaaaaaaa", "#iaaaaaaaaaaab"):
             with self.assertRaises(name.InvalidName):
                 name.account_to_number(invalid)
 
         for number, text in [
-            (1, "#0000000000000000+1"),
-            (256, "#0000000000000100"),
-            (0x09178f0000000107, "#09178f0000000100+7"),
-            ((1 << 63) - 1, "#7fffffffffffff00+255"),
+            (1, "#aaaaaaaaaaaaa+1"),
+            (256, "#aaaaaaaaaaaia"),
+            (0x09178f0000000107, "#asf4paaaaaaia+7"),
+            ((1 << 63) - 1, "#h7777777777ya+255"),
         ]:
             self.assertEqual(name.number_to_account(number), text)
             self.assertEqual(name.account_to_number(text), number)
-        for spelled in ("#09178f0000000000", "#09178f0000000000+7"):
+        for spelled in ("#asf4paaaaaaaa", "#asf4paaaaaaaa+7"):
             with self.assertRaises(name.InvalidName):
                 name.account_to_number(spelled)
 
