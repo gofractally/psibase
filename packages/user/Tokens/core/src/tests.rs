@@ -1439,6 +1439,54 @@ fn query_plus_events_is_the_next_query() {
         assert!(n >= 300, "funds {way} only {n} times: {counts:?}");
     }
 }
+/// A NAME IS STORED ONLY AS THE EXACT CODE OF ITS TEXT: a number whose
+/// text does not encode back to it is refused by `SetName` and by
+/// `CreateNamed`, nothing is written or emitted, and the token can still
+/// be named.
+#[test]
+fn a_number_that_is_no_names_code_is_not_given_as_a_name() {
+    use crate::name::TokenName;
+    let (mut l, t) = world();
+    let gold = TokenName::parse("gold").unwrap().number();
+    let stray = (1..10_000u64)
+        .map(|n| gold ^ (n << 40))
+        .filter_map(TokenName::from_number)
+        .find(|n| !n.is_code())
+        .expect("some number near a name's is no name's");
+    l.take_events();
+    let last = l.config().last_token;
+    assert_eq!(
+        l.push(
+            ALICE,
+            &Action::SetName {
+                token: t,
+                name: stray
+            }
+        ),
+        Err(Error::BadName)
+    );
+    assert_eq!(
+        l.push(
+            ALICE,
+            &Action::CreateNamed {
+                precision: 2,
+                max_issued: 100,
+                flags: 0,
+                may_proxy: 0,
+                name: stray
+            }
+        ),
+        Err(Error::BadName)
+    );
+    assert_eq!((l.name(t), l.named(ALICE, &stray)), (None, None));
+    assert_eq!(l.config().last_token, last, "no token was made");
+    assert!(l.take_events().is_empty());
+    // Still to be named, with a name's code.
+    let name = TokenName::parse("gold").unwrap();
+    l.push(ALICE, &Action::SetName { token: t, name }).unwrap();
+    assert_eq!(l.name(t), Some(name));
+}
+
 #[test]
 fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     use crate::actions::SweepItem;

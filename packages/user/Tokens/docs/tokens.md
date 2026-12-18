@@ -160,14 +160,13 @@ little-endian in PSSZ, 8 bytes big-endian in a key, its text in JSON and GraphQL
 `TokenName::from_exact(text)` gives a text's code or nothing; `.text()` gives the text back,
 or nothing for a number that is no name's code.
 
-**What the service checks, and why so little.** `setName` and `createNamed` take the number
-and refuse only 0 ("not a token name"). They do not check that the number is the code of a
-text. The reason is the service's memory: the coder's tables are about 3 KB of data, the
-action service's data is limited by a test (`footprint::DATA`, 23,000 bytes,
-`service/src/tests.rs:2385`), and the tables do not fit under it. So whoever sends a name
-makes it from text with `TokenName::from_exact` (the wallet's plugin does, and refuses in
-plain words what is no name), and whoever shows a name shows `TokenName::text`. A token
-named with a number that is no name's code is shown as an unnamed token is.
+**What the service checks.** `setName` and `createNamed` take the number and refuse 0 and
+every number that is not the exact code of a text ("not a token name"): the number is
+decoded with the coder and must encode back to itself. So no stored name is without its
+text, and no two stored numbers read as one text. Whoever sends a name makes it from text
+with `TokenName::from_exact` (the wallet's plugin does, and refuses in plain words what is
+no name), and whoever shows a name shows `TokenName::text`. (The coder's tables are about
+3 KB of the action service's data; the service's data is not limited.)
 
 **How a token is called: one rule.** Everywhere a token is shown, typed or parsed:
 
@@ -175,7 +174,7 @@ named with a number that is no name's code is shown as an unnamed token is.
 |---|---|---|
 | Its name's text equals its issuer's account name | the name alone | `psi` (the token `psi` of the account `psi`) |
 | Named otherwise | `issuer.name` | `mybank.usd-savings`, `alice.psi` |
-| Not named, or named with a number that is no name's code | `issuer.#number` | `alice.#7` |
+| Not named | `issuer.#number` | `alice.#7` |
 
 So a short name is held by owning the account of that name. The rule is one function in each
 place that needs it: `psibase::services::token_types::label(issuer, name, id)` for any
@@ -1925,7 +1924,7 @@ it from the start.
 
 | Condition | Words |
 |---|---|
-| `name` is the number 0 | "not a token name" |
+| `name` is the number 0, or a number that is no name's code | "not a token name" |
 | The sender has given this name before (to a token it has, or to one since cancelled and swept) | "the issuer has used this name before" |
 
 The name is checked to be free before anything is written. As in `setName`, the service
@@ -2732,15 +2731,14 @@ is its issuer's account name (the token `psi` of the account `psi` is `psi`); un
 `issuer.#number`. An issuer groups its tokens with a hyphen inside the name (`btc-main`,
 `usd-savings`). Never proxied.
 
-**The service checks only that the number is not 0.** The coder's tables are not in the
-action service, whose memory is limited (see [Token](#21-token)). A number that is the code
-of no text is kept as given, can be named no other way afterwards, and is shown by every
-reader as an unnamed token. Whoever sends this action makes the number from text with the
-coder (`TokenName::from_exact`), which gives only exact codes.
+**The number must be a name's exact code.** 0, and a number whose text does not encode
+back to it, are refused ("not a token name") and nothing is stored (see [Token](#21-token)).
+Whoever sends this action makes the number from text with the coder
+(`TokenName::from_exact`), which gives only exact codes.
 
 **Who may call.** The token's issuer, at any time after creation.
 **Emits.** `NameSet` (token, name), public.
-**Refused when.** "not a token name" (the number 0); "token not found"; "this token is
+**Refused when.** "not a token name" (the number 0, or a number that is no name's code); "token not found"; "this token is
 cancelled"; "only the token's owner may do this"; "the token is named already"; "the issuer
 has used this name before" (for one of its tokens, also one since cancelled and swept).
 
@@ -7898,7 +7896,7 @@ Used by: `setName`, `createNamed`, `getNamed`; a member of `IssuerName` and of t
 
 | Part | Type | Meaning |
 |---|---|---|
-| `value` | u64 | The code of the name's text. 0 is no name, and the service refuses it ("not a token name") |
+| `value` | u64 | The code of the name's text. 0 is no name; the service refuses it and every number that is no text's exact code ("not a token name") |
 
 | Form | What it is |
 |---|---|
@@ -11145,7 +11143,7 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:341`.
 | "an escrow cannot acknowledge a transfer" | The wait flag with `to` an escrow or retired | `transfer` |
 | "no such escrow terms" | Terms that cannot be offered, or are not the row's or the offer's | `setOffer`, `setOrder`, `transfer` |
 | "no such state" | `state` above 2 | `setState` |
-| "not a token name" | The name's number is 0. (Nothing else is checked: a number that is no text's code is taken) | `setName`, `createNamed` |
+| "not a token name" | The name's number is 0, or is not the exact code of a text (it does not encode back to itself) | `setName`, `createNamed` |
 | "the issuer has used this name before" | The issuer has given this name to another of its tokens, which it may since have cancelled and swept: a name is never given again | `setName`, `createNamed` |
 | "the token is named already" | A second `setName` | `setName` |
 

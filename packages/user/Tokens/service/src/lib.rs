@@ -454,7 +454,8 @@ pub mod service {
     ///
     /// Emits: the events of `createWith`, then `NameSet` (public).
     ///
-    /// Refused: as `createWith`; "not a token name"; "the issuer has used
+    /// Refused: as `createWith`; "not a token name" (the number 0, or a
+    /// number that is no name's code); "the issuer has used
     /// this name before" (a name is given once: also the name of a token
     /// that was cancelled and swept is not given again).
     #[action]
@@ -1324,20 +1325,20 @@ pub mod service {
     /// where it is the issuer's account name (`psi.psi` is `psi`); until
     /// its issuer names it, `issuer.#number`.
     ///
-    /// THIS SERVICE CHECKS ONLY THAT THE NUMBER IS NOT 0: the coder's
-    /// tables are not in it (its memory is limited). A number that is
-    /// the code of no text is kept as given, can be named no other way
-    /// afterwards, and is shown by every reader as an unnamed token.
-    /// Whoever sends this action makes the number from text with the
-    /// coder, which gives only exact codes: `from_exact` of the SDK's
-    /// `psibase::services::token_types::TokenName`, the type of this
-    /// argument (inside this package the rules' own type of the same
-    /// name, `tokens_core::name::TokenName`, makes the same number with
-    /// its `parse`).
+    /// THE NUMBER MUST BE THE EXACT CODE OF A NAME'S TEXT: 0, and a
+    /// number whose text does not encode back to it, are refused, so no
+    /// stored name is without its text and no two stored numbers read
+    /// as one text. Whoever sends this action makes the number from text
+    /// with the coder, which gives only exact codes: `from_exact` of the
+    /// SDK's `psibase::services::token_types::TokenName`, the type of
+    /// this argument (inside this package the rules' own type of the
+    /// same name, `tokens_core::name::TokenName`, makes the same number
+    /// with its `parse`).
     ///
     /// Emits: `NameSet` (public).
     ///
-    /// Refused: "not a token name" (the number 0); "token not found";
+    /// Refused: "not a token name" (the number 0, or a number that is no
+    /// name's code); "token not found";
     /// "this token is cancelled"; "only the token's owner may do this";
     /// "the token is named already"; "the issuer has used this name
     /// before" (a name is given once: also the name of a token that was

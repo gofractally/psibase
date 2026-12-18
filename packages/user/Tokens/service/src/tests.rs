@@ -2477,16 +2477,11 @@ mod footprint {
     /// Places in the code that can grow the memory (`memory.grow`). To
     /// become 0: then the module cannot grow, by construction.
     pub const GROW_SITES: usize = 1;
-    /// Bytes of data, which is copied into memory at every start (22,513
-    /// on arm64 and 22,635 on x86 when the limit was set).
-    ///
-    /// THE WASM'S SIZE IS NOT LIMITED (the owner, 2026-12-06: "size guard
-    /// can be removed for .wasm size"): code may grow, memory may not. The
-    /// test still prints the bytes of code and of the whole module, so
-    /// that the numbers stay in sight. (They were limited to 220,000 and
-    /// 244,000 until issuer overrides and cancelling took the code to
-    /// 248,774 and the module to 272,721.)
-    pub const DATA: usize = 23_000;
+    // THE BYTES OF DATA ARE NOT LIMITED (the owner removed the limit of
+    // 23,000 bytes, 2026-12-18), NOR IS THE WASM'S SIZE (the owner,
+    // 2026-12-06: "size guard can be removed for .wasm size"). The test
+    // prints the bytes of data, of code and of the whole module, so that
+    // the numbers stay in sight.
 }
 
 /// The wasm of this service as it is installed on the chain: the bytes that
@@ -2589,11 +2584,6 @@ fn the_action_service_uses_no_more_memory_than_it_did(
         grow_sites <= footprint::GROW_SITES,
         "{grow_sites} places in the service can grow its memory; there were {}",
         footprint::GROW_SITES
-    );
-    assert!(
-        data <= footprint::DATA,
-        "the service's data is {data} bytes; the limit is {}",
-        footprint::DATA
     );
     Ok(())
 }
@@ -4134,17 +4124,26 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     assert_eq!(gold, stray + 1, "a refused creation makes no token");
     assert_eq!(a.getNamed(alice, name("usd-savings")).get()?, Some(gold));
 
-    // A NUMBER THAT IS NO NAME'S CODE is kept as it is given (the service
-    // checks only that it is not 0) and is shown as an unnamed token is.
+    // A NUMBER THAT IS NO NAME'S CODE IS REFUSED ON CHAIN, by `setName`
+    // and by `createNamed` (which then makes no token): nothing is stored
+    // for it, and the token can still be named.
     let odd = (1..10_000u64)
         .map(|n| name("gold").value ^ (n << 40))
         .map(TokenName::new)
         .find(|n| n.text().is_none())
         .expect("some number near a name's is no name's");
-    set(alice, stray, odd).get()?;
-    assert_eq!(a.getName(stray).get()?.map(|n| n.name), Some(odd));
-    assert_eq!(a.getNamed(alice, odd).get()?, Some(stray));
-    refused(set(alice, stray, name("silver")), "named already");
+    refused(set(alice, stray, odd), "not a token name");
+    assert!(born(alice, odd)
+        .trace
+        .error_text()
+        .is_some_and(|e| e.contains("not a token name")));
+    assert_eq!(a.getName(stray).get()?, None);
+    assert_eq!(a.getNamed(alice, odd).get()?, None);
+    assert_eq!(
+        born(alice, name("after-odd")).get()?,
+        gold + 1,
+        "a refused name makes no token"
+    );
 
     let named = |issuer: AccountNumber, text: &str| crate::IssuerName {
         issuer,
@@ -4208,7 +4207,7 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
             line(Some("open-psi"), "alice.open-psi"),
             // Named as its issuer's account: the name alone.
             line(Some("alice"), "alice"),
-            // A number that is no name's code: as an unnamed token.
+            // Refused a number that is no name's code: still unnamed.
             line(None, &format!("alice.#{stray}")),
             line(Some("usd-savings"), "alice.usd-savings"),
         ]

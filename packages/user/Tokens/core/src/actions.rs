@@ -363,7 +363,9 @@ pub fn execute<L: Ledger>(
             may_proxy,
             name,
         } => {
-            // (Before anything is written: the name must be free.)
+            // (Before anything is written: the number must be a name's
+            // code, and the name must be free.)
+            require(name.is_code(), Error::BadName)?;
             require(l.named(sender, name).is_none(), Error::NameTaken)?;
             let id = create(l, sender, *precision, *max_issued, *flags, *may_proxy)?;
             l.set_name(id, sender, name);
@@ -473,7 +475,7 @@ struct Slot {
 
 /// The slot at an index `Work::slot` gave. (The one place the rows are
 /// indexed: each place that can stop the service has a record in its
-/// data, which is limited: `footprint` in the service's tests.)
+/// data.)
 fn slot_at(rows: &mut [Slot], i: usize) -> &mut Slot {
     &mut rows[i]
 }
@@ -1639,6 +1641,9 @@ fn set_name<L: Ledger>(
     token: Tid,
     name: &TokenName,
 ) -> Result<Option<Tid>> {
+    // A NAME IS THE EXACT CODE OF ITS TEXT: a number that is no name's
+    // code is refused here, on chain, before anything is read.
+    require(name.is_code(), Error::BadName)?;
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(l.name(token).is_none(), Error::Named)?;

@@ -155,7 +155,7 @@ four tests of the view (`a_view_*`).
   `the_disk_a_transfer_uses_is_what_it_was` (bytes written by waits / accepted /
   deposited under an offer / settled / row to row / emptied),
   `the_declared_layout_of_an_address_row_is_this_services`,
-  `the_action_service_uses_no_more_memory_than_it_did` (the memory guard: pages, grow sites, data bytes; the wasm's size is printed, not limited).
+  `the_action_service_uses_no_more_memory_than_it_did` (the memory guard: pages, grow sites; the data bytes and the wasm's size are printed, not limited).
 
 ### 3. Billing on a chain: `packages/system/VirtualServer/service/src/tests/`
 

@@ -321,8 +321,8 @@ impl Holder {
 /// Declares `Error` and the message of each. The messages are stored end
 /// to end as one text with one byte of length each, and not as a table
 /// of strings (which is an address and a length for each message more):
-/// they are in the service's data, which is limited (`footprint` in the
-/// service's tests).
+/// they are in the service's data, which is copied into memory at every
+/// start.
 macro_rules! errors {
     ($($variant:ident => $message:literal,)*) => {
         /// Why an action was refused. The chain aborts the transaction with the
