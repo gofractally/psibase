@@ -28,7 +28,9 @@ Ipfs = "0.29.0"
 # A transfer that is to be provable is emitted through `merkle`.
 Merkle = "0.29.0"
 Permissions = "0.29.0"
-# `sites` holds the token icons (`/icon/<token>`); no page of the site.
+# The `terms` service reads an issuer's own terms text from the issuer's
+# site in `sites` (terms/src/lib.rs); nothing else of the package uses it
+# (a token's icon is a handle into Files, `Ipfs` above).
 Sites = "0.29.0"
 Transact = "0.29.0"
 

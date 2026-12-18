@@ -119,8 +119,8 @@ export const Get = ({
         return () => window.removeEventListener("hashchange", arrive);
     }, []);
 
-    const symbol = overview?.symbol ?? "";
-    const of = (amount: string) => `${amount} ${symbol}`.trim();
+    const tokenLabel = overview?.token_label ?? "";
+    const of = (amount: string) => `${amount} ${tokenLabel}`.trim();
 
     const frame = (children: ReactNode, sub?: string) => (
         <Card id="get" anchor={GET_ID} title="Get resources" sub={sub}>
@@ -183,7 +183,7 @@ export const Get = ({
             } else {
                 setFilled(
                     room > had
-                        ? `Nothing was added. Your fuel is ${of(written(room - had, decimalsOf(before.capacity_text)))} short of full, and nothing was moved into it: that is the answer when your balance of ${symbol || "the billing token"} has nothing to buy fuel with.`
+                        ? `Nothing was added. Your fuel is ${of(written(room - had, decimalsOf(before.capacity_text)))} short of full, and nothing was moved into it: that is the answer when your balance of ${tokenLabel || "the billing token"} has nothing to buy fuel with.`
                         : "Nothing was added: your fuel is already full.",
                 );
             }
@@ -221,7 +221,7 @@ export const Get = ({
         typed === null || typed.trim() === ""
             ? null
             : typedLevel === null
-              ? `An amount of ${symbol || "the billing token"} with at most ${decimals} decimals.`
+              ? `An amount of ${tokenLabel || "the billing token"} with at most ${decimals} decimals.`
               : typedLevel === 0n
                 ? "A top-up level is more than nothing."
                 : typedLevel < least
@@ -239,7 +239,7 @@ export const Get = ({
                 <h3 className="text-muted-foreground text-xs font-medium">Your fuel</h3>
                 <p className="text-2xl leading-tight font-semibold tabular-nums" data-testid="fuel-balance">
                     {fuel.balance_text}
-                    {symbol && <span className="text-muted-foreground ml-1 text-xs font-normal">{symbol}</span>}
+                    {tokenLabel && <span className="text-muted-foreground ml-1 text-xs font-normal">{tokenLabel}</span>}
                 </p>
                 <div
                     className="bg-muted h-2 overflow-hidden rounded-full"
@@ -257,7 +257,7 @@ export const Get = ({
                     {waits ? `. ${of(fuel.credit_text)} is credit with the network; ${of(fuel.waiting_text)} is bought and waits to be taken into it` : ""}.
                 </p>
                 <p className="rs-prose text-muted-foreground text-xs" data-testid="fuel-what">
-                    Fuel is {symbol || "the billing token"} the network holds for you
+                    Fuel is {tokenLabel || "the billing token"} the network holds for you
                     {overview ? `. The prices now: ${overview.cpu_text} of CPU time, ${overview.net_text} of network use, and ${overview.spot_text} for disk beyond what you hold reserved` : ""}.
                 </p>
             </div>
@@ -277,7 +277,7 @@ export const Get = ({
                     )}
                 </p>
                 <p className="rs-prose text-muted-foreground text-xs" data-testid="fill-unknown">
-                    Fuel is {symbol || "the billing token"}: what leaves your balance is what your fuel grows by. This page is not told your balance (the wallet
+                    Fuel is {tokenLabel || "the billing token"}: what leaves your balance is what your fuel grows by. This page is not told your balance (the wallet
                     shows it), nor what the transaction that carries the fill will be charged: neither is reported before it is applied.
                 </p>
                 <Button type="button" variant={missing > 0n ? "default" : "outline"} disabled={busy !== null} onClick={() => void fill()} data-testid="fill">
@@ -376,7 +376,7 @@ export const Get = ({
                             aria-invalid={typedProblem ? true : undefined}
                             data-testid="level"
                         />
-                        {symbol && <span className="text-muted-foreground text-sm">{symbol}</span>}
+                        {tokenLabel && <span className="text-muted-foreground text-sm">{tokenLabel}</span>}
                         <Button type="submit" variant="outline" disabled={typed === null || typed.trim() === "" || typedProblem !== null} data-testid="level-keep">
                             Set
                         </Button>

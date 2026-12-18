@@ -1445,37 +1445,41 @@ pub struct Candle {
 /// (`vserver.<account>.<KIND_FUEL>`): what the account has prepaid for
 /// resources. The token service knows nothing of fuel: this is a kind in
 /// this service's own range like any other trustee's.
-pub const KIND_FUEL: u8 = crate::services::tokens::KIND_FIRST_FREE + 15;
+pub const KIND_FUEL: crate::services::tokens::Kind = crate::services::tokens::Kind::own(15);
 
 /// The escrow kind, of this service's own, of a named reserve of fuel
 /// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
 /// ([`KIND_FUEL`]), a reserve is not kept when it is empty: there is one
 /// per credential, and an emptied one leaves no row behind.
-pub const KIND_RESERVE: u8 = crate::services::tokens::KIND_FIRST_FREE + 16;
+pub const KIND_RESERVE: crate::services::tokens::Kind = crate::services::tokens::Kind::own(16);
 
 /// The escrow type, of this service's own, in which it holds the fees it has
 /// collected for the fee receiver (`vserver.<fee_receiver>.<KIND_FEES>`). The
 /// receiver withdraws from it to its own balance when it likes.
-pub const KIND_FEES: u8 = crate::services::tokens::KIND_FIRST_FREE + 17;
+pub const KIND_FEES: crate::services::tokens::Kind = crate::services::tokens::Kind::own(17);
 
 /// The escrow type, of this service's own, in which it holds the half of
 /// an inviter's commission that is paid in tokens the inviter can spend,
 /// where the inviter's balance would not take the payment at once
 /// (`vserver.<inviter>.<KIND_COMMISSION>`). Only this service pays in; the
 /// inviter withdraws, any part, when it likes.
-pub const KIND_COMMISSION: u8 = crate::services::tokens::KIND_FIRST_FREE + 18;
+pub const KIND_COMMISSION: crate::services::tokens::Kind = crate::services::tokens::Kind::own(18);
 
-/// The tag of the named reserve `sub_account`: the 32 hex digits of the
-/// first 16 bytes of the sha-256 of the name.
-pub fn res_sub_tag(sub_account: &str) -> String {
+/// The tag of the named reserve `sub_account`: the first 8 bytes of the
+/// sha-256 of the name, as a little-endian number; 1 where that is 0 (the
+/// token service reads 0 as "no tag").
+///
+/// A reserve is one of ONE ACCOUNT'S, so two names need differ only among
+/// that account's own reserves, and only the account (or a service it
+/// lets act for it) names them. Two of an account's names give one tag
+/// with odds of 1 in 2^64 for a pair: among a million reserves of one
+/// account, about 3 in 100 million that any two meet. Two names that did
+/// meet would be one reserve of that account, and nobody else's.
+pub fn res_sub_tag(sub_account: &str) -> crate::services::tokens::Tag {
     let hash = crate::sha256(sub_account.as_bytes());
-    let mut tag = [0u8; 16];
-    tag.copy_from_slice(&hash[..16]);
-    // The token service reads an all-zero tag as "no tag".
-    if tag == [0u8; 16] {
-        tag[15] = 1;
-    }
-    tag.iter().map(|b| format!("{b:02x}")).collect()
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&hash[..8]);
+    crate::services::tokens::Tag(u64::from_le_bytes(first).max(1))
 }
 
 /// Where an account's fuel is: `vserver.<account>.fuel`, or its named
@@ -1514,4 +1518,40 @@ pub fn commission_address(inviter: crate::AccountNumber) -> crate::services::tok
 #[test]
 fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
+}
+
+#[cfg(test)]
+mod reserve_tag_tests {
+    use super::*;
+    use crate::services::tokens::{Kind, Tag};
+
+    #[test]
+    fn a_reserves_tag_is_made_from_its_name_and_no_two_of_these_names_share_one() {
+        // The same name, the same tag; never "no tag".
+        assert_eq!(res_sub_tag("games"), res_sub_tag("games"));
+        assert!(!res_sub_tag("games").is_none() && !res_sub_tag("").is_none());
+        // The first 8 bytes of the name's sha-256, little-endian.
+        let hash = crate::sha256(b"games");
+        let first: [u8; 8] = hash[..8].try_into().unwrap();
+        assert_eq!(res_sub_tag("games"), Tag(u64::from_le_bytes(first)));
+        // The names in use: a credential's number in decimal digits (the
+        // credentials service names one reserve for each), and words.
+        let mut seen = std::collections::BTreeSet::new();
+        for id in 0..100_000u32 {
+            assert!(seen.insert(res_sub_tag(&id.to_string())), "{id}");
+        }
+        for name in ["games", "other", "Games", "games ", "g", "savings", "rent"] {
+            assert!(seen.insert(res_sub_tag(name)), "{name}");
+        }
+        // The address: this service holds it for the account, under the
+        // reserve's kind and that tag; the main fuel has no tag.
+        let alice: crate::AccountNumber = "alice".parse().unwrap();
+        let games = fuel_address(alice, Some("games"));
+        assert_eq!(
+            (games.trustee, games.beneficiary, games.kind, games.tag),
+            (SERVICE, alice, KIND_RESERVE, res_sub_tag("games"))
+        );
+        assert_eq!(fuel_address(alice, None).tag, Tag::NONE);
+        assert_ne!(games, fuel_address(alice, Some("other")));
+    }
 }

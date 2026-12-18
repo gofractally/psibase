@@ -14,7 +14,6 @@
 // request from the address and decides for itself what to show.
 import { getSupervisor, siblingUrl } from "/common/common-lib.js";
 
-const SYMBOL = "psi";
 const COFFEE = { price: "1.25", name: "a coffee" };
 const CRATE = { price: "25.00", name: "a crate of coffee" };
 const ASKED = { each: "2.00", total: "10.00", days: 30 };
@@ -51,7 +50,8 @@ const show = (id, shown) => ($(id).hidden = !shown);
 
 let user;
 let token;
-let unit = SYMBOL.toUpperCase();
+/** What the token is called: the wallet's word for it (`label`). */
+let unit = "";
 
 /** Asks the wallet what this store may take, and shows the buttons for it. */
 const showStanding = async () => {
@@ -129,12 +129,15 @@ const start = async () => {
         return;
     }
     $("who").textContent = `Signed in as ${user}`;
-    token = await wallet("queries", "findToken", [SYMBOL]);
+    // The token this store is paid in, by its number: the file store.sh
+    // put in this site.
+    const paidIn = await fetch("/token.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    token = paidIn ? await wallet("queries", "token", [paidIn.token]) : null;
     if (!token) {
-        note(`This network has no ${unit} token to pay with.`, true);
+        note("This store names no token of this network to pay with.", true);
         return;
     }
-    unit = token.symbol ? token.symbol.toUpperCase() : `Token #${token.id}`;
+    unit = token.label;
     for (const el of document.querySelectorAll(".unit")) el.textContent = unit;
     readReturn();
 

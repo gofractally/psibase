@@ -14,23 +14,39 @@
 use crate::ledger::Addr;
 use crate::name::TokenName;
 use crate::wire::{Reader, Writer};
-use crate::{Account, Amount, Hash, State, Tid};
+use crate::{Account, Amount, Handle, State, Tid};
 
 pub use event_wire::{Audience, Kind};
 
+/// An event of the token service, as the rules make it: one variant
+/// for each, in the order of their numbers. Each says who may read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     // History, public
+    /// A TOKEN WAS CREATED (`create`, `createWith`, `createNamed`). It is
+    /// followed by `Accepted` for its issuer. A page that lists tokens
+    /// adds this one.
     /// `flags`: the settings the token was created with.
     TokenCreated {
+        /// The new token's number.
         token: Tid,
+        /// Its decimal places, 0 to 8.
         precision: u8,
+        /// The most that may ever be issued, in the smallest unit.
         max_issued: Amount,
+        /// The account that created it: its issuer, for good.
         issuer: Account,
+        /// The `token_flag` bits it starts with.
         flags: u8,
     },
+    /// THE TOKEN'S SETTINGS CHANGED (`setTokenConf`): the issuer gave a
+    /// right up. A page that shows what the issuer may do replaces the
+    /// settings it holds.
     TokenFlagsSet {
+        /// The number of the token whose settings changed.
         token: Tid,
+        /// The whole settings byte from now on (`token_flag` bits), not
+        /// the bit that changed.
         flags: u8,
     },
     // History, to the accounts of the two addresses
@@ -41,7 +57,7 @@ pub enum Event {
     /// retired address.
     ///
     /// `to` is where the funds are now: for a transfer that waits, the
-    /// temporary escrow `{sender, receiver, PENDING, tag}`, not the
+    /// temporary escrow `{sender, receiver, WAITING, tag}`, not the
     /// receiver's balance. That address is what links the two events of
     /// one waiting transfer: it is `to` of the event that sent it and
     /// `from` of the event that ends it.
@@ -51,15 +67,32 @@ pub enum Event {
     /// hold the row knows what it is; 0 for an own balance (whose arrival
     /// bits are its account's alone) and for unissued and retired.
     Transferred {
+        /// The token that moved.
         token: Tid,
+        /// The address the funds left. Kind 2 (unissued): a mint.
         from: Addr,
+        /// The terms of the row at `from` where it is an escrow; 0 for an
+        /// own balance, for unissued, and in an issuer's own account of a
+        /// movement (`flags` 128).
         from_terms: u8,
+        /// The address the funds are at now. Kind 1: the transfer waits,
+        /// and this is its temporary escrow. Kind 3 (retired): a burn.
         to: Addr,
+        /// The terms of the row at `to` where it is an escrow (for a row
+        /// this transfer opened: the terms it opened with); 0 for an own
+        /// balance and for retired.
         to_terms: u8,
+        /// How much moved, in the token's smallest unit. Never a balance.
         amount: Amount,
-        /// The transfer's `flag` bits, as it was sent.
+        /// The transfer's `flag` bits, as it was sent: 1 prove, 2 wait.
+        /// 128 (`flag::BY_ISSUER`) alone: not a movement this service
+        /// made but the issuer's own account of one (`issuerEvent`); a
+        /// view shows it in history and changes no amount for it.
         flags: u8,
+        /// The sender's text for people, at most 80 bytes; may be empty.
         memo: String,
+        /// The sender's bytes for programs: empty, or at most 256 bytes
+        /// of pjson.
         data: Vec<u8>,
         /// The account whose act it was: a party of `from`, or the
         /// token's issuer acting by its right (which is how a holder
@@ -67,45 +100,73 @@ pub enum Event {
         by: Account,
     },
     // UI, public
+    /// THE TOKEN'S SUPPLY TOTALS ARE THESE NOW: after a mint, a burn, or a
+    /// sweep that removed rows holding funds. It follows the
+    /// `Transferred` (or the `Swept` events) of the same action. In
+    /// circulation: `issued - retired`.
     Supply {
+        /// The number of the token whose supply totals these are.
         token: Tid,
+        /// Everything ever minted (less what sweeping removed), in the
+        /// smallest unit: the new total, not the change.
         issued: Amount,
+        /// Everything ever burned: the new total.
         retired: Amount,
     },
+    /// THE TOKEN'S ICON IS THIS FILE NOW (`setIcon`): its first icon, or
+    /// another in place of the one it had. Emitted only where the handle
+    /// changed. A page asks for the image through its own host, by the
+    /// handle (`/proxy/ipfs/ipfs/<the handle as text>`).
     IconSet {
+        /// The number of the token that got the icon.
         token: Tid,
-        hash: Hash,
+        /// The handle of the image file in the content store: 36 bytes
+        /// (`crate::Handle`).
+        handle: Handle,
     },
+    /// THE TOKEN HAS NO ICON NOW (`removeIcon`). (Sweeping a cancelled
+    /// token's record removes its icon too, and says `TokenRemoved`.)
     IconRemoved {
+        /// The number of the token that has no icon now.
         token: Tid,
     },
     /// What `trustee` offers for a kind of escrow in a token; `None`: the
     /// offer is withdrawn.
     OfferSet {
+        /// The account that offers to keep funds for others.
         trustee: Account,
+        /// The number of the token the offer is in.
         token: Tid,
+        /// The address type the offer is for: 0, or 16 to 255.
         kind: u8,
+        /// The `terms` bits an escrow of that kind opens with from now
+        /// on. Escrows already open keep theirs.
         terms: Option<u8>,
     },
     // UI, to the account
+    /// WHAT HAPPENS TO OTHERS' DEPOSITS INTO THE ACCOUNT'S OWN BALANCE
+    /// from now on (`setState`). Emitted only where it changed.
     StateSet {
+        /// The account whose balance it is; the event's only reader.
         account: Account,
+        /// The number of the token the setting is for (an account has one
+        /// setting per token).
         token: Tid,
+        /// Ask (they wait), accept (they land) or reject (refused).
         state: State,
-    },
-    // UI, public
-    /// The symbol on a token, as an account number; 0: it has none now.
-    SymbolSet {
-        token: Tid,
-        symbol: Account,
     },
     // UI, to the account and the token's issuer
     /// What the token's issuer has recorded for `account`, in advance of
     /// its accepting the token: 0 nothing, 1 approved, 2 rejected.
     HolderSet {
+        /// The number of the token whose issuer made the record.
         token: Tid,
+        /// The account the record is about.
         account: Account,
+        /// The token's issuer, which is told too; 0 where the token's
+        /// record is gone (a sweep), and then only `account` is told.
         issuer: Account,
+        /// The record from now on: 0 nothing, 1 approved, 2 rejected.
         holder: u8,
     },
     // UI, to the accounts of the address
@@ -115,19 +176,30 @@ pub enum Event {
     /// `terms` are the row's terms (0 for an own balance): the row may
     /// have been opened by this very act, so a reader may not have it.
     OrdersSet {
+        /// The number of the token the address is in.
         token: Tid,
+        /// The address whose row changed (or was opened, empty, by its
+        /// trustee's `setOrder`).
         addr: Addr,
+        /// The row's `terms` bits; 0 for an own balance.
         terms: u8,
+        /// The row's whole `orders` byte from now on: 1 the trustee's
+        /// standing order, 2 the beneficiary's, 4 frozen.
         orders: u8,
     },
-    // History, to the account, and to the token's issuer if it sees all
+    // To the account, and to the token's issuer if it sees all. (Not
+    // history: the acceptance is in the account's balance row.)
     /// `account` accepted `token`: it agreed to its issuer's terms, and
     /// holds a balance of it from now on. `issuer`: the token's issuer
     /// where the event is also for it (a token whose issuer sees all, or
     /// the issuer's own acceptance by creating the token); else 0.
     Accepted {
+        /// The number of the token that was accepted.
         token: Tid,
+        /// The account that accepted: its own balance row exists from
+        /// now on, empty, with deposits by others set to wait.
         account: Account,
+        /// The token's issuer where the event is for it too; else 0.
         issuer: Account,
     },
     // History, public
@@ -135,33 +207,48 @@ pub enum Event {
     /// routes to its issuer's service from now on, and those it may
     /// still come to route.
     ProxiesSet {
+        /// The number of the token whose routing changed.
         token: Tid,
+        /// The whole `proxy` byte asked now: 1 transfer and burn, 2
+        /// accept, 4 set-up, 8 read.
         proxies: u8,
+        /// The groups that may still come to be asked; 0: never again.
         may_proxy: u8,
     },
     /// The token's issuance is cancelled, for good: nothing of it moves
     /// again, and from `deadline` (seconds) anyone may sweep its rows.
     Cancelled {
+        /// The number of the token whose issuance is cancelled.
         token: Tid,
+        /// Seconds since 1970: until then only the issuer sweeps. It is
+        /// the token record's `cancelled` from now on.
         deadline: u32,
     },
     // UI, to the accounts of the address
     /// The row at `addr` of a cancelled token was removed, with whatever
     /// it held.
     Swept {
+        /// The number of the cancelled token the row was of.
         token: Tid,
+        /// The address whose row is gone. A view removes the row and
+        /// what it held from its sums.
         addr: Addr,
     },
     // UI, public
     /// The record of a cancelled token was removed: there is no such
     /// token any more.
     TokenRemoved {
+        /// The number that is no token any more (and never will be
+        /// again). A view drops the token and everything of it.
         token: Tid,
     },
     // UI, public
     /// The token's issuer named it: its name from now on, for good.
     NameSet {
+        /// The number of the token that was named.
         token: Tid,
+        /// The name; with the issuer (known from the token) the token
+        /// is called `issuer.name` (`crate::name::label`).
         name: TokenName,
     },
     // History, public
@@ -170,26 +257,37 @@ pub enum Event {
     /// a later day. Cumulative: a day's own figures are the difference
     /// from the event before.
     DayClosed {
+        /// The number of the token whose totals these are.
         token: Tid,
+        /// The day that closed, in days since 1 January 1970.
         day: u16,
+        /// Movements that changed the funds' beneficiary, to that close.
         transfers: u64,
+        /// The sum of their amounts, in the smallest unit.
         volume: u128,
+        /// Movements that kept the beneficiary and changed the trustee.
         moves: u64,
+        /// The sum of their amounts.
         moved: u128,
+        /// Accounts whose own balance was not zero at that close.
         holders: u32,
         /// What had been issued and what had been retired by then.
         issued: Amount,
+        /// Everything ever burned, at that close: the total, not the
+        /// day's own.
         retired: Amount,
     },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
 pub const EVENT_COUNT: u8 = 18;
-/// The numbers of the events that are history; the rest are UI.
-pub const HISTORY: [u8; 7] = [0, 1, 2, 11, 12, 13, 17];
+/// The numbers of the events that are history; the rest are UI. (An
+/// acceptance, 11, is not: that an account accepted a token is in its
+/// balance row, and the event tells the pages.)
+pub const HISTORY: [u8; 6] = [0, 1, 2, 12, 13, 17];
 
 fn put_addr(w: &mut Writer, a: &Addr) {
-    w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
+    w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u64(a.tag);
 }
 
 fn get_addr(r: &mut Reader) -> Option<Addr> {
@@ -197,7 +295,7 @@ fn get_addr(r: &mut Reader) -> Option<Addr> {
         trustee: r.u64()?,
         beneficiary: r.u64()?,
         kind: r.u8()?,
-        tag: r.u128()?,
+        tag: r.u64()?,
     })
 }
 
@@ -214,7 +312,7 @@ impl Event {
             Event::IconRemoved { .. } => 5,
             Event::OfferSet { .. } => 6,
             Event::StateSet { .. } => 7,
-            Event::SymbolSet { .. } => 8,
+            // (8 is not used.)
             Event::HolderSet { .. } => 9,
             Event::OrdersSet { .. } => 10,
             Event::Accepted { .. } => 11,
@@ -227,6 +325,8 @@ impl Event {
         }
     }
 
+    /// Which kind of event this is: one stored in the history, or one
+    /// only sent to open pages (UI).
     pub fn kind(&self) -> Kind {
         if HISTORY.contains(&self.index()) {
             Kind::History
@@ -285,8 +385,9 @@ impl Event {
             } => {
                 w.u32(*token).u64(*issued).u64(*retired);
             }
-            Event::IconSet { token, hash } => {
-                w.u32(*token).hash(hash);
+            Event::IconSet { token, handle } => {
+                w.u32(*token);
+                crate::wire::put_handle(&mut w, handle);
             }
             Event::IconRemoved { token } => {
                 w.u32(*token);
@@ -309,9 +410,6 @@ impl Event {
                 state,
             } => {
                 w.u64(*account).u32(*token).u8(*state as u8);
-            }
-            Event::SymbolSet { token, symbol } => {
-                w.u32(*token).u64(*symbol);
             }
             Event::HolderSet {
                 token,
@@ -356,8 +454,7 @@ impl Event {
                 w.u32(*token);
             }
             Event::NameSet { token, name } => {
-                let (group, name) = name.numbers();
-                w.u32(*token).u128(group).u64(name);
+                w.u32(*token).u64(name.number());
             }
             Event::DayClosed {
                 token,
@@ -418,7 +515,7 @@ impl Event {
             },
             4 => Event::IconSet {
                 token: r.u32()?,
-                hash: r.hash()?,
+                handle: crate::wire::handle(&mut r)?,
             },
             5 => Event::IconRemoved { token: r.u32()? },
             6 => Event::OfferSet {
@@ -435,10 +532,6 @@ impl Event {
                 account: r.u64()?,
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
-            },
-            8 => Event::SymbolSet {
-                token: r.u32()?,
-                symbol: r.u64()?,
             },
             9 => Event::HolderSet {
                 token: r.u32()?,
@@ -473,7 +566,7 @@ impl Event {
             15 => Event::TokenRemoved { token: r.u32()? },
             16 => Event::NameSet {
                 token: r.u32()?,
-                name: TokenName::from_numbers(r.u128()?, r.u64()?)?,
+                name: TokenName::from_number(r.u64()?)?,
             },
             17 => Event::DayClosed {
                 token: r.u32()?,

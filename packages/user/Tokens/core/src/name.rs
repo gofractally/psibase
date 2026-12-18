@@ -1,109 +1,135 @@
 //! A TOKEN'S NAME, given by its issuer, and the one rule for how a token
 //! is called.
 //!
-//! An issuer names a token it issued with a `name` (1 to 6 of `A-Z` and
-//! `0-9`, a letter first) and, if it wants, a `group` (1 to 12 of `a-z`
-//! and `0-9`, a letter first): a qualifier of the issuer's own choosing,
-//! which is how one issuer holds the same name twice (a bridge puts the
-//! network a token came from there). The pair is unique for the issuer.
-//! A name is given once and never changed.
+//! A token is `issuer.name`. The name is ONE 64-bit number: the code of a
+//! text of at most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first
+//! (`psio::compress_name::name_to_number`, the coder of identifier
+//! names). An issuer groups its tokens with a hyphen inside the name:
+//! `bridge-a.btc-main`, `mybank.usd-savings`. A name is given once, by
+//! the issuer, is unique for the issuer, and is never changed.
 //!
-//! A token is called `issuer.group.name`, `issuer.name` with no group,
-//! and `issuer.#number` while its issuer has not named it. A symbol the
-//! chain registered for the token is shown in its place, with the
-//! issuer's name of it one press away.
+//! THE CODE OF A NAME IS NOT AN ACCOUNT'S NUMBER: an account's name has
+//! at most 10 characters and another coder (`psibase::AccountNumber`), so
+//! the same text is two different numbers. Where a token's name is
+//! compared with an account's, the TEXTS are compared.
+//!
+//! HOW A TOKEN IS CALLED ([`label`]): a token whose name is its issuer's
+//! account name is called by that name alone (`psi.psi` is `psi`), so a
+//! short name is held by owning the account of that name; any other
+//! named token is `issuer.name`; and a token its issuer has not named is
+//! `issuer.#number`.
+//!
+//! THE CHAIN KEEPS THE NUMBER AS IT IS GIVEN and checks only that it is
+//! not 0: the coder's tables (3 KB) are not in the action service, whose
+//! memory is limited. Whoever makes a name from text makes it with the
+//! coder, which gives a name's exact code or nothing; and whoever shows
+//! one shows its text, which is nothing for a number that is no name's
+//! code: such a token is called as an unnamed one.
+//!
+//! TWO TYPES ARE CALLED `TokenName`, with one coder and one number. THIS
+//! crate's [`TokenName`] (`tokens_core::name::TokenName`) is the rules'
+//! and the wallet's, inside the Tokens package: made from text with
+//! [`TokenName::parse`], shown with [`TokenName::text`]. The SDK's
+//! `psibase::services::token_types::TokenName` is what an action, a row
+//! and a query carry, and what every other service has: made from text
+//! with its `from_exact`, shown with its `text`. Neither is the other;
+//! what passes between them is the number.
 
-/// The longest name and the longest group, in characters.
-pub const MAX_NAME: usize = 6;
-pub const MAX_GROUP: usize = 12;
+/// The longest name, in characters.
+pub const MAX_NAME: usize = 18;
 
-/// A name and its group, as fixed bytes padded with zeros (no heap: the
-/// rules hold it by value).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TokenName {
-    pub group: [u8; MAX_GROUP],
-    pub name: [u8; MAX_NAME],
-}
-
-fn fill<const N: usize>(text: &str, letter: fn(u8) -> bool, may_be_empty: bool) -> Option<[u8; N]> {
-    let bytes = text.as_bytes();
-    if bytes.len() > N || (bytes.is_empty() && !may_be_empty) {
-        return None;
-    }
-    if let Some(first) = bytes.first() {
-        if !letter(*first) || !bytes.iter().all(|b| letter(*b) || b.is_ascii_digit()) {
-            return None;
-        }
-    }
-    let mut out = [0u8; N];
-    for (to, from) in out.iter_mut().zip(bytes) {
-        *to = *from;
-    }
-    Some(out)
-}
-
-fn text(bytes: &[u8]) -> &str {
-    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-    // (Only ASCII is ever stored.)
-    core::str::from_utf8(&bytes[..end]).unwrap_or("")
-}
+/// A token's name: the code of its text. Never 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TokenName(u64);
 
 impl TokenName {
-    /// `None`: not a name an issuer may give.
-    pub fn parse(group: &str, name: &str) -> Option<TokenName> {
-        Some(TokenName {
-            group: fill(group, |b| b.is_ascii_lowercase(), true)?,
-            name: fill(name, |b| b.is_ascii_uppercase(), false)?,
-        })
+    /// The name a text is. `None`: not a name (empty, longer than 18
+    /// characters, a character other than `a`-`z`, `0`-`9`, `-`, a digit
+    /// or a hyphen first, two hyphens in a row, or a text of 12 to 18
+    /// characters whose code does not fit 64 bits).
+    pub fn parse(text: &str) -> Option<TokenName> {
+        TokenName::from_number(psio::compress_name::name_to_number(text))
     }
-    /// As two numbers (the group, the name), for an event's bytes; a
-    /// name is never 0, so `(0, 0)` is free to mean none.
-    pub fn numbers(&self) -> (u128, u64) {
-        let (mut g, mut n) = ([0u8; 16], [0u8; 8]);
-        for (to, from) in g.iter_mut().zip(&self.group) {
-            *to = *from;
+    /// A name from its number, as an action or a row carries it. `None`:
+    /// 0, which is no name. (Whether the number is a text's code is not
+    /// asked here: [`TokenName::text`].)
+    pub const fn from_number(number: u64) -> Option<TokenName> {
+        if number == 0 {
+            None
+        } else {
+            Some(TokenName(number))
         }
-        for (to, from) in n.iter_mut().zip(&self.name) {
-            *to = *from;
-        }
-        (u128::from_le_bytes(g), u64::from_le_bytes(n))
     }
-    /// `None`: not the numbers of a name.
-    pub fn from_numbers(group: u128, name: u64) -> Option<TokenName> {
-        let (g, n) = (group.to_le_bytes(), name.to_le_bytes());
-        if g[MAX_GROUP..].iter().any(|b| *b != 0) || n[MAX_NAME..].iter().any(|b| *b != 0) {
-            return None;
-        }
-        let made = TokenName::parse(text(&g[..MAX_GROUP]), text(&n[..MAX_NAME]))?;
-        // (Nothing after the first zero.)
-        (made.numbers() == (group, name)).then_some(made)
+    /// The name's number: what is stored and sent.
+    pub const fn number(&self) -> u64 {
+        self.0
     }
-    pub fn group(&self) -> &str {
-        text(&self.group)
-    }
-    pub fn name(&self) -> &str {
-        text(&self.name)
+    /// The name's text. `None`: the number is the code of no name (the
+    /// text it decodes to does not encode back to it).
+    pub fn text(&self) -> Option<String> {
+        let text = psio::compress_name::number_to_name(self.0);
+        (psio::compress_name::name_to_number(&text) == self.0).then_some(text)
     }
 }
 
-/// THE ISSUER'S NAME OF A TOKEN, whole: `bridge.open.PSI`, `alice.GOLD`,
-/// or `alice.#7` for a token its issuer has not named.
-pub fn issuer_name(issuer: &str, name: Option<&TokenName>, id: u32) -> String {
-    match name {
-        Some(n) if n.group().is_empty() => format!("{issuer}.{}", n.name()),
-        Some(n) => format!("{issuer}.{}.{}", n.group(), n.name()),
+/// HOW A TOKEN IS CALLED, everywhere one is shown or typed: `issuer`
+/// alone where the token's name is its issuer's account name
+/// (`psi.psi` is `psi`); `issuer.name` for any other name; and
+/// `issuer.#number` for a token its issuer has not named (or named with
+/// a number that is no name's code).
+pub fn label(issuer: &str, name: Option<&TokenName>, id: u32) -> String {
+    match name.and_then(TokenName::text) {
+        Some(name) if name == issuer => name,
+        Some(name) => format!("{issuer}.{name}"),
         None => format!("{issuer}.#{id}"),
     }
 }
 
-/// HOW A TOKEN IS CALLED: the symbol registered for it on this chain, in
-/// capitals, or else its issuer's name of it. (Where the symbol is
-/// shown, the issuer's name is shown beside it on request.)
-pub fn label(symbol: &str, issuer: &str, name: Option<&TokenName>, id: u32) -> String {
-    if symbol.is_empty() {
-        issuer_name(issuer, name, id)
-    } else {
-        symbol.to_ascii_uppercase()
+/// What a person typed to name a token ([`typed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// By its number: "7", "#7", "alice.#7".
+    Number(u32),
+    /// By its issuer's name of it: "alice.gold" is (`alice`, gold); one
+    /// word, "psi", is the token of that name issued by the account of
+    /// that name, (`psi`, psi).
+    Named { issuer: String, name: TokenName },
+}
+
+/// The token a text names, by the rule of [`label`] read backwards.
+/// `None`: the text has none of the forms (the number 0 is no token). The
+/// issuer is not checked to be an account's name here: the reader of the
+/// answer looks the token up, and finds none for an issuer that is none.
+pub fn typed(text: &str) -> Option<Typed> {
+    let text = text.trim();
+    let number = |digits: &str| -> Option<Typed> {
+        // (`parse` alone would take a sign; ten digits hold any u32.)
+        if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        match digits.parse::<u32>() {
+            Ok(id) if id != 0 => Some(Typed::Number(id)),
+            _ => None,
+        }
+    };
+    if let Some(digits) = text.strip_prefix('#') {
+        return number(digits);
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return number(text);
+    }
+    match text.rsplit_once('.') {
+        // ("alice.#7": a token its issuer has not named.)
+        Some((_, last)) if last.starts_with('#') => number(&last[1..]),
+        Some((issuer, name)) if !issuer.is_empty() => Some(Typed::Named {
+            issuer: issuer.to_string(),
+            name: TokenName::parse(name)?,
+        }),
+        Some(_) => None,
+        None => Some(Typed::Named {
+            issuer: text.to_string(),
+            name: TokenName::parse(text)?,
+        }),
     }
 }
 
@@ -113,48 +139,123 @@ mod tests {
 
     #[test]
     fn what_an_issuer_may_call_a_token() {
-        for (group, name, ok) in [
-            ("", "PSI", true),
-            ("open", "PSI", true),
-            ("closed", "PSI", true),
-            ("net2", "A1", true),
-            ("abcdefghijkl", "ABCDEF", true),
-            ("", "", false),
-            ("", "ABCDEFG", false),
-            ("abcdefghijklm", "PSI", false),
-            ("", "psi", false),
-            ("", "1PSI", false),
-            ("Open", "PSI", false),
-            ("1open", "PSI", false),
-            ("open.x", "PSI", false),
-            ("open-x", "PSI", false),
-            ("", "P.I", false),
-            ("", "P I", false),
+        for (text, ok) in [
+            ("psi", true),
+            ("btc-main", true),
+            ("usd-savings", true),
+            ("a1", true),
+            ("a", true),
+            ("abcdefghijk", true),
+            ("", false),
+            ("PSI", false),
+            ("Psi", false),
+            ("1psi", false),
+            ("-psi", false),
+            ("p--si", false),
+            ("p.si", false),
+            ("p si", false),
+            ("p_si", false),
+            // More than 18 characters.
+            ("abcdefghijklmnopqrs", false),
         ] {
-            assert_eq!(
-                TokenName::parse(group, name).is_some(),
-                ok,
-                "{group:?} {name:?}"
-            );
+            assert_eq!(TokenName::parse(text).is_some(), ok, "{text:?}");
+            if ok {
+                // A name is its text, exactly, and its number is not 0.
+                let name = TokenName::parse(text).unwrap();
+                assert_ne!(name.number(), 0);
+                assert_eq!(name.text().as_deref(), Some(text));
+                assert_eq!(TokenName::from_number(name.number()), Some(name));
+            }
         }
-        let n = TokenName::parse("open", "PSI").unwrap();
-        assert_eq!((n.group(), n.name()), ("open", "PSI"));
-        let (g, m) = n.numbers();
-        assert_eq!(TokenName::from_numbers(g, m), Some(n));
-        assert_eq!(TokenName::from_numbers(0, 0), None);
-        assert_eq!(TokenName::from_numbers(g | 1 << 100, m), None);
-        assert_eq!(TokenName::from_numbers(g, m | 0x41 << 40), None);
+        // The coder is psio's, for identifier names: a name's number is the
+        // one every language gives it.
+        assert_eq!(
+            TokenName::parse("alice").unwrap().number(),
+            psio::compress_name::name_to_number("alice")
+        );
+        // 0 is no name.
+        assert_eq!(TokenName::from_number(0), None);
+    }
+
+    /// A number that is the code of no name has no text: found by taking
+    /// numbers near a name's and keeping one that does not encode back.
+    #[test]
+    fn a_number_that_is_no_names_code_has_no_text() {
+        let gold = TokenName::parse("gold").unwrap().number();
+        let stray = (1..10_000u64)
+            .map(|n| gold ^ (n << 40))
+            .find(|n| {
+                let text = psio::compress_name::number_to_name(*n);
+                psio::compress_name::name_to_number(&text) != *n
+            })
+            .expect("some number near a name's is no name's");
+        let stray = TokenName::from_number(stray).unwrap();
+        assert_eq!(stray.text(), None);
+        // It is called as an unnamed token is.
+        assert_eq!(label("alice", Some(&stray), 7), "alice.#7");
     }
 
     #[test]
     fn how_a_token_is_called() {
-        let open = TokenName::parse("open", "PSI").unwrap();
-        let plain = TokenName::parse("", "GOLD").unwrap();
-        assert_eq!(issuer_name("bridge", Some(&open), 4), "bridge.open.PSI");
-        assert_eq!(issuer_name("alice", Some(&plain), 5), "alice.GOLD");
-        assert_eq!(issuer_name("alice", None, 7), "alice.#7");
-        assert_eq!(label("", "bridge", Some(&open), 4), "bridge.open.PSI");
-        assert_eq!(label("psi", "bridge", Some(&open), 4), "PSI");
-        assert_eq!(label("", "alice", None, 7), "alice.#7");
+        let name = |text: &str| TokenName::parse(text).unwrap();
+        // Named as its issuer's account: the bare name.
+        assert_eq!(label("psi", Some(&name("psi")), 1), "psi");
+        // Any other name: the issuer first.
+        assert_eq!(
+            label("bridge-a", Some(&name("btc-main")), 4),
+            "bridge-a.btc-main"
+        );
+        assert_eq!(
+            label("mybank", Some(&name("usd-savings")), 5),
+            "mybank.usd-savings"
+        );
+        assert_eq!(label("alice", Some(&name("psi")), 6), "alice.psi");
+        // Not named: its number.
+        assert_eq!(label("alice", None, 7), "alice.#7");
+        // An issuer whose account is a sub-account is no token's name.
+        assert_eq!(label("psi+1", Some(&name("psi")), 8), "psi+1.psi");
+    }
+
+    #[test]
+    fn what_a_person_types_for_a_token_is_what_it_is_called() {
+        let named = |issuer: &str, name: &str| {
+            Some(Typed::Named {
+                issuer: issuer.to_string(),
+                name: TokenName::parse(name).unwrap(),
+            })
+        };
+        assert_eq!(typed("7"), Some(Typed::Number(7)));
+        assert_eq!(typed(" #12 "), Some(Typed::Number(12)));
+        assert_eq!(typed("alice.#7"), Some(Typed::Number(7)));
+        assert_eq!(typed("4294967295"), Some(Typed::Number(u32::MAX)));
+        // One word: the token of that name issued by the account of that name.
+        assert_eq!(typed("psi"), named("psi", "psi"));
+        assert_eq!(typed("mybank.usd-savings"), named("mybank", "usd-savings"));
+        assert_eq!(typed("bridge-a.btc-main"), named("bridge-a", "btc-main"));
+        // Every label is read back as the token it is the label of.
+        for (issuer, name) in [("psi", "psi"), ("alice", "psi"), ("bridge-a", "btc-main")] {
+            let text = label(issuer, Some(&TokenName::parse(name).unwrap()), 3);
+            assert_eq!(typed(&text), named(issuer, name), "{text}");
+        }
+        assert_eq!(typed(&label("alice", None, 9)), Some(Typed::Number(9)));
+        for bad in [
+            "",
+            "0",
+            "#0",
+            "#",
+            "alice.#0",
+            "4294967296",
+            "99999999999",
+            "+1",
+            "-1",
+            "PSI",
+            "alice.GOLD",
+            "alice.",
+            ".gold",
+            "not a name",
+            "alice.go ld",
+        ] {
+            assert_eq!(typed(bad), None, "{bad:?}");
+        }
     }
 }

@@ -106,7 +106,7 @@ try {
     // The counterparty accepts the first token (which opens its balance of it), is sent 100.5 of it and
     // 100 of the other (which waits for it: it has no balance of that one), and sends 7.5 back, which
     // waits for the account (it has not said that it accepts its own token from others).
-    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
+    const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
     const send = (from, to, t, amount, memo) => act(from, "transfer", { token_id: t.id, from: own(from), to: own(to), amount, memo, data: "", flags: 0, terms: 0 });
     push([act(OTHER, "setState", { token_id: tokens[0].id, state: 1 })], false);
     push([send(USER, OTHER, tokens[0], String(1005000), "funding"), send(USER, OTHER, tokens[1], units(tokens[1], 100), "waits for them")], true);

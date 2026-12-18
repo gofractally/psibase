@@ -3,7 +3,7 @@
 # node (psinode-rs) with the development set of apps, which has the
 # terminal page (`cli`) and every app that has a terminal view; sign-up by
 # the development provider; billing on as the boot leaves it (a new account
-# is given fuel, and 100 PSI that wait for it).
+# is given fuel, and 100 psi that wait for it).
 #
 #   demo-chain.sh <build-dir> <port> <chain-dir>
 #

@@ -488,7 +488,7 @@ fn the_estimate_is_the_charge(chain: Chain) -> Result<(), psibase::Error> {
     setup(&chain);
     let reply: serde_json::Value = chain.graphql(
         Wrapper::SERVICE,
-        "query { storageCost { base divisor cap } rowCost(keyLen: 20, valueLen: 5000) small: rowCost(keyLen: 20, valueLen: 21) billingToken { id precision symbol } diskCost(bytes: 5156) }",
+        "query { storageCost { base divisor cap } rowCost(keyLen: 20, valueLen: 5000) small: rowCost(keyLen: 20, valueLen: 21) billingToken { id precision label } diskCost(bytes: 5156) }",
     )?;
     let data = &reply["data"];
     assert_eq!(data["storageCost"]["base"], 12, "{reply}");
@@ -497,6 +497,12 @@ fn the_estimate_is_the_charge(chain: Chain) -> Result<(), psibase::Error> {
     assert_eq!(data["rowCost"], 5156);
     assert_eq!(data["small"], 59);
     assert_eq!(data["billingToken"]["precision"], 4);
+    // What the token is called is its issuer's name of it; the issuer
+    // of this chain's token gave it none.
+    assert_eq!(
+        data["billingToken"]["label"],
+        format!("{}.#{}", super::helpers::ISSUER, data["billingToken"]["id"])
+    );
     let quoted: u64 = data["diskCost"]
         .as_str()
         .unwrap()

@@ -69,7 +69,7 @@ WWW = os.environ.get('CLPSI_WWW', APPS + '/www')
 ENV = dict(os.environ, CLPSI_PASSPHRASE_STORE='file', CLPSI_NO_BROWSER='1')
 
 DEV = ['--dev', 'www=' + WWW]
-for app in ['tokens', 'symbol', 'profiles', 'contacts', 'ipfs', 'vserver', 'exchange', 'shop', 'future']:
+for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'vserver', 'exchange', 'shop', 'future']:
     if os.path.exists('%s/%s/cli/cli.wasm' % (APPS, app)):
         DEV += ['--dev', '%s=%s/%s' % (app, APPS, app)]
 for app in ['gamma', 'alpha', 'beta']:

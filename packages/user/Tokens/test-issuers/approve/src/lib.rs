@@ -1,6 +1,6 @@
 //! EXAMPLE ISSUER: an issuer that approves who may hold its token.
 //!
-//! Its tokens proxy `accept` (`PROXY_ACCEPT`): when an account for which
+//! Its tokens proxy `accept` (`Proxies::ACCEPT`): when an account for which
 //! nothing was recorded in advance asks to hold one, the token service
 //! calls `onAccept` here. The handler answers from this service's own
 //! list: an account on it gets "continue" (the token service then opens
@@ -106,11 +106,11 @@ pub mod service {
         let token = tokens.createWith(
             Precision::new(4).unwrap(),
             Quantity::new(1_000_000_0000),
-            tokens::TOKEN_ISSUER_SEES_ALL,
-            tokens::PROXY_ACCEPT,
+            tokens::TokenSettings::ISSUER_SEES_ALL,
+            tokens::Proxies::ACCEPT,
         );
         tokens.mint(token, Quantity::new(1_000_0000), "".into());
-        tokens.setProxies(token, tokens::PROXY_ACCEPT);
+        tokens.setProxies(token, tokens::Proxies::ACCEPT);
         TokenTable::read_write()
             .put(&Token { token, rule })
             .unwrap();

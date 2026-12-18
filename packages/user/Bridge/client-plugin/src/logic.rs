@@ -51,12 +51,11 @@ fn memo_of(text: &str) -> Memo {
 
 /// `{bridge, user, 16}`: what the bridge holds for an account.
 pub fn deposit(user: AccountNumber) -> Address {
-    Address {
-        trustee: AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"),
-        beneficiary: user,
-        kind: KIND_DEPOSIT,
-        tag: String::new(),
-    }
+    Address::held(
+        AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"),
+        user,
+        KIND_DEPOSIT,
+    )
 }
 
 /// `bridge.open(token)`: once for a token of this chain, before its first deposit.
@@ -73,8 +72,8 @@ pub fn into_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
         Quantity::new(units),
         memo_of(memo::TO_SEND),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     ))
 }
 
@@ -107,8 +106,8 @@ pub fn out_of_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
         Quantity::new(units),
         memo_of(memo::RECEIVED),
         vec![],
-        0,
-        0,
+        psibase::services::tokens::TransferFlags::NONE,
+        psibase::services::tokens::Terms::NONE,
     ))
 }
 
@@ -308,6 +307,27 @@ pub fn refuse_send(s: &Sending) -> Option<String> {
         return None;
     };
     Some(refusal.message())
+}
+
+/// WHAT A WORD IN THE BRIDGE'S OWN ADDRESS NAMES. The page about a token is
+/// at the issuer's address, `https://bridge.<network>/token/<name or
+/// number>/terms`, where a name is the name THIS issuer gave the token: the
+/// wallet's link to the terms of `bridge.alpha-psi` ends in
+/// `/token/alpha-psi/terms`. So one word that is a name is first read as
+/// that token of the bridge's: `Some("bridge.alpha-psi")`. `None` for
+/// what is not one word of a name's letters (a number, `#7`, a label
+/// with its issuer such as `alice.gold`): that is read as the wallet
+/// reads what a person types, and so is a word under which the bridge
+/// has no token (the wallet reads `psi` as the token `psi` of the
+/// account `psi`).
+pub fn named_by_bridge(word: &str) -> Option<String> {
+    let word = word.trim();
+    let mut letters = word.bytes();
+    let first = letters.next()?;
+    let a_name = first.is_ascii_lowercase()
+        && word.len() <= 18
+        && letters.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    a_name.then(|| format!("{BRIDGE}.{word}"))
 }
 
 pub fn hex(bytes: &[u8]) -> String {

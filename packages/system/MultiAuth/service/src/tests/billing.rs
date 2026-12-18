@@ -25,8 +25,8 @@ fn pay(chain: &Chain, token: TID, from: AccountNumber, to: Address, amount: u64)
             amount.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         )
         .get()
         .unwrap();
@@ -59,9 +59,13 @@ fn billing_on(chain: &Chain) -> TID {
         .mint(token, Quantity::from(supply), "".into())
         .get()
         .unwrap();
-    for setting in [0u8, 1, 2] {
+    for setting in [
+        tokens::TokenSettings::UNRECALLABLE,
+        tokens::TokenSettings::UNFREEZABLE,
+        tokens::TokenSettings::UNCANCELLABLE,
+    ] {
         Tokens::push_from(chain, ISSUER)
-            .setTokenConf(token, setting, true)
+            .setTokenConf(token, setting)
             .get()
             .unwrap();
     }

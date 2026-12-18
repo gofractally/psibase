@@ -215,6 +215,34 @@ namespace psibase::site_files
       return out;
    }
 
+   std::optional<Handle> handleFromString(std::string_view text) noexcept
+   {
+      static constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+      if (text.size() != 59 || text[0] != 'b')
+         return std::nullopt;
+      Handle      out{};
+      unsigned    acc = 0, bits = 0;
+      std::size_t at = 0;
+      for (char c : text.substr(1))
+      {
+         const auto digit = alphabet.find(c);
+         if (digit == std::string_view::npos)
+            return std::nullopt;
+         acc = (acc << 5) | static_cast<unsigned>(digit);
+         bits += 5;
+         if (bits >= 8)
+         {
+            bits -= 8;
+            out[at++] = static_cast<std::uint8_t>(acc >> bits);
+            acc &= (1u << bits) - 1;
+         }
+      }
+      // 58 characters carry 290 bits: the last 2 must be zero.
+      if (acc != 0 || at != out.size() || !cidOf(out))
+         return std::nullopt;
+      return out;
+   }
+
    std::string cidToString(const Cid& cid)
    {
       static constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyz234567";

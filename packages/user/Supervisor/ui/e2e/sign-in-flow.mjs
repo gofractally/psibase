@@ -5,7 +5,7 @@
 // a page (#login, #approve). With signin-lib.mjs beside it: the visitor, the
 // steps and the way through a sign-up are the library's.
 //
-//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem APP=symbol \
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem APP=profiles \
 //   node sign-in-flow.mjs <port> [nameA] [nameB] [nameC]
 //
 // The rules it holds the page to:

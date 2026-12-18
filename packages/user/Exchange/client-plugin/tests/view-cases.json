@@ -225,7 +225,7 @@
             "label": "Stop market"
           }
         ],
-        "link": "btc-issuer /token/btc/terms",
+        "link": "btc-issuer /token/2/terms",
         "link_text": "Read and accept BTC's terms",
         "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
         "notice": "",
@@ -247,7 +247,7 @@
         "Place an order · BTC/USD",
         "Accept BTC's terms to trade it.",
         "Read and accept BTC's terms",
-        "btc-issuer /token/btc/terms"
+        "btc-issuer /token/2/terms"
       ],
       "typed": []
     },
@@ -302,7 +302,7 @@
         ],
         "kind": "lend",
         "kinds": [],
-        "link": "usd-issuer /token/usd/terms",
+        "link": "usd-issuer /token/3/terms",
         "link_text": "USD's terms",
         "note": "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
         "notice": "",
@@ -324,7 +324,7 @@
         "Lend to a vault · BTC/USD",
         "You rejected USD's terms. A market of USD is traded only by accounts that accepted them.",
         "USD's terms",
-        "usd-issuer /token/usd/terms"
+        "usd-issuer /token/3/terms"
       ],
       "typed": []
     },
@@ -535,7 +535,7 @@
             "label": "Stop market"
           }
         ],
-        "link": "btc-issuer /token/btc/terms",
+        "link": "btc-issuer /token/2/terms",
         "link_text": "BTC's terms",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
         "notice": "The exchange cannot see whether you accepted BTC's terms.",
@@ -557,7 +557,7 @@
         "Place an order · BTC/USD",
         "The exchange cannot see whether you accepted BTC's terms.",
         "BTC's terms",
-        "btc-issuer /token/btc/terms",
+        "btc-issuer /token/2/terms",
         "Let the exchange read your balances",
         "Buy",
         "Sell",
@@ -3459,13 +3459,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3495,13 +3494,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3523,13 +3521,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3559,13 +3556,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3587,13 +3583,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3623,13 +3618,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3664,13 +3658,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3700,13 +3693,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3728,13 +3720,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3764,13 +3755,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3792,13 +3782,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3828,13 +3817,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3871,13 +3859,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3907,13 +3894,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -3935,13 +3921,12 @@
             "firm": false,
             "id": 2,
             "issuer": "btc-issuer",
-            "note": "",
+            "label": "BTC",
             "precision": 8,
             "proxied": true,
             "refused": "",
             "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-            "symbol": "BTC",
-            "terms_url": "btc-issuer /token/btc/terms"
+            "terms_url": "btc-issuer /token/2/terms"
           },
           "base_liquidity": "2",
           "base_lot": 10000,
@@ -3971,13 +3956,12 @@
             "firm": true,
             "id": 3,
             "issuer": "usd-issuer",
-            "note": "",
+            "label": "USD",
             "precision": 4,
             "proxied": false,
             "refused": "",
             "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-            "symbol": "USD",
-            "terms_url": "usd-issuer /token/usd/terms"
+            "terms_url": "usd-issuer /token/3/terms"
           },
           "quote_liquidity": "130,000",
           "quote_reserve_text": "130,000 USD",
@@ -4009,13 +3993,12 @@
       "firm": false,
       "id": 2,
       "issuer": "btc-issuer",
-      "note": "",
+      "label": "BTC",
       "precision": 8,
       "proxied": true,
       "refused": "",
       "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-      "symbol": "BTC",
-      "terms_url": "btc-issuer /token/btc/terms"
+      "terms_url": "btc-issuer /token/2/terms"
     },
     "base_liquidity": "2",
     "base_lot": 10000,
@@ -4045,13 +4028,12 @@
       "firm": true,
       "id": 3,
       "issuer": "usd-issuer",
-      "note": "",
+      "label": "USD",
       "precision": 4,
       "proxied": false,
       "refused": "",
       "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-      "symbol": "USD",
-      "terms_url": "usd-issuer /token/usd/terms"
+      "terms_url": "usd-issuer /token/3/terms"
     },
     "quote_liquidity": "130,000",
     "quote_reserve_text": "130,000 USD",
@@ -4077,9 +4059,9 @@
     "2 BTC",
     "130,000 USD",
     "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
-    "btc-issuer /token/btc/terms",
+    "btc-issuer /token/2/terms",
     "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
-    "usd-issuer /token/usd/terms"
+    "usd-issuer /token/3/terms"
   ],
   "rows": [
     {

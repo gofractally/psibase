@@ -7,7 +7,7 @@
 // A classic script (the pages are opened from the disk, where a module cannot be imported).
 window.mock = (() => {
     const me = "alice";
-    const host = { domain: "files.example", account: "hosta", token: "PSI" };
+    const host = { domain: "files.example", account: "hosta", token: "psi" };
     const files = [
         { path: "docs/plan.md", size: 18_400, sealed: true, read: 2, readers: [] },
         { path: "docs/budget.ods", size: 220_000, sealed: true, read: 2, readers: [] },
@@ -51,7 +51,7 @@ window.mock = (() => {
         keys: (state) => (state === "nokeys" ? "none" : "published"),
         // TO BUILD: transfers of the host's token that wait for the account (Tokens: a transfer to an account
         // that has not said "receive automatically" waits until the account receives it).
-        waiting: (state) => (state === "waiting" ? [{ from: "carol", amount: "2.00", token: "PSI" }] : []),
+        waiting: (state) => (state === "waiting" ? [{ from: "carol", amount: "2.00", token: "psi" }] : []),
         // TO BUILD: ONE transaction the person makes with this press: receive what waits (if chosen), set the
         // monthly cap (if none), move the deposit to the host's deposit address. Nothing is signed unasked.
         deposit: (amount, { receive, cap, always }) => ({ amount, receive, cap, always }),

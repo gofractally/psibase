@@ -1,4 +1,4 @@
-//! Merged mining of PSI (gofractally/psibase#2506; the design book's
+//! Merged mining of psi (gofractally/psibase#2506; the design book's
 //! psi.md, "Merged mining"): what a proof is, how it is checked, the
 //! target and the windows. Nothing here reads the chain: the service, the
 //! query service, the pool program and the page's plugin all use it.

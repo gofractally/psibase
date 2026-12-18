@@ -1,6 +1,6 @@
 //! EXAMPLE ISSUER: a token that moves only where its issuer allows.
 //!
-//! Its tokens proxy `transfer` (`PROXY_TRANSFER`); the handler aborts,
+//! Its tokens proxy `transfer` (`Proxies::TRANSFER`); the handler aborts,
 //! with its own message, unless the token's rule holds, and otherwise
 //! answers "continue". Rule 0, NON-TRANSFERABLE: funds move only from
 //! the issuer or back to the issuer (its balance or the retired
@@ -69,7 +69,7 @@ pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
     use psibase::services::token_types::{Precision, Quantity};
-    use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+    use psibase::services::tokens::{self, Address, Terms, TransferFlags, Wrapper as Tokens};
     use psibase::*;
 
     fn only_me() {
@@ -88,11 +88,11 @@ pub mod service {
         let token = tokens.createWith(
             Precision::new(0).unwrap(),
             Quantity::new(1_000_000),
-            tokens::TOKEN_ISSUER_SEES_ALL,
-            tokens::PROXY_TRANSFER,
+            tokens::TokenSettings::ISSUER_SEES_ALL,
+            tokens::Proxies::TRANSFER,
         );
         tokens.mint(token, Quantity::new(1_000), "".into());
-        tokens.setProxies(token, tokens::PROXY_TRANSFER);
+        tokens.setProxies(token, tokens::Proxies::TRANSFER);
         TokenTable::read_write()
             .put(&Token { token, rule })
             .unwrap();
@@ -126,8 +126,8 @@ pub mod service {
         amount: Quantity,
         memo: String,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) -> bool {
         check(
             get_sender() == TOKENS,

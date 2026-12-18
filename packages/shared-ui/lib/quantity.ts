@@ -32,23 +32,23 @@ export class Quantity {
     public readonly tokenNumber: number;
 
     /**
-     * The token symbol (optional)
+     * What the token is called: its label (optional)
      */
-    public readonly tokenSymbol?: string | null;
+    public readonly tokenLabel?: string | null;
 
     /**
      * Creates a new Quantity instance
      * @param amount - The amount as a string (e.g., "9000.0000") or number (e.g., 9000)
      * @param precision - Number of decimal places for the token
      * @param tokenNumber - Token identifier number
-     * @param tokenSymbol - Optional token symbol
+     * @param tokenLabel - Optional label of the token, shown exactly as given
      * @throws {Error} If inputs are invalid
      */
     constructor(
         amount: QuantityInput,
         precision: number,
         tokenNumber: number,
-        tokenSymbol?: string | null,
+        tokenLabel?: string | null,
     ) {
         if (precision < 0 || !Number.isInteger(precision)) {
             throw new Error("Precision must be a non-negative integer");
@@ -82,7 +82,7 @@ export class Quantity {
         this.amount = amountNum;
         this.precision = precision;
         this.tokenNumber = tokenNumber;
-        this.tokenSymbol = tokenSymbol;
+        this.tokenLabel = tokenLabel;
     }
 
     /**
@@ -121,17 +121,17 @@ export class Quantity {
     }
 
     /**
-     * Check if this quantity has a token symbol
+     * Check if this quantity has a token label
      */
-    public hasTokenSymbol(): boolean {
-        return !!this.tokenSymbol;
+    public hasTokenLabel(): boolean {
+        return !!this.tokenLabel;
     }
 
     /**
      * Get the display label for the token
      */
     public getDisplayLabel(): string {
-        return this.tokenSymbol?.toUpperCase() || `ID:${this.tokenNumber}`;
+        return this.tokenLabel || `ID:${this.tokenNumber}`;
     }
 
     /**
@@ -193,7 +193,7 @@ export class Quantity {
             newAmount,
             this.precision,
             this.tokenNumber,
-            this.tokenSymbol,
+            this.tokenLabel,
         );
     }
 
@@ -214,7 +214,7 @@ export class Quantity {
             newAmount,
             this.precision,
             this.tokenNumber,
-            this.tokenSymbol,
+            this.tokenLabel,
         );
     }
 
@@ -234,7 +234,7 @@ export class Quantity {
             newAmount,
             this.precision,
             this.tokenNumber,
-            this.tokenSymbol,
+            this.tokenLabel,
         );
     }
 
@@ -246,7 +246,7 @@ export class Quantity {
             newAmount,
             this.precision,
             this.tokenNumber,
-            this.tokenSymbol,
+            this.tokenLabel,
         );
     }
 }

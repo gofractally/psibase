@@ -7,8 +7,8 @@ use exchange_client_api::{Market, Token};
 use serde_json::Value;
 
 /// A token's details, as every query asks for them.
-const TOKEN: &str = "id precision symbol issuer firm settings proxies mayProxy refused";
-const MARKET: &str = "id baseLot quoteTick x y k lpSupply vaultBase vaultQuote debtBase debtQuote lendingBase lendingQuote maturity marginEnabled legacyUnsupported baseFunded quoteFunded baseToken{id precision symbol issuer firm settings proxies mayProxy refused} quoteToken{id precision symbol issuer firm settings proxies mayProxy refused}";
+const TOKEN: &str = "id precision issuer firm settings proxies mayProxy refused";
+const MARKET: &str = "id baseLot quoteTick x y k lpSupply vaultBase vaultQuote debtBase debtQuote lendingBase lendingQuote maturity marginEnabled legacyUnsupported baseFunded quoteFunded baseToken{id precision issuer firm settings proxies mayProxy refused} quoteToken{id precision issuer firm settings proxies mayProxy refused}";
 const PAGE_INFO: &str = "pageInfo{hasNextPage hasPreviousPage startCursor endCursor}";
 
 /// A cursor in a query: only what a cursor may be made of gets there.
@@ -297,7 +297,6 @@ pub fn n64(v: &Value) -> u64 {
 
 pub fn token_of(v: &Value) -> Token {
     let id = n64(&v["id"]) as u32;
-    let symbol = v["symbol"].as_str().unwrap_or("");
     let issuer = v["issuer"].as_str().unwrap_or("").to_string();
     let (settings, proxies, may_proxy) = (
         n64(&v["settings"]) as u8,
@@ -306,25 +305,18 @@ pub fn token_of(v: &Value) -> Token {
     );
     // HOW A TOKEN IS CALLED IS THE WALLET'S WORD (`names`): its plugin's
     // label where it was learned. Until then, and where the wallet cannot
-    // be asked, as this service names it: its symbol, or its number.
-    let shown = crate::names::known(id).unwrap_or_else(|| {
-        if symbol.is_empty() {
-            format!("#{id}")
-        } else {
-            symbol.to_ascii_uppercase()
-        }
-    });
+    // be asked, its number.
+    let label = crate::names::known(id).unwrap_or_else(|| format!("#{id}"));
     Token {
         id,
         precision: n64(&v["precision"]).min(18) as u8,
         firm: v["firm"] == true,
         refused: v["refused"].as_str().unwrap_or("").to_string(),
-        say: logic::issuer_say(&shown, &issuer, settings, proxies, may_proxy),
-        terms_url: logic::terms_url(&issuer, symbol, id),
+        say: logic::issuer_say(&label, &issuer, settings, proxies, may_proxy),
+        terms_url: logic::terms_url(&issuer, id),
         proxied: may_proxy & 1 != 0,
-        symbol: shown,
+        label,
         issuer,
-        note: crate::names::note(id),
     }
 }
 
@@ -484,11 +476,11 @@ mod tests {
             Err("a market is its number".to_string())
         );
         assert!(data("<html>").is_err());
-        let d = data(r#"{"data":{"market":{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","marginEnabled":true,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":false,"baseToken":{"id":2,"precision":8,"symbol":"btc"},"quoteToken":{"id":3,"precision":4,"symbol":""}}}}"#).unwrap();
+        let d = data(r#"{"data":{"market":{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","marginEnabled":true,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":false,"baseToken":{"id":2,"precision":8},"quoteToken":{"id":3,"precision":4}}}}"#).unwrap();
         let m = market_of(&d["market"], 42).unwrap();
         assert_eq!(
             (m.id, m.pair.as_str(), m.price.as_str(), m.block),
-            (7, "BTC/#3", "65,000", 42)
+            (7, "#2/#3", "65,000", 42)
         );
         // One side's backing is not what it should be: no new funds.
         assert!(m.funding_paused && m.mode == "Funding paused");

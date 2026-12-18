@@ -13,7 +13,10 @@
 #include <limits>
 #include <optional>
 #include <psibase/check.hpp>
+#include <psibase/AccountNumber.hpp>
+#include <psibase/TokenName.hpp>
 #include <psio/adapter.hpp>
+#include <psio/name.hpp>
 #include <psio/reflect.hpp>
 #include <span>
 #include <string>
@@ -352,6 +355,32 @@ namespace UserService
                                  "Decimal");
       }
    };
+
+   /// A token's name (`issuer.name`): `psibase::TokenName`, with its text
+   /// form (`<psibase/TokenName.hpp>`; it is there because
+   /// `psibase::psibase_types()` must know the text).
+   using TokenName     = psibase::TokenName;
+   using TokenNameText = psibase::TokenNameText;
+
+   /// HOW A TOKEN IS CALLED, everywhere one is shown: its name alone where
+   /// that is its issuer's account name (the token `psi` of the account
+   /// `psi` is `psi`); `issuer.name` for any other name
+   /// (`mybank.usd-savings`); and `issuer.#number` for a token its issuer has
+   /// not named, or named with a number that is no name's code (`alice.#7`).
+   /// Lower case, as stored. The one rule in C++, as
+   /// `psibase::services::token_types::label` is in Rust.
+   inline std::string tokenLabel(psibase::AccountNumber          issuer,
+                                 const std::optional<TokenName>& name,
+                                 TID                             id)
+   {
+      const auto account = issuer.str();
+      if (name)
+      {
+         if (const auto text = name->text())
+            return *text == account ? *text : account + "." + *text;
+      }
+      return account + ".#" + std::to_string(id);
+   }
 
 }  // namespace UserService
 

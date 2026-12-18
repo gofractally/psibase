@@ -74,46 +74,10 @@
   "max": 80
  },
  {
-  "service": "symbol",
-  "what": "the emit site",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 121,
-  "symbol": "pub fn emit(event: &Event)"
- },
- {
-  "service": "symbol",
-  "what": "the events",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 18,
-  "symbol": "pub enum Event {"
- },
- {
-  "service": "symbol",
-  "what": "the number of each event",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 40,
-  "symbol": "pub fn index(&self) -> u8"
- },
- {
-  "service": "symbol",
-  "what": "who may read each event",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 59,
-  "symbol": "pub fn audience(&self) -> Audience"
- },
- {
-  "service": "symbol",
-  "what": "the bytes of each event, as the packer writes them",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 63,
-  "symbol": "pub fn data(&self) -> Vec<u8>",
-  "max": 60
- },
- {
   "service": "chat",
   "what": "the emit site: the readers are the caller's argument",
   "path": "packages/user/Chat/service/src/lib.rs",
-  "line": 377,
+  "line": 376,
   "symbol": "fn emit(event: &Event, to: &[AccountNumber])",
   "calls": "\\bemit\\(&"
  },
@@ -149,7 +113,7 @@
   "service": "forum",
   "what": "the emit site: every event an action of the rules reports",
   "path": "packages/user/Forum/service/src/lib.rs",
-  "line": 111,
+  "line": 110,
   "symbol": "fn act<T>("
  },
  {
@@ -188,7 +152,7 @@
   "service": "escrow",
   "what": "where an event of the rules is given its audience and its bytes",
   "path": "packages/user/Escrow/service/src/chain.rs",
-  "line": 144,
+  "line": 143,
   "symbol": "fn emit(&mut self, event: Event)",
   "max": 60
  },

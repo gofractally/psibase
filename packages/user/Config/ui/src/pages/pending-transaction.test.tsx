@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PublishedSchema } from "@/lib/action-arguments";
 import tokens from "@/lib/fixtures/tokens.schema.json";
-import { LONG_TAG_TRANSFER, TRANSFER } from "@/lib/fixtures/transfer";
+import { LONG_ADDRESS_TRANSFER, TRANSFER } from "@/lib/fixtures/transfer";
 
 import { PendingTransaction } from "./pending-transaction";
 import { PendingTransactions } from "./pending-transactions";
@@ -114,8 +114,8 @@ describe("a pending transaction's page", () => {
         const [transfer] = all("action-arguments");
         expect(Array.from(transfer.querySelectorAll('[data-testid="argument"]')).map(words)).toEqual([
             "token_id 1",
-            'from trustee: alice, beneficiary: alice, kind: 0, tag: ""',
-            'to trustee: bob, beneficiary: bob, kind: 0, tag: ""',
+            'from trustee: alice, beneficiary: alice, kind: 0, tag: 0',
+            'to trustee: bob, beneficiary: bob, kind: 0, tag: 0',
             "amount 18446744073709551615",
             "memo rent for December",
             "data 18 bytes: 00112233445566778899aabbccddeeff…",
@@ -136,11 +136,12 @@ describe("a pending transaction's page", () => {
     });
     it("cuts a long value and shows all of it when Show all is pressed, and cuts it again on Show less", async () => {
         schemas.tokens = { state: "published", text: JSON.stringify(tokens) };
-        READABLE.actionList.actions[0].rawData = LONG_TAG_TRANSFER;
+        READABLE.actionList.actions[0].rawData = LONG_ADDRESS_TRANSFER;
         try {
             await show("/pending-transactions/8");
             const to = () => Array.from(all("action-arguments")[0].querySelectorAll<HTMLElement>('[data-testid="argument"]')).find((row) => words(row).startsWith("to "))!;
-            const whole = `trustee: bob, beneficiary: bob, kind: 0, tag: ${"t".repeat(200)}`;
+            // (82 characters: an address of two ten-letter accounts, the largest kind and the largest tag.)
+            const whole = "trustee: alice-bank, beneficiary: bob-saving, kind: 255, tag: 18446744073709551615";
             expect(words(to())).toBe(`to ${whole.slice(0, 80)}… Show all`);
             await press(to().querySelector("button"));
             expect(words(to())).toBe(`to ${whole} Show less`);

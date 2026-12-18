@@ -7,11 +7,17 @@
 //! service emitted it: the token service's transfers and the escrow's own
 //! `stepped` events are merged by it.
 //!
-//! AN ID CAN BE USED AGAIN. The escrow refuses an id while it has a ticket
-//! for it, and no longer once that ticket is gone. So the events of one
-//! tag are cut into DEALS, one for each opening, and who reads an event is
-//! decided by the parties of the deal it belongs to, never by the parties
-//! of whatever ticket has the id now.
+//! A TICKET'S NUMBER IS NEVER GIVEN TWICE (the escrow counts them), so the
+//! events of one tag are one deal's. They are cut into DEALS all the same,
+//! one for each opening, and who reads an event is decided by the parties
+//! of the deal it belongs to, never by the parties of whatever ticket has
+//! the number now: a reader's access does not rest on the count.
+//!
+//! A NUMBER IN TEXT is its decimal digits (`number_text`, `number_value`):
+//! in a query, in a link, on a page. In the stored events it is the
+//! number's 64 bits as a SIGNED number (`stored`), as the token service
+//! stores a tag: the stored history is read through SQLite, which has no
+//! unsigned 64-bit number.
 
 use escrow_core::envelope::{self, Envelope};
 use escrow_core::{step, Account, Addr, KIND_HELD, KIND_RELEASED};
@@ -177,15 +183,34 @@ fn bytes(row: &Json, name: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// A tag as the token service writes it: empty (none), or 32 hex digits.
-pub fn tag_value(tag: &str) -> Option<u128> {
-    if tag.is_empty() {
-        return Some(0);
-    }
-    if tag.len() != 32 || !tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+/// A ticket's number as text: its decimal digits.
+pub fn number_text(id: u64) -> String {
+    id.to_string()
+}
+
+/// The number a text names: decimal digits and nothing else, no leading
+/// zero, not 0 (no ticket has the number 0), at most 64 bits.
+pub fn number_value(text: &str) -> Option<u64> {
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    u128::from_str_radix(tag, 16).ok()
+    text.parse().ok()
+}
+
+/// A number (a ticket's, a tag) as a stored event's column has it: its
+/// 64 bits as a signed number.
+pub const fn stored(number: u64) -> i64 {
+    number as i64
+}
+
+/// A tag column of the token service's stored transfer: the tag's 64
+/// bits as a signed number (0 for no tag), as a number or as its digits.
+fn tag(row: &Json, name: &str) -> Result<u64, String> {
+    let v = &row[name];
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+        .map(|stored| stored as u64)
+        .ok_or_else(|| format!("{name}: not a tag"))
 }
 
 fn address(
@@ -193,13 +218,13 @@ fn address(
     trustee: &str,
     beneficiary: &str,
     kind: &str,
-    tag: &str,
+    tag_column: &str,
 ) -> Result<Addr, String> {
     Ok(Addr {
         trustee: account(row, trustee)?,
         beneficiary: account(row, beneficiary)?,
         kind: number(row, kind)? as u8,
-        tag: tag_value(text(row, tag)?).ok_or_else(|| format!("{tag}: not a tag"))?,
+        tag: tag(row, tag_column)?,
     })
 }
 
@@ -327,7 +352,7 @@ pub fn merge(escrow: Account, transfers: Vec<Transfer>, stepped: Vec<Stepped>) -
     entries
 }
 
-/// One opening of a ticket id and what followed it.
+/// One opening of a ticket and what followed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deal {
     pub token: u32,
@@ -435,10 +460,10 @@ pub struct Picked<'a> {
     pub open: bool,
 }
 
-/// WHICH DEAL OF AN ID AN ASKER READS: the ticket the escrow has now
+/// WHICH DEAL OF A NUMBER AN ASKER READS: the ticket the escrow has now
 /// (`open`: its parties and whether it is disputed, from its row), if the
 /// asker reads it; otherwise the latest earlier deal the asker reads.
-/// `None`: nothing, which is also the answer where there is no such id.
+/// `None`: nothing, which is also the answer where there is no such number.
 pub fn pick<'a>(
     asker: Option<Account>,
     open: Option<(Parties, bool)>,
@@ -490,13 +515,13 @@ pub struct Row {
     pub token: u32,
     pub beneficiary: Account,
     pub kind: u8,
-    pub tag: u128,
+    pub tag: u64,
     pub amount: u64,
 }
 
 /// One read of the trustee's rows, which are in the order token,
 /// beneficiary, kind, tag: the rows after `after`.
-pub type Seek = (u32, Account, u8, u128);
+pub type Seek = (u32, Account, u8, u64);
 
 /// WHAT WAITS FOR ONE ACCOUNT, ACROSS TOKENS, from a list ordered by
 /// token first: where to read next after a page that started after

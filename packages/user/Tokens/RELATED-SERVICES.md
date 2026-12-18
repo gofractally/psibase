@@ -1,149 +1,106 @@
 # The services that work with tokens
 
-A review of `nft` and `symbol`, and of what else works with `tokens`, made before changing any of them. It establishes what each did then, so that moving them to the event model (events with readers that keep a query current; see the README) changes how they report, not what they do. Since it was written, `nft` and `symbol` emit events with readers, and `symbol` puts a symbol on a `tokens` token (`assign`, `unassign`, `newToken`, below); the rest stands as written.
+What stands beside `tokens` today, and what each has to do with it. This file was first a review of `nft` and `symbol` made before either was changed, with a plan for a symbol market priced by `diff-adjust`. That story is over: the `symbol` service and its package are removed, a token has no symbol, and nothing about a token is an NFT. What follows is what is true now.
 
+- [What a token needs from other services](#what-a-token-needs-from-other-services)
+- [There is no symbol service](#there-is-no-symbol-service)
+- [The network's token: genesis and psi](#the-networks-token-genesis-and-psi)
+- [The content store: icons](#the-content-store-icons)
+- [The terms service](#the-terms-service)
 - [nft](#nft)
-- [symbol](#symbol)
 - [diff-adjust](#diff-adjust)
 - [Who else works with tokens](#who-else-works-with-tokens)
-- [What the event model asks of each](#what-the-event-model-asks-of-each)
-- [Order of work](#order-of-work)
+
+## What a token needs from other services
+
+Little. The action service calls `accounts` (does an account exist), `transact` (the transaction, for the tag of a transfer that waits) and, for a proxied action, the token's issuer (`service/src/chain.rs`). It calls neither `nft` nor `sites`, and no service has a say over a token but its issuer's.
+
+| A token's | Where it is | Who sets it |
+|---|---|---|
+| Issuer | The token's record: the account that created it, for good. No NFT stands for it | Nobody, after creation |
+| Name | `NameTable`, in `tokens`: one 64-bit number, the code of a text of at most 18 characters | The issuer, once (`setName`, `createNamed`) |
+| Icon | `IconTable`, in `tokens`: the 36 bytes of a content id. The image itself is a file in the content store | The issuer (`setIcon`, `removeIcon`) |
+| Terms page | The issuer's own host, at `/token/<name or number>/terms` | The issuer's service, or the `terms` service for a plain account |
+
+## There is no symbol service
+
+The package `Symbol` is deleted. With it went `tokens.setSymbol`, the event `SymbolSet` (event number 8 is unused now), the `symbol` member of the token's record and its second index, the query `tokenBySymbol`, and the wallet's symbol methods and forms (`symbols`, `symbol_price`, `buy_symbol`, `name_token`, `unname_token`).
+
+What a symbol did is done by the token's name, which costs nothing and needs no other service:
+
+- A token is `issuer.name` (`mybank.usd-savings`, `bridge-a.btc-main`); the issuer gives the name once and it never changes.
+- A token whose name is its issuer's account name is called by the name alone: the token `psi` of the account `psi` is `psi`. So a short name is held by owning the account of that name; accounts are what is scarce, and the name market that symbols were is the market in account names.
+- A token its issuer has not named is `issuer.#number` (`alice.#7`).
+- Nothing is put in capitals, and no unit is stored.
+
+The rule is one function everywhere (`psibase::services::token_types::label`; a service that shows a token calls `psibase::services::tokens::label_of(token, issuer)`, one `getName`). The README's "Names" has the rest.
+
+Nothing prices a name, so nothing of `tokens` uses `diff-adjust` any more (below).
+
+## The network's token: genesis and psi
+
+The Genesis package makes a plain account, `psi`, with no code and no key (`accounts = ["psi"]` in `packages/user/Genesis/Cargo.toml`), and the service `genesis`.
+
+- `genesis.create_token` creates the network's token AS `psi`, named `psi` (`createNamed`), so its issuer is `psi` and its label is `psi`. This is the one place `genesis` acts as `psi`.
+- All of it is issued to the `genesis` service, which holds what is given to nobody and releases it (`release`, `get_remaining`, `get_token`).
+- The issuer gives up taking, freezing and cancelling for the token, for good, and the token can never be proxied: billing takes no token whose issuer kept one of these.
+- `psi` names the `terms` service as the server of its host, and its text is a file of its site: the network token's terms are at `https://psi.<network>/token/psi/terms`. `genesis` serves no terms page and no site.
+- Billing finds the token by its number (`get_token`), never by a name. No product code may spell the network token's name: it reads the label from the token.
+
+## The content store: icons
+
+A token's icon is a file in the content store (the Files app, service `ipfs`). `tokens` keeps only its handle and never sees the image.
+
+- The wallet's plugin stores the image in the wallet's folder of the user's own files (`apps/tokens/icons/<token>`, through the Files app's client plugin, `ipfs.apps`: `app_usage`, `app_request` where room was not granted yet, `app_write`), then sends `setIcon(token, handle)`.
+- `tokens` checks only that the 36 bytes are a content id's. It does not ask the store whether the file is there.
+- A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`; anything outside a page reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id text>`.
+- The file is the issuer's own: if they delete it, the token shows no icon. Nothing in `tokens` keeps it stored. (Before, an icon was a file in `sites` that `tokens` linked on its own site as `/icon/<token>`; that link, the 32 KiB limit and the icon type are gone.)
+
+## The terms service
+
+`terms` (`terms-service/`) is a service of this package whose whole code is one call of the terms library (`terms/`, `tokens-terms`). An issuer that is a plain account names it as the server of its host (`http-server.registerServer("terms")`), and its host then answers the terms pages of its tokens. An issuer whose account runs a service calls the library from its own `serveSys`. `TERMS-PAGE.md` has the convention.
 
 ## nft
 
-An NFT is a number with an issuer (who minted it) and an owner. It carries nothing else: other services give it meaning by storing its number. A token's owner, a symbol's owner and a symbol length's price controller are all "whoever owns NFT n".
+An NFT is a number with an issuer (who minted it) and an owner. It carries nothing else: other services give it meaning by storing its number.
 
-**Feature set**
-
-| Feature | Action | Notes |
-|---|---|---|
-| Mint | `mint(nftId?)` | The sender becomes issuer and owner. The sender may choose the number; a number that was burned cannot be used again (`BurnedTable`). `firstAvailableId` (query) finds a free one. |
-| Burn | `burn(nftId)` | Owner only. |
-| Offer | `credit(nftId, debitor, memo)` | Owner only. The NFT waits; the owner still owns it until it is accepted. |
-| Accept | `debit(nftId, memo)` | The account it was offered to. |
-| Take back | `uncredit(nftId, memo)` | The owner who offered it. |
-| Offer, accepted at once if the receiver allows | `transfer(nftId, debitor, memo)` | Accepted at once when the receiver accepts automatically. |
-| Accept automatically | `setAutoDebit(on?)` | Per account. The default depends on the account: on for an account with no code, off for a service. `None` goes back to the default. |
-| Reads for services | `getNft`, `exists`, `getNftHolder`, `getCredRecord` | `getNft` and `exists` answer anybody (who owns an NFT is how services authorize). `getNftHolder` answers the account itself. `getCredRecord` answers the NFT's owner, the account it is offered to and the NFT's issuer. Anybody else is refused. |
-
-**Tables:** config (next number); NFT by number, also by (owner, issuer, number) and (issuer, owner, number); holder settings by account; offers by NFT, also by creditor and by debitor; a per-account list of offers either way; burned numbers.
-
-**Events:** one stored history event, `ownerChange(nftId, action, account, counter_party, memo)`, where `action` is a number: minted, burned, credited, debited, uncredited. Indexed by NFT, account and counterparty.
-
-**Queries:** `nfts` (by owner or issuer), `nftDetails`, `nftStatus` (free, burned, or held), `userConf`, `userPending`, `userCredits`, `userDebits`, `ownerChanges`, `firstAvailableId`.
-
-**Plugin:** mint, credit, transfer, uncredit, debit, burn, the auto-accept setting, and the query pass-through.
-
-## symbol
-
-A symbol is a short lowercase name (stored as an account-shaped number) that can be put on one token at a time, and taken off again.
-
-**Feature set**
+**`tokens` does not use it.** A token's issuer is an account named in the token's record; there is no NFT of a token and none of a name. `nft` is listed here because services that work with tokens also hold NFTs (billing's pricing records, below), and because it was once how a token and a symbol were owned.
 
 | Feature | Action | Notes |
 |---|---|---|
-| Buy a symbol | `create(symbol)` | Lowercase letters only. The length must be for sale. The price is taken from what the buyer has paid in to `symbol` (their escrow there of type `PAYMENT`, in the `tokens` token that `symbol` sells for); what is not spent stays theirs to withdraw. (It was billed in the old `tokens` service's system token until gofractally/psibase#2375.) The buyer is offered an NFT that carries ownership of the symbol. |
-| Create one without paying | `admin_create(symbol, recipient)` | The symbol service itself only. |
-| Put on a `tokens` token | `assign(token_id, symbol)` | The sender owns the token and has offered the symbol's NFT to `symbol` (`nft.credit`) in the same transaction. `symbol` holds the NFT while the symbol is in use. One symbol per token, one token per symbol. |
-| Take off a `tokens` token | `unassign(token_id)` | The token's owner. The symbol's NFT is offered back. |
-| Create a `tokens` token with a symbol | `newToken(symbol, precision, max_issued)` | One action, through `transact.runAs` with `tokens.create`, `nft.debit` and `nft.credit` allowed. |
-| Reads for `tokens` | `getAssigned(token_id)`, `getTokenOf(symbol)` | The token service's query service reads the table itself. |
-| Put a length up for sale | `sellLength(length, initial_price, target, floor_price)` | The symbol service only. Each length has its own price, which rises with demand and falls without it (see diff-adjust), and its own NFT whose owner controls that pricing. |
-| Withdraw a length | `delLength(length)` | The symbol service only. |
-| Reads for services | `getPrice`, `getSymbolType`, `getSymbol`, `exists` | |
+| Mint | `mint(nftId?)` | The sender becomes issuer and owner |
+| Burn | `burn(nftId)` | Owner only |
+| Offer | `credit(nftId, debitor, memo)` | Owner only. The NFT waits; the owner still owns it until it is accepted |
+| Accept | `debit(nftId, memo)` | The account it was offered to |
+| Take back | `uncredit(nftId, memo)` | The owner who offered it |
+| Offer, accepted at once if the receiver allows | `transfer(nftId, debitor, memo)` | |
+| Accept automatically | `setAutoDebit(on?)` | Per account |
+| Be told of movements | `setNotify(mask)`, `getNotify(issuer)` | An issuer's service is called (`nftMoved`) inside the action that moves an NFT it issued, and may refuse it |
+| Reads for services | `getNft`, `exists`, `getNftHolder`, `getCredRecord` | |
 
-**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT), also by owner NFT; symbols on `tokens` tokens by token, also by symbol; who holds which symbol (account, owned or offered, symbol), kept as the NFTs move: by `symbol` where it moves one and from `nft`'s `nftMoved` where somebody else does.
-
-**Events:** one stored history event, `symEvent(symbol, actor, action)`, where `action` is created, assigned or unassigned. It does not say which token.
-
-**Queries:** `symbolLength`, `symbol`, `symbolEvents`.
-
-**Depends on:** `tokens` (`getToken`, `transfer` out of the buyer's `PAYMENT` escrow, `accept`, `setOffer`, `setSymbol`, and `create` as the sender in `newToken`), `nft`, `diff-adjust`.
+Its events have readers (`packages/user/Nft/service/src/events.rs`): a change is told to the accounts it is to or from and to nobody else. The stored `ownerChange` event is still written beside them, for history.
 
 ## diff-adjust
 
-A price that adjusts itself: per NFT, a counter of how often something happened in a time window, a target range, and a price that steps up when demand is above the range and down when below, with a floor. `symbol` uses one per symbol length. Actions: `create`, `increment` (count a use and return the price), `set_targets`, `set_window`, `set_floor`, `set_ppm`, `delete`, and reads. It emits no events. Only the owner of the NFT may change its settings.
+A price that adjusts itself: per NFT, a counter of how often something happened in a time window, a target range, and a figure that steps up when demand is above the range and down when below, with a floor. Actions: `create`, `increment`, `set_targets`, `set_window`, `set_floor`, `set_ppm`, `delete`, and reads (`get`, `get_diff`, `get_targets`). Only the owner of the NFT may change its settings.
+
+It priced symbols by length. That use is gone with `symbol`. Its user today is the billing service (`packages/system/VirtualServer/service/src/tables/rate_limit_pricing.rs`, `disk.rs`), which prices resources with it and holds the NFT of each record. Nothing in the Tokens package calls it.
 
 ## Who else works with tokens
 
-Counted by files that call the service or import its plugin.
+Packages with Rust code that calls the service, uses its types or calls its client plugin (found by searching for `services::tokens`, `token_types` and `tokens-client-api`).
 
-| Package | Uses | For |
-|---|---|---|
-| VirtualServer (system) | tokens, nft | Billing in the system token: holds each account's reserve in a sub-account keyed `account` or `account.tag` |
-| Credentials (system) | tokens (through VirtualServer) | Per-credential reserves |
-| AuthSig (system) | tokens, nft | |
-| Symbol | tokens, nft | See above |
-| Invite | tokens, nft | Paying for an invited account |
-| Exchange, Escrow | tokens | Deposits and withdrawals; holding a deal's funds |
-| Config, Explorer | tokens (plugin) | Showing the billing token and balances |
+| Package | For |
+|---|---|
+| VirtualServer (system) | Billing in the network's token: each account's prepaid fuel is an escrow it holds for the account |
+| MultiAuth (system) | Its billing tests |
+| Credentials (system) | Its C++ test sets a fuel token up (`setTokenConf`) |
+| Genesis | Creates the network's token as `psi`, holds and releases it (above) |
+| Invite | Paying for an invited account |
+| Favor | Its invite tests |
+| Exchange, Escrow | Deposits and withdrawals; holding a deal's funds |
+| Bridge | Tokens between chains: a wrapped token is named `<network>-<home name>` by the bridge, its issuer |
+| Hosts, Mining | Prices and payments in a token |
+| Config, Explorer | Showing the billing token and balances |
 
-The apps that worked only with the service that had this name before (TokenSwap, TokenStream, NameMarket, Fractals, Guilds, the bridges) are in `packages/deprecated`.
-
-## What the event model asks of each
-
-The rule: a page that has a query's answer and then receives the service's events, in order, can compute what the query would answer now; every event says who may read it; an action that changes things with different readers emits one event per group of readers.
-
-**nft**
-
-- One event with a numeric `action` becomes one event per kind of change: minted, burned, offered, accepted, taken back.
-- Readers. Who may know who owns an NFT? Today every query is public. If ownership stays public the events are public, and anyone watching sees every NFT move. If it becomes private to the parties, then "who owns token 7" is no longer a public fact, which the token service relies on being readable. This needs a decision before any code.
-- `setAutoDebit` emits nothing; it needs an event to the account.
-- The default for accepting automatically is read from whether the account has code, which no event reports: a page cannot know it changed when code is installed on an account. Either store the setting when it is first needed, or accept that this one field is re-read.
-- Services that give an NFT meaning (tokens, symbol) want to know when "their" NFT changes owner. Today they ask each time. With events, an owner change of a token's NFT should reach the people watching that token, which means the token service has to be told (a call from nft to the issuer on owner change) or a page has to combine two services' views.
-
-**symbol**
-
-- `symEvent` becomes: symbol created (with its owner NFT), symbol mapped (with the token, which is missing today).
-- `sellLength` and `delLength` emit nothing; they change what `symbolLength` returns.
-- The price of a length changes on every purchase and with time (it falls when unused). A query returns it; no event can report "time passed". The price has to be either computed by the page from the stored counter and the rule, or treated as something the page asks for when it is about to buy.
-- A token's symbol is the piece every wallet needs. It is public and changes at most once per token, so it suits a public event keyed by token; the token service's view can hold it if the event carries the token.
-
-**diff-adjust**
-
-- No events at all. Its state feeds a price that `symbol` shows. The same question as above: which parts of a price a page computes and which it is told.
-
-**The pattern across all three:** one service's query shows a field that another service owns (a token's owner is in nft, its symbol is in symbol, a symbol's price is in diff-adjust). The token work already met this and left the fields out. The choices are the same each time:
-
-1. the owning service emits a public event that carries the other service's key (the token), and the page combines the views;
-2. the owning service calls the dependent one when the field changes, and the dependent one stores it and reports it itself;
-3. the field is not live: the page asks when it needs it.
-
-A token's symbol and a token's owner are wanted on every wallet screen, so they should be 1 or 2. A price is wanted only at the moment of buying, so 3 is fine.
-
-## Order of work
-
-1. Decide who may read NFT ownership, and which of the three choices above applies to a token's symbol and owner.
-2. `nft`: events per kind with readers, the setting's event; keep every action and query.
-3. `symbol`: events with the token in them, events for lengths; keep every action and query; have it work with `tokens` (it reads the token's owner NFT and takes payment in the system token).
-4. `tokens`: symbols restored (shown, and accepted wherever a token number is), and the other items in `packages/deprecated/Tokens/DEVIATIONS.md`.
-5. `diff-adjust`: only what `symbol`'s page needs.
-
-Each of these services is used by others that are not being changed (see the table above), so each keeps its existing actions and stored events working until its callers have moved.
-
-## How creating a token and choosing its symbol fit together
-
-Decided for this round:
-
-- **The symbol app owns buying and selling symbols.** The token wallet does not reimplement it. When creating a token the wallet offers the symbols the user already owns and has not assigned, and otherwise sends the user to the symbol app to get one, then back.
-- **A token needs no symbol.** Without one it is known by its number. A symbol cannot be all digits, so the two never clash. A symbol can be assigned after the token exists, and can be taken off again: the symbol service holds the symbol's NFT while it is assigned (it used to burn it) and offers it back when it is unassigned.
-- **Creating a token with a symbol the user owns is one signed transaction.** The numbers involved (the token's, the NFTs') are produced and used inside the call tree and never travel to the browser. Every acceptance is still the receiver's act: a service accepts in its own code; for the user, the service accepts under authority the user's signature gives it for named actions and for the length of that one call (`transact.runAs` with `allowedActions`):
-
-```
-user signs:
-  transact.runAs( tokens.create(precision, max, "cfe") as user,
-                  allowed: [ nft.debit, nft.credit, symbol.assign ] )
-    tokens.create
-      ├─ N = nft.mint()                              tokens owns N
-      ├─ T = the new token, owner NFT N
-      ├─ nft.credit(N, user)                         offer ownership
-      ├─ runAs( nft.debit(N) as user )               accepted for the caller
-      ├─ runAs( nft.credit(S, symbol) as user )      the user offers the symbol's NFT S
-      └─ runAs( symbol.assign(T, "cfe") as user )
-            └─ nft.debit(S)                          symbol accepts S and holds it
-```
-
-- A service that creates a token gets the numbers back as return values and accepts for itself. Creating for someone else stops at the offer: nobody can be made an owner without their act.
-
-Later, not this round: **one app showing another app's UI.** The symbol chooser could be the symbol app's own component shown inside the wallet, which would then put the purchase into the wallet's transaction. That needs a way for apps to share visible components safely: the host page could cover or imitate the guest's UI and mislead the user about what the guest is showing, so the user would have to allow that host to embed that guest, and the two must not be able to act as each other. Until that is designed, the wallet links to the symbol app.
-
+The apps that worked only with the service that had this name before (TokenSwap, TokenStream, NameMarket, Fractals, Guilds, the older bridges) are in `packages/deprecated`.

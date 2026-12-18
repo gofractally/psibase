@@ -52,11 +52,11 @@ namespace UserService
          /// (`VirtualServer::get_billing_token`). An inviter pays for invites by
          /// transferring into it; `createInvite` draws on it, what an invite did not
          /// use comes back to it, and the inviter withdraws from it when they like.
-         static constexpr std::uint8_t kindDeposit = UserService::Tokens::Kind::firstFree;
+         static constexpr UserService::TokensKind kindDeposit = UserService::TokensKind::own(0);
          /// The escrow type of what is held for one invite's new accounts:
          /// `invite.<inviter>.<kindHeld>.<tag of the invite id>`. Only this service
          /// moves it.
-         static constexpr std::uint8_t kindHeld = UserService::Tokens::Kind::firstFree + 1;
+         static constexpr UserService::TokensKind kindHeld = UserService::TokensKind::own(1);
 
          /// The `favor` service's unit, in which a gift invite's favor is recorded
          /// (8 decimal places; the denomination is favor's own choice, `PSI`),

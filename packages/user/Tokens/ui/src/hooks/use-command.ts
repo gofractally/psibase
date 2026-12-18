@@ -3,6 +3,8 @@ import { useCallback } from "react";
 
 import { type Command, give, isAccountChanged } from "@/lib/commands";
 
+import { needsUser } from "@psibase/common-lib";
+
 import { type MutationOptions } from "@shared/hooks/plugin-function";
 import { toast } from "@shared/shadcn/ui/sonner";
 
@@ -59,6 +61,14 @@ export const useCommand = <P extends unknown[]>(
 
         onError: (err, variables, toastId, context) => {
             options.onError?.(err, variables, toastId, context);
+            // ANOTHER APP NEEDS THE PERSON FIRST (the Files app, before
+            // the wallet may keep an icon there): not a failure. Whoever
+            // gave the command shows that app's sentence and its one
+            // button (`onError`); nothing is said here.
+            if (needsUser(err)) {
+                toast.dismiss(toastId);
+                return;
+            }
             if (options.toast) {
                 toast.error(options.toast.error, {
                     description: err.message,

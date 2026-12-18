@@ -22,11 +22,11 @@ that one tree. DevDefault, billing on.
    name, make the passkey. You come back to the Resources page signed in.
    (A passkey belongs to the browser that makes it: this is your own account,
    not one of the test's.)
-3. A new account has 13.75 PSI of fuel, and a megabyte costs about 125 PSI on
+3. A new account has 13.75 psi of fuel, and a megabyte costs about 125 psi on
    this chain, more while the surge is up: on its sign-up fuel an account can
-   reserve about 0.1 MB, or store some 400 small rows (0.032 PSI each).
+   reserve about 0.1 MB, or store some 400 small rows (0.032 psi each).
    The form starts at 1 MB. Give your account fuel from the chain's
-   treasury (100,000 PSI), then press "read again" at the top of the page:
+   treasury (100,000 psi), then press "read again" at the top of the page:
 
    ```sh
    PSIBASE_HOST=vsui.lvh.me bash /Users/dlarimer/agents/app/vserver-ui/tools/apps-demo/fuel.sh \

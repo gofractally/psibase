@@ -1,0 +1,14 @@
+{
+    "name": "psio",
+    "private": true,
+    "version": "0.1.0",
+    "description": "PSIO's run time for prepared queries, as a page imports it: `psio/pql-runtime`. dist/ is written by the build (the target psio_js of web-apps.cmake) from the pinned external/psio/js; nothing else of PSIO's JavaScript is reachable from a page.",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        "./pql-runtime": {
+            "types": "./dist/pql-runtime.d.ts",
+            "import": "./dist/pql-runtime.js"
+        }
+    }
+}

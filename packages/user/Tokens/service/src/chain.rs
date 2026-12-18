@@ -1,20 +1,19 @@
 //! The ledger the rules run against, as this service's tables and its
-//! calls to `accounts`, `sites`, `transact` and (one) a token's issuer.
+//! calls to `accounts`, `transact` and (one) a token's issuer.
 
 use crate::tables::tables::*;
 use core::ops::Bound;
 use psibase::services::accounts::Wrapper as Accounts;
-use psibase::services::sites::Wrapper as Sites;
 use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens_core::events::{self, Audience, Event, Kind};
 use tokens_core::ledger::{
-    take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice,
-    Token, Totals,
+    take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
+    Totals,
 };
 use tokens_core::name::TokenName;
 use tokens_core::stats::Stats;
-use tokens_core::{Account, Amount, Hash, Holder, Tid};
+use tokens_core::{Account, Amount, Handle, Holder, Tid};
 
 /// The tables of `service`. A query service reads another account's
 /// tables and never writes.
@@ -25,20 +24,6 @@ pub struct Chain {
 
 fn acct(a: Account) -> AccountNumber {
     AccountNumber::new(a)
-}
-
-fn icon_path(token: Tid) -> String {
-    let mut path = String::from("/icon/");
-    path.push_str(&token.to_string());
-    path
-}
-
-fn halves(tag: u128) -> (u64, u64) {
-    ((tag >> 64) as u64, tag as u64)
-}
-
-fn whole(hi: u64, lo: u64) -> u128 {
-    (u128::from(hi) << 64) | u128::from(lo)
 }
 
 macro_rules! table {
@@ -71,8 +56,10 @@ fn block_seconds() -> u32 {
     u32::from_le_bytes(seconds)
 }
 
-/// The service that owns symbols and says which token each is on.
-pub const SYMBOL_SERVICE: AccountNumber = psibase::account!("symbol");
+/// A name as the rows and the actions hold it.
+fn stored(name: &TokenName) -> psibase::services::token_types::TokenName {
+    psibase::services::token_types::TokenName::new(name.number())
+}
 
 impl Chain {
     /// This service's own tables, inside an action.
@@ -98,9 +85,6 @@ impl Chain {
 }
 
 impl Ledger for Chain {
-    fn symbol_service(&self) -> Account {
-        SYMBOL_SERVICE.value
-    }
     fn config(&self) -> Config {
         let row = table!(self, SettingsTable)
             .get_index_pk()
@@ -128,13 +112,12 @@ impl Ledger for Chain {
                 may_proxy: r.may_proxy,
                 issuer: r.issuer.value,
                 max_issued: r.max_issued,
-                symbol: r.symbol.value,
                 cancelled: r.cancelled,
                 stats: Stats {
                     transfers: r.transfers,
-                    volume: whole(r.volume_hi, r.volume_lo),
+                    volume: r.volume,
                     moves: r.moves,
-                    moved: whole(r.moved_hi, r.moved_lo),
+                    moved: r.moved,
                     holders: r.holders,
                     day: r.day,
                 },
@@ -149,14 +132,11 @@ impl Ledger for Chain {
             may_proxy: t.may_proxy,
             issuer: AccountNumber::new(t.issuer),
             max_issued: t.max_issued,
-            symbol: AccountNumber::new(t.symbol),
             cancelled: t.cancelled,
             transfers: t.stats.transfers,
-            volume_hi: halves(t.stats.volume).0,
-            volume_lo: halves(t.stats.volume).1,
+            volume: t.stats.volume,
             moves: t.stats.moves,
-            moved_hi: halves(t.stats.moved).0,
-            moved_lo: halves(t.stats.moved).1,
+            moved: t.stats.moved,
             holders: t.stats.holders,
             day: t.stats.day,
         };
@@ -187,31 +167,27 @@ impl Ledger for Chain {
             None => table.erase(&token),
         }
     }
-    fn icon(&self, token: Tid) -> Option<Hash> {
+    fn icon(&self, token: Tid) -> Option<Handle> {
         table!(self, IconTable)
             .get_index_pk()
             .get(&token)
-            .map(|r| r.hash)
+            .map(|r| r.handle)
     }
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>) {
         let table = table!(self, IconTable);
-        match hash {
-            Some(hash) => table.put(&IconRow { token, hash }).unwrap(),
+        match handle {
+            Some(handle) => table.put(&IconRow { token, handle }).unwrap(),
             None => table.erase(&token),
         }
     }
     fn name(&self, token: Tid) -> Option<TokenName> {
         let row = table!(self, NameTable).get_index_pk().get(&token)?;
-        TokenName::parse(&row.group, &row.name)
+        TokenName::from_number(row.name.value)
     }
     fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid> {
         table!(self, NameTable)
             .get_index_by_name()
-            .get(&(
-                acct(issuer),
-                name.group().to_string(),
-                name.name().to_string(),
-            ))
+            .get(&(acct(issuer), stored(name)))
             .map(|r| r.token)
     }
     fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
@@ -221,8 +197,7 @@ impl Ledger for Chain {
                 .put(&NameRow {
                     token,
                     issuer: acct(issuer),
-                    group: n.group().to_string(),
-                    name: n.name().to_string(),
+                    name: stored(n),
                 })
                 .unwrap(),
             None => table.erase(&token),
@@ -230,7 +205,6 @@ impl Ledger for Chain {
     }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
         // One get, by the whole key.
-        let (hi, lo) = halves(addr.tag);
         table!(self, AddressTable)
             .get_index_pk()
             .get(&(
@@ -238,8 +212,7 @@ impl Ledger for Chain {
                 token,
                 acct(addr.trustee),
                 addr.kind,
-                hi,
-                lo,
+                addr.tag,
             ))
             .map(|r| Row {
                 amount: r.amount,
@@ -250,7 +223,7 @@ impl Ledger for Chain {
     fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>, existed: bool) {
         // One put or one remove, by the whole key: the table has no
         // second index, so nothing is read to write it.
-        let (tag_hi, tag_lo) = halves(addr.tag);
+        let tag = addr.tag;
         let (beneficiary, trustee) = (acct(addr.beneficiary), acct(addr.trustee));
         let table = table!(self, AddressTable);
         match row {
@@ -260,14 +233,13 @@ impl Ledger for Chain {
                     trustee,
                     kind: addr.kind,
                     token,
-                    tag_hi,
-                    tag_lo,
+                    tag,
                     amount: r.amount,
                     terms: r.terms,
                     orders: r.orders,
                 })
                 .unwrap(),
-            None => table.erase(&(beneficiary, token, trustee, addr.kind, tag_hi, tag_lo)),
+            None => table.erase(&(beneficiary, token, trustee, addr.kind, tag)),
         }
         // The display index of what a trustee holds for somebody else:
         // written only when such a row is made or removed, which the
@@ -279,8 +251,7 @@ impl Ledger for Chain {
                 token,
                 beneficiary,
                 kind: addr.kind,
-                tag_hi,
-                tag_lo,
+                tag,
             };
             // Opened for writing only: an action may not read the
             // write-only database, and this one never does.
@@ -400,8 +371,8 @@ impl Ledger for Chain {
                 amount.into(),
                 memo,
                 data,
-                flags,
-                terms,
+                psibase::services::tokens::TransferFlags(flags),
+                psibase::services::tokens::Terms(terms),
             ),
             Ask::Accept { account } => to.onAccept(token, acct(account)),
             Ask::SetOrder {
@@ -409,20 +380,31 @@ impl Ledger for Chain {
                 addr,
                 on,
                 terms,
-            } => to.onSetOrder(token, acct(sender), Address::of(&addr).into(), on, terms),
+            } => to.onSetOrder(
+                token,
+                acct(sender),
+                Address::of(&addr).into(),
+                on,
+                terms.map(psibase::services::tokens::Terms),
+            ),
             Ask::SetOffer {
                 sender,
                 kind,
                 terms,
-            } => to.onSetOffer(token, acct(sender), kind, terms),
+            } => to.onSetOffer(
+                token,
+                acct(sender),
+                psibase::services::tokens::Kind(kind),
+                terms.map(psibase::services::tokens::Terms),
+            ),
             Ask::Read { asker, addr } => {
                 return Ok(
                     match to.onRead(token, acct(asker), Address::of(&addr).into()) {
                         // (The row as the issuer's books have it.)
                         Some(e) => Reply::Answered(e.exists.then_some(Row {
                             amount: e.amount.value,
-                            terms: e.terms,
-                            orders: e.orders,
+                            terms: e.terms.0,
+                            orders: e.orders.0,
                         })),
                         None => Reply::Continue,
                     },
@@ -435,20 +417,6 @@ impl Ledger for Chain {
             Reply::Continue
         })
     }
-    fn file_size(&self, hash: &Hash) -> Option<u32> {
-        Sites::call().getSize(*hash)
-    }
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash) {
-        Sites::call().hardlink(
-            icon_path(token).into(),
-            kind.mime().to_string(),
-            None,
-            *hash,
-        );
-    }
-    fn unlink_icon(&mut self, token: Tid) {
-        Sites::call().remove(icon_path(token).into());
-    }
     fn data_ok(&self, data: &[u8]) -> bool {
         // Well formed, and no more: tags, sizes, counts, offsets, depth.
         // Whether a frame is the ONE encoding of its value (canonical) is
@@ -459,7 +427,13 @@ impl Ledger for Chain {
         // needs it checks it.
         psio::pjson::lazy::validate(data).is_ok()
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+    fn pending_tag(&mut self, about: &[u8]) -> u64 {
+        // THE SOURCE IS TEMPORARY: a later step gives every transfer a
+        // sequence number from the chain, and a waiting transfer's tag is
+        // then that number. Until then: the first 8 bytes of a hash of
+        // the transaction's id and the transfer's particulars (two
+        // waiting transfers of one sender to one receiver in one token
+        // have the same tag with odds of 1 in 2^64).
         // The id of the transaction is the hash of its packed form. There
         // is no cheaper way to learn it than asking for the transaction,
         // which is why this is paid only by a transfer that waits and
@@ -470,9 +444,12 @@ impl Ledger for Chain {
         material.extend_from_slice(&id);
         material.extend_from_slice(about);
         let hash = psibase::sha256(&material);
-        let tag = u128::from_le_bytes(hash[..16].try_into().unwrap());
-        // 0 means "no tag".
-        tag.max(1)
+        let mut first = [0u8; 8];
+        for (to, from) in first.iter_mut().zip(hash.iter()) {
+            *to = *from;
+        }
+        // 0 means "no tag": a zero result is not used.
+        u64::from_le_bytes(first).max(1)
     }
     fn emit(&mut self, audience: Audience, event: Event) {
         // Kept, so that history can be paged through later: a history
@@ -519,8 +496,8 @@ impl Ledger for Chain {
             d: n(to.beneficiary),
             from_kind: from.kind,
             to_kind: to.kind,
-            from_tag: crate::tag_text(from.tag),
-            to_tag: crate::tag_text(to.tag),
+            from_tag: crate::Tag(from.tag),
+            to_tag: crate::Tag(to.tag),
             amount,
             memo: memo.to_string(),
             data: data.to_vec(),
@@ -567,15 +544,12 @@ impl LedgerRead for Chain {
         let rows = index
             .range(stretch(
                 slice,
-                |(token, trustee, kind, tag)| {
-                    let (hi, lo) = halves(tag);
-                    (b, token, acct(trustee), kind, hi, lo)
-                },
-                (b, 0, LOWEST, 0, 0, 0),
-                (b, u32::MAX, HIGHEST, u8::MAX, u64::MAX, u64::MAX),
+                |(token, trustee, kind, tag)| (b, token, acct(trustee), kind, tag),
+                (b, 0, LOWEST, 0, 0),
+                (b, u32::MAX, HIGHEST, u8::MAX, u64::MAX),
             ))
             .map(|r| {
-                let key = (r.token, r.trustee.value, r.kind, whole(r.tag_hi, r.tag_lo));
+                let key = (r.token, r.trustee.value, r.kind, r.tag);
                 (
                     key,
                     Row {
@@ -597,18 +571,14 @@ impl LedgerRead for Chain {
         let rows = index
             .range(stretch(
                 slice,
-                |(token, beneficiary, kind, tag)| {
-                    let (hi, lo) = halves(tag);
-                    (t, token, acct(beneficiary), kind, hi, lo)
-                },
-                (t, 0, LOWEST, 0, 0, 0),
-                (t, u32::MAX, HIGHEST, u8::MAX, u64::MAX, u64::MAX),
+                |(token, beneficiary, kind, tag)| (t, token, acct(beneficiary), kind, tag),
+                (t, 0, LOWEST, 0, 0),
+                (t, u32::MAX, HIGHEST, u8::MAX, u64::MAX),
             ))
             .filter_map(|r| {
-                let tag = whole(r.tag_hi, r.tag_lo);
-                let addr = Addr::tagged(account, r.beneficiary.value, r.kind, tag);
+                let addr = Addr::tagged(account, r.beneficiary.value, r.kind, r.tag);
                 self.row(r.token, &addr)
-                    .map(|row| ((r.token, r.beneficiary.value, r.kind, tag), row))
+                    .map(|row| ((r.token, r.beneficiary.value, r.kind, r.tag), row))
             });
         take_rows(rows, slice.limit, slice.from_end)
     }

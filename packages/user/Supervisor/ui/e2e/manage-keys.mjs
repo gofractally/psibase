@@ -118,10 +118,10 @@ await step(a, `sign out other devices: ${A}'s signing key is replaced after one 
     const after = await vaultKeys(a);
     check(after.length === 1 && after[0].account === A && after[0].id !== before[0].id, `after: the vault keeps ${JSON.stringify(after)}`);
     // The new key signs: entering another app is a login it signs.
-    await page.goto(`${SIGN_IN}?step=account&app=symbol&path=/`);
+    await page.goto(`${SIGN_IN}?step=account&app=ipfs&path=/`);
     await page.click(`#acct-list button:has-text("Continue as ${A}")`, { timeout: T });
-    await carryOn(a, A, { host: `symbol.${root}` });
-    check((await sessionSub(a, "symbol")) === A, `symbol's session is ${await sessionSub(a, "symbol")}`);
+    await carryOn(a, A, { host: `ipfs.${root}` });
+    check((await sessionSub(a, "ipfs")) === A, `ipfs's session is ${await sessionSub(a, "ipfs")}`);
     return `"${said}"; signing key #${r.active.seq}`;
 });
 

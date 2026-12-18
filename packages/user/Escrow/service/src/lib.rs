@@ -7,24 +7,11 @@ pub mod chain;
 #[cfg(test)]
 mod tests;
 
-/// A ticket's id as text: the 32 hex digits of the tag of its addresses
-/// in the token service.
-pub fn id_text(id: u128) -> String {
-    format!("{id:032x}")
-}
-
-pub fn id_value(text: &str) -> Option<u128> {
-    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u128::from_str_radix(text, 16).ok().filter(|id| *id != 0)
-}
-
 /// The UI events' numbers (`event-wire`), and their data.
 pub mod ui {
     /// A step that moved nothing: the packed [`Stepped`].
     pub const STEPPED: u8 = 0;
-    /// A step moved funds: the packed ticket id (text). Ask again.
+    /// A step moved funds: the packed ticket number (`u64`). Ask again.
     pub const CHANGED: u8 = 1;
     /// An agent registered or left: the packed [`AgentSet`]. Public.
     pub const AGENT_SET: u8 = 2;
@@ -44,7 +31,8 @@ pub mod ui {
         psio::Serde,
     )]
     pub struct Stepped {
-        pub ticket: String,
+        /// The ticket's number.
+        pub ticket: u64,
         pub token: u32,
         pub buyer: AccountNumber,
         pub seller: AccountNumber,
@@ -101,10 +89,20 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct TicketRow {
-        pub id_hi: u64,
-        pub id_lo: u64,
+        /// THE TICKET'S NUMBER: the escrow's count at its opening
+        /// (`CountRow`), never 0, never given twice. It is the tag of the
+        /// ticket's addresses in the token service, `{escrow, seller, 16,
+        /// id}` and `{escrow, party, 17, id}`.
+        #[primary_key]
+        pub id: u64,
         pub token: u32,
+        /// The buyer, who is who created the ticket: only a buyer opens.
         pub buyer: AccountNumber,
+        /// The creator's seed: the tag of `{buyer, escrow, 16, seed}`,
+        /// which the opening pulled from, and what the creator finds its
+        /// ticket by where it could not read the opening's answer
+        /// (`BySeedTable`). Not unique, not part of the number.
+        pub seed: u32,
         pub seller: AccountNumber,
         pub agent: AccountNumber,
         pub expires: u32,
@@ -116,13 +114,6 @@ pub mod tables {
         pub to_seller: u64,
         pub to_buyer: u64,
     }
-    impl TicketRow {
-        #[primary_key]
-        fn pk(&self) -> (u64, u64) {
-            (self.id_hi, self.id_lo)
-        }
-    }
-
     /// A registered agent. Read by `open`.
     #[table(name = "AgentTable", index = 1)]
     #[derive(
@@ -175,13 +166,67 @@ pub mod tables {
     )]
     pub struct ByPartyRow {
         pub account: AccountNumber,
-        pub id_hi: u64,
-        pub id_lo: u64,
+        pub id: u64,
     }
     impl ByPartyRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, u64, u64) {
-            (self.account, self.id_hi, self.id_lo)
+        fn pk(&self) -> (AccountNumber, u64) {
+            (self.account, self.id)
+        }
+    }
+
+    /// THE ESCROW'S COUNT of the tickets it ever opened; a new ticket's
+    /// number is the count after its opening (`escrow_core`'s
+    /// `take_number`, which says what replaces it:
+    /// gofractally/psibase#2580). One row, read and written by `open`
+    /// and by nothing else. (The escrow had no row that an opening
+    /// already wrote and that could carry it: the newest ticket's key
+    /// cannot, because a ticket's row is removed when it closes and its
+    /// number must not be given again.)
+    #[table(name = "CountTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CountRow {
+        pub count: u64,
+    }
+    impl CountRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A DISPLAY INDEX, NOT OBJECTIVE STATE: the open tickets an account
+    /// created, by the seed it opened them under. How a buyer's page
+    /// finds the ticket it just opened, whose number the escrow made
+    /// (the query `opened`). Written at `open`, removed at closing, read
+    /// by queries only. Several tickets of one creator may have one seed.
+    #[table(name = "BySeedTable", index = 5, db = "WriteOnly")]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct BySeedRow {
+        pub creator: AccountNumber,
+        pub seed: u32,
+        pub id: u64,
+    }
+    impl BySeedRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32, u64) {
+            (self.creator, self.seed, self.id)
         }
     }
 }
@@ -189,7 +234,6 @@ pub mod tables {
 #[psibase::service(name = "escrow", tables = "tables")]
 pub mod service {
     use crate::chain::OnChain;
-    use crate::id_value;
     use escrow_core::{execute, Action};
     use psibase::services::token_types::Quantity;
     use psibase::*;
@@ -197,13 +241,6 @@ pub mod service {
     fn run(action: Action) {
         if let Err(error) = execute(&mut OnChain, get_sender().value, &action) {
             abort_message(error.message());
-        }
-    }
-
-    fn id(ticket: &str) -> u128 {
-        match id_value(ticket) {
-            Some(id) => id,
-            None => abort_message("no such ticket"),
         }
     }
 
@@ -221,15 +258,16 @@ pub mod service {
 
     /// The sender, a buyer, opens a deal with `seller` under `agent`:
     /// the escrow pulls `amount` out of `{sender, escrow, 16, seed}`
-    /// (the tag is the seed as a number: 32 hex digits, zero-padded; no
-    /// tag for seed 0), which the sender funded by its own transfer in
-    /// the same transaction, into `{escrow, seller, 16, ticket}`, which
-    /// only the escrow withdraws.
+    /// (the tag is the seed; no tag for seed 0), which the sender funded
+    /// by its own transfer in the same transaction, into `{escrow,
+    /// seller, 16, ticket}`, which only the escrow withdraws.
     ///
-    /// ANSWERS THE TICKET'S ID, which the escrow makes: 32 hex digits, 8
-    /// of the block's time in seconds, 16 of the sender's account
-    /// number, 8 of `seed`. `seed` is the sender's choice; two openings
-    /// by one account in one second need different seeds. `term`:
+    /// ANSWERS THE TICKET'S NUMBER, which the escrow counts: never 0,
+    /// never given twice, and the tag of the ticket's addresses. A
+    /// service that opens a deal reads it from this answer, in the same
+    /// transaction. `seed` is the sender's choice and is kept in the
+    /// ticket: a page, which cannot read the answer, finds its ticket by
+    /// its account and the seed (the query `opened`). `term`:
     /// seconds until the seller may claim what is held, and the time the
     /// seller has to collect what is released to it; 0 for 14 days.
     #[action]
@@ -242,7 +280,7 @@ pub mod service {
         term: u32,
         memo: Memo,
         data: Vec<u8>,
-    ) -> String {
+    ) -> u64 {
         let action = Action::Open {
             seed,
             agent: agent.value,
@@ -254,7 +292,7 @@ pub mod service {
             data,
         };
         match execute(&mut OnChain, get_sender().value, &action) {
-            Ok(Some(id)) => crate::id_text(id),
+            Ok(Some(id)) => id,
             Ok(None) => abort_message("no such ticket"),
             Err(error) => abort_message(error.message()),
         }
@@ -263,9 +301,9 @@ pub mod service {
     /// The buyer releases `amount` of what is held to the seller (into
     /// `{escrow, seller, 17, ticket}`, which the seller collects); 0 for all.
     #[action]
-    fn release(ticket: String, amount: Quantity, memo: Memo, data: Vec<u8>) {
+    fn release(ticket: u64, amount: Quantity, memo: Memo, data: Vec<u8>) {
         run(Action::Release {
-            ticket: id(&ticket),
+            ticket,
             amount: amount.value,
             memo: memo.to_string(),
             data,
@@ -274,9 +312,9 @@ pub mod service {
 
     /// The seller pays the buyer back `amount`; 0 for all.
     #[action]
-    fn refund(ticket: String, amount: Quantity, memo: Memo, data: Vec<u8>) {
+    fn refund(ticket: u64, amount: Quantity, memo: Memo, data: Vec<u8>) {
         run(Action::Refund {
-            ticket: id(&ticket),
+            ticket,
             amount: amount.value,
             memo: memo.to_string(),
             data,
@@ -285,9 +323,9 @@ pub mod service {
 
     /// The buyer (before the expiry) or the seller asks the agent in.
     #[action]
-    fn dispute(ticket: String, memo: Memo, data: Vec<u8>) {
+    fn dispute(ticket: u64, memo: Memo, data: Vec<u8>) {
         run(Action::Dispute {
-            ticket: id(&ticket),
+            ticket,
             memo: memo.to_string(),
             data,
         });
@@ -295,9 +333,9 @@ pub mod service {
 
     /// The agent divides all that is held of a disputed ticket.
     #[action]
-    fn resolve(ticket: String, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
+    fn resolve(ticket: u64, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
         run(Action::Resolve {
-            ticket: id(&ticket),
+            ticket,
             to_seller: to_seller.value,
             to_buyer: to_buyer.value,
             memo: memo.to_string(),
@@ -307,9 +345,9 @@ pub mod service {
 
     /// The buyer or the seller proposes a division of what is held.
     #[action]
-    fn propose(ticket: String, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
+    fn propose(ticket: u64, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
         run(Action::Propose {
-            ticket: id(&ticket),
+            ticket,
             to_seller: to_seller.value,
             to_buyer: to_buyer.value,
             memo: memo.to_string(),
@@ -319,9 +357,9 @@ pub mod service {
 
     /// The proposer takes its proposal back.
     #[action]
-    fn withdraw(ticket: String, memo: Memo, data: Vec<u8>) {
+    fn withdraw(ticket: u64, memo: Memo, data: Vec<u8>) {
         run(Action::Withdraw {
-            ticket: id(&ticket),
+            ticket,
             memo: memo.to_string(),
             data,
         });
@@ -329,9 +367,9 @@ pub mod service {
 
     /// The other party accepts the proposal, naming its parts.
     #[action]
-    fn accept(ticket: String, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
+    fn accept(ticket: u64, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
         run(Action::Accept {
-            ticket: id(&ticket),
+            ticket,
             to_seller: to_seller.value,
             to_buyer: to_buyer.value,
             memo: memo.to_string(),
@@ -341,9 +379,9 @@ pub mod service {
 
     /// The seller takes what is held, after the expiry, unless disputed.
     #[action]
-    fn claim(ticket: String, memo: Memo, data: Vec<u8>) {
+    fn claim(ticket: u64, memo: Memo, data: Vec<u8>) {
         run(Action::Claim {
-            ticket: id(&ticket),
+            ticket,
             memo: memo.to_string(),
             data,
         });
@@ -351,9 +389,9 @@ pub mod service {
 
     /// Closes a ticket whose token is cancelled or gone. A party or the agent.
     #[action]
-    fn abandon(ticket: String, memo: Memo, data: Vec<u8>) {
+    fn abandon(ticket: u64, memo: Memo, data: Vec<u8>) {
         run(Action::Abandon {
-            ticket: id(&ticket),
+            ticket,
             memo: memo.to_string(),
             data,
         });
@@ -363,9 +401,9 @@ pub mod service {
     /// seller has not collected within the ticket's term since the last
     /// release. The only way the escrow ever takes from a released row.
     #[action]
-    fn reclaim(ticket: String, memo: Memo, data: Vec<u8>) {
+    fn reclaim(ticket: u64, memo: Memo, data: Vec<u8>) {
         run(Action::Reclaim {
-            ticket: id(&ticket),
+            ticket,
             memo: memo.to_string(),
             data,
         });
@@ -374,19 +412,23 @@ pub mod service {
     /// Removes a ticket of which nothing is held and nothing released to
     /// the seller is uncollected. Anyone.
     #[action]
-    fn finish(ticket: String) {
-        run(Action::Finish {
-            ticket: id(&ticket),
-        });
+    fn finish(ticket: u64) {
+        run(Action::Finish { ticket });
     }
 
     /// THE HISTORY EVENT OF A STEP THAT MOVED NOTHING (a dispute, a
     /// proposal, its withdrawal, finishing, abandoning). The ticket's fields are the ticket after the step.
     /// A step that moves funds has no event here: its record is the token
     /// service's transfer, with the escrow's envelope in its data.
+    ///
+    /// `ticket` IS SIGNED: the ticket's number, its 64 bits written as an
+    /// `i64` (a reader takes the number back with `as u64`), as the token
+    /// service writes a tag in its stored transfers. The stored history
+    /// is read through SQLite, which has no unsigned 64-bit number, and a
+    /// ticket's history is sought by this column.
     #[event(history)]
     pub fn stepped(
-        ticket: String,
+        ticket: i64,
         token_id: u32,
         buyer: AccountNumber,
         seller: AccountNumber,

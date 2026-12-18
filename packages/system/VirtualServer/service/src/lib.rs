@@ -394,23 +394,21 @@ mod service {
         //   transaction that would unfreeze it among them);
         // - uncancellable: the issuer cannot cancel the issuance, after
         //   which nothing of the token moves.
-        use psibase::services::tokens::{
-            TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE,
-        };
+        use psibase::services::tokens::TokenSettings;
         assert!(
-            billing_token.may_proxy == 0,
+            billing_token.may_proxy.is_empty(),
             "the billing token must not be proxied (may_proxy 0)"
         );
         assert!(
-            billing_token.flags & TOKEN_UNRECALLABLE != 0,
+            billing_token.flags.has(TokenSettings::UNRECALLABLE),
             "the billing token must be unrecallable"
         );
         assert!(
-            billing_token.flags & TOKEN_UNFREEZABLE != 0,
+            billing_token.flags.has(TokenSettings::UNFREEZABLE),
             "the billing token must be unfreezable"
         );
         assert!(
-            billing_token.flags & TOKEN_UNCANCELLABLE != 0,
+            billing_token.flags.has(TokenSettings::UNCANCELLABLE),
             "the billing token must be uncancellable"
         );
         let max_supply = billing_token.max_issued;

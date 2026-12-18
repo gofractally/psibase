@@ -73,49 +73,56 @@ pub fn unknown_token(id: u32) -> String {
     format!("Token #{id}")
 }
 
-/// HOW A TOKEN IS CALLED: `api::TokenInfo::label`, the one rule (its
-/// symbol on this chain, or else its issuer's name of it).
+/// HOW A TOKEN IS CALLED: `api::TokenInfo::label` (its issuer's name of
+/// it, whole).
 pub fn name_of(token: &api::TokenInfo) -> String {
-    if token.symbol.is_empty() && token.issuer_name.is_empty() {
+    if token.label.is_empty() {
         return unknown_token(token.id);
     }
-    token.label()
+    token.label.clone()
 }
 
 /// The same for a token as the wallet's tables hold it.
 pub fn name_of_details(token: &crate::logic::TokenDetails) -> String {
-    if token.symbol.is_empty() {
-        token.issuer_name.clone()
-    } else {
-        token.symbol.to_ascii_uppercase()
-    }
+    token.label.clone()
 }
 
-/// What an issuer may call its token, as a person typed it: put in
-/// capitals; `None` where it is not 1 to 6 letters and digits with a
-/// letter first.
-pub fn issuer_token_name(typed: &str) -> Option<String> {
-    let name = typed.trim().to_ascii_uppercase();
-    tokens_core::name::TokenName::parse("", &name).map(|_| name)
+/// What an issuer may call its token, as a person typed it (letters in
+/// either case: a name has small letters only, so capitals are read as
+/// small). `Err`: why it is not a name, in words.
+pub fn issuer_token_name(
+    typed: &str,
+) -> std::result::Result<tokens_core::name::TokenName, &'static str> {
+    let name = typed.trim().to_ascii_lowercase();
+    if let Some(name) = tokens_core::name::TokenName::parse(&name) {
+        return Ok(name);
+    }
+    let well_formed = !name.is_empty()
+        && name.len() <= tokens_core::name::MAX_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.contains("--");
+    Err(if well_formed {
+        NAME_DOES_NOT_FIT
+    } else {
+        NOT_A_TOKEN_NAME
+    })
 }
 
 pub const NOT_A_TOKEN_NAME: &str =
-    "A token's name is 1 to 6 letters and digits, starting with a letter.";
+    "A token's name is 1 to 18 letters, digits and hyphens, starting with a letter, with no two hyphens together.";
+/// A name is stored as one 64-bit number; most names of 12 characters or
+/// fewer fit, and a longer one fits where its letters are common ones.
+pub const NAME_DOES_NOT_FIT: &str =
+    "That name is too long to store: a name is kept in 64 bits, and this one needs more. Try a shorter one.";
 
-/// What a person may type for a token: its symbol (3 to 7 letters), its
-/// number ("3", "#3"), or its issuer's name of it ("alice.GOLD",
-/// "bridge.open.PSI").
+/// What a person may type for a token: what it is called
+/// (`tokens_core::name::label`: "psi", "mybank.usd-savings",
+/// "alice.#3") or its number ("3", "#3").
 pub fn is_token_name(text: &str) -> bool {
-    if text.contains('.') {
-        return crate::logic::token_name(text).is_ok();
-    }
-    let digits = text.strip_prefix('#').unwrap_or(text);
-    let number = !digits.is_empty()
-        && digits.len() <= 10
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && !digits.starts_with('0');
-    let symbol = (3..=7).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic());
-    number || symbol
+    crate::logic::token_name(text).is_ok()
 }
 
 /// An account name as a person may type it.
@@ -176,7 +183,7 @@ pub fn grouped(amount: &str) -> String {
     text + rest
 }
 
-/// "1,204.5000 PSI".
+/// "1,204.5000 psi".
 pub fn amount_text(amount: &str, token: &str) -> String {
     format!("{} {token}", grouped(amount))
 }
@@ -659,9 +666,9 @@ pub fn touches(
     activity: &api::Activity,
     address: &api::Address,
     kinds: (u8, u8),
-    tags: (&str, &str),
+    tags: (u64, u64),
 ) -> bool {
-    let is = |holder: &str, owner: &str, kind: u8, tag: &str| {
+    let is = |holder: &str, owner: &str, kind: u8, tag: u64| {
         holder == address.trustee
             && owner == address.beneficiary
             && kind == address.kind
@@ -935,16 +942,16 @@ pub fn arrival_sentence(state: &str, token: &str) -> String {
     }
 }
 
-/// `/token/<id>/<trustee>/<type>[/<tag>]`: the tag as the name it is,
-/// else its hex digits.
-pub fn route(token: u32, address: &api::Address) -> String {
+/// `/token/<id>/<trustee>/<type>[/<tag>]`: the tag as it is shown to
+/// `me` (`api::tag_text`: its decimal digits, or the name of a
+/// sub-account of the user's own), and no segment where there is none.
+/// `api::tag_of_text` reads the segment back.
+pub fn route(me: &str, token: u32, address: &api::Address) -> String {
     let mut route = format!("/token/{token}/{}/{}", address.trustee, address.kind);
-    if !address.tag.is_empty() {
+    if address.tag != 0 {
         route.push('/');
-        route.push_str(&match api::name_of_tag(&address.tag) {
-            Some(name) => percent_encode(&name),
-            None => address.tag.clone(),
-        });
+        // (A name is letters, digits and hyphens: nothing to encode.)
+        route.push_str(&address.tag_text(me));
     }
     route
 }
@@ -966,9 +973,9 @@ pub struct AccountFacts<'a> {
     pub state: &'a str,
     pub waiting: &'a str,
     pub held_for_others: &'a str,
-    /// A sub-account's name, and whether its tag is one.
+    /// What a sub-account is called: its name, or its tag's number where
+    /// the tag is no name's code.
     pub name: &'a str,
-    pub named: bool,
     /// A keeper's terms.
     pub withdrawable: bool,
     pub whole_only: bool,
@@ -981,7 +988,7 @@ pub struct AccountFacts<'a> {
 pub fn issuers_place(address: &api::Address) -> String {
     if address.is_own() {
         format!("@{}'s balance", address.trustee)
-    } else if address.kind == tokens_core::kind::PENDING {
+    } else if address.kind == tokens_core::kind::WAITING {
         format!(
             "what @{} sent @{} and waits",
             address.trustee, address.beneficiary
@@ -1047,11 +1054,10 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
             String::new(),
         )
     } else if mine {
-        let what = if f.named {
-            f.name.to_string()
-        } else {
-            format!("{} (its tag is not a name)", f.name)
-        };
+        // (One whose tag is no name's code is called by its number, and
+        // is put into and taken out of like any other: its row's actions
+        // go by its address.)
+        let what = f.name.to_string();
         let kept = f.address.kind == api::sub_account::KEPT;
         let detail = if kept {
             "stays when empty"
@@ -1059,23 +1065,14 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
             "gone when empty"
         };
         let mut actions = Vec::new();
-        if f.named {
-            let between = |from: &api::Address, to: &api::Address| api::Draft {
-                from: from.clone(),
-                to: to.clone(),
-                ..of(api::draft::MOVE)
-            };
-            actions.push(action("Put in", false, true, between(&own, &f.address)));
-            if !is_zero(f.amount) {
-                actions.push(action("Take out", true, true, between(&f.address, &own)));
-            }
-        } else {
-            actions.push(action(
-                "Say its name",
-                false,
-                true,
-                of(api::draft::NAME_ACCOUNT),
-            ));
+        let between = |from: &api::Address, to: &api::Address| api::Draft {
+            from: from.clone(),
+            to: to.clone(),
+            ..of(api::draft::MOVE)
+        };
+        actions.push(action("Put in", false, true, between(&own, &f.address)));
+        if !is_zero(f.amount) {
+            actions.push(action("Take out", true, true, between(&f.address, &own)));
         }
         (
             what,
@@ -1097,7 +1094,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         };
         let detail = if fuel {
             "fuel".to_string()
-        } else if f.address.name.is_empty() && !f.address.tag.is_empty() {
+        } else if f.address.name.is_empty() && f.address.tag != 0 {
             format!("account type {} · tag {}", f.address.kind, f.address.tag)
         } else if !f.address.name.is_empty() {
             format!("account type {} · \"{}\"", f.address.kind, f.address.name)
@@ -1107,7 +1104,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         let custody = |kind: &str| api::Draft {
             account: keeper.clone(),
             type_text: f.address.kind.to_string(),
-            tag: f.address.tag.clone(),
+            tag: f.address.tag_text(f.me),
             ..of(kind)
         };
         let mut actions = Vec::new();
@@ -1125,7 +1122,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         }
         // A keeper's own account, the one without a tag: adding to it and
         // taking part of it are forms.
-        if f.address.kind >= api::link::FIRST_KEEPER_KIND && f.address.tag.is_empty() {
+        if f.address.kind >= api::link::FIRST_KEEPER_KIND && f.address.tag == 0 {
             actions.push(action(
                 "Deposit more",
                 false,
@@ -1159,7 +1156,7 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         };
     }
     api::AccountRow {
-        route: route(f.token.id, &f.address),
+        route: route(f.me, f.token.id, &f.address),
         token: f.token.clone(),
         token_name,
         address: f.address,
@@ -1195,7 +1192,8 @@ pub fn waiting_shown(
         token: t.token_id,
         token_text: t.token_id.to_string(),
         account: other.to_string(),
-        tag: t.tag.clone(),
+        // (A waiting transfer's tag is the service's number for it.)
+        tag: api::tag_text(t.tag, tokens_core::kind::WAITING, false),
         ..api::Draft::of(kind)
     };
     let action = |label: &str, primary: bool, draft: api::Draft| api::RowAction {
@@ -1373,17 +1371,24 @@ pub fn link_amount(text: &str) -> Option<String> {
     })
 }
 
-/// A token as a link names it: its number (kept as a number), or its
-/// symbol (three to seven letters, kept in lower case); else nothing.
+/// A token as a link names it: (its number, its text). A NUMBER is kept
+/// as the number (with its digits as the text). WHAT THE TOKEN IS CALLED
+/// ("psi", "mybank.usd-savings", "alice.#3", "#3": any text
+/// `logic::token_name` reads, in either case) is kept as its text in small
+/// letters, with the number 0: the form finds the token by it, as it does
+/// for what a person types. Anything else names no token: `(0, "")`.
 fn link_token(text: &str) -> (u32, String) {
-    if all_digits(text) && text.len() <= 10 && !text.starts_with('0') {
-        if let Ok(id) = text.parse::<u32>() {
-            return (id, id.to_string());
+    if all_digits(text) {
+        if text.len() <= 10 && !text.starts_with('0') {
+            if let Ok(id) = text.parse::<u32>() {
+                return (id, id.to_string());
+            }
         }
         return (0, String::new());
     }
-    if (3..=7).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return (0, text.to_ascii_lowercase());
+    let called = text.trim().to_ascii_lowercase();
+    if crate::logic::token_name(&called).is_ok() {
+        return (0, called);
     }
     (0, String::new())
 }
@@ -1517,9 +1522,15 @@ fn fixed(names: &[&str]) -> Option<Vec<String>> {
 /// Reads an address of the wallet's. THE ROUTES ARE THE PAGE'S
 /// (ui/src/router.tsx): `/`, `/send`, `/receive`, `/request`, `/invoice`,
 /// `/deposit`, `/withdraw`, `/permission-request`, `/history`,
-/// `/token/<id>`, `/settings`, `/issuer`. Anything else is not an address
-/// the wallet reads (the page's router shows its first screen for one; a
-/// view that was GIVEN an address says that it is none).
+/// `/token/<id>`, `/token?token=`, `/settings`, `/issuer`. Anything else
+/// is not an address the wallet reads (the page's router shows its first
+/// screen for one; a view that was GIVEN an address says that it is none).
+///
+/// A TOKEN IS NAMED IN A PATH BY ITS NUMBER ONLY, and by what it is called
+/// only in a query (`/token?token=alice.gold`, `/send?token=alice.gold`):
+/// a label has a dot in it wherever it is `issuer.name`, and a site
+/// answers a path whose last name has a dot as a file's (404 where there
+/// is none), so `/token/alice.gold` could never be opened as a document.
 fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     let params = Params::parse(query);
     let problem = |what: &str, problem: &str| api::Linked {
@@ -1533,9 +1544,9 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     };
     let route = route.trim_end_matches('/');
     if let Some(id) = route.strip_prefix("/token/") {
-        // One token's own screen, by its number. (An account's own route,
-        // `/token/<id>/<trustee>/<type>[/<tag>]`, which the page has no
-        // screen for yet, is its token's.)
+        // One token's own screen, by its number. (An account's own
+        // route, `/token/<id>/<trustee>/<type>[/<tag>]`, which the page
+        // has no screen for yet, is its token's.)
         let (token, token_text) = link_token(id.split('/').next().unwrap_or_default());
         if token == 0 {
             return problem(api::link::TOKEN, "It does not say which token.");
@@ -1551,6 +1562,22 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     }
     match route {
         "" => page(api::link::HOME),
+        "/token" => {
+            // One token's own screen, by what it is called (or by its
+            // number): `/token?token=mybank.usd-savings`.
+            let (token, token_text) = link_token(params.get("token"));
+            if token == 0 && token_text.is_empty() {
+                return problem(api::link::TOKEN, "It does not say which token.");
+            }
+            api::Linked {
+                draft: api::Draft {
+                    token,
+                    token_text,
+                    ..api::Draft::default()
+                },
+                ..page(api::link::TOKEN)
+            }
+        }
         "/receive" => page(api::link::RECEIVE),
         "/request" => page(api::link::REQUEST),
         "/history" => page(api::link::HISTORY),
@@ -1651,16 +1678,7 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
             if !is_account(app) {
                 return problem(what, "It does not say which app asks.");
             }
-            let (mut token, mut token_text) = link_token(params.get("token"));
-            if token == 0 && token_text.is_empty() {
-                // Either way of naming it by symbol.
-                let symbol = params.get("symbol");
-                if (3..=7).contains(&symbol.len())
-                    && symbol.bytes().all(|b| b.is_ascii_alphabetic())
-                {
-                    (token, token_text) = (0, symbol.to_ascii_lowercase());
-                }
-            }
+            let (token, token_text) = link_token(params.get("token"));
             if token == 0 && token_text.is_empty() {
                 return problem(what, "It does not say which token.");
             }
@@ -1788,9 +1806,6 @@ pub struct GroupLine {
     pub beneficiary_proves: bool,
     /// For a payment that waits: what its sender wrote; empty otherwise.
     pub memo: String,
-    /// For a sub-account whose tag is not a name: the name this device
-    /// was told for it; empty: none.
-    pub told_name: String,
     /// For a payment that waits: it is in a transaction this plugin sent
     /// (`accept_all`) and has not left the picture yet. Nothing is
     /// offered on it meanwhile.
@@ -1858,20 +1873,21 @@ pub fn waiting_name(memo: &str) -> String {
     format!("{what} · waiting")
 }
 
-/// What an escrow that is neither fuel nor a waiting payment is called:
-/// its tag where that is a name, and the type its trustee gave it. (The
-/// wallet knows no app's types: what an exchange calls its trading
-/// balance is "Holding · type 16" here.)
+/// What an escrow that is neither fuel nor a waiting payment nor a
+/// sub-account of the user's own is called: "Holding", its tag's number
+/// where it has a tag, and the type its trustee gave it. (The wallet
+/// knows no app's types or tags: what an exchange calls its trading
+/// balance in market 3 is "Holding 3 · type 16" here. The tag is the
+/// app's number, never read as a name: `api::tag_name`.)
 pub fn holding_name(address: &api::Address) -> String {
     let kind = if address.kind == 0 {
         String::new()
     } else {
         format!("type {}", address.kind)
     };
-    let tagged = match (address.tag.is_empty(), api::name_of_tag(&address.tag)) {
-        (true, _) => "Holding".to_string(),
-        (false, Some(name)) => name,
-        (false, None) => format!("Holding {}…", &address.tag[..8.min(address.tag.len())]),
+    let tagged = match address.tag {
+        0 => "Holding".to_string(),
+        tag => format!("Holding {tag}"),
     };
     if kind.is_empty() {
         tagged
@@ -1894,7 +1910,7 @@ fn mark(text: impl Into<String>, tone: &str) -> api::Mark {
     }
 }
 
-/// "100.0000 waiting from @genesis: accept PSI's terms to claim it": what
+/// "100.0000 waiting from @genesis: accept psi's terms to claim it": what
 /// waits of a token the user has not accepted, and what claims it.
 /// `senders`: who sent what waits; `total`: as the token writes it.
 pub fn to_claim(
@@ -1936,7 +1952,7 @@ struct Sums {
 
 fn is_fuel_row(address: &api::Address, me: &str) -> bool {
     address.beneficiary == me
-        && address.tag.is_empty()
+        && address.tag == 0
         && crate::logic::is_fuel(&address.trustee, address.kind)
 }
 
@@ -1982,7 +1998,7 @@ fn sums<'a>(
             s.yours = s.yours.saturating_add(amount);
         } else if address.beneficiary == me {
             s.for_you = s.for_you.saturating_add(amount);
-            if address.kind == tokens_core::kind::PENDING {
+            if address.kind == tokens_core::kind::WAITING {
                 s.waits = s.waits.saturating_add(amount);
                 s.senders.push(address.trustee.clone());
             }
@@ -2072,15 +2088,13 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         draft,
     };
 
-    // The lines, each with its tag's name written.
+    // The lines, each with its tag's name written where it has one: a
+    // sub-account of the user's own (`api::tag_name`).
     let lines: Vec<GroupLine> = f
         .lines
         .iter()
         .map(|line| GroupLine {
-            address: api::Address {
-                name: api::name_of_tag(&line.address.tag).unwrap_or_default(),
-                ..line.address.clone()
-            },
+            address: line.address.clone().named_for(me),
             ..line.clone()
         })
         .collect();
@@ -2156,7 +2170,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         if line.frozen {
             marks.push(mark("Frozen", "frozen"));
         }
-        let waiting = at.kind == tokens_core::kind::PENDING;
+        let waiting = at.kind == tokens_core::kind::WAITING;
         if at.is_own() {
             marks.push(mark(
                 if t.strangers_deposit {
@@ -2241,7 +2255,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     let row_of = |line: &GroupLine| -> api::GroupRow {
         let names = Names::default();
         let at = &line.address;
-        let waiting = at.kind == tokens_core::kind::PENDING;
+        let waiting = at.kind == tokens_core::kind::WAITING;
         let mine = at.trustee == me && at.beneficiary == me;
         let for_me = at.beneficiary == me && !mine;
         let party = if mine {
@@ -2268,7 +2282,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             row.memo = line.memo.clone();
             let settle = |kind: &str, option: &str| api::Draft {
                 account: party.clone(),
-                tag: at.tag.clone(),
+                tag: at.tag_text(me),
                 amount: line.amount.clone(),
                 option: option.to_string(),
                 ..of(kind)
@@ -2314,11 +2328,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         } else if mine {
             // A sub-account of the user's own: the words and actions of
             // the list of accounts (`account_row`).
-            let (name, named) = match (api::name_of_tag(&at.tag), line.told_name.is_empty()) {
-                (Some(name), _) => (name, true),
-                (None, false) => (line.told_name.clone(), true),
-                (None, true) => (format!("{}…", &at.tag[..8.min(at.tag.len())]), false),
-            };
+            let name = at.tag_text(me);
             let shown = account_row(AccountFacts {
                 me,
                 token,
@@ -2328,7 +2338,6 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 waiting: "",
                 held_for_others: "",
                 name: &name,
-                named,
                 withdrawable: true,
                 whole_only: line.terms.all_or_nothing,
                 frozen: line.frozen,
@@ -2414,7 +2423,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 let custody = |kind: &str| api::Draft {
                     account: at.trustee.clone(),
                     type_text: at.kind.to_string(),
-                    tag: at.tag.clone(),
+                    tag: at.tag_text(me),
                     ..of(kind)
                 };
                 let between = |option: &str, from: &api::Address, to: &api::Address| api::Draft {
@@ -2443,7 +2452,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                     row.note = format!("only {other} moves it");
                 }
                 if spendable {
-                    let draft = if keeper && at.tag.is_empty() {
+                    let draft = if keeper && at.tag == 0 {
                         custody(api::draft::DEPOSIT)
                     } else {
                         between(api::between::DEPOSIT, &own, at)
@@ -2451,7 +2460,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                     row.actions.push(action("Deposit more", false, true, draft));
                 }
                 if may && has && !whole {
-                    let draft = if keeper && at.tag.is_empty() {
+                    let draft = if keeper && at.tag == 0 {
                         custody(api::draft::WITHDRAW)
                     } else {
                         out("")
@@ -2589,10 +2598,11 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             row.party.clone(),
             row.what != api::row::WAITING,
             row.address.kind,
-            row.address.tag.clone(),
+            row.address.tag,
         )
     };
-    subs.sort_by_key(|row| (row.address.kind, row.address.tag.clone()));
+    // (The user's own by kind and then as they are called: by name.)
+    subs.sort_by_key(|row| (row.address.kind, row.address.tag_text(me)));
     for_you.sort_by_key(order);
     by_you.sort_by_key(order);
 
@@ -2678,12 +2688,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         notes.push(format!("Note: {}.", api::RUN_BY_ISSUER));
     }
     api::Groups {
-        // (Beside a symbol, the issuer's name of the token.)
-        title: if token.symbol.is_empty() || token.issuer_name.is_empty() {
-            token_name.clone()
-        } else {
-            format!("{token_name} · {}", token.issuer_name)
-        },
+        title: token_name.clone(),
         token: token.clone(),
         token_name,
         accepted: f.accepted,

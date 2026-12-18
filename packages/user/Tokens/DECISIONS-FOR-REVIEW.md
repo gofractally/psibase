@@ -33,8 +33,10 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
    [66, 71]
 8. **Cancel binds the issuer too:** after cancelling nothing moves, the issuer can only
    sweep. Alternative: the issuer may still move funds until the deadline. [81]
-9. **A stranger who sweeps a cancelled token gets half the storage refund** (billing's
-   existing fee share on freed space). Alternative: the full refund for sweeping. [88]
+9. **A stranger who sweeps a cancelled token is credited nothing for the rows it frees**
+   (billing's rule as it is now: the freed bytes go to the pool of the accounts that paid
+   for disk; the sweeper pays its transaction). It replaced "half the storage refund".
+   Alternative: a reward for sweeping. [88]
 10. **A cancelled token's record goes when no funds are left** (issued == retired). A
     number at or below `last_token` with no record is a finished cancelled token, and
     anything still stored under it (rows that hold nothing, offers, holder records) is
@@ -67,15 +69,15 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
     one row per account and token, kept at zero for good, paid by the account. [57]
 16. **Fuel is not refundable to the account** (only the billing service withdraws). [34]
 17. **DECIDED by the owner, 6 December 2026: sign-up accepts nothing for the new account.**
-    Its welcome balance waits, held by `genesis`, until the account accepts PSI and
+    Its welcome balance waits, held by `genesis`, until the account accepts the network's token and
     claims it; its own balance is 0 until then ("how did I get any PSI *before* I agreed
-    to its terms?"). [36] Still for review under this number: the network token's issuer
-    is the `genesis` account, so its terms page and any sale live on that account's site
-    (alternative: a dedicated issuer account); the boot still accepts PSI as the first
+    to its terms?"). [36] ANSWERED under this number (17 December): the network token's issuer
+    is a dedicated plain account, `psi`, whose host serves its terms page through the
+    `terms` service (it was the `genesis` service). Still for review: the boot still accepts the token as the first
     producer to place the treasury (a network's own account, before anybody exists); and
     **whether genesis should take back welcome payments never claimed**: the rule lets
     it (a waiting transfer's sender may take it back whole until it is claimed), nothing
-    does, and each unclaimed sign-up is a row genesis pays for and 100 PSI out of the
+    does, and each unclaimed sign-up is a row genesis pays for and 100 of the token out of the
     funds for new accounts. [36]
 18. **Anyone can queue waiting payments for you in a token you never accepted** (they sit
     in the sender's namespace at the sender's cost, and show in your wallet). There is no
@@ -94,43 +96,55 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
     an escrow someone else holds for you); no fee exemption (savings in a pocket, your
     balance for spending and fees); only the receiver claims after release. [38]
 
-## A token's name (built 9 December; say if any is wrong)
+## A token's name (built 9 December, rebuilt 17 December; say if any is wrong)
 
-The owner's rule: an issuer assigns a name to its token number; a token is shown as
-Issuer.Name unless a symbol is registered for it on this chain, and even then an (i)
-beside the symbol shows Issuer.Name; names are at most 6 characters and unique per issuer.
-What was chosen where the rule left room, one line each, with what was not chosen:
+The owner's rule as it stands now: a token is `issuer.name`; the name is one 64-bit
+number in the identifier-name coding, at most 18 characters, with a hyphen for grouping;
+a token named as its issuer's account is called by the name alone; there is no symbol
+service. (The first build, of 9 December, had names of 1 to 6 capital letters, a separate
+`group`, and a symbol shown in place of the name; each point below says what it replaced.)
+What was chosen where the rule left room, one line each:
 
-1. **The name's letters:** 1 to 6 of `A-Z` and `0-9`, a letter first ("PSI", "A1").
-   Not chosen: lower case or mixed case (two names that differ only in case would look
-   alike), a dot or a hyphen (the dot is what separates the parts of what is shown).
+1. **The name's letters:** at most 18 of `a`-`z`, `0`-`9` and `-`, a letter first, no two
+   hyphens together (`mybank.usd-savings`, `bridge-a.btc-main`); stored as one 64-bit
+   number, the text's code (`psio::compress_name`). Nothing is put in capitals anywhere.
+   (It replaced 1 to 6 of `A-Z` and `0-9` kept as text.) A text of 12 to 18 characters
+   whose code does not fit 64 bits is no name; the plugin says so in words.
 2. **A name is given once and never changed or removed.** Not chosen: the issuer may
    rename (a name people have learned would come to mean another token).
-3. **A group, of the issuer's own choosing, stands between issuer and name**
-   (`bridge.open.PSI`): empty, or 1 to 12 of `a-z` and `0-9`, a letter first; the pair
-   (group, name) is unique for the issuer. This is how ONE issuer account holds PSI of
-   two networks. Not chosen: an issuer account per network (`bridge.open` as an
-   account); a longer name ("OPNPSI" within 6 letters).
+3. **Grouping is a hyphen inside the name, of the issuer's own choosing**
+   (`bridge-a.btc-main`); the name is unique for the issuer. This is how ONE issuer
+   account holds the tokens of two networks. (It replaced a separate `group` between
+   issuer and name, `bridge.open.PSI`; there is no `group` argument, field or column any
+   more.)
 4. **The service does not require a name when a token is created;** `createNamed` gives
-   one at creation and `setName` later. A token with neither name nor symbol is shown as
+   one at creation and `setName` later. A token without a name is shown as
    `issuer.#number`. Not chosen: `create` refuses without a name (the bridge creates a
    wrapped token before it knows the other network's proven name; and `create` is called
    by other packages).
 5. **The wallet's own create form and terminal form REQUIRE a name** (`create_named`); a
-   name typed in lower case is put in capitals. The wallet gives no group: a group is for
-   issuers that are services. Not chosen: an optional name in the form.
-6. **The network's own token is `genesis.PSI`** (the boot's `create_token` names it
-   "PSI"), shown as PSI with `genesis.PSI` behind the (i).
-7. **The name is a row of its own** (`NameTable`: token, issuer, group, name; second key
-   issuer+group+name), not members of the token's record, so the record every transfer
-   reads is no larger. The name of a cancelled token goes when its record is swept, and
-   is then the issuer's to give again.
-8. **A token is typed as it is shown:** `alice.GOLD`, `bridge.open.PSI`, `alice.#7`
-   (also in lower case), beside its symbol and its number. `a.b.NAME` is read first as
-   a's token NAME of group b, then as the token NAME of the account `a.b`.
-9. **On a token's own screen the issuer's name is written out beside the symbol**
-   ("PSI · genesis.PSI"); in lists it is behind the (i). The terminal, which has no (i),
-   writes it out on the token's screen and in its facts.
+   name typed with capitals is read as small letters. Not chosen: an optional name in the
+   form.
+6. **The network's own token is `psi`**: issued by the plain account `psi` (the Genesis
+   package makes it; `genesis.create_token` creates the token as `psi` and names it
+   `psi`), so its label is the one word. (It replaced `genesis.PSI`, issued by the
+   `genesis` service.)
+7. **The name is a row of its own** (`NameTable`: token, issuer, name; second key
+   issuer+name; every member of fixed size), not a member of the token's record, so the
+   record every transfer reads is no larger. The name of a cancelled token goes when its
+   record is swept, and is then the issuer's to give again.
+8. **A token is typed as it is shown:** `psi`, `mybank.usd-savings`, `alice.#7`, beside
+   its number (`7`, `#7`). One word is the token of that name issued by the account of
+   that name. Capitals typed are read as small letters. (It replaced `alice.GOLD`,
+   `bridge.open.PSI` and the two readings of `a.b.NAME`.)
+9. **A token is called one way everywhere** (`label`): the name alone where it is the
+   issuer's account name, else `issuer.name`, else `issuer.#number`. Nothing else stands
+   beside it. (It replaced the symbol with the issuer's name behind an (i).)
+9a. **The service checks only that a name's number is not 0.** It does not check that
+   the number is a text's code: the coder's tables do not fit the action service's data
+   limit. A token named with a number that is no name's code is shown as an unnamed one.
+   Not chosen: validating on chain (raises the memory limit, which is the owner's).
+   Open: nothing lets such a token be named properly afterwards (a name is given once).
 10. **A token's number** is no longer in sentences or headings: it is one of the token's
     facts ("Number #3"), and stays what a person may type.
 11. **The three groups of a token's screen in plain words:** "HELD FOR YOU (yours, kept
@@ -153,14 +167,14 @@ What was chosen where the rule left room, one line each, with what was not chose
     account's credit is; the fuel row shows what the token service holds (the escrow) and
     says the credit is not in it. Not chosen: keeping that call, which gave the page a
     supervisor of its own and stopped it working under the dock.
-15. **Symbols** are bought, put on a token and taken off in the Symbol app; the wallet's
-    Issue page shows a token's symbol and links there with the token. Not chosen: the
-    wallet's own two-step components.
+15. **There are no symbols** (17 December): the Symbol package is removed, and the
+    wallet's symbol methods and forms with it. (This point said that symbols were
+    bought, put on a token and taken off in the Symbol app.)
 16. **The wallet's pages use only the host** (`index.html` says host-only): every read and
     command goes through the wallet's client plugin, which gained `token_history`,
     `address_history`, `address_at`, `holders` and `holder` for its own pages.
 17. **What an asking app's page shows when the wallet must ask:** "Wallet needs your OK:
-    @symbol wants to move 5.0000 PSI." The app is named as its account (`@symbol`): the
+    @bridge wants to move 5.0000 psi." The app is named as its account (`@bridge`): the
     plugin knows no display name.
 18. **A sender's memo is shown as written.** "from <network>" on an arrival is the
     bridge's memo to write; the wallet does not rewrite it.
@@ -176,9 +190,8 @@ What was chosen where the rule left room, one line each, with what was not chose
 22. **The two calls that added a deposit or a withdrawal to an app's transaction with
     nobody asked are removed** (9 December): no plugin called them any more.
 23. **The browser test** no longer checks what goes over the events socket (the host's
-    frame holds it now; the plugin's own tests hold its subscription), and it SKIPS, and
-    says so, the five steps that act as the symbol service from the command line on a
-    chain that refuses that.
+    frame holds it now; the plugin's own tests hold its subscription), and the steps
+    that acted as the symbol service went with that service.
 
 ## A token's public totals (built 10 December, gofractally/psibase#2470; say if any is wrong)
 
@@ -220,8 +233,9 @@ is decided is `core/src/stats.rs` (`counted`). What was chosen where that left r
    transfer the issuer's contract handled itself) are not in the totals: this service
    moved nothing. Not chosen: counting what an issuer says moved.
 8. **A cancelled token's holders are not counted down as it is swept.**
-9. **A volume is a 128-bit number**, kept as two 64-bit halves in the record (as an
-   address's tag is), and written as digits in the stored event and by the query. The
+9. **A volume is a 128-bit number**, one member of the record (it was two 64-bit
+   halves), written as digits in the stored event, and answered by the query as the
+   scalar `Volume` (digits as text, 16 bytes in pql). The
    service has NO action that answers the totals (another service reads the record's
    table); one was written and taken out to keep the service's data within its limit.
    What was issued and retired is where it was (the totals row); the token's page already
@@ -232,3 +246,55 @@ is decided is `core/src/stats.rs` (`counted`). What was chosen where that left r
 11. **History is the least there is**: `tokenDays` gives the last days' events (at most
     100). A series by week or month, kept for good, is the later step with its own
     indexer.
+
+## The address, the tag and the query's types (built 17 December; say if any is wrong)
+
+An address is `{trustee, beneficiary, kind, tag}` in 25 fixed bytes, declared final
+(`definition_will_not_change`): two accounts, the `Kind` byte and the `Tag`, one 64-bit
+number. It replaced a tag of 16 bytes written as 32 hex digits.
+
+1. **A tag is a number and never text.** 0 is "no tag" and the only "none". As text (a
+   query sent as text, a cursor such as `7/alice/16/0`) it is its decimal digits; never
+   hex, never a name. Not chosen: a text form of its own.
+2. **What a person sees for a tag is the wallet's rule, not the chain's**
+   (`tag_name`, `tag_text`, `tag_of_text` in the client API): nothing for 0; a name only
+   at the user's own sub-account (trustee and beneficiary the user, type 16 or 17, the tag
+   a name's code); everywhere else the decimal number. So an app's tag (a market, a ticket,
+   a waiting transfer) is never shown as a word, though many small numbers are some word's
+   code. Not chosen: showing every tag that is a name's code as that name.
+3. **A sub-account's name is a name as a token's is** (1 to 18 of `a`-`z`, `0`-`9`, `-`, a
+   letter first, no two hyphens together; capitals typed are lower-cased), and its tag is
+   the name's 64-bit code. It replaced a name of up to 16 bytes of any text kept as the
+   tag's bytes. A name whose code needs more than 64 bits is refused in words.
+4. **The tag of a transfer that waits is the first 8 bytes of a hash** of the
+   transaction's id and the transfer's particulars (0 made 1). Two waiting transfers of
+   one sender to one receiver in one token collide with odds of 1 in 2^64, and two alike
+   in everything within one transaction share a row. It is to be replaced by the
+   transfer's sequence number (gofractally/psibase#2580), which is not built.
+5. **The stored `transferred` event keeps the two tags as SIGNED 64-bit numbers** with the
+   tag's bits. Why: the history store is read through SQLite, which has no unsigned
+   64-bit number; from 2^63 up an unsigned column reads back rounded and cannot be sought.
+   The query service gives the tag back unsigned; whoever reads the stored rows directly
+   (`eventsOf`) takes it back with `as u64`. Goes away with the stored history's move to
+   tables of the service's own.
+6. **The client API's `Address` is not the 25-byte address.** In `tokens-client-api` it is
+   `{trustee: text, beneficiary: text, kind: u8, tag: u64, name: text}`: account names as
+   text, and the tag's name beside the tag, for views. The plugin converts. An app that
+   wants the chain's bytes uses the SDK's type.
+7. **`Quantity` is not declared final.** `Address`, `IssuerName`, `OfferKey`, `TokenName`
+   and `ContentId` carry `definition_will_not_change`; `Quantity` (one 64-bit member)
+   does not. Whether it should is not decided.
+8. **The query's values have named scalars**, and each has a text form and a binary
+   form. Through the node's text door (`/graphql`) the text forms of `Amount`, `Volume`
+   and `Tag` are right only where the converters between text and pql know those scalars;
+   the chain test reads them through psio's own client.
+9. **By-key fields have list forms** (`addresses`, `tokensStats`, `tokensByName`,
+   `holderStates`): at most 100 keys, answered in the order asked, each entry answered or
+   refused by the single form's rule.
+10. **Who accepted a token is state, not history.** The stored `accepted` event, its
+    indexes and the query `accepted` are removed; the UI event `Accepted` stays.
+11. **Other services' tags are their own numbers, and one of them is temporary too.** The
+    escrow app's tag for a deal is its own count, one more at each opening, from 1, never
+    given twice (`packages/user/Escrow/core/src/lib.rs`, `take_number`). Its source says a
+    later step replaces the count by the chain's transfer sequence number
+    (gofractally/psibase#2580), as for the tag of a transfer that waits here.

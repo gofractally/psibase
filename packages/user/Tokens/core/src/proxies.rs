@@ -19,7 +19,7 @@
 use crate::actions::{Action, SweepItem};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, Ask, Ledger, Reply, Row, Token, Totals};
-use crate::model::{Handler, MemLedger, MAX_DEPTH, SERVICE, SYMBOLS};
+use crate::model::{Handler, MemLedger, MAX_DEPTH, OTHER_SERVICE, SERVICE};
 use crate::view::snapshot;
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, Result, State,
@@ -43,8 +43,16 @@ const LOCKED: u8 = 30;
 
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
-    l.accounts
-        .extend([ISSUER, ALICE, BOB, STRANGER, OTHER, CAROL, SERVICE, SYMBOLS]);
+    l.accounts.extend([
+        ISSUER,
+        ALICE,
+        BOB,
+        STRANGER,
+        OTHER,
+        CAROL,
+        SERVICE,
+        OTHER_SERVICE,
+    ]);
     l
 }
 
@@ -562,25 +570,15 @@ fn the_acts_that_are_never_proxied_ask_nobody() {
         },
     )
     .unwrap();
-    l.files.insert([1; 32], 10);
     l.push(
         ISSUER,
         &Action::SetIcon {
             token: t,
-            hash: [1; 32],
-            kind: crate::ledger::IconType::Png,
+            handle: crate::model::icon_handle(1),
         },
     )
     .unwrap();
     l.push(ISSUER, &Action::RemoveIcon { token: t }).unwrap();
-    l.push(
-        SYMBOLS,
-        &Action::SetSymbol {
-            token: t,
-            symbol: 700,
-        },
-    )
-    .unwrap();
     // The base actions and the issuer's own event.
     l.push(ISSUER, &base(t, own(BOB), own(ISSUER), 1)).unwrap();
     l.push(
@@ -615,15 +613,8 @@ fn the_acts_that_are_never_proxied_ask_nobody() {
     )
     .unwrap();
     // The settings: refused or not, nobody is asked.
-    for index in 0..5 {
-        let _ = l.push(
-            ISSUER,
-            &Action::SetTokenConf {
-                token: t,
-                index,
-                enabled: true,
-            },
-        );
+    for setting in [1, 2, 4, 8, 16] {
+        let _ = l.push(ISSUER, &Action::SetTokenConf { token: t, setting });
     }
     l.push(
         ISSUER,
@@ -1049,8 +1040,7 @@ fn a_token_that_may_be_proxied_keeps_its_issuers_rights_and_the_two_exclude_each
     );
     let conf = |bit: u8| Action::SetTokenConf {
         token: t,
-        index: token_flag::index(bit),
-        enabled: true,
+        setting: bit,
     };
     let rights = [
         token_flag::UNRECALLABLE,
@@ -1513,8 +1503,7 @@ fn what_a_hostile_issuer_does_stays_inside_its_own_token() {
             },
             Action::SetTokenConf {
                 token: other,
-                index: 0,
-                enabled: true,
+                setting: token_flag::UNRECALLABLE,
             },
             Action::Mint {
                 token: other,
@@ -1831,12 +1820,12 @@ fn accepting_a_proxied_token_asks_only_where_the_issuer_recorded_nothing() {
     // issuer keeps its own record of who holds).
     l.push(STRANGER, &accept).unwrap();
     assert_eq!(l.row(t, &own(STRANGER)), Some(Row::own()));
-    assert_eq!(l.push(SYMBOLS, &accept), Err(Error::NotApproved));
+    assert_eq!(l.push(OTHER_SERVICE, &accept), Err(Error::NotApproved));
     l.events.clear();
     l.push(CAROL, &accept).unwrap();
     assert_eq!(l.row(t, &own(CAROL)), None);
     assert!(l.events.is_empty());
-    assert_eq!(*asked.borrow(), vec![STRANGER, SYMBOLS, CAROL]);
+    assert_eq!(*asked.borrow(), vec![STRANGER, OTHER_SERVICE, CAROL]);
     // One that holds the token is not asked about again.
     l.push(STRANGER, &accept).unwrap();
     assert_eq!(asked.borrow().len(), 3);

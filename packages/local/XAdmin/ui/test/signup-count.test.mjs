@@ -40,26 +40,33 @@ test("the page's rule is the service's, as its source has it; the amounts are ma
     assert.match(buffer, /const LARGE_TX_MULTIPLIER: u8 = 10;/);
     assert.match(buffer, /pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;/);
     assert.match(buffer, /const FACTOR: u64 = 5;/);
-    // One invitation on a new chain: the gift and 10.7915 PSI.
-    assert.equal(INVITE_TERMS.fuel + INVITE_TERMS.cost, 107_915n);
+    // (The one row a simple action is priced by: an address row of the token service. The fuel was 10.25 psi while
+    // that row was 48 + 48 bytes.)
+    assert.match(buffer, /const TOKEN_ADDRESS_ROW_KEY: u64 = 40;/);
+    assert.match(buffer, /const TOKEN_ADDRESS_ROW_VALUE: u64 = 40;/);
+    assert.match(buffer, /disk: psibase::storage_cost\(TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE\),\s*net: 228,\s*cpu: 1,/);
+    // One invitation on a new chain: the gift and 9.9415 psi (9.4 of fuel, 0.5415 kept).
+    assert.equal(INVITE_TERMS.fuel, 94_000n);
+    assert.equal(INVITE_TERMS.fuel + INVITE_TERMS.cost, 99_415n);
 });
 
 // (The faults: the gift left out of what one invitation takes; a count rounded up; the cap by the account's fuel
 // left out, so that a large balance promises people its fuel cannot pay for; the cap not said when it is what limits.)
 test("the count for a gift and a balance is the service's: by what is held, and not more than the account's fuel pays for", () => {
     const count = (gift, fund, fuel = 1000n) => invitationsCovered({ held: fund * PSI, fuel: fuel * PSI, gift: gift * PSI, terms: INVITE_TERMS });
-    // The default: 100000 / (100 + 10.7915) = 902.5...
-    assert.deepEqual(count(100n, 100_000n), { count: 902n, each: 1_107_915n, limitedByFuel: false });
-    // The production walk's: 1001100 / 10010.7915 = 100.00...
-    assert.deepEqual(count(10_000n, 1_001_100n), { count: 100n, each: 100_107_915n, limitedByFuel: false });
-    // One PSI short of a hundred people's worth: 99.
-    assert.equal(count(10_000n, 1_001_079n).count, 99n);
+    // The default: 100000 / (100 + 9.9415) = 909.5...
+    assert.deepEqual(count(100n, 100_000n), { count: 909n, each: 1_099_415n, limitedByFuel: false });
+    // The production walk's: 1001100 / 10009.9415 = 100.01...
+    assert.deepEqual(count(10_000n, 1_001_100n), { count: 100n, each: 100_099_415n, limitedByFuel: false });
+    // One psi short of a hundred people's worth (1000994.15): 99.
+    assert.equal(count(10_000n, 1_000_995n).count, 100n);
+    assert.equal(count(10_000n, 1_000_994n).count, 99n);
     // Too little for one.
-    assert.deepEqual(count(10_000n, 5_000n), { count: 0n, each: 100_107_915n, limitedByFuel: false });
-    // No gift: 100000 / 10.7915 = 9266, but 1000 of fuel / 0.5415 = 1846.
-    assert.deepEqual(count(0n, 100_000n), { count: 1846n, each: 107_915n, limitedByFuel: true });
+    assert.deepEqual(count(10_000n, 5_000n), { count: 0n, each: 100_099_415n, limitedByFuel: false });
+    // No gift: 100000 / 9.9415 = 10058, but 1000 of fuel / 0.5415 = 1846.
+    assert.deepEqual(count(0n, 100_000n), { count: 1846n, each: 99_415n, limitedByFuel: true });
     // (More fuel, and the balance limits again.)
-    assert.deepEqual(count(0n, 100_000n, 10_000n), { count: 9266n, each: 107_915n, limitedByFuel: false });
+    assert.deepEqual(count(0n, 100_000n, 10_000n), { count: 10058n, each: 99_415n, limitedByFuel: false });
     // Where the service keeps nothing there is no cap (`if (terms->cost)`).
     assert.equal(invitationsCovered({ held: 100n, fuel: 0n, gift: 0n, terms: { fuel: 10n, cost: 0n } }).count, 10n);
 });
@@ -69,7 +76,7 @@ test("the count for a gift and a balance is the service's: by what is held, and 
 test("the summary counts with the fuel the boot gives the sign-up account, and its limits are the chain's", () => {
     const { choices } = signupChoices({ ...CHOICE_DEFAULTS }, true);
     assert.deepEqual(choices.covers, invitationsCovered({ held: 100_000n * PSI, fuel: OPENING_DEFAULTS.fuel * PSI, gift: 100n * PSI, terms: INVITE_TERMS }));
-    assert.equal(choices.covers.count, 902n);
+    assert.equal(choices.covers.count, 909n);
     const genesis = source("packages/user/Genesis/service/src/lib.rs");
     assert.match(genesis, /pub const PSI: u64 = 1_0000;/);
     assert.match(genesis, /pub const MAX_ISSUED: u64 = 1_000_000_000 \* PSI;/);

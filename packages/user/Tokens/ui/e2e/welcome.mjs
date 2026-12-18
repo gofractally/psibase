@@ -5,7 +5,7 @@
 // the network's token WAIT, held by `genesis` for it; its own balance is
 // 0.0000 and it has not accepted the token. (Its fuel is held by `vserver`
 // and needs no acceptance: it can act at once.) Before it can pay anybody,
-// buy a symbol, deposit with an exchange or open an escrow in that token,
+// deposit with an exchange or open an escrow in that token,
 // the person accepts the token and claims the payment, in the wallet.
 //
 // `welcomeWaits` asserts the first, as the wallet shows it; `claimWelcome`
@@ -16,14 +16,29 @@
 // welcome is the row under HELD FOR YOU whose trustee is genesis.
 import { act, heldFor, rowButton, rowSays } from "./groups.mjs";
 
+/**
+ * THE NETWORK'S TOKEN AS EVERY PAGE CALLS IT (its label, shown exactly as
+ * the wallet's plugin gives it), the account that issues it, and the name
+ * that account gave it. THE ONE PLACE the walks of this folder name any of
+ * them. The token is `psi`, issued by the account `psi`: a token whose
+ * name is its issuer's account name is called by the name alone. (The
+ * account `genesis` is not its issuer: it HOLDS what was issued and
+ * releases it, so the welcome waits "from @genesis".)
+ */
+export const NETWORK_TOKEN = "psi";
+export const NETWORK_TOKEN_ISSUER = "psi";
+export const NETWORK_TOKEN_NAME = "psi";
+/** Whether `text` names the network's token: its label as a word of its own (`psi` is also inside `clpsi` and `psibase`). */
+export const namesNetworkToken = (text) => new RegExp(`(?<![A-Za-z0-9.#-])${NETWORK_TOKEN}(?![A-Za-z0-9.#-])`).test(text);
+
 /** What a sign-up is sent, as the wallet writes it. */
 export const WELCOME = "100.0000";
 /** The line the wallet shows wherever the new account's balance of 0 is shown. */
-export const WAITING_LINE = `${WELCOME} waiting from @genesis: accept PSI's terms to claim it`;
+export const WAITING_LINE = `${WELCOME} waiting from @genesis: accept ${NETWORK_TOKEN}'s terms to claim it`;
 /** What the welcome's row is called: what genesis wrote, and that it waits. */
 export const WELCOME_ROW = "Welcome · waiting";
 /** What the row's button says to an account that has not accepted the token. */
-export const ACCEPT_TO_CLAIM = "Accept PSI's terms to claim";
+export const ACCEPT_TO_CLAIM = `Accept ${NETWORK_TOKEN}'s terms to claim`;
 
 const T = 30000;
 
@@ -67,7 +82,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 /**
  * BEFORE the person accepts: their own balance of the network's token is
  * 0.0000, they have not accepted it (the wallet offers the acceptance,
- * naming `genesis` as the issuer, with the link to its terms page), and
+ * naming its issuer, with the link to its terms page), and
  * 100.0000 waits from genesis with the memo "Welcome", to be taken only
  * together with the acceptance. Returns the line the wallet shows.
  */
@@ -82,9 +97,10 @@ export const welcomeWaits = async (page, { root, psi }) => {
     const panel = main.locator(`[data-testid="accept-token"][data-token="${psi}"]`);
     await panel.waitFor({ timeout: T });
     if ((await panel.getAttribute("data-refused")) !== "false") throw new Error("the wallet says the issuer rejected the new account");
-    if ((await flat(panel.locator('[data-testid="token-issuer"]'))) !== "genesis") throw new Error("the accept step does not name genesis as the issuer");
+    if ((await flat(panel.locator('[data-testid="token-issuer"]'))) !== NETWORK_TOKEN_ISSUER) throw new Error(`the accept step does not name ${NETWORK_TOKEN_ISSUER} as the issuer`);
     const terms = await panel.locator('[data-testid="issuer-terms-link"]').getAttribute("href");
-    if (terms !== `https://genesis.${root}/token/psi/terms`) throw new Error(`the link to the token's terms is ${terms}`);
+    // (The terms address names a token by its own name where it has one.)
+    if (terms !== `https://${NETWORK_TOKEN_ISSUER}.${root}/token/${NETWORK_TOKEN_NAME}/terms`) throw new Error(`the link to the token's terms is ${terms}`);
     await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });
     // What waits: ONE row under HELD FOR YOU, held by genesis, named by
     // what genesis wrote, the whole of it; its button accepts the token's
@@ -104,7 +120,7 @@ export const welcomeWaits = async (page, { root, psi }) => {
 
 /**
  * THE PERSON ACCEPTS THE NETWORK'S TOKEN AND CLAIMS THE WELCOME PAYMENT,
- * on the token's screen of the wallet: the row's button ("Accept PSI's
+ * on the token's screen of the wallet: the row's button ("Accept <the token>'s
  * terms to claim"), then the form that says whose terms those are, with
  * its button "Accept token and claim" (the acceptance and the claim, one
  * transaction), after which their balance is 100.0000 and nothing waits. The wallet then asks
@@ -119,7 +135,7 @@ export const claimWelcome = async (page, { root, psi, always = true }) => {
     await waiting.first().waitFor({ timeout: T });
     await act(page, waiting, ACCEPT_TO_CLAIM, {
         submit: "Accept token and claim",
-        says: [`Accept PSI and claim ${WELCOME}`, "agreeing to the terms of its issuer, @genesis"],
+        says: [`Accept ${NETWORK_TOKEN} and claim ${WELCOME}`, `agreeing to the terms of its issuer, @${NETWORK_TOKEN_ISSUER}`],
     });
     await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
     await main.locator(`[data-testid="accept-token"][data-token="${psi}"]`).waitFor({ state: "detached", timeout: T });
@@ -127,9 +143,9 @@ export const claimWelcome = async (page, { root, psi, always = true }) => {
     await main.locator('[data-testid="waiting-to-claim"]').waitFor({ state: "detached", timeout: T });
     const offer = main.locator(`[data-testid="always-accept-offer"][data-token="${psi}"]`);
     await offer.waitFor({ timeout: T });
-    await offer.getByRole("button", { name: always ? "Always accept PSI" : "Just this once", exact: true }).click();
+    await offer.getByRole("button", { name: always ? `Always accept ${NETWORK_TOKEN}` : "Just this once", exact: true }).click();
     await offer.waitFor({ state: "detached", timeout: T });
-    return `${WELCOME} PSI claimed; payments of PSI ${always ? "land from now on" : "wait to be accepted"}`;
+    return `${WELCOME} ${NETWORK_TOKEN} claimed; payments of it ${always ? "land from now on" : "wait to be accepted"}`;
 };
 
 /**
@@ -141,7 +157,7 @@ export const claimWelcome = async (page, { root, psi, always = true }) => {
  * `giftIsOwn` asserts what the wallet shows of the new account on the token's screen: 100.0000 of its own, no
  * acceptance asked, nothing waiting from genesis. The sign-up does NOT choose that later payments of the token land
  * ("What others send waits for you"): with `always`, the person turns on "Take payments of this token in
- * automatically" under the token's details, as `claimWelcome`'s "Always accept PSI" did for the suites that send
+ * automatically" under the token's details, as `claimWelcome`'s "Always accept <the token>" did for the suites that send
  * the account more of the token and expect it in the balance.
  */
 export const giftIsOwn = async (page, { root, psi, always = false }) => {
@@ -151,11 +167,11 @@ export const giftIsOwn = async (page, { root, psi, always = false }) => {
     if (await main.locator(`[data-testid="accept-token"][data-token="${psi}"]`).count()) throw new Error("the wallet asks the new account to accept the network's token");
     if (await main.locator('[data-testid="waiting-to-claim"]').count()) throw new Error("the wallet says something waits to be claimed");
     if (await heldFor(main, "genesis", { what: "waiting" }).count()) throw new Error("a payment from genesis waits for the new account");
-    if (!always) return `${WELCOME} PSI of its own; nothing waits`;
+    if (!always) return `${WELCOME} ${NETWORK_TOKEN} of its own; nothing waits`;
     if (!(await main.locator('[data-testid="token-details"]').count())) await main.getByRole("button", { name: "Details and settings" }).click();
     const takeIn = page.locator("#token-auto-accept");
     await takeIn.waitFor({ timeout: T });
     if ((await takeIn.getAttribute("aria-checked")) !== "true") await takeIn.click();
     await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: 60000 });
-    return `${WELCOME} PSI of its own; nothing waits; payments of PSI land from now on`;
+    return `${WELCOME} ${NETWORK_TOKEN} of its own; nothing waits; payments of it land from now on`;
 };

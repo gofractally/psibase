@@ -8,6 +8,8 @@
 // address. In the dock the wallet's page is shown on top and the call
 // simply waits. Back here the page asks its plugin again, the same.
 
+import { OWN_BALANCE, type PaidFrom, tagOf } from "./plugin";
+
 /** The addresses such a visit arrives at: `/` (as they were given out while that was the whole bridge), Send and History. */
 const ownPath = (pathname: string) => pathname === "/" || pathname === "/send" || pathname === "/history";
 
@@ -36,7 +38,7 @@ export const KEPT_FOR_MS = 10 * 60 * 1000;
 
 /**
  * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
- * bridge"): `/?to=<name@network>&token=<number or symbol>&amount=<amount>`.
+ * bridge"): `/?to=<name@network>&token=<number or name>&amount=<amount>`.
  * It only fills the form; nothing is sent without the person's press.
  * Null: the address carries none of it.
  */
@@ -51,7 +53,7 @@ export const handedOver = (where: { pathname: string; search: string }): { to: s
 // ---- the draft: what the person had entered, kept across the visit ----
 
 /** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; /** The token as it was shown ("PSI"), for what is said after the send. */ label: string; again?: boolean };
+export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; /** The token as it was shown ("psi"), for what is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 const takeKey = (user: string) => `bridge:take:${user}`;
@@ -82,7 +84,9 @@ export const takeDraft = (user: string, now: number = Date.now(), kept: Kept = w
         const of = (name: string) => (typeof read[name] === "string" ? (read[name] as string) : "");
         // (Where it is paid from: what is not such a place is the person's own balance.)
         const place = (typeof read.from === "object" && read.from !== null ? read.from : {}) as Record<string, unknown>;
-        const from = { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag: typeof place.tag === "string" ? place.tag : "" };
+        // (A tag that is no 64-bit number names no place: it is not read as another place with no tag.)
+        const tag = tagOf(place.tag);
+        const from: PaidFrom = tag === undefined ? OWN_BALANCE : { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag };
         return { draft: { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true }, fresh: freshAt(read.at, now) };
     } catch {
         return null;

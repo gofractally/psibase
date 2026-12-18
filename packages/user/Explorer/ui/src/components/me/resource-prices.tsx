@@ -11,7 +11,7 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 interface Props {
     pricing: ResourcePricing | undefined;
-    symbol: string;
+    tokenLabel: string;
     precision: number;
     isPending: boolean;
     isError: boolean;
@@ -123,7 +123,7 @@ const RateRow = ({
  */
 export const ResourcePrices = ({
     pricing,
-    symbol,
+    tokenLabel,
     precision,
     isPending,
     isError,
@@ -151,7 +151,7 @@ export const ResourcePrices = ({
                     icon={Cpu}
                     label="CPU time"
                     // billableUnit is in nanoseconds; price 1 ms of compute
-                    price={`${pricePer(cpu, 1_000_000 / cpu.billableUnit, precision)} ${symbol}`}
+                    price={`${pricePer(cpu, 1_000_000 / cpu.billableUnit, precision)} ${tokenLabel}`}
                     unitLabel="ms"
                     pricing={cpu}
                 />
@@ -161,7 +161,7 @@ export const ResourcePrices = ({
                     icon={Network}
                     label="Bandwidth"
                     // billableUnit is in bits; price 1 KiB of traffic
-                    price={`${pricePer(net, (1024 * 8) / net.billableUnit, precision)} ${symbol}`}
+                    price={`${pricePer(net, (1024 * 8) / net.billableUnit, precision)} ${tokenLabel}`}
                     unitLabel="KiB"
                     pricing={net}
                 />
@@ -174,7 +174,7 @@ export const ResourcePrices = ({
                             Storage
                         </span>
                         <span className="font-mono text-sm tabular-nums">
-                            {disk.costPerMiB} {symbol}
+                            {disk.costPerMiB} {tokenLabel}
                             <span className="text-muted-foreground ml-1 text-xs">
                                 / MiB
                             </span>
