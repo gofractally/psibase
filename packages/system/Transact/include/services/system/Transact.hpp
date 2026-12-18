@@ -533,6 +533,13 @@ namespace SystemService
 
       /// Returns true if all the actions can be authorized by authorizers.
       /// This does not include any of the special rules of `runAs`.
+      ///
+      /// An authorizer stands behind the question as a MANAGER does
+      /// (gofractally/psibase#2593): that covers an owner-level action
+      /// only where the account concerned set no owner. A target with no
+      /// action is asked about as an owner (any action). The level is kept
+      /// along a chain of accounts: an owner-level action is authorized
+      /// only where every account along it stands behind it as an owner.
       bool isAuth(std::vector<AuthTarget> actions, std::vector<psibase::AccountNumber> authorizers);
 
       /// Checks authorization for the sender of the first action
