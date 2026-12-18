@@ -1312,6 +1312,15 @@ const dockSaid = (cards: StoreCard[]) => {
     }
 };
 
+/** The store's categories, a constant of the store's: read once, and again only where they could not be read (with the store's "Try again", or the next thing asked of it). */
+const readCategories = () => {
+    const as = who;
+    if (!as || categories.length) return;
+    void hooks.categories().then(
+        (answer) => who === as && ((categories = answer), drawStore()),
+        () => undefined,
+    );
+};
 /** The store's list for what is chosen and typed, and (once) its categories and featured apps. */
 const readStore = () => {
     const as = who;
@@ -1336,7 +1345,7 @@ const readStore = () => {
         drawStore();
     });
     // (The categories are a constant of the store's: read once. The featured apps are watched once for the account.)
-    if (!categories.length) void hooks.categories().then((answer) => who === as && ((categories = answer), drawStore()), () => undefined);
+    readCategories();
     featuredWatch ??= hooks.featured((now) => {
         if (who !== as) return;
         featuredAgain = now.error?.retry;
@@ -1433,7 +1442,7 @@ const drawApps = () => {
     // first in the list's own place; under it the apps of the device's copy, where there is one.)
     const cant = placeShows(dockCant, link.dark(STORE_APP)) === "cant";
     putList("tiles", [
-        ...(cant ? [cantRow(CANT.store, "apps")] : []),
+        ...(cant ? [cantRow(CANT.store, "store")] : []),
         ...found.map((app) =>
             el(
                 "a",
@@ -1912,7 +1921,7 @@ const link = hostLink(DOCK_APP);
 /** THE SHORT REASONS, each the answering app's own, as a person would say it. */
 const CANT = { fuel: "Can't reach Resources", money: "Can't reach the wallet", store: "Can't reach the App Store" } as const;
 /** The reason and the one press, as a row in the value's own place. `which`: what its press opens again. */
-const cantRow = (why: string, which: "fuel" | "money" | "apps" | "store", id?: string) =>
+const cantRow = (why: string, which: "fuel" | "money" | "store", id?: string) =>
     el("button", { class: "item cant", type: "button", ...(id ? { id } : {}), "data-do": "again", "data-again": which }, el("span", { class: "dot notice", "aria-hidden": "true" }), el("span", { class: "why" }, why), el("span", { class: "again" }, "Try again"));
 /** The first of the account's menu rows that could not start, as its short reason; "": none, or the host is not connected (then nothing is marked but the fuel bar). */
 const menuCant = (): string =>
@@ -1996,15 +2005,19 @@ const watchFigures = () => {
     drawTop();
     drawPanels();
 };
-/** "Try again", in the place of a value that could not be read: its watch is opened again. */
+/**
+ * "Try again", in the place of a value that could not be read: its watch is opened again. THE APP STORE IS TRIED AS
+ * ONE: the account's apps, the store's list and its featured apps are answered by the one plugin, so the press in
+ * either place opens whatever of them failed, and reads the categories where they are not read.
+ */
 const again = (which: string | undefined) => {
     if (which === "fuel") fuelAgain?.();
     else if (which === "money") moneyAgain?.();
-    else if (which === "apps") dockAgain?.();
-    else if (which === "store") {
-        listAgain?.();
-        featuredAgain?.();
-    }
+    else if (which === "store") storeAgain();
+};
+const storeAgain = () => {
+    for (const open of [dockAgain, listAgain, featuredAgain]) open?.();
+    readCategories();
 };
 /**
  * A HOST SAID ITS STATE, on the dock's channel to `app`'s plugin (carry.ts `hostState`). Where whether it is connected
@@ -2026,15 +2039,9 @@ const onHostState = (app: string, status: string) => {
             moneyAgain();
         }
         if (app === STORE_APP) {
-            if (dockAgain) {
-                dockCant = undefined;
-                dockAgain();
-            }
-            if (listAgain) {
-                storeCant = undefined;
-                listAgain();
-            }
-            featuredAgain?.();
+            if (dockAgain) dockCant = undefined;
+            if (listAgain) storeCant = undefined;
+            storeAgain();
         }
     }
     drawTop();
