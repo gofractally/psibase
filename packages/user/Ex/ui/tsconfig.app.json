@@ -1,0 +1,14 @@
+{
+    "extends": "../../../tsconfig.app.json",
+    "compilerOptions": {
+        "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "baseUrl": "./",
+        "paths": {
+            // Which hooks the page is built with is the build's choice (vite.config.mts: the live ones;
+            // vite.mock.config.mts: the dummy ones). The types are the live module's: both are `ExHooks`.
+            "#hooks": ["src/hooks-live.ts"]
+        }
+    },
+    "include": ["src"]
+}
