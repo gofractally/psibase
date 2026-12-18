@@ -14,22 +14,12 @@ namespace psibase
 {
    /// A method number or name
    ///
-   /// Psibase method numbers are 64-bit values which are compressed
-   /// from strings (names). They contain the characters `a-z`, and
-   /// `0-9`. Non-empty names must begin with a letter. `A-Z`
-   /// round-trips as `a-z`. `_` (underscore) is dropped.
-   ///
-   /// There are some names which meet the above rules, but fail to
-   /// compress down to 64 bits. These names are invalid. Likewise,
-   /// there are some 64-bit integers which aren't the compressed
-   /// form of valid names; these are also invalid. Some invalid
-   /// names fall back to a hash (below).
-   ///
-   /// There is a special case when bit 48 is set. `str()` returns
-   /// a string which begins with `#` followed by 16 letters. This
-   /// is an alternative hex representation which represents the
-   /// hash of a name which failed to compress. Once a name is in
-   /// this form, it will round trip with no further changes.
+   /// Method identifiers are 1 to 256 ASCII letters, digits or underscores.
+   /// ASCII case folds to lowercase. The PSIO model encodes common components
+   /// and literal characters into 63 bits. If the name does not fit, bit 63
+   /// marks a SeaHash of its canonical spelling. The diagnostic text of such
+   /// a value is # and 16 lowercase hexadecimal digits. The text round trips
+   /// to the original ID. A schema can supply the full method spelling.
    ///
    /// The empty name `""` is value 0.
    ///
@@ -48,16 +38,12 @@ namespace psibase
       /// Construct from 64-bit value
       ///
       /// This doesn't do any checking; if `value` isn't valid, then
-      /// [str] will return a string which doesn't round-trip back to
-      /// `value`.
+      /// [str] returns an empty string.
       constexpr explicit MethodNumber(uint64_t v) : value(v) {}
 
       /// Construct from string (name)
       ///
-      /// This does minimal checking; if `s` isn't valid, then
-      /// [str] will return a string which doesn't match `s`.
-      /// Many, but not all, invalid names produce a hashed value.
-      /// Some produce 0.
+      /// Invalid text gives zero.
       constexpr explicit MethodNumber(std::string_view s) : value(psio::detail::method_to_number(s))
       {
       }
@@ -80,7 +66,7 @@ namespace psibase
    /// in source (`setCode`), which compresses, or falls back to its hash,
    /// exactly as `MethodNumber{"setCode"}` does. It rejects text that names
    /// no method: a character outside the method alphabet, and a `#` form
-   /// that is not the 16 letters `str()` writes for a hashed name.
+   /// that is not the 16 lowercase hex digits `str()` writes for a hashed name.
    struct MethodNumberText
    {
       static constexpr std::string_view schema_id = "MethodNumber";
@@ -110,9 +96,9 @@ namespace psibase
 
    inline namespace literals
    {
-      inline constexpr psibase::MethodNumber operator""_m(const char* s, unsigned long)
+      inline constexpr psibase::MethodNumber operator""_m(const char* s, std::size_t size)
       {
-         auto num = psibase::MethodNumber(s);
+         auto num = psibase::MethodNumber(std::string_view{s, size});
          if (not num.value)
          {
             std::abort();  // failed_to_compress_name

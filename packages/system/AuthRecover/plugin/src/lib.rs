@@ -107,7 +107,14 @@ impl Actions for AuthRecoverPlugin {
         let keypair = HostCrypto::generate_unmanaged_keypair()?;
         let key = HostCrypto::to_der(&keypair.public_key)?;
 
-        MyService::add_to_tx().newAccount(name, key.into());
+        if name.is_hashed() && !name.is_subaccount() {
+            if !psibase::is_account_name(&new_account_name) {
+                return Err(ErrorType::InvalidAccountName(&new_account_name).into());
+            }
+            MyService::add_to_tx().newNamed(new_account_name, key.into());
+        } else {
+            MyService::add_to_tx().newAccount(name, key.into());
+        }
 
         Ok(keypair.private_key)
     }

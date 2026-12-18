@@ -2,10 +2,10 @@ use crate as psibase;
 use crate::services::{accounts, auth_any, auth_delegate, auth_sig, producers, transact};
 use crate::{
     account, get_schemas, method_raw, set_auth_service_action, set_key_action,
-    validate_dependencies, AccountNumber, Action, AnyPublicKey, Claim, EssentialServices,
-    GenesisActionData, MethodNumber, PackageList, PackageOrigin, PackagedService, Producer,
-    SchemaMap, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction,
-    TransactionBuilder,
+    validate_dependencies, AccountName, AccountNumber, Action, AnyPublicKey, Claim,
+    EssentialServices, GenesisActionData, MethodNumber, PackageList, PackageOrigin,
+    PackagedService, Producer, SchemaMap, ServiceWrapper, SignedTransaction, Tapos, TimePointSec,
+    Transaction, TransactionBuilder,
 };
 
 use sha2::{Digest, Sha256};
@@ -156,7 +156,7 @@ pub fn get_initial_actions<
     F: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
 >(
     producer_account: ProducerAccount,
-    initial_producer: AccountNumber,
+    producer_name: impl Into<AccountName>,
     install_ui: bool,
     service_packages: &mut [PackagedService<R>],
     essential_services: &EssentialServices,
@@ -166,6 +166,16 @@ pub fn get_initial_actions<
     opening: Vec<Action>,
 ) -> Result<(), anyhow::Error> {
     let has_packages = true;
+    let producer_name = producer_name.into();
+    let initial_producer = producer_name.number();
+    if initial_producer.is_hashed()
+        && !initial_producer.is_subaccount()
+        && producer_name.registration_spelling().is_none()
+    {
+        return Err(anyhow::anyhow!(
+            "boot requires the producer's full account name"
+        ));
+    }
 
     let mut essential = essential_services.for_packages(
         service_packages
@@ -207,8 +217,9 @@ pub fn get_initial_actions<
         builder.set_label(format!("Installing {}", s.name()));
         for account in s.get_accounts() {
             if !s.has_service(*account) {
-                builder.push(accounts::Wrapper::pack().newAccount(
-                    *account,
+                builder.push(crate::create_account_action(
+                    accounts::SERVICE,
+                    s.account_name(*account),
                     auth_delegate::SERVICE,
                     accounts::NewAccountMode::MatchExisting,
                 ))?
@@ -264,10 +275,15 @@ pub fn get_initial_actions<
         ProducerAccount::Key(_) => auth_sig::SERVICE,
         ProducerAccount::HeldByNode(_) => auth_delegate::SERVICE,
     };
-    builder.push(accounts::Wrapper::pack().newAccount(
-        initial_producer,
+    builder.push(crate::create_account_action(
+        accounts::SERVICE,
+        producer_name,
         producer_auth,
-        accounts::NewAccountMode::KeepExisting,
+        if initial_producer.is_hashed() {
+            accounts::NewAccountMode::RequireNew
+        } else {
+            accounts::NewAccountMode::KeepExisting
+        },
     ))?;
 
     match producer_account {
@@ -456,7 +472,7 @@ pub fn create_boot_transactions<R: Read + Seek>(
 pub fn create_boot_transactions_as<R: Read + Seek>(
     block_signing_key: &Option<AnyPublicKey>,
     producer_account: ProducerAccount,
-    initial_producer: AccountNumber,
+    initial_producer: impl Into<AccountName>,
     install_ui: bool,
     expiration: TimePointSec,
     service_packages: &mut [PackagedService<R>],
@@ -542,6 +558,7 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
             subjectiveData: None,
         })
     });
+    let initial_producer = initial_producer.into();
     get_initial_actions(
         producer_account,
         initial_producer,
@@ -560,7 +577,7 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
         transaction: psio::pssz::Nested::new(&without_tapos(
             genesis_block_actions(
                 block_signing_key,
-                initial_producer,
+                initial_producer.number(),
                 service_packages,
                 &schemas,
             )?,
@@ -625,6 +642,75 @@ mod tests {
         )
         .unwrap();
         PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn boot_and_install_keep_hash_backed_names() {
+        let producer = "abcdefghijklmnopqrstuvwx".parse::<AccountName>().unwrap();
+        let reserved = "0ff1ciai".parse::<AccountName>().unwrap();
+        let mut packages = [
+            package("Accounts", "network"),
+            package_of_accounts("ReservedNames", &["0ff1ciai"]),
+        ];
+        let mut install = vec![];
+        packages[1]
+            .create_account(reserved.number(), producers::ROOT, &mut install)
+            .unwrap();
+        assert_eq!(
+            install.first(),
+            Some(&accounts::Wrapper::pack_from(accounts::SERVICE).preapproveAcc(reserved.number()))
+        );
+        assert_eq!(
+            install.last(),
+            Some(
+                &auth_delegate::Wrapper::pack_from(producers::ROOT).newNamed(
+                    "0ff1ciai".into(),
+                    producers::ROOT,
+                    accounts::NewAccountMode::MatchExisting
+                )
+            )
+        );
+        let mut boot = |producer: AccountName| {
+            create_boot_transactions_as(
+                &None,
+                ProducerAccount::Open,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+        };
+        assert!(boot(producer.number().into()).is_err());
+        let (_, groups) = boot(producer).unwrap();
+        let actions: Vec<Action> = groups
+            .iter()
+            .flat_map(|(_, txs, _)| txs)
+            .flat_map(|tx| {
+                psio::from_pssz::<Transaction>(tx.transaction.bytes())
+                    .unwrap()
+                    .actions
+            })
+            .collect();
+        assert!(actions.contains(&accounts::Wrapper::pack().newNamed(
+            "0ff1ciai".into(),
+            auth_delegate::SERVICE,
+            accounts::NewAccountMode::MatchExisting,
+        )));
+        let created = actions
+            .iter()
+            .position(|a| {
+                *a == accounts::Wrapper::pack().newNamed(
+                    producer.to_string(),
+                    auth_any::SERVICE,
+                    accounts::NewAccountMode::RequireNew,
+                )
+            })
+            .unwrap();
+        assert!(actions[..created]
+            .iter()
+            .all(|a| a.sender != producer.number()));
     }
 
     /// A package may list the producer's name among its accounts (one of

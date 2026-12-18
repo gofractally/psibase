@@ -11,7 +11,6 @@ use exports::workshop::plugin::{
 };
 use host::types::types::Error;
 use psibase::MethodNumber;
-use std::str::FromStr;
 use transact::plugin::api::set_propose_latch;
 
 use crate::trust::*;
@@ -119,7 +118,31 @@ impl Registry for WorkshopPlugin {
 
 impl Development for WorkshopPlugin {
     fn is_valid_method_name(name: String) -> bool {
-        MethodNumber::from_str(&name).unwrap().to_string() == name
+        // Workshop asks if the spelling can be recovered without a schema.
+        // Every valid nonzero direct code round-trips in lowercase.
+        let id = MethodNumber::from_name(&name);
+        id.value != 0 && !id.is_hashed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_readable_method_names_pass() {
+        for name in ["setCode", "read_v2", "a1"] {
+            assert!(WorkshopPlugin::is_valid_method_name(name.into()));
+        }
+        for name in [
+            "",
+            "a-b",
+            "#8000000000000000",
+            "#bad",
+            "someVeryLongMethodNameThatHashes",
+        ] {
+            assert!(!WorkshopPlugin::is_valid_method_name(name.into()));
+        }
     }
 }
 

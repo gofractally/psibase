@@ -78,6 +78,10 @@ namespace SystemService
 
       for (const auto& prod : producers)
       {
+         // Only the boot builder has the spelling of a hashed producer.
+         // It registers that account with newNamed(requireNew).
+         if (prod.name.isHashed())
+            continue;
          psibase::from(Accounts::service)
              .to<Accounts>()
              .newAccount(prod.name, AuthDelegate::service, NewAccountMode::requireNew);

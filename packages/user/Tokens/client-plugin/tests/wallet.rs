@@ -3036,6 +3036,53 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
 }
 
 #[test]
+fn a_send_link_keeps_a_full_length_name_and_checks_its_owner_before_submitting() {
+    let subscription = start();
+    answer(subscription, 40);
+    let name = "abcdefghijklmnopqrstuvwx";
+    let link = tokens_client_plugin::show::link(
+        "/send",
+        &format!("to={name}&token=1&amount=5"),
+        "psibase.localhost:8080",
+    );
+    assert_eq!(link.draft.account, name);
+    let form = form_of(&link.draft);
+    assert!(form.ready, "{form:?}");
+    let body = psio::to_pssz(&(link.draft,));
+
+    for (request, registered) in [(31, "another-name-1"), (32, name)] {
+        broker::request(plugin, VIEW, request, "place", body.clone());
+        let out = sent();
+        assert!(out.iter().all(|e| e.method != "submit"));
+        let query = one(out, "query");
+        assert_eq!(
+            query_of(&query),
+            "query { registeredName(account: \"#866c01c5bde3a700\") }"
+        );
+        let reply = format!(r#"{{"data":{{"registeredName":"{registered}"}}}}"#);
+        broker::reply(
+            plugin,
+            query.request,
+            OK,
+            psio::to_pssz(&reply.into_bytes()),
+        );
+        let out = sent();
+        if registered != name {
+            assert!(out.iter().all(|e| e.method != "submit"));
+            assert!(out
+                .iter()
+                .any(|e| e.in_reply_to == Some(request) && e.method == ERROR));
+        } else {
+            let submit = one(out, "submit");
+            let actions = psio::from_pssz::<args::submit>(&submit.body)
+                .unwrap()
+                .actions;
+            assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+        }
+    }
+}
+
+#[test]
 fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
     let subscription = start();
     answer(subscription, 40);

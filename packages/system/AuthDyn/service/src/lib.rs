@@ -79,6 +79,18 @@ pub mod service {
     #[action]
     #[allow(non_snake_case)]
     fn newAccount(account: AccountNumber) {
+        create(account, None)
+    }
+
+    #[action]
+    #[allow(non_snake_case)]
+    fn newNamed(name: String) {
+        let id = AccountNumber::from_exact(&name).expect("invalid account name");
+        assert!(is_account_name(&name) && id.is_hashed(), "expected a hashed account name");
+        create(id, Some(name))
+    }
+
+    fn create(account: AccountNumber, spelling: Option<String>) {
         if let Some(management) = Management::get(account) {
             // Idempotency safety: if management already exists, only the current
             // manager may call this again — prevents other callers from being
@@ -91,11 +103,12 @@ pub mod service {
         } else {
             Management::set(account, get_sender());
         }
-        Accounts::call().newAccount(
-            account,
-            Wrapper::SERVICE,
-            services::accounts::NewAccountMode::MatchExisting,
-        );
+        let mode = services::accounts::NewAccountMode::MatchExisting;
+        if let Some(name) = spelling {
+            Accounts::call().newNamed(name, Wrapper::SERVICE, mode);
+        } else {
+            Accounts::call().newAccount(account, Wrapper::SERVICE, mode);
+        }
     }
 
     #[action]

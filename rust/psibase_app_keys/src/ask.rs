@@ -15,7 +15,7 @@ pub const ASK_PATH: [u32; 4] = [0x0061_736b, 0, 0, 0];
 /// What an ask's one-time secret, its agreed secret and its box are bound to.
 pub const ASK_DOMAIN: &[u8] = b"psibase/key-ask/v1";
 /// The account number of `key-roots`: the app in the scope of every ask (the row's own service).
-pub const KEY_ROOTS: u64 = 676_351_353_697_392_640;
+pub const KEY_ROOTS: u64 = 7_336_265_293_934_755_840;
 /// The random bytes of one ask.
 pub const ASK_NONCE: usize = 16;
 /// An ask as it travels: `nonce[16] || eph[33]`.

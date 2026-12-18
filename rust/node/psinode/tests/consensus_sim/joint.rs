@@ -574,11 +574,10 @@ fn a_change_of_the_verify_services_while_one_is_pending_waits() {
             (first, vec![account("verify-x")]),
             "replaced={replaced}"
         );
-        assert_eq!(
-            announced[1].1,
-            vec![account("verify-x"), account("verify-y")],
-            "replaced={replaced}"
-        );
+        // The service list is sorted by ID, independent of spelling.
+        let mut both = [account("verify-x"), account("verify-y")];
+        both.sort_unstable();
+        assert_eq!(announced[1].1, both, "replaced={replaced}");
         if replaced {
             assert!(
                 announced[1].0 > second,
@@ -606,11 +605,7 @@ fn a_change_of_the_verify_services_while_one_is_pending_waits() {
             .iter()
             .map(|service| service.codeNum)
             .collect();
-        assert_eq!(
-            names,
-            vec![account("verify-x"), account("verify-y")],
-            "replaced={replaced}"
-        );
+        assert_eq!(names, both, "replaced={replaced}");
     }
 }
 

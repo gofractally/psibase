@@ -23,6 +23,12 @@ use quote::quote;
 use std::str::FromStr;
 use syn::{parse_quote, AttrStyle, Attribute, Item, ItemMod, ReturnType};
 
+/// A raw Rust identifier like `r#type` names the RPC method `type`, as in PSIO.
+fn method_name(ident: &syn::Ident) -> String {
+    use syn::ext::IdentExt;
+    ident.unraw().to_string()
+}
+
 /// `method_number` is the coder that gives an action its method number.
 pub fn service_macro_impl(
     attr: TokenStream,
@@ -162,7 +168,7 @@ fn process_mod(
         let mut psio_fns = Vec::new();
         for fn_index in action_fns.iter() {
             if let Item::Fn(f) = &mut items[*fn_index] {
-                check_method_number(method_number, f, &mut method_numbers);
+                check_method_number(method_number, f, &mut method_numbers, "actions");
                 psio_fns.push(psio_interface_fn(f));
                 let mut invoke_args = quote! {};
                 let mut invoke_struct_args = quote! {};
@@ -181,7 +187,7 @@ fn process_mod(
                     invoke_struct_args,
                 );
                 let name = &f.sig.ident;
-                let name_str = name.to_string();
+                let name_str = method_name(name);
                 let output = match &f.sig.output {
                     ReturnType::Default => quote! {()},
                     ReturnType::Type(_, t) => quote! {#t},
@@ -472,6 +478,7 @@ fn process_mod(
                 type Database = #database_wrapper;
                 type UiEvents = #ui_events;
                 const SERVICE: #psibase_mod::AccountNumber = Self::#constant;
+                const SERVICE_NAME: &'static str = #service_account;
                 #query_sdl
             }
         });
@@ -560,8 +567,11 @@ fn process_mod(
             let mut event_schema_init = quote! {};
             let mut gql_members = proc_macro2::TokenStream::new();
             let mut gql_dispatch = proc_macro2::TokenStream::new();
+            // Each event log resolves its own method numbers independently.
+            let mut event_numbers = IndexMap::new();
             for (event_index, (fn_index, event_opts)) in fns.into_iter().enumerate() {
                 if let Item::Fn(f) = &items[fn_index] {
+                    check_method_number(method_number, f, &mut event_numbers, "events");
                     let mut invoke_args = quote! {};
                     let mut invoke_struct_args = quote! {};
                     process_action_args(f, &mut invoke_args, &mut invoke_struct_args);

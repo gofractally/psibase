@@ -170,24 +170,12 @@ impl Actions for AuthSig {
     fn create_account(new_account_name: String) -> Result<String, HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::create_account, vec!["host".into()])?;
 
-        let name = psibase::AccountNumber::from_exact(&new_account_name)
-            .map_err(|_| ErrorType::InvalidAccountName(&new_account_name))?;
-
         let keypair = HostCrypto::generate_unmanaged_keypair()?;
         let key = HostCrypto::to_der(&keypair.public_key)?;
 
-        Transact::add_action_to_transaction(
-            <MyService::newAccount as psio::interface::Method>::NAME,
-            // One key: it is both the owner and the active key.
-            &psio::to_pssz(&MyService::newAccount {
-                name,
-                owner: psibase::services::auth_sig::KeySpec::of(key.clone().into()),
-                active: psibase::services::auth_sig::KeySpec::of(key.into()),
-                // No recovery partner: this plugin is not told which account sends the
-                // transaction. The account names one with `requestPartnerChange`.
-                partner: None,
-            }),
-        )?;
+        // One key: it is both the owner and the active key.
+        let spec = psibase::services::auth_sig::KeySpec::of(key.into());
+        add_creation(&new_account_name, spec.clone(), spec)?;
 
         Ok(keypair.private_key)
     }
@@ -204,21 +192,50 @@ impl Actions for AuthSig {
         if sender != "supervisor" && sender != "host" {
             return Err(Unauthorized("create-account-with".to_string()).into());
         }
-        Transact::add_action_to_transaction(
-            <MyService::newAccount as psio::interface::Method>::NAME,
-            &psio::to_pssz(&MyService::newAccount {
-                name: account_number(&name)?,
-                owner: key_spec(&owner_key, owner_seq)?,
-                active: key_spec(&active_key, active_seq)?,
-                // (As above: none.)
-                partner: None,
-            }),
+        add_creation(
+            &name,
+            key_spec(&owner_key, owner_seq)?,
+            key_spec(&active_key, active_seq)?,
         )?;
         // On a network that bills, an account with no fuel can send nothing:
         // whoever creates it gives it enough to act, in the same transaction.
         // (Nothing happens while billing is off; if the creator cannot pay,
         // this fails and no account is made.)
         bindings::virtual_server::plugin::billing::fuel_new_account(&name)
+    }
+}
+
+/// No recovery partner: the plugin is not told which account sends the
+/// transaction. The account names one with `requestPartnerChange`.
+fn add_creation(
+    name: &str,
+    owner: psibase::services::auth_sig::KeySpec,
+    active: psibase::services::auth_sig::KeySpec,
+) -> Result<(), HostTypes::Error> {
+    if !psibase::is_account_name(name) {
+        return Err(ErrorType::InvalidAccountName(name).into());
+    }
+    let id = account_number(name)?;
+    if id.is_hashed() {
+        Transact::add_action_to_transaction(
+            <MyService::newNamed as psio::interface::Method>::NAME,
+            &psio::to_pssz(&MyService::newNamed {
+                name: name.to_owned(),
+                owner,
+                active,
+                partner: None,
+            }),
+        )
+    } else {
+        Transact::add_action_to_transaction(
+            <MyService::newAccount as psio::interface::Method>::NAME,
+            &psio::to_pssz(&MyService::newAccount {
+                name: id,
+                owner,
+                active,
+                partner: None,
+            }),
+        )
     }
 }
 

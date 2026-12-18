@@ -128,6 +128,12 @@ mod service {
     fn ownedBy(owner: AccountNumber, from: AccountNumber, most: u16) -> Vec<AccountNumber> {
         unimplemented!()
     }
+
+    /// Create a hash-backed primary account with its full spelling.
+    #[action]
+    fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
+        unimplemented!()
+    }
 }
 
 #[test]

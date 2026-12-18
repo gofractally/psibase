@@ -33,7 +33,7 @@ page.
 
 1. **Make an account on each network.** Open
    https://home.open.localhost:8841/ and press **Sign in**; make an
-   account. A username is 8 to 10 characters (say `alicedemo`). Do the
+   account. A username is 8 to 24 characters (say `alicedemo`). Do the
    same at https://home.closed.localhost:8843/, with the same name or
    another (say `bobbydemo`).
    Each network has its own accounts: the one on closed receives there,

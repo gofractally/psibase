@@ -94,6 +94,21 @@ namespace SystemService
                                  psibase::AccountNumber owner,
                                  NewAccountMode         mode)
    {
+      return createAccount(name, std::nullopt, owner, mode);
+   }
+
+   bool AuthDelegate::newNamed(std::string name, psibase::AccountNumber owner, NewAccountMode mode)
+   {
+      auto id = AccountNumber{name};
+      check(isAccountName(name) && id.isHashed(), "expected a hashed account name");
+      return createAccount(id, std::move(name), owner, mode);
+   }
+
+   bool AuthDelegate::createAccount(psibase::AccountNumber     name,
+                                    std::optional<std::string> spelling,
+                                    psibase::AccountNumber     owner,
+                                    NewAccountMode             mode)
+   {
       auto table = open<AuthDelegateTable>();
       if (mode == NewAccountMode::matchExisting)
       {
@@ -106,7 +121,8 @@ namespace SystemService
 
       check(to<Accounts>().exists(owner), "owner account does not exist");
 
-      bool created = to<Accounts>().newAccount(name, AuthDelegate::service, mode);
+      bool created = spelling ? to<Accounts>().newNamed(*spelling, AuthDelegate::service, mode)
+                              : to<Accounts>().newAccount(name, AuthDelegate::service, mode);
       if (created)
          table.put(AuthDelegateRecord{.account = name, .owner = owner});
       return created;

@@ -744,6 +744,16 @@ mod service {
             head_block()
         }
 
+        /// The name `account` was registered with, or nothing for an
+        /// account nobody registered. An account whose number is a hash
+        /// of its name is told apart from any other name with the same
+        /// hash only by this: the wallet asks before it sends to one.
+        fn registeredName(&self, account: AccountNumber) -> Option<String> {
+            psibase::services::accounts::Wrapper::call()
+                .getAccount(account)
+                .map(|row| row.display_name())
+        }
+
         /// The stored history of `user`'s holdings: the events that name
         /// the account, optionally of one token. Edges are in the order
         /// the events happened; `last` and `before` page back from the

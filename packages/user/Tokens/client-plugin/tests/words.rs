@@ -182,14 +182,26 @@ fn names_a_token_by_its_symbol_or_its_issuers_name_and_knows_what_may_be_typed_f
     ] {
         assert!(!show::is_token_name(bad), "{bad}");
     }
-    assert!(
-        show::is_account("alice")
-            && show::is_account("a-1")
-            && !show::is_account("Alice")
-            && !show::is_account("")
-            && !show::is_account("-a")
-    );
-    assert!(!show::is_account("abcdefghijklmnopqrs"), "19 characters");
+    for name in [
+        "alice",
+        "a-1",
+        "abcdefghijklmnopqrs",
+        "abcdefghijklmnopqrstuvwx",
+    ] {
+        assert!(show::is_account(name), "{name}");
+    }
+    for bad in [
+        "",
+        "Alice",
+        "-a",
+        "a-",
+        "a--b",
+        "abcdefghijklmnopqrstuvwxy",
+        "alice+1",
+        "#866c01c5bde3a700",
+    ] {
+        assert!(!show::is_account(bad), "{bad}");
+    }
 }
 
 const ROOT: &str = "psibase.localhost:8080";

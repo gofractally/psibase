@@ -120,13 +120,7 @@ pub fn is_token_name(text: &str) -> bool {
 
 /// An account name as a person may type it.
 pub fn is_account(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 18
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    psibase::is_account_name(text)
 }
 
 /// A receiver on ANOTHER network, as a person writes one

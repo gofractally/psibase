@@ -248,6 +248,18 @@ pub mod service {
             get_service(),
             accounts::NewAccountMode::RequireNew,
         );
+        set_initial_key(account, key);
+    }
+
+    #[action]
+    fn newNamed(name: String, key: SubjectPublicKeyInfo) {
+        let id = AccountNumber::from_exact(&name).expect("invalid account name");
+        assert!(is_account_name(&name) && id.is_hashed(), "expected a hashed account name");
+        accounts::Wrapper::call().newNamed(name, get_service(), accounts::NewAccountMode::RequireNew);
+        set_initial_key(id, key);
+    }
+
+    fn set_initial_key(account: AccountNumber, key: SubjectPublicKeyInfo) {
         let key_fingerprint = sha256(&key.0);
         AuthTable::read_write()
             .put(&AuthRow {

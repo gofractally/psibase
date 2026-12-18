@@ -54,6 +54,7 @@
 // localStorage. With the node as the source rule 1's "no request to the
 // node" becomes "one kind of request, the read": the reader still mints no
 // device, writes no row and sets no cookie itself.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { type RecordSource, type Row, localRows } from "./hostdb-rows";
 
 // ---------------------------------------------------------------------
@@ -123,8 +124,8 @@ export const TAG_BYTES = 16;
 
 /** A token's form: three base64url parts. Its middle part is JSON whose `sub` is the account (RTransact's login token). */
 const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-/** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 10 of a-z, 0-9 and single hyphens inside). */
-export const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 24 of a-z, 0-9 and single hyphens inside). */
+export const ACCOUNT_FORM = accountNamePattern;
 
 // ---------------------------------------------------------------------
 

@@ -3,8 +3,8 @@
 import { describe, expect, it } from "vitest";
 
 import { IDLE_MS, RESULT_WAIT_MS, RETRY_MS, type Delivery, type SocketLike, introLink } from "./intro-link";
-import { introCodec } from "./intro-codec";
-import { KIND, type Request } from "./intro-wire";
+import { introCodec, resolvedIntroCodec } from "./intro-codec";
+import { KIND, type IntroCodec, type Request } from "./intro-wire";
 import * as psio from "../../../../../external/psio/js/src/index";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 
@@ -23,7 +23,7 @@ const hello = (account: string) => IntroMessage.encodeChecked({ hello: { account
 const result = (id: number, status: number) => IntroMessage.encodeChecked({ hello: null, result: { id, status }, delivery: null });
 const deliver = (from: string, app: string, data: Uint8Array) => IntroMessage.encodeChecked({ hello: null, result: null, delivery: { from: accountNumber(from), app: accountNumber(app), kind: 0, data, instance: 0xdefn } });
 
-const setup = (as = "alice") => {
+const setup = (as = "alice", codec: IntroCodec = introCodec) => {
     let now = 0;
     let timers: { at: number; run(): void }[] = [];
     const opened: { url: string; socket: SocketLike; said: ReturnType<typeof IntroRequest.decode>[]; closed: boolean }[] = [];
@@ -43,7 +43,7 @@ const setup = (as = "alice") => {
             opened.push(entry);
             return entry.socket;
         },
-        codec: async () => introCodec,
+        codec: async () => codec,
         delivery: (d) => got.push(d),
         later: (run, ms) => {
             const timer = { at: now + ms, run };
@@ -83,6 +83,19 @@ describe("the dock's connection to the introducer", () => {
         t.link.labels(["chat"]);
         t.link.labels(["mailapp", "chat"]);
         expect(t.opened[0].said.slice(1)).toEqual([{ present: [app("chat"), app("mailapp")], send: null }]);
+    });
+
+    it("resolves a long identity and peer before delivering queued messages in order", async () => {
+        const as = "abcdefghijklmnopqrstuvwx";
+        const sender = "123456789012345678901234";
+        const t = setup(as, resolvedIntroCodec(async (query) => [query.includes("#866c01c5bde3a700") ? as : sender]));
+        t.link.labels(["chat"]);
+        await settle();
+        t.node(0, hello(as));
+        t.node(0, deliver(sender, "chat", new Uint8Array([1])));
+        t.node(0, deliver("bob", "chat", new Uint8Array([2])));
+        await settle();
+        expect(t.got.map((value) => value.from)).toEqual([sender, "bob"]);
     });
 
     it("closes a socket the node took for another account, and says nothing on it", async () => {

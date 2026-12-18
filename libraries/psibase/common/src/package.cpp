@@ -4,6 +4,7 @@
 #include <psibase/package.hpp>
 #include <psibase/semver.hpp>
 #include <psio/to_hex.hpp>
+#include <psio/json_value.hpp>
 #include <psibase/schema.hpp>
 #include <services/local/XSites.hpp>
 #include <services/system/Accounts.hpp>
@@ -316,6 +317,26 @@ namespace psibase
                                                      std::span<const char>{metaContents}, meta);
              !status.ok())
             abortMessage("meta.json: " + std::string(status.error().what));
+         if (std::ranges::any_of(meta.accounts, &AccountNumber::isHashed))
+         {
+            psio::json_value doc;
+            check(psio::decode_json_checked(psio::ijson{}, std::span<const char>{metaContents}, doc).ok(),
+                  "invalid package metadata");
+            auto names = doc.find("accounts");
+            check(names && names->as_array() && names->as_array()->size() == meta.accounts.size(),
+                  "invalid package account list");
+            for (std::size_t i = 0; i < meta.accounts.size(); ++i)
+            {
+               auto id = meta.accounts[i];
+               if (!id.isHashed())
+                  continue;
+               auto text = (*names->as_array())[i].as_string();
+               check(text && !text->starts_with('#') && AccountNumber{*text} == id,
+                     "meta.json requires the full account name");
+               auto [it, added] = accountNames.emplace(id, *text);
+               check(added || it->second == *text, "conflicting account names in meta.json");
+            }
+         }
       }
       for (const auto& [account, file] : service_files)
       {

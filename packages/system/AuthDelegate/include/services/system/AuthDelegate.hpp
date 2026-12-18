@@ -99,6 +99,9 @@ namespace SystemService
                       psibase::AccountNumber owner,
                       NewAccountMode         mode);
 
+      /// Create a hash-backed primary account with its full spelling.
+      bool newNamed(std::string name, psibase::AccountNumber owner, NewAccountMode mode);
+
       /// Returns the owner of `account`, if any
       std::optional<psibase::AccountNumber> getOwner(psibase::AccountNumber owner);
 
@@ -138,6 +141,10 @@ namespace SystemService
                                                   std::uint16_t          most);
 
      private:
+      bool createAccount(psibase::AccountNumber     name,
+                         std::optional<std::string> spelling,
+                         psibase::AccountNumber     owner,
+                         NewAccountMode             mode);
       psibase::Actor<AuthInterface> authServiceOf(psibase::AccountNumber account);
    };
    PSIO_REFLECT(AuthDelegate,  //
@@ -148,6 +155,7 @@ namespace SystemService
                 method(isRejectSys, sender, rejecters),
                 method(setOwner, owner),
                 method(newAccount, name, owner, mode),
+                method(newNamed, attr(name, utf8), owner, mode),
                 method(getOwner, owner),
                 method(checkOwner, owner),
                 method(actAs, account, actions),

@@ -54,6 +54,52 @@ mod tests {
     }
 
     #[test]
+    #[should_panic]
+    fn events_in_the_same_log_cannot_share_a_method_number() {
+        use quote::quote;
+
+        let before = quote! {
+            mod service {
+                #[event(history)]
+                fn paid() {}
+                #[event(history)]
+                fn sent() {}
+            }
+        };
+        service_macro_impl(quote! {}, before, &method_number);
+    }
+
+    #[test]
+    fn separate_logs_and_actions_have_separate_method_numbers() {
+        use quote::quote;
+
+        // The stand-in coder gives all three declarations the same number.
+        let before = quote! {
+            mod service {
+                #[action]
+                fn r#type() {}
+                #[event(history)]
+                fn paid() {}
+                #[event(merkle)]
+                fn r#move() {}
+            }
+        };
+        let expanded = service_macro_impl(quote! {}, before, &|name| {
+            assert_eq!(
+                name.len(),
+                4,
+                "Rust identifier escape leaked into method ID"
+            );
+            method_number(name)
+        })
+        .to_string();
+        for name in ["type", "move"] {
+            assert!(expanded.contains(&format!(r#""{name}""#)));
+            assert!(!expanded.contains(&format!(r#""r#{name}""#)));
+        }
+    }
+
+    #[test]
     // Without the collision the same module expands; with `psio` it also
     // declares the PSIO interface of its actions.
     fn test_actions_with_distinct_method_numbers_expand() {

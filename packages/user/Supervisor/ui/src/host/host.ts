@@ -34,6 +34,7 @@
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
@@ -287,7 +288,7 @@ export type HostDeps = {
      * The host's compiler of GraphQL text for services that take pql (pql.ts), for a subscription: the
      * reads above go through it already. Without it a subscription's text goes to `/graphql` as it is.
      */
-    pql?: Pick<Pql, "compile" | "forget">;
+    pql?: Pick<Pql, "compile" | "forget" | "resetNames" | "displayAccounts">;
     /**
      * The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned.
      * `chain` is told the chain's id as that answer says it, where it says one.
@@ -361,12 +362,12 @@ export const fromHex = (hex: string) => {
  * Whether `name` can be an app: a psibase account name (the broker's
  * `valid_app`, rust/psibase_broker/src/broker.rs, which is at least as
  * strict as the chain's rule): a letter first, then letters, digits and
- * single hyphens, not ending with a hyphen, 10 at most. Above all it has no "/":
+ * single hyphens, not ending with a hyphen, 24 at most. Above all it has no "/":
  * a module's address is its app's name, or that with "/view", and nothing
  * else may read as either. A name beginning "x-" is a node-local service
  * (one operator's node, not the chain): no client plugin is loaded from one.
  */
-export const validApp = (name: string) => name.length <= 10 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name) && !name.startsWith("x-");
+export const validApp = (name: string) => appNamePattern.test(name) && !name.startsWith("x-");
 
 /**
  * The page a transaction is signed for: the one whose OWN call, still open,
@@ -388,7 +389,20 @@ export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, r
     return asked.channel;
 };
 
-type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number; /** When its query was answered (the host's clock). */ at?: number; /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */ compiled?: Compiled };
+type Sub = {
+    call: number;
+    app: string;
+    answered: number | undefined;
+    head: boolean;
+    told: number;
+    /** When its query was answered (the host's clock). */
+    at?: number;
+    /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */
+    compiled?: Compiled;
+    /** Messages queued behind a directory lookup on this subscription. */
+    pending?: Promise<void>;
+    waiting?: number;
+};
 
 /** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
 export const KEPT_MS = 1000;
@@ -912,15 +926,44 @@ export class ClientHost {
                     });
                 } else {
                     this.refused.delete(message.inReplyTo);
-                    asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json, ...(message.beside ? { beside: message.beside } : {}) });
+                    const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
+                    // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
+                    const beside = message.beside ? { beside: message.beside } : {};
+                    const send = (json: string) => asked.channel.send({ kind: "reply", id: asked.id, ok: true, json, ...beside });
+                    if (typeof body === "string") send(body);
+                    else {
+                        const epoch = this.epoch;
+                        const unavailable = () => asked.channel.send({
+                            kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable",
+                            message: "Could not verify the account names in this result. Check your activity before retrying.",
+                        });
+                        void body.then((json) => {
+                            if (this.channels.has(asked.channel)) {
+                                if (epoch === this.epoch) send(json);
+                                else unavailable();
+                            }
+                        }, () => {
+                            if (this.channels.has(asked.channel)) unavailable();
+                        });
+                    }
                 }
             } else if (message.method.startsWith(HOST_EVENT)) {
                 // A name of the HOST's own events (`REQUEST_WAITING`): not a plugin's to emit.
                 this.deps.log(`${app}: its plugin emitted ${JSON.stringify(message.method.slice(0, 40))}, a name of the host's own events: not passed on`);
-            } else
-                for (const channel of this.channels)
-                    if (channel.app === app)
-                        channel.send({ kind: "event", session: this.deps.session, name: message.method, json: message.json, ...eventBlock(this.floors.get(channel)) });
+            } else {
+                const pages = [...this.channels].filter((channel) => channel.app === app);
+                if (!pages.length) continue;
+                const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf(pages)) ?? message.json;
+                const epoch = this.epoch;
+                const send = (json: string) => {
+                    if (epoch !== this.epoch) return;
+                    for (const page of pages)
+                        if (this.channels.has(page))
+                            page.send({ kind: "event", session: this.deps.session, name: message.method, json, ...eventBlock(this.floors.get(page)) });
+                };
+                if (typeof body === "string") send(body);
+                else void body.then(send, () => this.deps.log(app + ": event withheld because an account name could not be verified"));
+            }
         }
         for (const call of outcome.hostCalls) this.hostCall(call);
         if (outcome.nextDeadline) this.wake(outcome.nextDeadline);
@@ -1413,7 +1456,7 @@ export class ClientHost {
                 // eslint-disable-next-line no-control-regex
                 const isPath = typeof back === "string" && back.length <= 2000 && back.startsWith("/") && !back.startsWith("//") && !back.includes("\\") && !/[\u0000-\u001f\u007f]/.test(back);
                 if (call.origin !== call.app) return call.notification || this.fail(id, failure("host", "where to go back to is said on a request the app's own page made"));
-                if (typeof asker !== "string" || !/^[a-z][a-z0-9-]{0,17}$/.test(asker) || asker.endsWith("-") || !isPath)
+                if (typeof asker !== "string" || !appNamePattern.test(asker) || !isPath)
                     return call.notification || this.fail(id, failure("host", "where to go back to is an app's name and a path on its site"));
                 if (page && page.app === call.app && page.shell === undefined && this.channels.has(page)) page.send({ kind: "go", app: asker, path: back as string });
                 return call.notification || this.reply(id, "ok", null);
@@ -1694,6 +1737,7 @@ export class ClientHost {
     private dropFloors(why: string, tell: boolean) {
         this.deps.log(`the floor is dropped: ${why}`);
         this.epoch += 1;
+        this.deps.pql?.resetNames();
         for (const page of this.floors.keys()) this.floors.set(page, 0);
         this.pushed = { block: 0, at: 0 };
         this.floor = 0;
@@ -1844,6 +1888,35 @@ export class ClientHost {
         };
     }
 
+    // On a cache miss the first answer waits for Accounts. Events and later
+    // answers on this subscription stay ordered. Never stall another app or
+    // deliver to a replacement subscription if this one has ended.
+    private next(number: number, sub: Sub, block: number, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
+        const send = (bytes: Uint8Array | null) => {
+            if (this.subs.get(number) === sub)
+                this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events });
+        };
+        if (!sub.pending && !(answer instanceof Promise)) return send(answer);
+        const failed = () => {
+            if (this.subs.get(number) !== sub) return;
+            this.subs.delete(number);
+            this.socket?.unsubscribe(number);
+            this.subFailed(sub.app);
+            this.fail(sub.call, failure("refused", "the account names for this subscription could not be loaded"));
+        };
+        // Bound the backlog if the directory stops answering.
+        sub.waiting = (sub.waiting ?? 0) + 1;
+        if (sub.waiting > 128) {
+            if (answer instanceof Promise) void answer.catch(() => undefined);
+            return failed();
+        }
+        const pending = Promise.all([sub.pending, answer]).then(([, bytes]) => send(bytes), failed).finally(() => {
+            --sub.waiting!;
+            if (sub.pending === pending) sub.pending = undefined;
+        });
+        sub.pending = pending;
+    }
+
     private events(): EventSocket {
         return (this.socket ??= createEventSocket(
             { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
@@ -1872,10 +1945,10 @@ export class ClientHost {
                     this.head = block;
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
-                    for (const sub of [...this.subs.values()]) {
+                    for (const [number, sub] of [...this.subs]) {
                         if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
-                            this.reply(sub.call, "next", { block, answer: null, events: [] });
+                            this.next(number, sub, block, null, []);
                     }
                 },
                 answer: (number, block, status, body) => {
@@ -1888,11 +1961,12 @@ export class ClientHost {
                         return this.fail(sub.call, refusedQuery(status, body));
                     }
                     // The answer to a query this host compiled, as the GraphQL answer the plugin asked for.
+                    let answer: Uint8Array | Promise<Uint8Array> = body;
                     if (sub.compiled) {
-                        let read: Uint8Array | undefined;
+                        let read: ReturnType<Compiled["read"]>;
                         let why = "the service has other field definitions than the query was compiled for: subscribe again";
                         try {
-                            read = sub.compiled.read(body);
+                            read = sub.compiled.read(body, block);
                         } catch (error) {
                             why = `the service's answer cannot be read: ${error instanceof Error ? error.message : String(error)}`;
                         }
@@ -1904,7 +1978,7 @@ export class ClientHost {
                             this.deps.pql?.forget(sub.app);
                             return this.fail(sub.call, failure("refused", why));
                         }
-                        body = read;
+                        answer = read;
                     }
                     sub.answered = block;
                     sub.told = block;
@@ -1913,7 +1987,7 @@ export class ClientHost {
                     this.raise(this.pagesFor(sub.app, 0), block);
                     // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
                     sub.at = this.deps.now();
-                    this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
+                    this.next(number, sub, block, answer, []);
                 },
                 events: (number, block, bodies) => {
                     const sub = this.subs.get(number);
@@ -1927,7 +2001,7 @@ export class ClientHost {
                     if (bodies.length > 0) this.raise(this.channels, block);
                     // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
                     if (!tellsOf(sub, block, bodies.length)) return;
-                    this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
+                    this.next(number, sub, block, null, bodies.map(toHex));
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself).
                 reset: () => this.dropFloors("the chain switched forks", false),

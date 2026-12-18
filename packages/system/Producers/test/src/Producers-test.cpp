@@ -702,10 +702,9 @@ TEST_CASE("Producers: a candidate's key is proven when it is registered")
    auto registered        = [&](auto& who)
    { return who.template to<Producers>().getCandidate(who.id).returnVal(); };
 
-   // ---- The bytes, as the node makes them. The vector is the node
-   // session's: doc/consensus/vectors/candidate-key.json at commit
-   // 5ac62029d of the branch claude/rs-sync (the Rust node's
-   // POST /native/admin/keys/prove), copied beside this test.
+   // The bytes signed by the Rust node for POST /native/admin/keys/prove.
+   // Refresh with PSIBASE_WRITE_VECTORS=1 on the consensus_sim candidate_key
+   // proof test, then copy doc/consensus/vectors/candidate-key.json here.
    auto contents = readWholeFile("candidate-key.json");
    auto vector = psio::from_ijson<psio::json_value>(std::string{contents.data(), contents.size()});
    Claim claim{AccountNumber{*vector.find("claim")->find("service")->as_string()},

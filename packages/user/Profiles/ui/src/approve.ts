@@ -4,7 +4,8 @@
 // tells the plugin the answer in one press. A request decided elsewhere
 // meanwhile is seen to be gone without asking again. Then it does nothing: the plugin tells the host the request is decided, and in
 // the dock the dock takes this frame away.
-import { type ClientPluginState, account } from "@psibase/common-lib";
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
 import type { Asking, Live } from "./hooks";
 import { plugin, watchRequest } from "./plugin-live";
@@ -13,7 +14,7 @@ const query = new URLSearchParams(window.location.search);
 /** The request's id, in the form of one; anything else is no request. */
 const id = /^[A-Za-z0-9_-]{1,64}$/.test(query.get("request") ?? "") ? (query.get("request") as string) : undefined;
 /** The account the asking app ran as: a hint for one thing, whether this page is open as that account. */
-const hinted = /^[a-z][a-z0-9-]{0,17}$/.test(query.get("user") ?? "") ? (query.get("user") as string) : undefined;
+const hinted = accountNamePattern.test(query.get("user") ?? "") ? (query.get("user") as string) : undefined;
 const framed = window.top !== window;
 
 const $ = <T extends HTMLElement>(name: string) => document.getElementById(name) as T;

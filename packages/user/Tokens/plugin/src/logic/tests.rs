@@ -2416,3 +2416,38 @@ fn a_tokens_totals_are_written_from_their_digits_with_the_tokens_places() {
         )
     );
 }
+
+// A hashed number is the account of whoever registered it, under the name
+// it was registered with: a send names its recipient only when what was
+// typed is that name.
+#[test]
+fn a_hashed_recipient_is_the_registered_name_only() {
+    let direct = account("alice").unwrap();
+    assert!(!direct.is_hashed());
+    assert!(names_recipient("alice", direct, None));
+
+    let hashed = account("0ff1ciai").unwrap();
+    assert!(hashed.is_hashed());
+    assert_eq!(
+        registered_name_query(hashed),
+        "query { registeredName(account: \"#b196094bd0f1eb00\") }"
+    );
+    assert!(names_recipient("0ff1ciai", hashed, Some("0ff1ciai")));
+    // Nobody registered it, another name has it, or the number was typed.
+    assert!(!names_recipient("0ff1ciai", hashed, None));
+    assert!(!names_recipient("0ff1ciai", hashed, Some("another-name-1")));
+    assert!(!names_recipient(
+        "#b196094bd0f1eb00",
+        hashed,
+        Some("0ff1ciai")
+    ));
+
+    assert_eq!(
+        registered_name_from_json(r#"{"data":{"registeredName":"0ff1ciai"}}"#).unwrap(),
+        Some("0ff1ciai".to_string())
+    );
+    assert_eq!(
+        registered_name_from_json(r#"{"data":{"registeredName":null}}"#).unwrap(),
+        None
+    );
+}
