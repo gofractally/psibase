@@ -103,7 +103,13 @@ produce `Deposit`.
   `clean_log_removes_at_most_n_at_most_64_only_expired_and_says_how_many`,
   `a_waiting_transfer_outlives_its_entry`,
   `a_sweep_logs_each_row_that_held_funds`, `a_token_change_is_logged_with_its_value`,
-  `a_day_that_closes_is_a_row_and_old_days_go_two_at_a_close`. That the log replayed
+  `a_day_that_closes_is_a_row_and_old_days_go_two_at_a_close`; the chains of pairs
+  (`terms::LINKS`): `a_linked_rows_transfers_are_a_chain_for_each_pair_newest_first`,
+  `an_unlinked_transfer_touches_no_head`,
+  `a_move_within_one_trustee_is_on_the_chain_of_the_trustee_and_the_person`,
+  `a_head_goes_with_the_record_it_points_at_and_a_walk_ends_at_the_first_missing_record`,
+  and in `rules.rs`
+  `a_linked_row_costs_one_get_and_one_put_for_each_pair_and_an_unlinked_row_none`. That the log replayed
   gives every balance is held by `MemLedger::check` (`replay`), which the tests of the
   rules call, while no entry has expired.
 - Totals (section (e)): `the_totals_add_up_over_every_way_funds_move` (60 seeds × 400
@@ -171,6 +177,9 @@ four tests of the view (`a_view_*`).
   `the_log_row_and_its_index_entries_are_these_bytes`,
   `an_entry_older_than_18_months_is_removed_by_the_next_transfer_and_by_clean_log`,
   `history_is_the_only_writer_of_the_log` (a source test),
+  `a_linked_rows_transfers_are_read_by_counterparty_newest_first_and_cost_this` (the
+  chain read through `transfersIn`, the measured bytes of a link, the head removed at
+  clean-up),
   `every_party_of_a_move_between_two_escrows_finds_it_in_its_history_in_order`,
   `history_of_one_token_is_only_that_token_and_pages_by_number_newest_first`,
   `history_takes_no_filter`,

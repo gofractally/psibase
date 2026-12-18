@@ -582,6 +582,17 @@ test states them (`service/src/history_tests.rs`,
 | `ByAccount` | 101 | `account, seq` | 27 | Empty | 27 | 41 |
 | `ByAccountToken` | 102 | `account, token, seq` | 31 | Empty | 31 | 46 |
 | `ByToken` | 103 | `token, seq` | 23 | Empty | 23 | 37 |
+| `PairHead` | 104 | `a, b` (a < b) | 27 | The number of the pair's newest linked transfer, 8 bytes | 35 | 51 |
+
+A `PairHead` row and a link in the `Log` row are written only by a transfer that touches a
+row whose terms have bit 8 (the trustee links the row's transfers by counterparty; see
+[Terms](#213-terms)). A transfer that touches no such row reads and writes nothing of
+them, and its bytes are as before. Measured on a chain: a linked transfer between two
+accounts whose pair has a chain is 13 bytes more in its `Log` row (89 for 76: 4 of framing
+and 9 for the link: which pair, 1 byte, and the number of the pair's transfer before it,
+8) and is billed 339 for 316; each further pair of the same transfer is 9 bytes more; the
+first transfer of a pair also writes the pair's head row, 51 billed bytes more, once. A
+linked transfer reads the head row of each of its pairs once and writes it once.
 
 "Billed" is the storage curve applied to each row, `n + min(136, 12 + n × n / 256)`. A
 transfer writes one `Log` row, and one `ByAccount` and one `ByAccountToken` row for each
@@ -785,16 +796,29 @@ balance are its account's arrival setting and change with `setState`.
 | 0 | 1 | `TRUSTEE_WITHDRAWS` | The trustee may take funds out |
 | 1 | 2 | `BENEFICIARY_WITHDRAWS` | The beneficiary may take funds out |
 | 2 | 4 | `ANYONE_DEPOSITS` | Others than the two may pay in |
+| 3 | 8 | `LINKS` | The trustee links this row's transfers by counterparty |
 | 4 | 16 | `REFUSES` | Own balance only: others' deposits are refused |
 | 5 | 32 | `KEEP_ZERO` | The row stays when it is empty |
 | 6 | 64 | `ALL_OR_NOTHING` | Funds leave only as the whole amount |
 
-Bits 3 (8) and 7 (128) are not used.
+Bit 7 (128) is not used.
+
+- **Bit 8, `LINKS`**, is a trustee service's choice for its rows (an exchange, a bridge),
+  made when the row opens, as its other terms are. Each transfer in or out of such a row is
+  put on the **chain** of the pair (the row's trustee, each other account among the two
+  addresses' trustees and beneficiaries): the transfer's log entry names the number of the
+  pair's transfer before it, and the pair's head row names the newest. The trustee, and the
+  other account, then read their transfers with each other newest first without going
+  through anything else (`transfersIn` with a counterparty). One chain serves both accounts
+  of a pair. A move between two rows of one trustee, `{ex, P}` to `{ex, Q}`, is on the
+  chains of (ex, P) and (ex, Q) and on none of (P, Q). An own balance never has the bit,
+  so a transfer between two own balances is on no chain. The transfer's payer pays for
+  the link (see [What a row costs](#28-what-a-row-costs-in-bytes)).
 
 - On an **own balance**, bits 1 and 2 are always set; bit 4 is "accept", bit 16 is "reject",
   neither is "ask".
 - An **offer**, and terms given to `setOrder` or stated by a trustee's opening transfer, must
-  have at least one of bits 1 and 2 and no bit other than 1, 2, 4, 32, 64. Otherwise: "no
+  have at least one of bits 1 and 2 and no bit other than 1, 2, 4, 8, 32, 64. Otherwise: "no
   such escrow terms". (Funds nobody could take out would be destroyed without being counted
   as retired.)
 - "Others may pay in" is about deposits only. A stranger never takes funds out.
@@ -2302,7 +2326,7 @@ terms, never the depositor's. Without an offer, only the trustee's own transfer 
 | Argument | Meaning |
 |---|---|
 | `kind` | The address type offered: 0, or 16 to 255 |
-| `terms` | The terms a new escrow opens with: at least one of 1 and 2, and no bit but 1, 2, 4, 32, 64 (see [Terms](#213-terms)). **None: the offer is withdrawn** |
+| `terms` | The terms a new escrow opens with: at least one of 1 and 2, and no bit but 1, 2, 4, 8, 32, 64 (see [Terms](#213-terms)). **None: the offer is withdrawn** |
 
 **Who may call.** Any account that has accepted the token (needed only to make an offer, not
 to withdraw one).
@@ -4472,7 +4496,7 @@ block's time in seconds, so "before a time" is `before = seconds << 32`.
 |---|---|
 | `party` | The account whose transfers are read. The caller must be it or a sub-account of it |
 | `token_id` | Absent: every token. Given: that token only (its own index: no scan) |
-| `counterparty` | Only the transfers between `party` and this account. NOT ANSWERED YET: see below |
+| `counterparty` | Only the transfers on the chain of `party` and this account (see below) |
 | `before` | Only transfers with a smaller number. `Seq::NONE` (0) for the newest |
 | `limit` | The most transfers wanted. Above 100 it is 100 |
 
@@ -4484,20 +4508,29 @@ block's time in seconds, so "before a time" is `before = seconds << 32`.
 | `last` | The number of the last entry READ, answered or left out: the `before` of the next call. 0 where nothing was read |
 | `more` | `true` where the party has entries before `last` |
 
-**A counterparty is refused, not scanned.** Reading one account's transfers out of all of
-a party's needs the party's counterparty index, which the party would turn on for itself.
-That opt-in is not built. Until it is, every call that names a counterparty aborts with
-"<party> has not turned on its counterparty index", whoever the party is; nothing is read
-in its place. There is no filter by an address's kind or tag.
+**With a counterparty: the pair's chain.** The answer is read from the head row of the
+pair (`party`, `counterparty`) and then record by record, each naming the one before it:
+one point read for the head and one for each record walked, newest first; nothing is
+scanned. ONLY TRANSFERS THAT TOUCHED A LINKED ROW ARE ON A CHAIN: a row whose terms have
+bit 8 (`Terms::LINKS`) and whose trustee is one of the two accounts, the other being any
+other account of that transfer. A transfer between two own balances is on none; nor is a
+transfer of a row that was opened without the bit. One chain serves both accounts of the
+pair. A pair with no chain is answered an empty page (`last` 0, `more` false): nothing is
+refused, since there is no switch to be off. `before` leaves out the records with that
+number or a larger one. With `token_id` too, the chain's records of other tokens are
+walked and left out, at most 512 records a call, so a page may be short with `more` true
+(`last` is the last record walked). A chain ends where its older records have expired
+(the log keeps an entry 18 months; a pair's head row goes with its last record). There is
+no filter by an address's kind or tag.
 
-**Cost.** A page is one range of the party's list, or of its list of one token. The
+**Cost.** Without a counterparty a page is one range of the party's list, or of its list of
+one token; with one, 1 read of the head row and 1 for each record (101 for a page of 100). The
 party's list also holds entries that are no transfers (changes of tokens it issues,
 sweeps): they are read and left out, at most 512 entries a call (`SCAN_BUDGET`), so a page
 may be short with `more` true; the next call goes on from `last`.
 
 **Refusals** (the action aborts): the caller is not `party` or one of its sub-accounts
-("permission denied: a party's transfers are read by the party and its own sub-accounts");
-a counterparty is named ("<party> has not turned on its counterparty index").
+("permission denied: a party's transfers are read by the party and its own sub-accounts").
 
 Source: `packages/user/Tokens/query-service/src/lib.rs` (`transfersIn`, `page_of`,
 `TransferPage`, `NO_COUNTERPARTY_INDEX`)
@@ -4569,6 +4602,7 @@ read.
 | 1 | The trustee may withdraw |
 | 2 | The beneficiary may withdraw |
 | 4 | Somebody other than the two may deposit. On an own balance: deposits land ("accept") |
+| 8 | The trustee links the row's transfers by counterparty (`transfersIn`) |
 | 16 | Own balance only: a deposit by anybody else is refused ("reject") |
 | 32 | The row stays when it is empty |
 | 64 | All or nothing: funds leave only as the whole amount |
@@ -8424,13 +8458,14 @@ The terms of a row (`Escrow.terms`; `setOffer`, `setOrder`, `getOffer`, the `ter
 | 1 | `Terms::TRUSTEE_WITHDRAWS` | The trustee may take funds out |
 | 2 | `Terms::BENEFICIARY_WITHDRAWS` | The beneficiary may |
 | 4 | `Terms::ANYONE_DEPOSITS` | Somebody other than the two may deposit. On an account's own balance: "accept" |
+| 8 | `Terms::LINKS` | The trustee links this row's transfers by counterparty: each is on the chain of (the trustee, each other account of the transfer), read by `transfersIn`. Never on an own balance |
 | 16 | `Terms::REFUSES` | An own balance only: deposits by others are refused ("reject"). Never offered |
 | 32 | `Terms::KEEP_ZERO` | The row stays when it is empty |
 | 64 | `Terms::ALL_OR_NOTHING` | Funds leave only as the whole amount |
 
-An offer or a set-up takes at least one of 1 and 2, and no bit but 1, 2, 4, 32, 64 ("no such
-escrow terms"). 0 as an argument states nothing; 0 in an answer means there is no row. Bit 8
-is unused. See [Terms](#213-terms) for the rules.
+An offer or a set-up takes at least one of 1 and 2, and no bit but 1, 2, 4, 8, 32, 64 ("no
+such escrow terms"). 0 as an argument states nothing; 0 in an answer means there is no row.
+See [Terms](#213-terms) for the rules.
 
 Source: `rust/psibase/src/services/tokens.rs:551`, `core/src/lib.rs:92`
 
@@ -10857,9 +10892,10 @@ General rules of the data model:
 | `ByAccount` | 101 | service | (account, seq) | Index of the log: an account's entries. No value |
 | `ByAccountToken` | 102 | service | (account, token, seq) | Index of the log: an account's entries of one token. No value |
 | `ByToken` | 103 | service | (token, seq) | Index of the log: a token's entries, where its issuer keeps a history. No value |
+| `PairHead` | 104 | service | (a, b), a < b | The head of a pair's chain: the number of the newest transfer that links the two accounts. Written only where a row's terms have bit 8; removed with the record it names |
 
-(The tables declared with `#[table]` are numbered from 0 with no gap. The log's four are
-written raw by `service/src/history.rs` and take 100 to 103, which leaves the declared
+(The tables declared with `#[table]` are numbered from 0 with no gap. The log's five are
+written raw by `service/src/history.rs` and take 100 to 104, which leaves the declared
 ones room.)
 
 #### SettingsTable
@@ -11139,7 +11175,7 @@ Source: `service/src/tables.rs` (`DayRow`), `service/src/chain.rs` (`close_day`,
 Every movement of funds and every change to a token is one **entry**, kept under its
 **number** (`Seq`). The rule is in `core/src/log.rs`, over a store, so that the model and
 the service run the same code; the rows are written by `service/src/history.rs`, the only
-code that names the log's four tables.
+code that names the log's five tables.
 
 **The number.** One value of the chain's sequence (`psibase::get_sequence`): `(the block's
 time in seconds << 32) | (root << 24) | count`, where `count` is how many numbers were
@@ -11168,9 +11204,13 @@ then the key's members big-endian):
 | `ByAccount` | 101 | `account, seq` | 27 | Empty |
 | `ByAccountToken` | 102 | `account, token, seq` | 31 | Empty |
 | `ByToken` | 103 | `token, seq` | 23 | Empty |
+| `PairHead` | 104 | `a, b` (a < b) | 27 | The number of the pair's newest linked transfer, 8 bytes |
 
-The value of a `Log` row is one PSSZ variant of three fixed records (`StoredTransfer`,
-`StoredChange`, `StoredSwept`); a new shape is a new alternative. The memo is bounded at
+The value of a `Log` row is one PSSZ variant of four fixed records (`StoredTransfer`,
+`StoredChange`, `StoredSwept`, and `StoredLinked`: a transfer with its links, each the
+number of one pair of the transfer's accounts and the number of that pair's transfer
+before it, 9 bytes); a new shape is a new alternative. A transfer with no link is stored
+as `StoredTransfer`, exactly as it was before links existed. The memo is bounded at
 80 bytes and the data at 256. Sizes are in [What a row costs](#28-what-a-row-costs-in-bytes).
 
 **Who has an entry in its list** (`log::accounts`):
@@ -11486,7 +11526,6 @@ the query service gained with the history log:
 | "permission denied: a transfer is read by the accounts of its two addresses, and by the issuer of a token created to let its issuer see all" | The asker is no party of the transfer of that number | `transfer`, `transfers` |
 | "this token keeps no history for its issuer: its issuer turns that on with setHistory" | The token's setting 8 is off | `tokenHistory` |
 | "permission denied: a party's transfers are read by the party and its own sub-accounts" | The caller is not `party` or one of its sub-accounts | `transfersOf`, `transfersIn` |
-| "<party> has not turned on its counterparty index" | A counterparty was named. Refused for every party today: the opt-in is not built, and nothing is scanned in its place | `transfersIn` |
 | "at most 100 transfers per query" | More than 100 numbers | `transfers`, `transfersOf` |
 
 Source: `core/src/lib.rs:341`; test `core/src/lib.rs:416`
@@ -11589,10 +11628,11 @@ above; where a chapter says "not established", the point is listed here.
 23. **`transfersOf` and `transfersIn` inside a transaction.** The source's comment says
     they may be called "while a query is served or in a transaction" (they read rows of
     the main state). No test calls them from a transaction.
-24. **`transfersIn` with a counterparty is refused for everybody.** No query is answered
-    by going through a party's entries, so a counterparty needs an index the party turns
-    on for itself. Neither the opt-in nor the index is built; the call aborts with
-    "<party> has not turned on its counterparty index".
+24. **`transfersIn` with a counterparty reads only linked rows' transfers.** The chain of
+    a pair holds the transfers that touched a row whose terms have bit 8 and whose trustee
+    is one of the pair. There is no account-wide switch: an account's own balance is never
+    linked, and a row opened without the bit never becomes linked. A pair with no chain is
+    answered an empty page, which does not say that the two never transferred.
 25. **`history` has no filter.** One address's movements (a row's Details) and the
     Activity without fuel use are kept by the view from the pages it reads; such a view
     can show fewer rows per page. Nothing is added per transfer for them.
@@ -11791,7 +11831,6 @@ describe these as they are.
 | The log's rows and its indexes written by an index service (a sub-account of `tokens`, gofractally/psibase#2405) in place of the transfer itself, which moves the work to a background thread and the rows out of the main state. Today (phase 1) they are in the main state and are billed to the transfer's payer | Decided; not built |
 | The UI events declared and bounded: a `tokens-events` crate under `#[psibase::ui_events]`, each event's size bounded (the largest, `Transferred`, at 425 bytes), in place of the hand packing of `core/src/events.rs` | Designed; not built in step 3 |
 | `headBlock` removed from the query schema, once the wallet's snapshot queries no longer ask for it | Stated in the source's comment; not built |
-| The counterparty read of `transfersIn`: a party's opt-in and what it reads (an index, or links from each record to the pair's previous one) | Not decided; refused until built |
 
 **Types and storage:**
 
