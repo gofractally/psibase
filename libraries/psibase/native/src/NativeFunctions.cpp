@@ -2545,8 +2545,11 @@ namespace psibase
       // A test node (--insecure-test-mode) has the test vault, and only a
       // test node has: SharedState::setTestVault. The caller's account
       // goes before every name a service gives; x-admin alone has the
-      // admin methods (the Rust node: native_functions.rs, `vault`).
-      if (auto& testVault = transactionContext.blockContext.systemContext.testVault)
+      // admin methods (the Rust node: native_functions.rs, `vault`). A
+      // tester's chain has one that is not made until the test asks
+      // (`testerVault`); until then it answers as a node without a vault.
+      if (auto& testVault = transactionContext.blockContext.systemContext.testVault;
+          testVault && testVault->made())
       {
          VaultReply reply;
          if (!psio::validate_pssz<VaultRequest>(request).ok())

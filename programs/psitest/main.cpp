@@ -11,6 +11,7 @@
 #include <psibase/Prover.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/Socket.hpp>
+#include <psibase/TestVault.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/VerifyProver.hpp>
 #include <psibase/VmEngine.hpp>
@@ -468,6 +469,13 @@ struct test_chain
    std::unique_ptr<psibase::NativeFunctions>    nativeFunctions;
    std::string                                  name = "testchain";
    psibase::loggers::common_logger              logger;
+   // The chain's vault (testerVault): a chain is a node of its own, and so
+   // is its vault. Not made until a test asks; a clone starts with none
+   // (psitest-rs, chain.rs). It is in memory: it does not outlive the
+   // chain object, as the Rust tester's file beside the database does.
+   std::shared_ptr<psibase::SharedTestVault> vault =
+       std::make_shared<psibase::SharedTestVault>(psibase::TestVault::NotMade{},
+                                                  psibase::test_vault::testerSecret);
 
    std::chrono::system_clock::time_point getTimestamp()
    {
@@ -500,6 +508,7 @@ struct test_chain
       // (gofractally/psibase#2311).
       if (auto trace = std::getenv("PSITEST_TRACE"))
          sys->trace = std::string_view{trace} != "0";
+      sys->testVault = vault;
       static std::atomic<unsigned> nextFileStore{0};
       sys->files = std::make_shared<psibase::FileStore>(
           this->db.directory() / "files" / std::to_string(nextFileStore++));
@@ -517,7 +526,8 @@ struct test_chain
                                         {},
                                         this->state.watchdogManager,
                                         sockets});
-             ctx->trace = false;
+             ctx->trace     = false;
+             ctx->testVault = this->vault;
              return ctx;
           });
       // A test never waits for the indexer for ever: a mistake in the
@@ -545,7 +555,8 @@ struct test_chain
                                         {},
                                         this->state.watchdogManager,
                                         sockets});
-             ctx->trace = false;
+             ctx->trace     = false;
+             ctx->testVault = this->vault;
              return ctx;
           });
    }
@@ -1875,6 +1886,28 @@ struct callbacks
          psibase::abortMessage("Cannot find state for block " + psibase::loggers::to_string(*id));
    }
 
+   // The chain's vault (testerApi.hpp; psitest-rs, TestChain::set_vault)
+   void testerVault(uint32_t chain, uint32_t mode)
+   {
+      auto& vault = *assert_chain(chain).vault;
+      if (mode == 1)
+         vault.unlockForDevelopment();
+      else if (mode == 2)
+         vault.lock();
+      else
+         throw std::runtime_error("testerVault: " + std::to_string(mode) +
+                                  " is not a mode (1 unlocks, 2 locks)");
+   }
+
+   // A typed secret of the chain's vault (TestChain::set_vault_secret)
+   void testerVaultSecret(uint32_t chain, span<const char> label, span<const char> value)
+   {
+      if (auto refused = assert_chain(chain).vault->setSecretForDevelopment(
+              std::string_view{label.data(), label.size()},
+              std::span<const char>{value.data(), value.size()}))
+         throw std::runtime_error("testerVaultSecret: " + *refused);
+   }
+
    void testerDestroyChain(uint32_t chain)
    {
       assert_chain(chain, false);
@@ -2473,6 +2506,8 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerCloneChain>("psibase", "cloneChain");
    rt.add<&callbacks::testerGetFork>("psibase", "getFork");
    rt.add<&callbacks::testerDestroyChain>("psibase", "destroyChain");
+   rt.add<&callbacks::testerVault>("psibase", "testerVault");
+   rt.add<&callbacks::testerVaultSecret>("psibase", "testerVaultSecret");
    rt.add<&callbacks::testerStartBlock>("psibase", "startBlock");
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
    rt.add<&callbacks::testerPushStoredBlock>("psibase", "pushStoredBlock");

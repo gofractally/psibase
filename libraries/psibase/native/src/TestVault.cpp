@@ -350,6 +350,25 @@ namespace psibase
       test_vault::hkdf(bytes(secret), {}, bytes(masterInfo), _master);
    }
 
+   TestVault::TestVault(NotMade, std::string_view secret) : TestVault(secret)
+   {
+      _made     = false;
+      _unlocked = false;
+   }
+
+   void TestVault::unlockForDevelopment()
+   {
+      _made     = true;
+      _unlocked = true;
+   }
+
+   // (psinode-vault, lock: every grant goes too)
+   void TestVault::lock()
+   {
+      _grants.clear();
+      _unlocked = false;
+   }
+
    TestVault::~TestVault()
    {
       OPENSSL_cleanse(_master.data(), _master.size());
@@ -643,9 +662,7 @@ namespace psibase
       }
       if (method == "lock")
       {
-         // (psinode-vault, lock: every grant goes too)
-         _grants.clear();
-         _unlocked = false;
+         lock();
          return reply;
       }
       if (method == "approve")

@@ -80,7 +80,22 @@ namespace psibase
       // development vault master v1"). (The Rust node's is random for each
       // vault file; there is no file here to keep one in.)
       explicit TestVault(std::string_view secret = test_vault::insecureTestSecret);
+      // A vault that nobody has made yet (a tester's chain before
+      // `testerVault(chain, 1)`): `made()` is false until
+      // `unlockForDevelopment`, and it is not to be asked before
+      struct NotMade
+      {
+      };
+      TestVault(NotMade, std::string_view secret);
       ~TestVault();
+
+      bool made() const { return _made; }
+      // The tester's `testerVault`: 1 makes the vault the first time and
+      // unlocks it (psinode-vault, unlock_for_development), 2 locks it
+      // (lock: every grant goes; keys and secrets are what they were at
+      // the next unlock)
+      void unlockForDevelopment();
+      void lock();
 
       // The host function: `caller` (a node-local service's account) asks.
       // A service names what is its own: `<caller>.` is put before `name`.
@@ -130,6 +145,7 @@ namespace psibase
       std::string         state() const;
 
       test_vault::Bytes32                      _master;
+      bool                                     _made     = true;
       bool                                     _unlocked = true;
       std::map<std::string, KeyEntry>          _keys;
       std::map<std::string, std::vector<char>> _secrets;
@@ -144,6 +160,24 @@ namespace psibase
       explicit SharedTestVault(std::string_view secret = test_vault::insecureTestSecret)
           : _vault(secret)
       {
+      }
+      SharedTestVault(TestVault::NotMade notMade, std::string_view secret) : _vault(notMade, secret)
+      {
+      }
+      bool made()
+      {
+         std::lock_guard lock{_mutex};
+         return _vault.made();
+      }
+      void unlockForDevelopment()
+      {
+         std::lock_guard lock{_mutex};
+         _vault.unlockForDevelopment();
+      }
+      void lock()
+      {
+         std::lock_guard lock{_mutex};
+         _vault.lock();
       }
       VaultReply handle(std::string_view caller, bool admin, const VaultRequest& request)
       {

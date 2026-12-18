@@ -532,6 +532,46 @@ TEST_CASE("test vault: locked, it stays locked")
    CHECK(!vault.handle("x-a", false, ask("unlocked")).flag);
 }
 
+// The tester's vault (testerVault, testerVaultSecret): not made until the
+// test asks, locked and unlocked again as often as it asks
+TEST_CASE("test vault: a tester's chain")
+{
+   TestVault vault{TestVault::NotMade{}, test_vault::testerSecret};
+   CHECK(!vault.made());
+   CHECK(!vault.unlocked());
+   CHECK(vault.setSecretForDevelopment("x-a.t", std::string("v")) ==
+         "a secret is set without a passkey only in a vault unlocked for development");
+   // locking what is not made makes nothing
+   vault.lock();
+   CHECK(!vault.made());
+
+   vault.unlockForDevelopment();
+   CHECK(vault.made());
+   CHECK(vault.unlocked());
+   CHECK(vault.handle("x-a", false, ask("unlocked")).flag);
+   auto key = vault.handle("x-a", false, ask("spki", "k")).bytes;
+   CHECK(key.size() == 91);
+   // not the key a test node has under the same name
+   CHECK(key != TestVault{}.handle("x-a", false, ask("spki", "k")).bytes);
+   const std::string v = "typed";
+   CHECK(!vault.setSecretForDevelopment("x-a.typed", v));
+
+   vault.lock();
+   CHECK(vault.made());
+   CHECK(!vault.handle("x-a", false, ask("unlocked")).flag);
+   CHECK(errorOf(vault.handle("x-a", false, ask("spki", "k"))) == "the node's vault is locked");
+   CHECK(vault.setSecretForDevelopment("x-a.t", v) ==
+         "a secret is set without a passkey only in a vault unlocked for development");
+
+   // unlocked again it is the same vault: the key and the secret
+   vault.unlockForDevelopment();
+   CHECK(vault.handle("x-a", false, ask("spki", "k")).bytes == key);
+   CHECK(vault.handle("x-a", false, ask("secret", "typed")).bytes ==
+         std::vector<char>(v.begin(), v.end()));
+   CHECK(vault.handle("x-admin", true, ask("state"))
+             .text.starts_with("{\"state\":\"unlocked\",\"development\":true,"));
+}
+
 TEST_CASE("test vault: what it has no passkeys for")
 {
    TestVault vault;
