@@ -9,11 +9,13 @@
 //! ```graphql
 //! type Query {
 //!   owner: Owner          # null: the signed-in account has no owner
-//!   followed: Boolean!    # changes made elsewhere arrive by themselves
 //! }
 //! ```
 //!
-//! Only the app's own view opens a live query.
+//! Only the app's own view opens a live query. Each item says `followed`
+//! (`psibase_client_plugin::live::Live`): false here, always, since the
+//! service says no event when an owner changes; the answer is as of when
+//! the query was opened.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
 

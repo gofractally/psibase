@@ -11,14 +11,15 @@
 //!   shared: [Group!]      # the signed-in person's shared accounts
 //!   invites: [Invite!]      # invites to them, not accepted yet
 //!   creating: [String!]   # accounts they are making that the chain has not said
-//!   followed: Boolean!    # changes made elsewhere arrive by themselves
 //! }
 //! ```
 //!
 //! Only the app's own view opens a live query. Each item says the block
 //! it is as of, and `pending`: it includes something the person did here
 //! (an approval, an answer to an invite, an account being made) that the
-//! chain has not yet said. The next item replaces it.
+//! chain has not yet said. The next item replaces it. And `followed`:
+//! changes made elsewhere arrive by themselves; false: the answer is as of
+//! when it was read, and is read again only when a query is opened.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
 

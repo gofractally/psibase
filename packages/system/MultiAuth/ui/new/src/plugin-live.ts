@@ -36,7 +36,6 @@ export const plugin = clientPlugin<Methods>();
 
 /** The answer's data, as the query's reader hands it over (the names are the schema's). */
 export type SharedData = {
-    followed: boolean;
     /** The accounts the person is making that the network has not said yet. */
     creating: string[];
     invites:
@@ -135,10 +134,10 @@ const watch = <T>(pick: (data: SharedData) => T | undefined, onItem: (item: Live
                 try {
                     answer = prepared.read(item.answer);
                 } catch (e) {
-                    return onItem({ pending: item.pending, followed: false, error: (e as Error)?.message ?? String(e) });
+                    return onItem({ pending: item.pending, followed: item.followed, error: (e as Error)?.message ?? String(e) });
                 }
-                // (Whether it is followed is the plugin's to say: a field of its answer.)
-                const followed = answer.data?.followed === true;
+                // (Whether it is followed is the plugin's to say: each item carries it.)
+                const followed = item.followed;
                 const picked = answer.data ? pick(answer.data) : undefined;
                 if (picked !== undefined) return onItem({ pending: item.pending, followed, data: picked });
                 // (A field that failed is null in the data, and its reason is the answer's first error.)

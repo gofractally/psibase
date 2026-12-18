@@ -139,7 +139,7 @@ thread_local! {
     /// WHAT THE PLUGIN HOLDS OF THE CHAIN: who owns the signed-in account.
     /// Read when a live query is opened, and not again as time passes: the
     /// service says no event when an owner changes, so every answer says
-    /// it is not followed (`query::Root::followed`).
+    /// it is not followed (`Live::followed`, in `evaluate`).
     static OWNER: RefCell<Option<Held>> = const { RefCell::new(None) };
     /// What is held changed: each open query is evaluated again.
     static CHANGED: Signal = Signal::new();
@@ -202,6 +202,9 @@ async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
     Ok(Live {
         block: now.map_or(0, |held| held.block),
         pending: false,
+        // (The service says no event when an owner changes: there is
+        // nothing to follow. The answer is as of when the query was opened.)
+        followed: false,
         answer,
     })
 }

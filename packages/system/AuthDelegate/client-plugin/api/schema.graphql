@@ -5,11 +5,6 @@ type Query {
   nobody is signed in.
   """
   owner: Owner
-  """
-  Whether changes made elsewhere arrive by themselves. False: the
-  answer is as of when the query was opened.
-  """
-  followed: Boolean!
 }
 
 "An account and the account that owns it."

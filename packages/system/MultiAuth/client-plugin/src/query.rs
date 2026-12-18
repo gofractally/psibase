@@ -67,11 +67,4 @@ impl Root {
         }
         names
     }
-
-    /// Whether changes made elsewhere arrive by themselves. False: the
-    /// answer is as of when it was read, and is read again only when a
-    /// query is opened.
-    fn followed(&self) -> bool {
-        picture::followed()
-    }
 }

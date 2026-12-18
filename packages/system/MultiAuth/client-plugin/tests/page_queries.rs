@@ -45,7 +45,7 @@ fn the_pages_query_and_its_answers() {
     let page = host.open(shared.request());
     let item = host.item(page);
     assert!(!item.pending);
-    assert_eq!(shared.read(&item.answer)["data"]["followed"], true);
+    assert!(item.followed);
     kept("shared.answer", &item.answer);
 
     // The person approves, and the chain has not said so yet.
@@ -61,6 +61,6 @@ fn the_pages_query_and_its_answers() {
     host.hold_subscriptions = true;
     host.end_subscription(psibase_client_plugin::kind::LOST);
     let item = host.items(page).pop().unwrap();
-    assert_eq!(shared.read(&item.answer)["data"]["followed"], false);
+    assert!(!item.followed);
     kept("shared.unfollowed.answer", &item.answer);
 }

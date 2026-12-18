@@ -7,10 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Group, Live, Invite } from "./hooks";
 
-type LiveItem = { block: number; pending: boolean; answer: Uint8Array };
+type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 type State = { status: string; user: string; reason: string };
 const lib = vi.hoisted(() => {
-    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
+    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const calls: [string, string, unknown][] = [];
@@ -79,7 +79,7 @@ describe("the live hooks", () => {
     it("read the person's shared accounts from the plugin's answer: who approves, N of M, what waits and whose turn it is", () => {
         const { items, onItem } = heard();
         hooks.watchShared!(onItem);
-        lib.opened[0].onItem({ block: 43, pending: false, answer: fixture("shared.answer") });
+        lib.opened[0].onItem({ block: 43, pending: false, followed: true, answer: fixture("shared.answer") });
         expect(items).toEqual([
             {
                 pending: false,
@@ -120,9 +120,9 @@ describe("the live hooks", () => {
     it("hand on an approval that is on its way, and whether changes arrive by themselves, as the plugin said them", () => {
         const { items, onItem } = heard();
         hooks.watchShared!(onItem);
-        lib.opened[0].onItem({ block: 43, pending: true, answer: fixture("shared.pending.answer") });
-        lib.opened[0].onItem({ block: 43, pending: false, answer: fixture("shared.unfollowed.answer") });
-        lib.opened[0].onItem({ block: 44, pending: false, answer: new Uint8Array([9, 9, 9]) });
+        lib.opened[0].onItem({ block: 43, pending: true, followed: true, answer: fixture("shared.pending.answer") });
+        lib.opened[0].onItem({ block: 43, pending: false, followed: false, answer: fixture("shared.unfollowed.answer") });
+        lib.opened[0].onItem({ block: 44, pending: false, followed: false, answer: new Uint8Array([9, 9, 9]) });
         expect(items.map((item) => [item.pending, item.followed, item.data?.[1].waiting[0].pending, item.data?.[1].waiting[0].yours])).toEqual([
             [true, true, true, true],
             [false, false, false, true],
@@ -171,12 +171,12 @@ describe("the live hooks", () => {
         const items: Live<Invite[]>[] = [];
         hooks.invites!.watch((item) => void items.push(item));
         expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("shared.request")]]);
-        lib.opened[0].onItem({ block: 43, pending: false, answer: fixture("shared.answer") });
+        lib.opened[0].onItem({ block: 43, pending: false, followed: true, answer: fixture("shared.answer") });
         expect(items).toEqual([{ pending: false, followed: true, data: [{ account: "bookclub", by: "carol", people: ["bob", "carol"], needed: 2, approvers: 2, pending: "" }] }]);
         // And it is not among her shared accounts.
         const { items: groups, onItem } = heard();
         hooks.watchShared!(onItem);
-        lib.opened[1].onItem({ block: 43, pending: false, answer: fixture("shared.answer") });
+        lib.opened[1].onItem({ block: 43, pending: false, followed: true, answer: fixture("shared.answer") });
         expect(groups[0].data!.map((group) => group.account)).toEqual(["famtrust", "larimerllc"]);
     });
 

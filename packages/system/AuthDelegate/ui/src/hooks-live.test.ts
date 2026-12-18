@@ -7,10 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Live, Ownership } from "./hooks";
 
-type LiveItem = { block: number; pending: boolean; answer: Uint8Array };
+type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 type State = { status: string; user: string; reason: string };
 const lib = vi.hoisted(() => {
-    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
+    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     return { opened, stateHandlers, sessionHandlers, state: { status: "live", user: "cornershop", reason: "" } };
@@ -64,9 +64,9 @@ describe("the live hooks' owner watch", () => {
     it("reads who owns the account from the plugin's answer, none where it has no owner, and says it is not followed", () => {
         const { items, onItem } = heard();
         hooks.watchOwner!(onItem);
-        lib.opened[0].onItem({ block: 40, pending: false, answer: fixture("owner.answer") });
-        lib.opened[0].onItem({ block: 41, pending: false, answer: fixture("owner.none.answer") });
-        lib.opened[0].onItem({ block: 42, pending: false, answer: new Uint8Array([9, 9, 9]) });
+        lib.opened[0].onItem({ block: 40, pending: false, followed: false, answer: fixture("owner.answer") });
+        lib.opened[0].onItem({ block: 41, pending: false, followed: false, answer: fixture("owner.none.answer") });
+        lib.opened[0].onItem({ block: 42, pending: false, followed: false, answer: new Uint8Array([9, 9, 9]) });
         expect(items.slice(0, 2)).toEqual([
             { pending: false, followed: false, data: { account: "cornershop", owner: "alice" } },
             { pending: false, followed: false, data: null },

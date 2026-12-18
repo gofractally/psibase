@@ -22,7 +22,7 @@ type Methods = {
 const plugin = clientPlugin<Methods>();
 
 /** The answer's data, as the query's reader hands it over (the names are the schema's). */
-type OwnerData = { followed: boolean; owner: Ownership | null };
+type OwnerData = { owner: Ownership | null };
 
 /** In the plugin's words, what a person can be told. */
 const said = (message: string | undefined) =>
@@ -47,10 +47,10 @@ const watchOwner = (onItem: (item: Live<Ownership | null>) => void): (() => void
                 try {
                     answer = prepared.read(item.answer);
                 } catch (e) {
-                    return onItem({ pending: item.pending, followed: false, error: (e as Error)?.message ?? String(e) });
+                    return onItem({ pending: item.pending, followed: item.followed, error: (e as Error)?.message ?? String(e) });
                 }
-                // (Whether it is followed is the plugin's to say: a field of its answer.)
-                const followed = answer.data?.followed === true;
+                // (Whether it is followed is the plugin's to say: each item carries it.)
+                const followed = item.followed;
                 // (A field that failed is null in the data, and its reason is the answer's first error.)
                 const message = answer.errors?.[0]?.message;
                 if (answer.data && message === undefined) return onItem({ pending: item.pending, followed, data: answer.data.owner });
@@ -87,10 +87,12 @@ export const hooks: NewAccountHooks = {
     session: () => sessionOf(plugin.state()),
     onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
 
-    // THE RULE IS NOT A LIVE QUERY OF THE PLUGIN YET: it has no pql query for it, only the call `name_rule`. The
-    // rule is the plugin's constant (it is no state of the chain, and no event changes it), so the watch is
-    // answered from that call, once per session, and says so: `followed: false`. When the plugin answers a query
-    // for it, this becomes that query and nothing else here changes.
+    // THE ONE CALL THAT IS NOT A LIVE QUERY, AND WHY: the rule of a name is a CONSTANT OF THE PLUGIN'S PROGRAM
+    // (client-plugin/src/lib.rs `name_rule()`: a literal, which `new_account` checks a name against). The plugin
+    // reads it from nowhere: it is no state of the chain, no row and no event can change it, and it is the same
+    // until the plugin itself is replaced (the page is then started again with it). So there is nothing to
+    // watch or to fold: the call `name_rule` is asked once per session and its answer is handed on as one item,
+    // `followed: false`. A page reads chain state by a live query only; this is not chain state.
     watchRule: (onItem) => {
         let open = true;
         let user: string | undefined;

@@ -12,8 +12,13 @@
 //                `pending` and then approved because the watched answer says so.
 //   making       `create` is the plugin's call (`auth-multi::newAccount`: the person is in it at once and alone,
 //                everybody else is invited at the level that approves; one number for a send and for a change of
-//                who is in it). The rule of a name is the plugin's constant, answered by its call `name_rule`
-//                once per session; it is no state of the chain, so it says `followed: false`.
+//                who is in it).
+//   watchRule    THE ONE CALL THAT IS NOT A LIVE QUERY, AND WHY: the rule of a name is a CONSTANT OF THE PLUGIN'S
+//                PROGRAM (client-plugin/src/lib.rs `name_rule()`: a literal, which `create` checks a name against).
+//                It is no state of the chain, no row and no event can change it, and it is the same until the
+//                plugin itself is replaced. So there is nothing to watch or to fold: the call `name_rule` is asked
+//                once per session and its answer is handed on as one item, `followed: false`. A page reads chain
+//                state by a live query only; this is not chain state.
 //   switchTo     Asks the dock, the page's parent frame, to go on as the account this page just made
 //                (switch-ask.ts). The dock decides; the page learns nothing of whether it did.
 import { type ClientPluginState, account } from "@psibase/common-lib";

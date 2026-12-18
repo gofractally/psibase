@@ -28,12 +28,4 @@ impl Root {
             owner,
         }))
     }
-
-    /// Whether changes made elsewhere arrive by themselves. False: the
-    /// answer is as of when the query was opened.
-    fn followed(&self) -> bool {
-        // (The service says no event when an owner changes: there is
-        // nothing to follow.)
-        false
-    }
 }

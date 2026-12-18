@@ -30,10 +30,11 @@ fn the_owner_of_the_signed_in_account_is_read_once_when_the_query_is_opened() {
     kept("owner.request", &owner.request());
     let page = host.open(owner.request());
     let item = host.item(page);
-    assert_eq!((item.block, item.pending), (40, false));
+    // (Not followed: the service says no event when an owner changes.)
+    assert_eq!((item.block, item.pending, item.followed), (40, false, false));
     assert_eq!(
         owner.read(&item.answer)["data"],
-        json!({"followed": false, "owner": {"account": "cornershop", "owner": "alice"}})
+        json!({"owner": {"account": "cornershop", "owner": "alice"}})
     );
     kept("owner.answer", &item.answer);
     assert_eq!(host.reads.len(), 1);
@@ -58,10 +59,8 @@ fn an_account_that_has_no_owner_is_answered_none() {
     let owner = Prepared::new(OWNER);
     let page = host.open(owner.request());
     let item = host.item(page);
-    assert_eq!(
-        owner.read(&item.answer)["data"],
-        json!({"followed": false, "owner": null})
-    );
+    assert!(!item.followed);
+    assert_eq!(owner.read(&item.answer)["data"], json!({"owner": null}));
     kept("owner.none.answer", &item.answer);
 }
 

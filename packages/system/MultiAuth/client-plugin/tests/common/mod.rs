@@ -871,7 +871,7 @@ impl Prepared {
 }
 
 /// Everything the page of shared accounts watches.
-pub const SHARED: &str = "{ followed creating invites { account by level people { account level } needed wanted accepting declining } shared { account people { account level } keys needed control public invited { account level by } waiting { id proposer reason expires control approved rejected needed yours pending sends { service method } } } }";
+pub const SHARED: &str = "{ creating invites { account by level people { account level } needed wanted accepting declining } shared { account people { account level } keys needed control public invited { account level by } waiting { id proposer reason expires control approved rejected needed yours pending sends { service method } } } }";
 
 /// What a plugin that starts now, with the node as it is, answers
 /// [`SHARED`] with for `user`: a fresh read, in an instance of its own.

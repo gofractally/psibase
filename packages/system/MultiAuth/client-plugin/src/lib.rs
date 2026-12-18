@@ -1304,6 +1304,9 @@ async fn evaluate(query: &[u8]) -> Result<Live> {
     Ok(Live {
         block: picture::as_of(),
         pending: root.pending.get(),
+        // (False: the answer is as of when it was read, and is read again
+        // only when a query is opened.)
+        followed: picture::followed(),
         answer,
     })
 }

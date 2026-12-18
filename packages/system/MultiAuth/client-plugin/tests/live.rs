@@ -24,7 +24,7 @@ const MEMBERS_CHANGED: &str = "roles_members_changed";
 fn said(host: &mut Host, shared: &Prepared, page: u64) -> (bool, Value) {
     let item = host.item(page);
     let data = shared.read(&item.answer)["data"].clone();
-    (data["followed"].as_bool().unwrap(), data["shared"].clone())
+    (item.followed, data["shared"].clone())
 }
 
 /// The events of the node's block are sent, the open query is answered
@@ -556,7 +556,7 @@ fn not_followed_every_answer_says_so_and_nothing_is_read_as_time_passes() {
         .last()
         .map(|item| {
             let data = shared.read(&item.answer)["data"].clone();
-            (data["followed"].as_bool().unwrap(), data["shared"].clone())
+            (item.followed, data["shared"].clone())
         })
         .unwrap();
     assert!(followed);

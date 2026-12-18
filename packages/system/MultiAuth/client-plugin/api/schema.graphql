@@ -21,12 +21,6 @@ type Query {
   here that the chain has not yet said. Empty if nobody is signed in.
   """
   creating: [String!]!
-  """
-  Whether changes made elsewhere arrive by themselves. False: the
-  answer is as of when it was read, and is read again only when a
-  query is opened.
-  """
-  followed: Boolean!
 }
 
 "A shared account the signed-in person is a member of."
