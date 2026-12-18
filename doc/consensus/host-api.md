@@ -332,6 +332,12 @@ block-start transaction.
   request. Refused everywhere else (a query, every subjective callback, proof verification,
   after a switch to a subjective run mode): `getSequence can only be called by a transaction`.
   Not privileged. After the transaction was told of an abort the call fails as `emitEvent` does.
+- A SHARE: one execution (a transaction, a trial run of one, one index request, one block-end
+  call) is answered at most 1,024 times. The call after that fails it:
+  `getSequence: this transaction has no more sequence numbers`. Without the share one
+  transaction took every number of its block (2^24 calls in about a sixth of a second) and
+  every later transaction of the block failed (gofractally/psibase#2655); with it that takes
+  16,384 executions in one block. A trial run counts as the real one does.
 - The call after count `0xffffff` fails the transaction:
   `getSequence: the block has no more sequence numbers`.
 - A transaction that is not included, an index request that fails and a block-end call of the

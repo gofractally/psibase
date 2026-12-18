@@ -64,8 +64,10 @@ fn options(scratch: &Scratch) -> Options {
     Options {
         database: scratch.0.clone(),
         until: None,
-        // Compiled services are kept between runs of the tests.
-        artifacts: Some(std::env::temp_dir().join("psinode-rs-exec-test-artifacts")),
+        // Compiled services are kept between runs of the tests: in the
+        // build tree, which is removed with the build, not in the
+        // temporary folder.
+        artifacts: Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join("exec-test-artifacts")),
         keep_traces: false,
         keep_events: false,
         progress: false,

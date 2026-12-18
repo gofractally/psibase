@@ -249,7 +249,8 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_compile_definitions(IndexRefusalTests PRIVATE
         PSIBASE_INDEX_REFUSAL_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-refusal-vectors.txt"
         PSIBASE_PSIZAM_INDEX_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-service.wasm"
-        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm")
+        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm"
+        PSIBASE_PSIZAM_INDEX_SEQUENCE_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-sequence-service.wasm")
     target_link_directories(IndexRefusalTests PRIVATE ${ICU_LIBRARY_DIR})
     target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)

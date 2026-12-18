@@ -84,6 +84,24 @@ pub struct SendReceipt {
     pub link: String,
     /// What happened, for the user.
     pub text: String,
+    /// THE TOKEN THAT WAS SENT, as it is shown: its own label
+    /// ("bridge.open-gold"), never the text that was typed for it.
+    pub token_name: String,
+}
+
+/// THE TRANSFER AS IT WOULD BE SENT (`preview`), and which token the
+/// typed text was read as.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Preview {
+    /// The body `send` would give relay the hash of, as a link carries
+    /// one.
+    pub body: String,
+    /// THE TOKEN THE TYPED TEXT NAMES HERE: its number, and its own label
+    /// as it is shown ("bridge.open-gold"). What a view shows the person
+    /// before they confirm is this label, never the text that was typed;
+    /// and it then sends by this number.
+    pub token: u32,
+    pub token_name: String,
 }
 
 /// A transfer the user sent from this chain, and what this chain can say
@@ -480,14 +498,26 @@ interface! {
         fn card() -> psibase_client_plugin::card::Card;
 
         // ---- sending chain ----
-        /// Sends `amount` (as a person writes it) of `token` (its number,
-        /// "#3", or its issuer's name of it, as the wallet takes them) to `receiver` on
-        /// the chain `to_chain` (its id, hex). `days`: how long it can be
-        /// received there (1 to 22). ONE transaction: the bridge's
-        /// `open` first if the token was never sent before, the user's
-        /// transfer into what the bridge holds for them, and the bridge's
-        /// `send`. Refused before anything is signed where the plugin
-        /// can know the service would refuse.
+        /// Sends `amount` (as a person writes it) of `token` (as typed) to
+        /// `receiver` on the chain `to_chain` (its id, hex). `days`: how
+        /// long it can be received there (1 to 22). ONE transaction: the
+        /// bridge's `open` first if the token was never sent before, the
+        /// user's transfer into what the bridge holds for them, and the
+        /// bridge's `send`. Refused before anything is signed where the
+        /// plugin can know the service would refuse.
+        ///
+        /// `token`: ONE READING for every method that takes a typed token
+        /// here (`send`, `send_to`, `preview`, `about`): the text is
+        /// trimmed and put in small letters; ONE WORD that is a name is
+        /// the bridge's own token of that name (`open-gold` is
+        /// `bridge.open-gold`) where the bridge has one; anything else,
+        /// and a word under which the bridge has no token, is read as the
+        /// wallet reads what a person types (a number, `#7`, `alice.gold`,
+        /// and one word as the token of that name of the account of that
+        /// name). So the token `open-gold` of an account `open-gold` is
+        /// written `open-gold.open-gold` here, or by its number, while
+        /// the bridge has a token of that name. The receipt names the
+        /// token that was sent by its own label.
         ///
         /// THE TRANSFER IS THE WALLET'S: the bridge's plugin ASKS the
         /// wallet's plugin for it (the wallet's `request_payment`, with a
@@ -614,12 +644,14 @@ interface! {
         /// the other chain's window.
         fn this_chain() -> String;
         /// THE TRANSFER AS IT WOULD BE SENT, read-only: the body `send`
-        /// would give relay the hash of, as a link carries one. Nothing
-        /// is signed. What the sending page hands the other chain's
-        /// check window, so that chain judges exactly what would arrive.
-        /// Refused as `send` would refuse what it can know without the
-        /// other chain.
-        fn preview(token: String, amount: String, receiver: String) -> String;
+        /// would give relay the hash of, as a link carries one, and the
+        /// token the typed text was read as (`send`'s reading), by its
+        /// number and its own label. Nothing is signed. The body is what
+        /// the sending page hands the other chain's check window, so that
+        /// chain judges exactly what would arrive; the label is what the
+        /// page shows the person to confirm. Refused as `send` would
+        /// refuse what it can know without the other chain.
+        fn preview(token: String, amount: String, receiver: String) -> Preview;
         /// ON THE RECEIVING CHAIN, for the check window: what this
         /// chain's bridge would do now with that body from `from_chain`
         /// (whatever this chain checks), and what the body says.
@@ -659,8 +691,9 @@ interface! {
         /// One other chain, as it is shown ([`ChainSeen`]).
         fn chain(chain: String) -> ChainSeen;
         /// What the bridge says of a token of this chain, named as the
-        /// wallet's link names it: its number, or its name. Anyone may
-        /// ask; nobody need be signed in.
+        /// wallet's link names it: its number, or its name (`send`'s
+        /// reading of a typed token). Anyone may ask; nobody need be
+        /// signed in.
         fn about(token: String) -> About;
         /// The other chains this device knows: those the user sent to
         /// from here and those a kept link is from, each as it is shown.

@@ -1477,6 +1477,11 @@ namespace psibase
       // block, and are refused.
       check(!dbMode.isSubjective && dbMode.isSync, Cause::refused,
             "getSequence can only be called by a transaction");
+      // An execution has a share of its block's numbers (sequenceShare).
+      // Looked at before the block's count: the one that took its share
+      // fails by its own doing, whatever the block has left.
+      check(transactionContext.sequenceTaken < sequenceShare, Cause::refused,
+            "getSequence: this transaction has no more sequence numbers");
       // The block context is the caller's own: the block's for a
       // transaction, the index thread's for an index request, so each
       // database root counts apart and neither moves the other's count.
@@ -1485,6 +1490,7 @@ namespace psibase
       check(block.sequenceCount <= maxSequenceCount, Cause::refused,
             "getSequence: the block has no more sequence numbers");
       const std::uint64_t count = block.sequenceCount++;
+      ++transactionContext.sequenceTaken;
       // The root: 0 for the main state, which is all a transaction writes;
       // for an index request the number of the events database its thread
       // writes.

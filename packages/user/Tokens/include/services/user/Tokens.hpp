@@ -441,9 +441,11 @@ namespace UserService
       /// here. Issuer only.
       void setTokenConf(std::uint32_t token_id, TokenSettings setting);
       /// Sets the token's icon: `handle` is the 36 bytes of the content id
-      /// of an image file in the content store (the Files app, `ipfs`). A
-      /// page asks for the image through its own host, at
-      /// `/proxy/ipfs/ipfs/<the handle as text>`. Issuer only.
+      /// of an image file in the content store (the Files app, `ipfs`). The
+      /// file must be in the store and at most 32,768 bytes: the service
+      /// asks the store for its size. A page asks for the image through
+      /// its own host, at `/proxy/ipfs/ipfs/<the handle as text>`. Issuer
+      /// only.
       void setIcon(std::uint32_t token_id, psibase::site_files::Handle handle);
       /// Takes the token's icon away. Issuer only.
       void removeIcon(std::uint32_t token_id);

@@ -1184,8 +1184,10 @@ name = "contacts-cli-view"
 version = "0.29.0"
 dependencies = [
  "contacts-client-api",
+ "contacts-client-plugin",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "ratatui",
 ]
 
@@ -1203,9 +1205,11 @@ version = "0.29.0"
 dependencies = [
  "contacts-client-api",
  "profiles-client-api",
+ "profiles-client-plugin",
  "psibase",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "serde",
  "serde_json",
 ]
@@ -4081,6 +4085,7 @@ name = "profiles"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "profiles-core",
  "profiles-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -4096,8 +4101,10 @@ name = "profiles-cli-view"
 version = "0.29.0"
 dependencies = [
  "profiles-client-api",
+ "profiles-client-plugin",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "ratatui",
 ]
 
@@ -4113,12 +4120,24 @@ dependencies = [
 name = "profiles-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
  "profiles-client-api",
+ "profiles-core",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "profiles-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
 ]
 
 [[package]]
@@ -4430,6 +4449,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]

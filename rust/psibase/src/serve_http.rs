@@ -431,3 +431,46 @@ pub fn serve_site(request: &HttpRequest, folder: &str) -> Option<HttpReply> {
     let app = crate::AccountNumber::from_exact(request.host.split_once('.')?.0).ok()?;
     crate::services::r_ipfs::Wrapper::call().serveSite(app, folder.to_string(), request.clone())
 }
+
+/// Serve one file of this app's folder in a person's files
+///
+/// A query service calls this from `serveSys` to answer, on its own host,
+/// a file its app keeps for a person in that person's files in the `ipfs`
+/// service: the file at `apps/<app>/<path>` of `account`'s files (a
+/// profile's picture, say). `path` is inside the app's folder: nothing
+/// else of the account's files can be named.
+///
+/// The app is the one the request's host names (`<app>.<network>`), and
+/// the caller must be that app, a sub-account of it or its registered
+/// server: the file store refuses anybody else. The file is the person's,
+/// so the reply is never a page of the app: it has the type the file's
+/// name says where that is a picture, sound, video or PDF, `text/plain`
+/// for text and pages, bytes otherwise; the file's content id as its
+/// `ETag` (and `304` to a matching `If-None-Match`); `Cache-Control:
+/// no-cache`; `X-Content-Type-Options: nosniff`; and
+/// `Content-Security-Policy: sandbox; default-src 'none'`.
+///
+/// Returns `None` where no file is at that path, and where the host does
+/// not name an app. Needs the `Ipfs` package.
+///
+/// ```ignore
+/// #[action]
+/// fn serveSys(request: HttpRequest) -> Option<HttpReply> {
+///     let account = account_of(&request)?; // from the request's path
+///     serve_app_file(&request, account, "picture.png")
+/// }
+/// ```
+pub fn serve_app_file(
+    request: &HttpRequest,
+    account: crate::AccountNumber,
+    path: &str,
+) -> Option<HttpReply> {
+    use crate::ServiceWrapper;
+    let app = crate::AccountNumber::from_exact(request.host.split_once('.')?.0).ok()?;
+    crate::services::r_ipfs::Wrapper::call().serveAppFile(
+        app,
+        account,
+        path.to_string(),
+        request.clone(),
+    )
+}

@@ -29,6 +29,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <thread>
 
 #include <unistd.h>  // gethostname
 
@@ -1325,7 +1326,18 @@ namespace psibase::loggers
                backend.pipe = boost::process::v1::opstream{};
                if (backend.active_child)
                {
-                  if (!backend.active_child.wait_for(std::chrono::milliseconds(100)))
+                  // The old command has 100 ms to end by itself (its input
+                  // was closed above), then it is killed. Asked with
+                  // running(), which does not block: Boost deprecates
+                  // child::wait_for as unreliable (where there is no
+                  // sigtimedwait it forks this process to have a timer).
+                  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+                  while (backend.active_child.running() &&
+                         std::chrono::steady_clock::now() < deadline)
+                  {
+                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                  }
+                  if (backend.active_child.running())
                   {
                      backend.active_child.terminate();
                   }
@@ -2648,7 +2660,10 @@ namespace psibase::loggers
                boost::log::formatting_ostream nested_os{data};
                nested(rec, nested_os);
             }
-            if (!data.empty() && !os.str().empty() && !os.str().back() != '\n')
+            // The block starts on a line of its own: a line break before
+            // it, unless nothing precedes it or what precedes it ends with
+            // one.
+            if (!data.empty() && !os.str().empty() && os.str().back() != '\n')
                os << '\n';
             bool indenting = true;
             for (auto ch : data)

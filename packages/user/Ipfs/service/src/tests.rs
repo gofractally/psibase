@@ -2777,9 +2777,63 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(
 }
 
 /// An account's website served from a folder of its files (SITES.md).
+/// A SERVICE THAT KEEPS A FILE'S HANDLE ASKS ITS SIZE BY THE HANDLE, IN A
+/// TRANSACTION (`ipfs+1`'s action `fileSize`): the stored bytes of a file
+/// the store has, on either tier; none for an id nothing is stored
+/// under, for a folder's id, for bytes that are no content id, and for a
+/// file once nobody holds it.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_files_size_is_answered_by_its_handle_inside_a_transaction(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    // (`push`: the call is an action of a transaction, not a query.)
+    let size = |handle: [u8; 36]| {
+        r_ipfs::Wrapper::push(&chain)
+            .fileSize(handle)
+            .get()
+            .unwrap()
+    };
+    let small = core::handle_of(b"nine byte");
+    assert_eq!(size(small.to_bytes()), None, "nothing is stored yet");
+    assert_eq!(store(&chain, alice, b"nine byte"), small);
+    assert_eq!(size(small.to_bytes()), Some(9));
+
+    // A replicated file of two chunks: its rows of sizes are on every
+    // node, so a transaction is answered though it cannot read the bytes.
+    let wasm = core::pattern(CHUNK + 300);
+    let large = store_in(&chain, bob, &wasm, core::REPLICATED);
+    assert!(!large.is_raw());
+    assert_eq!(size(large.to_bytes()), Some(CHUNK as u64 + 300));
+    let tail = Cid::raw(core::sha256(&wasm[CHUNK..]));
+    assert_eq!(size(tail.to_bytes()), Some(300), "a chunk of it is a file");
+
+    // A folder is not a file; its id is answered none.
+    let folder_id = put_folder(&chain, alice, &[("a.txt", small)]);
+    assert!(folder(&chain, &folder_id).is_some());
+    assert_eq!(size(folder_id.to_bytes()), None);
+
+    // The same hash under the other codec names nothing; bytes that are
+    // no content id name nothing.
+    assert_eq!(size(Cid::node(small.digest).to_bytes()), None);
+    let mut wrong = small.to_bytes();
+    wrong[0] = 0;
+    assert_eq!(size(wrong), None);
+    assert_eq!(size([0; 36]), None);
+
+    // Released by its only holder: not stored any more.
+    Wrapper::push_from(&chain, bob)
+        .unhold(vec![large.to_string()])
+        .get()?;
+    assert_eq!(size(large.to_bytes()), None);
+    assert_eq!(size(small.to_bytes()), Some(9), "the folder names it still");
+    Ok(())
+}
+
 mod apps;
 mod compressed;
 mod deploy;
 mod install;
+mod put_stat;
 mod site;
 mod store_listings;

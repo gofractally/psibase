@@ -33,6 +33,7 @@
 //     says of a block (a query's answer at a block, a block's events).
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
+import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
@@ -62,7 +63,8 @@ export type HostState = { status: HostStatus; reason: string; user: string; serv
 export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "another-account" | "unavailable";
 export type Payload =
     | { kind: "state"; state: HostState }
-    | { kind: "reply"; id: number; ok: true; json: string }
+    /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
+    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside }
     | {
           kind: "reply";
           id: number;
@@ -86,7 +88,7 @@ export type Payload =
      */
     | { kind: "go"; app: string; path: string }
     /** One answer of the page's live query `id` (`live`): `answer` is BYTES, as the plugin evaluated them. */
-    | { kind: "live"; id: number; block: number; pending: boolean; answer: Uint8Array }
+    | { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array }
     /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
     | { kind: "live-end"; id: number; message?: string }
     /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
@@ -450,6 +452,16 @@ export class ClientHost {
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
     private open = new Map<number, Open>();
+    /**
+     * THE CALLS UNDER WAY: the broker's request number of every call of a page that a plugin was given and has not
+     * answered yet. A page that goes is told nothing more (`detach` takes its calls out of `open`), but ITS CALL IS
+     * NOT STOPPED: the plugin goes on with it, and it stays here until the plugin answers. (Not the live queries:
+     * those are stopped when their page goes.) See `settled`.
+     */
+    private underWay = new Set<number>();
+    /** How many writes to the plugins' tables (`table_apply`) the store has been given and has not said are kept. */
+    private keeping = 0;
+    private whenSettled: (() => void)[] = [];
     /** A page's live queries: its own number for each → the broker's request number (undefined: it is being opened). */
     private lives = new Map<Channel, Map<number, number | undefined>>();
     /** THE DOCK: `<app>\n<request>` of a request whose approval page the dock was told to show → the channel of the page that asked. */
@@ -533,12 +545,15 @@ export class ClientHost {
 
     /** How often each attached page has been served: what an earlier serving of a page finds out is not told after a later one began. */
     private served = new Map<Channel, number>();
+    /** The attached pages last told that their app's plugin could not be started: told anew when a later start of it succeeds. */
+    private unstarted = new Set<Channel>();
 
     /** Starts the plugin of an attached page's app, if it is not started, and tells the page what came of it. */
     private serve(channel: Channel) {
         const turn = (this.served.get(channel) ?? 0) + 1;
         this.served.set(channel, turn);
         const mine = () => this.channels.has(channel) && this.served.get(channel) === turn;
+        this.unstarted.delete(channel);
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
         void this.plugin(channel.app).then((there) => {
             if (!mine()) return;
@@ -547,9 +562,11 @@ export class ClientHost {
                     kind: "state",
                     state: { ...this.stateFor(channel.app, false), status: "stale", reason: `${channel.app} has no client plugin` },
                 });
+            this.unstarted.delete(channel);
             this.broker!.listen(channel.app);
             channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
         }, (e) => {
+            if (mine()) this.unstarted.add(channel);
             // The plugin could not be started (its file could not be had, or it
             // was refused: not a client plugin, or of a contract this host does
             // not run). The page is told why; the next page that asks tries again.
@@ -572,6 +589,7 @@ export class ClientHost {
     detach(channel: Channel) {
         this.channels.delete(channel);
         this.served.delete(channel);
+        this.unstarted.delete(channel);
         this.floors.delete(channel);
         // THE PAGE'S LIVE QUERIES ARE STOPPED AT THEIR PLUGIN: nobody is there to be answered.
         const lives = this.lives.get(channel);
@@ -640,25 +658,70 @@ export class ClientHost {
         channel.send({ kind: "go", app: hop.app, path: `/approve.html?${new URLSearchParams({ request: hop.request, user: this.deps.user })}` });
     }
 
-    /** A page calls its own app's plugin. Answered by a `reply` with `id`. */
-    call(channel: Channel, id: number, method: string, args: string) {
+    /**
+     * A page calls its own app's plugin. Answered by a `reply` with `id`. `beside`: the call's BYTE VALUES, as the
+     * page gave them (common-lib messaging, THE BYTE VALUES OF A CALL AND OF ITS RESULT): they are passed to the
+     * broker as bytes, and the reply's come back beside its JSON. Without: the call and its reply are JSON alone.
+     */
+    call(channel: Channel, id: number, method: string, args: string, beside?: Beside) {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
+        if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
         void this.plugin(channel.app).then(
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = isDocked(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
+                const outcome = beside
+                    ? this.broker!.callBeside(channel.app, method, args, beside, isDocked(channel), this.deps.now())
+                    : isDocked(channel)
+                      ? this.broker!.callShown(channel.app, method, args, this.deps.now())
+                      : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
-                } else this.open.set(outcome.request, { channel, id });
+                } else {
+                    this.open.set(outcome.request, { channel, id });
+                    this.underWay.add(outcome.request);
+                }
                 this.process(outcome);
             },
             (e) => fail("unavailable", String((e as Error)?.message ?? e)),
         );
+    }
+
+    /**
+     * Resolves once NO CALL OF A PAGE IS UNDER WAY at a plugin (at once if none is; and when the host ends). For
+     * whoever ends a host nobody is on any more (remote.ts `lastGone`): what a plugin was in the middle of (keeping
+     * what it was told in its tables, a read it follows a write with) is finished first. Nothing is waited for in
+     * time here: the one who asks sets the bound.
+     */
+    settled(): Promise<void> {
+        if (this.ended || (this.underWay.size === 0 && this.keeping === 0)) return Promise.resolve();
+        return new Promise((resolve) => this.whenSettled.push(resolve));
+    }
+    /** The plugin answered the call `request` (or the host is over: no number): told to whoever waits for the last. */
+    private callOver(request?: number) {
+        if (request === undefined) this.underWay.clear();
+        else if (!this.underWay.delete(request)) return;
+        this.tellSettled();
+    }
+    /** A write to a plugin's tables, counted until the store says it is kept (or could not be). */
+    private kept<T>(write: Promise<T>): Promise<T> {
+        this.keeping += 1;
+        const over = () => {
+            this.keeping -= 1;
+            this.tellSettled();
+        };
+        write.then(over, over);
+        return write;
+    }
+    private tellSettled() {
+        if (!this.ended && (this.underWay.size > 0 || this.keeping > 0)) return;
+        const told = this.whenSettled;
+        this.whenSettled = [];
+        told.forEach((resolve) => resolve());
     }
 
     /**
@@ -758,6 +821,7 @@ export class ClientHost {
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: "the session ended" } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
         this.open.clear();
+        this.callOver();
         this.lives.clear();
         this.channels.clear();
         this.served.clear();
@@ -818,6 +882,15 @@ export class ClientHost {
             this.plugins.set(app, started);
             // A load that failed is tried again by the next page that asks.
             started.catch(() => this.plugins.delete(app));
+            // A page of the app that was told its plugin could not be started (an earlier start failed; this one was
+            // asked for by a call or a live query of a page: "try again") is told what came of this start: it is
+            // not left "stale" with the old reason when the plugin now runs.
+            void started.then(
+                () => {
+                    for (const channel of [...this.unstarted]) if (channel.app === app && this.channels.has(channel)) this.serve(channel);
+                },
+                () => undefined,
+            );
         }
         return started;
     }
@@ -841,15 +914,19 @@ export class ClientHost {
         // the page the hop to that app's approval page, so what it needs is noted first. Nothing else of a host
         // call is done out of its turn: each is still carried out below, after the replies, as before.
         for (const call of outcome.hostCalls) this.noteRefused(call);
+        const answered: number[] = [];
         for (const message of outcome.outside) {
             const app = message.to.split("/")[0];
             if (message.inReplyTo !== null) {
                 const asked = this.open.get(message.inReplyTo);
+                // (A call is answered once: whatever the plugin says to it first, it is under way no more. Said when
+                // this outcome has been carried out, below: its host calls are part of the answer.)
+                if (!asked?.live && this.underWay.has(message.inReplyTo)) answered.push(message.inReplyTo);
                 if (!asked) continue;
                 if (asked.live) {
                     // A LIVE QUERY'S ANSWER: the request stays open for the next. Its bytes go on as they came.
                     if (message.method === "next" && message.live) {
-                        asked.channel.send({ kind: "live", id: asked.id, block: message.live.block, pending: message.live.pending, answer: message.live.answer });
+                        asked.channel.send({ kind: "live", id: asked.id, block: message.live.block, pending: message.live.pending, followed: message.live.followed, answer: message.live.answer });
                         continue;
                     }
                     // Its end: the plugin's own ("ok"), or why, in words.
@@ -901,7 +978,7 @@ export class ClientHost {
                     });
                 } else {
                     this.refused.delete(message.inReplyTo);
-                    asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json });
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: message.json, ...(message.beside ? { beside: message.beside } : {}) });
                 }
             } else if (message.method.startsWith(HOST_EVENT)) {
                 // A name of the HOST's own events (`REQUEST_WAITING`): not a plugin's to emit.
@@ -913,6 +990,7 @@ export class ClientHost {
         }
         for (const call of outcome.hostCalls) this.hostCall(call);
         if (outcome.nextDeadline) this.wake(outcome.nextDeadline);
+        for (const request of answered) this.callOver(request);
     }
 
     private wake(at: number) {
@@ -1329,7 +1407,7 @@ export class ClientHost {
             case "table_range":
                 return void settle(this.deps.tables.range(call.app, args.table, args.page as Page));
             case "table_apply":
-                return void settle(this.deps.tables.apply(call.app, args.writes as Write[]));
+                return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[])));
             case "present": {
                 // WHOSE CHAIN: the broker's stamps on the call itself, never a word of the
                 // plugin's. `call.app` is the app whose plugin asks for its view; `call.origin`
