@@ -13,6 +13,8 @@
 //! quorum of the block's producers (`validate_view_change` at every peer).
 
 use crate::harness::*;
+use psibase::Checksum256;
+use psinode_native::fork_db::ConsensusAlgorithm;
 use psinode_net::{Message, ViewChangeMessage};
 use std::collections::BTreeSet;
 
@@ -39,6 +41,71 @@ fn view_changes_of(node: &SingleNode, producer: &str) -> Vec<ViewChangeMessage> 
         })
         .filter(|view_change| view_change.producer == account(producer))
         .collect()
+}
+
+/// Every view change either names no block or carries the prepares of a
+/// quorum of the producers of the block it names.
+fn assert_proven(node: &SingleNode, sent: &[ViewChangeMessage]) {
+    for view_change in sent {
+        // No block, term 0, no prepares: claims nothing.
+        if view_change.best_prepared == Checksum256::default()
+            && view_change.best_prepared_term == 0
+            && view_change.prepares.is_empty()
+        {
+            continue;
+        }
+        let state = node
+            .node()
+            .chain
+            .get_state(&view_change.best_prepared)
+            .unwrap_or_else(|| {
+                panic!("a view change names a block the node does not have: {view_change:?}")
+            });
+        let signers: BTreeSet<_> = view_change
+            .prepares
+            .iter()
+            .map(|confirm| confirm.producer)
+            .filter(|producer| state.producers.get_claim(*producer).is_some())
+            .collect();
+        assert!(
+            signers.len() >= state.producers.threshold(),
+            "the view change of {} for view {} names block {} as prepared in view {} with the prepares of {} of its producers; a quorum is {} of {}",
+            view_change.producer,
+            view_change.term,
+            state.block_num(),
+            view_change.best_prepared_term,
+            signers.len(),
+            state.producers.threshold(),
+            state.producers
+        );
+        // The second list, where the block has a BFT next set: the peers
+        // ask it too (`validate_view_change`).
+        let next_bft = state
+            .next_producers
+            .as_ref()
+            .filter(|next| next.algorithm == ConsensusAlgorithm::Bft);
+        match (next_bft, &view_change.nextPrepares) {
+            (Some(next), Some(next_prepares)) => {
+                let signers: BTreeSet<_> = next_prepares
+                    .iter()
+                    .map(|confirm| confirm.producer)
+                    .filter(|producer| next.get_claim(*producer).is_some())
+                    .collect();
+                assert!(
+                    signers.len() >= next.threshold(),
+                    "the view change of {} for view {} names block {} as prepared with the prepares of {} of the next producers; a quorum is {} of {}",
+                    view_change.producer,
+                    view_change.term,
+                    state.block_num(),
+                    signers.len(),
+                    next.threshold(),
+                    next
+                );
+            }
+            (None, None) => {}
+            _ => panic!("the second list of prepares is there or not as the block has a BFT next set or not: {view_change:?}"),
+        }
+    }
 }
 
 /// The joiner follows a chain whose leader, `e`, sends it three blocks of
@@ -90,36 +157,7 @@ fn the_view_change_of_a_joining_producer_is_valid_at_its_peers() {
         "the joiner did not announce its view when block 3 made it a producer\n{}",
         node.sim.describe()
     );
-    for view_change in &sent {
-        // Term 0 with no prepares claims nothing (`make_view_change`).
-        if view_change.best_prepared_term == 0 && view_change.prepares.is_empty() {
-            continue;
-        }
-        let state = node
-            .node()
-            .chain
-            .get_state(&view_change.best_prepared)
-            .unwrap_or_else(|| {
-                panic!("the joiner named a block it does not have: {view_change:?}")
-            });
-        let signers: BTreeSet<_> = view_change
-            .prepares
-            .iter()
-            .map(|confirm| confirm.producer)
-            .filter(|producer| state.producers.get_claim(*producer).is_some())
-            .collect();
-        assert!(
-            signers.len() >= state.producers.threshold(),
-            "the joiner's view change for view {} names block {} as prepared in view {} with the prepares of {} of its producers ({:?}); a quorum is {} of {}",
-            view_change.term,
-            state.block_num(),
-            view_change.best_prepared_term,
-            signers.len(),
-            signers,
-            state.producers.threshold(),
-            state.producers
-        );
-    }
+    assert_proven(&node, &sent);
     let refused = invalid_view_changes();
     assert!(
         refused.is_empty(),
@@ -169,4 +207,233 @@ fn no_view_change_is_refused_while_a_producer_joins() {
         "a view change was refused during the change:\n{}",
         refused.join("\n")
     );
+}
+
+/// The leader's case. Producer `a` of `[a,b,c,d]` has the first block's
+/// irreversibility from the proof in the third and holds no prepare of it
+/// but its own; then the others go to view 8, which `a` leads, and their
+/// view changes name the first block with its prepares.
+///
+/// Fails if `a` signs a view change it cannot prove, if a view change is
+/// refused, or if `a` does not go on to lead the view on top of the blocks
+/// it has (a leader that named nothing and took no proof from the others
+/// would never have a view that is ready).
+#[test]
+fn a_leader_that_learned_of_a_commit_from_a_block_names_what_it_can_prove() {
+    let mut node = SingleNode::new(&["a", "b", "c", "d"]);
+    let boot = node.head_arg();
+    let block1 = make_block(&boot, "b", 5);
+    let block2 = make_block(&block1, "b", 5);
+    let block3 = make_block_confirming(
+        &block2,
+        "b",
+        5,
+        make_block_confirm(&block1, &["b", "c", "d"], None),
+    );
+    // (view 5, which b leads, is ready at a: a executes the blocks as
+    // they come and signs its own prepares)
+    for producer in ["b", "c"] {
+        node.send(make_view_change(producer, 5));
+    }
+    node.send_block(&block1);
+    node.send_block(&block2);
+    node.send_block(&block3);
+    assert_eq!(node.head_id(), block3.id(), "{}", node.sim.describe());
+    assert_eq!(
+        node.sim.nodes[0].commit_index(),
+        block1.num(),
+        "{}",
+        node.sim.describe()
+    );
+
+    for producer in ["b", "c", "d"] {
+        node.send(make_view_change_prepared(
+            producer,
+            8,
+            &block1.info(),
+            &["b", "c", "d"],
+        ));
+    }
+    node.sim.run_for(secs(6));
+
+    let sent: Vec<_> = view_changes_of(&node, "a")
+        .into_iter()
+        .filter(|view_change| view_change.term == 8)
+        .collect();
+    assert!(
+        !sent.is_empty(),
+        "a did not announce view 8\n{}",
+        node.sim.describe()
+    );
+    assert_proven(&node, &sent);
+    let refused = invalid_view_changes();
+    assert!(
+        refused.is_empty(),
+        "a view change was refused:\n{}",
+        refused.join("\n")
+    );
+    let last = sent.last().expect("not empty");
+    assert_eq!(
+        last.best_prepared,
+        block1.id(),
+        "with the others' prepares a names the block: {last:?}"
+    );
+    let head = node.head();
+    assert!(
+        head.header.blockNum > block3.num()
+            && head.header.producer == account("a")
+            && head.header.term == 8
+            && node.node().chain.get_block_id(block3.num()).unwrap() == block3.id(),
+        "a does not lead view 8 on top of block {}: its head is block {} of {} in view {}\n{}",
+        block3.num(),
+        head.header.blockNum,
+        head.header.producer,
+        head.header.term,
+        node.sim.describe()
+    );
+}
+
+/// During the change the peers ask two lists of prepares for a block: its
+/// producers' and the next set's. The joiner is sent a block of the joint
+/// phase with the prepares of `c`, `d` and `e`: a quorum of `[a,c,d,e]`,
+/// and two of `[a,b,c,d]`. The block after it proves that one
+/// irreversible, and the joiner announces its view again.
+///
+/// Fails if the joiner tests the first list alone: it would name the
+/// block, and its peers refuse the view change for the second list.
+#[test]
+fn a_joining_producer_tests_both_lists_of_prepares() {
+    let mut node = SingleNode::named(JOINER, &BEFORE);
+    node.add_client();
+    let boot = node.head_arg();
+    let block1 = make_block(&boot, "e", 3);
+    let block2 = make_block(&block1, "e", 3);
+    let start = make_block_with(
+        &block2,
+        "e",
+        3,
+        BlockOptions {
+            transactions: vec![set_producers_trx(&bft(&AFTER))],
+            commit_num: Some(block1.num()),
+            confirm: Some(make_block_confirm(&block1, &["a", "c", "d"], None)),
+        },
+    );
+    let joint = make_block(&start, "e", 3);
+    let proving = make_block_confirming(
+        &joint,
+        "e",
+        3,
+        make_block_confirm(&joint, &["a", "c", "d"], Some(&["a", "c", "d"])),
+    );
+    for block in [&block1, &block2, &start, &joint] {
+        node.send_block(block);
+    }
+    for producer in ["c", "d", "e"] {
+        node.send(make_prepare(&joint, producer));
+    }
+    let before = view_changes_of(&node, JOINER).len();
+    node.send_block(&proving);
+    node.sim.run_for(secs(1));
+    assert_eq!(node.head_id(), proving.id(), "{}", node.sim.describe());
+
+    // What the case rests on: the joiner knows the joint block is
+    // irreversible and holds a quorum of the first list only.
+    let state = node
+        .node()
+        .chain
+        .get_state(&joint.id())
+        .expect("the joint block")
+        .clone();
+    assert!(state.next_producers.is_some(), "a block of the joint phase");
+    assert_eq!(node.node().bft.best_prepared, state.order());
+    let held: BTreeSet<_> = node.node().bft.confirmations[&joint.id()]
+        .prepares
+        .iter()
+        .map(|prepare| prepare.unpack().expect("a prepare").producer)
+        .collect();
+    assert_eq!(held, accounts(&["c", "d", "e"]).into_iter().collect());
+
+    let sent = view_changes_of(&node, JOINER);
+    assert!(
+        sent.len() > before,
+        "the joiner did not announce its view again at the block\n{}",
+        node.sim.describe()
+    );
+    assert_proven(&node, &sent);
+    let refused = invalid_view_changes();
+    assert!(
+        refused.is_empty(),
+        "a peer refused the joiner's view change:\n{}",
+        refused.join("\n")
+    );
+}
+
+/// The other side of the rule: a block this producer has itself seen
+/// prepared is named, with its prepares, also when they are in its record
+/// and not in memory. `a` sees the first block prepared by `a`, `b` and
+/// `c`, signs its commit, and is restarted with its record. Then the
+/// others go to view 6.
+///
+/// Fails if `a`'s view change for view 6 does not name the block with
+/// the prepares of a quorum: a producer that named nothing after a
+/// restart would let a view start below a block it has signed a commit
+/// for (a rule that tests the prepares in memory alone does that).
+#[test]
+fn a_restarted_producer_names_the_block_it_committed() {
+    let mut node = SingleNode::new(&["a", "b", "c", "d"]);
+    let boot = node.head_arg();
+    let block1 = make_block(&boot, "b", 5);
+    for producer in ["b", "c"] {
+        node.send(make_view_change(producer, 5));
+    }
+    node.send_block(&block1);
+    for producer in ["b", "c"] {
+        node.send(make_prepare(&block1, producer));
+    }
+    let signed_commit = node
+        .node()
+        .bft
+        .confirmations
+        .get(&block1.id())
+        .is_some_and(|info| {
+            info.commits
+                .iter()
+                .any(|commit| commit.unpack().is_ok_and(|c| c.producer == account("a")))
+        });
+    assert!(
+        signed_commit,
+        "a has not signed a commit for block 1\n{}",
+        node.sim.describe()
+    );
+
+    node.sim.crash(0);
+    node.sim.restart(0, Record::Kept);
+    node.sim.settle();
+    assert!(
+        !node.node().bft.confirmations.contains_key(&block1.id()),
+        "the prepares are in the record only"
+    );
+    for producer in ["b", "c", "d"] {
+        node.send(make_view_change(producer, 6));
+    }
+    node.sim.run_for(secs(1));
+
+    let sent: Vec<_> = view_changes_of(&node, "a")
+        .into_iter()
+        .filter(|view_change| view_change.term == 6)
+        .collect();
+    assert!(
+        !sent.is_empty(),
+        "a did not announce view 6\n{}",
+        node.sim.describe()
+    );
+    for view_change in &sent {
+        assert_eq!(
+            view_change.best_prepared,
+            block1.id(),
+            "a signed a commit for block {} and names it afterwards: {view_change:?}",
+            block1.num()
+        );
+    }
+    assert_proven(&node, &sent);
 }
