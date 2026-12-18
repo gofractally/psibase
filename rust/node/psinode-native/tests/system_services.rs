@@ -965,7 +965,38 @@ fn accounts_its_rows_checks_and_texts() {
         Some((account("alice"), account("auth-any"), 0, 5))
     );
 
-    // setManager asks the auth service (canAuthUserSys), then counts
+    // setManager asks the auth service (canAuthUserSys), then counts. The
+    // account has no owner row: its manager is its owner.
+    let owner_row = |chain: &Chain, name: &str| {
+        let mut key = account("accounts").value.to_be_bytes().to_vec();
+        key.extend_from_slice(&[0, 3, 0]);
+        key.extend_from_slice(&account(name).value.to_be_bytes());
+        chain
+            .block()
+            .db
+            .kv_get_raw(DbId::Service, &key)
+            .unwrap()
+            .map(|row| row.to_vec())
+    };
+    let owner_of = |chain: &mut Chain, name: &str| {
+        acc(chain, "bob", "getOwnerOf", psio::to_pssz(&(account(name),)))
+    };
+    // (getOwnerRow: the owner row alone, none where no owner is set)
+    let owner_row_action = |chain: &mut Chain, name: &str| {
+        let answer = acc(
+            chain,
+            "bob",
+            "getOwnerRow",
+            psio::to_pssz(&(account(name),)),
+        )
+        .unwrap();
+        psio::from_pssz::<Option<AccountNumber>>(&answer).unwrap()
+    };
+    assert_eq!(
+        owner_of(&mut chain, "alice"),
+        Ok(psio::to_pssz(&account("auth-any")))
+    );
+    assert_eq!(owner_row_action(&mut chain, "alice"), None);
     assert_eq!(
         acc(
             &mut chain,
@@ -979,6 +1010,11 @@ fn accounts_its_rows_checks_and_texts() {
         get_account(&mut chain, "alice"),
         Some((account("alice"), account("auth-none"), 1, 5))
     );
+    assert_eq!(owner_row(&chain, "alice"), None);
+    assert_eq!(
+        owner_of(&mut chain, "alice"),
+        Ok(psio::to_pssz(&account("auth-none")))
+    );
     no_refusal(
         acc(
             &mut chain,
@@ -988,7 +1024,88 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         "account zed does not exist",
     );
-    // incAuthSeq: the account's auth service only
+    // The action it replaced is gone
+    assert!(acc(
+        &mut chain,
+        "alice",
+        "setAuthServ",
+        psio::to_pssz(&(account("auth-any"),))
+    )
+    .is_err());
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 1, 5))
+    );
+    // setOwner asks the auth service too, counts, and writes the owner row:
+    // the account's own row keeps its manager
+    assert_eq!(
+        acc(
+            &mut chain,
+            "alice",
+            "setOwner",
+            psio::to_pssz(&(account("auth-any"),))
+        ),
+        nothing
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 2, 5))
+    );
+    assert_eq!(
+        owner_row(&chain, "alice"),
+        Some(psio::to_pssz(&(account("alice"), account("auth-any"))))
+    );
+    assert_eq!(
+        owner_of(&mut chain, "alice"),
+        Ok(psio::to_pssz(&account("auth-any")))
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "bob",
+            "getAuthOf",
+            psio::to_pssz(&(account("alice"),))
+        ),
+        Ok(psio::to_pssz(&account("auth-none")))
+    );
+    no_refusal(
+        acc(
+            &mut chain,
+            "zed",
+            "setOwner",
+            psio::to_pssz(&(account("auth-none"),)),
+        ),
+        "account zed does not exist",
+    );
+    assert_eq!(owner_row(&chain, "zed"), None);
+    assert_eq!(
+        owner_row_action(&mut chain, "alice"),
+        Some(account("auth-any"))
+    );
+    // (of an account that does not exist: none, where getOwnerOf refuses)
+    assert_eq!(owner_row_action(&mut chain, "zed"), None);
+    no_refusal(owner_of(&mut chain, "zed"), "account zed does not exist");
+    // A service that does not answer canAuthUserSys is put in neither slot
+    // (bob is no service)
+    for method in ["setOwner", "setManager"] {
+        assert!(acc(
+            &mut chain,
+            "alice",
+            method,
+            psio::to_pssz(&(account("bob"),))
+        )
+        .is_err());
+    }
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 2, 5))
+    );
+    assert_eq!(
+        owner_of(&mut chain, "alice"),
+        Ok(psio::to_pssz(&account("auth-any")))
+    );
+    // incAuthSeq: the service of the account's manager or of its owner, and
+    // no other
     assert_eq!(
         acc(
             &mut chain,
@@ -1000,20 +1117,36 @@ fn accounts_its_rows_checks_and_texts() {
     );
     assert_eq!(
         get_account(&mut chain, "alice"),
-        Some((account("alice"), account("auth-none"), 1, 5))
+        Some((account("alice"), account("auth-none"), 2, 5))
     );
+    for (service, sequence) in [("auth-none", 3), ("auth-any", 4)] {
+        assert_eq!(
+            acc(
+                &mut chain,
+                service,
+                "incAuthSeq",
+                psio::to_pssz(&(account("alice"),))
+            ),
+            nothing
+        );
+        assert_eq!(
+            get_account(&mut chain, "alice"),
+            Some((account("alice"), account("auth-none"), sequence, 5))
+        );
+    }
+    // (an account with no owner row: its manager's service only)
     assert_eq!(
         acc(
             &mut chain,
             "auth-none",
             "incAuthSeq",
-            psio::to_pssz(&(account("alice"),))
+            psio::to_pssz(&(account("longname1"),))
         ),
         nothing
     );
     assert_eq!(
-        get_account(&mut chain, "alice"),
-        Some((account("alice"), account("auth-none"), 2, 5))
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-any"), 0, 0))
     );
 
     // freeze and unfreeze
@@ -1057,6 +1190,37 @@ fn accounts_its_rows_checks_and_texts() {
     assert_eq!(
         get_account(&mut chain, "longname1"),
         Some((account("longname1"), account("auth-any"), 2, 0))
+    );
+    assert_eq!(owner_row(&chain, "longname1"), None);
+    // An account with an owner: the freeze takes the owner row with the
+    // manager, and the unfreeze puts both back
+    let with_owner = psio::to_pssz(&(vec![account("alice")], None::<String>));
+    assert_eq!(
+        acc(&mut chain, "accounts", "freeze", with_owner.clone()),
+        nothing
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 5, 5))
+    );
+    assert_eq!(owner_row(&chain, "alice"), None);
+    assert_eq!(owner_row_action(&mut chain, "alice"), None);
+    assert_eq!(
+        owner_of(&mut chain, "alice"),
+        Ok(psio::to_pssz(&account("auth-none")))
+    );
+    assert_eq!(acc(&mut chain, "accounts", "unfreeze", with_owner), nothing);
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 6, 5))
+    );
+    assert_eq!(
+        owner_row(&chain, "alice"),
+        Some(psio::to_pssz(&(account("alice"), account("auth-any"))))
+    );
+    assert_eq!(
+        owner_of(&mut chain, "alice"),
+        Ok(psio::to_pssz(&account("auth-any")))
     );
 }
 
@@ -2457,6 +2621,605 @@ fn transact_runs_the_transactions_of_blocks() {
         (tapos_index, suffix),
         (expected.refBlockIndex, expected.refBlockSuffix)
     );
+    chain.finish(bc);
+}
+
+// ---------------------------------------------------------------------
+// transact and the two authorities of an account (gofractally/psibase#2593;
+// packages/system/Transact/test/OwnerManager-test.cpp has the cases with a
+// probe service). Here the auth services are the stored ones: auth-any
+// says yes, auth-none says no, and the trace tells which was asked, in
+// what order and whether as the owner.
+
+use psibase::services::transact::auth_interface::OWNER_FLAG;
+
+/// The calls of `checkAuthSys` in the trace, in order: the service asked
+/// and whether it was asked as the owner
+fn asked(trace: &psibase::TransactionTrace) -> Vec<(AccountNumber, bool)> {
+    fn walk(trace: &psibase::ActionTrace, found: &mut Vec<(AccountNumber, bool)>) {
+        if trace.action.method == MethodNumber::from("checkAuthSys") {
+            let (flags, _, _, _): (u32, AccountNumber, psibase::ServiceMethod, Vec<Claim>) =
+                psio::from_pssz(&trace.action.rawData).unwrap();
+            found.push((trace.action.service, flags & OWNER_FLAG != 0));
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                walk(inner, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for trace in &trace.action_traces {
+        walk(trace, &mut found);
+    }
+    found
+}
+
+/// [`push`] with who was asked
+#[allow(clippy::type_complexity)]
+fn push_asked(
+    bc: &Rc<BlockContext>,
+    tapos: Tapos,
+    actions: Vec<Action>,
+) -> (Result<Vec<Vec<u8>>, String>, Vec<(AccountNumber, bool)>) {
+    let (trace, result) = bc.push_transaction(signed(tapos, actions), true, true);
+    let who = asked(&trace);
+    let answer = result.map_err(|e| e.what()).map(|()| {
+        let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+        if answer.is_empty() {
+            Vec::new()
+        } else {
+            psio::from_pssz(&answer).unwrap()
+        }
+    });
+    (answer, who)
+}
+
+/// A script of the conformance service at `asker` that asks transact
+/// whether the action running is authorized as the owner of `about`, and
+/// answers with what it was told (the size of the answer, 1, and the
+/// answer)
+fn asks_as_owner(asker: &str, about: &str) -> Script {
+    Script::new()
+        .u32(9)
+        .u64(account(asker).value)
+        .u64(account("transact").value)
+        .u64(MethodNumber::from("authorizedAsOwner").value)
+        .bytes(&psio::to_pssz(&(account(about),)))
+        .u64(0)
+        .u32(1)
+}
+
+/// What [`asks_as_owner`] answers with
+fn as_owner_answer(yes: bool) -> Vec<u8> {
+    let mut answer = 1u64.to_le_bytes().to_vec();
+    answer.push(yes as u8);
+    answer
+}
+
+#[test]
+fn transact_asks_the_manager_then_the_owner() {
+    let slot = |sender: &str, method: &str, service: &str| {
+        action(
+            sender,
+            "accounts",
+            method,
+            psio::to_pssz(&(account(service),)),
+        )
+    };
+    // THE BOOT: no authority is checked until finishBoot has run, so the
+    // slots no authority could be asked for are filled here.
+    let mut chain = Chain::with_transact("owner-manager", TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new = |name: &str, auth: &str| {
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(account(name), account(auth), NewAccountMode::RequireNew)),
+            )
+        };
+        let delegated = |name: &str, owner: &str| {
+            action(
+                "alice",
+                "auth-delg",
+                "newAccount",
+                psio::to_pssz(&(account(name), account(owner), NewAccountMode::RequireNew)),
+            )
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("alice", "auth-any"),
+                new("nobody", "auth-none"),
+                // (their slots are set below, each by an authorized
+                // transaction)
+                new("manny", "auth-any"),
+                new("guard", "auth-any"),
+                // one service in both slots
+                new("twinyes", "auth-any"),
+                slot("twinyes", "setOwner", "auth-any"),
+                new("twinno", "auth-none"),
+                slot("twinno", "setOwner", "auth-none"),
+                // frankline: the manager says no, the owner is alice
+                // through auth-delg
+                delegated("frankline", "alice"),
+                slot("frankline", "setOwner", "auth-delg"),
+                slot("frankline", "setManager", "auth-none"),
+                // gabriela: the manager is alice through auth-delg, the
+                // owner says no
+                delegated("gabriela", "alice"),
+                slot("gabriela", "setOwner", "auth-none"),
+                // accounts on auth-delg with no owner of their own, each
+                // the account of another
+                delegated("heldalice", "alice"),
+                delegated("heldnobdy", "nobody"),
+                delegated("heldmanny", "manny"),
+                delegated("heldguard", "guard"),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+
+    let any = account("auth-any");
+    let none = account("auth-none");
+    let delg = account("auth-delg");
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    // (the same actions are pushed more than once: each time with another
+    // expiration, which makes it another transaction)
+    let pushed = std::cell::RefCell::new(std::collections::HashMap::<Vec<u8>, i64>::new());
+    let go = |actions: Vec<Action>| {
+        let ahead = {
+            let mut pushed = pushed.borrow_mut();
+            let ahead = pushed.entry(psio::to_pssz(&actions)).or_insert(0);
+            *ahead += 1;
+            *ahead
+        };
+        push_asked(&bc, tapos_of(&chain, ahead), actions)
+    };
+    // A routine action, and its answer
+    let routine = |sender: &str| {
+        action(
+            sender,
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(sender),)),
+        )
+    };
+    let run_as = |requester: &str, inner: Action| {
+        action(
+            requester,
+            "transact",
+            "runAs",
+            psio::to_pssz(&(inner, Vec::<psibase::ServiceMethod>::new())),
+        )
+    };
+    // An action of an auth service that changes nothing
+    let to_service = |sender: &str, service: &str| {
+        action(
+            sender,
+            service,
+            "isRejectSys",
+            psio::to_pssz(&(account(sender), Vec::<AccountNumber>::new())),
+        )
+    };
+    // The sender's action of a service that asks whether it runs under the
+    // authority of the sender's owner
+    let as_owner = |sender: &str| {
+        action(
+            sender,
+            "conformcap",
+            "run",
+            asks_as_owner("conformcap", sender).0,
+        )
+    };
+    let no_auth = |sender: &str, what: &str| format!("Authorization for {sender} -> {what} failed");
+    let account_row = |name: &str| {
+        let (answer, _) = go(vec![action(
+            "alice",
+            "accounts",
+            "getAccount",
+            psio::to_pssz(&(account(name),)),
+        )]);
+        let row: Option<Account> = psio::from_pssz(&answer.unwrap()[0]).unwrap();
+        let row = row.unwrap();
+        (row.authService, row.authSequence)
+    };
+    let owner_of = |name: &str| {
+        let (answer, _) = go(vec![action(
+            "alice",
+            "accounts",
+            "getOwnerOf",
+            psio::to_pssz(&(account(name),)),
+        )]);
+        psio::from_pssz::<AccountNumber>(&answer.unwrap()[0]).unwrap()
+    };
+    let owner_row = |name: &str| {
+        let (answer, _) = go(vec![action(
+            "alice",
+            "accounts",
+            "getOwnerRow",
+            psio::to_pssz(&(account(name),)),
+        )]);
+        // (none is no bytes, and a transaction whose actions returned no
+        // bytes answers with no list)
+        answer
+            .unwrap()
+            .first()
+            .and_then(|answer| psio::from_pssz::<Option<AccountNumber>>(answer).unwrap())
+    };
+
+    // AN ACCOUNT WITH NO OWNER SET has one authority, asked once: as the
+    // manager for a routine action, as the owner for an owner-level one
+    assert_eq!(
+        go(vec![routine("alice")]),
+        (Ok(vec![psio::to_pssz(&any)]), vec![(any, false)])
+    );
+    assert_eq!(
+        go(vec![routine("nobody")]),
+        (
+            Err(no_auth("nobody", "accounts::getauthof")),
+            vec![(none, false)]
+        )
+    );
+    for method in ["setManager", "setOwner"] {
+        assert_eq!(
+            go(vec![slot("nobody", method, "auth-any")]),
+            (
+                Err(no_auth(
+                    "nobody",
+                    &format!("accounts::{}", method.to_lowercase())
+                )),
+                vec![(none, true)]
+            ),
+            "{method}"
+        );
+    }
+    assert_eq!(
+        go(vec![run_as("nobody", routine("nobody"))]),
+        (
+            Err(no_auth("nobody", "transact::runas")),
+            vec![(none, true)]
+        )
+    );
+    // (an action sent to its manager's service is owner-level)
+    assert_eq!(
+        go(vec![to_service("nobody", "auth-none")]),
+        (
+            Err(no_auth("nobody", "auth-none::isrejectsys")),
+            vec![(none, true)]
+        )
+    );
+    assert_eq!(
+        go(vec![to_service("alice", "auth-any")]),
+        (Ok(vec![psio::to_pssz(&false)]), vec![(any, true)])
+    );
+    // (and to a service that is another account's manager it is routine)
+    assert_eq!(
+        go(vec![to_service("alice", "auth-none")]),
+        (Ok(vec![psio::to_pssz(&true)]), vec![(any, false)])
+    );
+    assert_eq!(owner_of("nobody"), none);
+    assert_eq!(owner_row("nobody"), None);
+    assert_eq!(account_row("nobody"), (none, 0));
+    // Its manager is its owner: what the manager let through runs under
+    // the owner's authority
+    assert_eq!(
+        go(vec![as_owner("alice")]),
+        (Ok(vec![as_owner_answer(true)]), vec![(any, false)])
+    );
+
+    // A service that does not accept the account is put in neither slot
+    // (alice has no key with auth-sig)
+    for method in ["setOwner", "setManager"] {
+        assert_eq!(
+            go(vec![slot("alice", method, "auth-sig")]),
+            (
+                Err("sender does not have a public key".to_string()),
+                vec![(any, true)]
+            ),
+            "{method}"
+        );
+    }
+    assert_eq!(owner_of("alice"), any);
+    assert_eq!(owner_row("alice"), None);
+    assert_eq!(account_row("alice"), (any, 0));
+
+    // manny: THE MANAGER SAYS NO, THE OWNER YES. Each change of a slot is
+    // the owner's to authorize (the manager, while there is no owner row)
+    // and adds one to authSequence.
+    assert_eq!(
+        go(vec![slot("manny", "setOwner", "auth-any")]),
+        (Ok(Vec::new()), vec![(any, true)])
+    );
+    assert_eq!(account_row("manny"), (any, 1));
+    assert_eq!(owner_row("manny"), Some(any));
+    assert_eq!(
+        go(vec![slot("manny", "setManager", "auth-none")]),
+        (Ok(Vec::new()), vec![(any, true)])
+    );
+    assert_eq!(account_row("manny"), (none, 2));
+    assert_eq!(owner_of("manny"), any);
+    // a routine action: the manager, and after its no the owner
+    assert_eq!(
+        go(vec![routine("manny")]),
+        (
+            Ok(vec![psio::to_pssz(&none)]),
+            vec![(none, false), (any, true)]
+        )
+    );
+    // owner-level: the owner only, the manager is not asked
+    assert_eq!(
+        go(vec![run_as("manny", routine("manny"))]),
+        (
+            Ok(vec![psio::to_pssz(&psio::to_pssz(&none))]),
+            vec![(any, true)]
+        )
+    );
+    assert_eq!(
+        go(vec![to_service("manny", "auth-none")]),
+        (Ok(vec![psio::to_pssz(&true)]), vec![(any, true)])
+    );
+    // An action sent to the OWNER's service is routine for transact (the
+    // service guards its own settings), as one sent to a service in
+    // neither slot is
+    for service in ["auth-any", "auth-delg"] {
+        assert_eq!(
+            go(vec![to_service("manny", service)]).1,
+            vec![(none, false), (any, true)],
+            "{service}"
+        );
+    }
+    // The owner let it through after the manager's no: the owner's
+    // authority
+    assert_eq!(
+        go(vec![as_owner("manny")]),
+        (
+            Ok(vec![as_owner_answer(true)]),
+            vec![(none, false), (any, true)]
+        )
+    );
+    assert_eq!(
+        go(vec![slot("manny", "setOwner", "auth-any")]),
+        (Ok(Vec::new()), vec![(any, true)])
+    );
+    assert_eq!(account_row("manny"), (none, 3));
+
+    // guard: THE MANAGER SAYS YES, THE OWNER NO
+    assert_eq!(
+        go(vec![slot("guard", "setOwner", "auth-none")]),
+        (Ok(Vec::new()), vec![(any, true)])
+    );
+    assert_eq!(account_row("guard"), (any, 1));
+    assert_eq!(owner_of("guard"), none);
+    assert_eq!(owner_row("guard"), Some(none));
+    // a routine action: the manager's yes, and the owner is not asked
+    assert_eq!(
+        go(vec![routine("guard")]),
+        (Ok(vec![psio::to_pssz(&any)]), vec![(any, false)])
+    );
+    // owner-level: the manager's authority is not enough, and the manager
+    // is not asked
+    for (refused, what) in [
+        (
+            slot("guard", "setManager", "auth-any"),
+            "accounts::setmanager",
+        ),
+        (slot("guard", "setOwner", "auth-any"), "accounts::setowner"),
+        (run_as("guard", routine("guard")), "transact::runas"),
+        (to_service("guard", "auth-any"), "auth-any::isrejectsys"),
+    ] {
+        assert_eq!(
+            go(vec![refused]),
+            (Err(no_auth("guard", what)), vec![(none, true)]),
+            "{what}"
+        );
+    }
+    // an action sent to the owner's service: transact asks the manager
+    assert_eq!(
+        go(vec![to_service("guard", "auth-none")]),
+        (Ok(vec![psio::to_pssz(&true)]), vec![(any, false)])
+    );
+    // The manager let it through and the account has an owner besides:
+    // not the owner's authority
+    assert_eq!(
+        go(vec![as_owner("guard")]),
+        (Ok(vec![as_owner_answer(false)]), vec![(any, false)])
+    );
+    assert_eq!(account_row("guard"), (any, 1));
+    assert_eq!(owner_of("guard"), none);
+
+    // ONE SERVICE IN BOTH SLOTS is told which it is asked as
+    assert_eq!(
+        go(vec![routine("twinyes")]),
+        (Ok(vec![psio::to_pssz(&any)]), vec![(any, false)])
+    );
+    assert_eq!(
+        go(vec![slot("twinyes", "setManager", "auth-any")]),
+        (Ok(Vec::new()), vec![(any, true)])
+    );
+    assert_eq!(
+        go(vec![routine("twinno")]),
+        (
+            Err(no_auth("twinno", "accounts::getauthof")),
+            vec![(none, false), (none, true)]
+        )
+    );
+    assert_eq!(
+        go(vec![slot("twinno", "setManager", "auth-any")]),
+        (
+            Err(no_auth("twinno", "accounts::setmanager")),
+            vec![(none, true)]
+        )
+    );
+    // authorizedAsOwner of such an account: not for what it approved as
+    // the manager; yes inside a runAs of the account itself, which the
+    // owner approved
+    assert_eq!(
+        go(vec![as_owner("twinyes")]),
+        (Ok(vec![as_owner_answer(false)]), vec![(any, false)])
+    );
+    assert_eq!(
+        go(vec![run_as("twinyes", as_owner("twinyes"))]),
+        (
+            Ok(vec![psio::to_pssz(&as_owner_answer(true))]),
+            vec![(any, true)]
+        )
+    );
+    // authorizedAsOwner is about the sender of the action running, asked
+    // by the service it was sent to: of another account, or asked by
+    // another service (root, which the action's service calls), no
+    assert_eq!(
+        go(vec![action(
+            "alice",
+            "conformcap",
+            "run",
+            asks_as_owner("conformcap", "manny").0
+        )])
+        .0,
+        Ok(vec![as_owner_answer(false)])
+    );
+    let through_root = Script::new()
+        .u32(9)
+        .u64(account("conformcap").value)
+        .u64(account("root").value)
+        .u64(MethodNumber::from("run").value)
+        .bytes(&asks_as_owner("root", "alice").0)
+        .u64(0)
+        .u32(9);
+    let mut roots_answer = 9u64.to_le_bytes().to_vec();
+    roots_answer.extend_from_slice(&as_owner_answer(false));
+    assert_eq!(
+        go(vec![action("alice", "conformcap", "run", through_root.0)]).0,
+        Ok(vec![roots_answer])
+    );
+
+    // AUTH-DELG FORWARDS THE QUESTION AT THE LEVEL IT WAS ASKED. Asked as
+    // a manager: the owning account's manager and, after its no, the
+    // owning account's owner if it set one. Asked as an owner: the owning
+    // account's owner alone (its manager where it set none).
+    let owner_level = |sender: &str| run_as(sender, routine(sender));
+    let delegated = Ok(vec![psio::to_pssz(&delg)]);
+    let delegated_inner = Ok(vec![psio::to_pssz(&psio::to_pssz(&delg))]);
+    // (the owning account set no owner: asked once)
+    assert_eq!(
+        go(vec![routine("heldalice")]),
+        (delegated.clone(), vec![(delg, false), (any, false)])
+    );
+    assert_eq!(
+        go(vec![owner_level("heldalice")]),
+        (delegated_inner.clone(), vec![(delg, true), (any, true)])
+    );
+    assert_eq!(
+        go(vec![routine("heldnobdy")]),
+        (
+            Err(no_auth("heldnobdy", "accounts::getauthof")),
+            vec![(delg, false), (none, false)]
+        )
+    );
+    // (manny: the manager says no, the owner yes)
+    assert_eq!(
+        go(vec![routine("heldmanny")]),
+        (
+            delegated.clone(),
+            vec![(delg, false), (none, false), (any, true)]
+        )
+    );
+    assert_eq!(
+        go(vec![owner_level("heldmanny")]),
+        (delegated_inner, vec![(delg, true), (any, true)])
+    );
+    // (guard: the manager says yes, the owner no)
+    assert_eq!(
+        go(vec![routine("heldguard")]),
+        (delegated, vec![(delg, false), (any, false)])
+    );
+    assert_eq!(
+        go(vec![owner_level("heldguard")]),
+        (
+            Err(no_auth("heldguard", "transact::runas")),
+            vec![(delg, true), (none, true)]
+        )
+    );
+
+    // THE GRAPH OF DELEGATES asks the same authorities. frankline: the
+    // manager says no and the owner is alice; gabriela: the manager is
+    // alice and the owner says no.
+    let is_auth = |sender: &str, method: Option<&str>, authorizers: &[&str]| {
+        let method = method.map(|method| psibase::ServiceMethod {
+            service: account("accounts"),
+            method: MethodNumber::from(method),
+        });
+        let targets = vec![(account(sender), method)];
+        let authorizers: Vec<AccountNumber> =
+            authorizers.iter().map(|name| account(name)).collect();
+        let (answer, _) = go(vec![action(
+            "alice",
+            "transact",
+            "isAuth",
+            psio::to_pssz(&(targets, authorizers)),
+        )]);
+        psio::from_pssz::<bool>(&answer.unwrap()[0]).unwrap()
+    };
+    assert!(is_auth("frankline", Some("getAuthOf"), &["alice"]));
+    assert!(is_auth("frankline", None, &["alice"]));
+    assert!(is_auth("frankline", Some("setManager"), &["alice"]));
+    assert!(!is_auth("frankline", Some("getAuthOf"), &["nobody"]));
+    assert!(is_auth("gabriela", Some("getAuthOf"), &["alice"]));
+    assert!(!is_auth("gabriela", Some("setManager"), &["alice"]));
+    assert!(!is_auth("gabriela", Some("setOwner"), &["alice"]));
+    // runAs by an account in neither slot: the same
+    assert_eq!(
+        go(vec![run_as("alice", routine("frankline"))]).0,
+        Ok(vec![psio::to_pssz(&psio::to_pssz(&none))])
+    );
+    assert_eq!(
+        go(vec![run_as(
+            "alice",
+            slot("frankline", "setManager", "auth-none")
+        )])
+        .0,
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        go(vec![run_as("alice", routine("gabriela"))]).0,
+        Ok(vec![psio::to_pssz(&psio::to_pssz(&delg))])
+    );
+    assert_eq!(
+        go(vec![run_as(
+            "alice",
+            slot("gabriela", "setManager", "auth-any")
+        )])
+        .0,
+        Err("runAs: caller is not authorized".to_string())
+    );
+    // and the action inside runs under the owner's authority where the
+    // owner's service stood behind it, not where the manager's did
+    assert_eq!(
+        go(vec![run_as("alice", as_owner("frankline"))]).0,
+        Ok(vec![psio::to_pssz(&as_owner_answer(true))])
+    );
+    assert_eq!(
+        go(vec![run_as("alice", as_owner("gabriela"))]).0,
+        Ok(vec![psio::to_pssz(&as_owner_answer(false))])
+    );
+    // At the top level frankline's owner is asked after its manager, and
+    // passes the question on to alice's auth service
+    assert_eq!(
+        go(vec![routine("frankline")]),
+        (
+            Ok(vec![psio::to_pssz(&none)]),
+            vec![(none, false), (delg, true), (any, true)]
+        )
+    );
+    let _ = go;
     chain.finish(bc);
 }
 

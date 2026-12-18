@@ -2311,7 +2311,7 @@ cluster = psinode.Cluster(dir=workdir)          # psinode.py:45
 a = cluster.make_node('a', executable=PSINODE)  # psinode.py:62, :649
 a.psibase = PSIBASE_CLI
 a.boot(packages=['DevDefault'])                 # psinode.py:794 → `psibase boot`
-a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+a.push_action('root', 'accounts', 'setManager', {'authService': 'auth-any'})
 key = a.post('/native/admin/keys', service='x-admin',
              json={"service": psinode.verifier_for_key_type("secp256k1")}).json()[0]
 a.set_producers([{"name": a.producer, "auth": key}], algorithm='cft')
