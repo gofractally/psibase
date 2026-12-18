@@ -175,7 +175,11 @@ const person = async (label) => {
         if (note.ws) p.opened.push({ ...from, url: note.ws });
         // What a page ASKED of its app's client plugin, as the supervisor's host frame was sent it:
         // a call of a method, or a live query opened (`asked`: the message's action).
-        else if (note.asked) p.asked.push({ ...from, asked: note.asked, method: note.method });
+        // (`by`: the document the host frame is in, which is the page that asked, or the dock that carried it.)
+        else if (note.asked) {
+            const by = new URL(frame.parentFrame()?.url() || page.url());
+            p.asked.push({ ...from, asked: note.asked, method: note.method, by: by.pathname, byHost: by.host });
+        }
         else p.relayed.push({ ...from, ...note });
     });
     await context.addInitScript(() => {
@@ -594,11 +598,19 @@ const READ_BY_CALL = new Set([
     "acceptance_state", "token", "find_token", "token_stats", "custody", "address_at", "permissions", "readers",
     "liveness", "summary",
 ]);
-/** The reads `p`'s pages made with a call, and how many live queries they opened. */
-const askedOf = (p) => ({
-    calls: p.asked.filter((x) => x.asked === "call" && READ_BY_CALL.has(x.method)).map((x) => x.method),
-    live: p.asked.filter((x) => x.asked === "live").length,
-});
+/**
+ * The reads `p`'s pages made with a call, and how many live queries they opened. THE WALLET'S PAGE at its own
+ * address, which is the one document every place of the wallet is drawn in: not the approval page (`/approve.html`,
+ * a document of its own that another app's request brings up, at the wallet's host or in the dock's panel, where
+ * the dock carries what it asks: `/@tokens/`), which is not on live queries and still calls `token` and `balances`.
+ */
+const askedOf = (p) => {
+    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}` && x.by !== "/approve.html");
+    return {
+        calls: wallets.filter((x) => x.asked === "call" && READ_BY_CALL.has(x.method)).map((x) => `${x.method} (by ${x.by})`),
+        live: wallets.filter((x) => x.asked === "live").length,
+    };
+};
 await step("4L.1", "what the wallet shows is asked as live queries: the page opened them, and read none of its lists with a call", a, async (page) => {
     await main(page).locator('[data-testid="your-tokens"]').first().waitFor({ timeout: T });
     const { calls, live } = askedOf(a);
@@ -620,6 +632,8 @@ const tn = (id) => called.get(Number(id)) ?? `Token #${id}`;
 const createToken = async (page, precision, max) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
+    // (The list of what the account issues, once it is there: the tokens already listed are not the new one.)
+    await main(page).locator('[data-testid="owned-token"]').first().or(main(page).getByText("You issue no tokens")).first().waitFor({ timeout: T });
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     // What its issuer calls it: the token is then shown as "<issuer>.<name>".
     // (Small letters, as a name is stored; nothing is put in capitals.)

@@ -40,7 +40,7 @@ import { walletQuery } from "../generated/wallet.pql";
 import { figuresOfAnswer } from "../hooks/use-groups";
 import { tokenOfAnswer, walletOfAnswer } from "../hooks/use-live-wallet";
 import { rowsOf, zGroups } from "./groups";
-import { watchLive, written } from "./live";
+import { LINGER_MS, watchLive, written } from "./live";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../fixtures", `${name}.bin`)));
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -57,9 +57,13 @@ const watchWallet = (user: string) => {
 const stops: (() => void)[] = [];
 afterEach(() => {
     for (const stop of stops.splice(0)) stop();
+    // (And what lingers is let go of: each test starts with nothing open.)
+    vi.advanceTimersByTime(LINGER_MS + 1);
+    vi.useRealTimers();
 });
 
 beforeEach(() => {
+    vi.useFakeTimers();
     lib.opened.length = 0;
     lib.sessions.clear();
     lib.unreachable = undefined;
@@ -149,24 +153,38 @@ describe("the wallet's live query", () => {
         lib.opened[1].onItem(item("wallet.answer", 50));
         expect(watch.read().block).toBe(50);
         watch.stop();
+        vi.advanceTimersByTime(LINGER_MS);
         expect(lib.sessions.size).toBe(0);
     });
 
     // The fault this catches: every component that shows the wallet opening
-    // a query of its own, or the query staying open after the last left.
-    it("is one open query for all who watch it, let go of with the last", () => {
+    // a query of its own; a query closed the moment a person leaves a place
+    // (coming back, they would be shown nothing until it is answered anew:
+    // found by the phone walk, where the list of issued tokens was empty for
+    // a moment); or a query that is never let go of.
+    it("is one open query for all who watch it, kept current for a while after the last has gone, then let go of", () => {
         const [a, b] = [watchWallet("alice"), watchWallet("alice")];
         expect(lib.opened).toHaveLength(1);
         lib.opened[0].onItem(item("wallet.answer"));
         expect([a.seen.told, b.seen.told]).toEqual([1, 1]);
         a.stop();
-        expect(lib.opened[0].stopped).toBe(false);
         b.stop();
-        expect(lib.opened[0].stopped).toBe(true);
-        // (Watched again: asked again.)
+        expect(lib.opened[0].stopped).toBe(false);
+        // Back before long: the same query, and what it answered meanwhile is there at once.
+        vi.advanceTimersByTime(LINGER_MS - 1000);
+        lib.opened[0].onItem(item("wallet.answer", 60));
         const c = watchWallet("alice");
-        expect(lib.opened).toHaveLength(2);
+        expect(lib.opened).toHaveLength(1);
+        expect(c.read().block).toBe(60);
+        // (Watched again, it is not let go of when the first wait would have ended.)
+        vi.advanceTimersByTime(2000);
+        expect(lib.opened[0].stopped).toBe(false);
         c.stop();
+        vi.advanceTimersByTime(LINGER_MS);
+        expect(lib.opened[0].stopped).toBe(true);
+        // (Watched after that: asked again.)
+        watchWallet("alice");
+        expect(lib.opened).toHaveLength(2);
     });
 
     it("says that an answer is not one, in words", () => {

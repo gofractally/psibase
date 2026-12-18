@@ -11,8 +11,11 @@
 // plugin's, keeps a timer or decides when to read again.
 //
 // ONE OPEN QUERY FOR ALL WHO SHOW IT: two components that show the same
-// query with the same variables for the same account share one, and it is
-// let go of when the last of them is gone.
+// query with the same variables for the same account share one. When the
+// last of them is gone it stays open for a while (`LINGER_MS`), still
+// answered by the plugin: a person who goes to another place of the wallet
+// and comes back is shown what is current at once, as the pages showed
+// what they had read before; then it is let go of.
 //
 // AN ACCOUNT'S ANSWER ONLY: every query of a view that shows one account
 // selects `user`, and an answer that names another account is shown to
@@ -49,6 +52,11 @@ type Entry = {
 };
 
 const entries = new Map<string, Entry>();
+
+/** How long a query nobody watches any more stays open (and current) before it is let go of. */
+export const LINGER_MS = 5 * 60 * 1000;
+/** The queries nobody watches, each with the timer that lets go of it. */
+const lingering = new Map<string, ReturnType<typeof setTimeout>>();
 
 const UPDATED = "The wallet was updated. Reload this page.";
 const ENDED = "The wallet stopped answering.";
@@ -139,6 +147,12 @@ export const watchLive = <V extends object, D>(
     const key = JSON.stringify([name, user, variables], (_, v: unknown) =>
         typeof v === "bigint" ? `${v}n` : v,
     );
+    // (Watched again: it is not let go of.)
+    const leaving = lingering.get(key);
+    if (leaving !== undefined) {
+        clearTimeout(leaving);
+        lingering.delete(key);
+    }
     let entry = entries.get(key);
     if (!entry) {
         entry = make(query, variables, user);
@@ -152,9 +166,17 @@ export const watchLive = <V extends object, D>(
         retry: () => held.open(),
         stop: () => {
             held.listeners.delete(tell);
-            if (held.listeners.size === 0 && entries.get(key) === held) {
-                entries.delete(key);
-                held.close();
+            if (held.listeners.size === 0 && entries.get(key) === held && !lingering.has(key)) {
+                lingering.set(
+                    key,
+                    setTimeout(() => {
+                        lingering.delete(key);
+                        if (held.listeners.size === 0 && entries.get(key) === held) {
+                            entries.delete(key);
+                            held.close();
+                        }
+                    }, LINGER_MS),
+                );
             }
         },
     };
