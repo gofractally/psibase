@@ -2106,3 +2106,16 @@ JavaScript calling non-host plugins by the name `"supervisor"`; who an app is en
 kept in the supervisor's own origin (the legacy key store's sealed records); raw events relayed to a page; prompts as web pages reached by a redirect that
 abandons the call; sessions as cookies; sign-in logic in TypeScript; synchronous XHR under
 every legacy plugin call.
+
+## Open questions
+
+- **Plugin memory management and eviction.** The architecture keeps one plugin instance per app
+  alive for the entire signed-in user session, with no eviction policy, no unloading of idle
+  plugins, no per-plugin or per-broker memory limits, and no out-of-memory handling. Because
+  linear memory is finite and a user may touch dozens of apps over a session, the absence of
+  any memory-pressure reclamation mechanism means normal use can eventually exhaust memory and
+  hit an out-of-memory condition. Plugins are already designed to be disposable and rebuildable
+  (linear memory is a cache, and a plugin rebuilds from the node after a trap, a wasm upgrade,
+  or a host restart), so an eviction path is feasible, but none is specified. **Question:**
+  should the architecture define an eviction or unloading policy for loaded plugins under
+  memory pressure, and if so, what should the criteria be?
