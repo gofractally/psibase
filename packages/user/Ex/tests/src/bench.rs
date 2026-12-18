@@ -155,6 +155,12 @@ impl Bench {
         status.current.time.ticks()
     }
 
+    /// The number of the block being built.
+    pub fn block(&self) -> u32 {
+        let status: psibase::StatusRow = self.chain.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().expect("the status row");
+        status.current.blockNum
+    }
+
     /// The issuer's own actions on a token it made.
     pub fn issuer(&self) -> tokens::Actions<psibase::ChainPusher<'_>> {
         tokens::Wrapper::push_from(&self.chain, self.issuer)
@@ -227,7 +233,7 @@ impl Bench {
 
     pub fn open(&self, sender: AccountNumber, token: u32) -> Done {
         let r = crate::Wrapper::push_from(&self.chain, sender).open(token);
-        Done { refused: refusal(&r.trace), result: Value::Null, sent: Vec::new(), events: Vec::new() }
+        Done { refused: refusal(&r.trace), result: Value::Null, sent: Vec::new(), events: super::events::taken(&self.chain) }
     }
 
     pub fn create_market(&mut self, sender: AccountNumber, base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Done {
@@ -285,6 +291,11 @@ impl Bench {
         let r = crate::Wrapper::push_from(&self.chain, sender).take(market, mode, side, amount, worst, at_least);
         let result = r.get().map(|t: TakeResult| json!({ "base": t.base, "quote": t.quote, "fee": t.fee, "levels": t.levels })).unwrap_or(Value::Null);
         self.done(r.trace, result)
+    }
+
+    pub fn report(&mut self, sender: AccountNumber, token: u32) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender).report(token);
+        self.done(r.trace, Value::Null)
     }
 
     pub fn set_max_levels(&mut self, sender: AccountNumber, n: u32) -> Done {

@@ -101,6 +101,20 @@ pub mod ui {
     pub const LEVEL_CHANGED: u8 = 2;
     pub const TRADED: u8 = 3;
     pub const ORDER_CHANGED: u8 = 4;
+    pub const BALANCE_CHANGED: u8 = 5;
+    pub const CONFIG_CHANGED: u8 = 6;
+
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct BalanceChanged {
+        pub account: AccountNumber,
+        pub token: u32,
+        pub amount: u64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ConfigChanged {
+        pub maxLevels: u32,
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct MarketCreated {
@@ -109,6 +123,8 @@ pub mod ui {
         pub quote: u32,
         pub feePpm: u32,
         pub shareToken: u32,
+        pub basePrecision: u8,
+        pub sidePoolOf: u32,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -144,6 +160,8 @@ pub mod ui {
         pub poolBase: u64,
         pub levels: u32,
         pub time: u32,
+        /// Block number << 32 | the trade's number in its block.
+        pub seq: u64,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -304,6 +322,18 @@ pub mod tables {
 
     /// A resting order. It rests until its owner cancels it (T0: no rule
     /// reads the time for an order).
+    /// The trades of the block being built, counted for `traded.seq`.
+    #[table(name = "SeqTable", index = 8)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct SeqRow {
+        pub block: u32,
+        pub next: u32,
+    }
+    impl SeqRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
     #[table(name = "OrderTable", index = 7)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct OrderRow {
@@ -426,6 +456,15 @@ pub mod service {
     fn take(market: u32, mode: u8, side: u8, amount: u64, worstPrice: Ratio, atLeast: u64) -> TakeResult {
         let o = done(rules::take(&mut OnChain::new(), market, mode, side, amount, ratio(worstPrice), atLeast));
         TakeResult { base: o.base, quote: o.quote, fee: o.fee, levels: o.levels }
+    }
+
+    /// Rule 13. Says the sender's spot balance of a token as the event
+    /// `balanceChanged`, if the row is open; changes nothing. Appended to
+    /// a deposit's or a withdrawal's transaction, which are the token
+    /// service's actions and emit nothing of `ex`.
+    #[action]
+    fn report(token: u32) {
+        done(rules::report(&mut OnChain::new(), token))
     }
 
     /// Rule 11. Only `ex` itself.

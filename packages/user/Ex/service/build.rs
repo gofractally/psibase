@@ -1,5 +1,6 @@
 //! Lists the vector files for the tests: the tester gives a test module
-//! files by name but no folder listing, so the names are fixed at build.
+//! files by name but no folder listing, so the names are fixed at build:
+//! one generated test per vector file.
 
 fn names(dir: &str) -> String {
     println!("cargo:rerun-if-changed={dir}");
@@ -16,8 +17,21 @@ fn names(dir: &str) -> String {
     names.join(",")
 }
 
+/// One test per vector file, so that one vector can be run alone.
+fn tests(folder: &str, prefix: &str, names: &str) -> String {
+    names
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            let id: String = n.trim_end_matches(".vec.json").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            format!("#[test]\nfn {prefix}{id}() {{\n    play(\"{folder}\", \"{n}\");\n}}\n")
+        })
+        .collect()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rustc-env=EX_VECTORS_SHARED={}", names("../vectors"));
-    println!("cargo:rustc-env=EX_VECTORS_B={}", names("../tests/vectors-b"));
+    let (shared, own) = (names("../vectors"), names("../tests/vectors-b"));
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("vector_tests.rs");
+    std::fs::write(out, tests("vectors", "vector_", &shared) + &tests("tests/vectors-b", "vector_b_", &own)).unwrap();
 }

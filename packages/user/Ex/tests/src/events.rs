@@ -21,7 +21,7 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
         let (name, fields) = match index {
             ui::MARKET_CREATED => {
                 let e: ui::MarketCreated = psio::from_pssz(data).unwrap();
-                ("marketCreated", vec![json!(e.market), json!(e.base), json!(e.quote), json!(e.feePpm), json!(e.shareToken)])
+                ("marketCreated", vec![json!(e.market), json!(e.base), json!(e.quote), json!(e.feePpm), json!(e.shareToken), json!(e.basePrecision), json!(e.sidePoolOf)])
             }
             ui::POOL_CHANGED => {
                 let e: ui::PoolChanged = psio::from_pssz(data).unwrap();
@@ -33,7 +33,7 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
             }
             ui::TRADED => {
                 let e: ui::Traded = psio::from_pssz(data).unwrap();
-                ("traded", vec![json!(e.market), json!(e.side), s(e.base), s(e.quote), s(e.fee), s(e.poolBase), json!(e.levels), json!(e.time)])
+                ("traded", vec![json!(e.market), json!(e.side), s(e.base), s(e.quote), s(e.fee), s(e.poolBase), json!(e.levels), json!(e.time), s(e.seq)])
             }
             ui::ORDER_CHANGED => {
                 let e: ui::OrderChanged = psio::from_pssz(data).unwrap();
@@ -41,6 +41,14 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                     "orderChanged",
                     vec![s(e.account), s(e.order), json!(e.market), json!(e.side), json!(e.m), json!(e.x), json!(e.generation), s(e.s), s(e.acc0), s(e.taken), json!(e.kind), json!(e.open)],
                 )
+            }
+            ui::BALANCE_CHANGED => {
+                let e: ui::BalanceChanged = psio::from_pssz(data).unwrap();
+                ("balanceChanged", vec![s(e.account), json!(e.token), s(e.amount)])
+            }
+            ui::CONFIG_CHANGED => {
+                let e: ui::ConfigChanged = psio::from_pssz(data).unwrap();
+                ("configChanged", vec![json!(e.maxLevels)])
             }
             _ => continue,
         };

@@ -101,6 +101,7 @@ impl Run {
         let b = &mut self.b;
         match action {
             "open" => b.open(sender, tk("token")),
+            "report" => b.report(sender, tk("token")),
             "createMarket" => {
                 let (base, quote) = (tk("base"), tk("quote"));
                 b.create_market(sender, base, quote, arg(args, "baseAmount"), arg(args, "quoteAmount"), arg(args, "feePpm") as u32)
@@ -248,6 +249,7 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
         let before = expect["refused"].is_string().then(|| run.b.picture());
         let block_time = (SHIFT + time as u32).max(run.b.now() + 1);
         run.b.chain.start_block_at(BlockTime::from_ticks(block_time));
+        let block = run.b.block();
         let pool_before: Vec<(u32, u128)> = run.b.markets().iter().map(|m| (m.id, run.b.pool(m.id))).map(|(id, p)| (id, p.x as u128 * p.y as u128)).collect();
         let done = run.play(sender, action, &step["args"]);
         match (expect.get("refused").and_then(|r| r.as_str()), &done.refused) {
@@ -318,6 +320,17 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                     if num(t) == block_time as u64 {
                         *t = json!(time);
                     }
+                    // `seq`: this step's block, and the trade's number in it.
+                    // A vector writes the block as the step's number plus one.
+                    let q = &mut e["fields"][8];
+                    let seq = num(q);
+                    if seq >> 32 == block as u64 {
+                        *q = json!(((i as u64 + 1) << 32 | (seq & 0xffff_ffff)).to_string());
+                    }
+                }
+                if e["name"] == "balanceChanged" {
+                    let t = &mut e["fields"][1];
+                    *t = json!(run.named(num(t) as u32));
                 }
                 e
             };
@@ -367,16 +380,6 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The vector files of a folder, by name. The names were listed when
-/// the crate was built (`build.rs`): the tester has no folder listing.
-fn files(dir: &str, names: &str) -> Vec<(String, String)> {
-    names
-        .split(',')
-        .filter(|n| !n.is_empty())
-        .map(|n| (n.to_string(), std::fs::read_to_string(format!("{dir}/{n}")).unwrap_or_else(|e| panic!("{dir}/{n}: {e}"))))
-        .collect()
-}
-
 /// A folder of the package (the service crate's folder is one below it).
 fn folder(name: &str) -> String {
     let package = env!("CARGO_MANIFEST_DIR").trim_end_matches("/service");
@@ -392,34 +395,21 @@ pub fn fresh_chain() -> Chain {
     chain
 }
 
-/// Every vector of a folder; how many there were.
-fn play_folder(dir: &str, names: &str) -> usize {
-    let vectors = files(dir, names);
-    let mut failed = Vec::new();
-    for (name, text) in &vectors {
-        let vector: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        match run(fresh_chain(), &vector) {
-            Ok(()) => println!("vector {name}: passed"),
-            Err(why) => {
-                println!("vector {name}: FAILED: {why}");
-                failed.push(format!("{name}: {why}"));
-            }
-        }
+/// Plays one vector file of a folder of the package. A vector marked
+/// `modelOnly` is not played (and says so).
+fn play(dir: &str, name: &str) {
+    let path = format!("{}/{name}", folder(dir));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let vector: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    if let Some(why) = vector.get("modelOnly").and_then(|w| w.as_str()) {
+        println!("vector {name}: NOT PLAYED, model only: {why}");
+        return;
     }
-    println!("vectors of {dir}: {} played, {} failed", vectors.len(), failed.len());
-    assert!(failed.is_empty(), "{failed:#?}");
-    vectors.len()
+    if let Err(why) = run(fresh_chain(), &vector) {
+        panic!("vector {name}: {why}");
+    }
 }
 
-/// This package's own vectors (the format's example among them).
-#[test]
-fn the_vectors_of_package_b() {
-    let n = play_folder(&folder("tests/vectors-b"), env!("EX_VECTORS_B"));
-    assert!(n > 0, "no vector was found");
-}
-
-/// The shared vectors of the model (package A), as far as they are there.
-#[test]
-fn the_shared_vectors() {
-    play_folder(&folder("vectors"), env!("EX_VECTORS_SHARED"));
-}
+// One test per vector file: `vector_<name>` for the shared vectors of
+// `packages/user/Ex/vectors`, `vector_b_<name>` for this package's own.
+include!(concat!(env!("OUT_DIR"), "/vector_tests.rs"));

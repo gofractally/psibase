@@ -105,12 +105,17 @@ impl Leg {
 /// The UI events (`actions.md` section 5).
 #[derive(Clone, Debug)]
 pub enum Event {
-    MarketCreated(MarketRow),
+    /// The market, and the market whose share token is its base or its
+    /// quote (base first; 0: none).
+    MarketCreated(MarketRow, u32),
     PoolChanged(PoolRow),
     LevelChanged(GenRow),
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32 },
+    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32, seq: u64 },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
+    /// The balance SPOT(account) of a token holds now.
+    BalanceChanged(AccountNumber, u32, u64),
+    ConfigChanged(u32),
 }
 
 pub trait World {
@@ -128,6 +133,13 @@ pub trait World {
     /// Whether `ex` has accepted the token.
     fn accepted(&mut self, token: u32) -> bool;
     fn set_accepted(&mut self, token: u32, share_of: u32);
+    /// The market a token is the share token of; 0: none.
+    fn share_of(&mut self, token: u32) -> u32;
+    /// The next trade's `seq`: block number << 32 | its number in the block.
+    fn next_seq(&mut self) -> u64;
+    /// The tokens of which SPOT(sender) was moved since this was last
+    /// asked (E8), in the order first moved.
+    fn spot_touched(&mut self) -> Vec<u32>;
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow>;
     fn put_head(&mut self, h: &LevelRow);
@@ -211,6 +223,21 @@ fn accept_once<W: World>(w: &mut W, token: u32, share_of: u32) {
     }
 }
 
+/// E8: `balanceChanged` for each of `tokens`, in that order, of which the
+/// action moved SPOT(sender): the balance the row holds now, one read each.
+fn balances<W: World>(w: &mut W, tokens: &[u32]) {
+    let touched = w.spot_touched();
+    let (at, sender) = (spot(w.ex(), w.sender()), w.sender());
+    let mut told: Vec<u32> = Vec::new();
+    for token in tokens {
+        if touched.contains(token) && !told.contains(token) {
+            told.push(*token);
+            let amount = w.look(*token, &at).amount;
+            w.emit(Event::BalanceChanged(sender, *token, amount));
+        }
+    }
+}
+
 /// Rule 0.
 pub fn open<W: World>(w: &mut W, token: u32) -> R<()> {
     if w.token(token).is_none() {
@@ -218,8 +245,26 @@ pub fn open<W: World>(w: &mut W, token: u32) -> R<()> {
     }
     accept_once(w, token, 0);
     let at = spot(w.ex(), w.sender());
-    if !w.look(token, &at).exists {
+    let row = w.look(token, &at);
+    if !row.exists {
         w.open_row(token, &at, TERMS_SPOT);
+    }
+    // The balance, whether the row was opened now or before.
+    let sender = w.sender();
+    w.emit(Event::BalanceChanged(sender, token, row.amount));
+    Ok(())
+}
+
+/// Rule 13. Changes nothing: says the balance of an open spot row.
+pub fn report<W: World>(w: &mut W, token: u32) -> R<()> {
+    if w.token(token).is_none() {
+        return Err("no token");
+    }
+    let at = spot(w.ex(), w.sender());
+    let row = w.look(token, &at);
+    if row.exists {
+        let sender = w.sender();
+        w.emit(Event::BalanceChanged(sender, token, row.amount));
     }
     Ok(())
 }
@@ -235,6 +280,7 @@ pub fn set_max_levels<W: World>(w: &mut W, n: u32) -> R<()> {
     let mut c = w.config();
     c.max_levels = n;
     w.put_config(&c);
+    w.emit(Event::ConfigChanged(n));
     Ok(())
 }
 
@@ -267,6 +313,11 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     if has_base.amount < base_amount || has_quote.amount < quote_amount {
         return Err(NO_FUNDS);
     }
+    // The market one of whose shares this market trades (base first).
+    let side_pool = match w.share_of(base) {
+        0 => w.share_of(quote),
+        market => market,
+    };
     accept_once(w, base, 0);
     accept_once(w, quote, 0);
     let mut c = w.config();
@@ -286,8 +337,9 @@ pub fn create_market<W: World>(w: &mut W, base: u32, quote: u32, base_amount: u6
     let p = PoolRow { id, x: base_amount, y: quote_amount, fx: 0, fy: 0, t: shares, unclaimed_base: 0, unclaimed_quote: 0 };
     w.put_market(&m);
     w.put_pool(&p);
-    w.emit(Event::MarketCreated(m));
+    w.emit(Event::MarketCreated(m, side_pool));
     w.emit(Event::PoolChanged(p));
+    balances(w, &[base, quote, share_token]);
     Ok(id)
 }
 
@@ -390,6 +442,10 @@ pub struct Act<'a, W: World> {
     paid_touched: bool,
     /// `levelChanged`: one per generation, its final figures.
     levels: Vec<GenRow>,
+    /// `orderChanged` of the sender's own orders, and the action's one
+    /// `traded`, sent after the levels (section 5: 0, 1, 2, 4, 3, 5, 6).
+    orders: Vec<(OrderRow, bool)>,
+    tape: Option<Event>,
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
 }
@@ -410,6 +466,8 @@ impl<'a, W: World> Act<'a, W> {
             max_levels,
             paid_touched: false,
             levels: Vec::new(),
+            orders: Vec::new(),
+            tape: None,
             dry: false,
         })
     }
@@ -526,8 +584,11 @@ impl<'a, W: World> Act<'a, W> {
             self.w.put_gen(&g);
             Ok(())
         } else if g.n == 0 {
+            // Swept: no event (the generation is gone; `live.md` 3).
             self.sweep(&g)
         } else {
+            // A closed generation an order left: its frozen figures again.
+            self.note(&g);
             self.w.put_gen(&g);
             Ok(())
         }
@@ -565,12 +626,22 @@ impl<'a, W: World> Act<'a, W> {
         for g in core::mem::take(&mut self.levels) {
             self.w.emit(Event::LevelChanged(g));
         }
+        for (o, open) in core::mem::take(&mut self.orders) {
+            self.w.emit(Event::OrderChanged(o, open));
+        }
+        if let Some(Event::Traded { market, side, base, quote, fee, pool_base, levels, time, .. }) = self.tape.take() {
+            let seq = self.w.next_seq();
+            self.w.emit(Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq });
+        }
         if self.paid_touched && !self.dry {
             // E4: PAID holds exactly what is unclaimed, or the action is refused.
             let at = self.paid_at();
             if self.w.look(self.m.base, &at).amount != self.p.unclaimed_base || self.w.look(self.m.quote, &at).amount != self.p.unclaimed_quote {
                 return Err("fault: paid");
             }
+        }
+        if !self.dry {
+            balances(self.w, &[self.m.base, self.m.quote, self.m.share_token]);
         }
         Ok(())
     }
@@ -732,11 +803,19 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// What the legs take from SPOT(sender), in the token paid.
-    fn cost(buy: bool, l: &Legs) -> R<u64> {
-        if buy {
-            add(l.quote, l.fee)
-        } else {
-            add(l.base, l.fee)
+    /// What the legs take from the spot row, fee included. It is only
+    /// compared with the balance, never paid as one amount: a sum beyond
+    /// a u64 is more than any row holds, not an `overflow` (TS A3).
+    fn cost(buy: bool, l: &Legs) -> u128 {
+        (if buy { l.quote } else { l.base }) as u128 + l.fee as u128
+    }
+
+    /// E2 for a sum of amounts.
+    fn need_sum(&mut self, token: u32, sum: u128) -> R<()> {
+        match math::narrow(sum) {
+            Some(amount) => self.need(token, amount),
+            None if self.dry => Ok(()),
+            None => Err(NO_FUNDS),
         }
     }
 
@@ -765,8 +844,7 @@ impl<'a, W: World> Act<'a, W> {
 
     fn traded(&mut self, side: u8, l: &Legs) {
         if l.base != 0 {
-            let e = Event::Traded { market: self.id(), side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.now };
-            self.w.emit(e);
+            self.tape = Some(Event::Traded { market: self.id(), side, base: l.base, quote: l.quote, fee: l.fee, pool_base: l.pool_base, levels: l.levels, time: self.now, seq: 0 });
         }
     }
 
@@ -774,9 +852,9 @@ impl<'a, W: World> Act<'a, W> {
     pub fn take(&mut self, side: u8, amount: u64, limit: Ratio, at_least: u64) -> R<TakeOut> {
         let buy = side == math::BUY;
         let l = self.legs(buy, amount, limit)?;
-        let cost = Self::cost(buy, &l)?;
+        let cost = Self::cost(buy, &l);
         let pays = if buy { self.m.quote } else { self.m.base };
-        self.need(pays, cost)?;
+        self.need_sum(pays, cost)?;
         if l.base < at_least {
             return Err("filled too little");
         }
@@ -867,7 +945,7 @@ impl<'a, W: World> Act<'a, W> {
             let (to, token) = (self.level(r.side, rank), self.offered(r.side));
             debit_spot(self.w, self.sender, token, &to, r.offered, TERMS_LEVEL, &leg)?;
         }
-        self.w.emit(Event::OrderChanged(order, true));
+        self.orders.push((order, true));
         Ok(id)
     }
 
@@ -897,8 +975,8 @@ impl<'a, W: World> Act<'a, W> {
         if l.base == 0 && plan.is_none() {
             return Err(NOTHING);
         }
-        let cost = add(Self::cost(buy, &l)?, plan.as_ref().map_or(0, |p| p.offered))?;
-        self.need(pays, cost)?;
+        let cost = Self::cost(buy, &l) + plan.as_ref().map_or(0, |p| p.offered) as u128;
+        self.need_sum(pays, cost)?;
         // The order's number is known before the legs are sent: their
         // data names it.
         let next = if plan.is_some() { self.w.config().next_order } else { 0 };
@@ -938,7 +1016,7 @@ impl<'a, W: World> Act<'a, W> {
         }
         self.w.del_order(&o);
         o.taken = add(o.taken, claimable)?;
-        self.w.emit(Event::OrderChanged(o, false));
+        self.orders.push((o, false));
         self.settle(g)
     }
 
@@ -975,7 +1053,7 @@ impl<'a, W: World> Act<'a, W> {
         if g.open {
             self.w.put_order(&o);
             self.w.put_gen(&g);
-            self.w.emit(Event::OrderChanged(o, true));
+            self.orders.push((o, true));
             return Ok(());
         }
         // A closed generation: what is left of the order is paid too and
@@ -985,7 +1063,7 @@ impl<'a, W: World> Act<'a, W> {
         g.r -= left;
         g.n -= 1;
         self.w.del_order(&o);
-        self.w.emit(Event::OrderChanged(o, false));
+        self.orders.push((o, false));
         self.settle(g)
     }
 
@@ -1012,6 +1090,8 @@ impl<'a, W: World> Act<'a, W> {
         // What the pool legs moved and what the levels delivered and are paid.
         let (mut pool_in, mut pool_out, mut level_pay) = (0u128, 0u128, 0u64);
         let mut fees = 0u64;
+        // The base the conversion's pool legs moved.
+        let mut pool_base = 0u64;
         let mut deliveries: Vec<(u32, u64)> = Vec::new();
         let (mut levels, mut passed) = (0u32, 0u32);
         let rows = |p: &PoolRow| (p.x as u128 + p.fx as u128, p.y as u128 + p.fy as u128);
@@ -1074,6 +1154,7 @@ impl<'a, W: World> Act<'a, W> {
                             self.p.y -= dy;
                             pool_in += dx as u128 + f as u128;
                             pool_out += dy as u128;
+                            pool_base = add(pool_base, dx)?;
                             out.sold.0 = add(out.sold.0, dx)?;
                             out.bought.1 = add(out.bought.1, dy)?;
                             fees = add(fees, f)?;
@@ -1107,6 +1188,7 @@ impl<'a, W: World> Act<'a, W> {
                             pool_in += dy as u128 + f as u128;
                             pool_out += dx as u128;
                             out.sold.1 = add(out.sold.1, dy)?;
+                            pool_base = add(pool_base, dx)?;
                             out.bought.0 = add(out.bought.0, dx)?;
                             fees = add(fees, f)?;
                         }
@@ -1211,6 +1293,13 @@ impl<'a, W: World> Act<'a, W> {
         out.paid_in = paid_in;
         out.returned = (amount(a - paid_in.0 as u128)?, amount(b - paid_in.1 as u128)?);
         out.levels = levels;
+        // Rule 4 (list 8): a conversion that traded is on the tape: side 0
+        // when the entrant bought base, 1 when it sold base.
+        let (traded_base, traded_quote) = (out.sold.0.max(out.bought.0), out.sold.1.max(out.bought.1));
+        if traded_base != 0 {
+            let side = if out.bought.0 != 0 { math::BUY } else { 1 };
+            self.tape = Some(Event::Traded { market: self.id(), side, base: traded_base, quote: traded_quote, fee: fees, pool_base, levels, time: self.now, seq: 0 });
+        }
         if self.dry {
             return Ok(out);
         }
@@ -1419,6 +1508,9 @@ mod tests {
         fn put_pool(&mut self, _: &PoolRow) { unimplemented!() }
         fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
+        fn share_of(&mut self, _: u32) -> u32 { unimplemented!() }
+        fn next_seq(&mut self) -> u64 { unimplemented!() }
+        fn spot_touched(&mut self) -> Vec<u32> { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
         fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
         fn gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<GenRow> { unimplemented!() }

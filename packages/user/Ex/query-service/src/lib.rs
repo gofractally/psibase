@@ -14,8 +14,9 @@
 //! arithmetic, the action's.
 //!
 //! NOT BUILT HERE (they need parts that do not exist yet, and say so
-//! rather than answer something made up): `trades`, `tradesAfter`,
-//! `candles` (the index service `ex+2`) and `me.transfers` (the token
+//! rather than answer something made up): `indexBlock`, `trades`,
+//! `tradesAfter`, `candles`, `poolPoints` and a market's `last`,
+//! `prevClose`, `day` (the index service `ex+2`) and `me.transfers` (the token
 //! service's range read, tokens-contract.md R3).
 
 mod reader;
@@ -66,6 +67,38 @@ mod service {
     enum Mode {
         Spot,
         Margin,
+    }
+
+    /// 60, 300, 900, 3600, 14400, 86400 seconds.
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum Interval {
+        M1,
+        M5,
+        M15,
+        H1,
+        H4,
+        D1,
+    }
+
+    /// A pool over one interval, kept by `ex+2`.
+    #[derive(SimpleObject)]
+    struct PoolPoint {
+        start: u32,
+        base: u64,
+        quote: u64,
+        shares: u64,
+        fee_base: u64,
+        fee_quote: u64,
+    }
+
+    /// STAGE 2 (always empty in stage 1).
+    #[derive(SimpleObject)]
+    struct RatePoint {
+        start: u32,
+        token: u32,
+        rate_ppm: u32,
+        borrowed: u64,
+        lendable: u64,
     }
 
     fn side_of(wire: u8) -> Side {
@@ -422,22 +455,40 @@ mod service {
             Ok(connection)
         }
 
-        /// Markets with these two tokens, either order (one per fee).
-        async fn markets_of(&self, a: u32, b: u32) -> Vec<Market> {
+        /// Markets with these two tokens, either order: one per fee, by
+        /// fee, from the pair index. A cursor is the fee.
+        async fn markets_of(&self, a: u32, b: u32, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Market>> {
+            let size = page_size(first);
             let (lo, hi) = (a.min(b), a.max(b));
-            MarketTable::with_service(EX).get_index::<(u32, u32, u32)>(1).range((lo, hi, 0)..=(lo, hi, u32::MAX)).take(MAX_ROWS).map(|m| market_of(&m)).collect()
+            let from = cursor::<u32>(&after)?.map_or(Some(0), |fee| fee.checked_add(1));
+            let mut rows: Vec<MarketRow> = match from {
+                Some(from) => MarketTable::with_service(EX).get_index::<(u32, u32, u32)>(1).range((lo, hi, from)..=(lo, hi, u32::MAX)).take(size + 1).collect(),
+                None => Vec::new(),
+            };
+            let more = rows.len() > size;
+            rows.truncate(size);
+            let mut connection = Connection::new(after.is_some(), more);
+            connection.edges.extend(rows.iter().map(|m| Edge::new(m.fee_ppm.to_string(), market_of(m))));
+            Ok(connection)
         }
 
-        /// Markets one of whose tokens is `market`'s share token.
-        async fn side_pools_of(&self, market: u32) -> Vec<Market> {
+        /// Markets one of whose tokens is `market`'s share token, by id,
+        /// from the two indexes (base, market) and (quote, market). A
+        /// cursor is the market's id.
+        async fn side_pools_of(&self, market: u32, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Market>> {
+            let size = page_size(first);
             let table = MarketTable::with_service(EX);
-            let Some(m) = table.get_index_pk().get(&market) else { return Vec::new() };
+            let mut connection = Connection::new(after.is_some(), false);
+            let Some(m) = table.get_index_pk().get(&market) else { return Ok(connection) };
+            let Some(from) = cursor::<u32>(&after)?.map_or(Some(0), |id| id.checked_add(1)) else { return Ok(connection) };
             let t = m.share_token;
-            let mut rows: Vec<MarketRow> = table.get_index::<(u32, u32)>(2).range((t, 0)..=(t, u32::MAX)).take(MAX_ROWS).collect();
-            rows.extend(table.get_index::<(u32, u32)>(3).range((t, 0)..=(t, u32::MAX)).take(MAX_ROWS));
+            let mut rows: Vec<MarketRow> = table.get_index::<(u32, u32)>(2).range((t, from)..=(t, u32::MAX)).take(size + 1).collect();
+            rows.extend(table.get_index::<(u32, u32)>(3).range((t, from)..=(t, u32::MAX)).take(size + 1));
             rows.sort_by_key(|m| m.id);
-            rows.truncate(MAX_ROWS);
-            rows.iter().map(market_of).collect()
+            connection.has_next_page = rows.len() > size;
+            rows.truncate(size);
+            connection.edges.extend(rows.iter().map(|m| Edge::new(m.id.to_string(), market_of(m))));
+            Ok(connection)
         }
 
         /// A side's levels, best first: the open generations with
@@ -464,9 +515,19 @@ mod service {
             Ok(connection)
         }
 
-        /// How far one order of `side` can reach now.
-        async fn reach(&self, market: u32, side: Side) -> Option<Price> {
-            reach_of(market, side as u8)
+        async fn index_block(&self) -> Result<i32> {
+            Err(Error::new(NOT_BUILT_INDEX))
+        }
+
+        async fn pool_points(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Result<Vec<PoolPoint>> {
+            let _ = (market, interval, last, before);
+            Err(Error::new(NOT_BUILT_INDEX))
+        }
+
+        /// STAGE 2: always empty.
+        async fn rate_points(&self, market: u32, token: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Vec<RatePoint> {
+            let _ = (market, token, interval, last, before);
+            Vec::new()
         }
 
         async fn trades(&self, market: u32, last: Option<i32>, before: Option<u64>) -> Result<Vec<Trade>> {
@@ -479,7 +540,7 @@ mod service {
             Err(Error::new(NOT_BUILT_INDEX))
         }
 
-        async fn candles(&self, market: u32, interval: i32, last: Option<i32>, before: Option<u32>) -> Result<Vec<Candle>> {
+        async fn candles(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Result<Vec<Candle>> {
             let _ = (market, interval, last, before);
             Err(Error::new(NOT_BUILT_INDEX))
         }

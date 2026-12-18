@@ -20,11 +20,13 @@ use psio::pjson::Value;
 pub struct OnChain {
     ex: AccountNumber,
     sender: AccountNumber,
+    /// The tokens of which SPOT(sender) was moved (E8).
+    touched: Vec<u32>,
 }
 
 impl OnChain {
     pub fn new() -> OnChain {
-        OnChain { ex: psibase::get_service(), sender: psibase::get_sender() }
+        OnChain { ex: psibase::get_service(), sender: psibase::get_sender(), touched: Vec::new() }
     }
 }
 
@@ -84,6 +86,23 @@ impl World for OnChain {
     }
     fn sender(&self) -> AccountNumber {
         self.sender
+    }
+    fn share_of(&mut self, token: u32) -> u32 {
+        TokenTable::new().get_index_pk().get(&token).map_or(0, |t| t.share_of)
+    }
+    fn next_seq(&mut self) -> u64 {
+        let act = Transact::pack_from(self.ex).currentBlock();
+        let header = psibase::call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
+        use psibase::BlockHeaderPsszAccessors;
+        let block = psio::PsszView::<psibase::BlockHeader>::trusted(&header).blockNum();
+        let block = u32::from_le_bytes(block.bytes()[..4].try_into().unwrap());
+        let table = SeqTable::new();
+        let n = table.get_index_pk().get(&()).filter(|s| s.block == block).map_or(0, |s| s.next);
+        table.put(&SeqRow { block, next: n + 1 }).unwrap();
+        (block as u64) << 32 | n as u64
+    }
+    fn spot_touched(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.touched)
     }
     fn now(&self) -> u32 {
         // The block's header as `transact` gives it, of which one field
@@ -176,6 +195,10 @@ impl World for OnChain {
         Look { amount: row.amount.value, exists: row.exists, frozen: row.orders.0 & Orders::FROZEN.0 != 0 }
     }
     fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, terms: u8, leg: &Leg) {
+        let mine = crate::rules::spot(self.ex, self.sender);
+        if (*from == mine || *to == mine) && !self.touched.contains(&token) {
+            self.touched.push(token);
+        }
         Tokens::call().transfer(token, *from, *to, Quantity::from(amount), memo(leg.memo()), pack_leg(leg), TransferFlags(0), Terms(terms));
     }
     fn open_row(&mut self, token: u32, at: &Address, terms: u8) {
@@ -200,8 +223,8 @@ impl World for OnChain {
 
     fn emit(&mut self, e: Event) {
         match e {
-            Event::MarketCreated(m) => {
-                let e = ui::MarketCreated { market: m.id, base: m.base, quote: m.quote, feePpm: m.fee_ppm, shareToken: m.share_token };
+            Event::MarketCreated(m, side_pool) => {
+                let e = ui::MarketCreated { market: m.id, base: m.base, quote: m.quote, feePpm: m.fee_ppm, shareToken: m.share_token, basePrecision: m.bp, sidePoolOf: side_pool };
                 stream(&Audience::Public, ui::MARKET_CREATED, &psio::to_pssz(&e));
             }
             Event::PoolChanged(p) => {
@@ -210,11 +233,17 @@ impl World for OnChain {
             }
             Event::LevelChanged(g) => {
                 let p = crate::math::Price::from_rank(g.rank);
-                let e = ui::LevelChanged { market: g.market, side: g.side, m: p.m, x: p.x, generation: g.g, remaining: g.r, shares: g.s, acc: g.acc, open: g.open };
+                let e = ui::LevelChanged { market: g.market, side: g.side, m: p.m, x: p.x, generation: g.g, remaining: if g.open { g.r } else { g.r0 }, shares: g.s, acc: g.acc, open: g.open };
                 stream(&Audience::Public, ui::LEVEL_CHANGED, &psio::to_pssz(&e));
             }
-            Event::Traded { market, side, base, quote, fee, pool_base, levels, time } => {
-                let e = ui::Traded { market, side, base, quote, fee, poolBase: pool_base, levels, time };
+            Event::BalanceChanged(account, token, amount) => {
+                stream(&Audience::of(&[account.value]), ui::BALANCE_CHANGED, &psio::to_pssz(&ui::BalanceChanged { account, token, amount }));
+            }
+            Event::ConfigChanged(max_levels) => {
+                stream(&Audience::Public, ui::CONFIG_CHANGED, &psio::to_pssz(&ui::ConfigChanged { maxLevels: max_levels }));
+            }
+            Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => {
+                let e = ui::Traded { market, side, base, quote, fee, poolBase: pool_base, levels, time, seq };
                 stream(&Audience::Public, ui::TRADED, &psio::to_pssz(&e));
             }
             Event::OrderChanged(o, open) => {

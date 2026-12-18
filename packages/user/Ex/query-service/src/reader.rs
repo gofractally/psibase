@@ -61,6 +61,15 @@ impl World for Reader {
         TokenTable::with_service(EX).get_index_pk().get(&token).is_some()
     }
     fn set_accepted(&mut self, _: u32, _: u32) {}
+    fn share_of(&mut self, token: u32) -> u32 {
+        TokenTable::with_service(EX).get_index_pk().get(&token).map_or(0, |t| t.share_of)
+    }
+    fn next_seq(&mut self) -> u64 {
+        0
+    }
+    fn spot_touched(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow> {
         if let Some(h) = self.heads.get(&(market, side, rank)) {

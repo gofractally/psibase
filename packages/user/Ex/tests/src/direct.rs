@@ -197,3 +197,34 @@ fn the_audit_query_walks_every_level(chain: Chain) -> Result<(), Error> {
     assert_eq!((pages, checked, summed), (3, 3, 20_025_000));
     Ok(())
 }
+
+/// The lists of markets are read from indexes: the pair's markets by
+/// fee, a market's side pools by id, and each market names the market
+/// whose shares it trades.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn markets_are_found_by_pair_and_by_share_token(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let first = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 3000).id() as u32;
+    // The same pair the other way round, at another fee.
+    let second = b.create_market(alice, quote, base, 1_000_000_000, 10_000_000, 1000).id() as u32;
+    let shares = b.market(first).share_token;
+    let on_base = b.create_market(alice, shares, quote, 1_000_000, 200_000_000, 0).id() as u32;
+    let on_quote = b.create_market(alice, base, shares, 1_000_000, 1_000_000, 0).id() as u32;
+    b.sound();
+    let ids = |v: &serde_json::Value| v["edges"].as_array().unwrap().iter().map(|e| e["node"]["id"].as_u64().unwrap() as u32).collect::<Vec<_>>();
+    let said = super::queries::ask(&b.chain, None, &format!("{{ public {{ a: marketsOf(a: {base}, b: {quote}) {{ edges {{ cursor node {{ id feePpm sidePoolOf }} }} }} b: marketsOf(a: {quote}, b: {base}, first: 1) {{ edges {{ cursor node {{ id }} }} pageInfo {{ hasNextPage endCursor }} }} s: sidePoolsOf(market: {first}) {{ edges {{ node {{ id sidePoolOf }} }} }} t: sidePoolsOf(market: {first}, first: 1) {{ edges {{ node {{ id }} }} pageInfo {{ hasNextPage endCursor }} }} none: sidePoolsOf(market: {second}) {{ edges {{ node {{ id }} }} }} }} }}")).unwrap();
+    let p = &said["public"];
+    // By fee: 1000 (the second market) before 3000.
+    assert_eq!(ids(&p["a"]), vec![second, first]);
+    assert_eq!(p["a"]["edges"][0]["node"]["sidePoolOf"], serde_json::Value::Null);
+    assert_eq!((ids(&p["b"]), &p["b"]["pageInfo"]["hasNextPage"]), (vec![second], &serde_json::json!(true)));
+    let after = p["b"]["pageInfo"]["endCursor"].as_str().unwrap();
+    let rest = super::queries::ask(&b.chain, None, &format!("{{ public {{ marketsOf(a: {base}, b: {quote}, first: 1, after: \"{after}\") {{ edges {{ node {{ id }} }} pageInfo {{ hasNextPage }} }} }} }}")).unwrap();
+    assert_eq!((ids(&rest["public"]["marketsOf"]), &rest["public"]["marketsOf"]["pageInfo"]["hasNextPage"]), (vec![first], &serde_json::json!(false)));
+    assert_eq!(ids(&p["s"]), vec![on_base, on_quote]);
+    assert_eq!(p["s"]["edges"][0]["node"]["sidePoolOf"], first);
+    assert_eq!(p["s"]["edges"][1]["node"]["sidePoolOf"], first);
+    assert_eq!((ids(&p["t"]), &p["t"]["pageInfo"]["hasNextPage"]), (vec![on_base], &serde_json::json!(true)));
+    assert_eq!(ids(&p["none"]), Vec::<u32>::new());
+    Ok(())
+}
