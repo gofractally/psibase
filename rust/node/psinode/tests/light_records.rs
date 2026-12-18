@@ -1698,6 +1698,9 @@ fn hex(bytes: &[u8]) -> String {
 /// The worked examples of `LIGHT-RECORDS.md`, byte for byte.
 #[test]
 fn the_worked_examples_of_the_write_up() {
+    // The write-up's `a` and `b` are the accounts of those names (their
+    // numbers are its bytes), not the roles of a script.
+    let named = |name: &str| -> AccountNumber { name.parse().unwrap() };
     // Keys: a block number, four bytes, most significant first.
     assert_eq!(hex(&psio::to_key(&2u32)), "00000002");
     assert_eq!(hex(&psio::to_key(&0x0102_0304u32)), "01020304");
@@ -1712,7 +1715,7 @@ fn the_worked_examples_of_the_write_up() {
         names
             .iter()
             .map(|(name, signature)| ProducerConfirm {
-                producer: account(name),
+                producer: named(name),
                 signature: signature.to_vec(),
             })
             .collect()
@@ -1734,17 +1737,17 @@ fn the_worked_examples_of_the_write_up() {
             "08000000",
             "19000000",
             "0c000000",
-            "005bb9fde21e9804",
+            "0000000000000003",
             "0c000000",
             "a1",
             "0c000000",
-            "00e44b4a93bb0d05",
+            "000000000000c059",
             "0c000000",
             "b1",
             "01",
             "04000000",
             "0c000000",
-            "005bb9fde21e9804",
+            "0000000000000003",
             "0c000000",
             "a2a3",
         )
@@ -1755,7 +1758,7 @@ fn the_worked_examples_of_the_write_up() {
         previous: Checksum256::default(),
         blockNum: 2,
         time: psibase::BlockTime::from_ticks(1),
-        producer: account("a"),
+        producer: named("a"),
         term: 0,
         commitNum: 2,
         consensusState: [0x11; 32],
@@ -1770,7 +1773,7 @@ fn the_worked_examples_of_the_write_up() {
     assert_eq!(
         hex(&header_bytes),
         format!(
-            "98000000{}0200000001000000005bb9fde21e98040000000002000000{}{}{}",
+            "98000000{}020000000100000000000000000000030000000002000000{}{}{}",
             "00".repeat(32),
             "11".repeat(32),
             "22".repeat(32),
@@ -1779,11 +1782,11 @@ fn the_worked_examples_of_the_write_up() {
     );
     assert_eq!(
         hex(&psibase::sha256(&header_bytes)),
-        "a060b0f824e005be9eb8694678d7cebc2f8780aea73364d57f9adf9205733c69"
+        "d9d03db85005ee3926efd476698308763bdbc0cf424b5913f72af27398e150c1"
     );
     assert_eq!(
         hex(&psibase::block_id(&header)),
-        "0000000224e005be9eb8694678d7cebc2f8780aea73364d57f9adf9205733c69"
+        "000000025005ee3926efd476698308763bdbc0cf424b5913f72af27398e150c1"
     );
     // A header that announces a consensus has one more place in its fixed
     // part.
@@ -1886,7 +1889,7 @@ fn the_worked_examples_of_the_write_up() {
     // What a commit is a signature of: the type byte 39, then the message.
     let signed = psinode_net::commit_signed_bytes(
         &psibase::block_id(&header),
-        account("a"),
+        named("a"),
         &Claim::default(),
     );
     assert_eq!(signed[0], 0x27);
