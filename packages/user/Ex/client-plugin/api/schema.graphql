@@ -109,8 +109,8 @@ type Market {
   pool: Pool!
   bestBid: Price
   bestAsk: Price
-  last: Ratio
-  prevClose: Ratio
+  last: Px
+  prevClose: Px
   day: Candle
 }
 
@@ -143,22 +143,28 @@ type Price {
   x: Int!
 }
 
-"Any exact price: quote atoms per base atom as a fraction."
-type Ratio {
-  quote: UInt64!
-  base: UInt64!
+"""
+A printed price, the price a trade reached: m * 2^x quote atoms
+per base atom, 2^31 <= m < 2^32. `text`: the same as a decimal in
+quote units per base unit, rounded to 9 significant digits; a view
+rounds it to the places it shows.
+"""
+type Px {
+  m: Int!
+  x: Int!
+  text: String!
 }
 
 """
-One interval of trades: open, high, low, close as the (quote, base)
-of the trade that set each; `base`, `quote`: the volume.
+One interval of trades: open, high, low, close as the price reached
+by the trade that set each; `base`, `quote`: the volume.
 """
 type Candle {
   start: Int!
-  open: Ratio!
-  high: Ratio!
-  low: Ratio!
-  close: Ratio!
+  open: Px!
+  high: Px!
+  low: Px!
+  close: Px!
   base: UInt64!
   quote: UInt64!
 }
@@ -173,12 +179,13 @@ type Level {
   remaining: UInt64!
 }
 
-"A public trade."
+"A public trade. `px`: the price it reached."
 type Trade {
   seq: UInt64!
   side: String!
   base: UInt64!
   quote: UInt64!
+  px: Px!
   time: Int!
 }
 
@@ -197,6 +204,12 @@ type PoolPoint {
   sizeQuote: String!
   shareQuote: Ratio!
   shareBase: Ratio!
+}
+
+"Any exact price: quote atoms per base atom as a fraction."
+type Ratio {
+  quote: UInt64!
+  base: UInt64!
 }
 
 "STAGE 2: the borrowing rate of one token over one interval."

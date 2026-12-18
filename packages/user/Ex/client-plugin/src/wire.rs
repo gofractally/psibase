@@ -88,8 +88,15 @@ pub struct Traded {
     pub fee: u64,
     pub pool_base: u64,
     pub levels: u32,
+    pub px: PxW,
     pub time: u32,
     pub seq: u64,
+}
+/// List 14: a printed price, 5 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct PxW {
+    pub m: u32,
+    pub x: i8,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct OrderChanged {
@@ -139,7 +146,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
         }
         index::TRADED => {
             let e = psio::from_pssz::<Traded>(data).ok()?;
-            Ev::Traded { market: e.market, side: e.side, base: e.base, quote: e.quote, fee: e.fee, pool_base: e.pool_base, levels: e.levels, time: e.time, seq: e.seq }
+            Ev::Traded { market: e.market, side: e.side, base: e.base, quote: e.quote, fee: e.fee, pool_base: e.pool_base, levels: e.levels, px: (e.px.m, e.px.x), time: e.time, seq: e.seq }
         }
         index::ORDER_CHANGED => {
             let e = psio::from_pssz::<OrderChanged>(data).ok()?;
@@ -153,9 +160,9 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 
 // --------------------------------------------------------- the queries
 
-const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { quote base } prevClose { quote base } day { start open { quote base } high { quote base } low { quote base } close { quote base } base quote } bestBid { m x } bestAsk { m x }";
+const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str = "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
-const TRADE: &str = "seq side base quote fee time";
+const TRADE: &str = "seq side base quote fee px { m x } time";
 const ORDER: &str = "id market side kind price { m x } generation shares acc0 taken remaining claimable open";
 
 /// The list's subscription: the configuration and the first page of markets.
@@ -207,7 +214,7 @@ pub fn interval_name(seconds: u32) -> Option<&'static str> {
 pub fn candles_query(market: u32, interval: u32, before: Option<u32>) -> String {
     let before = before.map(|t| format!(", before: {t}")).unwrap_or_default();
     format!(
-        "query {{ public {{ indexBlock candles(market: {market}, interval: {}, last: 500{before}) {{ start open {{ quote base }} high {{ quote base }} low {{ quote base }} close {{ quote base }} base quote }} }} }}",
+        "query {{ public {{ indexBlock candles(market: {market}, interval: {}, last: 500{before}) {{ start open {{ m x }} high {{ m x }} low {{ m x }} close {{ m x }} base quote }} }} }}",
         interval_name(interval).unwrap_or("M1")
     )
 }
@@ -287,19 +294,6 @@ fn kind<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
 }
 
 #[derive(Deserialize, Clone, Copy)]
-struct JRatio {
-    #[serde(deserialize_with = "u64_any")]
-    quote: u64,
-    #[serde(deserialize_with = "u64_any")]
-    base: u64,
-}
-impl JRatio {
-    fn pair(self) -> (u64, u64) {
-        (self.quote, self.base)
-    }
-}
-
-#[derive(Deserialize, Clone, Copy)]
 struct JPrice {
     m: u16,
     x: i8,
@@ -325,13 +319,25 @@ struct JPool {
     shares: u64,
 }
 
+/// A printed price: two JSON numbers.
+#[derive(Deserialize, Clone, Copy)]
+struct JPx {
+    m: u32,
+    x: i8,
+}
+impl JPx {
+    fn pair(self) -> (u32, i8) {
+        (self.m, self.x)
+    }
+}
+
 #[derive(Deserialize)]
 struct JCandle {
     start: u32,
-    open: JRatio,
-    high: JRatio,
-    low: JRatio,
-    close: JRatio,
+    open: JPx,
+    high: JPx,
+    low: JPx,
+    close: JPx,
     #[serde(deserialize_with = "u64_any")]
     base: u64,
     #[serde(deserialize_with = "u64_any")]
@@ -354,8 +360,8 @@ struct JMarket {
     share_token: u32,
     side_pool_of: Option<u32>,
     pool: JPool,
-    last: Option<JRatio>,
-    prev_close: Option<JRatio>,
+    last: Option<JPx>,
+    prev_close: Option<JPx>,
     day: Option<JCandle>,
     best_bid: Option<JPrice>,
     best_ask: Option<JPrice>,
@@ -375,9 +381,9 @@ impl JMarket {
             t: self.pool.shares,
             fx: self.pool.fee_base,
             fy: self.pool.fee_quote,
-            last: self.last.map(JRatio::pair),
+            last: self.last.map(JPx::pair),
             last_seq: 0,
-            prev_close: self.prev_close.map(JRatio::pair),
+            prev_close: self.prev_close.map(JPx::pair),
             day: self.day.as_ref().map(JCandle::candle),
             best_bid: self.best_bid.map(JPrice::price),
             best_ask: self.best_ask.map(JPrice::price),
@@ -427,11 +433,12 @@ struct JTrade {
     quote: u64,
     #[serde(deserialize_with = "u64_any")]
     fee: u64,
+    px: JPx,
     time: u32,
 }
 impl JTrade {
     fn trade(&self) -> Trade {
-        Trade { seq: self.seq, side: self.side, base: self.base, quote: self.quote, fee: self.fee, time: self.time }
+        Trade { seq: self.seq, side: self.side, base: self.base, quote: self.quote, fee: self.fee, px: self.px.pair(), time: self.time }
     }
 }
 

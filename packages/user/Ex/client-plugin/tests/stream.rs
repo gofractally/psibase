@@ -24,8 +24,8 @@ impl Rng {
 
 const PEOPLE: [&str; 3] = ["alice", "bob", "carol"];
 const QUERIES: [&str; 4] = [
-    "{ markets { id pool { base quote shares } last { quote base } day { start base } prevClose { quote base } } stamp { block live } }",
-    "{ market(id: 1) { id pool { base quote } bestBid { m x } bestAsk { m x } last { quote base } } book(market: 1) { side price { m x } remaining } trades(market: 1) { seq side base quote time } }",
+    "{ markets { id pool { base quote shares } last { m x } day { start base } prevClose { m x } } stamp { block live } }",
+    "{ market(id: 1) { id pool { base quote } bestBid { m x } bestAsk { m x } last { m x } } book(market: 1) { side price { m x } remaining } trades(market: 1) { seq side base quote time } }",
     "{ orders { id market side price { m x } remaining claimable open } }",
     "{ balances { token { id } spot inOrders claimable } }",
 ];
@@ -262,37 +262,79 @@ fn the_trades_heard_while_the_list_waits_for_its_handover_are_counted_once() {
     assert_eq!(host.reads_taken().len(), 2, "the handover, once");
 }
 
-/// Contract list 12: a trade under the minimum order at its own price is
-/// on the tape and in the day's volume, and sets neither the last price
-/// nor the candle's. The model says what the last price is.
+/// Contract lists 13, 14: `last` and a candle's open, high, low and close
+/// are the price each trade REACHED (`px`), whatever its size; the amounts
+/// are the volume. What they must be is worked out here from the model's
+/// own events.
 #[test]
-fn a_trade_under_the_minimum_order_is_in_the_volume_and_sets_no_price() {
-    let (mut host, queries) = opened();
+fn the_last_price_and_the_days_candle_are_the_prices_the_trades_reached() {
+    let (mut host, _queries) = opened();
     host.block();
-    host.act("bob", take(1, 0, 5_000, 1_000, 1)).unwrap();
-    host.block();
-    let before = ex_client_plugin::held();
-    let (last, day) = (before.open[&1].market.last.unwrap(), before.open[&1].market.day.unwrap());
-    let model_last = host.chain.model.markets[&1].last.unwrap();
-    assert_eq!(last, (model_last.quote, model_last.base));
-    // One atom: the service takes it, and its rounded price is no price.
-    let out = host.act("bob", take(1, 0, 1, 1_000, 1)).unwrap();
-    let (base, quote) = out.events.iter().find_map(|e| match e {
-        ex_model::Event::Traded { base, quote, .. } => Some((*base, *quote)),
+    // Up, further up, down, and one atom (whose amounts would say another price altogether).
+    for (side, amount) in [(0u8, 5_000u64), (0, 90_000), (1, 200_000), (0, 1)] {
+        host.act("bob", take(1, side, amount, if side == 0 { 1_000 } else { 1 }, if side == 0 { 1 } else { 1_000 })).unwrap();
+        host.block();
+    }
+    let today = host.chain.time - host.chain.time % 86_400;
+    let trades: Vec<(ex_model::math::Px, u64, u64)> = host.chain.blocks.iter().flat_map(|b| b.events.iter()).filter_map(|e| match e {
+        ex_model::Event::Traded { market: 1, px, base, quote, time, .. } if *time >= today => Some((*px, *base, *quote)),
         _ => None,
-    }).expect("the dust trade is a trade");
-    assert!(!ex_model::math::trade_counts(base, quote, 4), "the stream needs a trade under the minimum: {base} for {quote}");
-    assert_ne!((quote as u128) * (last.1 as u128), (last.0 as u128) * (base as u128), "its own price is another");
-    let model_last = host.chain.model.markets[&1].last.unwrap();
-    assert_eq!((model_last.quote, model_last.base), last, "the model: the last price stays");
-    host.block();
+    }).collect();
+    assert_eq!(trades.len(), 5, "the load's trade and four more");
+    let pair = |p: ex_model::math::Px| (p.m, p.x);
+    let (first, last) = (trades[0].0, trades[4].0);
+    let (high, low) = (trades.iter().map(|t| t.0).max().unwrap(), trades.iter().map(|t| t.0).min().unwrap());
+    assert!(low < first && first < high && last != high && last != low, "the stream moves the price both ways: {trades:?}");
+    let (dust_px, dust_base, dust_quote) = trades[4];
+    assert_ne!(ex_model::math::Px::floor(dust_quote, dust_base), Some(dust_px), "the one-atom trade's amounts say another price");
     let held = ex_client_plugin::held();
     for (part, m) in [("the open market", &held.open[&1].market), ("the list", &held.base.as_ref().unwrap().markets[&1])] {
-        assert_eq!(m.last, Some(last), "{part}: last");
-        let now = m.day.unwrap();
-        assert_eq!((now.open, now.high, now.low, now.close), (day.open, day.high, day.low, day.close), "{part}: the candle's prices");
-        assert_eq!((now.base, now.quote), (day.base + base, day.quote + quote), "{part}: the volume");
+        assert_eq!(m.last, Some(pair(last)), "{part}: last");
+        let day = m.day.unwrap();
+        assert_eq!((day.open, day.high, day.low, day.close), (pair(first), pair(high), pair(low), pair(last)), "{part}: the candle's prices");
+        assert_eq!((day.base, day.quote), (trades.iter().map(|t| t.1).sum(), trades.iter().map(|t| t.2).sum()), "{part}: the volume");
     }
-    assert_eq!(held.open[&1].tape.values().next_back().map(|t| (t.base, t.quote)), Some((base, quote)), "on the tape");
-    let _ = queries;
+    assert_eq!(held.open[&1].tape.values().next_back().map(|t| (t.base, t.quote, t.px)), Some((dust_base, dust_quote, pair(dust_px))), "on the tape");
+}
+
+/// Contract list 13: an emptied generation says so and leaves the picture;
+/// the level's next generation has a number never used in the market; and
+/// the late event of the OLD generation (its last maker collecting after
+/// the level was offered again) does not land on the new one.
+#[test]
+fn a_late_event_of_an_old_generation_does_not_land_on_the_levels_new_one() {
+    let (mut host, _queries) = opened();
+    host.block();
+    let at = |held: &Picture| held.open[&1].sides[1].levels.values().next().copied();
+    // carol's ask is the level's first generation; bob buys it whole: the generation is closed, carol not yet paid.
+    let made = host.act("carol", limit(1, 1, 30_000, 260, 100)).unwrap();
+    let carols = made.events.iter().find_map(|e| if let ex_model::Event::OrderChanged { order, .. } = e { Some(*order) } else { None }).unwrap();
+    host.block();
+    let first = at(&ex_client_plugin::held()).expect("the level");
+    host.act("bob", take(1, 0, 2_000_000, 1_000, 1)).unwrap();
+    host.block();
+    assert_eq!(at(&ex_client_plugin::held()), None, "filled: the level left the picture");
+    // (The price comes back under the level's, so that an ask there rests again.)
+    host.act("bob", take(1, 1, 2_000_000, 1, 1_000)).unwrap();
+    host.block();
+    // alice offers at the same price: a new generation, with a number the market never used.
+    host.act("alice", limit(1, 1, 50_000, 260, 100)).unwrap();
+    host.block();
+    let second = at(&ex_client_plugin::held()).expect("the level again");
+    assert!(second.generation > first.generation, "{first:?} then {second:?}");
+    // carol collects: the old generation is swept and says R 0, S 0, closed.
+    let swept = host.act("carol", Action::Claim { order: carols }).unwrap();
+    let old = swept.events.iter().find_map(|e| match e {
+        ex_model::Event::LevelChanged { generation, r: 0, s: 0, open: false, .. } => Some(*generation),
+        _ => None,
+    });
+    assert_eq!(old, Some(first.generation), "the swept generation says so: {:?}", swept.events);
+    host.block();
+    let held = ex_client_plugin::held();
+    assert_eq!(at(&held), Some(second), "alice's level stands");
+    agrees(&held, &fresh(&host, held.chain_time())).unwrap();
+    // And alice's own order still follows its level.
+    let mine = held.mine.as_ref().unwrap().orders.values().next().unwrap().clone();
+    assert_eq!((mine.generation, mine.remaining, mine.open), (second.generation, 50_000, true));
+    assert_eq!(host.reads_taken().len(), 2, "the handover only");
 }

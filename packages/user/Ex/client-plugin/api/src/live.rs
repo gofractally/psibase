@@ -40,6 +40,18 @@ macro_rules! shape {
 // type or field for whoever reads this plugin's query schema.
 
 shape! {
+    /// A printed price, the price a trade reached: m * 2^x quote atoms
+    /// per base atom, 2^31 <= m < 2^32. `text`: the same as a decimal in
+    /// quote units per base unit, rounded to 9 significant digits; a view
+    /// rounds it to the places it shows.
+    pub struct Px {
+        pub m: u32,
+        pub x: i32,
+        pub text: String,
+    }
+}
+
+shape! {
     /// A price of the market's grid: m * 2^x quote atoms per base atom,
     /// 512 <= m <= 1023. Where an order rests.
     pub struct Price {
@@ -97,14 +109,14 @@ shape! {
 }
 
 shape! {
-    /// One interval of trades: open, high, low, close as the (quote, base)
-    /// of the trade that set each; `base`, `quote`: the volume.
+    /// One interval of trades: open, high, low, close as the price reached
+    /// by the trade that set each; `base`, `quote`: the volume.
     pub struct Candle {
         pub start: u32,
-        pub open: Ratio,
-        pub high: Ratio,
-        pub low: Ratio,
-        pub close: Ratio,
+        pub open: Px,
+        pub high: Px,
+        pub low: Px,
+        pub close: Px,
         pub base: u64,
         pub quote: u64,
     }
@@ -125,8 +137,8 @@ shape! {
         pub pool: Pool,
         pub best_bid: Option<Price>,
         pub best_ask: Option<Price>,
-        pub last: Option<Ratio>,
-        pub prev_close: Option<Ratio>,
+        pub last: Option<Px>,
+        pub prev_close: Option<Px>,
         pub day: Option<Candle>,
     }
 }
@@ -142,12 +154,13 @@ shape! {
 }
 
 shape! {
-    /// A public trade.
+    /// A public trade. `px`: the price it reached.
     pub struct Trade {
         pub seq: u64,
         pub side: String,
         pub base: u64,
         pub quote: u64,
+        pub px: Px,
         pub time: u32,
     }
 }

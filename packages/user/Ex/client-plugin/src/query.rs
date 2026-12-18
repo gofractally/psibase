@@ -6,7 +6,7 @@
 
 use crate::auto::{self, Expiry, StopRec};
 use crate::history::Reader;
-use crate::picture::{Candle as PCandle, MarketP, Open, Picture, Point, INTERVALS};
+use crate::picture::{Candle as PCandle, Px as PPx, MarketP, Open, Picture, Point, INTERVALS};
 use crate::preview;
 use ex_client_api::live::{self, *};
 use ex_model::math::{ASK, BID};
@@ -118,14 +118,6 @@ fn side_word(side: u8) -> String {
     if side == 0 { BUY } else { SELL }.to_string()
 }
 
-fn ratio(p: (u64, u64)) -> Ratio {
-    Ratio { quote: p.0, base: p.1 }
-}
-
-fn candle(c: &PCandle) -> Candle {
-    Candle { start: c.start, open: ratio(c.open), high: ratio(c.high), low: ratio(c.low), close: ratio(c.close), base: c.base, quote: c.quote }
-}
-
 fn point(p: &Point) -> PoolPoint {
     PoolPoint {
         start: p.start,
@@ -178,6 +170,20 @@ impl Root {
         }
     }
 
+    /// A printed price of market `m`, with its decimal text (the ONE place a
+    /// printed price is made text: `preview::px_text`).
+    fn px(&self, w: &World, m: &MarketP, p: PPx) -> Px {
+        let places = w.tokens.get(&m.quote).map(|meta| meta.precision);
+        if places.is_none() {
+            let _ = self.want(Want::Token(m.quote));
+        }
+        Px { m: p.0, x: p.1 as i32, text: places.map(|qp| preview::px_text(p, m.bp, qp as u8)).unwrap_or_default() }
+    }
+
+    fn candle(&self, w: &World, m: &MarketP, c: &PCandle) -> Candle {
+        Candle { start: c.start, open: self.px(w, m, c.open), high: self.px(w, m, c.high), low: self.px(w, m, c.low), close: self.px(w, m, c.close), base: c.base, quote: c.quote }
+    }
+
     fn market_of(&self, w: &World, m: &MarketP, open: Option<&Open>) -> Market {
         let best = |side: u8, loaded: Option<ModelPrice>| open.map_or(loaded, |o| o.best(side)).map(preview::live_price);
         Market {
@@ -190,9 +196,9 @@ impl Root {
             pool: Pool { base: m.x, quote: m.y, fee_base: m.fx, fee_quote: m.fy, shares: m.t },
             best_bid: best(BID, m.best_bid),
             best_ask: best(ASK, m.best_ask),
-            last: m.last.map(ratio),
-            prev_close: m.prev_close.map(ratio),
-            day: m.day.as_ref().map(candle),
+            last: m.last.map(|p| self.px(w, m, p)),
+            prev_close: m.prev_close.map(|p| self.px(w, m, p)),
+            day: m.day.as_ref().map(|c| self.candle(w, m, c)),
         }
     }
 
@@ -303,7 +309,7 @@ impl Root {
     fn trades(&self, market: u32, last: Option<u32>, before: Option<u64>) -> Result<Vec<Trade>, String> {
         let last = last.unwrap_or(100).min(100) as usize;
         let found = self.open(market, |w, open| {
-            let rows: Vec<Trade> = open.tape.range(..before.unwrap_or(u64::MAX)).rev().take(last).map(|(_, t)| Trade { seq: t.seq, side: side_word(t.side), base: t.base, quote: t.quote, time: t.time }).collect();
+            let rows: Vec<Trade> = open.tape.range(..before.unwrap_or(u64::MAX)).rev().take(last).map(|(_, t)| Trade { seq: t.seq, side: side_word(t.side), base: t.base, quote: t.quote, px: self.px(w, &open.market, t.px), time: t.time }).collect();
             let oldest = open.tape.keys().next().copied();
             (rows, oldest, w.reached.trades.contains(&market))
         })?;
@@ -326,7 +332,7 @@ impl Root {
         let last = last.unwrap_or(500).min(500) as usize;
         let found = self.open(market, |w, open| {
             open.candles.get(&interval).map(|series| {
-                let rows: Vec<Candle> = series.range(..before.unwrap_or(u32::MAX)).rev().take(last).map(|(_, c)| candle(c)).collect();
+                let rows: Vec<Candle> = series.range(..before.unwrap_or(u32::MAX)).rev().take(last).map(|(_, c)| self.candle(w, &open.market, c)).collect();
                 (rows, series.keys().next().copied(), w.reached.candles.contains(&(market, interval)))
             })
         })?;

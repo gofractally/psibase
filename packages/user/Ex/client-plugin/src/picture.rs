@@ -27,7 +27,7 @@ pub enum Ev {
     MarketCreated { market: u32, base: u32, quote: u32, fee_ppm: u32, share_token: u32, base_precision: u8, side_pool_of: u32 },
     PoolChanged { market: u32, x: u64, y: u64, t: u64, fx: u64, fy: u64, time: u32 },
     LevelChanged { market: u32, side: u8, m: u16, x: i8, generation: u32, r: u64, s: u128, acc: u128, open: bool },
-    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, time: u32, seq: u64 },
+    Traded { market: u32, side: u8, base: u64, quote: u64, fee: u64, pool_base: u64, levels: u32, px: Px, time: u32, seq: u64 },
     OrderChanged { account: String, order: u64, market: u32, side: u8, m: u16, x: i8, generation: u32, s: u128, acc0: u128, taken: u64, kind: u8, open: bool },
     BalanceChanged { account: String, token: u32, amount: u64 },
     ConfigChanged { max_levels: u32 },
@@ -40,52 +40,48 @@ pub const TAPE_KEPT: usize = 500;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;
 
+/// A printed price (lists 13, 14): `m * 2^x` quote atoms per base atom,
+/// `m`'s top bit set, so two prices compare by `x`, then `m`.
+pub type Px = (u32, i8);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Candle {
     pub start: u32,
-    /// (quote, base) of the trade that set each.
-    pub open: (u64, u64),
-    pub high: (u64, u64),
-    pub low: (u64, u64),
-    pub close: (u64, u64),
+    /// The price reached (`px`) of the trade that set each.
+    pub open: Px,
+    pub high: Px,
+    pub low: Px,
+    pub close: Px,
     pub base: u64,
     pub quote: u64,
 }
 
-/// `a` is a higher price than `b` (quote / base, by cross-multiplication).
-fn higher(a: (u64, u64), b: (u64, u64)) -> bool {
-    (a.0 as u128) * (b.1 as u128) > (b.0 as u128) * (a.1 as u128)
+/// `a` is a higher price than `b`.
+pub fn higher(a: Px, b: Px) -> bool {
+    (a.1, a.0) > (b.1, b.0)
 }
 
 impl Candle {
-    /// A candle opened by `t`. A trade that says no price (list 12) opens
-    /// it at the last price there is, for its volume; with none, no candle.
-    fn of(start: u32, t: &Trade, priced: bool, last: Option<(u64, u64)>) -> Option<Candle> {
-        let p = if priced { (t.quote, t.base) } else { last? };
-        Some(Candle { start, open: p, high: p, low: p, close: p, base: t.base, quote: t.quote })
+    fn of(start: u32, t: &Trade) -> Candle {
+        Candle { start, open: t.px, high: t.px, low: t.px, close: t.px, base: t.base, quote: t.quote }
     }
-    fn add(&mut self, t: &Trade, priced: bool) {
-        if priced {
-            let p = (t.quote, t.base);
-            if higher(p, self.high) {
-                self.high = p;
-            }
-            if higher(self.low, p) {
-                self.low = p;
-            }
-            self.close = p;
+    fn add(&mut self, t: &Trade) {
+        if higher(t.px, self.high) {
+            self.high = t.px;
         }
+        if higher(self.low, t.px) {
+            self.low = t.px;
+        }
+        self.close = t.px;
         self.base = self.base.saturating_add(t.base);
         self.quote = self.quote.saturating_add(t.quote);
     }
     /// `t` into the candle of its interval in `series`.
-    fn put(series: &mut BTreeMap<u32, Candle>, start: u32, t: &Trade, priced: bool, last: Option<(u64, u64)>) {
+    fn put(series: &mut BTreeMap<u32, Candle>, start: u32, t: &Trade) {
         match series.get_mut(&start) {
-            Some(candle) => candle.add(t, priced),
+            Some(candle) => candle.add(t),
             None => {
-                if let Some(candle) = Candle::of(start, t, priced, last) {
-                    series.insert(start, candle);
-                }
+                series.insert(start, Candle::of(start, t));
             }
         }
     }
@@ -98,6 +94,8 @@ pub struct Trade {
     pub base: u64,
     pub quote: u64,
     pub fee: u64,
+    /// The price reached.
+    pub px: Px,
     pub time: u32,
 }
 
@@ -130,10 +128,10 @@ pub struct MarketP {
     pub t: u64,
     pub fx: u64,
     pub fy: u64,
-    pub last: Option<(u64, u64)>,
+    pub last: Option<Px>,
     /// The seq of the trade `last` is of; 0: as the load said it.
     pub last_seq: u64,
-    pub prev_close: Option<(u64, u64)>,
+    pub prev_close: Option<Px>,
     pub day: Option<Candle>,
     /// The values of the load: live only through an open book.
     pub best_bid: Option<Price>,
@@ -176,27 +174,19 @@ impl MarketP {
         }
         self.roll(t.time);
         self.last_seq = t.seq;
-        // List 12: a trade under the minimum order at its own price is in
-        // the volume, and sets no price.
-        let priced = ex_model::math::trade_counts(t.base, t.quote, self.bp);
-        if priced {
-            self.last = Some((t.quote, t.base));
-        }
+        // Lists 13, 14: every trade says the price it reached; the amounts say none.
+        self.last = Some(t.px);
         let start = t.time - t.time % DAY;
         match &mut self.day {
-            Some(day) if day.start == start => day.add(t, priced),
-            _ => self.day = Candle::of(start, t, priced, self.last),
+            Some(day) if day.start == start => day.add(t),
+            _ => self.day = Some(Candle::of(start, t)),
         }
-    }
-
-    pub fn priced(&self, t: &Trade) -> bool {
-        ex_model::math::trade_counts(t.base, t.quote, self.bp)
     }
 }
 
 fn trade_of(e: &Ev) -> Option<(u32, Trade)> {
     match *e {
-        Ev::Traded { market, side, base, quote, fee, time, seq, .. } => Some((market, Trade { seq, side, base, quote, fee, time })),
+        Ev::Traded { market, side, base, quote, fee, px, time, seq, .. } => Some((market, Trade { seq, side, base, quote, fee, px, time })),
         _ => None,
     }
 }
@@ -462,10 +452,9 @@ impl Open {
         let fresh: Vec<Trade> = self.tape.range(self.folded + 1..).map(|(_, t)| *t).collect();
         for t in fresh {
             self.market.trade(&t);
-            let (priced, last) = (self.market.priced(&t), self.market.last);
             for (interval, series) in &mut self.candles {
                 let start = t.time - t.time % interval;
-                Candle::put(series, start, &t, priced, last);
+                Candle::put(series, start, &t);
                 keep(series);
             }
             for (interval, series) in &mut self.points {
@@ -508,8 +497,7 @@ impl Open {
         let mut series: BTreeMap<u32, Candle> = rows.into_iter().map(|c| (c.start, c)).collect();
         for t in self.tape.values().filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded) {
             let start = t.time - t.time % interval;
-            let last = series.range(..start).next_back().map(|(_, c)| c.close).or(self.market.last);
-            Candle::put(&mut series, start, t, self.market.priced(t), last);
+            Candle::put(&mut series, start, t);
         }
         keep(&mut series);
         self.candles.insert(interval, series);

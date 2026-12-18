@@ -1,0 +1,472 @@
+//! The exchange's view on a terminal, as text, key by key.
+//!
+//! WHAT THE VIEW SHOWS it is handed by the exchange's own plugin: the
+//! view's prepared queries are opened on the real plugin, which runs here
+//! over the plugin's played host (../client-plugin/tests/common: the mock
+//! exchange driven by the model, its index, the mock token service and
+//! wallet). So the bytes the view reads are the bytes the plugin writes,
+//! and every read of the node is counted. WHAT THE VIEW ASKS ITS PLUGIN TO
+//! DO goes to the plugin's own methods.
+
+#[path = "../../client-plugin/tests/common/mod.rs"]
+mod common;
+use common::*;
+use ex_cli_view::model::{self, lines, Ask, Model, Screen, Slot};
+use ex_client_plugin::api::state;
+
+struct Open {
+    host: Host,
+    model: Model,
+    /// The live queries open: which, its request, its number at the host.
+    watches: Vec<(Slot, Vec<u8>, u64)>,
+    /// Every query ever opened, by slot.
+    opened: Vec<Slot>,
+    /// How many intents the view asked of its plugin.
+    asked: usize,
+}
+
+impl Open {
+    /// alice's view over a chain with one market (1 000.0000 of token 1 against 200 000.00 of token 2: 200.00 each).
+    fn new() -> Open {
+        Open::over(Host::with_market(), "alice")
+    }
+
+    fn over(mut host: Host, user: &str) -> Open {
+        if host.user != user {
+            host.sign_in(user);
+        }
+        let mut open = Open { host, model: Model::default(), watches: Vec::new(), opened: Vec::new(), asked: 0 };
+        open.model.signed_in(user);
+        open.sync();
+        open
+    }
+
+    /// What the terminal does after every key and every answer: the queries
+    /// the screen needs are opened, the others withdrawn, the answers drawn.
+    fn sync(&mut self) {
+        for _ in 0..20 {
+            let wanted = self.model.wanted();
+            let mut moved = false;
+            let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.watches).into_iter().partition(|(slot, request, _)| wanted.iter().any(|(s, r)| s == slot && r == request));
+            self.watches = keep;
+            for (_, _, id) in gone {
+                self.host.unwatch(id);
+                moved = true;
+            }
+            for (slot, request) in wanted {
+                if !self.watches.iter().any(|(s, _, _)| *s == slot) {
+                    let id = self.host.watch(request.clone());
+                    self.watches.push((slot, request, id));
+                    self.opened.push(slot);
+                    moved = true;
+                }
+            }
+            for (slot, _, id) in self.watches.clone() {
+                for item in self.host.watched(id) {
+                    self.model.item(slot, Ok(item));
+                    moved = true;
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+        panic!("the view never came to rest");
+    }
+
+    /// EVERY ASK THERE IS: none of them reads. (A read among the asks does not build here.)
+    fn run(&mut self, asks: Vec<Ask>) {
+        for ask in asks {
+            self.asked += 1;
+            let receipt = match ask {
+                Ask::PlaceLimit(order) => self.host.intent("place_limit", psio::to_pssz(&(order,))),
+                Ask::Take { market, side, amount, worst_price, at_least } => self.host.intent("take", psio::to_pssz(&(market, side, amount, worst_price, at_least))),
+                Ask::Cancel(order) => self.host.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::Claim(order) => self.host.intent("claim", psio::to_pssz(&(order,))),
+                Ask::Deposit { token, amount } => self.host.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))),
+                Ask::Withdraw { token, amount } => self.host.intent("withdraw", psio::to_pssz(&(token, amount))),
+                Ask::EnterPool { market, base, quote, at_least } => self.host.intent("enter_pool", psio::to_pssz(&(market, base, quote, at_least))),
+                Ask::ExitPool { market, shares } => self.host.intent("exit_pool", psio::to_pssz(&(market, shares, 0u64, 0u64))),
+                Ask::Refresh => {
+                    self.host.view("refresh", psio::to_pssz(&())).unwrap();
+                    continue;
+                }
+                Ask::Leave => continue,
+            };
+            self.model.heard(Ok(receipt));
+        }
+    }
+
+    fn press(&mut self, key: &str) -> &mut Open {
+        let asks = self.model.press(key);
+        self.sync();
+        self.run(asks);
+        self.sync();
+        self
+    }
+
+    fn keys(&mut self, keys: &str) -> &mut Open {
+        for key in keys.split(' ') {
+            self.press(key);
+        }
+        self
+    }
+
+    fn typed(&mut self, text: &str) -> &mut Open {
+        for c in text.chars() {
+            self.press(&c.to_string());
+        }
+        self
+    }
+
+    /// The chain makes a block; the plugin hears its events; the view is handed what changed.
+    fn block(&mut self) -> &mut Open {
+        self.host.block();
+        self.sync();
+        self
+    }
+
+    fn text(&self) -> String {
+        lines(&self.model).join("\n")
+    }
+
+    fn line(&self, with: &str) -> String {
+        lines(&self.model).into_iter().find(|l| l.contains(with)).unwrap_or_else(|| panic!("no line says {with:?}:\n{}", self.text()))
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.host.applied.iter().flatten().map(|s| match s {
+            Step::Ex(method, _) => method.clone(),
+            Step::Pay { .. } => "pay".to_string(),
+        }).collect()
+    }
+}
+
+fn cells(line: &str) -> Vec<&str> {
+    line.split_whitespace().collect()
+}
+
+#[test]
+fn the_markets_and_one_market_with_its_book_its_tape_and_its_last_price_follow_the_chain_by_themselves() {
+    let mut open = Open::new();
+    let text = open.text();
+    assert!(text.starts_with("Exchange   [Markets]  Orders   Balances   History "), "{text}");
+    // The pool's price until there is a trade: 200 000.00 / 1 000.0000.
+    assert_eq!(cells(&open.line("issuer.#1/issuer.#2")), ["›", "issuer.#1/issuer.#2", "200.00", "—", "—"]);
+    open.press("Enter");
+    assert_eq!(open.model.screen, Screen::Market);
+    let text = open.text();
+    for words in ["Order book", "Sellers", "Buyers", "No orders", "Trades", "No trades yet", "b   Buy", "s   Sell", "p   Pool"] {
+        assert!(text.contains(words), "{words}\n{text}");
+    }
+    open.host.reads_taken();
+    // Others trade; the person presses nothing.
+    open.host.act("bob", limit(1, 1, 5_0000, 210, 100)).unwrap();
+    open.host.act("bob", limit(1, 0, 3_0000, 190, 100)).unwrap();
+    open.host.act("carol", take(1, 0, 1_0000, 300, 100)).unwrap();
+    open.block();
+    open.block();
+    let text = open.text();
+    assert!(!text.contains("No orders") && !text.contains("No trades yet"), "{text}");
+    let market = &open.host.chain.model.markets[&1];
+    let last = market.last.unwrap();
+    // The price reached, m * 2^x atoms per atom, in units (four places against two) rounded to two places.
+    let hundredths = ((((last.m as u128) * 20_000) >> (-(last.x as i32)) as u32) + 1) / 2;
+    let shown = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    assert!(hundredths > 200_00 && hundredths < 201_00, "the buy moved the price up a little: {shown}");
+    assert!(open.line("Price ").starts_with(&format!("  Price {shown} issuer.#2")), "{text}");
+    // The seller's level: 5 of the base; the buyer's: 3 * 190.00 of the quote.
+    let sellers = lines(&open.model).iter().position(|l| l.trim() == "Sellers").unwrap();
+    assert_eq!(cells(&lines(&open.model)[sellers + 1])[1..], ["5", "issuer.#1"]);
+    let buyers = lines(&open.model).iter().position(|l| l.trim() == "Buyers").unwrap();
+    // (Its price is the grid's at or under 1.9, so a little under 570.00: the model's own figure.)
+    let bid = open.host.chain.model.levels.iter().find(|((_, side, _), _)| *side == 0).and_then(|(_, level)| level.gens.values().next()).unwrap().r;
+    assert!(bid > 569_00 && bid < 570_00);
+    assert_eq!(cells(&lines(&open.model)[buyers + 1])[1..], [&model::amount(bid, 2, 4)[..], "issuer.#2"]);
+    let trade = cells(&open.line("  Buy ")).into_iter().map(String::from).collect::<Vec<_>>();
+    assert_eq!(trade[1], "Buy");
+    assert_eq!(trade[3], "1");
+    // The list row too, back on the first screen: the day's volume is the model's.
+    open.press("Esc");
+    assert_eq!(cells(&open.line("issuer.#1/issuer.#2"))[2..], [&shown[..], "—", "1", "issuer.#1"]);
+    // All of it by the plugin's events: but for the load's two handover reads, the node was not read.
+    let reads = open.host.reads_taken();
+    assert!(reads.len() <= 2 && reads.iter().all(|r| r.contains("tradesAfter") || r.contains("markets(first")), "{reads:?}");
+}
+
+#[test]
+fn a_limit_order_at_any_price_says_where_it_rests_and_is_sent_only_on_enter() {
+    let mut open = Open::new();
+    open.keys("Enter b");
+    assert_eq!(open.model.screen, Screen::Order);
+    assert!(open.text().contains("Buy issuer.#1   [Limit]  Market    Standard"), "{}", open.text());
+    // What is typed is made a number as it is typed.
+    open.typed("0x1,.5.0");
+    assert_eq!(open.model.order.amount, "1.50");
+    open.press("Tab").typed("19.123456");
+    // Any price: it rests at the grid price at or under it, and the plugin says which.
+    let rests = open.line("Rests at");
+    let grid = cells(&rests)[2].parse::<f64>().unwrap();
+    assert!(grid <= 19.123456 && grid > 19.10 && grid != 19.123456, "{rests}");
+    assert!(open.line("Available").contains("10,000,000 issuer.#2"));
+    // 1.5 at the grid price it rests at, rounded up to the quote's atom: what the model then holds for it.
+    let pays = open.line("You pay");
+    assert!(open.sent().is_empty(), "typing sends nothing");
+    open.press("Enter");
+    assert_eq!(open.sent(), ["placeLimit"]);
+    assert_eq!(open.model.message, "Order placed");
+    // The order is in no list of the view before the chain says so.
+    open.press("Esc").press("Esc").press("2");
+    assert!(open.model.orders.is_empty() && open.text().contains("No open orders"), "{}", open.text());
+    open.block();
+    let row = open.line("issuer.#1/issuer.#2");
+    assert_eq!(cells(&row)[..3], ["›", "issuer.#1/issuer.#2", "Buy"]);
+    assert!((cells(&row)[3].parse::<f64>().unwrap() - grid).abs() < 0.005 && row.ends_with("—"), "{row}");
+    let order = open.host.chain.model.orders.values().next().unwrap();
+    assert_eq!((order.owner.as_str(), order.side), ("alice", 0));
+    let held = open.host.chain.model.levels.values().next().unwrap().gens.values().next().unwrap().r;
+    assert_eq!(cells(&pays)[2..], [&model::amount(held, 2, 2)[..], "issuer.#2"], "the total said before sending is what was placed");
+}
+
+#[test]
+fn what_the_preview_refuses_is_said_in_the_pages_words_and_not_sent() {
+    let mut open = Open::new();
+    open.keys("Enter s Enter");
+    assert_eq!(open.model.message, "Enter an amount");
+    open.typed("2").press("Enter");
+    assert_eq!(open.model.message, "Enter a price");
+    // A sell under the pool's price would trade now: post only refuses it.
+    open.press("k").press("Tab").typed("5");
+    assert!(open.text().contains("This price would trade now"), "{}", open.text());
+    open.press("Enter");
+    assert_eq!(open.model.message, "This price would trade now");
+    assert_eq!(open.asked, 0, "what the preview refuses is not asked of the plugin at all");
+    // A market order asks for a worst price, and takes on Enter.
+    open.keys("Esc s t").typed("2").press("Enter");
+    assert_eq!(open.model.message, "Enter a worst price");
+    open.press("Tab").typed("15");
+    assert!(open.line("You get").contains("≈ "), "{}", open.text());
+    open.press("Enter");
+    assert_eq!(open.sent(), ["take"]);
+    assert_eq!(open.model.message, "Order placed");
+}
+
+#[test]
+fn an_open_order_is_cancelled_and_what_it_earned_is_collected_from_the_orders_tab() {
+    let mut open = Open::new();
+    open.host.intent("place_limit", psio::to_pssz(&(api::OrderInput { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 4_0000, limit: api::RatioInput { quote: 205, base: 100 }, kind: "STANDARD".into(), expires: None, auto: false },)));
+    open.block().press("2");
+    let row = open.line("Sell");
+    assert!(row.contains("4 issuer.#1") && row.contains("0 issuer.#2"), "{row}");
+    assert!(!open.text().contains("Collect"), "nothing to collect yet");
+    // Bob buys through it: what is left and what is to collect follow, with no key pressed.
+    open.host.act("bob", take(1, 0, 20_0000, 1_000, 1)).unwrap();
+    open.block();
+    let order = open.model.orders[0].clone();
+    assert!(order.claimable > 0 && order.remaining < 4_0000, "{order:?}");
+    assert!(open.text().contains("l   Collect"));
+    open.press("l");
+    assert_eq!((open.sent(), open.model.message.as_str()), (vec!["placeLimit".to_string(), "claim".to_string()], "Collected"));
+    open.block();
+    if !open.model.orders.is_empty() {
+        open.press("c");
+        assert_eq!(open.model.message, "Order cancelled");
+        open.block();
+    }
+    assert!(open.text().contains("No open orders"), "{}", open.text());
+}
+
+#[test]
+fn an_order_past_its_time_asks_and_enter_cancels_it() {
+    let mut open = Open::new();
+    open.host.intent("place_limit", psio::to_pssz(&(api::OrderInput { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 4_0000, limit: api::RatioInput { quote: 2_600, base: 100 }, kind: "STANDARD".into(), expires: Some(open.host.chain.time + 60), auto: true },)));
+    open.block().press("2");
+    assert!(open.line("Sell").contains("cancels at "), "{}", open.text());
+    open.host.wait(61_000);
+    open.sync();
+    // This build sends nothing by itself: the view asks.
+    assert!(open.line("Sell").ends_with("Expired: cancel?"), "{}", open.text());
+    assert_eq!(open.sent(), ["placeLimit"]);
+    assert!(open.text().contains("Enter   Cancel"));
+    open.press("Enter");
+    assert_eq!(open.sent(), ["placeLimit", "cancel"]);
+    open.block();
+    assert!(open.text().contains("No open orders"));
+}
+
+#[test]
+fn balances_deposit_through_the_wallet_and_withdraw() {
+    let mut open = Open::new();
+    open.press("3");
+    let row = open.line("issuer.#1 ");
+    assert_eq!(cells(&row), ["›", "issuer.#1", "100,000", "0", "0", "50,000"]);
+    open.press("d");
+    assert!(open.text().contains("Deposit issuer.#1") && open.line("In wallet").contains("50,000 issuer.#1"), "{}", open.text());
+    open.press("Enter");
+    assert_eq!(open.model.message, "Enter an amount");
+    open.typed("60000").press("Enter");
+    assert_eq!(open.model.message, "Not enough balance");
+    assert_eq!(open.asked, 0, "more than the wallet holds is not asked for");
+    // The wallet must ask the person first: its view is offered, nothing is sent.
+    open.host.wallet.approve = false;
+    open.keys("Backspace Backspace Backspace Backspace Backspace").typed("12.5").press("Enter");
+    assert!(open.text().contains("Open wallet"), "{}", open.text());
+    assert!(open.sent().is_empty());
+    open.host.wallet.approve = true;
+    open.press("Enter");
+    assert_eq!(open.sent(), ["open", "pay", "report"]);
+    assert_eq!((open.model.screen, open.model.message.as_str()), (Screen::Balances, "Deposited"));
+    assert_eq!(cells(&open.line("issuer.#1 "))[2], "100,000", "not before the chain says so");
+    open.block();
+    assert_eq!(cells(&open.line("issuer.#1 "))[2], "100,012.5");
+    open.press("w").typed("0.5").press("Enter");
+    assert_eq!(open.model.message, "Withdrawn");
+    open.block();
+    assert_eq!(cells(&open.line("issuer.#1 "))[2], "100,012");
+    // History says both, newest first.
+    open.host.block_after(2);
+    open.press("4");
+    let said: Vec<String> = lines(&open.model).iter().filter(|l| l.contains("issuer.#1")).map(|l| cells(l)[2..].join(" ")).collect();
+    assert_eq!(said, ["Withdraw −0.5 issuer.#1", "Deposit +12.5 issuer.#1"], "{}", open.text());
+}
+
+#[test]
+fn the_pool_is_entered_with_the_shares_the_preview_says_and_left_by_shares() {
+    let mut open = Open::new();
+    open.keys("Enter p");
+    assert_eq!(open.model.screen, Screen::Pool);
+    assert!(open.line("Pool size").contains("1,000 issuer.#1 + 200,000 issuer.#2"), "{}", open.text());
+    assert_eq!(cells(&open.line("Your shares")), ["Your", "shares", "0"]);
+    open.press("e").typed("10").press("Tab").typed("2000");
+    let preview = open.model.pool.entered.clone().expect("the plugin's preview");
+    assert!(preview.shares > 0 && open.line("Shares").contains(&preview.shares.to_string().chars().rev().take(3).collect::<String>().chars().rev().collect::<String>()));
+    open.press("Enter");
+    assert_eq!((open.sent(), open.model.message.as_str()), (vec!["enterPool".to_string()], "Entered"));
+    // Sent with the preview's shares as the least to take: fewer is refused by the service, never taken.
+    let sent = open.host.applied.iter().flatten().find_map(|s| if let Step::Ex(method, data) = s { model_action(method, data).ok() } else { None }).unwrap();
+    assert!(matches!(sent, Action::EnterPool { at_least, .. } if at_least == preview.shares), "{sent:?}");
+    open.block();
+    let held = open.host.chain.model.ledger.balance(&Address::spot("alice"), open.host.chain.model.markets[&1].share_token);
+    assert_eq!(held, preview.shares, "what the preview said is what the service gave");
+    assert!(open.text().contains("Your part"), "{}", open.text());
+    // Leaving: more than is held is refused here; what is held leaves.
+    open.press("x").typed(&(held + 1).to_string()).press("Enter");
+    assert_eq!(open.model.message, "More than your shares");
+    open.press("Backspace").press("Backspace").press("Enter");
+    assert_eq!(open.sent(), ["enterPool", "exitPool"]);
+    open.block();
+    let left = open.host.chain.model.ledger.balance(&Address::spot("alice"), open.host.chain.model.markets[&1].share_token);
+    assert_eq!(left, held - (held + 1) / 100);
+}
+
+#[test]
+fn nobody_signed_in_sees_the_markets_and_nothing_of_a_person() {
+    let mut open = Open::over(Host::with_market(), "");
+    assert!(open.text().contains("issuer.#1/issuer.#2"));
+    assert!(!open.opened.contains(&Slot::Mine), "no query of a person is opened");
+    for tab in ["2", "3", "4"] {
+        assert!(open.press(tab).text().ends_with("  Sign in"), "{}", open.text());
+    }
+    assert!(!open.opened.contains(&Slot::History));
+    open.keys("1 Enter b").typed("1").press("Tab").typed("19").press("Enter");
+    assert_eq!(open.model.message, "Sign in");
+    assert!(open.sent().is_empty());
+    assert!(open.line("Available").ends_with("—"));
+}
+
+#[test]
+fn a_view_that_is_not_live_says_so_and_reads_again_only_when_the_person_says() {
+    let mut host = Host::with_market();
+    host.follows = false;
+    let mut open = Open::over(host, "alice");
+    open.press("Enter");
+    assert!(open.text().contains("Not live   r   Refresh"), "{}", open.text());
+    open.host.reads_taken();
+    open.host.subscribed_taken();
+    open.host.act("bob", take(1, 0, 5_0000, 3_000, 100)).unwrap();
+    open.block();
+    open.host.wait(600_000);
+    open.sync();
+    assert!(open.text().contains("No trades yet"), "nothing arrives by itself");
+    assert!(open.host.reads_taken().is_empty() && open.host.subscribed_taken().is_empty(), "and nothing is read for it");
+    open.press("r");
+    assert!(!open.text().contains("No trades yet"), "{}", open.text());
+    assert!(open.text().contains("Not live"));
+    // The node has a place again: the words go.
+    open.host.place();
+    open.sync();
+    assert!(!open.text().contains("Not live"), "{}", open.text());
+}
+
+#[test]
+fn a_screen_opens_only_the_queries_it_shows_and_withdraws_them_when_left() {
+    let mut open = Open::new();
+    let slots = |open: &Open| open.watches.iter().map(|w| w.0).collect::<Vec<_>>();
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine]);
+    open.press("Enter");
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine, Slot::Market]);
+    open.press("b").typed("1");
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine, Slot::Market], "no price yet: no preview is asked for");
+    open.press("Tab").typed("19");
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine, Slot::Market, Slot::Price, Slot::Quote]);
+    open.keys("Esc Esc 4");
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine, Slot::History]);
+    assert!(open.text().ends_with("  No history yet"), "{}", open.text());
+    open.press("1");
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine]);
+    // A screen shown again is what the plugin holds: opening it reads nothing of the node again.
+    open.host.reads_taken();
+    open.keys("Enter Esc Enter");
+    assert!(open.host.reads_taken().is_empty());
+}
+
+#[test]
+fn the_words_are_the_pages() {
+    assert_eq!([model::amount(1, 4, 4), model::amount(12_345_678, 4, 2), model::amount(1_000_0000, 4, 4)], ["0.0001", "1,234.56", "1,000"]);
+    assert_eq!([model::fixed(1234.5, 2), model::fixed(0.000123, 5)], ["1,234.50", "0.00012"]);
+    // A printed price is rounded to the places shown, never cut.
+    assert_eq!([model::places("1234.56789", 3), model::places("20", 3), model::places("0.5", 0), model::places("999.995", 2), model::places("1.0449", 2)], ["1,234.568", "20.000", "1", "1,000.00", "1.04"]);
+    assert_eq!([model::clean("0012.3.4x", 2), model::clean(".5", 4), model::clean("7.123", 0)], ["12.34", "0.5", "7123"]);
+    assert_eq!(model::atoms("12.5", 4), 125_000);
+    assert_eq!([model::clock(1_800_000_000 + 3_661), model::short_stamp(1_781_000_000)], ["09:01:01", "06-09 10:13"]);
+    // What both views say in the same words: read from the page's source.
+    let source = |name: &str| std::fs::read_to_string(format!("{}/../ui/src/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let page = ["view.ts", "app.tsx", "components/account.tsx", "components/dialogs.tsx", "components/form.tsx", "components/market.tsx", "components/charts.tsx"].map(source).join("\n");
+    // The terminal's screens, walked.
+    let mut open = Open::new();
+    let mut said = open.text();
+    open.host.intent("place_limit", psio::to_pssz(&(api::OrderInput { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 4_0000, limit: api::RatioInput { quote: 205, base: 100 }, kind: "STANDARD".into(), expires: Some(open.host.chain.time + 60), auto: false },)));
+    open.host.act("bob", take(1, 0, 20_0000, 1_000, 1)).unwrap();
+    open.block();
+    for keys in ["Enter", "b", "1", "Tab", "1 9", "Enter", "k", "t", "1 Tab 9 9 9", "Esc", "p", "e", "5", "Esc", "x", "Esc Esc Esc", "2", "3", "d", "Enter", "Esc", "w", "Esc", "4"] {
+        said += "\n";
+        said += &open.keys(keys).text();
+    }
+    open.host.wait(61_000);
+    open.sync();
+    said += &open.press("2").text();
+    for words in [
+        "Order book", "Sellers", "Buyers", "Trades", "Price", "Amount", "Volume", "High", "Low", "Buy", "Sell", "Pool", "Limit", "Market", "Standard", "Post only", "Rests at", "Available", "You pay", "Fee",
+        "Order placed", "Enter pool", "Exit pool", "Pool size", "Your shares", "Shares", "Side", "Amount left", "To collect", "Expires", "Expired: cancel?", "Cancel", "Collect", "Token", "In orders",
+        "In wallet", "Deposit", "Withdraw", "Enter an amount", "Time", "What",
+    ] {
+        assert!(page.contains(words), "the page does not say: {words}");
+        assert!(said.contains(words), "the terminal does not say: {words}\n{said}");
+    }
+    // (Said only with shares held or after an action: the tests above walk there.)
+    for words in ["Your part", "You get", "You receive", "Returned", "Collected", "Order cancelled", "Not live", "Refresh", "Open wallet", "No open orders", "No history yet", "No trades yet", "No orders", "Enter a worst price", "Sign in"] {
+        assert!(page.contains(words), "the page does not say: {words}");
+    }
+    // Words of refusal and of history kinds: the page's own tables, entry for entry.
+    for refused in ["no order", "would cross", "insufficient funds", "order too small", "filled too little", "nothing done", "too many orders", "insufficient shares", "pool too small"] {
+        assert!(page.contains(&format!("\"{refused}\": \"{}\"", model::words(refused))), "the page's words for: {refused}");
+    }
+    for what in ["DEPOSIT", "WITHDRAW", "PLACE", "PAY", "FEE", "CLAIM", "CANCEL", "ENTER", "EXIT", "OTHER"] {
+        assert!(page.contains(&format!("{what}: \"{}\"", model::what_word(what))), "the page's word for: {what}");
+    }
+    // No word of how it is made is on any screen.
+    for inside in ["pssz", "pql", "plugin", "query", "subscription", "atoms", "seq", "block", "event", "generation"] {
+        assert!(!said.to_lowercase().contains(inside), "the terminal says: {inside}\n{said}");
+    }
+    let _ = state::APPLIED;
+}

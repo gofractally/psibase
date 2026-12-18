@@ -571,6 +571,22 @@ impl Host {
     }
 
     /// The answers a live query was given since last asked, as (stamp block, pending, GraphQL response).
+    /// A view's own prepared request, opened as a live query: its number.
+    pub fn watch(&mut self, request: Vec<u8>) -> u64 {
+        self.send("ex", VIEW, "live", psio::to_pssz(&(request,)))
+    }
+
+    /// The answers a watch got since last asked.
+    pub fn watched(&mut self, watch: u64) -> Vec<Live> {
+        self.serve(None);
+        self.items.remove(&watch).unwrap_or_default()
+    }
+
+    pub fn unwatch(&mut self, watch: u64) {
+        rt::deliver(Envelope { instance: rt::instance(), from: HOST.to_string(), method: CANCEL.to_string(), body: psio::to_pssz(&watch), ..Envelope::default() }, plugin);
+        self.serve(None);
+    }
+
     pub fn answers(&mut self, query: &Query) -> Vec<(u32, bool, serde_json::Value)> {
         self.serve(None);
         self.items.remove(&query.request).unwrap_or_default().iter().map(|item| (item.block, item.pending, query.prepared.read(&item.answer))).collect()

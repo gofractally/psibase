@@ -55,10 +55,12 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             model.levels.insert((m.id, side, *rank), Level { next_g: gen.generation + 1, gens: [(gen.generation, held)].into_iter().collect() });
         }
     }
+    // (List 13: a market's next generation has a number none of its generations has.)
+    let next_g = open.sides.iter().flat_map(|s| s.levels.values()).map(|g| g.generation + 1).max().unwrap_or(0);
     model.ledger = ledger;
     model.max_levels = open.max_levels;
     model.next_market = m.id + 1;
-    model.markets.insert(m.id, Market { base: m.base, quote: m.quote, bp: m.bp, fee_ppm: m.fee_ppm, share_token: m.share_token, x: m.x, y: m.y, fx: m.fx, fy: m.fy, t: m.t, unclaimed: [0, 0], last: None });
+    model.markets.insert(m.id, Market { base: m.base, quote: m.quote, bp: m.bp, fee_ppm: m.fee_ppm, share_token: m.share_token, x: m.x, y: m.y, fx: m.fx, fy: m.fy, t: m.t, unclaimed: [0, 0], last: None, next_g });
     model
 }
 
@@ -240,6 +242,57 @@ pub fn shown(p: Price, base_precision: u8, quote_precision: u8) -> String {
     let (whole, part) = (digits / unit, digits % unit);
     let text = format!("{whole}.{part:0width$}", width = places as usize);
     text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A PRINTED price (lists 13, 14) as decimal text in quote units per base
+/// unit, ROUNDED to 9 significant digits (never cut: a pool's price is taken
+/// down to its `Px`, and a decimal that is no binary fraction lies a hair
+/// under itself, so 100.25 and 1.05 would otherwise read 100.2499… and
+/// 1.0499…), with no trailing zeros. The ONE place a printed price is made
+/// text; a view rounds this text to the places it shows.
+pub fn px_text(p: (u32, i8), base_precision: u8, quote_precision: u8) -> String {
+    use ex_model::wide::{w, W};
+    const DIGITS: i32 = 9;
+    if p.0 == 0 {
+        return "0".into();
+    }
+    fn pow10(e: u32) -> W {
+        (0..e / 19).fold(w(10u128.pow(e % 19)), |acc, _| acc.mul(w(10u128.pow(19))))
+    }
+    // value = m * 2^x * 10^(bp - qp); `k`: the decimal places that leave 9 digits.
+    let ten = base_precision as i32 - quote_precision as i32;
+    let rounded = |k: i32| -> Option<u128> {
+        let e = k + ten;
+        let (mut num, mut den) = (w(p.0 as u128).mul(pow10(e.max(0) as u32)), pow10((-e).max(0) as u32));
+        if p.1 >= 0 { num = num.shl(p.1 as u32) } else { den = den.shl(-(p.1 as i32) as u32) }
+        // Half up.
+        num.shl(1).add(den).div_floor(den.shl(1)).to_u128()
+    };
+    // log10(value) is about (31 + x) * 0.30103 + ten; one step either way settles it.
+    let mut k = DIGITS - 1 - (((31 + p.1 as i32) * 30_103).div_euclid(100_000) + ten);
+    let mut digits = 0u128;
+    for _ in 0..4 {
+        match rounded(k) {
+            Some(d) if d >= 10u128.pow(DIGITS as u32) => k -= 1,
+            Some(d) if d < 10u128.pow(DIGITS as u32 - 1) => k += 1,
+            Some(d) => {
+                digits = d;
+                break;
+            }
+            None => k -= 1,
+        }
+    }
+    if digits == 0 {
+        // (The rounding itself carried to ten digits: one place fewer is exact.)
+        k -= 1;
+        digits = rounded(k).unwrap_or(0);
+    }
+    if k <= 0 {
+        return format!("{digits}{}", "0".repeat((-k) as usize));
+    }
+    let text = format!("{digits:0>width$}", width = k as usize + 1);
+    let (whole, part) = text.split_at(text.len() - k as usize);
+    format!("{whole}.{part}").trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// The depth chart's steps: the levels held, best first, with the running

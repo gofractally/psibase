@@ -7,7 +7,7 @@
 use crate::gql::{self, Arg, Field};
 use crate::tokens::MockTokens;
 use event_wire::Audience;
-use ex_model::math::{min_base, trade_counts, ASK, BID};
+use ex_model::math::{min_base, Px, ASK, BID};
 use ex_model::{Action, Address, Event, Ledger, Model, Outcome, Price};
 use psibase::AccountNumber;
 use psio::PsszPack;
@@ -65,8 +65,15 @@ struct Traded {
     fee: u64,
     pool_base: u64,
     levels: u32,
+    px: PxW,
     time: u32,
     seq: u64,
+}
+/// List 14: a printed price, 5 bytes.
+#[derive(PsszPack)]
+struct PxW {
+    m: u32,
+    x: i8,
 }
 #[derive(PsszPack)]
 struct OrderChanged {
@@ -108,8 +115,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
         Event::LevelChanged { market, side, m, x, generation, r, s, acc, open } => {
             (2, None, psio::to_pssz(&LevelChanged { market: *market, side: *side, m: *m, x: *x, generation: *generation, r: *r, s: *s, acc: *acc, open: *open }))
         }
-        Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => {
-            (3, None, psio::to_pssz(&Traded { market: *market, side: *side, base: *base, quote: *quote, fee: *fee, pool_base: *pool_base, levels: *levels, time: *time, seq: *seq }))
+        Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => {
+            (3, None, psio::to_pssz(&Traded { market: *market, side: *side, base: *base, quote: *quote, fee: *fee, pool_base: *pool_base, levels: *levels, px: PxW { m: px.m, x: px.x }, time: *time, seq: *seq }))
         }
         Event::OrderChanged { account: of, order, market, side, m, x, generation, s, acc0, taken, kind, open } => (
             4,
@@ -150,16 +157,17 @@ pub struct TradeRow {
     pub fee: u64,
     pub pool_base: u64,
     pub levels: u32,
+    pub px: Px,
     pub time: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CandleRow {
     pub start: u32,
-    pub open: (u64, u64),
-    pub high: (u64, u64),
-    pub low: (u64, u64),
-    pub close: (u64, u64),
+    pub open: Px,
+    pub high: Px,
+    pub low: Px,
+    pub close: Px,
     pub base: u64,
     pub quote: u64,
     pub trades: u32,
@@ -175,10 +183,6 @@ pub struct PointRow {
     pub fee_quote: u64,
 }
 
-fn higher(a: (u64, u64), b: (u64, u64)) -> bool {
-    (a.0 as u128) * (b.1 as u128) > (b.0 as u128) * (a.1 as u128)
-}
-
 /// What `ex+2` keeps of one market.
 #[derive(Debug, Clone, Default)]
 pub struct MarketIndex {
@@ -187,37 +191,26 @@ pub struct MarketIndex {
     pub points: BTreeMap<u32, BTreeMap<u32, PointRow>>,
     /// Trades that left the ring.
     pub dropped: u64,
-    /// The price of the newest trade that says one (list 12).
-    pub last: Option<(u64, u64)>,
+    /// The price the newest trade reached (list 13).
+    pub last: Option<Px>,
 }
 
 impl MarketIndex {
-    /// `priced`: not under the minimum order at its own price (list 12).
-    fn trade(&mut self, t: TradeRow, priced: bool) {
+    fn trade(&mut self, t: TradeRow) {
         self.tape.push_back(t);
         while self.tape.len() > TAPE_KEPT {
             self.tape.pop_front();
             self.dropped += 1;
         }
-        if priced {
-            self.last = Some((t.quote, t.base));
-        }
+        self.last = Some(t.px);
+        let p = t.px;
         for (_, interval) in INTERVALS {
             let start = t.time - t.time % interval;
             let series = self.candles.entry(interval).or_default();
-            // A trade that says no price opens a candle at the last price
-            // there is; with none, its volume is in no candle.
-            let Some(p) = (if priced { Some((t.quote, t.base)) } else { self.last }) else { continue };
             let c = series.entry(start).or_insert(CandleRow { start, open: p, high: p, low: p, close: p, base: 0, quote: 0, trades: 0 });
-            if priced {
-                if higher(p, c.high) {
-                    c.high = p;
-                }
-                if higher(c.low, p) {
-                    c.low = p;
-                }
-                c.close = p;
-            }
+            c.high = c.high.max(p);
+            c.low = c.low.min(p);
+            c.close = p;
             c.base += t.base;
             c.quote += t.quote;
             c.trades += 1;
@@ -345,9 +338,8 @@ impl MockEx {
         for b in self.blocks.iter().filter(|b| b.number > from && b.number <= block) {
             for e in &b.events {
                 match *e {
-                    Event::Traded { market, side, base, quote, fee, pool_base, levels, time, seq } => {
-                        let priced = self.model.markets.get(&market).is_some_and(|m| trade_counts(base, quote, m.bp));
-                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, pool_base, levels, time }, priced);
+                    Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => {
+                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, pool_base, levels, px, time });
                     }
                     Event::PoolChanged { market, x, y, t, fx, fy, time } => self.index.entry(market).or_default().pool(time, x, y, t, fx, fy),
                     _ => {}
@@ -433,8 +425,8 @@ impl MockEx {
                 "base": m.x, "quote": m.y, "feeBase": m.fx, "feeQuote": m.fy, "shares": m.t,
                 "perShareBase": ratio((m.x + m.fx, m.t)), "perShareQuote": ratio((m.y + m.fy, m.t)),
             },
-            "last": kept.and_then(|k| k.last).map(ratio),
-            "prevClose": days.and_then(|d| d.range(..today).next_back()).map(|(_, c)| ratio(c.close)),
+            "last": kept.and_then(|k| k.last).map(px),
+            "prevClose": days.and_then(|d| d.range(..today).next_back()).map(|(_, c)| px(c.close)),
             "day": days.and_then(|d| d.get(&today)).map(candle),
             "bestBid": best(BID).map(price),
             "bestAsk": best(ASK).map(price),
@@ -597,9 +589,14 @@ impl MockEx {
 }
 
 fn trade(t: &TradeRow) -> Value {
-    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "fee": t.fee, "poolBase": t.pool_base, "levels": t.levels, "time": t.time })
+    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "fee": t.fee, "poolBase": t.pool_base, "levels": t.levels, "px": px(t.px), "time": t.time })
+}
+
+/// A printed price: two JSON numbers.
+fn px(p: Px) -> Value {
+    json!({ "m": p.m, "x": p.x })
 }
 
 fn candle(c: &CandleRow) -> Value {
-    json!({ "start": c.start, "open": ratio(c.open), "high": ratio(c.high), "low": ratio(c.low), "close": ratio(c.close), "base": c.base, "quote": c.quote, "trades": c.trades })
+    json!({ "start": c.start, "open": px(c.open), "high": px(c.high), "low": px(c.low), "close": px(c.close), "base": c.base, "quote": c.quote, "trades": c.trades })
 }
