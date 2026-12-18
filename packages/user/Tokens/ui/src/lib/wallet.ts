@@ -1,5 +1,10 @@
 import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
+import {
+    MAX_ACCOUNT_NAME_LENGTH,
+    MAX_SUBACCOUNT,
+} from "@shared/lib/schemas/account";
+
 import { type Tag, NO_TAG } from "./addresses";
 import { formatAmount, fromUnits, sumAmounts } from "./decimal";
 
@@ -21,6 +26,17 @@ export const stateOf = (wallet: Wallet, tokenId: number): TokenState =>
  */
 export const acceptedIn = (wallet: Wallet, tokenId: number) =>
     wallet.balances.find((b) => b.tokenId === tokenId)?.accepted ?? false;
+
+/**
+ * WHETHER THE PAGE ASKS FOR A TOKEN'S ICON: the user has accepted the
+ * token, or is its issuer. A token somebody sent that still waits to be
+ * accepted, or one a link names, is drawn with the lettered disc: its
+ * image is a file of its issuer's choosing, and nothing of it is fetched
+ * for a user who has not taken the token.
+ */
+export const iconShownFor = (wallet: Wallet, user: string, tokenId: number) =>
+    acceptedIn(wallet, tokenId) ||
+    (user !== "" && tokenOf(wallet, tokenId)?.issuer === user);
 
 /**
  * WHAT WAITS OF A TOKEN THE USER HAS NOT ACCEPTED, in one line: "100.0000
@@ -93,6 +109,20 @@ export const tokenInitial = (tokenId: number) => {
 export const tokenName = (tokenId: number) =>
     labels.get(tokenId) || `Token #${tokenId}`;
 
+/** The longest name of a token, in characters (the plugin's `tokens_core::name::MAX_NAME`). */
+export const MAX_TOKEN_NAME_LENGTH = 18;
+/**
+ * THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can name
+ * one (the plugin's `tokens_core::name::MAX_LABEL`): an account's name
+ * (10), a sub-account's suffix ("+255": 4), the dot, and a token's name
+ * (18): 33. `TOKEN_NAME_PATTERN` is made of the same parts.
+ */
+export const MAX_TOKEN_LABEL_LENGTH =
+    MAX_ACCOUNT_NAME_LENGTH +
+    `+${MAX_SUBACCOUNT}`.length +
+    1 +
+    MAX_TOKEN_NAME_LENGTH;
+
 /**
  * WHAT MAY BE A TOKEN, as a person types one: its number ("3", "#3") or
  * what it is called: one word ("psi": the token of that name issued by
@@ -104,8 +134,26 @@ export const tokenName = (tokenId: number) =>
  * about a text that has none of the forms (`find_token` says whether
  * there is such a token, and the plugin's rule for a name is its own).
  */
-export const TOKEN_NAME_PATTERN =
-    /^(#?[1-9]\d{0,9}|[a-z][a-z0-9-]{0,17}|[a-z0-9][a-z0-9-]{0,17}\.([a-z][a-z0-9-]{0,17}|#[1-9]\d{0,9}))$/i;
+const NUMBER_FORM = "[1-9]\\d{0,9}";
+const NAME_FORM = `[a-z][a-z0-9-]{0,${MAX_TOKEN_NAME_LENGTH - 1}}`;
+// (An account's name, and a sub-account's: `+1` to `+255`.)
+const ISSUER_FORM = `[a-z0-9][a-z0-9-]{0,${MAX_ACCOUNT_NAME_LENGTH - 1}}(\\+(?:[1-9]\\d?|1\\d\\d|2[0-4]\\d|25[0-5]))?`;
+export const TOKEN_NAME_PATTERN = new RegExp(
+    `^(#?${NUMBER_FORM}|${NAME_FORM}|${ISSUER_FORM}\\.(${NAME_FORM}|#${NUMBER_FORM}))$`,
+    "i",
+);
+
+/**
+ * THE PLUGIN'S REFUSAL OF A NUMBER WRITTEN WITH AN ACCOUNT THAT IS NOT ITS
+ * ISSUER (`find_token`: "bob.#3 is not a token: token 3 is alice.gold."),
+ * out of what a failed lookup says; null: it failed for another reason.
+ * The sentence is the plugin's own and is shown as it is: the page reads
+ * no token out of it.
+ */
+export const notIssuersToken = (error: unknown): string | null => {
+    const said = error instanceof Error ? error.message : String(error ?? "");
+    return /\S+\.#[1-9]\d{0,9} is not a token: token [1-9]\d{0,9} is \S+\.$/.exec(said)?.[0] ?? null;
+};
 
 /**
  * THE TOKEN AN ADDRESS OF A TOKEN'S SCREEN NAMES BY WHAT IT IS CALLED:

@@ -681,6 +681,45 @@ fn the_card_lists_balances_by_label_and_counts_what_waits() {
     assert_eq!(grouped("1204567.50"), "1,204,567.50");
 }
 
+/// THE LONGEST LABEL (`tokens_core::name::MAX_LABEL`) is made of the
+/// rules' own lengths: an account's name (`psibase`'s), a sub-account's
+/// suffix, the dot and a name; and the longest label there is reads back.
+#[test]
+fn the_longest_label_is_the_longest_issuer_a_dot_and_the_longest_name() {
+    use tokens_core::name::{label, MAX_ISSUER, MAX_LABEL, MAX_NAME};
+    let account = "a".repeat(psibase::MAX_ACCOUNT_NAME_LENGTH as usize);
+    let issuer = psibase::AccountNumber::from_exact(&account)
+        .unwrap()
+        .with_subaccount(psibase::Subaccount(u8::MAX))
+        .to_string();
+    assert_eq!(issuer, format!("{account}+255"));
+    assert_eq!(issuer.len(), MAX_ISSUER);
+    // (A name of 18 characters whose code fits 64 bits.)
+    let name = "z".repeat(MAX_NAME);
+    assert!(tokens_core::name::TokenName::parse(&name).is_some());
+    let longest = label(
+        &issuer,
+        tokens_core::name::TokenName::parse(&name).as_ref(),
+        1,
+    );
+    assert_eq!(longest, format!("{issuer}.{name}"));
+    assert_eq!((longest.len(), MAX_LABEL), (33, 33));
+    // An unnamed token's label is shorter, whatever its number.
+    assert!(label(&issuer, None, u32::MAX).len() < MAX_LABEL);
+    // It reads back, and no account's name is longer.
+    assert_eq!(
+        token_name(&longest).unwrap(),
+        TokenName::Named {
+            issuer: issuer.clone(),
+            name: tokens_core::name::TokenName::parse(&name).unwrap(),
+        }
+    );
+    assert_eq!(
+        token_name(&format!("a{longest}")).unwrap_err(),
+        ErrorType::NotAToken
+    );
+}
+
 #[test]
 fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token_of_that_account() {
     let code = |text: &str| tokens_core::name::TokenName::parse(text).unwrap();
@@ -689,9 +728,27 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         name: code(name),
     };
     // By its number.
-    assert_eq!(token_name("3").unwrap(), TokenName::Number(3));
-    assert_eq!(token_name(" #12 ").unwrap(), TokenName::Number(12));
-    assert_eq!(token_name("alice.#3").unwrap(), TokenName::Number(3));
+    let number = |id: u32, issuer: Option<&str>| TokenName::Number {
+        id,
+        issuer: issuer.map(str::to_string),
+    };
+    assert_eq!(token_name("3").unwrap(), number(3, None));
+    assert_eq!(token_name(" #12 ").unwrap(), number(12, None));
+    // A number written with an issuer keeps it (in small letters): the
+    // reader checks it against the token's record.
+    assert_eq!(token_name("alice.#3").unwrap(), number(3, Some("alice")));
+    assert_eq!(token_name("Alice.#3").unwrap(), number(3, Some("alice")));
+    assert_eq!(number_is_of(None, 3, "alice", "alice.#3"), Ok(()));
+    assert_eq!(
+        number_is_of(Some("alice"), 3, "alice", "alice.gold"),
+        Ok(())
+    );
+    assert_eq!(
+        number_is_of(Some("bob"), 3, "alice", "alice.gold")
+            .unwrap_err()
+            .to_string(),
+        "bob.#3 is not a token: token 3 is alice.gold."
+    );
     // By its issuer's name of it; the name may have hyphens.
     assert_eq!(token_name("alice.gold").unwrap(), named("alice", "gold"));
     assert_eq!(
@@ -724,6 +781,7 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
         "alice.q9q9q9q9q9q9q9q9q9",
         // (The issuer is no account's name.)
         "not_an_account.gold",
+        "not_an_account.#3",
     ] {
         // In a token's words: the number 0 names no token, anything
         // else is not a token (never "Not an account name").

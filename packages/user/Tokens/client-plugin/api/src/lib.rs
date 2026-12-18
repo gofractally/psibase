@@ -2219,7 +2219,9 @@ interface! {
         /// account of that name. Nothing where no token has that name.
         /// Text that has neither form is refused with `That is not a
         /// token. Write what it is called, like psi or alice.gold, or its
-        /// number.`; the number 0 with `There is no token 0`. Anyone may
+        /// number.`; the number 0 with `There is no token 0`; a number
+        /// written with an account that is not its issuer with
+        /// `bob.#3 is not a token: token 3 is alice.gold.` Anyone may
         /// call.
         fn find_token(name: String) -> Option<TokenInfo>;
         /// A COMPILED QUERY of the token service (pql: the body a client
@@ -2651,9 +2653,13 @@ interface! {
         /// "image/jpeg" or "image/webp" (another is `An icon must be
         /// image/png, image/jpeg or image/webp, not <mime>`). At most 32
         /// KiB (`An icon may be at most 32 KiB`), and not empty (`The
-        /// icon is empty`). These three are THIS PLUGIN'S RULE: the token
-        /// service keeps the image's handle and knows neither its size
-        /// nor its type.
+        /// icon is empty`). The type is THIS PLUGIN'S RULE; the size is
+        /// the token service's too, which asks the content store how
+        /// large the file is. REFUSED BEFORE ANYTHING IS STORED where
+        /// the user is not the token's issuer (`Only a token's issuer
+        /// sets its icon: <token> is issued by @<issuer>.`) or the token
+        /// is cancelled (`<token> is cancelled: its icon cannot be
+        /// changed.`).
         ///
         /// THE IMAGE IS STORED IN THE CONTENT STORE (the Files app), in
         /// the wallet's folder of the user's own files, as
@@ -2663,13 +2669,19 @@ interface! {
         /// file's content id)`). Two transactions: the Files app's, then
         /// this one. The first time, the Files app asks the user once to
         /// let the wallet keep files for them (1 MiB), and this call ends
-        /// `needs-user` until they answer. The image is the user's file:
-        /// if they delete it from their files, the token shows no icon.
-        /// Own view, signed in.
+        /// `needs-user` until they answer. WHERE THE TOKEN'S ACTION IS
+        /// NOT APPLIED, THE USER'S FILES ARE PUT BACK AS THEY WERE: the
+        /// image is taken out again (`app_remove`), or the image that was
+        /// there before is written back; an outcome that is not known
+        /// leaves the image. The image is the user's file: if they
+        /// delete it from their files, the token shows no icon. Own
+        /// view, signed in.
         fn set_icon(token: u32, image: Vec<u8>, mime: String) -> Receipt;
-        /// Removes the token's icon. One action: `removeIcon(token)`. The
-        /// image stays in the user's files (`apps/tokens/icons/<token>`),
-        /// theirs to delete. Own view, signed in.
+        /// Removes the token's icon. One action: `removeIcon(token)`.
+        /// Once it is applied, the image is taken out of the user's files
+        /// too (`apps/tokens/icons/<token>`), where the file there is
+        /// still the image that was the icon; another file there is left
+        /// alone. Own view, signed in.
         fn remove_icon(token: u32) -> Receipt;
 
         // ---- sub-accounts: the user's own, under names ----
