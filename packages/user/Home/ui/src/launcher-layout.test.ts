@@ -2,7 +2,7 @@
 //
 // Every state handed to the model here is FROZEN, all the way down: an operation that changes what it was given
 // throws, and its test fails. Results are compared whole (every page, every item, in order), so an item lost,
-// doubled or out of place cannot pass. `launcher-layout.faults.mjs` plants the faults a careless edit makes and says
+// doubled or out of place cannot pass. `launcher.faults.mjs` plants the faults a careless edit makes and says
 // which of these tests each one turns red.
 import assert from "node:assert/strict";
 import { test } from "vitest";
