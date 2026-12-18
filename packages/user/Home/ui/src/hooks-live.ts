@@ -1,12 +1,12 @@
 // THE LIVE HOOKS (hooks.ts): each value answered by the client plugin of the app that owns it, through the dock's one
 // supervisor (carry.ts), as that app's own view.
 //
-// AS IT IS ANSWERED TODAY, behind a watch. But for the values a plugin answers live already (the account's fuel, its
-// balance, where an account is reached: `lively`, below), each value here is a question put when the watch is opened
-// and put again when the plugin's event says so (or, where it has none, when whoever watches opens it again): the
-// same questions and events the dock's page had, moved here unchanged. The line marked LIVE over each says which
-// live query of the app's own view takes its place; a value then goes over to it here and nowhere else. A value
-// answered by a question hands `followed: false`.
+// AS IT IS ANSWERED TODAY, behind a watch. The values a plugin answers live (the account's fuel, its balance, its
+// apps, the store's lists and cards, whether an account is a contact, where an account is reached: `lively`, below)
+// are live queries of that app's own view. Each other value is a question put when the watch is opened and put again
+// when the plugin's event says so (or, where it has none, when whoever watches opens it again). The line marked LIVE
+// over each of those says which live query of the app's own view takes its place; a value then goes over to it here
+// and nowhere else. A value answered by a question hands `followed: false`.
 //
 // WHEN THE ACCOUNT CHANGES (`began`) the dock has closed its channels: every watch that is open is told that what it
 // was handed holds no longer and asks again for the account now signed in; an answer on its way for the one before
@@ -18,7 +18,7 @@ import type { ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Recei
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
-import { STORE_APP, cardOf, cardsOf, categoriesOf, pageOf } from "./store";
+import { STORE_APP, type StoreCard, cardOf, cardsOf, categoriesOf } from "./store";
 
 /** How many cards of the store's list are asked for. */
 export const STORE_PAGE = 24;
@@ -35,6 +35,14 @@ export type Queries = {
     /** tokens' own view (queries/tokens/money.graphql): whose answer it is, the account's balance of each token asked for, and each token's name and decimals; a list is null as `fuel` is. */
     money: Prepared<{ tokens: number[] }, MoneyAnswer>;
     provider: Prepared<{ account: string }, { provider: string | null }>;
+    /** appstore's own view (queries/appstore/*.graphql). A card: its account, name, one line and picture. A member that is null failed (the reason is among the answer's errors); `app` null with no reason: the store does not list it. */
+    myApps: Prepared<object, { user: string; myApps: unknown[] | null }>;
+    featured: Prepared<object, { featured: unknown[] | null }>;
+    categories: Prepared<object, { categories: unknown[] | null }>;
+    apps: Prepared<{ first: number; category: string; search: string }, { apps: { edges: ({ node?: unknown } | null)[]; hasNextPage: boolean } | null }>;
+    app: Prepared<{ account: string }, { app: { card?: unknown } | null }>;
+    /** contacts' own view (queries/contacts/isContact.graphql): whose answer it is, and whether the account asked about is in that account's list on this device. */
+    isContact: Prepared<{ account: string }, { user: string; isContact: boolean | null }>;
 };
 export type FuelAnswer = { user: string; fuel: { enabled: boolean; token: number; balance: string; capacity: string } | null };
 export type MoneyAnswer = { user: string | null; balancesOf: ({ text: string } | null)[] | null; tokens: ({ id: number; label: string; precision: number } | null)[] | null };
@@ -137,12 +145,11 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     };
 
     /**
-     * A VALUE THAT IS ASKED FOR: asked when the watch is opened, and again when the account changes, when its failure's
-     * `retry` is pressed, and when `hears` says so (`again`; `say` hands an item first, for a value whose old answer
-     * must not stand meanwhile). Only the newest asking's answer is handed on.
+     * A VALUE THAT IS ASKED FOR: asked when the watch is opened, and again when the account changes and when its
+     * failure's `retry` is pressed. Only the newest asking's answer is handed on.
      */
     const read =
-        <T>(what: () => Promise<T>, hears?: (again: () => void, say: (now: Live<T>) => void) => () => void): Watch<T> =>
+        <T>(what: () => Promise<T>): Watch<T> =>
         (onItem) => {
             let stopped = false;
             let asking = 0;
@@ -166,12 +173,10 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 if (account !== null) go();
             };
             opened.add(anew);
-            const unheard = hears?.(go, (now) => void (stopped || onItem(now)));
             go();
             return () => {
                 stopped = true;
                 opened.delete(anew);
-                unheard?.();
             };
         };
 
@@ -281,13 +286,24 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     const ofMine =
         <Data extends { user: string | null }, Key extends keyof Data & string, T>(keys: Key[], reads: (data: Data & { [K in Key]: NonNullable<Data[K]> }) => T) =>
         (answer: PqlResponse<Data>): Said<T> | typeof ON_ITS_WAY => {
+            const said = ofAll<Data, Key, T>(keys, reads)(answer);
+            // (Whose it is, is asked only of an answer that has the members: one that failed says why whoever it is of.)
+            if (said === ON_ITS_WAY || "reason" in said) return said;
+            return !account || answer.data?.user !== account ? { reason: OF_ANOTHER } : said;
+        };
+    /**
+     * AN ANSWER THAT IS THE SAME WHOEVER ASKS (the store's lists and cards), read for the members `keys` of it. As
+     * for the account's own (`ofMine`): a member that is null failed, in the plugin's words, or is on its way.
+     */
+    const ofAll =
+        <Data extends object, Key extends keyof Data & string, T>(keys: Key[], reads: (data: Data & { [K in Key]: NonNullable<Data[K]> }) => T) =>
+        (answer: PqlResponse<Data>): Said<T> | typeof ON_ITS_WAY => {
             const data = answer.data;
             if (!data) return { reason: answer.errors?.[0]?.message ?? UNREAD };
             const none = keys.filter((key) => data[key] === null || data[key] === undefined);
             const why = none.map((key) => failedAt(answer, key)).find((words) => words !== undefined);
             if (why !== undefined) return { reason: why };
             if (none.length) return ON_ITS_WAY;
-            if (!account || data.user !== account) return { reason: OF_ANOTHER };
             return { data: reads(data as Data & { [K in Key]: NonNullable<Data[K]> }) };
         };
 
@@ -333,40 +349,57 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             };
         },
 
-        // LIVE: appstore's own view, `myApps { account name line icon }` (the plugin tells `changed` only after its own writes today).
-        myApps: read(
-            () => ask(STORE_APP, "my_apps").then(cardsOf),
-            (again) => hear(STORE_APP, "changed", again),
-        ),
-        // LIVE: appstore's own view, `apps(category, search, first: 24) { edges { node { account name line icon } } pageInfo { hasNextPage } }`.
+        // LIVE, AND IT IS: appstore's own view, `myApps` (queries/appstore/myApps.graphql). The store answers again
+        // when the account adds or removes an app, here or on another device, and when a listing changes.
+        myApps: fetched((queries) => lively(STORE_APP, queries.myApps, {}, ofMine(["myApps"], (data) => cardsOf(data.myApps)))),
+        // LIVE, AND IT IS: appstore's own view, `apps` (queries/appstore/apps.graphql), its first page. Answered again when a listing changes.
         apps: (category, search) =>
-            read(() =>
-                ask(STORE_APP, "apps", { category, search, page: { first: STORE_PAGE, after: null, last: null, before: null } }).then((said) => {
-                    const page = pageOf(said);
-                    return { cards: page.cards, more: page.next !== undefined };
+            fetched((queries) =>
+                lively(
+                    STORE_APP,
+                    queries.apps,
+                    { first: STORE_PAGE, category, search },
+                    ofAll(["apps"], (data) => ({ cards: cardsOf(Array.isArray(data.apps.edges) ? data.apps.edges.map((edge) => edge?.node) : []), more: data.apps.hasNextPage === true })),
+                ),
+            ),
+        // LIVE, AND IT IS: appstore's own view, `featured` (queries/appstore/featured.graphql).
+        featured: fetched((queries) => lively(STORE_APP, queries.featured, {}, ofAll(["featured"], (data) => cardsOf(data.featured)))),
+        // LIVE, AND IT IS: appstore's own view, `app` (queries/appstore/app.graphql). Null with no reason among the
+        // answer's errors: the store does not list the account. Null with one: it failed, and nothing is concluded.
+        app: (of) =>
+            fetched((queries) =>
+                lively(STORE_APP, queries.app, { account: of }, (answer): Said<StoreCard | null> => {
+                    const data = answer.data;
+                    if (!data) return { reason: answer.errors?.[0]?.message ?? UNREAD };
+                    const why = data.app === null || data.app === undefined ? failedAt(answer, "app") : undefined;
+                    return why !== undefined ? { reason: why } : { data: cardOf(data.app?.card) ?? null };
                 }),
             ),
-        // LIVE: appstore's own view, `featured { account name line icon }`.
-        featured: read(() => ask(STORE_APP, "featured").then(cardsOf)),
-        // LIVE: appstore's own view, `app(account) { card { account name line icon } }`.
-        app: (of) => read(() => ask(STORE_APP, "app", { account: of }).then((said) => cardOf((said as { card?: unknown } | null)?.card) ?? null)),
-        // (A constant of the store's: no live query is needed.)
-        categories: () => ask(STORE_APP, "categories").then(categoriesOf),
+        // A CONSTANT OF THE STORE'S, READ ONCE: the same live query of its own view as the others
+        // (queries/appstore/categories.graphql), let go of at its first answer or failure.
+        categories: () =>
+            new Promise<string[]>((said, failed) => {
+                /** Over at the first answer or failure; `opened`: the call that opened the watch has returned, and there is a stop to call. */
+                let over = false;
+                let opened = false;
+                const stop = fetched((queries) => lively(STORE_APP, queries.categories, {}, ofAll(["categories"], (data) => categoriesOf(data.categories))))((now) => {
+                    if (over || (!now.error && !now.data)) return;
+                    over = true;
+                    if (opened) stop();
+                    if (now.error) failed(new Error(now.error.reason));
+                    else said(now.data ?? []);
+                });
+                opened = true;
+                // (Answered inside the call that opened it: stopped now that there is a stop.)
+                if (over) stop();
+            }),
 
         // LIVE: home's own view, `settings { bytes }`, once its plugin follows the Files event (which must name the path).
         settingsFile: read(() => ask(DOCK, "settings_read").then((said) => (typeof said === "string" ? fromHex(said) : null))),
 
-        // LIVE: contacts' own view, one list `contacts { account }`; the check is then made here.
-        // (`contacts_changed`: the answer handed before holds no longer, said at once; and it is asked again.)
-        isContact: (other) =>
-            read(
-                () => ask(CONTACTS_APP, "contact", { account: other }).then((found) => !!found && (found as { account?: unknown }).account === other),
-                (again, say) =>
-                    hear(CONTACTS_APP, "contacts_changed", () => {
-                        say({ pending: false, followed: false });
-                        again();
-                    }),
-            ),
+        // LIVE, AND IT IS: contacts' own view, `isContact` (queries/contacts/isContact.graphql). The list is on this
+        // device; the plugin answers again when it changes in any view here.
+        isContact: (other) => fetched((queries) => lively(CONTACTS_APP, queries.isContact, { account: other }, ofMine(["isContact"], (data) => data.isContact === true))),
         // LIVE, AND IT IS: profiles' own view, `provider(account)` (queries/profiles/provider.graphql). The plugin
         // follows the service's event of a profile's change and answers again when the account names another node.
         provider: (other) =>

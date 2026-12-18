@@ -3,14 +3,14 @@
 // (B, app)), and the clock is the test's.
 import { describe, expect, it } from "vitest";
 
-import { hooksLive } from "./hooks-live";
+import { type Queries, hooksLive } from "./hooks-live";
 import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, type Status } from "./intro-wire";
 import { CALL_MS } from "./peer-calls";
 import { type Published, type SchemaCheck, schemaCheck } from "./peer-schema";
 import { MessageEnvelope, MessageSchema, schemaCodec } from "./peer-schema-codec";
 import type { Live } from "./hooks";
-import { ANSWER_MS, ASK_MS, CONTACT_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, WATCHED_ACCOUNTS, peerRouter } from "./peer";
+import { ANSWER_MS, ASK_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, WATCHED_ACCOUNTS, peerRouter } from "./peer";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: unknown) => new TextDecoder().decode(data as Uint8Array);
@@ -76,25 +76,34 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     const woke: string[] = [];
     const state = { who: account as string | null, contacts: more.contacts ?? [], reach: more.reach ?? [], apps: more.apps ?? ["chat", "mailapp", "otherapp"], changes: 0, foreign: [] as (string | undefined)[] };
     let n = 0;
-    // THE ACCOUNT'S CONTACTS, AS THE DOCK ASKS THEM: the live hooks, with the Contacts plugin answered from the test's
-    // list; `contactsChanged()` is that plugin telling its event.
-    const contactsHeard: (() => void)[] = [];
-    /** The accounts the Contacts plugin was asked about, in order; `plugin.wait`: its answers come only once the test lets them; `plugin.down`: it cannot be asked. */
+    // THE ACCOUNT'S CONTACTS, AS THE DOCK WATCHES THEM: the live hooks, whose live query of the Contacts plugin is
+    // answered from the test's list (a request here is its values as text, an answer its data as text: the bytes are
+    // the build's and psio's, tested where they are made); `contactsChanged()` is that plugin answering every open
+    // query again, as it does when the list changes.
+    const coded = { to: new TextEncoder(), from: new TextDecoder() };
+    const faked = { request: (values: object) => coded.to.encode(JSON.stringify(values)), read: (bytes: Uint8Array) => JSON.parse(coded.from.decode(bytes)) as never };
+    /** The accounts a query of the Contacts plugin was opened about, in order; `plugin.wait`: its first answers come only once the test lets them; `plugin.down`: it ends every query. */
     const plugin = { asked: [] as string[], wait: undefined as Promise<void> | undefined, down: false };
-    const hooks = hooksLive();
+    const answering = new Set<() => void>();
+    const hooks = hooksLive(() => Promise.resolve({ isContact: faked } as unknown as Queries));
     hooks.connect({
-        ask: (_app, _method, args) => {
-            const of = (args as { account: string }).account;
-            plugin.asked.push(of);
-            const answer = () => (state.contacts.includes(of) ? { account: of } : null);
-            return plugin.down ? Promise.reject(new Error("no answer")) : plugin.wait ? plugin.wait.then(answer) : Promise.resolve(answer());
-        },
-        on: (app, event, handler) => void (app === "contacts" && event === "contacts_changed" && contactsHeard.push(() => handler(undefined, undefined))),
+        ask: () => Promise.reject(new Error("nothing is asked by a call here")),
+        on: () => undefined,
         listen: () => undefined,
-        live: () => () => undefined,
+        live: (_app, query, onItem, onEnd) => {
+            const of = (JSON.parse(coded.from.decode(query)) as { account: string }).account;
+            plugin.asked.push(of);
+            const answer = () => onItem({ block: 0, pending: false, followed: true, answer: coded.to.encode(JSON.stringify({ data: { user: state.who, isContact: state.contacts.includes(of) } })) });
+            void (plugin.wait ?? Promise.resolve()).then(() => {
+                if (plugin.down) return onEnd("no answer");
+                answering.add(answer);
+                answer();
+            });
+            return () => void answering.delete(answer);
+        },
     });
     hooks.began(account);
-    const contactsChanged = () => contactsHeard.forEach((tell) => tell());
+    const contactsChanged = () => [...answering].forEach((again) => again());
     /** Whether an account is a contact, as watched: which accounts' watches were opened and stopped, in order. */
     const contactsWatched = { opened: [] as string[], stopped: [] as string[] };
     /** Where each account is reached, as watched: which accounts' watches were opened and stopped, in order, and the hand that says an account's provider anew. */
@@ -429,47 +438,23 @@ describe("what is remembered of an account: its being a contact, and its provide
         made.bob.say(1, "chat", { op: "present", id: 1 });
         return made;
     };
-    it("a contact's being one is asked of the Contacts plugin once for all that comes from them within 30 s, and anew FROM THE 30 s ON (the watch of the old answer is let go)", async () => {
+    it("a contact's being one is WATCHED ONCE for all that comes from them, however long after: NO CLOCK has it asked for anew; the list's change is the plugin's next answer, and nothing is asked for it", async () => {
         const { time, alice, bob } = both();
-        /** Alice asks whether bob is here, and no time passes: bob's dock has looked at whether she is a contact. */
-        const asks = async (id: number) => {
-            alice.say(1, "chat", { op: "is-present", id, account: "bob" });
-            await settle();
-        };
         expect([await isHere(alice, time, 2), await isHere(alice, time, 3)]).toEqual([true, true]);
-        expect(bob.plugin.asked).toEqual(["alice"]);
-        // (One millisecond short of 30 s after it was asked: still the answer of then.)
-        time.pass(CONTACT_MS - 2 * ASK_MS - 1);
-        await asks(4);
-        expect([bob.plugin.asked, bob.contactsWatched.stopped]).toEqual([["alice"], []]);
-        // (At 30 s. Gone from the list meanwhile, with no word of it from the plugin: found out now.)
-        time.pass(1);
-        bob.state.contacts = [];
-        await asks(5);
-        expect([bob.plugin.asked, bob.contactsWatched.opened, bob.contactsWatched.stopped]).toEqual([["alice", "alice"], ["alice", "alice"], ["alice"]]);
-        time.pass(ASK_MS);
-        expect([4, 5].map((id) => alice.replies(1).find((reply) => reply.id === id)?.value)).toEqual([true, false]);
-    });
-    it("THE CONTACTS CHANGED: what was remembered is let go AT ONCE (not when the new answer comes), and the plugin is asked only when somebody next needs it", async () => {
-        const { time, alice, bob } = both();
-        expect(await isHere(alice, time, 2)).toBe(true);
+        time.pass(10 * 60_000);
+        expect(await isHere(alice, time, 4)).toBe(true);
+        expect([bob.plugin.asked, bob.contactsWatched.opened, bob.contactsWatched.stopped]).toEqual([["alice"], ["alice"], []]);
+        // (Gone from the list: the plugin answers the open query again.)
         bob.state.contacts = [];
         bob.contactsChanged();
         await settle();
-        // (Nobody needed it: not asked.)
-        expect(bob.plugin.asked).toEqual(["alice"]);
-        // The plugin is slow to answer the next question: alice, who was a contact, is not answered from memory meanwhile.
-        let answer = () => undefined as void;
-        bob.plugin.wait = new Promise<void>((go) => (answer = go));
+        expect(await isHere(alice, time, 5)).toBe(false);
+        // (And back in it.)
         bob.state.contacts = ["alice"];
         bob.contactsChanged();
-        bob.state.contacts = [];
-        alice.say(1, "chat", { op: "is-present", id: 3, account: "bob" });
         await settle();
-        answer();
-        await settle();
-        time.pass(ASK_MS);
-        expect(alice.replies(1).find((reply) => reply.id === 3)?.value).toBe(false);
+        expect(await isHere(alice, time, 6)).toBe(true);
+        expect([bob.plugin.asked, bob.contactsWatched.opened, bob.contactsWatched.stopped]).toEqual([["alice"], ["alice"], []]);
     });
     it("the contacts change WHILE THE FIRST QUESTION IS ON ITS WAY: whoever waits is answered by what the plugin says after the change", async () => {
         const { time, alice, bob } = both({ bob: { contacts: [] } });
@@ -483,7 +468,7 @@ describe("what is remembered of an account: its being a contact, and its provide
         answer();
         await settle();
         expect(alice.replies(1).find((reply) => reply.id === 2)?.value).toBe(true);
-        expect(bob.plugin.asked).toEqual(["alice", "alice"]);
+        expect(bob.plugin.asked).toEqual(["alice"]);
         time.pass(ASK_MS);
     });
     it("a Contacts plugin that cannot be asked: nobody is taken for a contact, and what they send is a stranger's (handed on up to the limit, not kept waiting)", async () => {
@@ -493,8 +478,9 @@ describe("what is remembered of an account: its being a contact, and its provide
         for (let id = 10; id < 10 + REQUESTS_PER_SENDER + 1; ++id) alice.say(1, "chat", { op: "send", id, account: "bob", data: bytes(`r${id}`) });
         await settle();
         expect(bob.got(1).map((got) => got.text)).toEqual(["r10", "r11", "r12"]);
-        // (That it could not be asked is remembered as a contact's being one is: the plugin is not asked for each thing sent.)
-        expect(bob.plugin.asked).toEqual(["alice"]);
+        // (A failure is not kept, as for where an account is reached: the next thing that needs it opens the query anew.)
+        expect(bob.plugin.asked.length).toBeGreaterThan(1);
+        expect(new Set(bob.plugin.asked)).toEqual(new Set(["alice"]));
     });
     it("WHERE AN ACCOUNT IS REACHED IS WATCHED ONCE for all that is sent to it, however long after: NO CLOCK has it asked for anew", async () => {
         const { time, alice } = both();

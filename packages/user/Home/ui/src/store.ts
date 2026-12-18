@@ -62,15 +62,6 @@ export const cardsOf = (raw: unknown): StoreCard[] => {
     return cards;
 };
 
-/** The cards of a page of the store's list (`apps`: a connection), and the cursor to go on from, if there is more. */
-export const pageOf = (raw: unknown): { cards: StoreCard[]; next: string | undefined } => {
-    const page = (raw ?? {}) as { edges?: unknown; pageInfo?: { hasNextPage?: unknown; endCursor?: unknown }; page_info?: { has_next_page?: unknown; end_cursor?: unknown } };
-    const cards = cardsOf(Array.isArray(page.edges) ? page.edges.map((edge) => (edge as { node?: unknown } | null)?.node) : []);
-    const more = page.pageInfo?.hasNextPage ?? page.page_info?.has_next_page;
-    const cursor = page.pageInfo?.endCursor ?? page.page_info?.end_cursor;
-    return { cards, next: more === true && isApp(cursor) ? cursor : undefined };
-};
-
 /** An app of the dock: what it is called, its one line, and where its picture is (the dock's own host). */
 export type DockApp = Named & { icon?: string };
 
