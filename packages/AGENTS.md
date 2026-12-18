@@ -27,6 +27,16 @@ These are internal design principles for the Psibase development team. Third-par
    socket; decoding, folding events into state and deciding what is shown are plugin work.
 7. **Nothing above the host knows it is in a browser.** No origins, cookies, redirect URLs,
    popups or `localStorage` in a client plugin or its interface.
+8. **Server-side plugin storage is encrypted at rest.** AES-256-GCM encrypted values bound to
+   their HMAC'd storage key; ephemeral storage stays plaintext in memory. (PRs #2131 and #2134,
+   hostdb node storage.)
+9. **Cross-tab initialization is serialized.** Client-key and device setup run under
+   `navigator.locks`, and nothing uses a key that wasn't persisted. (PR #2134, hostdb client data.)
+10. **Sessions follow their query token.** A token lasts as long as its expiration says, the cookie
+    expires with it, and expired or unreadable tokens are deleted on first read. (PRs #2455 and
+    #2619, query token lifetime.)
+11. **Connect and disconnect are user consent.** Direct login only resumes from a valid cached token
+    and never mints, and disconnect always gives up the token. (PR #2455, query token lifetime.)
 
 ## Security Concerns
 
@@ -43,6 +53,7 @@ These are internal design principles for the Psibase development team. Third-par
 - They do that via whitelist and caller checking.
 - Privileged entry points — admin, login, resume, and token minting — enforce named caller allowlists via check_caller and document allowed callers in WIT.
 - Client plugins enforce their own caller checks and allowlists using the broker-stamped immediate caller and originating app identities, backed by central broker-enforced invariants in the supervisor (such as restricting each view to its own app's plugin) and plugin-owned standing permission tables.
+- Auth material is handled by infrastructure. As an application, leverage the infrastructure rather than manually manipulating the material.
 
 # Third-Party Developers
 

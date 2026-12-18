@@ -2181,3 +2181,7 @@ every legacy plugin call.
   legacy plugin because legacy plugins block. New work must not copy legacy anti-patterns,
   including synchronous XHR, raw events relayed to pages, cookie sessions, and redirects for
   prompts.
+- **Explore the WebSocket authentication situation and determine whether auth is required.**
+  Referencing Steven's review comment on PR #2110 (websocket auth mechanism) about keeping the
+  session token away from app JavaScript via websocket tickets, determine whether WebSocket
+  authentication is required and how it should be handled.

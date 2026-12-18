@@ -19,3 +19,9 @@ Updates to skills, guidance, or `AGENTS.md` files may only be made in light of t
 Comments may only be added to developer-facing code — that is, WIT files in the legacy system or their equivalents in the current system.
 
 Never add a comment to code that a third-party developer would not see.
+
+Comments state current behavior concisely — no implementation coupling, no what-it-isn't comments, no prompt residue, and no details that will rot. (PRs #2004, #2008, #2085, #2130, and #2237, James.)
+
+# Name by intent and abstract only when it adds meaning
+
+Name functions for what they do, not how, and don't extract helpers just to cut lines. (PR #2130, resource providers, James.)
