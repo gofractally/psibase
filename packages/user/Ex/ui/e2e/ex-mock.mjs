@@ -450,21 +450,18 @@ async function states(context, narrow, tag) {
     ok((await w.text("#live")).includes("Not live") && (await w.count("#refresh")) === 1, "a press of Refresh made the view call itself live");
     await done(w, `${tag} busy`);
 
-    // an order's time comes: with the permission the app cancels it ...
+    // An order's time comes. The permission is each order's own: the one that has it is cancelled by the app,
+    // the one whose permission the person withdrew asks, and nothing is sent for it.
     w = await open(context, "tick=off&show=expiring", narrow);
     await w.atab("orders");
     ok((await w.count("#acct tr[data-mark]")) === 4, "four orders to begin with");
-    await w.until("two orders cancelled at their time", async () => (await w.count("#acct tr[data-mark]")) === 2, 9000);
+    await w.until("the order with the permission is cancelled at its time", async () => (await w.count('#acct tr[data-mark="9107"]')) === 0, 9000);
+    await w.until("the order without it asks", async () => ((await w.text('#acct tr[data-mark="9101"]')).match(/Expired: cancel\?/g) ?? []).length >= 1, 9000);
+    ok((await w.count("#acct tr[data-mark]")) === 3, "an order was cancelled without its permission");
+    await w.press('#acct tr[data-mark="9101"] [data-cancel]');
+    await w.until("the one pressed is cancelled", async () => (await w.count("#acct tr[data-mark]")) === 2);
     ok((await w.count('#acct tr[data-mark="9102"]')) === 1 && (await w.count('#acct tr[data-mark="9110"]')) === 1, "the wrong orders were cancelled");
     await done(w, `${tag} expiring`);
-    // ... without it the app asks, and sends nothing itself
-    w = await open(context, "tick=off&show=expiring&auto=off", narrow);
-    await w.atab("orders");
-    await w.until("two orders ask", async () => ((await w.text("#acct")).match(/Expired: cancel\?/g) ?? []).length >= 2, 9000);
-    ok((await w.count("#acct tr[data-mark]")) === 4, "without the permission an order was cancelled all the same");
-    await w.press('#acct tr[data-mark="9107"] [data-cancel]');
-    await w.until("the one pressed is cancelled", async () => (await w.count("#acct tr[data-mark]")) === 3);
-    await done(w, `${tag} expiring ask`);
 }
 
 // --------------------------------------------- the wallet must ask first
