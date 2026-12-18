@@ -158,7 +158,7 @@ pub fn at_block(block: u32) {
 /// not yet know what the figures are said in) and its fuel as the plugin
 /// now holds it (`fuel`; none: not read yet). What is kept follows WITH NO
 /// READ; what cannot follow is read again.
-pub fn billed(block: u32, live: Option<&disk::Live>, fuel: Option<Fuel>) {
+pub fn billed(block: u32, live: Option<&disk::AfterBilled>, fuel: Option<Fuel>) {
     at_block(block);
     let folded = KEPT
         .try_with(|kept| {

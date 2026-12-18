@@ -1190,7 +1190,7 @@ pub fn own_bars(moves: &[Move], times: &[u32], interval: u32, exhausted: bool) -
 /// says it while a view is open: the row for the history, and the figures
 /// that replace what the view shows, with no query.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Live {
+pub struct AfterBilled {
     /// What the transaction did to the disk; `kinds` empty: nothing (it
     /// only spent fuel).
     pub row: Move,
@@ -1210,9 +1210,9 @@ pub struct Live {
     pub fuel_text: String,
 }
 
-pub fn live_of(r: &Record, fuel: u64, fee_ppm: u64, token: &Token) -> Live {
+pub fn live_of(r: &Record, fuel: u64, fee_ppm: u64, token: &Token) -> AfterBilled {
     let give_back = r.cost_basis * (1_000_000 - fee_ppm.min(1_000_000) as i128) / 1_000_000;
-    Live {
+    AfterBilled {
         row: move_of(r, token),
         reserved: r.reserved,
         in_use: r.paid,

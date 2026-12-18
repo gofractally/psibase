@@ -64,3 +64,12 @@ fn the_schema_text_says_what_the_plugin_says_of_its_schema() {
     }
     println!("{file}");
 }
+
+/// The fault this catches: a module that traps when its host asks for its
+/// interface (the packed schema `export!` makes of the interfaces and the
+/// tables): every call and every live query of a page is then answered
+/// "unreachable", and no native test of a method sees it.
+#[test]
+fn the_module_says_its_interface_without_failing() {
+    assert!(!vserver_client_plugin::__schema().is_empty());
+}

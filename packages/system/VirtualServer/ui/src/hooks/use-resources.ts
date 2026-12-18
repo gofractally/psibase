@@ -113,13 +113,14 @@ export const useResources = (plugin: ResourcesPlugin, days: number) => {
     const NONE = useMemo(() => ({}), []);
 
     // THE NETWORK'S PART: anybody's to see. (A network that does not bill has no prices over time: not asked.)
-    // (Asked whether or not the plugin has said who is signed in: if the plugin cannot be started, this is the
-    // query that says why, and the page shows that with "Try again" in place of "Reading" for ever.)
-    const overviewLive = useLiveQuery(plugin, "overview", overviewQuery, NONE, null);
+    // (Asked once the client has said who is signed in, or that nobody is: a query opened before that is refused
+    // by the client itself. If the plugin then cannot be started, this is the query that says why, and the page
+    // shows that with "Try again" in place of "Reading" for ever.)
+    const overviewLive = useLiveQuery(plugin, "overview", overviewQuery, known ? NONE : undefined, null);
     const overview = read<typeof overviewLive.data & object, Overview>(overviewLive, (data) => data.overview);
     const bills = overview?.value?.billing === true;
     const barsLive = useLiveQuery(plugin, "bars", barsQuery, known && bills ? { days } : undefined, null);
-    const paramsLive = useLiveQuery(plugin, "params", paramsQuery, NONE, null);
+    const paramsLive = useLiveQuery(plugin, "params", paramsQuery, known ? NONE : undefined, null);
     const bars = bills ? read<typeof barsLive.data & object, Bar[]>(barsLive, (data) => data.bars) : NO_BARS;
     const params = read<typeof paramsLive.data & object, Param[]>(paramsLive, (data) => data.params);
 

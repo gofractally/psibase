@@ -234,7 +234,6 @@ export class FakePlugin implements ResourcesPlugin {
     // ---- the plugin ----
 
     state(): ClientPluginState {
-        if (this.unreachable !== undefined) return { status: "starting", reason: "", user: "", service: "vserver", session: 0 } as unknown as ClientPluginState;
         return { status: "live", user: this.user, service: "vserver", session: 1 } as unknown as ClientPluginState;
     }
     onState(handler: (state: ClientPluginState) => void) {

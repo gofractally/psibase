@@ -59,10 +59,11 @@ const KEEP = process.env.HISTORY !== "0";
 const TREE = process.env.TREE ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
 
 const p = await person("resources", true);
-const { page } = p;
+// (THE VISITOR'S PAGE: a sign-up goes on in the window the vault opens, which is the visitor's page from then on
+// (signup-steps.mjs `carryOn` puts it in `p.page` and closes the first): `page` is taken again after it.)
+let { page } = p;
 // (VIEW=<width>x<height>: the page's window, e.g. 1280x800 or 390x844; otherwise the window `person` makes.)
 const sized = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
-if (sized) await page.setViewportSize({ width: Number(sized[1]), height: Number(sized[2]) });
 
 // WHAT THE PAGE ASKS OF ITS CLIENT PLUGIN, as the supervisor's host frame is sent it: a call of a method, or a live
 // query opened (packages/user/Tokens/ui/e2e/wallet.mjs records the same). The page shows only answers of live
@@ -95,9 +96,10 @@ const askedOfPage = () => {
 };
 /** How many times the Resources page was loaded (a step that says "with nothing pressed" holds this at what it was). */
 let loads = 0;
-page.on("framenavigated", (frame) => {
-    if (frame === page.mainFrame() && frame.url().startsWith(`${S}://vserver.${root}`)) loads++;
-});
+const countLoads = (of) =>
+    of.on("framenavigated", (frame) => {
+        if (frame === of.mainFrame() && frame.url().startsWith(`${S}://vserver.${root}`)) loads++;
+    });
 
 const at = (id) => page.locator(`[data-testid="${id}"]`);
 const said = async (id) => ((await at(id).first().innerText({ timeout: T })) ?? "").replace(/\s+/g, " ").trim();
@@ -129,6 +131,9 @@ await step(p, `a visitor is sent to sign in (this network's pages are for its ac
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     await carryOn(p, NAME, { host: `vserver.${root}` });
+    page = p.page;
+    countLoads(page);
+    if (sized) await page.setViewportSize({ width: Number(sized[1]), height: Number(sized[2]) });
     await waitFor("the account in the header", async () => (await said("whoami")).startsWith(NAME));
     // The page holds no credential: nothing of one is in what a page can read.
     const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
@@ -254,12 +259,15 @@ const home = async () => {
     if (!(await screen()).split("\n")[0].includes("clpsi  www")) await key("F1");
     await until((t) => t.split("\n")[0].includes("clpsi  www") && /Your apps|Apps on this network/.test(t), "the landing page");
 };
+/** What the landing page calls each app (it lists them by their titles). */
+const TITLES = { vserver: "Resources", ipfs: "Files" };
 const open = async (app, shows) => {
     await home();
     const text = await screen();
-    const line = text.split("\n").find((l) => new RegExp(`^.? ?\\d+ {2}.*\\b${app}\\b`).test(l.trim()) || new RegExp(`\\d {2}\\S.* ${app}( |$)`).test(l));
+    const named = (l) => new RegExp(`^.? ?\\d+ {2}(${app}|${TITLES[app] ?? app})\\b`).test(l.trim());
+    const line = text.split("\n").find((l) => named(l) || new RegExp(`^.? ?\\d+ {2}.*\\b${app}\\b`).test(l.trim()) || new RegExp(`\\d {2}\\S.* ${app}( |$)`).test(l));
     const n = line?.match(/(\d+) {2}/)?.[1];
-    if (!n) throw new Error(`the landing page lists no ${app}:\n${text}`);
+    if (!n) throw new Error(`the landing page lists no ${app}: ${text.replace(/\s*\n\s*/g, " | ").slice(0, 900)}`);
     await key(n);
     await until((t) => t.split("\n")[0].includes(`clpsi  ${app}`), `${app} in front`);
     return until(shows, `${app}'s screen`);
@@ -349,7 +357,11 @@ await step(p, "the Resources page, open all the while in its own tab, shows what
         const said = /^Wrote ([\d,.]+ (?:B|MB)), removed ([\d,.]+ (?:B|MB)): no change to your disk$/.exec(after.cells[7]);
         check(said && said[1] === said[2], `the row of no change says: ${after.cells[7]}`);
     }
-    check(!list.some((r) => r.kinds.includes("useMarket")), "disk was bought from the market while a reservation covered it");
+    // (Of the rows SINCE the reservation was made, newest first: what the account stored before it reserved
+    // anything, the transaction that asked for its history to be kept, was bought from the market, rightly.)
+    const sinceReserved = list.findIndex((r) => r.kinds.includes("reserve"));
+    const bought = list.slice(0, sinceReserved < 0 ? list.length : sinceReserved).filter((r) => r.kinds.includes("useMarket"));
+    check(bought.length === 0, `disk was bought from the market while a reservation covered it: ${bought.map((r) => r.cells.join(" | ")).join(" ;; ")} (all: ${list.map((r) => `${r.kinds.join("+")}: ${r.cells[7]}`).join(" ;; ").slice(0, 900)})`);
     // Every row says when.
     check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);
     return `${use.cells.slice(1, 8).join(" | ")} ;; ${after.cells.slice(1, 8).join(" | ")}`;

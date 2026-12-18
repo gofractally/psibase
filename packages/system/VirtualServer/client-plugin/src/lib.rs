@@ -492,7 +492,7 @@ pub mod events {
             /// A transaction the signed-in account paid for was applied,
             /// as the service's billing event says it: the account's disk
             /// and fuel after it, to show with no query.
-            fn billed(live: disk::Live);
+            fn billed(live: disk::AfterBilled);
             /// The network's figures as of a new block, as the service
             /// says them once a block: the overview, to show with no query.
             fn network(overview: disk::Overview);
