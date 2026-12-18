@@ -1485,6 +1485,35 @@ cargo_psibase_package(
     PATH packages/system/VerifyP384
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
+# The key type's entry in the App Store, a package of its own beside the
+# verify service's (as Accounts is beside AccountsService): VerifyP384
+# names no package, so that a small chain installs the verifier alone
+# ("Minimal + VerifyP384", rust-node-sign-p384), and THIS one names the
+# store and the file store. No code: it gives the account `verify-384` a
+# site in Files, which is the listed folder (packages/user/AppStore/STORE.md,
+# "A package that lists itself"), with the signer module and its vectors at
+# its top, where the store's door reads them (`/listing/verify-384/signer`
+# and `/signer-vectors`), and lists it with `appstore.listIfReady` in both
+# scripts. `verify-384` serves no pages: nothing answers at its host, and
+# nothing makes it public. `signer.wasm` is the module VerifyP384Signer
+# builds, the file the tools ship.
+set(VERIFY_P384_LISTING ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing)
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/VerifyP384Listing.psi
+    NAME VerifyP384Listing
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "The P-384 key type in the App Store: its listing, its signer module and the module's vectors"
+    SERVICE verify-384
+        SITE ${VERIFY_P384_SIGNER_WASM} /signer.wasm
+        SITE ${VERIFY_P384_SIGNER_VECTORS} /signer-vectors.json
+        SITE ${VERIFY_P384_LISTING}/profile.json /profile.json
+        SITE ${VERIFY_P384_LISTING}/appstore /appstore
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing-postinstall.json
+        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VerifyP384/listing-postboot.json
+    PACKAGE_DEPENDS "VerifyP384(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
+    DEPENDS VerifyP384Signer ${VERIFY_P384_SIGNER_WASM}
+            ${VERIFY_P384_LISTING}/appstore/listing.md ${VERIFY_P384_LISTING}/appstore/img/icon.svg
+)
 # The next two are verify services only: nothing names these packages as a
 # dependency, and they are in no default set and not in the package index.
 cargo_psibase_package(
@@ -2493,11 +2522,11 @@ psibase_package(
     # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
-    # VerifyP384: as in ProdDefault.
+    # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum VerifyP384
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
 
 psibase_package(
@@ -2527,11 +2556,14 @@ psibase_package(
     # and in DevDefault and by no package: it shows how a chain takes one
     # more key type. A chain without it (Minimal, PrivDefault) has no
     # verify-384, and auth-sig refuses a P-384 key there.
+    # VerifyP384Listing: the key type's entry in the store, with its signer
+    # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
+    # set already.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum VerifyP384
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
 
 psibase_package(
@@ -2616,7 +2648,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Ex Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2710,6 +2742,7 @@ install(
           ${SERVICE_DIR}/VerifyBr1.psi
           ${SERVICE_DIR}/VerifyK1.psi
           ${SERVICE_DIR}/VerifyP384.psi
+          ${SERVICE_DIR}/VerifyP384Listing.psi
           ${SERVICE_DIR}/VerifyR1.psi
           ${SERVICE_DIR}/VirtualServer.psi
           ${SERVICE_DIR}/WebCrypto.psi

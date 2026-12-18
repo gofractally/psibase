@@ -1,0 +1,458 @@
+//! The host of the live-query tests: the broker's messages delivered by
+//! hand (`rt::testing`), the live queries a view has open, and queries
+//! prepared against the schema the plugin publishes.
+#![allow(dead_code)]
+
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
+use psibase_client_plugin::host::{self, api::args};
+use psibase_client_plugin::live::Live;
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::Connection;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use tokens_client_plugin::__dispatcher as plugin;
+use tokens_core::events::{self, Audience, Event};
+
+pub const VIEW: &str = "tokens/view";
+
+pub fn account(name: &str) -> u64 {
+    tokens_client_plugin::logic::account_value(name).unwrap()
+}
+
+/// An event as a subscriber is sent it: the body, with the emitting service
+/// written in as the node does.
+fn body(event: Event) -> Vec<u8> {
+    let packed = events::pack(&Audience::Public, &event);
+    let (_, body) = events::unpack(&packed).unwrap();
+    let mut body = body.to_vec();
+    body[2..10].copy_from_slice(&account("tokens").to_le_bytes());
+    body
+}
+
+/// What the node answers the wallet query: alice holds 100.0000 psi.
+pub const SNAPSHOT: &str = r#"{"data":{
+  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
+    "pageInfo":{"hasNextPage":false}},
+  "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "tokens":[]}}"#;
+
+/// A token's totals as the node answers them, after 3 and after 4 transfers.
+pub const STATS_3: &str = r#""tokenStats":{"transfers":"3","volume":"70000","custodyMoves":"0","custodyVolume":"0","holders":2,"issued":"10000000","retired":"0","day":20000},"token":{"precision":4}"#;
+pub const STATS_4: &str = r#""tokenStats":{"transfers":"4","volume":"95000","custodyMoves":"0","custodyVolume":"0","holders":2,"issued":"10000000","retired":"0","day":20000},"token":{"precision":4}"#;
+
+thread_local! {
+    /// What the plugin sent and no helper has taken yet.
+    static OUT: RefCell<Vec<Envelope>> = RefCell::default();
+    /// The items of each open live query that were not asked for yet, and
+    /// why each query that ended did.
+    static ITEMS: RefCell<BTreeMap<u64, Vec<Live>>> = RefCell::default();
+    static ENDED: RefCell<BTreeMap<u64, String>> = RefCell::default();
+    /// What the plugin keeps with the host (its persistent tables), and
+    /// what it asked the host to show the user.
+    static STORE: RefCell<BTreeMap<(String, Vec<u8>), Vec<u8>>> = RefCell::default();
+    static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the plugin asked the host to bring something before the user.
+pub fn presented() -> u32 {
+    PRESENTED.with(std::cell::Cell::get)
+}
+
+fn query_text(e: &Envelope) -> String {
+    String::from_utf8(
+        psio::from_pssz::<args::query>(&e.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap()
+}
+
+/// Takes what the plugin sent: a live query's items and ends are filed
+/// under their request, the rest is kept for whoever asks (`take`). The
+/// plugin's own read of the tokens the user issues is answered here (none).
+pub fn settle() {
+    broker::tick();
+    loop {
+        let sent = broker::sent();
+        if sent.is_empty() {
+            return;
+        }
+        file(sent);
+    }
+}
+
+fn file(sent: Vec<Envelope>) {
+    for e in sent {
+        // (This host has no read for a block: the plugin then asks with a
+        // plain query, which a test answers.)
+        if e.method == "read_at" || e.method == "read" {
+            broker::reply(
+                plugin,
+                e.request,
+                ERROR,
+                psio::to_pssz(&"no such method: read_at".to_string()),
+            );
+            continue;
+        }
+        // The host's storage and its presenting, served as a host does.
+        if e.to == HOST && e.in_reply_to.is_none() && e.request != 0 {
+            match e.method.as_str() {
+                "table_get" => {
+                    let get = psio::from_pssz::<args::table_get>(&e.body).unwrap();
+                    let row = STORE.with(|s| s.borrow().get(&(get.table, get.key)).cloned());
+                    broker::reply(plugin, e.request, OK, psio::to_pssz(&row));
+                    continue;
+                }
+                "table_range" => {
+                    let range = psio::from_pssz::<args::table_range>(&e.body).unwrap();
+                    let mut rows = Connection::<Vec<u8>>::default();
+                    STORE.with(|s| {
+                        for (n, (_, value)) in s
+                            .borrow()
+                            .iter()
+                            .filter(|((table, _), _)| *table == range.table)
+                            .enumerate()
+                        {
+                            rows.edges.push(psibase_client_plugin::page::Edge {
+                                node: value.clone(),
+                                cursor: n.to_string(),
+                            });
+                        }
+                    });
+                    broker::reply(plugin, e.request, OK, psio::to_pssz(&rows));
+                    continue;
+                }
+                "table_apply" => {
+                    for write in psio::from_pssz::<args::table_apply>(&e.body)
+                        .unwrap()
+                        .writes
+                    {
+                        STORE.with(|s| match write.value {
+                            Some(value) => {
+                                s.borrow_mut().insert((write.table, write.key), value);
+                            }
+                            None => {
+                                s.borrow_mut().remove(&(write.table, write.key));
+                            }
+                        });
+                    }
+                    broker::reply(plugin, e.request, OK, psio::to_pssz(&true));
+                    continue;
+                }
+                "present" | "dismiss" | "dismiss_to" => {
+                    if e.method == "present" {
+                        PRESENTED.with(|p| p.set(p.get() + 1));
+                    }
+                    broker::reply(plugin, e.request, OK, Vec::new());
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if e.method == "query" && query_text(&e).contains("issuedTokens(") {
+            broker::reply(
+                plugin,
+                e.request,
+                OK,
+                token_answer(r#""issuedTokens":{"edges":[],"pageInfo":{"hasNextPage":false}}"#),
+            );
+            continue;
+        }
+        match (e.in_reply_to, e.method.as_str()) {
+            (Some(request), NEXT) => {
+                let item = psio::from_pssz::<Live>(&e.body).expect("a live query's item");
+                ITEMS.with(|i| i.borrow_mut().entry(request).or_default().push(item));
+            }
+            (Some(request), ERROR) if e.to != HOST => {
+                let why = psio::from_pssz::<String>(&e.body).unwrap_or_default();
+                ENDED.with(|x| x.borrow_mut().insert(request, why));
+            }
+            _ => OUT.with(|o| o.borrow_mut().push(e)),
+        }
+    }
+}
+
+/// What the plugin sent with `method`, taken.
+fn take(method: &str) -> Vec<Envelope> {
+    settle();
+    OUT.with(|o| {
+        let mut out = o.borrow_mut();
+        let (taken, rest) = out.drain(..).partition(|e| e.method == method);
+        *out = rest;
+        taken
+    })
+}
+
+fn one(method: &str) -> Envelope {
+    let mut found = take(method);
+    assert_eq!(found.len(), 1, "one {method}");
+    found.remove(0)
+}
+
+/// The plugin, signed in as alice: its watch list read (empty) and its one
+/// subscription asked. The subscription's number.
+pub fn start() -> u64 {
+    broker::reset();
+    broker::login(plugin, "alice", "tokens", "c0ffee");
+    resubscribed()
+}
+
+/// The plugin asks for its subscription (again): its watch list from the
+/// host's storage (empty), then the subscription. Its number.
+pub fn resubscribed() -> u64 {
+    one("subscribe").request
+}
+
+/// The node answers the wallet's subscription at `block`.
+pub fn answer(subscription: u64, block: u32) {
+    let update = host::Update {
+        block,
+        answer: Some(SNAPSHOT.as_bytes().to_vec()),
+        events: vec![],
+    };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+    settle();
+}
+
+/// The subscription brings a block with these events.
+pub fn block(subscription: u64, block: u32, events: Vec<Event>) {
+    let update = host::Update {
+        block,
+        answer: None,
+        events: events.into_iter().map(body).collect(),
+    };
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
+    settle();
+}
+
+/// The host answers what the plugin asked as `request`.
+pub fn reply(request: u64, method: &str, body: Vec<u8>) {
+    broker::reply(plugin, request, method, body);
+    settle();
+}
+
+/// The queries the plugin asked of the node and nobody answered yet:
+/// each request's number and its text.
+pub fn queries() -> Vec<(u64, String)> {
+    take("query")
+        .into_iter()
+        .map(|e| (e.request, query_text(&e)))
+        .collect()
+}
+
+/// The node's answer to a query: `{"data":{<members>}}`.
+pub fn token_answer(members: &str) -> Vec<u8> {
+    psio::to_pssz(&format!(r#"{{"data":{{{members}}}}}"#).into_bytes())
+}
+
+thread_local! {
+    static SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(7_000_000_000_000_000_000) };
+}
+
+/// The number of the next transfer a test makes: each larger than the last.
+pub fn next_seq() -> u64 {
+    SEQ.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    })
+}
+
+/// A page of history as the node answers it: these entries (each its
+/// number and its memo; bob paid alice 2.5 psi each time), newest first,
+/// and whether older ones follow.
+pub fn history_answer(entries: &[(u64, &str)], more: bool) -> Vec<u8> {
+    let edges: Vec<String> = entries
+        .iter()
+        .map(|(seq, memo)| {
+            format!(
+                r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"}},"to":{{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"}},"amount":"25000","flags":0,"memo":"{memo}","by":"bob","waited":null}}}}}}"#
+            )
+        })
+        .collect();
+    let end = entries.last().map_or(0, |(seq, _)| *seq);
+    token_answer(&format!(
+        r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":{more},"endCursor":"{end}"}}}},"headBlock":40"#,
+        edges.join(",")
+    ))
+}
+
+/// The wallet's own view calls a method, as request `request`.
+pub fn request(request: u64, method: &str, body: Vec<u8>) {
+    broker::request(plugin, VIEW, request, method, body);
+    settle();
+}
+
+/// The one transaction the plugin submitted and nobody answered yet: its request's number.
+pub fn submitted() -> u64 {
+    one("submit").request
+}
+
+/// The host's word that a submitted transaction was applied in `block`.
+pub fn applied_in(block: u32) -> Vec<u8> {
+    psio::to_pssz(&host::Applied {
+        id: "ab".repeat(32),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: block,
+            id: String::new(),
+        }),
+    })
+}
+
+/// A call of `method` by `from`, on a chain of messages `origin` began:
+/// the answer's bytes, or the failure's words.
+pub fn call_as(
+    request: u64,
+    from: &str,
+    origin: &str,
+    method: &str,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    ENDED.with(|x| x.borrow_mut().remove(&request));
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            request,
+            from: from.to_string(),
+            origin: Some(origin.to_string()),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    settle();
+    if let Some(why) = ENDED.with(|x| x.borrow_mut().remove(&request)) {
+        return Err(why);
+    }
+    OUT.with(|o| {
+        let mut out = o.borrow_mut();
+        let at = out
+            .iter()
+            .position(|e| e.in_reply_to == Some(request))
+            .expect("an answer");
+        Ok(out.remove(at).body)
+    })
+}
+
+/// alice lets `app` read her balances: the app asks, and she says yes in
+/// the wallet's own view.
+pub fn grant_reads(app: &str) {
+    let asked = call_as(801, app, app, "request_read", psio::to_pssz(&()))
+        .expect_err("the user has to decide");
+    let id = asked
+        .split(':')
+        .nth(1)
+        .unwrap()
+        .trim()
+        .strip_prefix("tokens ")
+        .unwrap()
+        .to_string();
+    call_as(802, VIEW, "tokens", "decide", psio::to_pssz(&(id, true))).expect("decided");
+}
+
+/// The wallet's own view opens a live query, numbered `request`.
+pub fn open(request: u64, query: Vec<u8>) -> u64 {
+    open_as(request, VIEW, "tokens", query)
+}
+
+/// A live query opened by `from`, on a chain of messages `origin` began.
+pub fn open_as(request: u64, from: &str, origin: &str, query: Vec<u8>) -> u64 {
+    ITEMS.with(|i| i.borrow_mut().remove(&request));
+    ENDED.with(|x| x.borrow_mut().remove(&request));
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            request,
+            from: from.to_string(),
+            origin: Some(origin.to_string()),
+            method: "live".to_string(),
+            body: psio::to_pssz(&(query,)),
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    settle();
+    request
+}
+
+/// The items the live query was answered with since last asked.
+pub fn items(request: u64) -> Vec<Live> {
+    settle();
+    ITEMS.with(|i| i.borrow_mut().remove(&request).unwrap_or_default())
+}
+
+/// The one item that came since last asked.
+pub fn item(request: u64) -> Live {
+    let mut items = items(request);
+    assert_eq!(items.len(), 1, "one answer: {items:?}");
+    items.remove(0)
+}
+
+/// The last of the items that came since last asked.
+pub fn last(request: u64) -> Live {
+    items(request).pop().expect("an answer")
+}
+
+/// Why the live query ended, if it has.
+pub fn ended(request: u64) -> Option<String> {
+    settle();
+    ENDED.with(|x| x.borrow().get(&request).cloned())
+}
+
+/// The asker lets go of the live query.
+pub fn withdraw(request: u64) {
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            from: HOST.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&request),
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    settle();
+}
+
+/// A query prepared against the schema the plugin publishes, as a view
+/// has it when it is built; here, with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema =
+            psio::graphql::GqlSchema::from_bytes(tokens_client_plugin::api::live_schema::SCHEMA)
+                .expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes, with these values of its parameters (JSON).
+    pub fn request(&self, values: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(values).unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    /// What an answer says, as the GraphQL response it is.
+    pub fn read(&self, answer: &[u8]) -> serde_json::Value {
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
+    }
+}

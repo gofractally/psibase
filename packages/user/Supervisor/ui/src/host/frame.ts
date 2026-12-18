@@ -49,6 +49,7 @@ import {
     type ClientPluginRequest,
     isClientPluginRequest,
 } from "@psibase/common-lib/messaging";
+import { transferOfBeside } from "./beside";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
@@ -499,8 +500,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
                 },
                 event.origin,
-                // (A live query's answer is bytes: handed over to the page's window, not copied.)
-                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : [],
+                // (A live query's answer is bytes: handed over to the page's window, not copied. A reply's byte values as well.)
+                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : payload.kind === "reply" && payload.ok ? transferOfBeside(payload.beside) : [],
             );
         if (request.action === "open") {
             if (pages.has(key)) return;
@@ -745,7 +746,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const refused = page.host && page.user !== undefined ? refusedAs(request.as, page.told ?? page.user) : undefined;
         if (refused !== undefined)
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
-        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
+        // (The call's byte values go on as they came: bytes, beside the JSON.)
+        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args, request.beside);
         else
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
     };

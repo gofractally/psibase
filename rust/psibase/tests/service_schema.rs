@@ -574,3 +574,59 @@ fn an_amount_a_volume_and_a_tag_are_their_digits_in_a_string_through_a_schema() 
         with(&member, &bare);
     }
 }
+
+/// A TRANSFER'S NUMBER (`Seq`) through a schema: its digits in a string,
+/// as typed code writes it, for a value above 2^63 (which a reader that
+/// took the 8 bytes for a signed number would write as a negative one).
+/// The same value and text as C++ `leaf_types.cpp` ("Seq: its digits in a
+/// string through psibase_types()") and the browser host's `pql.test.ts`.
+///
+/// THE FAULT this keeps out: with no handler for the id `Seq`, the node's
+/// text door writes a bare number where typed code writes a string.
+#[test]
+fn a_seq_is_its_digits_in_a_string_through_a_schema() {
+    use psibase::services::tokens::Seq;
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Numbered {
+        seq: Seq,
+    }
+    let value = Numbered {
+        seq: Seq(0xf000_0000_0000_0007),
+    };
+    let typed = r#"{"seq":"17293822569102704647"}"#;
+    assert_eq!(psio::to_ijson(&value), typed);
+    assert_eq!(psio::from_ijson::<Numbered>(typed).unwrap(), value);
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Numbered>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let bytes = psio::to_pssz(&value);
+    // The record's one header byte, then the number's 8 bytes, low first.
+    assert_eq!(
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "0807000000000000f0"
+    );
+    // (The schema the pages' tests hold: `NUMBERED` in pql.test.ts and
+    // action-arguments.test.ts.)
+    assert_eq!(
+        psio::to_ijson(&schema),
+        r#"{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}"#
+    );
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, &bytes, &handlers)
+            .unwrap()
+            .0,
+        typed
+    );
+    let to_bytes = |text: &str| {
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, text.as_bytes(), &handlers)
+    };
+    assert_eq!(to_bytes(typed).unwrap(), bytes);
+    // A bare number, a leading zero and nothing are no Seq.
+    for bad in [r#"{"seq":7}"#, r#"{"seq":"07"}"#, r#"{"seq":""}"#] {
+        assert!(psio::from_ijson::<Numbered>(bad).is_err(), "typed: {bad}");
+        assert!(to_bytes(bad).is_err(), "by schema: {bad}");
+    }
+}

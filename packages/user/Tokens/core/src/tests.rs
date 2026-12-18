@@ -8,7 +8,7 @@
 //! invariants (`MemLedger::check`): nothing is made or lost by moving it.
 
 use crate::actions::Action;
-use crate::events::{self, Audience, Event, Kind};
+use crate::events::{self, Audience, Event};
 use crate::ledger::{mine_key, Addr, Ledger, LedgerRead, Slice};
 use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
@@ -66,6 +66,7 @@ fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     if amount > 0 {
         l.push(
@@ -117,7 +118,7 @@ fn send(
     from: Addr,
     to: Addr,
     amount: Amount,
-) -> crate::Result<Option<Tid>> {
+) -> crate::Result<crate::actions::Done> {
     l.push(
         sender,
         &Action::Transfer {
@@ -328,6 +329,7 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     assert_eq!(l.token(started).unwrap().flags, freeze | cancel);
     said(&mut l);
@@ -335,8 +337,15 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
     // Refused: no bit; a bit that is no setting (alone, and beside one
     // that is); the setting fixed at creation (alone, and beside one that
     // could be turned on); anybody but the issuer. Nothing changes.
-    for none in [0, 8, 32, 64, 128, 8 | recall] {
+    for none in [0, 32, 64, 128, 32 | recall] {
         assert_eq!(l.push(ALICE, &conf(t, none)), Err(Error::BadFlag), "{none}");
+    }
+    for history in [8, 8 | recall] {
+        assert_eq!(
+            l.push(ALICE, &conf(t, history)),
+            Err(Error::HistoryBySetHistory),
+            "{history}"
+        );
     }
     assert_eq!(Error::BadFlag.message(), "no such setting");
     for fixed in [sees, sees | recall] {
@@ -396,6 +405,7 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     for right in [recall, freeze, cancel, recall | freeze | cancel] {
         assert_eq!(
@@ -440,6 +450,7 @@ fn the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out() {
             2,
             Event::Transferred {
                 token: 1,
+                seq: (1_800_000_000 << 32) | 7,
                 from: addr,
                 from_terms: 0,
                 to: own(BOB),
@@ -562,15 +573,8 @@ fn the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out() {
         );
         assert_eq!(Event::from_data(events::EVENT_COUNT, &event.data()), None);
     }
-    // Which of them are history: created, settings, transferred, proxies,
-    // cancelled, a day's close.
-    assert_eq!(events::HISTORY, [0, 1, 2, 11, 12, 16]);
     for (number, event) in &numbered {
-        assert_eq!(
-            event.kind() == Kind::History,
-            events::HISTORY.contains(number),
-            "{event:?}"
-        );
+        assert_eq!(event.index(), *number, "{event:?}");
     }
 }
 
@@ -619,6 +623,7 @@ fn packed_events_carry_their_readers_and_read_back() {
     // The largest event fits what a node carries.
     let largest = Event::Transferred {
         token: t,
+        seq: u64::MAX,
         from: Addr::tagged(1, 2, 3, u64::MAX),
         from_terms: u8::MAX,
         to: Addr::tagged(4, 5, 6, u64::MAX),
@@ -1081,6 +1086,7 @@ fn the_tokens_an_account_issues_are_listed_from_their_creation() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     for account in [CAROL, BOB] {
         l.push(account, &Action::Accept { token: seen }).unwrap();
@@ -1162,6 +1168,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         CAROL,
@@ -1253,7 +1260,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                 *counts
                     .entry(name.split([' ', '{']).next().unwrap().to_string())
                     .or_default() += 1;
-                if let Some(id) = done {
+                if let Some(id) = done.token() {
                     if tokens.len() < 7 {
                         tokens.push(id);
                     }
@@ -1293,10 +1300,6 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                 }
             }
             assert!(event.data().len() <= events::MAX_EVENT_DATA);
-            assert_eq!(
-                event.kind() == Kind::History,
-                events::HISTORY.contains(&event.index())
-            );
             if let Event::Transferred { flags, .. } = event {
                 if flags & flag::BY_ISSUER != 0 {
                     *counts.entry("by-issuer".to_string()).or_default() += 1;
@@ -1439,6 +1442,54 @@ fn query_plus_events_is_the_next_query() {
         assert!(n >= 300, "funds {way} only {n} times: {counts:?}");
     }
 }
+/// A NAME IS STORED ONLY AS THE EXACT CODE OF ITS TEXT: a number whose
+/// text does not encode back to it is refused by `SetName` and by
+/// `CreateNamed`, nothing is written or emitted, and the token can still
+/// be named.
+#[test]
+fn a_number_that_is_no_names_code_is_not_given_as_a_name() {
+    use crate::name::TokenName;
+    let (mut l, t) = world();
+    let gold = TokenName::parse("gold").unwrap().number();
+    let stray = (1..10_000u64)
+        .map(|n| gold ^ (n << 40))
+        .filter_map(TokenName::from_number)
+        .find(|n| !n.is_code())
+        .expect("some number near a name's is no name's");
+    l.take_events();
+    let last = l.config().last_token;
+    assert_eq!(
+        l.push(
+            ALICE,
+            &Action::SetName {
+                token: t,
+                name: stray
+            }
+        ),
+        Err(Error::BadName)
+    );
+    assert_eq!(
+        l.push(
+            ALICE,
+            &Action::CreateNamed {
+                precision: 2,
+                max_issued: 100,
+                flags: 0,
+                may_proxy: 0,
+                name: stray
+            }
+        ),
+        Err(Error::BadName)
+    );
+    assert_eq!((l.name(t), l.named(ALICE, &stray)), (None, None));
+    assert_eq!(l.config().last_token, last, "no token was made");
+    assert!(l.take_events().is_empty());
+    // Still to be named, with a name's code.
+    let name = TokenName::parse("gold").unwrap();
+    l.push(ALICE, &Action::SetName { token: t, name }).unwrap();
+    assert_eq!(l.name(t), Some(name));
+}
+
 #[test]
 fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     use crate::actions::SweepItem;
@@ -1589,7 +1640,7 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     let before = l.config().last_token;
     assert_eq!(l.push(ALICE, &born(psi)), Err(Error::NameTaken));
     assert_eq!(l.config().last_token, before);
-    let gold = l.push(ALICE, &born(name("gold"))).unwrap().unwrap();
+    let gold = l.push(ALICE, &born(name("gold"))).unwrap().token().unwrap();
     assert_eq!(
         (l.name(gold), l.named(ALICE, &name("gold"))),
         (Some(name("gold")), Some(gold))
@@ -1866,6 +1917,5 @@ fn a_tokens_totals_count_what_changes_hands_and_what_changes_keeper_and_a_day_cl
         Event::from_data(event.index(), &event.data()),
         Some(event.clone())
     );
-    assert_eq!(event.kind(), Kind::History);
     l.check(t);
 }

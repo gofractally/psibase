@@ -362,8 +362,33 @@ pub fn as_new() {
     });
 }
 
+/// What the views are told. Whatever is said here is also why an open
+/// live query is answered again (`live::announce`): something of the
+/// chain or of the user's settings changed.
 fn emit() -> events::api::Proxy<Notify> {
+    crate::live::announce(true);
+    tell()
+}
+
+/// The views, told what is no change of the chain's or of the user's
+/// settings (the block the tables came to, how current they are): an open
+/// live query is evaluated again for it and makes no read.
+fn tell() -> events::api::Proxy<Notify> {
+    crate::live::announce(false);
     events::api::Proxy(Notify::views())
+}
+
+/// Whether the wallet's subscription has been answered a first time: what
+/// `ready` waits for, asked without waiting. Fails as `ready` does where
+/// the node refused the wallet's query and nothing was ever read.
+pub fn answered() -> Result<bool> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        if s.shown.is_none() && s.status == sync::FAILED {
+            return Err(pcp::Error::of(pcp::kind::REFUSED, s.reason.clone()));
+        }
+        Ok(s.shown.is_some())
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -421,6 +446,11 @@ pub fn applied(block: Option<u32>) {
             .unwrap_or_else(|| s.head.saturating_add(1));
         s.floor = s.floor.max(at);
     });
+    // What the command changed may be something no event tells this
+    // account (another account's balance the issuer froze, a holder it
+    // recorded): what an open live query read of the node is read again,
+    // once, now that the command is applied.
+    crate::live::announce(true);
 }
 
 /// Tells the views the liveness if its state is not the one they were
@@ -433,7 +463,9 @@ fn tell_liveness() {
         std::mem::replace(&mut s.told, state) != state
     });
     if changed {
-        emit().liveness_changed(now);
+        // (How current the wallet is, and nothing of the chain: an open
+        // live query is evaluated again and makes no read for it.)
+        tell().liveness_changed(now);
     }
 }
 
@@ -697,7 +729,10 @@ async fn publish(block: u32) -> Result<()> {
     }
     let _ = moved;
     if moved && old.block != 0 {
-        emit().history_changed(new.since, new.moves);
+        // (An open live query's newest page of history is read again;
+        // nothing else a query selects changed by this alone.)
+        crate::live::announce_moves();
+        tell().history_changed(new.since, new.moves);
     }
     for token in tokens_changed {
         emit().token_changed(token.info);
@@ -731,7 +766,10 @@ async fn publish(block: u32) -> Result<()> {
         s.reason.clear();
         s.synced.clone()
     });
-    emit().synced(block);
+    // (The tables and the view are whole now: an open live query that
+    // was answered while they were being written is answered once more.)
+    crate::live::settled();
+    tell().synced(block);
     tell_liveness();
     synced.notify_all();
     Ok(())
@@ -909,6 +947,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
                                     if to.kind == tokens_core::kind::WAITING))
                         })
                         .collect();
+                    // (The number of the last transfer at each address,
+                    // for a live query that says it: `live::last_change`.)
+                    crate::live::note_transfers(&events);
                     let complete = view.apply_block(update.block, &events);
                     // (The same events for the tokens a query asked for:
                     // a view of nobody's takes what is public.)
@@ -1265,7 +1306,8 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
     Table::<RequestRow>::new()
         .put(&RequestRow::of(request.clone()))
         .await?;
-    emit().request_changed(request.clone());
+    // (A command was given: nothing a live query selects changed yet.)
+    tell().request_changed(request.clone());
     Ok(request)
 }
 
@@ -1292,7 +1334,7 @@ pub async fn request_done(
     Table::<RequestRow>::new()
         .put(&RequestRow::of(request.clone()))
         .await?;
-    emit().request_changed(request);
+    tell().request_changed(request);
     Ok(())
 }
 
