@@ -144,6 +144,18 @@ type Query {
   """
   addressHistory(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!, first: Int!): ActivityConnectionByUInt64
   """
+  One request another app made of the wallet, by its id, for the
+  account the wallet is open as: what an approval screen shows, and
+  where the request stands (`state`). The call `request` as a field:
+  an id nothing can be shown or decided under here (never asked,
+  used, expired, withdrawn, another account's) is this field's
+  failure `no-request`. Answered again when a request is made,
+  decided, used or withdrawn. `expires` is an instant: what is left
+  of the time is counted from it by whoever shows it, and nothing is
+  answered again because time went by.
+  """
+  request(id: String!): Requested
+  """
   FOR ANOTHER APP'S PLUGIN: what the ASKING app holds for the
   signed-in person in these tokens (at most 100): the rows whose
   trustee is the app that asks, each with its kind, tag, amount,
@@ -1194,6 +1206,119 @@ type PageInfoByUInt64 {
   hasNextPage: Boolean!
   startCursor: UInt64
   endCursor: UInt64
+}
+
+"""
+Another app's request, as the wallet's OWN view is given it by its id
+(`request(id)`): everything an approval screen shows comes from here
+and nothing from an address or from the asking app's words.
+"""
+type Requested {
+  """
+  The request's id: 32 hex digits (128 random bits). It names a
+  record on this device and says nothing of who asked or when.
+  """
+  id: String!
+  """
+  The app whose VIEW started it: the broker's stamp, never an
+  argument.
+  """
+  asker: String!
+  """
+  The app whose PLUGIN sent it (the same as `asker` when one app did
+  both): the broker's stamp, never an argument.
+  """
+  sender: String!
+  "The account it was made as."
+  user: String!
+  """
+  `what::*`. A view shows the kinds it knows and treats any other as
+  a request it cannot show, never as a payment.
+  """
+  what: String!
+  """
+  The token's number (0 for a request about no token: the read
+  grant).
+  """
+  token: Int!
+  """
+  For a payment: the amount with the token's places, exactly as the
+  action will carry it. Empty for another kind.
+  """
+  amount: String!
+  """
+  For a payment: the same amount in the token's smallest unit, as
+  digits. Empty for another kind.
+  """
+  units: String!
+  """
+  For a payment: where the funds are taken from (an address whose
+  beneficiary is the user). All empty for another kind.
+  """
+  from: Address!
+  "For a payment: where the funds go. All empty for another kind."
+  to: Address!
+  """
+  For a payment: the memo the action will carry, as the asker gave
+  it.
+  """
+  memo: String!
+  """
+  While `pending`: the standing permission the asker asked for, if it
+  asked for one. Once decided: the one the USER gave with the
+  decision, with the user's own limits whatever was asked; nothing
+  if none was given (one payment approved, or declined).
+  """
+  standing: Limits
+  "When it was asked: seconds since 1970."
+  made: UInt64!
+  """
+  Until when it can be decided (and, for a payment, until when its
+  approval can be used): seconds since 1970; 0 where none is
+  recorded.
+  """
+  expires: UInt64!
+  """
+  `request_state::*`. A decided request still answers until it
+  expires or its asker has used it.
+  """
+  state: String!
+  """
+  This user has never approved anything on this device for this
+  (asker, sender, destination). Read from a note that is written
+  only by an approval in the wallet's own view.
+  """
+  firstTime: Boolean!
+  """
+  When they first did, seconds since 1970; nothing while
+  `first_time`.
+  """
+  firstApproved: UInt64
+  """
+  Where to go back, ONCE DECIDED (never while pending): a path on the
+  ASKER's own origin (it begins with `/`), or empty where the host
+  returns by itself.
+  """
+  back: String
+}
+
+"The limits of a standing permission, as asked for or as given."
+type Limits {
+  """
+  The most one payment may be, as decimal text with the token's
+  places. More than zero.
+  """
+  each: String!
+  """
+  The most all payments may be in any `days` days, as decimal text.
+  At least `each`.
+  """
+  total: String!
+  """
+  The length of the stretch `total` is counted over, in days: 1 to
+  366.
+  """
+  days: Int!
 }
 
 """

@@ -224,6 +224,8 @@ pub enum Need {
     UserBalance(u32),
     /// The tokens the user accepted or rejected, under the read grant.
     Acceptances(u32),
+    /// One request another app made of the wallet, by its id.
+    Request(String),
 }
 
 impl Need {
@@ -383,6 +385,7 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
         Need::Acceptances(first) => {
             kept(connection(wallet.acceptances(Page::first(*first)).await?))
         }
+        Need::Request(id) => kept(wallet.request(id.clone()).await?),
         Need::AddressHistory {
             token,
             address: a,
@@ -729,6 +732,22 @@ impl Root<'_> {
             address: (trustee, beneficiary, kind, tag),
             first: size(first),
         })
+    }
+
+    /// One request another app made of the wallet, by its id, for the
+    /// account the wallet is open as: what an approval screen shows, and
+    /// where the request stands (`state`). The call `request` as a field:
+    /// an id nothing can be shown or decided under here (never asked,
+    /// used, expired, withdrawn, another account's) is this field's
+    /// failure `no-request`. Answered again when a request is made,
+    /// decided, used or withdrawn. `expires` is an instant: what is left
+    /// of the time is counted from it by whoever shows it, and nothing is
+    /// answered again because time went by.
+    fn request(&self, id: String) -> std::result::Result<Option<api::Requested>, String> {
+        self.own()?;
+        // (The read is `plugin::Tokens::request`: its own rule for who it
+        // answers, and every `decisions_changed` is a change of the data.)
+        self.get(Need::Request(id))
     }
 
     /// FOR ANOTHER APP'S PLUGIN: what the ASKING app holds for the

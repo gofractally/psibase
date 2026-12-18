@@ -601,3 +601,106 @@ fn the_own_views_balances_of_given_tokens_are_a_list_in_the_order_asked() {
         serde_json::json!([null, { "units": 1025000, "text": "102.5000" }])
     );
 }
+
+const REQUEST: &str = "query($id: String!) { user request(id: $id) { id asker sender user what state expires } }";
+
+/// shop asks to read alice's balances: the id of the request the wallet
+/// kept for her to decide.
+fn asked_to_read(request: u64) -> String {
+    let asked = call_as(request, "shop", "shop", "request_read", psio::to_pssz(&()))
+        .expect_err("the user has to decide");
+    asked
+        .split(':')
+        .nth(1)
+        .unwrap()
+        .trim()
+        .strip_prefix("tokens ")
+        .unwrap()
+        .to_string()
+}
+
+/// The approval page's read of the request it shows. The fault this
+/// catches: a change of the decisions not announced to the live queries
+/// (`state::decisions_changed` telling the views without `live::announce`:
+/// planted as `tell()` for `emit()` there, seen red, restored): the page
+/// would show a request as waiting after it was decided or withdrawn,
+/// until it asked again. And an id nothing is kept under answered as
+/// anything but the call's own `no-request`.
+#[test]
+fn the_request_being_decided_is_answered_and_again_by_itself_when_it_is_decided() {
+    let subscription = start();
+    answer(subscription, 40);
+    let request = Prepared::new(REQUEST);
+
+    // An id nothing is kept under: the field's failure, in the call's words.
+    let none = open(6, request.request(r#"{"id":"0123456789abcdef0123456789abcdef"}"#));
+    let said = request.read(&item(none).answer);
+    assert_eq!(said["data"]["request"], serde_json::Value::Null);
+    assert!(
+        said["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("no-request: "),
+        "{said}"
+    );
+    withdraw(none);
+
+    let id = asked_to_read(801);
+    let page = open(7, request.request(&format!(r#"{{"id":"{id}"}}"#)));
+    let said = request.read(&item(page).answer);
+    assert_eq!(said["data"]["user"], "alice");
+    let shown = &said["data"]["request"];
+    assert_eq!(
+        (&shown["id"], &shown["asker"], &shown["sender"], &shown["user"]),
+        (
+            &serde_json::json!(id),
+            &serde_json::json!("shop"),
+            &serde_json::json!("shop"),
+            &serde_json::json!("alice")
+        ),
+        "{said}"
+    );
+    assert_eq!(
+        (&shown["what"], &shown["state"]),
+        (&serde_json::json!("balances"), &serde_json::json!("pending")),
+        "{said}"
+    );
+
+    // Blocks go by: nothing is read again, nothing is said.
+    block(subscription, 41, vec![]);
+    assert!(items(page).is_empty(), "a request does not change with time");
+
+    // alice decides, in the wallet's own view: the open query is answered
+    // again by itself (a read grant's request is done with: `no-request`).
+    call_as(802, VIEW, "tokens", "decide", psio::to_pssz(&(id, true))).expect("decided");
+    let after = request.read(&last(page).answer);
+    assert_eq!(after["data"]["request"], serde_json::Value::Null, "{after}");
+    assert!(
+        after["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("no-request: "),
+        "{after}"
+    );
+}
+
+/// The fault this catches: the request field answered to another app's
+/// plugin (the own-view check, `self.own()?`, left out of `request` in
+/// live.rs: planted, seen red, restored): an app could read what another
+/// asked of the person.
+#[test]
+fn the_request_being_decided_is_the_wallets_own_views_to_read_and_no_other_apps() {
+    let subscription = start();
+    answer(subscription, 40);
+    let request = Prepared::new(REQUEST);
+    let id = asked_to_read(801);
+    // (`user` is the own view's as well: only the request's failure is looked at.)
+    let page = open_as(7, "shop", "shop", request.request(&format!(r#"{{"id":"{id}"}}"#)));
+    let said = request.read(&item(page).answer);
+    assert_eq!(said["data"]["request"], serde_json::Value::Null, "{said}");
+    let errors = said["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{said}");
+    for error in errors {
+        assert_eq!(error["message"], "this is for the wallet's own view", "{said}");
+    }
+}

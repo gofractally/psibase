@@ -596,16 +596,17 @@ await step("4a", "the wallet's page is live through the host: the page itself op
 const READ_BY_CALL = new Set([
     "balances", "waiting", "held_for_me", "figures", "groups", "history", "address_history", "issued_tokens",
     "acceptance_state", "token", "find_token", "token_stats", "custody", "address_at", "permissions", "readers",
-    "liveness", "summary",
+    "liveness", "summary", "request",
 ]);
 /**
  * The reads `p`'s pages made with a call, and how many live queries they opened. THE WALLET'S PAGE at its own
- * address, which is the one document every place of the wallet is drawn in: not the approval page (`/approve.html`,
- * a document of its own that another app's request brings up, at the wallet's host or in the dock's panel, where
- * the dock carries what it asks: `/@tokens/`), which is not on live queries and still calls `token` and `balances`.
+ * address, which is the one document every place of the wallet is drawn in, AND the approval page
+ * (`/approve.html`, a document of its own that another app's request brings up, at the wallet's host or in the
+ * dock's panel, where the dock carries what it asks: `/@tokens/`): it reads the request, its token and the balance
+ * as live queries too (`request(id)`, `tokens`, `balancesOf`) and calls none of `request`, `token`, `balances`.
  */
 const askedOf = (p) => {
-    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}` && x.by !== "/approve.html");
+    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}`);
     return {
         calls: wallets.filter((x) => x.asked === "call" && READ_BY_CALL.has(x.method)).map((x) => `${x.method} (by ${x.by})`),
         live: wallets.filter((x) => x.asked === "live").length,
@@ -1087,12 +1088,15 @@ if (HISTORY_N > 0) {
         // 2 for the first transfer (sent, accepted), 1 for the second, and the
         // rest. On a network that bills, four before them: the welcome
         // payment a new account is sent (which waits) and B's claim of it
-        // (step 0d), its fuel, and the fuel this script added. (NOT RUN
-        // since the welcome payment waits: on the run before, this count
-        // was already off; and a movement of the fuel is listed now as
-        // any other, which this count does not have.)
-        const expected = HISTORY_N + 3 + (PSI ? 4 : 0);
-        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
+        // (step 0d), its fuel, and the fuel this script added. AND WHAT
+        // THE BILLING SERVICE DID WITH B'S FUEL: a movement of the fuel
+        // is listed as any other (nothing is left out of a page), so each
+        // time the service took B's fuel into its credit is one more
+        // entry, and on a network that bills there is at least one.
+        const fuelUse = await list.locator("li", { hasText: "took your fuel into your credit" }).count();
+        if (PSI && fuelUse < 1) throw new Error("no entry says that the billing service took B's fuel: is it left out?");
+        const expected = HISTORY_N + 3 + (PSI ? 4 : 0) + fuelUse;
+        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected} (${fuelUse} of the fuel's own)`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
         const texts = await list.locator('li [data-testid="memo"]').allInnerTexts();
         if (new Set(texts.filter((t) => /^n\d+$/.test(t))).size !== HISTORY_N) throw new Error("an entry is missing or shown twice");
