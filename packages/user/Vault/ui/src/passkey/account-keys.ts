@@ -226,6 +226,9 @@ export const vaultSecretOf = (chainId: Uint8Array, root: Uint8Array, account: bi
 
 export { accountNumber };
 
+// ------------------------------------------------- account name -> number
+// As psibase::AccountNumber: the one statement of it is packages/shared-ui/lib/account-codec.ts (imported above).
+
 /**
  * THE KEY TYPES: each is named by the account number of the service that verifies its keys, and that number is the
  * type's label in `typeSeed`.

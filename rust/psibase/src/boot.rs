@@ -1034,7 +1034,7 @@ mod tests {
         let (_, groups) = create_boot_transactions_with(
             &None,
             ProducerAccount::Open,
-            "prod".parse().unwrap(),
+            "prod".parse::<AccountName>().unwrap(),
             false,
             TimePointSec::default(),
             &mut read,
