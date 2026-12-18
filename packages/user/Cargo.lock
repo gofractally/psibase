@@ -1779,6 +1779,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex-cli-view"
+version = "0.29.0"
+dependencies = [
+ "ex-client-api",
+ "ex-client-plugin",
+ "psibase_client_plugin",
+ "psio",
+ "psio-pql-macros",
+ "ratatui",
+]
+
+[[package]]
+name = "ex-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "ex-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "ex-client-api",
+ "ex-mock-backends",
+ "ex-model",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens-client-api",
+]
+
+[[package]]
+name = "ex-mock-backends"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "ex-model",
+ "psibase",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "ex-model"
+version = "0.29.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ex-pkg"
 version = "0.29.0"
 dependencies = [
@@ -4455,6 +4509,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]

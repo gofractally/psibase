@@ -1,0 +1,679 @@
+//! The host the exchange's plugin's tests play: the device's tables, the
+//! node (the mock service `ex`, driven by the model, with its index and
+//! the mock token service), the wallet's plugin, and the live queries its
+//! view opened. EVERYTHING the plugin asks is counted: a test says how
+//! often the node was read.
+#![allow(dead_code)]
+
+use ex_client_plugin::__dispatcher as plugin;
+pub use ex_client_plugin::api;
+use ex_client_plugin::api::Receipt;
+pub use ex_mock_backends::MockEx;
+pub use ex_model::ledger::{flags, terms, Token};
+pub use ex_model::{Action, Address, Ledger, OrderInput, Pair, Ratio};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::host::{Applied, Update};
+use psibase_client_plugin::live::Live;
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::stamp::{Stamp, Stamped};
+use psibase_client_plugin::store::Store;
+use psio::{PsszPack, PsszUnpack};
+use std::collections::{BTreeMap, BTreeSet};
+use tokens_client_api as wallet;
+
+pub const VIEW: &str = "ex/view";
+pub const BASE: u32 = 1;
+pub const QUOTE: u32 = 2;
+/// A third token, for a second market.
+pub const OTHER: u32 = 3;
+pub const T0: u32 = 1_800_000_000;
+
+// The arguments of the service's actions, as its signatures say them.
+#[derive(Debug, Clone, Copy, PsszPack, PsszUnpack)]
+pub struct ARatio {
+    pub quote: u64,
+    pub base: u64,
+}
+#[derive(Debug, Clone, Copy, PsszPack, PsszUnpack)]
+pub struct APair {
+    pub base: u64,
+    pub quote: u64,
+}
+#[derive(Debug, Clone, Copy, PsszPack, PsszUnpack)]
+pub struct AOrder {
+    pub market: u32,
+    pub mode: u8,
+    pub side: u8,
+    pub amount: u64,
+    pub limit: ARatio,
+    pub kind: u8,
+}
+
+/// One step of a transaction: an action of `ex`, or the wallet's payment.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Ex(String, Vec<u8>),
+    Pay { token: u32, from: Address, to: Address, amount: u64, memo: String },
+}
+
+/// The wallet's plugin (`tokens`), as tokens-contract.md W1, W3, W6 say it answers an app.
+#[derive(Default)]
+pub struct Wallet {
+    /// The person approves a payment asked of them (false: `needs-user`).
+    pub approve: bool,
+    /// The read grant: none: not decided (`needs-user`).
+    pub read: Option<bool>,
+    pub standing: BTreeSet<u32>,
+    /// Every call, by method.
+    pub calls: Vec<String>,
+    pub payments: Vec<wallet::api::args::request_payment>,
+}
+
+struct Sub {
+    text: String,
+    /// The open block when it was answered, and how many of its events the answer already held.
+    answered_in: u32,
+    held: usize,
+}
+
+pub struct Host {
+    pub store: Store,
+    pub chain: MockEx,
+    pub user: String,
+    pub wallet: Wallet,
+    /// The node follows a subscription with events (false: it answers and
+    /// says `no-place`; the next subscription is held until `place`).
+    pub follows: bool,
+    subs: BTreeMap<u64, Sub>,
+    held_subs: Vec<(u64, String)>,
+    /// Every subscription asked for, by its query's text.
+    pub subscribed: Vec<String>,
+    /// Every read (`read`, `read_at`), by its query's text.
+    pub reads: Vec<String>,
+    /// The node does not answer reads (the connection is gone).
+    pub fail_reads: bool,
+    /// Every transaction that was applied, and every one the chain refused.
+    pub applied: Vec<Vec<Step>>,
+    pub refused: Vec<String>,
+    /// A transaction is not answered until `release`.
+    pub hold_submit: bool,
+    held_submits: Vec<(u64, Vec<Step>)>,
+    txs: BTreeMap<u64, Vec<Step>>,
+    next_tx: u64,
+    /// The wake-ups asked of the host: (due, ms; the request).
+    pub sleepers: Vec<(u64, u64)>,
+    /// Every sleep asked for, in ms.
+    pub slept: Vec<u32>,
+    pub other: Vec<String>,
+    pub notified: Vec<(String, String)>,
+    pub items: BTreeMap<u64, Vec<Live>>,
+    pub replies: BTreeMap<u64, Envelope>,
+}
+
+pub fn ledger() -> Ledger {
+    let mut ledger = Ledger::default();
+    for (id, precision) in [(BASE, 4u8), (QUOTE, 2), (OTHER, 0)] {
+        ledger.create(id, Token { precision, flags: flags::LISTABLE, may_proxy: 0, issuer: "issuer".into(), supply: 0, denies_ex: false }).unwrap();
+        ledger.accepted.insert(id);
+        for person in ["alice", "bob", "carol"] {
+            ledger.issue(&Address::spot(person), id, 1_000_000_000, terms::SPOT).unwrap();
+            ledger.issue(&Address::wallet(person), id, 500_000_000, terms::OWN).unwrap();
+        }
+    }
+    ledger
+}
+
+fn failure(kind: &str, text: &str) -> Vec<u8> {
+    psio::to_pssz(&format!("{kind}: {text}"))
+}
+
+fn units(decimal: &str, precision: u8) -> u64 {
+    let (whole, part) = decimal.split_once('.').unwrap_or((decimal, ""));
+    assert_eq!(part.len(), precision as usize, "{decimal} has not the token's places");
+    format!("{whole}{part}").parse().unwrap()
+}
+
+fn model_address(a: &wallet::Address, user: &str) -> Address {
+    if a.trustee.is_empty() && a.beneficiary.is_empty() {
+        return Address::wallet(user);
+    }
+    Address { trustee: a.trustee.clone(), beneficiary: a.beneficiary.clone(), kind: a.kind, tag: a.tag }
+}
+
+impl Host {
+    /// A chain with three tokens, three funded people and no market;
+    /// alice is signed in.
+    pub fn start() -> Host {
+        let mut chain = MockEx::new(ledger());
+        chain.tokens.counterparty_index.insert("ex".into());
+        chain.next_block(T0);
+        let mut host = Host {
+            store: Store::default(),
+            chain,
+            user: String::new(),
+            wallet: Wallet { approve: true, read: Some(true), ..Wallet::default() },
+            follows: true,
+            subs: BTreeMap::new(),
+            held_subs: Vec::new(),
+            subscribed: Vec::new(),
+            reads: Vec::new(),
+            fail_reads: false,
+            applied: Vec::new(),
+            refused: Vec::new(),
+            hold_submit: false,
+            held_submits: Vec::new(),
+            txs: BTreeMap::new(),
+            next_tx: 1,
+            sleepers: Vec::new(),
+            slept: Vec::new(),
+            other: Vec::new(),
+            notified: Vec::new(),
+            items: BTreeMap::new(),
+            replies: BTreeMap::new(),
+        };
+        host.sign_in("alice");
+        host
+    }
+
+    /// With one market (1: BASE/QUOTE, fee 0.3%) made by carol at 1 base atom = 2 quote atoms.
+    pub fn with_market() -> Host {
+        let mut host = Host::start();
+        host.chain.act("carol", &Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 3000 }).unwrap();
+        host.block();
+        host
+    }
+
+    /// The module as new, for `user`, over the same device and chain.
+    pub fn sign_in(&mut self, user: &str) {
+        broker::reset();
+        broker::set_now(self.chain.time as u64 * 1000);
+        self.subs.clear();
+        self.held_subs.clear();
+        self.sleepers.clear();
+        self.user = user.to_string();
+        broker::login(plugin, user, "ex", "c0ffee");
+        self.serve(None);
+    }
+
+    fn reader(&self) -> Option<&str> {
+        (!self.user.is_empty()).then_some(self.user.as_str())
+    }
+
+    fn stamp(&self) -> Stamp {
+        Stamp { number: self.chain.head(), id: format!("{:08x}", self.chain.head()) }
+    }
+
+    fn answer_subscription(&mut self, id: u64, text: String) {
+        let reader = self.reader().map(str::to_string);
+        let answer = self.chain.answer(reader.as_deref(), &text).into_bytes();
+        let block = self.chain.head();
+        broker::reply(plugin, id, NEXT, psio::to_pssz(&Update { block, answer: Some(answer), events: Vec::new() }));
+        if self.follows {
+            self.subs.insert(id, Sub { text, answered_in: self.chain.block, held: self.chain.events_so_far() });
+        } else {
+            broker::reply(plugin, id, ERROR, failure("no-place", "the node sends no events now"));
+        }
+    }
+
+    /// One transaction, whole or not at all.
+    fn run(&mut self, steps: &[Step]) -> Result<(), String> {
+        let before = self.chain.clone();
+        let user = self.user.clone();
+        for step in steps {
+            let done = match step {
+                Step::Pay { token, from, to, amount, memo } => self.chain.transfer(&user, *token, from, to, *amount, memo),
+                Step::Ex(method, data) => model_action(method, data).and_then(|action| self.chain.act(&user, &action).map(|_| ())),
+            };
+            if let Err(why) = done {
+                self.chain = before;
+                return Err(why);
+            }
+        }
+        Ok(())
+    }
+
+    fn submit(&mut self, id: u64, steps: Vec<Step>) {
+        match self.run(&steps) {
+            Ok(()) => {
+                self.applied.push(steps);
+                let done = Applied { id: format!("{:04x}", self.applied.len()), block: Some(self.stamp()) };
+                broker::reply(plugin, id, OK, psio::to_pssz(&done));
+            }
+            Err(why) => {
+                self.refused.push(why.clone());
+                broker::reply(plugin, id, ERROR, failure("chain", &why));
+            }
+        }
+    }
+
+    fn wallet_call(&mut self, envelope: &Envelope) -> (&'static str, Vec<u8>) {
+        use wallet::api::args as w;
+        self.wallet.calls.push(envelope.method.clone());
+        let user = self.user.clone();
+        match envelope.method.as_str() {
+            "token" => {
+                let a: w::token = psio::from_pssz(&envelope.body).unwrap();
+                let info = self.chain.tokens.token(&self.chain.model.ledger, a.id).map(|facts| wallet::TokenInfo {
+                    id: a.id,
+                    precision: facts.precision,
+                    label: facts.label,
+                    unrecallable: facts.listable,
+                    unfreezable: facts.listable,
+                    uncancellable: facts.listable,
+                    may_proxy: 0,
+                    ..wallet::TokenInfo::default()
+                });
+                (OK, psio::to_pssz(&info))
+            }
+            "request_read" => match self.wallet.read {
+                None => (ERROR, failure("needs-user", "tokens read-1: whether ex may read your balances is yours to decide, in tokens")),
+                Some(true) => (OK, psio::to_pssz(&wallet::read::GRANTED.to_string())),
+                Some(false) => (OK, psio::to_pssz(&wallet::read::REFUSED.to_string())),
+            },
+            "sources_of_user" => {
+                let a: w::sources_of_user = psio::from_pssz(&envelope.body).unwrap();
+                if self.wallet.read != Some(true) {
+                    return (ERROR, psio::to_pssz(&"not-granted: ex may not read your balances".to_string()));
+                }
+                let units = self.chain.model.ledger.balance(&Address::wallet(&user), a.token);
+                (OK, psio::to_pssz(&vec![wallet::Source { what: "balance".into(), units, ..wallet::Source::default() }]))
+            }
+            "my_permission" => {
+                let a: w::my_permission = psio::from_pssz(&envelope.body).unwrap();
+                let held = self.wallet.standing.contains(&a.token).then(|| wallet::StandingPermission { app: "ex".into(), token_id: a.token, ..wallet::StandingPermission::default() });
+                (OK, psio::to_pssz(&held))
+            }
+            "request_payment" => {
+                let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
+                let (from, to) = (model_address(&a.from, &user), model_address(&a.to, &user));
+                // W1: into a row of the asking app only at its own kinds; W3: out of one only home.
+                if to.trustee == "ex" && to.kind < 16 {
+                    return (ERROR, psio::to_pssz(&"an app's own rows have a type of 16 or more".to_string()));
+                }
+                if from.trustee == "ex" && to != Address::wallet(&user) {
+                    return (ERROR, psio::to_pssz(&"out of an app's row only to your own balance".to_string()));
+                }
+                if !self.wallet.approve {
+                    return (ERROR, failure("needs-user", "tokens pay-1: this payment is yours to approve, in tokens"));
+                }
+                let precision = self.chain.model.ledger.tokens[&a.token].precision;
+                let amount = units(&a.amount, precision);
+                if a.standing.is_some() {
+                    self.wallet.standing.insert(a.token);
+                }
+                self.txs.get_mut(&a.tx).expect("the transaction the app opened").push(Step::Pay { token: a.token, from, to, amount, memo: a.memo.clone() });
+                self.wallet.payments.push(a);
+                (OK, psio::to_pssz(&true))
+            }
+            other => panic!("the plugin asked the wallet for {other}"),
+        }
+    }
+
+    pub fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
+        let mut reply = None;
+        for _ in 0..2000 {
+            let out = broker::sent();
+            if out.is_empty() {
+                return reply;
+            }
+            for envelope in out {
+                if let Some(answered) = envelope.in_reply_to {
+                    if envelope.method == NEXT {
+                        self.items.entry(answered).or_default().push(psio::from_pssz(&envelope.body).unwrap());
+                    } else if request == Some(answered) {
+                        reply = Some(envelope);
+                    } else {
+                        self.replies.insert(answered, envelope);
+                    }
+                    continue;
+                }
+                let id = envelope.request;
+                if envelope.to == "tokens" {
+                    let (method, body) = self.wallet_call(&envelope);
+                    broker::reply(plugin, id, method, body);
+                    continue;
+                }
+                if envelope.to == HOST && envelope.method == CANCEL {
+                    let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
+                    self.subs.remove(&gone);
+                    self.held_subs.retain(|(id, _)| *id != gone);
+                    self.sleepers.retain(|(_, id)| *id != gone);
+                    continue;
+                }
+                if envelope.to != HOST || id == 0 {
+                    self.notified.push((envelope.to.clone(), envelope.method.clone()));
+                    continue;
+                }
+                let (method, body) = match envelope.method.as_str() {
+                    "table_get" => {
+                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))
+                    }
+                    "table_range" => {
+                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap()))
+                    }
+                    "table_apply" => {
+                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&self.store.apply(&a.writes)))
+                    }
+                    "subscribe" => {
+                        let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
+                        let text = String::from_utf8(a.request.body).unwrap();
+                        self.subscribed.push(text.clone());
+                        // After `no-place` the host holds the next subscription until the node can be asked.
+                        if self.follows {
+                            self.answer_subscription(id, text);
+                        } else if self.subscribed.iter().filter(|t| **t == text).count() == 1 {
+                            self.answer_subscription(id, text);
+                        } else {
+                            self.held_subs.push((id, text));
+                        }
+                        continue;
+                    }
+                    "read" | "read_at" => {
+                        let text = match envelope.method.as_str() {
+                            "read" => String::from_utf8(psio::from_pssz::<args::read>(&envelope.body).unwrap().request.body).unwrap(),
+                            _ => {
+                                let a: args::read_at = psio::from_pssz(&envelope.body).unwrap();
+                                assert!(a.at_least <= self.chain.block, "a read at a block the node has not");
+                                String::from_utf8(a.request.body).unwrap()
+                            }
+                        };
+                        self.reads.push(text.clone());
+                        if self.fail_reads {
+                            (ERROR, failure("lost", "the connection to the node was lost"))
+                        } else {
+                            let body = self.chain.answer(self.reader().map(str::to_string).as_deref(), &text).into_bytes();
+                            (OK, psio::to_pssz(&Stamped { body, block: Some(self.stamp()) }))
+                        }
+                    }
+                    "submit" => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        let steps: Vec<Step> = a.actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect();
+                        if self.hold_submit {
+                            self.held_submits.push((id, steps));
+                        } else {
+                            self.submit(id, steps);
+                        }
+                        continue;
+                    }
+                    "tx_open" => {
+                        self.next_tx += 1;
+                        self.txs.insert(self.next_tx, Vec::new());
+                        (OK, psio::to_pssz(&self.next_tx))
+                    }
+                    "tx_add" => {
+                        let a: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
+                        self.txs.get_mut(&a.handle).expect("an open transaction").extend(a.actions.into_iter().map(|action| Step::Ex(action.method, action.data)));
+                        (OK, Vec::new())
+                    }
+                    "tx_submit" => {
+                        let a: args::tx_submit = psio::from_pssz(&envelope.body).unwrap();
+                        let steps = self.txs.remove(&a.handle).expect("an open transaction");
+                        if self.hold_submit {
+                            self.held_submits.push((id, steps));
+                        } else {
+                            self.submit(id, steps);
+                        }
+                        continue;
+                    }
+                    "tx_drop" => {
+                        let a: args::tx_drop = psio::from_pssz(&envelope.body).unwrap();
+                        self.txs.remove(&a.handle);
+                        (OK, Vec::new())
+                    }
+                    "sleep" => {
+                        let a: args::sleep = psio::from_pssz(&envelope.body).unwrap();
+                        self.slept.push(a.ms);
+                        self.sleepers.push((psibase_client_plugin::now_ms() + a.ms as u64, id));
+                        continue;
+                    }
+                    other => {
+                        self.other.push(other.to_string());
+                        (OK, Vec::new())
+                    }
+                };
+                broker::reply(plugin, id, method, body);
+            }
+        }
+        panic!("the plugin never came to rest");
+    }
+
+    // ------------------------------------------------------- the chain
+
+    /// The open block is done: every subscription is sent its events, and
+    /// the next block opens `seconds` later.
+    pub fn block_after(&mut self, seconds: u32) {
+        let block = self.chain.block;
+        let ids: Vec<(u64, usize)> = self.subs.iter().map(|(id, s)| (*id, if s.answered_in == block { s.held } else { 0 })).collect();
+        for (id, held) in ids {
+            let events = self.chain.events_after(block, held, self.reader());
+            broker::reply(plugin, id, NEXT, psio::to_pssz(&Update { block, answer: None, events }));
+        }
+        self.serve(None);
+        self.chain.next_block(self.chain.time + seconds);
+        broker::set_now(self.chain.time as u64 * 1000);
+        self.timers();
+    }
+
+    pub fn block(&mut self) {
+        self.block_after(1);
+    }
+
+    /// Somebody's action in the open block.
+    pub fn act(&mut self, sender: &str, action: Action) -> Result<ex_model::Outcome, String> {
+        self.chain.act(sender, &action)
+    }
+
+    /// Every subscription ends with `kind` (a fork: `reset`; the socket: `lost`).
+    pub fn end_subscriptions(&mut self, kind: &str) {
+        for (id, _) in std::mem::take(&mut self.subs) {
+            broker::reply(plugin, id, ERROR, failure(kind, "the subscription ended"));
+        }
+        self.serve(None);
+    }
+
+    /// The node has a place again: the subscriptions the host held are answered.
+    pub fn place(&mut self) {
+        self.follows = true;
+        for (id, text) in std::mem::take(&mut self.held_subs) {
+            self.answer_subscription(id, text);
+        }
+        self.serve(None);
+    }
+
+    pub fn held_subscriptions(&self) -> usize {
+        self.held_subs.len()
+    }
+
+    pub fn open_subscriptions(&self) -> Vec<String> {
+        self.subs.values().map(|s| s.text.clone()).collect()
+    }
+
+    /// The transactions the host held are answered.
+    pub fn release(&mut self) {
+        self.hold_submit = false;
+        for (id, steps) in std::mem::take(&mut self.held_submits) {
+            self.submit(id, steps);
+        }
+        self.serve(None);
+    }
+
+    /// Time passes on this device, with no block.
+    pub fn wait(&mut self, ms: u64) {
+        broker::advance(ms);
+        self.timers();
+    }
+
+    fn timers(&mut self) {
+        let now = psibase_client_plugin::now_ms();
+        let due: Vec<u64> = self.sleepers.iter().filter(|(at, _)| *at <= now).map(|(_, id)| *id).collect();
+        self.sleepers.retain(|(at, _)| *at > now);
+        for id in due {
+            broker::reply(plugin, id, OK, Vec::new());
+        }
+        broker::tick();
+        self.serve(None);
+    }
+
+    // ------------------------------------------------------- the view
+
+    pub fn call_on(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        let request = self.send(origin, from, method, body);
+        let reply = match self.replies.remove(&request) {
+            Some(reply) => reply,
+            None => self.serve(Some(request)).expect("an answer"),
+        };
+        if reply.method == OK {
+            Ok(reply.body)
+        } else {
+            Err(psio::from_pssz::<String>(&reply.body).unwrap())
+        }
+    }
+
+    pub fn view(&mut self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.call_on("ex", VIEW, method, body)
+    }
+
+    /// An intent of the exchange's own view: its receipt.
+    pub fn intent(&mut self, method: &str, body: Vec<u8>) -> Receipt {
+        psio::from_pssz(&self.view(method, body).unwrap_or_else(|e| panic!("{method}: {e}"))).unwrap()
+    }
+
+    pub fn send(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> u64 {
+        let request = next_request();
+        rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        self.serve(None);
+        request
+    }
+
+    /// The view opens a live query (prepared against the published schema). Its number.
+    pub fn open(&mut self, text: &str) -> Query {
+        let prepared = Prepared::new(text);
+        let request = self.send("ex", VIEW, "live", psio::to_pssz(&(prepared.request("{}"),)));
+        Query { request, prepared }
+    }
+
+    /// The answers a live query was given since last asked, as (stamp block, pending, GraphQL response).
+    pub fn answers(&mut self, query: &Query) -> Vec<(u32, bool, serde_json::Value)> {
+        self.serve(None);
+        self.items.remove(&query.request).unwrap_or_default().iter().map(|item| (item.block, item.pending, query.prepared.read(&item.answer))).collect()
+    }
+
+    /// The newest answer since last asked (there is one).
+    pub fn latest(&mut self, query: &Query) -> serde_json::Value {
+        self.answers(query).pop().expect("an answer").2["data"].clone()
+    }
+
+    /// Whether the query was answered again since last asked.
+    pub fn quiet(&mut self, query: &Query) -> bool {
+        self.answers(query).is_empty()
+    }
+
+    pub fn close(&mut self, query: Query) {
+        rt::deliver(Envelope { instance: rt::instance(), from: HOST.to_string(), method: CANCEL.to_string(), body: psio::to_pssz(&query.request), ..Envelope::default() }, plugin);
+        self.serve(None);
+    }
+
+    /// What a query that the view opens now is answered with first; it is closed again.
+    pub fn now(&mut self, text: &str) -> serde_json::Value {
+        let query = self.open(text);
+        let answer = self.latest(&query);
+        self.close(query);
+        answer
+    }
+
+    /// The reads since last asked.
+    pub fn reads_taken(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reads)
+    }
+
+    pub fn subscribed_taken(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.subscribed)
+    }
+
+    pub fn table_len(&self, table: &str) -> usize {
+        self.store.len(table)
+    }
+}
+
+/// The model's action for one of the service's, by its method and packed arguments.
+pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
+    fn args<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>>(data: &[u8]) -> Result<T, String> {
+        psio::from_pssz(data).map_err(|_| "the arguments do not unpack".to_string())
+    }
+    Ok(match method {
+        "open" => Action::Open { token: args::<(u32,)>(data)?.0 },
+        "report" => Action::Report { token: args::<(u32,)>(data)?.0 },
+        "createMarket" => {
+            let (base, quote, base_amount, quote_amount, fee_ppm) = args::<(u32, u32, u64, u64, u32)>(data)?;
+            Action::CreateMarket { base, quote, base_amount, quote_amount, fee_ppm }
+        }
+        "enterPool" => {
+            let (market, base, quote, at_least) = args::<(u32, u64, u64, u64)>(data)?;
+            Action::EnterPool { market, base, quote, at_least }
+        }
+        "exitPool" => {
+            let (market, shares, at_least) = args::<(u32, u64, APair)>(data)?;
+            Action::ExitPool { market, shares, at_least: Pair { base: at_least.base, quote: at_least.quote } }
+        }
+        "placeLimit" => {
+            let (o,) = args::<(AOrder,)>(data)?;
+            Action::PlaceLimit(OrderInput { market: o.market, mode: o.mode, side: o.side, amount: o.amount, limit: Ratio { quote: o.limit.quote, base: o.limit.base }, kind: o.kind })
+        }
+        "cancel" => Action::Cancel { order: args::<(u64,)>(data)?.0 },
+        "cancelAll" => Action::CancelAll { market: args::<(u32,)>(data)?.0 },
+        "claim" => Action::Claim { order: args::<(u64,)>(data)?.0 },
+        "take" => {
+            let (market, mode, side, amount, worst, at_least) = args::<(u32, u8, u8, u64, ARatio, u64)>(data)?;
+            Action::Take { market, mode, side, amount, worst_price: Ratio { quote: worst.quote, base: worst.base }, at_least }
+        }
+        other => return Err(format!("ex has no action {other}")),
+    })
+}
+
+/// A limit order of the model.
+pub fn limit(market: u32, side: u8, amount: u64, quote: u64, base: u64) -> Action {
+    Action::PlaceLimit(OrderInput { market, mode: 0, side, amount, limit: Ratio { quote, base }, kind: 0 })
+}
+
+pub fn take(market: u32, side: u8, amount: u64, quote: u64, base: u64) -> Action {
+    Action::Take { market, mode: 0, side, amount, worst_price: Ratio { quote, base }, at_least: 0 }
+}
+
+fn next_request() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(100);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+pub struct Query {
+    pub request: u64,
+    pub prepared: Prepared,
+}
+
+/// A query prepared against the schema the plugin publishes, as a view
+/// has it when it is built; here, with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema = psio::graphql::GqlSchema::from_bytes(api::live::SCHEMA).expect("the published schema");
+        let query = psio::graphql::Query::prepare(&schema, text, None, &psio::graphql::Variables::new(), None).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    pub fn request(&self, variables: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(variables).unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    pub fn read(&self, answer: &[u8]) -> serde_json::Value {
+        serde_json::from_str(&self.query.response_json(&self.schema, None, answer).unwrap()).unwrap()
+    }
+}

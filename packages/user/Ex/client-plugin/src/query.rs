@@ -1,0 +1,576 @@
+//! The plugin's live schema (`ex_client_api::live`), answered from what the
+//! plugin HOLDS ([`World`]) and from nothing else: a resolver never waits
+//! and asks nobody. What a resolver needs and the plugin does not hold yet
+//! it WANTS ([`Want`]): whoever runs the query has it held (a subscription,
+//! or one read) and runs the query again. That is the navigation.
+
+use crate::auto::{self, Expiry, StopRec};
+use crate::history::Reader;
+use crate::picture::{Candle as PCandle, MarketP, Open, Picture, Point, INTERVALS};
+use crate::preview;
+use ex_client_api::live::{self, *};
+use ex_model::math::{ASK, BID};
+use ex_model::Price as ModelPrice;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+/// What the wallet says of a token (static but its name, which is as of the read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenMeta {
+    pub name: Option<String>,
+    pub precision: u8,
+    pub listable: bool,
+}
+
+/// Something a query selects that the plugin does not hold yet.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Want {
+    /// The configuration and the first page of markets.
+    Base,
+    /// The page of markets after this id.
+    MarketsAfter(u32),
+    /// A market open: its pool, book and tape.
+    Open(u32),
+    /// The person's orders and balances.
+    Mine,
+    /// The spot row of a token the person's subscription did not name.
+    Spot(u32),
+    /// (market, interval, before): the newest candles, or a page of older ones.
+    Candles(u32, u32, Option<u32>),
+    Points(u32, u32, Option<u32>),
+    /// (market, before): a page of older trades.
+    Trades(u32, u64),
+    /// The person's history: what is newer than the device holds.
+    History,
+    /// One page of history older than everything held (the `before` it follows).
+    HistoryOlder(u64),
+    /// A token's name and places, from the wallet.
+    Token(u32),
+    /// The person's own balance of a token and the app's permissions, from the wallet.
+    Wallet(u32),
+}
+
+/// How far back a series (or the tape) was read: no older page exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reached {
+    pub candles: BTreeSet<(u32, u32)>,
+    pub points: BTreeSet<(u32, u32)>,
+    pub trades: BTreeSet<u32>,
+}
+
+/// Everything a query is answered from.
+#[derive(Debug, Clone, Default)]
+pub struct World {
+    pub picture: Picture,
+    pub tokens: BTreeMap<u32, TokenMeta>,
+    /// The person's own balance per token as the wallet last said it;
+    /// none: this app may not read it.
+    pub wallet: BTreeMap<u32, Option<u64>>,
+    /// The wallet's read grant for this app, as last said.
+    pub read_grant: bool,
+    /// Tokens with a standing permission to deposit, as last said.
+    pub standing: BTreeSet<u32>,
+    pub expiries: BTreeMap<u64, Expiry>,
+    pub stops: Vec<StopRec>,
+    /// This device's name for itself.
+    pub device: String,
+    pub history: Reader,
+    pub reached: Reached,
+    /// What could not be held, and why: the field that wants it fails with these words.
+    pub failed: BTreeMap<Want, String>,
+    /// Intents sent whose transaction the chain has not yet said.
+    pub pending: u32,
+    /// Whose world this is.
+    pub user: String,
+    /// The tokens whose spot row the picture knows of (open or not).
+    pub known_spot: BTreeSet<u32>,
+    /// The cursor of a further page of the person's orders, to be read.
+    pub orders_after: Option<String>,
+    /// Stops that fired and whose take is to be sent.
+    pub fired: Vec<String>,
+    /// Expirations written before their order's transaction was sent.
+    pub unbound: Vec<crate::auto::Unbound>,
+    /// Expirations just bound to an order: (the record's key, the order).
+    pub bound: Vec<(String, u64)>,
+    /// The history's records were read from the device.
+    pub history_ready: bool,
+}
+
+/// What a query selected: the markets it has open, and the history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Touched {
+    pub markets: BTreeSet<u32>,
+    pub history: bool,
+}
+
+pub struct Root {
+    /// The signed-in account; empty: nobody.
+    pub user: String,
+    /// The device's clock, seconds.
+    pub now: u32,
+    pub world: Rc<RefCell<World>>,
+    pub wants: RefCell<BTreeSet<Want>>,
+    pub touched: RefCell<Touched>,
+}
+
+fn side_word(side: u8) -> String {
+    if side == 0 { BUY } else { SELL }.to_string()
+}
+
+fn ratio(p: (u64, u64)) -> Ratio {
+    Ratio { quote: p.0, base: p.1 }
+}
+
+fn candle(c: &PCandle) -> Candle {
+    Candle { start: c.start, open: ratio(c.open), high: ratio(c.high), low: ratio(c.low), close: ratio(c.close), base: c.base, quote: c.quote }
+}
+
+fn point(p: &Point) -> PoolPoint {
+    PoolPoint {
+        start: p.start,
+        base: p.base,
+        quote: p.quote,
+        shares: p.shares,
+        fee_base: p.fee_base,
+        fee_quote: p.fee_quote,
+        size_quote: (2 * p.quote as u128).to_string(),
+        share_quote: Ratio { quote: p.quote, base: p.shares },
+        share_base: Ratio { quote: p.base, base: p.shares },
+    }
+}
+
+pub fn kind_word(kind: u8) -> &'static str {
+    match kind {
+        0 => "STANDARD",
+        1 => "POST_ONLY",
+        _ => "LEND",
+    }
+}
+
+impl Root {
+    pub fn new(user: String, now: u32, world: Rc<RefCell<World>>) -> Root {
+        Root { user, now, world, wants: RefCell::new(BTreeSet::new()), touched: RefCell::new(Touched::default()) }
+    }
+
+    fn want(&self, want: Want) -> Result<(), String> {
+        if let Some(why) = self.world.borrow().failed.get(&want) {
+            return Err(why.clone());
+        }
+        self.wants.borrow_mut().insert(want);
+        Ok(())
+    }
+
+    fn signed_in(&self) -> Result<(), String> {
+        match self.user.is_empty() {
+            true => Err(live::NOT_SIGNED_IN.to_string()),
+            false => Ok(()),
+        }
+    }
+
+    fn token(&self, w: &World, id: u32) -> TokenInfo {
+        match w.tokens.get(&id) {
+            Some(meta) => TokenInfo { id, name: meta.name.clone(), precision: meta.precision as u32, listable: meta.listable },
+            None => {
+                let _ = self.want(Want::Token(id));
+                TokenInfo { id, ..TokenInfo::default() }
+            }
+        }
+    }
+
+    fn market_of(&self, w: &World, m: &MarketP, open: Option<&Open>) -> Market {
+        let best = |side: u8, loaded: Option<ModelPrice>| open.map_or(loaded, |o| o.best(side)).map(preview::live_price);
+        Market {
+            id: m.id,
+            base: self.token(w, m.base),
+            quote: self.token(w, m.quote),
+            fee_ppm: m.fee_ppm,
+            share_token: m.share_token,
+            side_pool_of: (m.side_pool_of != 0).then_some(m.side_pool_of),
+            pool: Pool { base: m.x, quote: m.y, fee_base: m.fx, fee_quote: m.fy, shares: m.t },
+            best_bid: best(BID, m.best_bid),
+            best_ask: best(ASK, m.best_ask),
+            last: m.last.map(ratio),
+            prev_close: m.prev_close.map(ratio),
+            day: m.day.as_ref().map(candle),
+        }
+    }
+
+    /// The open market `id`, held; or it is wanted and nothing is answered yet.
+    fn open<T>(&self, id: u32, then: impl FnOnce(&World, &Open) -> T) -> Result<Option<T>, String> {
+        self.touched.borrow_mut().markets.insert(id);
+        let w = self.world.borrow();
+        match w.picture.open.get(&id) {
+            Some(open) => Ok(Some(then(&w, open))),
+            // (There is no such market: nothing is answered, and nothing is asked for again.)
+            None if w.failed.get(&Want::Open(id)).is_some_and(|why| why == "no market") => Ok(None),
+            None => {
+                drop(w);
+                self.want(Want::Open(id))?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn mine<T>(&self, then: impl FnOnce(&World, &crate::picture::Mine) -> T) -> Result<Option<T>, String> {
+        self.signed_in()?;
+        let w = self.world.borrow();
+        match w.picture.mine.as_ref().filter(|m| m.user == self.user) {
+            Some(mine) => Ok(Some(then(&w, mine))),
+            None => {
+                drop(w);
+                self.want(Want::Mine)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The person's spot balance of (base, quote) of an open market, if pictured.
+    fn funds(&self, w: &World, open: &Open) -> Option<(u64, u64)> {
+        let mine = w.picture.mine.as_ref().filter(|m| m.user == self.user && !self.user.is_empty())?;
+        let of = |token: u32| mine.spot.get(&token).copied().unwrap_or(0);
+        Some((of(open.market.base), of(open.market.quote)))
+    }
+
+    /// Whether this device has a live picture of `market`.
+    fn live_market(w: &World, market: u32) -> bool {
+        w.picture.open.get(&market).is_some_and(|o| o.followed)
+    }
+}
+
+// THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
+// description for whoever reads this plugin's query schema.
+#[psio::graphql_object(name = "Query")]
+impl Root {
+    /// The markets by id, at most 100 a page; `after`: the id the page
+    /// before ended with. The view may sort what it holds.
+    fn markets(&self, first: Option<u32>, after: Option<String>) -> Result<Vec<Market>, String> {
+        let after = match after {
+            Some(text) => Some(text.parse::<u32>().map_err(|_| "not a cursor of this list".to_string())?),
+            None => None,
+        };
+        let first = first.unwrap_or(100).min(100) as usize;
+        let w = self.world.borrow();
+        let Some(base) = &w.picture.base else {
+            drop(w);
+            self.want(Want::Base)?;
+            return Ok(Vec::new());
+        };
+        let from = after.map_or(0, |id| id.saturating_add(1));
+        let rows: Vec<Market> = base.markets.range(from..).take(first).map(|(id, m)| self.market_of(&w, w.picture.market(*id).unwrap_or(m), w.picture.open.get(id))).collect();
+        if rows.len() < first && base.more {
+            if let Some(last) = base.markets.keys().next_back().copied() {
+                drop(w);
+                self.want(Want::MarketsAfter(last))?;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// One market. Selecting it opens it: its pool, its best prices and
+    /// its last trade are then live.
+    fn market(&self, id: u32) -> Result<Option<Market>, String> {
+        Ok(self.open(id, |w, open| self.market_of(w, &open.market, Some(open)))?)
+    }
+
+    /// The markets one of whose tokens is `market`'s share token, among
+    /// the markets held.
+    fn side_pools_of(&self, market: u32, first: Option<u32>, after: Option<String>) -> Result<Vec<Market>, String> {
+        let after = after.and_then(|t| t.parse::<u32>().ok()).map_or(0, |id| id.saturating_add(1));
+        let w = self.world.borrow();
+        let Some(base) = &w.picture.base else {
+            drop(w);
+            self.want(Want::Base)?;
+            return Ok(Vec::new());
+        };
+        Ok(base.markets.range(after..).filter(|(_, m)| m.side_pool_of == market).take(first.unwrap_or(100).min(100) as usize).map(|(_, m)| self.market_of(&w, m, None)).collect())
+    }
+
+    /// The open market's price levels, at most 100 a side, best first.
+    fn book(&self, market: u32) -> Result<Vec<Level>, String> {
+        let levels = self.open(market, |_, open| {
+            let mut out = Vec::new();
+            for side in [BID, ASK] {
+                out.extend(open.sides[side as usize].best_first(side).take(100).map(|(rank, gen)| Level { side: side_word(side), price: preview::live_price(ModelPrice::from_rank(*rank)), remaining: gen.r }));
+            }
+            out
+        })?;
+        Ok(levels.unwrap_or_default())
+    }
+
+    /// The open market's trades, newest first, at most 100; `before`: a
+    /// trade's seq, for the page of older ones.
+    fn trades(&self, market: u32, last: Option<u32>, before: Option<u64>) -> Result<Vec<Trade>, String> {
+        let last = last.unwrap_or(100).min(100) as usize;
+        let found = self.open(market, |w, open| {
+            let rows: Vec<Trade> = open.tape.range(..before.unwrap_or(u64::MAX)).rev().take(last).map(|(_, t)| Trade { seq: t.seq, side: side_word(t.side), base: t.base, quote: t.quote, time: t.time }).collect();
+            let oldest = open.tape.keys().next().copied();
+            (rows, oldest, w.reached.trades.contains(&market))
+        })?;
+        let Some((rows, oldest, reached)) = found else { return Ok(Vec::new()) };
+        if rows.len() < last && !reached {
+            if let Some(oldest) = oldest {
+                self.want(Want::Trades(market, oldest))?;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The open market's candles of one interval (60, 300, 900, 3600,
+    /// 14400 or 86400 seconds), newest first, at most 500. Closed
+    /// candles never change; the open one follows the trades.
+    fn candles(&self, market: u32, interval: u32, last: Option<u32>, before: Option<u32>) -> Result<Vec<Candle>, String> {
+        if !INTERVALS.contains(&interval) {
+            return Err("not an interval".into());
+        }
+        let last = last.unwrap_or(500).min(500) as usize;
+        let found = self.open(market, |w, open| {
+            open.candles.get(&interval).map(|series| {
+                let rows: Vec<Candle> = series.range(..before.unwrap_or(u32::MAX)).rev().take(last).map(|(_, c)| candle(c)).collect();
+                (rows, series.keys().next().copied(), w.reached.candles.contains(&(market, interval)))
+            })
+        })?;
+        match found {
+            None => Ok(Vec::new()),
+            Some(None) => {
+                self.want(Want::Candles(market, interval, None))?;
+                Ok(Vec::new())
+            }
+            Some(Some((rows, oldest, reached))) => {
+                if rows.len() < last && !reached {
+                    if let Some(oldest) = oldest {
+                        self.want(Want::Candles(market, interval, Some(oldest)))?;
+                    }
+                }
+                Ok(rows)
+            }
+        }
+    }
+
+    /// The open market's pool over one interval, newest first, at most
+    /// 500: its size, the fees taken, a share's value. A point exists only
+    /// for an interval in which the pool changed.
+    fn pool_history(&self, market: u32, interval: u32, last: Option<u32>, before: Option<u32>) -> Result<Vec<PoolPoint>, String> {
+        if !INTERVALS.contains(&interval) {
+            return Err("not an interval".into());
+        }
+        let last = last.unwrap_or(500).min(500) as usize;
+        let found = self.open(market, |w, open| {
+            open.points.get(&interval).map(|series| {
+                let rows: Vec<PoolPoint> = series.range(..before.unwrap_or(u32::MAX)).rev().take(last).map(|(_, p)| point(p)).collect();
+                (rows, series.keys().next().copied(), w.reached.points.contains(&(market, interval)))
+            })
+        })?;
+        match found {
+            None => Ok(Vec::new()),
+            Some(None) => {
+                self.want(Want::Points(market, interval, None))?;
+                Ok(Vec::new())
+            }
+            Some(Some((rows, oldest, reached))) => {
+                if rows.len() < last && !reached {
+                    if let Some(oldest) = oldest {
+                        self.want(Want::Points(market, interval, Some(oldest)))?;
+                    }
+                }
+                Ok(rows)
+            }
+        }
+    }
+
+    /// STAGE 2: always empty.
+    fn rate_history(&self, market: u32, token: u32, interval: u32, last: Option<u32>, before: Option<u32>) -> Vec<RatePoint> {
+        let _ = (market, token, interval, last, before);
+        Vec::new()
+    }
+
+    /// The block the picture is as of, and whether it is live.
+    fn stamp(&self) -> Stamp {
+        let w = self.world.borrow();
+        Stamp { block: w.picture.block(), live: w.picture.followed() }
+    }
+
+    /// The person's open orders, of one market or of all, at most 256.
+    fn orders(&self, market: Option<u32>) -> Result<Vec<Order>, String> {
+        let rows = self.mine(|w, mine| {
+            mine.orders
+                .values()
+                .filter(|o| market.is_none_or(|m| o.market == m))
+                .take(256)
+                .map(|o| {
+                    let record = w.expiries.get(&o.id);
+                    Order {
+                        id: o.id,
+                        market: o.market,
+                        side: side_word(o.side),
+                        kind: kind_word(o.kind).to_string(),
+                        price: Price { m: o.m as u32, x: o.x as i32 },
+                        remaining: o.remaining,
+                        claimable: o.claimable(),
+                        open: o.open,
+                        expires: record.map(|r| r.expires),
+                        auto: auto::order_state(record, self.now, auto::PERMISSION).to_string(),
+                    }
+                })
+                .collect()
+        })?;
+        Ok(rows.unwrap_or_default())
+    }
+
+    /// The person's stops on this device, newest first, at most 100.
+    fn stops(&self, market: Option<u32>) -> Result<Vec<Stop>, String> {
+        self.signed_in()?;
+        let w = self.world.borrow();
+        let mut rows: Vec<&StopRec> = w.stops.iter().filter(|s| market.is_none_or(|m| s.market == m) && !auto::past(s, self.now)).collect();
+        rows.sort_by(|a, b| (b.made, &b.id).cmp(&(a.made, &a.id)));
+        Ok(rows
+            .into_iter()
+            .take(100)
+            .map(|s| Stop {
+                id: s.id.clone(),
+                market: s.market,
+                side: side_word(s.side),
+                trigger: Ratio { quote: s.trigger_quote, base: s.trigger_base },
+                amount: s.amount,
+                worst_price: Ratio { quote: s.worst_quote, base: s.worst_base },
+                at_least: s.at_least,
+                state: s.state.clone(),
+                made: s.made,
+                device: s.device.clone(),
+                here: s.device == w.device,
+                watching: auto::watching(s, &w.device, Self::live_market(&w, s.market)),
+                tx: s.tx.clone(),
+                refused: s.refused.clone(),
+            })
+            .collect())
+    }
+
+    /// True: this build sends an order's cancel at its time, and a stop's
+    /// take at its price, by itself. False: the view asks at the time.
+    fn auto_permission(&self) -> bool {
+        auto::PERMISSION
+    }
+
+    /// The person's funds per token, at most 100; `tokens` null: the
+    /// tokens of the open markets and any held.
+    fn balances(&self, tokens: Option<Vec<u32>>) -> Result<Vec<Balance>, String> {
+        let found = self.mine(|w, mine| {
+            let pair = |market: u32| w.picture.market(market).map(|m| (m.base, m.quote));
+            let orders = mine.in_orders(&pair);
+            let wanted: Vec<u32> = match &tokens {
+                Some(list) => list.iter().copied().take(100).collect(),
+                None => {
+                    let mut all: BTreeSet<u32> = mine.spot.keys().copied().collect();
+                    all.extend(orders.keys());
+                    for open in w.picture.open.values() {
+                        all.extend([open.market.base, open.market.quote]);
+                    }
+                    all.into_iter().take(100).collect()
+                }
+            };
+            let mut missing = Vec::new();
+            let rows: Vec<Balance> = wanted
+                .iter()
+                .map(|token| {
+                    let (in_orders, claimable) = orders.get(token).copied().unwrap_or((0, 0));
+                    if !w.wallet.contains_key(token) {
+                        missing.push(Want::Wallet(*token));
+                    }
+                    if !mine.spot.contains_key(token) && !w.known_spot.contains(token) {
+                        missing.push(Want::Spot(*token));
+                    }
+                    Balance { token: self.token(w, *token), wallet: w.wallet.get(token).copied().flatten(), spot: mine.spot.get(token).copied().unwrap_or(0), in_orders, claimable }
+                })
+                .collect();
+            (rows, missing)
+        })?;
+        let Some((rows, missing)) = found else { return Ok(Vec::new()) };
+        for want in missing {
+            let _ = self.want(want);
+        }
+        Ok(rows)
+    }
+
+    /// The person's transfers with the exchange, decoded, newest first,
+    /// at most 100 a page; `before`: an entry's seq, for older ones.
+    /// `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM,
+    /// CANCEL, ENTER, EXIT, OTHER.
+    fn history(&self, market: Option<u32>, what: Option<Vec<String>>, order: Option<u64>, last: Option<u32>, before: Option<u64>) -> Result<Vec<Entry>, String> {
+        self.signed_in()?;
+        let last = last.unwrap_or(100).min(100) as usize;
+        self.touched.borrow_mut().history = true;
+        let w = self.world.borrow();
+        // What is newer than the device holds is asked for when a view opens the history, and then on the person's own events.
+        if !w.history_ready || (w.history.due && w.history.asked.is_none()) {
+            drop(w);
+            self.want(Want::History)?;
+            return Ok(self.world.borrow().history.select(market, what.as_deref(), order, last, before));
+        }
+        let rows = w.history.select(market, what.as_deref(), order, last, before);
+        if w.history.wants_older(rows.len(), last) {
+            let bottom = w.history.saved.bottom;
+            drop(w);
+            self.want(Want::HistoryOlder(bottom))?;
+        }
+        Ok(rows)
+    }
+
+    /// `read`: the wallet lets this app read the person's balances.
+    /// `deposit`: a standing permission exists to deposit this token.
+    /// Both as the wallet last said (an action or a navigation).
+    fn has_permission(&self, token: Option<u32>) -> Result<Permission, String> {
+        self.signed_in()?;
+        let w = self.world.borrow();
+        let known = token.is_none_or(|t| w.wallet.contains_key(&t));
+        let answer = Permission { read: w.read_grant, deposit: token.is_some_and(|t| w.standing.contains(&t)) };
+        drop(w);
+        if !known {
+            let _ = self.want(Want::Wallet(token.unwrap_or(0)));
+        }
+        Ok(answer)
+    }
+
+    /// What an order would do now, worked out from the picture with the
+    /// service's arithmetic. `atLeast` null: a limit order; a number: a
+    /// market order (0: fill what fits; the amount: all or nothing).
+    /// `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT.
+    /// `amount`: base atoms. The limit is `limitQuote / limitBase`.
+    #[allow(clippy::too_many_arguments)]
+    fn quote(&self, market: u32, mode: Option<String>, side: String, amount: u64, limit_quote: u64, limit_base: u64, kind: Option<String>, at_least: Option<u64>) -> Result<Quote, String> {
+        let (mode, kind) = (mode.unwrap_or_else(|| "SPOT".into()), kind.unwrap_or_else(|| "STANDARD".into()));
+        let found = self.open(market, |w, open| preview::quote(open, &side, amount, (limit_quote, limit_base), &kind, &mode, at_least, self.funds(w, open)))?;
+        Ok(found.unwrap_or_else(|| Quote { refused: Some("no market".into()), ..Quote::default() }))
+    }
+
+    /// What entering the pool with these amounts (one token or both)
+    /// would do now.
+    fn pool_entry(&self, market: u32, base: u64, quote: u64) -> Result<PoolEntry, String> {
+        let found = self.open(market, |w, open| preview::pool_entry(open, base, quote, self.funds(w, open)))?;
+        Ok(found.unwrap_or_else(|| PoolEntry { refused: Some("no market".into()), ..PoolEntry::default() }))
+    }
+
+    /// A typed decimal price as the exact fraction and where it would
+    /// rest. Null: not a price.
+    fn parse_price(&self, market: u32, side: String, text: String) -> Result<Option<ParsedPrice>, String> {
+        let found = self.open(market, |w, open| {
+            let places = w.tokens.get(&open.market.quote).map(|t| t.precision);
+            (places.and_then(|p| preview::parse_price(&open.market, p, &side, &text)), places.is_none().then_some(open.market.quote))
+        })?;
+        let Some((parsed, unknown)) = found else { return Ok(None) };
+        if let Some(token) = unknown {
+            self.want(Want::Token(token))?;
+        }
+        Ok(parsed)
+    }
+
+    /// The open market's depth: the levels best first with the running
+    /// total, in base atoms.
+    fn depth(&self, market: u32) -> Result<Vec<Depth>, String> {
+        Ok(self.open(market, |_, open| preview::depth(open))?.unwrap_or_default())
+    }
+
+    /// Points of the open market's pool curve around where it stands.
+    fn pool_curve(&self, market: u32, points: Option<u32>) -> Result<Vec<CurvePoint>, String> {
+        Ok(self.open(market, |_, open| preview::curve(&open.market, points.unwrap_or(48)))?.unwrap_or_default())
+    }
+}
