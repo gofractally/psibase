@@ -285,3 +285,88 @@ order (32). One `poolChanged` if any sweep reached the fee pot (1). `balanceChan
 market's base and quote (2). 32 + 32 + 1 + 2 = 67, in the fixed order of list 10. List 13 (iii)
 does not raise it: a swept closed generation now sends the one event an open one already sent.
 Transfers: up to 4 an order (funds, proceeds, two sweeps), 128.
+
+## Stage 2, run 1 (package A2, 2026-12-18): 2a, 2b, 2f and rules 20, 21
+
+The contract is `mocks/trade/build2/` (`actions-2.md`, `vectors-2.md`, `live-2.md`), written and
+never run before this. Every reading below is also a dated line `A2 2026-12-18:` at its rule in
+the contract file, the old words left as they were.
+
+**What is built.** Rule 20 (`setOpen`, every bit; `built` = MARGIN | BAND | QUEUE = 35), rule 21
+(`setParams`, all 36 fields of `MarginParams`, every condition of `bad params`), C1, C2, the
+reference reserves, 9b, M1, 9m without a borrow, 6m, rule 12's three moves, 22, 23, S2 and I10,
+18, 18s (C5), 18b, 18c, 4n, 19. NOT built: C3, C4, C6, W, M2, M3, M4, K1 to K6, L1, L2, 6L, 7L,
+14 to 17 and the 2g rules. No rule of this build can make a debt.
+
+**Where it is.** New modules only: `params.rs` (the bits, `MarginParams`), `clock.rs` (the port of
+the paper model's `dirfee.rs`, then C2 and the band), `stage2.rs` (state, actions, events, the
+rules), `check2.rs` (invariants), `vector2.rs` and `scenarios2.rs` (the files and their scripts).
+All of stage 2's state is `Model.s2`. Stage 1's `Event`, `Answer` and `TakeResult` did not change
+(crates that match them still build): the new actions are `Action::Two(Action2)`, the new events
+and the four new fields of a take's result ride in `Outcome.more`.
+
+**The seams in stage 1's files** (each one call, nothing rewritten): `model.rs` `act` asks
+`before2` first and `after2` last; `send` asks the S2 guard and `to2`; `legs` and `enter` ask
+`band2` for each pool leg and tell `leg2`; `pay_legs` and `funds2` ask which pocket pays
+(`pocket2`); `step` collects `more2`. `ledger.rs`: kind 21 (QUEUE), terms 0x25 and 0x21, bit 0x04
+(anyone may deposit). `check.rs`: I1 and I5 call `check2` for I1' and I5'; `check_state` and
+`check_step` end in `check2`'s. `vector.rs`: `setup`, `action`, `expect`, `write_as` and
+`uncovered` each fall through to `vector2`. `fault.rs`: 37 faults appended (103 of 128 used).
+
+**A stage 1 vector and a stage 2 vector.** A file without `config.open` is played with every part
+closed and is written without what stage 2 adds: the 76 stage 1 files are byte for byte what
+they were. A file with `config.open` (0 counts) gets events 8, 10, 12, 14, 16, 17 merged in the
+fixed order, the longer take result, one block per `time`, and the new final queries.
+
+**The text did not decide** (each amended at its rule): `exp2_int`'s `max` (u64); the reference
+reserves are read per pool leg from the pool as it stands; "RR = (X, Y) while BAND is closed"
+taken as "no price bound"; C1 and C2 run whatever is open, and event 8 is sent whenever the
+clock's time advanced; `setOpen`'s `bits` is the whole new value, the order of its refusals, the
+same value accepted again; 6L and `lending not open` are 2e's; `claimExit`/`cancelExit` with
+QUEUE closed: `not open`; the burn of 18b and its last row; 18c's order of transfers and the
+removal of the row; the per-generation `n` and `due` and the per-market `rows`; a claim in a
+closed generation removes the row; event 12 once per generation touched, oldest first, and at
+every clock step that ran the slice; I9's "names M" means "runs M1"; `stopped = 3`; `crosses`
+does not look at the band; `credit` always sends event 10; the memo "Margin transfer"; a
+Tokens refusal compared as a refusal; `config.built`; `qcarry` after a cut; `overflow` for units
+that do not fit; `mode != 0` is margin mode; `config.params` are the defaults.
+
+**Found by the streams and repaired:** `qcarry` kept across a `setParams` that shortens
+`exit_day` (I12; `exit-queue-carry-after-params`, fault `CarryKeptAcrossParams`).
+
+**Found and NOT decided:** a leaver who joins a generation netted down to a few shares is paid
+in steps of `qacc` too coarse to pay him (`exit-queue-late-joiner`, hand test
+`a_late_joiner_is_paid_in_steps_of_the_accumulator`). The model follows the text. C3 has no bit
+gate in the text: when 2c runs it from `createMarket`, vectors of this run with gaps of
+`rate_period` or more change.
+
+**The port.** `clock.rs` is `dirfee.rs` function for function. `vectors/clock-functions.txt` was
+written by a program that includes the paper model's own source by path (20,000 rounds of its
+test's stream under three digests, its whole powers, its windows; then our own inputs: 20,000
+rounds past 2^62 and of `ema`, and the edges). `tests/clock.rs` recomputes all 732 lines. Eight
+bends of the port were tried against it: seven turn it red; `m > 2^64` for `m >= 2^64` in
+`log2_q32` cannot be told apart by any input (no 64-bit mantissa squares into
+[2^127, 2^127 + 2^63)).
+
+**Checked after every step** (`check2.rs`, from `check::check_invariants`): I1', I5', I7 (nothing
+owed), I8 (`R >= SD`; the walk over positions is TRIVIAL here, it fails if anything is owed and
+judges nothing else: no debt can exist), I9, I10 with S2 by transfers and by rows, I12 (EXITDUE
+against the generations and their rows; the per-step rate bound), I13 for the new actions, I14
+per pool leg, I15; and re-derived from the state before: C2's average, 18s's carry, rule 18's pro
+rata (nobody's waiting shares rise but by their own request), rules 20 and 21 (who, what, the
+parts never cleared), the terms of MARGIN and QUEUE rows.
+
+**For 2c, 2d, 2e.** `Debt` already has `sd`, `ds`, `icarry`, `rate`, `stepped`, `notice_until`,
+`owed`, `a`, `lin`, `earn_edge`, `lost`; `Position` has `ds` and `lend_orders`; `rate` and
+`stepped` are set at `createMarket` (no event 7 yet). M2 goes into `count` (after M1), M3 into
+`moves` and `take_margin` where the comment stands, the borrow into `take_margin` step 3 (now
+`not built` behind BORROW), K1 and K2 into `legs` beside `band2`, C3/C4/C6 into `clock_step`
+after C2. `Event2` lacks 7, 9, 11, 13, 15. `check2::walk` becomes the real I8; the lines of
+`check_state` that say "nothing is owed in this build" go; C2's re-derivation must allow K4's
+carried average. `vector2::LATER2` and `UNREACHABLE2` list what the coverage report does not
+look for yet.
+
+**Building in a worktree without `external/psio`.** `packages/user` does not load there (a member
+needs it), so this run built the crate through a manifest of its own under the ignored
+`target/` (same sources by path, same versions, the lock copied, `--offline --locked`). The
+commands above are the ones to run where the workspace loads.
