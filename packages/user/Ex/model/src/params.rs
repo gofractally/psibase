@@ -26,16 +26,6 @@ pub mod bit {
     pub const BUILT: u32 = MARGIN | BAND | QUEUE;
 }
 
-/// Candidate amendments the K2 question measures (tests/k2.rs). They are
-/// NOT in actions-2.md and nothing but that test switches them on.
-pub mod candidate {
-    /// K2 read further: while `weakest(t)` is not inside its line (after
-    /// K1), the action's legs take from no lendable level of that side.
-    pub const K2_BACKLOG: u32 = 1;
-    /// K1 does not pass over the sender's own position.
-    pub const K1_OWN: u32 = 2;
-}
-
 pub const PPM: u64 = 1_000_000;
 pub const YEAR: u64 = 31_536_000;
 

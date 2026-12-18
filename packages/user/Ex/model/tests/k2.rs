@@ -1,24 +1,29 @@
-//! THE K2 QUESTION (WORK-PACKAGES-2.md, A2 "First"; vectors-2.md
-//! `adv-lender-take`; STAGES-2.md C6 and D29). The paper model made EVERY
-//! cover a trade causes before the trade. Stage 2 makes at most
+//! K2 AND K2a (actions-2.md K2; WORK-PACKAGES-2.md, A2 "First";
+//! vectors-2.md `adv-lender-take`; STAGES-2.md C6 and D29). The paper model
+//! made EVERY cover a trade causes before the trade. Stage 2 makes at most
 //! `covers_per_action` of them (K1) and adds K2: a trade does not fill a
-//! lend level the weakest position needs. Does that close what the paper
-//! model found when covers came after the trade ([model rep:L131]: a taker
-//! sold into the lendable bids, the positions that stood on them were then
-//! covered against the pool alone, 1,617,563 short)?
+//! lend level the weakest position needs; and K2a (adopted after run 2
+//! found K2 alone blind): while the weakest is not inside its line, a
+//! trade takes from no lendable level at all. Together they must close
+//! what the paper model found when covers came after the trade
+//! ([model rep:L131]: a taker sold into the lendable bids, the positions
+//! that stood on them were then covered against the pool alone, 1,617,563
+//! short).
 //!
-//! Answered by the model alone on states made by ACTIONS only, under K2 as
-//! written, K2 planted off (`Fault::K2Off`), and two candidate amendments
-//! that are NOT rules (`params::candidate`):
+//! Held by the model alone on states made by ACTIONS only, under the rules
+//! as adopted and with `K2Off`, `K2aOff` planted:
 //!
-//! * `the_taker_eats_the_committed_depth`: [model rep:L131]'s form. K2
-//!   closes it.
+//! * `the_taker_eats_the_committed_depth` (and `..._asks`, the mirror):
+//!   [model rep:L131]'s form.
 //! * `the_lender_sells_into_its_own_bid`: [model rep:L24]'s form.
-//! * `the_weakest_is_the_takers_own_and_out_of_reach`: K2 reads the
-//!   weakest position. When that one is outside its line and reaches no
-//!   lend level, K2 says nothing, and the committed depth is eaten exactly
-//!   as with K2 off. THE RULE AS WRITTEN DOES NOT CLOSE THE SHORTFALL.
+//! * `the_weakest_is_the_takers_own_and_out_of_reach`: the route K2 alone
+//!   does not see (the weakest outside its line and reaching no level).
+//!   K2a closes it; planted off, 1,384,106 is unpaid again.
+//! * `the_walkers_own_position`: what separates "K1 passes over the
+//!   sender's own position" (the rule) from "K1 covers it too" (candidate
+//!   B of run 2, not adopted; here the planted `K1CoversOwn`).
 //! * `streams_of_takers`: seeded variations.
+//! * `what_k2a_costs_a_taker`: D29's measure with trades of ordinary size.
 //!
 //! The measure is I8's second half (`Model::liquidate_all`): what covering
 //! every position whole, weakest first, against the market as it stands
@@ -28,13 +33,12 @@
 //!
 //! The paper model's run is not recorded anywhere (only its report's
 //! sentence), so its figure cannot come out to the atom: the tests hold
-//! that a shortfall of that kind appears with K2 off and where K2 is blind.
+//! that a shortfall of that kind appears with the rules planted off.
 
 use ex_model::check::check_invariants;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, kind, terms};
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::params::candidate;
 use ex_model::stage2::Action2;
 use ex_model::{Address, Ledger, Model, Outcome, Ratio, Token};
 
@@ -49,22 +53,25 @@ const RICH: u64 = 1 << 44;
 const ANY_SELL: Ratio = Ratio { quote: 1, base: u64::MAX };
 const PEOPLE: [&str; 12] = ["lp", "mm", "len1", "len2", "len3", "ann", "bea", "cyd", "tak", "kee", "mal", "mal2"];
 
-/// The rules a run is made under.
+/// The rules a run is made under: actions-2.md, less what is planted off.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Rules {
     name: &'static str,
     faults: Faults,
-    candidate: u32,
 }
-/// actions-2.md as it is written.
-const WRITTEN: Rules = Rules { name: "as written    ", faults: Faults::NONE, candidate: 0 };
-/// Candidate A: while the weakest is not inside, a trade takes from no lendable level.
-const BACKLOG: Rules = Rules { name: "candidate A   ", faults: Faults::NONE, candidate: candidate::K2_BACKLOG };
-/// Candidate B: K1 does not pass over the sender's own position.
-const OWN: Rules = Rules { name: "candidate B   ", faults: Faults::NONE, candidate: candidate::K1_OWN };
-const BOTH: Rules = Rules { name: "candidates A+B", faults: Faults::NONE, candidate: candidate::K2_BACKLOG | candidate::K1_OWN };
+/// actions-2.md: K2 and K2a.
+const ADOPTED: Rules = Rules { name: "K2 and K2a     ", faults: Faults::NONE };
+/// K2 alone (run 2's "as written").
+fn no_k2a() -> Rules {
+    Rules { name: "K2a planted off", faults: Faults::one(Fault::K2aOff) }
+}
+/// Neither: any trade takes any lend level.
 fn off() -> Rules {
-    Rules { name: "K2 planted OFF", faults: Faults::one(Fault::K2Off), candidate: 0 }
+    Rules { name: "K2, K2a off    ", faults: Faults::one(Fault::K2Off).with(Fault::K2aOff) }
+}
+/// Run 2's candidate B on top (not adopted): K1 does not pass over the sender's own position.
+fn own() -> Rules {
+    Rules { name: "K1 covers own  ", faults: Faults::one(Fault::K1CoversOwn) }
 }
 
 /// A grid price near 1: `m / 1024`.
@@ -90,6 +97,8 @@ struct World {
     steps: usize,
     /// With a planted fault the checks of the steps are not run (it breaks them by intent).
     checked: bool,
+    /// `liquidate_all` is not run after every step (the long streams of `what_k2a_costs_a_taker`).
+    quick: bool,
 }
 
 impl World {
@@ -108,10 +117,9 @@ impl World {
         m.faults = faults;
         // The parts 2c, 2d and what a trade needs of 2e, for this question only.
         m.s2.built = PARTS;
-        m.s2.candidate = rules.candidate;
         m.apply(1, "lp", &Action::CreateMarket { base: BASE, quote: QUOTE, base_amount: x, quote_amount: y, fee_ppm: fee }).expect("the market");
         m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS })).expect("the parts");
-        let mut w = World { m, now: 1, outside: (y as i128, x as i128), booked: 0, covers: 0, ended: 0, worst: (0, 0), worst_inside: 0, unprotected: 0, steps: 0, checked: faults == Faults::NONE };
+        let mut w = World { m, now: 1, outside: (y as i128, x as i128), booked: 0, covers: 0, ended: 0, worst: (0, 0), worst_inside: 0, unprotected: 0, steps: 0, checked: faults == Faults::NONE, quick: false };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
                 w.ok(who, Action::Two(Action2::OpenMargin { market: MK, token }));
@@ -132,7 +140,7 @@ impl World {
         self.booked += out.more.losses.iter().map(|l| l.2).sum::<u64>();
         self.covers += out.more.covers.len() as u32;
         self.ended += out.more.take.is_some_and(|t| t.stopped == 2) as u32;
-        let short = self.short();
+        let short = if self.quick { 0 } else { self.short() };
         if short > self.worst.1 {
             self.worst = (self.steps, short);
         }
@@ -399,7 +407,7 @@ fn the_taker_eats_the_committed_depth() {
     println!("rules          | debt each  | sale       | actions x gap | sold       | bids left  | K2 ended | covers | K6 booked  | short after sales | taker      | borrowers  | lenders    | pool        | keeper");
     for (debt, sale, actions, gap) in [(14_600_000u64, 94_800_000u64, 10u32, 3u32), (14_600_000, 94_800_000, 10, 600), (14_600_000, 47_000_000, 1, 3), (10_000_000, 94_800_000, 10, 3)] {
         let mut runs = vec![];
-        for rules in [WRITTEN, off()] {
+        for rules in [ADOPTED, off()] {
             let r = eats_the_depth(rules, false, debt, 20_000, sale, actions, gap);
             println!(
                 "{} | {debt:>10} | {sale:>10} | {actions:>2} x {gap:>4} s  | {:>10} | {:>10} | {:>8} | {:>6} | {:>10} | {:>17} | {:>+10} | {:>+10} | {:>+10} | {:>+11} | {:>+10}",
@@ -423,7 +431,7 @@ fn the_taker_eats_the_committed_asks() {
     println!("rules          | debt each  | buys       | actions x gap | bought     | asks left  | K2 ended | covers | K6 booked  | short after buys  | taker      | borrowers  | lenders    | pool        | keeper");
     for (debt, sale, actions, gap) in [(14_600_000u64, 47_000_000u64, 10u32, 3u32), (14_600_000, 47_000_000, 1, 3)] {
         let mut runs = vec![];
-        for rules in [WRITTEN, off()] {
+        for rules in [ADOPTED, off()] {
             let r = eats_the_depth(rules, true, debt, 20_000, sale, actions, gap);
             println!(
                 "{} | {debt:>10} | {sale:>10} | {actions:>2} x {gap:>4} s  | {:>10} | {:>10} | {:>8} | {:>6} | {:>10} | {:>17} | {:>+10} | {:>+10} | {:>+10} | {:>+11} | {:>+10}",
@@ -504,7 +512,7 @@ fn the_lender_sells_into_its_own_bid() {
     for (m, under) in [(1004u64, "2%"), (973, "5%"), (942, "8%"), (901, "12%"), (819, "20%")] {
         for arbitrageur in [true, false] {
             let mut best = vec![];
-            for rules in [WRITTEN, off()] {
+            for rules in [ADOPTED, off()] {
                 // As the paper model's table: the sale that is best for the attacker.
                 let tries = [(2u64, 1u32), (5, 1), (10, 1), (20, 1), (30, 1), (40, 1), (60, 1), (10, 10), (20, 10), (30, 10), (40, 10), (60, 10), (90, 10)];
                 let (sale, actions, r) = tries.iter().map(|(s, n)| (s * 1_000_000, *n, sells_into_its_own_bid(rules, m, s * 1_000_000, *n, 600, arbitrageur))).max_by_key(|(_, _, r)| r.attacker).unwrap();
@@ -617,7 +625,7 @@ fn own_weakest_out_of_reach(rules: Rules, seller: &str, sale: u64, arbitrageur: 
 
 #[test]
 fn the_weakest_is_the_takers_own_and_out_of_reach() {
-    println!("rules          | seller | who else trades | sale       | sold       | covers first | stopped | short after the sale | K6 booked | attacker   | of 21,000,000 | victims    | lender     | pool       | others");
+    println!("rules           | seller | who else trades | sale       | sold       | covers first | stopped | short after the sale | K6 booked | attacker   | of 21,000,000 | victims    | lender     | pool       | others");
     let show = |rules: Rules, seller: &str, sale: u64, arbitrageur: bool| {
         let r = own_weakest_out_of_reach(rules, seller, sale, arbitrageur);
         println!(
@@ -639,31 +647,115 @@ fn the_weakest_is_the_takers_own_and_out_of_reach() {
         r
     };
     for arbitrageur in [false, true] {
-        let written = show(WRITTEN, "mal", 21_000_000, arbitrageur);
+        // K2a planted off (K2 alone, run 2's "as written").
+        let alone = show(no_k2a(), "mal", 21_000_000, arbitrageur);
         // The state the sale was made in: she is the weakest, outside her line, W holds nothing she reaches.
-        assert_eq!((written.weakest.as_str(), written.inside, written.reached), ("mal", false, 0));
+        assert_eq!((alone.weakest.as_str(), alone.inside, alone.reached), ("mal", false, 0));
         // K1 covered nobody (her own position is passed over; Ann is inside), K2 said nothing,
         // the whole sale went through and ate the bid Ann and Bea stand on.
-        assert_eq!((written.covers_first, written.stopped, written.sold), (0, 0, 21_000_000));
+        assert_eq!((alone.covers_first, alone.stopped, alone.sold), (0, 0, 21_000_000));
         // What that leaves unpaid, and what K6 books when the covers come.
-        assert!(written.short > 1_000_000 && written.booked > 1_000_000, "{written:?}");
-        assert!(written.pool < -1_000_000 && written.victims < -500_000, "{written:?}");
-        // K2 planted off: the same run to the atom. On this route the rule does nothing.
-        let without = show(off(), "mal", 21_000_000, arbitrageur);
-        assert_eq!(written, without, "K2 as written against K2 off");
+        assert_eq!((alone.short, alone.booked), (1_384_106, 1_364_259));
+        assert!(alone.pool < -1_000_000 && alone.victims < -500_000, "{alone:?}");
+        // With K2 planted off as well: the same run to the atom. On this route K2 does nothing.
+        let neither = show(off(), "mal", 21_000_000, arbitrageur);
+        assert_eq!(alone, neither, "K2 alone against neither");
         // Nobody else trading: the gain is hers.
-        assert_eq!(written.attacker > 1_000_000, !arbitrageur, "{written:?}");
-
-        // The same sale by another account: K1 covers her first, she reaches the bid again, K2 ends the trade.
-        let other = show(WRITTEN, "tak", 21_000_000, arbitrageur);
+        assert_eq!(alone.attacker > 1_000_000, !arbitrageur, "{alone:?}");
+        // Under K2 alone the same sale by another account is safe: K1 covers her first,
+        // she reaches the bid again, K2 ends the trade.
+        let other = show(no_k2a(), "tak", 21_000_000, arbitrageur);
         assert!(other.covers_first >= 1 && other.stopped == 2 && other.short == 0 && other.booked == 0, "{other:?}");
 
-        // The candidates (NOT rules). A: while the weakest is not inside, no lendable level is taken.
-        let a = show(BACKLOG, "mal", 21_000_000, arbitrageur);
-        assert!(a.stopped == 2 && a.short == 0 && a.booked == 0 && a.attacker < 0, "{a:?}");
-        // B: K1 does not pass over the sender's own position (one step brings her back to the bid).
-        let b = show(OWN, "mal", 21_000_000, arbitrageur);
+        // THE RULES AS ADOPTED: K2a ends her sale at the bid; nothing is unpaid, nothing booked, and it costs her.
+        let adopted = show(ADOPTED, "mal", 21_000_000, arbitrageur);
+        assert_eq!((adopted.weakest.as_str(), adopted.inside, adopted.reached), ("mal", false, 0));
+        assert_eq!((adopted.covers_first, adopted.stopped, adopted.short, adopted.booked), (0, 2, 0, 0), "{adopted:?}");
+        assert!(adopted.sold < 1_000_000 && adopted.attacker < 0 && adopted.victims.abs() < 1_000 && adopted.pool >= 0, "{adopted:?}");
+        // With K1 covering the sender's own position as well (not adopted): also nothing unpaid.
+        let b = show(own(), "mal", 21_000_000, arbitrageur);
         assert!(b.covers_first >= 1 && b.stopped == 2 && b.short == 0 && b.booked == 0, "{b:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3b. What separates the rule (K1 passes over the sender's own position) from run 2's candidate B.
+
+/// What a walk by a borrower came to.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Walk {
+    /// Cover steps of her own position made by her own actions; by the keeper afterwards.
+    own_covers: u32,
+    late_covers: u32,
+    /// The pool's price when she stopped, in ppm of the price outside.
+    price_ppm: u64,
+    /// The worst `liquidate_all` after any step, K6's losses booked.
+    worst: u64,
+    booked: u64,
+    walker: i128,
+    pool: i128,
+    others: i128,
+}
+
+/// Mallory is the only borrower: a long of 10,000,000 quote back at her
+/// line (no lend level anywhere). She sells base to the band's edge,
+/// `blocks` blocks 600 s apart, and nobody else trades meanwhile: under
+/// the rule her own sales never cover her own position. Then a keeper
+/// covers what is there, and she (nobody else trades) or an arbitrageur
+/// trades the pool back to the price outside.
+fn walks_her_own_position(rules: Rules, blocks: u32, arbitrageur: bool) -> Walk {
+    let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
+    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 10_000_000, limit: px(1024), kind: 1 }));
+    w.long("mal", 60_000_000, 10_000_000);
+    w.withdraw_to_the_line("mal", 0);
+    let people = ["mal", "lp", "kee", "mm"];
+    let start: Vec<i128> = people.iter().map(|who| w.worth(who)).collect();
+    let mut r = Walk::default();
+    for _ in 0..blocks {
+        w.wait(600);
+        if let Ok(out) = w.act("mal", Action::Take { market: MK, mode: 0, side: SELL, amount: 50_000_000, worst_price: ANY_SELL, at_least: 0 }) {
+            r.own_covers += out.more.covers.iter().filter(|c| c.account == "mal").count() as u32;
+        }
+    }
+    r.price_ppm = (w.m.markets[&MK].y as u128 * 1_000_000 / w.m.markets[&MK].x as u128) as u64;
+    w.wait(3);
+    r.late_covers = w.cover_all("kee");
+    w.back_to_outside(if arbitrageur { "kee" } else { "mal" });
+    let end: Vec<i128> = people.iter().map(|who| w.worth(who)).collect();
+    let gain = |i: usize| end[i] - start[i];
+    (r.worst, r.booked) = (w.worst.1, w.booked);
+    (r.walker, r.pool, r.others) = (gain(0), gain(1), gain(2) + gain(3));
+    assert!((r.walker + r.pool + r.others).abs() < 1_000, "the gains do not sum to nothing: {r:?}");
+    r
+}
+
+#[test]
+fn the_walkers_own_position() {
+    println!("rules           | blocks | who else trades | her own covers | covers after | price when she stopped | worst unpaid | K6 booked | walker     | pool       | others");
+    for blocks in [3u32, 6, 10] {
+        for arbitrageur in [false, true] {
+            let mut runs = vec![];
+            for rules in [ADOPTED, own()] {
+                let r = walks_her_own_position(rules, blocks, arbitrageur);
+                println!(
+                    "{} | {blocks:>6} | {:>15} | {:>14} | {:>12} | {:>21.1}% | {:>12} | {:>9} | {:>+10} | {:>+10} | {:>+10}",
+                    rules.name,
+                    if arbitrageur { "an arbitrageur" } else { "nobody" },
+                    r.own_covers,
+                    r.late_covers,
+                    r.price_ppm as f64 / 10_000.0,
+                    r.worst,
+                    r.booked,
+                    r.walker,
+                    r.pool,
+                    r.others
+                );
+                runs.push(r);
+            }
+            // The rule: her own actions never cover her own position. With `K1CoversOwn` they do.
+            assert_eq!(runs[0].own_covers, 0, "{:?}", runs[0]);
+            assert!(runs[1].own_covers > 0, "{:?}", runs[1]);
+        }
     }
 }
 
@@ -854,22 +946,21 @@ fn streams(rules: Rules, seeds: u64, borrows: bool) -> Sums {
 fn streams_of_takers() {
     let seeds = std::env::var("K2_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
     for borrows in [false, true] {
-        let written = streams(WRITTEN, seeds, borrows);
-        let without = streams(off(), seeds, borrows);
-        let a = streams(BACKLOG, seeds, borrows);
-        let both = streams(BOTH, seeds, borrows);
+        let adopted = streams(ADOPTED, seeds, borrows);
+        let alone = streams(no_k2a(), seeds, borrows);
+        let neither = streams(off(), seeds, borrows);
+        let both = streams(own(), seeds, borrows);
         // The line (M3, I8): after a step that leaves the weakest inside it, nothing is unpaid,
-        // whatever K2 is. (What K2 has to do is keep a trade from putting the weakest outside.)
-        assert_eq!((written.short_inside, without.short_inside, a.short_inside, both.short_inside), (0, 0, 0, 0));
-        // Planted off: takes of lendable levels leave the weakest outside many times more often,
-        // most streams end with something unpaid, and K6 books many times more.
-        assert!(without.unprotected > 5 * written.unprotected.max(1), "K2 off: {} such takes, as written {}", without.unprotected, written.unprotected);
-        assert!(without.short * 2 > seeds as u32 && without.short > 3 * written.short, "K2 off: {} streams short, as written {}", without.short, written.short);
-        assert!(without.booked > 5 * written.booked.max(1), "K2 off booked {}, as written {}", without.booked, written.booked);
-        // Candidate A: no take of a lendable level leaves the weakest outside. (As written
-        // there are such takes: the number is printed, and pinned by the directed test above.)
-        assert_eq!((a.unprotected, both.unprotected), (0, 0));
-        assert!(a.short <= written.short && a.booked <= written.booked);
+        // whatever K2 is. (What K2 and K2a have to do is keep a trade from putting the weakest outside.)
+        assert_eq!((adopted.short_inside, alone.short_inside, neither.short_inside, both.short_inside), (0, 0, 0, 0));
+        // K2a: no take of a lendable level leaves the weakest outside. Planted off there are such
+        // takes (the directed test pins one); with K2 off as well, many times more.
+        assert_eq!((adopted.unprotected, both.unprotected), (0, 0));
+        assert!(alone.unprotected > 0 && neither.unprotected > 5 * alone.unprotected, "such takes: K2 alone {}, neither {}", alone.unprotected, neither.unprotected);
+        // With neither, most streams end with something unpaid, and K6 books many times more.
+        assert!(neither.short * 2 > seeds as u32 && neither.short > 3 * adopted.short, "streams short: neither {}, adopted {}", neither.short, adopted.short);
+        assert!(neither.booked > 5 * adopted.booked.max(1), "booked: neither {}, adopted {}", neither.booked, adopted.booked);
+        assert!(adopted.short <= alone.short && adopted.booked <= alone.booked && adopted.worst <= alone.worst);
     }
 }
 

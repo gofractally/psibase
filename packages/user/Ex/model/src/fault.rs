@@ -142,11 +142,13 @@ faults! {
     // Stage 2, run 2: the rate (C3) and its gate.
     RateBeforeBorrow = "rate", "the rate steps from createMarket, whatever is open (it has fallen to its floor before BORROW opens)";
     RateOneStepPerBlock = "rate", "one step of the rate per block instead of per period";
-    // Stage 2, run 2: borrowing and covers (2c, 2d). `K2Off` is held by
-    // tests/k2.rs. The others WAIT for their family's vectors ("later:" and
+    // Stage 2, run 2: borrowing and covers (2c, 2d). `K2Off` and `K2aOff`
+    // are held by tests/k2.rs. The others WAIT for their family's vectors ("later:" and
     // the family's name): the model has the place they bend, and nothing
     // holds them yet.
-    K2Off = "", "K2 not applied: a trade takes a lend level the weakest position needs";
+    K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
+    K2aOff = "", "K2a not applied: a trade takes lendable levels while the weakest position is outside its line";
+    K1CoversOwn = "later:cover-before", "K1 does not pass over the sender's own position";
     DepthNotReached = "later:line", "depth counted from a level the position does not reach";
     CreationAtReference = "later:creation", "M4 (b) taken at the reference reserves instead of the pool as it stands";
     RepayLowersByAmount = "later:repay", "SD lowered by r instead of drop";

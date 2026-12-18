@@ -79,7 +79,7 @@ use crate::fault::Fault;
 use crate::ledger::Address;
 use crate::math::*;
 use crate::model::{add, narrow, no, Data, Event, LevelKey, Legs, Model, Run, TakeResult, R};
-use crate::params::{bit, candidate};
+use crate::params::bit;
 use crate::stage2::{CoverLeg, Event2, LendGen, LendOrder, PoolLeg, Position, TakeMore};
 use crate::wide::W;
 
@@ -135,8 +135,10 @@ pub struct K2 {
     b: u128,
     /// The levels of W it reaches, each with its counted size.
     counted: Vec<(LevelKey, u32, u64)>,
-    /// Candidate `K2_BACKLOG` only: the weakest was not inside when the legs began.
+    /// K2a: the weakest was not inside when the legs began.
     backlog: bool,
+    /// K2's first sentence applies (planted off: only K2a is left).
+    first: bool,
 }
 
 impl Model {
@@ -425,7 +427,8 @@ impl Run {
         }
         let most = if self.f().has(Fault::K1Unbounded) { u32::MAX } else { self.par(mk).covers_per_action };
         let mut n = 0;
-        let pass_own = self.m.s2.candidate & candidate::K1_OWN == 0;
+        // PLANTED (K1CoversOwn): the sender's own position is not passed over.
+        let pass_own = !self.f().has(Fault::K1CoversOwn);
         while n < most && self.cover_one(mk, pass_own)? {
             n += 1;
         }
@@ -464,12 +467,14 @@ impl Run {
         Ok(())
     }
 
-    /// K2, at the start of the action's own legs: `weakest(t)` of the token
-    /// whose lender side the trade takes from (a sell takes bids, quote's
-    /// lenders; a buy takes asks, base's), and its `B`.
+    /// K2 and K2a, at the start of the action's own legs: `weakest(t)` of
+    /// the token whose lender side the trade takes from (a sell takes bids,
+    /// quote's lenders; a buy takes asks, base's), its `B`, and whether it
+    /// is inside its line.
     pub(crate) fn k2_start(&mut self, mk: u32, buy: bool) {
         self.x2.k2 = None;
-        if !self.m.s2.is_open(bit::COVER) || self.f().has(Fault::K2Off) {
+        let f = self.f();
+        if !self.m.s2.is_open(bit::COVER) || (f.has(Fault::K2Off) && f.has(Fault::K2aOff)) {
             return;
         }
         let t = if buy { 0 } else { 1 };
@@ -477,18 +482,22 @@ impl Run {
         let (c, d) = (p.held[1 - t], self.m.debt(mk, t, p.ds[t]));
         let line = self.m.line(mk, t);
         let (counted, b) = self.m.reached(&line, mk, c, d);
-        let backlog = self.m.s2.candidate & candidate::K2_BACKLOG != 0 && !line.inside(c, d, b);
-        self.x2.k2 = Some(K2 { line, c, d, b, counted, backlog });
+        let backlog = !f.has(Fault::K2aOff) && !line.inside(c, d, b);
+        self.x2.k2 = Some(K2 { line, c, d, b, counted, backlog, first: !f.has(Fault::K2Off) });
     }
 
-    /// K2, before a level leg that takes `q` of the level's `R`: whether
-    /// the weakest would not be inside with `B` lowered by
-    /// `ceil(counted size * q / R)`. If so the legs end before this leg;
-    /// if not, `B` is lowered by it.
+    /// Before a level leg that takes `q` of the level's `R`. K2a: the
+    /// weakest was not inside when the legs began, and the level's open
+    /// generation is lendable: the legs end. K2: whether the weakest would
+    /// not be inside with `B` lowered by `ceil(counted size * q / R)`. If
+    /// so the legs end before this leg; if not, `B` is lowered by it.
     pub(crate) fn k2_ends2(&mut self, key: LevelKey, g: u32, q: u64) -> bool {
         let Some(k) = &mut self.x2.k2 else { return false };
         if k.backlog && self.m.s2.lend.contains_key(&(key, g)) {
             return true;
+        }
+        if !k.first {
+            return false;
         }
         let Some(at) = k.counted.iter().position(|(kk, gg, _)| *kk == key && *gg == g) else { return false };
         let r = self.m.levels[&key].gens[&g].r;

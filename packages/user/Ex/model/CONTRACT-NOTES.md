@@ -555,8 +555,9 @@ no action of a build reaches any of it; the tests switch the parts on through `s
      (2e, not built here); a backlog deeper than `covers_per_action` steps; and it comes by
      itself in the streams below (seed 6 of the first flavour: a borrower's own sale of
      29,880,412 base, 2,016,244 unpaid after it).
-4. **Two candidates, measured, NOT rules** (`params::candidate`; `s2.candidate`, 0 everywhere
-   but in that test):
+4. **Two candidates, measured, NOT rules** (in run 2 behind a switch `s2.candidate`; run 3
+   took the switch out: (A) is K2a, a rule of the engine, and (B) is the planted fault
+   `K1CoversOwn`; see "Stage 2, run 3" below):
    - (A) while `weakest(t)` is not inside after K1, the action's legs take from no level of
      that side with `SL > 0` (`stopped = 2`). One more test on what K2 already read.
    - (B) K1 does not pass over the sender's own position.
@@ -587,7 +588,8 @@ no action of a build reaches any of it; the tests switch the parts on through `s
    were made, not what a market would see; that K2 ENDS a sell at the first lend level any
    weakest needs is the cost D29 names.
 
-**Not decided here.** Which amendment, if any, is the owner's. Until then nothing of 2d is built
+**Not decided here.** Which amendment, if any, is the owner's (run 3: (A) adopted provisionally
+as K2a by the coordinator, actions-2.md K2, the line of 2026-12-18). Until then nothing of 2d is built
 on K2: the engine is in the crate, behind `built`, held by `tests/k2.rs` and by the checks
 that run after every step of it; its 13 other planted faults WAIT for their families
 (`Fault::family()` says `later:<family>`; `ex-vec faults` prints them as held by nothing yet).
@@ -624,3 +626,80 @@ Not in actions-2.md yet, because no vector pins them: each is the model's readin
   and 15 as section 5 has them. `LOST[t]` is in no event and no query: a picture cannot hold it.
 - Faults for 2c that are not written yet: "interest counted after the rate's step",
   "`toSpot` tested by the creation test", the "after the legs" half of `CoversAfterLegs`.
+
+## Stage 2, run 3 (package A2, 2026-12-18)
+
+### K2a is a rule of the engine
+
+actions-2.md K2, the coordinator's line of 2026-12-18: **K2a. While `weakest(t)` is not inside
+after K1, the action's own legs take from no level of that side whose open generation has
+`SL > 0`; the legs END before such a leg, what is left is returned as at the level limit,
+`stopped = 2`. Not applied inside a cover step.** Provisional: the owner has it as an ask and
+may overrule.
+
+In the engine (`src/debt.rs`, `k2_start` and `k2_ends2`): K2's one reading of the weakest after
+K1 also says whether it is inside its line; if not, a level leg into a generation of the lend
+index ends the legs, before K2's first sentence is asked. The switch `s2.candidate` and
+`params::candidate` are gone. Planted faults: `K2Off` takes K2's first sentence out, `K2aOff`
+takes K2a out, `K1CoversOwn` is candidate (B) (K1 does not pass over the sender's own
+position; NOT adopted, it exists so that the two can be told apart). `tests/k2.rs` runs every
+scenario under the adopted rules and under the faults.
+
+1. **The blind route** (`the_weakest_is_the_takers_own_and_out_of_reach`; Ann and Bea 6,006,000
+   each on one lendable bid of 20,000,000 at 0.990, Mallory 3,003,000 the weakest, outside her
+   line, reaching no level; she sells 21,000,000 base).
+
+   | rules | sold | K1 covers first | `stopped` | unpaid after the sale | K6 booked | Mallory, nobody else trading | Mallory, an arbitrageur |
+   |---|---|---|---|---|---|---|---|
+   | K2 and K2a (adopted) | 491,887 | 0 | 2 | **0** | **0** | -4,419 | -6,487 |
+   | K2a planted off | 21,000,000 | 0 | 0 | **1,384,106** | 1,364,259 | +2,245,570 | -427,109 |
+   | K2 and K2a planted off | 21,000,000 | 0 | 0 | 1,384,106 | 1,364,259 | the same to the atom | |
+   | K1 covers own (B, with K2 and K2a) | 190,680 | 1 | 2 | 0 | 0 | -1,154 | |
+
+   Under the adopted rules Ann and Bea lose 70, the lender gains 2,961, the pool's holders 1,525.
+2. **The 300 streams** (`streams_of_takers`, `K2_SEEDS=300`, 40 steps each; the test's default
+   is 60 seeds). First flavour (5,264 sells):
+
+   | rules | streams with something unpaid | worst | K6 booked, all streams | covers | takes of a lendable level that left the weakest outside | sells ended (`stopped = 2`) | base left unfilled |
+   |---|---|---|---|---|---|---|---|
+   | K2 and K2a (adopted) | 8 of 300 | 68,935 | 10,764 | 1,315 | 0 | 924 | 94.6% |
+   | K2a planted off | 22 | 2,835,503 | 1,055,682 | 1,598 | 38 | 886 | 94.2% |
+   | K2 and K2a planted off | 260 | 7,853,479 | 58,484,631 | 11,502 | 479 | 0 | 85.6% |
+   | K1 covers own (B) | 9 | 68,935 | 10,764 | 1,359 | 0 | 914 | 94.6% |
+
+   Second flavour (new borrows above the weakest and `payBack`s among the actions; 3,994 sells):
+
+   | rules | streams with something unpaid | worst | K6 booked | covers | such takes | sells ended | unfilled |
+   |---|---|---|---|---|---|---|---|
+   | K2 and K2a (adopted) | 1 of 300 | 8,875 | 0 | 1,097 | 0 | 794 | 89.2% |
+   | K2a planted off | 2 | 2,082,161 | 0 | 1,139 | 6 | 785 | 89.1% |
+   | K2 and K2a planted off | 173 | 6,585,890 | 15,504,251 | 6,470 | 451 | 0 | 80.7% |
+   | K1 covers own (B) | 1 | 8,873 | 0 | 1,118 | 0 | 783 | 89.2% |
+
+   In no stream under any rule set was anything unpaid after a step that left the weakest
+   inside its line. (These sells are up to 60% of the pool: the unfilled part says how the
+   streams were made. What a market of ordinary trades sees is the next section.)
+3. **Does any scenario separate A from A + B? Yes: the walker's own position**
+   (`the_walkers_own_position`). Mallory is the ONLY borrower: 10,000,000 base bought with
+   borrowed quote, her collateral taken back to her line; no lend level anywhere. She sells base to the band's edge every 600 s, and
+   nobody else sends anything for as long as she does. K1 passes over the sender's own
+   position, so her sales never cover her; with (B) they do, a step or two before each sale.
+   When she stops, everything is covered (rule 14) and the pool is bought back to the price
+   outside, by her (nobody else trades) or by an arbitrageur.
+
+   | blocks she walks | rules | covers of her own position on the way | the pool's price when she stops | the most unpaid after any step | K6 booked | Mallory, nobody else | Mallory, an arbitrageur at the end | the pool's holders |
+   |---|---|---|---|---|---|---|---|---|
+   | 3 (30 min) | adopted | 0 | 89.0% | 0 | 0 | -27,466 | -1,207,973 | |
+   | 3 | B | 4 | 82.9% | 0 | 0 | -20,773 | -896,833 | |
+   | 6 (60 min) | adopted | 0 | 80.8% | **582,122** | 582,276 | **+665,484** | -4,207,136 | -671,939 |
+   | 6 | B | 10 | 70.1% | 0 | 0 | -43,345 | | +42,665 |
+   | 10 (100 min) | adopted | 0 | 70.9% | **1,674,537** | 1,674,538 | **+2,146,052** | -6,026,767 | -2,152,409 |
+   | 10 | B | 18 | 58.6% | 179,653 | 179,755 | +170,178 | -8,005,017 | -171,312 |
+
+   So (B) is not a no-op beside (A): where the only position outside its line is the
+   walker's own, (A) has nothing to say (no lend level is involved) and K1 as written never
+   covers it. What it needs: nobody else trading in that market and nobody sending `cover`
+   (rule 14 pays a reward for it) for an hour or more while the pool stands 20% to 30% under
+   the price outside; one arbitrageur at the end turns her gain into a loss of 4 to 6 million.
+   It is `adv-walk`'s class, and the pool's holders are the ones who pay. In the 300 streams
+   the two rule sets differ by one stream (8 against 9 of 300, the same worst case).

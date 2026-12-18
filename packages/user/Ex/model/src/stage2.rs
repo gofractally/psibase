@@ -150,10 +150,6 @@ pub struct State {
     /// Rule 20: the parts that are open, and the parts this build has.
     pub open: u32,
     pub built: u32,
-    /// NOT rules: candidate amendments of K1 and K2 under measurement
-    /// (`candidate`, tests/k2.rs). 0 everywhere else; no vector, no action
-    /// and no query sets or reads it.
-    pub candidate: u32,
     /// Rule 20 (A2, run 2): the time of the `setOpen` that last opened
     /// BORROW. The rate of a market starts there (C3's gate).
     pub borrow_since: u32,
@@ -203,7 +199,7 @@ pub struct LendOrder {
 
 impl State {
     pub fn new() -> State {
-        State { open: 0, built: bit::BUILT, candidate: 0, borrow_since: 0, defaults: MarginParams::default(), markets: BTreeMap::new(), positions: BTreeMap::new(), exits: BTreeMap::new(), lend: BTreeMap::new(), lend_orders: BTreeMap::new(), owing: BTreeMap::new(), borrows: 0 }
+        State { open: 0, built: bit::BUILT, borrow_since: 0, defaults: MarginParams::default(), markets: BTreeMap::new(), positions: BTreeMap::new(), exits: BTreeMap::new(), lend: BTreeMap::new(), lend_orders: BTreeMap::new(), owing: BTreeMap::new(), borrows: 0 }
     }
 
     pub fn is_open(&self, part: u32) -> bool {
