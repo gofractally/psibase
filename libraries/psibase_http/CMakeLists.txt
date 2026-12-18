@@ -36,4 +36,11 @@ if(DEFINED IS_NATIVE)
     target_link_libraries(test_rows_reply PUBLIC Catch2::Catch2WithMain psibase)
     target_link_directories(test_rows_reply PUBLIC ${ICU_LIBRARY_DIR})
     add_test(NAME test_rows_reply COMMAND test_rows_reply)
+    # The page a reply is for (psibase/siblingPage.hpp): the cases of the Rust
+    # node's sibling_page tests, rust/node/psinode-http/src/handle_request.rs.
+    add_executable(test_sibling_page test/test_sibling_page.cpp)
+    target_link_libraries(test_sibling_page PUBLIC Catch2::Catch2WithMain psibase)
+    target_include_directories(test_sibling_page PRIVATE include)
+    target_link_directories(test_sibling_page PUBLIC ${ICU_LIBRARY_DIR})
+    add_test(NAME test_sibling_page COMMAND test_sibling_page)
 endif()

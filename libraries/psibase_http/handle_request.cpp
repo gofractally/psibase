@@ -5,6 +5,8 @@
 #include "websocket_health_session.hpp"
 #include "websocket_log_session.hpp"
 
+#include <psibase/siblingPage.hpp>
+
 #include <boost/asio/dispatch.hpp>
 #include <boost/beast/version.hpp>
 #include <boost/beast/websocket.hpp>
@@ -260,11 +262,13 @@ namespace psibase::http
       // (The rule ignores ports, so on localhost it would break every other
       // plain-http development server under the same name.)
       bool strict_transport = false;
-      // Set when the request comes from a page on another host of this
-      // network (same parent domain). Such a page asks the browser to send
-      // the visitor's cookie so the request can be billed, and a browser
-      // only lets it read the reply if the reply names that page's origin
-      // rather than "any origin". See fixSiblingCors.
+      // Set when the request comes from a page that the node names as the
+      // reader of the answer (`siblingPage`, psibase/siblingPage.hpp): a page of
+      // the Supervisor or of a node-local service, under one of the node's
+      // own names. Such a page asks the browser to send the visitor's
+      // cookie so the request can be billed, and a browser only lets it
+      // read the reply if the reply names that page's origin rather than
+      // "any origin". See fixSiblingCors.
       std::string sibling_origin;
       std::string requested_headers;
 
@@ -282,20 +286,26 @@ namespace psibase::http
             strict_transport = host != "localhost" && !host.ends_with(".localhost");
          }
          std::string_view origin = req[bhttp::field::origin];
-         if (auto pos = origin.find("://"); pos != std::string_view::npos)
+         if (!origin.empty())
          {
-            auto from = origin.substr(pos + 3);
-            from      = from.substr(0, from.find(':'));
-            std::string_view to = req[bhttp::field::host];
-            to                  = to.substr(0, to.find(':'));
-            auto parent = [](std::string_view h)
+            auto header = [&req](std::string_view name) -> std::optional<std::string_view>
             {
-               auto dot = h.find('.');
-               return dot == std::string_view::npos ? std::string_view{} : h.substr(dot + 1);
+               auto pos = req.find(name);
+               if (pos == req.end())
+                  return std::nullopt;
+               return std::string_view{pos->value()};
             };
-            // Node-local x- services answer for themselves and are left alone.
-            if (from != to && !parent(from).empty() && parent(from) == parent(to) &&
-                !to.starts_with("x-"))
+            const bool proxyHttps = proxySaysHttps(header("x-forwarded-proto"), header("forwarded"));
+            bool       named;
+            {
+               // The node's own names (psinode: nodeHostNamesOf). None: no
+               // page is named. (Not config.mutex: a handler builds replies
+               // while it holds that one.)
+               std::lock_guard l{config.hosts_mutex};
+               named = siblingPage(origin, req[bhttp::field::host], secure, proxyHttps,
+                                   config.hosts);
+            }
+            if (named)
             {
                sibling_origin    = std::string(origin);
                requested_headers = std::string(req[bhttp::field::access_control_request_headers]);
@@ -303,42 +313,14 @@ namespace psibase::http
          }
       }
 
-      // Turns "any origin may read this" into "this sibling page may read
-      // this, with the visitor's cookie attached". The app that produced
-      // the reply was told nothing about the user for such a request (the
-      // chain's HTTP service withholds it), so the reply is what an
-      // anonymous caller would get and is as public as before.
       void fixSiblingCors(auto& res) const
       {
-         if (sibling_origin.empty())
-            return;
-         auto allow = res.find(bhttp::field::access_control_allow_origin);
-         // Either "anyone", or this very page named by the service itself.
-         if (allow == res.end() || (allow->value() != "*" && allow->value() != sibling_origin))
-            return;
-         res.set(bhttp::field::access_control_allow_origin, sibling_origin);
-         res.set(bhttp::field::access_control_allow_credentials, "true");
-         res.insert(bhttp::field::vary, "Origin");
-         // With credentials a browser reads "*" in these as a literal name.
-         if (auto h = res.find(bhttp::field::access_control_allow_headers);
-             h != res.end() && h->value().find('*') != std::string_view::npos &&
-             !requested_headers.empty())
-            res.set(bhttp::field::access_control_allow_headers, requested_headers);
+         psibase::http::fixSiblingCors(res, sibling_origin, requested_headers);
       }
 
-      // The node's own answer to a run of `serve` that failed, made
-      // readable by the sibling page that asked (as fixSiblingCors makes a
-      // service's answer): the service did not get to say who may read its
-      // answer, and without this a browser gives the page no status and no
-      // body, only its own error. Nobody else is named: no wildcard. (The
-      // Rust node's failure_for_sibling.)
       void failureForSibling(auto& res) const
       {
-         if (sibling_origin.empty())
-            return;
-         res.set(bhttp::field::access_control_allow_origin, sibling_origin);
-         res.set(bhttp::field::access_control_allow_credentials, "true");
-         res.insert(bhttp::field::vary, "Origin");
+         psibase::http::failureForSibling(res, sibling_origin);
       }
 
       void setCors(auto& res, bool allow_cors) const
