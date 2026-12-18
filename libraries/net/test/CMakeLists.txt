@@ -150,7 +150,7 @@ add_test(
 # cases, [.record-cost] and [.record-full-disk], stay hidden: a filter of
 # exclusions alone does not select them.)
 set(TEST_CONSENSUS_TAGS_WITH_AN_ENTRY
-    combined cft bft parts deltas delta-attest producer-message keyed-change
+    combined cft bft ahead parts deltas delta-attest producer-message keyed-change
     consensus-change snapshot-tools candidate-key relay-line record snapshot)
 set(TEST_CONSENSUS_REST "")
 foreach(tag IN LISTS TEST_CONSENSUS_TAGS_WITH_AN_ENTRY)
