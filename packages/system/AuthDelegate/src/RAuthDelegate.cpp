@@ -59,6 +59,11 @@ namespace SystemService
       /// (`slots`), from the accounts service's two rows of it, read by
       /// key: "none" is an account `account` owned and no longer speaks
       /// for.
+      ///
+      /// THIS IS AUTH-DELG'S OWN TRUTH: its rows. What a page shows a
+      /// person of the accounts they may act as, through whichever auth
+      /// service, is the roles registry's (`roles+1`: `rolesOf`,
+      /// `actorsOf`), to which this service publishes each owner.
       auto owned(AccountNumber                           account,
                  psio::graphql::key_range<AccountNumber> range,
                  psio::graphql::page_args                page) const
