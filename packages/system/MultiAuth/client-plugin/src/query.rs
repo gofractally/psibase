@@ -3,7 +3,7 @@
 //! waits and asks nobody. (Whoever runs the query has the picture read
 //! first: `evaluate` in the crate's root.)
 
-use crate::api::live::{self, Group};
+use crate::api::live::{self, Group, Offer};
 use crate::picture;
 use std::cell::Cell;
 
@@ -40,6 +40,32 @@ impl Root {
             self.pending.set(true);
         }
         Ok(groups)
+    }
+
+    /// The membership of shared accounts offered to the signed-in person
+    /// and not accepted yet, by the account's name: who offered, the
+    /// members that have accepted and the approvals it needs. The person
+    /// is a member of none of them. It fails with `not-signed-in` if
+    /// nobody is signed in.
+    fn offers(&self) -> Result<Vec<Offer>, String> {
+        if self.user.is_empty() {
+            return Err(live::NOT_SIGNED_IN.to_string());
+        }
+        let (offers, pending) = picture::offers(&self.user);
+        if pending {
+            self.pending.set(true);
+        }
+        Ok(offers)
+    }
+
+    /// The names of the shared accounts the signed-in person is making
+    /// here that the chain has not yet said. Empty if nobody is signed in.
+    fn creating(&self) -> Vec<String> {
+        let names = picture::creating(&self.user);
+        if !names.is_empty() {
+            self.pending.set(true);
+        }
+        names
     }
 
     /// Whether changes made elsewhere arrive by themselves. False: the

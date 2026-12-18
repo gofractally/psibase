@@ -88,6 +88,10 @@ pub struct Account {
     pub control: u32,
     pub public: bool,
     pub proposals: Vec<Proposal>,
+    /// Membership offered and not accepted: (person, level, by).
+    pub offers: Vec<(String, u32, String)>,
+    /// What it was asked to need once enough have accepted: (send, control).
+    pub wanted: Option<(u32, u32)>,
 }
 
 impl Account {
@@ -112,6 +116,154 @@ pub struct Node {
 }
 
 impl Node {
+    fn reader(&self) -> AccountNumber {
+        n(if self.reader.is_empty() { "alice" } else { &self.reader })
+    }
+
+    fn member_numbers(&self, account: &str) -> Vec<AccountNumber> {
+        self.accounts[account].members.iter().map(|(member, _)| n(member)).collect()
+    }
+
+    /// The offer of `account` to `person` as its event says it now.
+    fn offered(&self, account: &str, person: &str) -> Vec<u8> {
+        let record = &self.accounts[account];
+        let (_, level, by) = record.offers.iter().find(|(p, _, _)| p == person).unwrap();
+        carried(AuthMultiUi::Offered {
+            account: n(account),
+            person: n(person),
+            by: n(by),
+            level: *level as u8,
+            needed: record.needed as u8,
+            wanted: record.wanted.map_or(record.needed, |(needed, _)| needed.max(record.needed)) as u8,
+            members: psio::pssz::BoundedList(
+                record
+                    .members
+                    .iter()
+                    .map(|(member, level)| MemberLevel {
+                        account: n(member),
+                        level: *level as u8,
+                    })
+                    .collect(),
+            ),
+        })
+    }
+
+    /// The members were told again (the service's `publish`): what the
+    /// subscriber is sent of it. `before`: the members before.
+    fn published(&self, account: &str, before: &[AccountNumber]) -> Vec<Vec<u8>> {
+        let after = self.member_numbers(account);
+        let (told, gone) = auth_multi_core::told_of_a_record_change(n(account), before, &after);
+        let reader = self.reader();
+        let mut events = Vec::new();
+        if gone.contains(&reader) {
+            events.push(carried(AuthMultiUi::Removed { account: n(account) }));
+        }
+        if told.contains(&reader) {
+            events.push(self.record_changed(account));
+        }
+        // (Whoever is offered membership is told the members again, alone.)
+        for (person, _, _) in &self.accounts[account].offers {
+            if n(person) == reader {
+                events.push(self.offered(account, person));
+            }
+        }
+        if before.contains(&reader) || after.contains(&reader) {
+            let mut w = event_wire::bytes::Writer::new();
+            w.u64(n(account).value).u8(0).u8(0).u8(0);
+            events.push(body(6, &w.0));
+        }
+        events
+    }
+
+    /// `offer` (and each offer of `newAccount`): the person, the members
+    /// and the account are told.
+    pub fn offer(&mut self, account: &str, person: &str, level: u32, by: &str) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let record = self.accounts.get_mut(account).unwrap();
+        record.offers.retain(|(p, _, _)| p != person);
+        record.offers.push((person.to_string(), level, by.to_string()));
+        record.offers.sort();
+        let told = auth_multi_core::told_of_an_offer(n(account), n(person), &self.member_numbers(account));
+        if told.contains(&self.reader()) {
+            vec![self.offered(account, person)]
+        } else {
+            vec![]
+        }
+    }
+
+    /// `newAccount`: the maker is its only member; the others are offered
+    /// membership. What it needs now is what one approver allows.
+    pub fn new_account(
+        &mut self,
+        name: &str,
+        maker: &str,
+        needed: u32,
+        control: u32,
+        invited: &[(&str, u32)],
+    ) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let (now, now_control) = auth_multi_core::numbers_in_force(needed as u8, control as u8, 1);
+        self.accounts.insert(
+            name.to_string(),
+            Account {
+                members: vec![(maker.to_string(), 3)],
+                needed: now as u32,
+                control: now_control as u32,
+                wanted: Some((needed, control)),
+                ..Account::default()
+            },
+        );
+        let mut events = self.published(name, &[]);
+        for (person, level) in invited {
+            self.block -= 1;
+            events.extend(self.offer(name, person, *level, maker));
+        }
+        events
+    }
+
+    fn close_offer(&mut self, account: &str, person: &str, how: u8) -> Vec<Vec<u8>> {
+        let told = auth_multi_core::told_of_an_offer(n(account), n(person), &self.member_numbers(account));
+        let record = self.accounts.get_mut(account).unwrap();
+        let before = record.offers.len();
+        record.offers.retain(|(p, _, _)| p != person);
+        assert_ne!(before, record.offers.len(), "no such offer");
+        if told.contains(&self.reader()) {
+            vec![carried(AuthMultiUi::OfferClosed {
+                account: n(account),
+                person: n(person),
+                how,
+            })]
+        } else {
+            vec![]
+        }
+    }
+
+    /// `decline` (2) or `withdrawOffer` (3).
+    pub fn end_offer(&mut self, account: &str, person: &str, how: u8) -> Vec<Vec<u8>> {
+        self.block += 1;
+        self.close_offer(account, person, how)
+    }
+
+    /// `accept`: the offer ends, the person is a member at the level
+    /// offered, the numbers are raised toward what was asked, and the
+    /// members are told again.
+    pub fn accept(&mut self, account: &str, person: &str) -> Vec<Vec<u8>> {
+        self.block += 1;
+        let before = self.member_numbers(account);
+        let level = self.accounts[account].offers.iter().find(|(p, _, _)| p == person).expect("the offer").1;
+        let mut events = self.close_offer(account, person, auth_multi_core::OFFER_ACCEPTED);
+        let record = self.accounts.get_mut(account).unwrap();
+        record.members.push((person.to_string(), level));
+        if let Some((needed, control)) = record.wanted {
+            let (now, now_control) =
+                auth_multi_core::numbers_in_force(needed as u8, control as u8, record.approvers().len());
+            record.needed = now as u32;
+            record.control = now_control as u32;
+        }
+        events.extend(self.published(account, &before));
+        events
+    }
+
     fn record_changed(&self, account: &str) -> Vec<u8> {
         let record = &self.accounts[account];
         carried(AuthMultiUi::RecordChanged {
@@ -159,22 +311,8 @@ impl Node {
             proposal.approved.retain(|m| approvers.contains(m));
             proposal.rejected.retain(|m| approvers.contains(m));
         }
-        let after: Vec<AccountNumber> = record.members.iter().map(|(member, _)| n(member)).collect();
-        let (told, gone) = auth_multi_core::told_of_a_record_change(n(account), &before, &after);
-        let reader = n(if self.reader.is_empty() { "alice" } else { &self.reader });
-        let mut events = Vec::new();
-        if gone.contains(&reader) {
-            events.push(carried(AuthMultiUi::Removed { account: n(account) }));
-        }
-        if told.contains(&reader) {
-            events.push(self.record_changed(account));
-        }
-        if before.contains(&reader) || after.contains(&reader) {
-            let mut w = event_wire::bytes::Writer::new();
-            w.u64(n(account).value).u8(0).u8(0).u8(0);
-            events.push(body(6, &w.0));
-        }
-        events
+        record.wanted = None;
+        self.published(account, &before)
     }
 
     /// `propose`: the proposer's own approval is on it if they approve.
@@ -282,6 +420,21 @@ impl Node {
 
     /// `sharedOf(person)`, as `auth-multi+1` answers it.
     pub fn shared_of(&self, person: &str) -> String {
+        let offers: Vec<serde_json::Value> = self
+            .accounts
+            .iter()
+            .filter_map(|(name, record)| {
+                let (_, level, by) = record.offers.iter().find(|(p, _, _)| p == person)?;
+                Some(serde_json::json!({
+                    "account": name,
+                    "by": by,
+                    "level": level,
+                    "members": record.members.iter().map(|(account, level)| serde_json::json!({"account": account, "level": level})).collect::<Vec<_>>(),
+                    "needed": record.needed,
+                    "wanted": record.wanted.map_or(record.needed, |(needed, _)| needed.max(record.needed)),
+                }))
+            })
+            .collect();
         let rows: Vec<serde_json::Value> = self
             .accounts
             .iter()
@@ -304,10 +457,11 @@ impl Node {
                         "rejected": p.rejected,
                         "methods": p.methods.iter().map(|(service, method)| serde_json::json!({"service": service, "method": method})).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
+                    "offers": record.offers.iter().map(|(person, level, by)| serde_json::json!({"person": person, "level": level, "by": by})).collect::<Vec<_>>(),
                 })
             })
             .collect();
-        serde_json::json!({ "data": { "sharedOf": rows } }).to_string()
+        serde_json::json!({ "data": { "sharedOf": rows, "offersTo": offers } }).to_string()
     }
 }
 
@@ -592,6 +746,23 @@ impl Host {
         self.send(APP, VIEW, "live", psio::to_pssz(&(query,)))
     }
 
+    /// The app's own view has the person accept (or decline) the offer of `account`.
+    pub fn answer_offer(&mut self, account: &str, accept: bool) -> u64 {
+        self.send(APP, VIEW, if accept { "accept" } else { "decline" }, psio::to_pssz(&(account.to_string(),)))
+    }
+
+    /// The app's own view has the person make a shared account.
+    pub fn create(&mut self, name: &str, needed: u8, control: u8, invited: &[(&str, &str)]) -> u64 {
+        let invited: Vec<auth_multi_client_plugin::api::Invite> = invited
+            .iter()
+            .map(|(person, level)| auth_multi_client_plugin::api::Invite {
+                person: person.to_string(),
+                level: level.to_string(),
+            })
+            .collect();
+        self.send(APP, VIEW, "create", psio::to_pssz(&(name.to_string(), needed, control, invited)))
+    }
+
     /// The app's own view has the person approve `id`. The request's number.
     pub fn approve(&mut self, id: u64) -> u64 {
         self.send(APP, VIEW, "approve", psio::to_pssz(&(id,)))
@@ -675,11 +846,16 @@ impl Prepared {
 }
 
 /// Everything the page of shared accounts watches.
-pub const SHARED: &str = "{ followed shared { account people { account level } keys needed control public waiting { id proposer reason expires control approved rejected needed yours pending sends { service method } } } }";
+pub const SHARED: &str = "{ followed creating offers { account by level people { account level } needed wanted accepting declining } shared { account people { account level } keys needed control public invited { account level by } waiting { id proposer reason expires control approved rejected needed yours pending sends { service method } } } }";
 
 /// What a plugin that starts now, with the node as it is, answers
 /// [`SHARED`] with for `user`: a fresh read, in an instance of its own.
 pub fn fresh(node: &Node, user: &str) -> serde_json::Value {
+    fresh_all(node, user)["shared"].clone()
+}
+
+/// The same, with the membership offered to `user`: `{ shared, offers, creating }`.
+pub fn fresh_all(node: &Node, user: &str) -> serde_json::Value {
     let (node, user) = (node.clone(), user.to_string());
     std::thread::spawn(move || {
         let mut host = Host::start_with(node, &user, false);
@@ -687,7 +863,8 @@ pub fn fresh(node: &Node, user: &str) -> serde_json::Value {
         let page = host.open(shared.request());
         let item = host.item(page);
         assert_eq!(host.subscriptions.len() + host.reads.len(), 1);
-        shared.read(&item.answer)["data"]["shared"].clone()
+        let data = shared.read(&item.answer)["data"].clone();
+        serde_json::json!({ "shared": data["shared"], "offers": data["offers"], "creating": data["creating"] })
     })
     .join()
     .unwrap()

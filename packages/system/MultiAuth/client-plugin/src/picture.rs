@@ -15,7 +15,8 @@
 //! HOW IT IS KEPT. Each of the service's events is put into it ([`fold`]):
 //! a proposal made (whole), an approval, a rejection, a proposal sent,
 //! withdrawn or expired, an account's record changed (whole), the person
-//! removed from an account. Nothing is
+//! removed from an account, membership offered (to the person, or by an
+//! account that is held to somebody else) and an offer ended. Nothing is
 //! read for any of them, with one exception: the person became a member of
 //! an account of which nothing is held, whose open proposals no event
 //! says; then the whole is read once more.
@@ -32,8 +33,14 @@
 //! it is dropped when the service's event of it arrives, when the chain
 //! says the transaction was applied (the approval is then held as of that
 //! block), or when the chain refuses it.
+//!
+//! THE PERSON'S OWN ANSWER TO AN OFFER (accept, decline) and AN ACCOUNT
+//! THEY ARE MAKING show at once in the same way. When the chain applied
+//! one, the offer is held no more; having accepted, and having made an
+//! account, the whole is read once (the new account's open proposals are
+//! in no event), when it is next asked about.
 
-use crate::api::live::{Group, Person, Sends, Waiting, APPROVE};
+use crate::api::live::{Group, Invited, Offer, Person, Sends, Waiting, APPROVE};
 use auth_multi_core::ui::AuthMultiUi;
 use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{self as pcp, host, kind, Error, Result, Signal};
@@ -66,6 +73,38 @@ pub struct Account {
     pub public: bool,
     /// By number.
     pub proposals: Vec<Proposal>,
+    /// Membership it offered that is not accepted: (person, level, by), by person.
+    pub offers: Vec<(String, u32, String)>,
+}
+
+/// Membership offered to the person and not accepted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OfferTo {
+    pub by: String,
+    pub level: u32,
+    /// (account, level), each once: who has accepted.
+    pub members: Vec<(String, u32)>,
+    pub needed: u32,
+    pub wanted: u32,
+}
+
+/// What the node answers the picture's query with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Read {
+    pub accounts: BTreeMap<String, Account>,
+    /// By the account's name.
+    pub offers: BTreeMap<String, OfferTo>,
+}
+
+/// What the person did here that the chain has not yet said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pending {
+    /// Approvals: (handle, proposal).
+    approvals: Vec<(u64, u64)>,
+    /// Answers to offers: (handle, account, accepted).
+    answers: Vec<(u64, String, bool)>,
+    /// Accounts being made: (handle, name).
+    making: Vec<(u64, String)>,
 }
 
 impl Account {
@@ -79,6 +118,7 @@ impl Account {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Held {
     accounts: BTreeMap<String, Account>,
+    offers: BTreeMap<String, OfferTo>,
     /// The block this is as of.
     block: u32,
     /// The block it was read at: the events of every later block are put
@@ -118,8 +158,7 @@ struct State {
     /// The events that came while the node was being asked: those of a
     /// block after the answer's are put into the answer.
     log: Vec<(u32, Vec<u8>)>,
-    /// The person's approvals that the chain has not yet said: (handle, proposal).
-    pending: Vec<(u64, u64)>,
+    pending: Pending,
     next: u64,
 }
 
@@ -165,7 +204,7 @@ fn of_user(s: &mut State, user: &str) {
         s.user = user.to_string();
         s.held = None;
         s.stale = false;
-        s.pending.clear();
+        s.pending = Pending::default();
         s.log.clear();
     }
 }
@@ -201,7 +240,7 @@ pub fn groups(user: &str) -> (Vec<Group>, bool) {
                     .map(|proposal| {
                         let has = proposal.approved.iter().any(|member| member == user);
                         let pending =
-                            !has && s.pending.iter().any(|(_, id)| *id == proposal.id);
+                            !has && s.pending.approvals.iter().any(|(_, id)| *id == proposal.id);
                         any |= pending;
                         Waiting {
                             id: proposal.id,
@@ -229,9 +268,71 @@ pub fn groups(user: &str) -> (Vec<Group>, bool) {
                         }
                     })
                     .collect(),
+                invited: account
+                    .offers
+                    .iter()
+                    .map(|(person, level, by)| Invited {
+                        account: person.clone(),
+                        level: *level,
+                        by: by.clone(),
+                    })
+                    .collect(),
             })
             .collect();
         (groups, any)
+    })
+}
+
+/// The membership offered to the person as it is held, with their answers
+/// given here laid over it, and whether any such answer shows.
+pub fn offers(user: &str) -> (Vec<Offer>, bool) {
+    with(|s| {
+        let mut any = false;
+        let Some(held) = s.held.as_ref().filter(|_| s.user == user) else {
+            return (Vec::new(), false);
+        };
+        let offers = held
+            .offers
+            .iter()
+            .map(|(account, offer)| {
+                let said = |accepted: bool| {
+                    s.pending
+                        .answers
+                        .iter()
+                        .any(|(_, of, how)| of == account && *how == accepted)
+                };
+                let (accepting, declining) = (said(true), said(false));
+                any |= accepting | declining;
+                Offer {
+                    account: account.clone(),
+                    by: offer.by.clone(),
+                    level: offer.level,
+                    people: offer
+                        .members
+                        .iter()
+                        .map(|(account, level)| Person {
+                            account: account.clone(),
+                            level: *level,
+                        })
+                        .collect(),
+                    needed: offer.needed,
+                    wanted: offer.wanted,
+                    accepting,
+                    declining,
+                }
+            })
+            .collect();
+        (offers, any)
+    })
+}
+
+/// The accounts the person is making here that the chain has not yet said.
+pub fn creating(user: &str) -> Vec<String> {
+    with(|s| {
+        if s.user != user {
+            return Vec::new();
+        }
+        s.pending.making.iter().map(|(_, name)| name.clone()).collect()
     })
 }
 
@@ -242,16 +343,84 @@ pub fn groups(user: &str) -> (Vec<Group>, bool) {
 pub fn begin_approve(id: u64) -> u64 {
     let handle = with(|s| {
         s.next += 1;
-        s.pending.push((s.next, id));
+        s.pending.approvals.push((s.next, id));
         s.next
     });
     announce();
     handle
 }
 
-/// The chain refused it (or it never got there): the proposal shows as it is held.
+/// The chain refused it (or it never got there): what it was about shows as it is held.
 pub fn drop_pending(handle: u64) {
-    with(|s| s.pending.retain(|(held, _)| *held != handle));
+    with(|s| {
+        s.pending.approvals.retain(|(held, _)| *held != handle);
+        s.pending.answers.retain(|(held, _, _)| *held != handle);
+        s.pending.making.retain(|(held, _)| *held != handle);
+    });
+    announce();
+}
+
+/// The person answers the offer of `account` now (`accepted`, or
+/// declined): it shows at once, as not yet confirmed. The handle is given
+/// to [`confirm_answer`] or [`drop_pending`].
+pub fn begin_answer(account: &str, accepted: bool) -> u64 {
+    let handle = with(|s| {
+        s.next += 1;
+        s.pending.answers.push((s.next, account.to_string(), accepted));
+        s.next
+    });
+    announce();
+    handle
+}
+
+/// The chain applied the person's answer, in `block`: the offer is held
+/// no more. Having accepted, the person is a member of an account of
+/// which nothing is held: the whole is read when it is next asked about.
+/// (If the service's event of it came first, this changes nothing.)
+pub fn confirm_answer(handle: u64, account: &str, accepted: bool, user: &str, block: Option<u32>) {
+    with(|s| {
+        let before = s.pending.answers.len();
+        s.pending.answers.retain(|(held, _, _)| *held != handle);
+        if s.pending.answers.len() == before {
+            return;
+        }
+        let Some(held) = s.held.as_mut().filter(|_| s.user == user) else {
+            return;
+        };
+        if block.is_some_and(|block| block <= held.read_at) {
+            return;
+        }
+        if held.offers.remove(account).is_some() {
+            held.block = held.block.max(block.unwrap_or(0));
+        }
+        s.stale |= accepted;
+    });
+    announce();
+}
+
+/// The person makes the account `name` now: it shows at once, as not yet
+/// said by the chain. The handle is given to [`confirm_making`] or
+/// [`drop_pending`].
+pub fn begin_making(name: &str) -> u64 {
+    let handle = with(|s| {
+        s.next += 1;
+        s.pending.making.push((s.next, name.to_string()));
+        s.next
+    });
+    announce();
+    handle
+}
+
+/// The chain applied it: the person is a member of an account of which
+/// nothing may be held yet, so the whole is read when it is next asked
+/// about.
+pub fn confirm_making(handle: u64, user: &str) {
+    with(|s| {
+        s.pending.making.retain(|(held, _)| *held != handle);
+        if s.user == user && s.held.is_some() {
+            s.stale = true;
+        }
+    });
     announce();
 }
 
@@ -261,9 +430,9 @@ pub fn drop_pending(handle: u64) {
 /// nothing: what came after the event may have undone the approval.)
 pub fn confirm(handle: u64, id: u64, user: &str, block: Option<u32>) {
     with(|s| {
-        let before = s.pending.len();
-        s.pending.retain(|(held, _)| *held != handle);
-        if s.pending.len() == before {
+        let before = s.pending.approvals.len();
+        s.pending.approvals.retain(|(held, _)| *held != handle);
+        if s.pending.approvals.len() == before {
             return;
         }
         let Some(held) = s.held.as_mut().filter(|_| s.user == user) else {
@@ -285,12 +454,12 @@ pub fn confirm(handle: u64, id: u64, user: &str, block: Option<u32>) {
 /// The query that fills the picture: the subscription's, and a read's.
 pub fn text(user: &str) -> String {
     format!(
-        r#"query {{ sharedOf(person: "{user}") {{ account members {{ account level }} keys needed control public proposals {{ id proposer reason expires control approved rejected methods {{ service method }} }} }} }}"#
+        r#"query {{ sharedOf(person: "{user}") {{ account members {{ account level }} keys needed control public proposals {{ id proposer reason expires control approved rejected methods {{ service method }} }} offers {{ person level by }} }} offersTo(person: "{user}") {{ account by level members {{ account level }} needed wanted }} }}"#
     )
 }
 
 /// The answer to [`text`], as the picture holds it.
-pub fn parse(answer: &[u8]) -> Result<BTreeMap<String, Account>> {
+pub fn parse(answer: &[u8]) -> Result<Read> {
     let answer = std::str::from_utf8(answer)
         .map_err(|_| Error::new("the auth-multi service's answer is not text"))?;
     let data = crate::data(answer)?;
@@ -344,17 +513,46 @@ pub fn parse(answer: &[u8]) -> Result<BTreeMap<String, Account>> {
                 control: number(row, "control") as u32,
                 public: row["public"].as_bool().unwrap_or(false),
                 proposals,
+                offers: {
+                    let mut offers: Vec<(String, u32, String)> = list(row, "offers")
+                        .iter()
+                        .map(|o| (word(o, "person"), number(o, "level") as u32, word(o, "by")))
+                        .collect();
+                    offers.sort();
+                    offers
+                },
             },
         );
     }
-    Ok(accounts)
+    let Some(rows) = data["offersTo"].as_array() else {
+        return Err(Error::new(
+            "the auth-multi service did not say the membership offered to the person",
+        ));
+    };
+    let mut offers = BTreeMap::new();
+    for row in rows {
+        offers.insert(
+            word(row, "account"),
+            OfferTo {
+                by: word(row, "by"),
+                level: number(row, "level") as u32,
+                members: list(row, "members")
+                    .iter()
+                    .map(|m| (word(m, "account"), number(m, "level") as u32))
+                    .collect(),
+                needed: number(row, "needed") as u32,
+                wanted: number(row, "wanted") as u32,
+            },
+        );
+    }
+    Ok(Read { accounts, offers })
 }
 
 /// The node's answer of `block` (none: it did not say) becomes what is
 /// held, unless what is held was read later. `replay`: the events that
 /// came while it was asked for are put into it. Whether what a query
 /// selects changed.
-fn adopt(accounts: BTreeMap<String, Account>, block: Option<u32>, replay: bool, user: &str) -> bool {
+fn adopt(read: Read, block: Option<u32>, replay: bool, user: &str) -> bool {
     let service = service();
     with(|s| {
         of_user(s, user);
@@ -365,10 +563,14 @@ fn adopt(accounts: BTreeMap<String, Account>, block: Option<u32>, replay: bool, 
                 return false;
             }
         }
-        let before = s.held.as_ref().map(|held| held.accounts.clone());
+        let before = s
+            .held
+            .as_ref()
+            .map(|held| (held.accounts.clone(), held.offers.clone()));
         let at = block.unwrap_or_else(|| s.held.as_ref().map_or(0, |held| held.block));
         let mut held = Held {
-            accounts,
+            accounts: read.accounts,
+            offers: read.offers,
             block: at,
             read_at: at,
         };
@@ -380,7 +582,7 @@ fn adopt(accounts: BTreeMap<String, Account>, block: Option<u32>, replay: bool, 
                 }
             }
         }
-        let changed = before.as_ref() != Some(&held.accounts);
+        let changed = before != Some((held.accounts.clone(), held.offers.clone()));
         s.held = Some(held);
         changed
     })
@@ -512,7 +714,7 @@ fn remove(held: &mut Held, id: u64) -> bool {
 /// change nothing.
 fn put(
     held: &mut Held,
-    pending: &mut Vec<(u64, u64)>,
+    pending: &mut Pending,
     body: &[u8],
     block: u32,
     service: u64,
@@ -539,9 +741,9 @@ fn put(
                 1 => {
                     out.changed = approve(held, id, &actor);
                     if actor == user {
-                        let before = pending.len();
-                        pending.retain(|(_, of)| *of != id);
-                        out.changed |= pending.len() != before;
+                        let before = pending.approvals.len();
+                        pending.approvals.retain(|(_, of)| *of != id);
+                        out.changed |= pending.approvals.len() != before;
                     }
                 }
                 3 => {
@@ -564,7 +766,61 @@ fn put(
             }
         }
         // The two that carry what changed, whole (`auth_multi_core`).
-        7..=9 => match AuthMultiUi::decode(1u64 << index, data) {
+        7..=11 => match AuthMultiUi::decode(1u64 << index, data) {
+            // Membership offered: to the person (held among their offers,
+            // whole, replacing one of the same account), or by an account
+            // that is held to somebody else (held of the account).
+            Some(AuthMultiUi::Offered {
+                account,
+                person,
+                by,
+                level,
+                needed,
+                wanted,
+                members,
+            }) => {
+                let (account, person, by) = (account.to_string(), person.to_string(), by.to_string());
+                if person == user {
+                    let offer = OfferTo {
+                        by,
+                        level: level as u32,
+                        members: members
+                            .0
+                            .iter()
+                            .map(|member| (member.account.to_string(), member.level as u32))
+                            .collect(),
+                        needed: needed as u32,
+                        wanted: wanted as u32,
+                    };
+                    out.changed = held.offers.get(&account) != Some(&offer);
+                    held.offers.insert(account, offer);
+                } else if let Some(record) = held.accounts.get_mut(&account) {
+                    let before = record.offers.clone();
+                    record.offers.retain(|(other, _, _)| *other != person);
+                    record.offers.push((person, level as u32, by));
+                    record.offers.sort();
+                    out.changed = record.offers != before;
+                }
+            }
+            // An offer ended. The person's own: held no more, and nothing
+            // of their answer given here shows any more (accepted, the
+            // record that names them follows). Another's: no more held of
+            // the account.
+            Some(AuthMultiUi::OfferClosed {
+                account, person, ..
+            }) => {
+                let (account, person) = (account.to_string(), person.to_string());
+                if person == user {
+                    out.changed = held.offers.remove(&account).is_some();
+                    let before = pending.answers.len();
+                    pending.answers.retain(|(_, of, _)| *of != account);
+                    out.changed |= pending.answers.len() != before;
+                } else if let Some(record) = held.accounts.get_mut(&account) {
+                    let before = record.offers.len();
+                    record.offers.retain(|(other, _, _)| *other != person);
+                    out.changed = record.offers.len() != before;
+                }
+            }
             // The person is no member of it any more.
             Some(AuthMultiUi::Removed { account }) => {
                 out.changed = held.accounts.remove(&account.to_string()).is_some();
@@ -650,7 +906,7 @@ fn put(
             None => {}
         },
         // (0, a proposal was made, and 6, who was added and removed: what
-        // 8, 7 and 9 say.)
+        // 8, 7 and 9 say; 10 and 11 are the offers.)
         _ => {}
     }
     if out.changed {
@@ -726,8 +982,8 @@ async fn follow() -> Result<()> {
                 let mut changed = false;
                 if let Some(answer) = &update.answer {
                     // (An answer that cannot be read: a query reads for itself.)
-                    if let Ok(accounts) = parse(answer) {
-                        changed |= adopt(accounts, Some(update.block), false, &user);
+                    if let Ok(read) = parse(answer) {
+                        changed |= adopt(read, Some(update.block), false, &user);
                         answered = Some(update.block);
                     }
                     with(|s| s.awaiting_answer = false);

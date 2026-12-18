@@ -16,6 +16,7 @@
 //! | `proposed_by` `proposal` `history` `waiting_count`       | (page, terminal)    |
 //! | `ready_of` `ready_count` `send_outcome`                  |                     |
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
+//! | `create` `accept` `decline`                              | the app's own view  |
 //! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
 //! | `wrap` `render` `working_on` `page` `level`              | the host            |
 //!
@@ -41,7 +42,7 @@ pub mod picture;
 pub mod query;
 
 use api::{
-    Act, ApiHandler, Approval, Closed, Member, Method, Outcome, Proposal, Record, Rejection,
+    Act, ApiHandler, Approval, Closed, Invite, Member, Method, NameRule, Outcome, Proposal, Record, Rejection,
     Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
@@ -308,6 +309,78 @@ pub fn packed_member(member: &Member) -> Result<PackedMember> {
     })
 }
 
+/// THE RULE OF A NEW SHARED ACCOUNT'S NAME, as the services enforce it on
+/// `auth-multi::newAccount` -> `accounts::newAccount` (the sender there is
+/// a service, and the name is not preapproved): what auth-delg's plugin
+/// says of `auth-delg::newAccount`, for the same reasons
+/// (packages/system/AuthDelegate/client-plugin, `name_rule`).
+pub fn name_rule() -> NameRule {
+    NameRule {
+        min: 8,
+        max: 10,
+        allowed: "abcdefghijklmnopqrstuvwxyz0123456789-".to_string(),
+        firstLetter: false,
+        lastHyphen: false,
+        digit: false,
+        reserved: vec!["x-".to_string(), "-".to_string()],
+        doubleHyphen: false,
+    }
+}
+
+/// Whether `name` can be a new account's name by the facts of `rule`.
+pub fn name_fits(rule: &NameRule, name: &str) -> bool {
+    let length = name.chars().count();
+    name.chars().all(|c| rule.allowed.contains(c))
+        && length >= rule.min as usize
+        && length <= rule.max as usize
+        && !rule.reserved.iter().any(|p| name.starts_with(p.as_str()))
+        && (!rule.firstLetter || name.starts_with(|c: char| c.is_ascii_lowercase()))
+        && (rule.lastHyphen || !name.ends_with('-'))
+        && (rule.doubleHyphen || !name.contains("--"))
+        && (!rule.digit || name.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// One person a new account offers membership to, as `newAccount` takes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct PackedInvited {
+    pub person: AccountNumber,
+    pub level: u8,
+}
+
+/// The arguments of `newAccount(name, needed, control, invited)`. Checked
+/// here as the service checks them, so that what cannot pass is not sent:
+/// nobody twice, not the maker, and numbers from 1 to the maker plus the
+/// invited who may approve.
+pub fn new_account_args(
+    maker: &str,
+    name: &str,
+    needed: u8,
+    control: u8,
+    invited: &[Invite],
+) -> Result<Vec<u8>> {
+    if !name_fits(&name_rule(), name) {
+        return Err(Error::new(format!("{name:?} cannot be a new account's name")));
+    }
+    let mut packed: Vec<PackedInvited> = Vec::new();
+    for one in invited {
+        let person = account(&one.person)?;
+        if one.person == maker || one.person == name || packed.iter().any(|p| p.person == person) {
+            return Err(Error::new(format!("{} is named twice", one.person)));
+        }
+        packed.push(PackedInvited {
+            person,
+            level: level_number(&one.level)?,
+        });
+    }
+    let approvers = packed.iter().filter(|p| p.level == 3).count();
+    if !auth_multi_core::may_be_wanted(needed, control, approvers) {
+        return Err(Error::new(
+            "the approvals needed are from 1 to the number who may approve",
+        ));
+    }
+    Ok(psio::to_pssz(&(account(name)?, needed, control, packed)))
+}
+
 /// An action as the chain keeps one.
 pub fn chain_action(act: &Act) -> Result<Action> {
     Ok(Action {
@@ -376,7 +449,12 @@ pub fn action_hash(act: &Act) -> Result<String> {
 /// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
 /// both is the same, which is what is compared here. A name that is none of these is given back as it came.
 pub fn method_name(method: &str) -> String {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 15] = [
+        "newAccount",
+        "offer",
+        "accept",
+        "decline",
+        "withdrawOffer",
         "propose",
         "approve",
         "reject",
@@ -452,6 +530,29 @@ pub fn headline(act: &Act) -> String {
             }
         }
         "setDefiner" => "Change which service names the members".to_string(),
+        "newAccount" => match psio::from_pssz::<(AccountNumber, u8, u8, Vec<PackedInvited>)>(&act.data) {
+            Ok((name, needed, _, invited)) => format!(
+                "Make the shared account {name}: {needed} to approve, {} invited",
+                invited.len()
+            ),
+            Err(_) => "Make a shared account".to_string(),
+        },
+        "offer" => match psio::from_pssz::<(AccountNumber, AccountNumber, u8, String)>(&act.data) {
+            Ok((role, person, _, _)) => format!("Invite {person} to {role}"),
+            Err(_) => "Invite somebody to a shared account".to_string(),
+        },
+        "accept" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+            Ok((role,)) => format!("Join {role}"),
+            Err(_) => "Join a shared account".to_string(),
+        },
+        "decline" => match psio::from_pssz::<(AccountNumber,)>(&act.data) {
+            Ok((role,)) => format!("Decline to join {role}"),
+            Err(_) => "Decline to join a shared account".to_string(),
+        },
+        "withdrawOffer" => match psio::from_pssz::<(AccountNumber, AccountNumber)>(&act.data) {
+            Ok((role, person)) => format!("Take back the invitation of {person} to {role}"),
+            Err(_) => "Take back an invitation".to_string(),
+        },
         "refresh" => "Tell the registry who the members are".to_string(),
         other => format!("auth-multi · {other}"),
     })
@@ -599,6 +700,27 @@ async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
     let mut transaction = host::transaction();
     transaction.add(method, data);
     transaction.submit().await
+}
+
+/// The person's answer to the offer of `account`: one action, theirs.
+async fn answer_offer(account_name: &str, accepted: bool) -> Result<()> {
+    let user = signed_in()?;
+    let data = psio::to_pssz(&(account(account_name)?,));
+    let change = picture::begin_answer(account_name, accepted);
+    match one(if accepted { "accept" } else { "decline" }, data).await {
+        Ok(applied) => picture::confirm_answer(
+            change,
+            account_name,
+            accepted,
+            &user,
+            applied.block.map(|block| block.number),
+        ),
+        Err(e) => {
+            picture::drop_pending(change);
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- events
@@ -842,6 +964,52 @@ impl ApiHandler for AuthMulti {
             .map(|p| p.id)
             .max()
             .ok_or_else(|| Error::new("the change was sent, but its proposal is not listed"))
+    }
+
+    async fn name_rule(&self) -> Result<NameRule> {
+        own_view_only()?;
+        Ok(name_rule())
+    }
+
+    async fn create(
+        &self,
+        name: String,
+        needed: u8,
+        control: u8,
+        invited: Vec<Invite>,
+    ) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let data = new_account_args(&user, &name, needed, control, &invited)?;
+        // It shows at once, as being made; the chain's word replaces that.
+        let change = picture::begin_making(&name);
+        match one("newAccount", data).await {
+            Ok(applied) => {
+                picture::confirm_making(change, &user);
+                Ok(applied.id)
+            }
+            Err(e) => {
+                picture::drop_pending(change);
+                // The chain's own refusal of a name that exists, said to a person.
+                if e.text().contains("account already exists") {
+                    return Err(Error::of(
+                        e.kind(),
+                        format!("The name {name} is already taken. Choose another."),
+                    ));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn accept(&self, account: String) -> Result<()> {
+        own_view_only()?;
+        answer_offer(&account, true).await
+    }
+
+    async fn decline(&self, account: String) -> Result<()> {
+        own_view_only()?;
+        answer_offer(&account, false).await
     }
 
     // ---- the auth plugin contract ----

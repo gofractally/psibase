@@ -6,7 +6,8 @@
 //! - READS, each the query of the same name of `auth-multi+1`, answered
 //!   to whoever is signed in under that service's own rules;
 //! - COMMANDS, each one action of `auth-multi` sent by the signed-in
-//!   person: `approve`, `reject`, `withdraw`, `propose_set_record`;
+//!   person: `approve`, `reject`, `withdraw`, `propose_set_record`,
+//!   `create`, `accept`, `decline`;
 //!   (the account's own unsigned send of an approved proposal is the
 //!   legacy plugin's, `auth-multi:plugin/api.send-pre-approved`: the host
 //!   call for it is offered to that kind of plugin);
@@ -35,6 +36,37 @@ pub struct Member {
     /// `view`, `propose` or `approve`.
     pub level: String,
     pub label: String,
+}
+
+/// One person a new shared account offers membership to (`create`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Invite {
+    pub person: String,
+    /// `view`, `propose` or `approve`.
+    pub level: String,
+}
+
+/// The facts of the rule a new shared account's name follows. The members
+/// are named as the pages read them (auth-delg's `NameRule`: the same
+/// rule, of the same service, `accounts`).
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct NameRule {
+    /// The fewest and the most characters.
+    pub min: u32,
+    pub max: u32,
+    /// Every character a name may have, each once.
+    pub allowed: String,
+    /// It must start with a letter.
+    pub firstLetter: bool,
+    /// It may end with a hyphen.
+    pub lastHyphen: bool,
+    /// It must have a digit somewhere.
+    pub digit: bool,
+    /// What it may not start with.
+    pub reserved: Vec<String>,
+    /// It may have two hyphens in a row.
+    pub doubleHyphen: bool,
 }
 
 /// Who controls an account (`record`).
@@ -265,6 +297,19 @@ interface! {
         fn withdraw(id: u64);
         /// `propose(account, [account -> setRecord(account, …)], reason, none)`. Answers the proposal's number.
         fn propose_set_record(account: String, members: Vec<Member>, needed: u8, control: u8, public: bool, lifetime: u32, reason: String) -> u64;
+
+        /// The facts of the rule a new shared account's name follows.
+        fn name_rule() -> NameRule;
+        /// `newAccount(name, needed, control, invited)`: a shared account
+        /// with the signed-in person as its only member, and membership
+        /// offered to each of `invited`. `needed` and `control`: the
+        /// approvals it is asked to need once enough have accepted.
+        /// Answers the transaction's id.
+        fn create(name: String, needed: u8, control: u8, invited: Vec<Invite>) -> String;
+        /// The signed-in person accepts the membership `account` offered them.
+        fn accept(account: String);
+        /// The signed-in person declines it.
+        fn decline(account: String);
 
         // ---- the auth plugin contract ----
         /// `account` (under this service) is to send `actions`; `parent`

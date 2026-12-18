@@ -35,6 +35,10 @@ fn the_pages_query_and_its_answers() {
         &[("tokens", "credit"), ("invite", "send")],
     );
     node.set_record("famtrust", &[("alice", 1), ("bob", 3), ("carol", 3)], 2, 2);
+    // Somebody is invited to an account of hers; and she is invited to one she is not in.
+    node.offer("larimerllc", "erin", 3, "bob");
+    node.set_record("bookclub", &[("bob", 3), ("carol", 3), ("dave", 1)], 2, 2);
+    node.offer("bookclub", "alice", 3, "carol");
     let mut host = Host::start(node);
     let shared = Prepared::new(SHARED);
     kept("shared.request", &shared.request());

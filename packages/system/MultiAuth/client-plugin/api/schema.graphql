@@ -9,6 +9,19 @@ type Query {
   """
   shared: [Group!]
   """
+  The membership of shared accounts offered to the signed-in person
+  and not accepted yet, by the account's name: who offered, the
+  members that have accepted and the approvals it needs. The person
+  is a member of none of them. It fails with `not-signed-in` if
+  nobody is signed in.
+  """
+  offers: [Offer!]
+  """
+  The names of the shared accounts the signed-in person is making
+  here that the chain has not yet said. Empty if nobody is signed in.
+  """
+  creating: [String!]!
+  """
   Whether changes made elsewhere arrive by themselves. False: the
   answer is as of when it was read, and is read again only when a
   query is opened.
@@ -32,6 +45,8 @@ type Group {
   public: Boolean!
   "Its open proposals, oldest first."
   waiting: [Waiting!]!
+  "Who it has offered membership and has not accepted, by name."
+  invited: [Invited!]!
 }
 
 "A member of a shared account that is an account."
@@ -77,4 +92,40 @@ type Sends {
   service: String!
   "The action's name."
   method: String!
+}
+
+"""
+Somebody a shared account has offered membership, who has not
+accepted: no member yet.
+"""
+type Invited {
+  "The account name of who was offered membership."
+  account: String!
+  "What they may do once they accept: 1 view, 2 propose, 3 approve."
+  level: Int!
+  "Who offered."
+  by: String!
+}
+
+"""
+Membership of a shared account offered to the signed-in person, who is
+no member until they accept.
+"""
+type Offer {
+  "The shared account's name: what `accept` and `decline` name."
+  account: String!
+  "Who offered."
+  by: String!
+  "What the person may do once they accept: 1 view, 2 propose, 3 approve."
+  level: Int!
+  "The members that have accepted, each once."
+  people: [Person!]!
+  "How many approvals a send needs now."
+  needed: Int!
+  "How many it was asked to need once enough have accepted."
+  wanted: Int!
+  "The person accepted here and the chain has not yet said so."
+  accepting: Boolean!
+  "The person declined here and the chain has not yet said so."
+  declining: Boolean!
 }

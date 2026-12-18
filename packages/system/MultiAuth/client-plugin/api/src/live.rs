@@ -9,13 +9,16 @@
 //! ```graphql
 //! type Query {
 //!   shared: [Group!]      # the signed-in person's shared accounts
+//!   offers: [Offer!]      # membership offered to them, not accepted yet
+//!   creating: [String!]   # accounts they are making that the chain has not said
 //!   followed: Boolean!    # changes made elsewhere arrive by themselves
 //! }
 //! ```
 //!
 //! Only the app's own view opens a live query. Each item says the block
-//! it is as of, and `pending`: it includes an approval the person gave
-//! here that the chain has not yet said. The next item replaces it.
+//! it is as of, and `pending`: it includes something the person did here
+//! (an approval, an answer to an offer, an account being made) that the
+//! chain has not yet said. The next item replaces it.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -88,6 +91,44 @@ pub struct Waiting {
     pub sends: Vec<Sends>,
 }
 
+/// Somebody a shared account has offered membership, who has not
+/// accepted: no member yet.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Invited {
+    /// The account name of who was offered membership.
+    pub account: String,
+    /// What they may do once they accept: 1 view, 2 propose, 3 approve.
+    pub level: u32,
+    /// Who offered.
+    pub by: String,
+}
+
+/// Membership of a shared account offered to the signed-in person, who is
+/// no member until they accept.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Offer {
+    /// The shared account's name: what `accept` and `decline` name.
+    pub account: String,
+    /// Who offered.
+    pub by: String,
+    /// What the person may do once they accept: 1 view, 2 propose, 3 approve.
+    pub level: u32,
+    /// The members that have accepted, each once.
+    pub people: Vec<Person>,
+    /// How many approvals a send needs now.
+    pub needed: u32,
+    /// How many it was asked to need once enough have accepted.
+    pub wanted: u32,
+    /// The person accepted here and the chain has not yet said so.
+    pub accepting: bool,
+    /// The person declined here and the chain has not yet said so.
+    pub declining: bool,
+}
+
 /// A shared account the signed-in person is a member of.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
@@ -107,4 +148,6 @@ pub struct Group {
     pub public: bool,
     /// Its open proposals, oldest first.
     pub waiting: Vec<Waiting>,
+    /// Who it has offered membership and has not accepted, by name.
+    pub invited: Vec<Invited>,
 }

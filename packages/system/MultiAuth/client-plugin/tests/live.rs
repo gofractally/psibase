@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{body_of, fresh, sample, Host, Prepared, APP, SHARED};
+use common::{body_of, fresh, fresh_all, sample, Host, Prepared, APP, SHARED};
 use psibase_client_plugin::kind;
 use serde_json::{json, Value};
 
@@ -112,6 +112,238 @@ fn after_each_event_what_is_held_is_what_a_fresh_read_gives_and_nothing_was_read
         (host.subscriptions.len(), host.reads.len(), host.queries.len(), host.pauses),
         (1, 0, 0, 0)
     );
+}
+
+/// The one answer that came, whole: `{ shared, offers, creating }` and whether it is pending.
+fn all(host: &mut Host, shared: &Prepared, page: u64) -> (Value, bool) {
+    let item = host.item(page);
+    let data = shared.read(&item.answer)["data"].clone();
+    (
+        json!({ "shared": data["shared"], "offers": data["offers"], "creating": data["creating"] }),
+        item.pending,
+    )
+}
+
+/// As [`step`], over everything the page watches.
+fn step_all(host: &mut Host, shared: &Prepared, page: u64, what: &str, events: Vec<Vec<u8>>) -> Value {
+    host.block(events);
+    let (held, pending) = all(host, shared, page);
+    assert!(!pending, "{what}");
+    assert_eq!(held, fresh_all(&host.node, &host.user), "{what}");
+    held
+}
+
+/// erin is offered membership of larimerllc by alice.
+fn offered_to_erin() -> common::Node {
+    let mut node = sample();
+    node.offer("larimerllc", "erin", 3, "alice");
+    node
+}
+
+#[test]
+fn an_offer_made_to_the_person_is_no_shared_account_of_theirs_until_they_accept() {
+    // erin is no member of anything; the node tells her only what she is a reader of.
+    let mut node = sample();
+    node.reader = "erin".into();
+    let mut host = Host::start_with(node, "erin", false);
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    let (first, _) = all(&mut host, &shared, page);
+    assert_eq!(first, json!({"shared": [], "offers": [], "creating": []}));
+    // Offered membership: it is among her offers, with who is in and what
+    // it needs; her shared accounts are as they were.
+    let events = host.node.offer("larimerllc", "erin", 3, "alice");
+    let held = step_all(&mut host, &shared, page, "offered", events);
+    assert_eq!(held["shared"], json!([]));
+    assert_eq!(
+        held["offers"],
+        json!([{"account": "larimerllc", "by": "alice", "level": 3, "needed": 2, "wanted": 2,
+                "people": [{"account": "alice", "level": 3}, {"account": "bob", "level": 3},
+                           {"account": "carol", "level": 3}, {"account": "dave", "level": 1}],
+                "accepting": false, "declining": false}])
+    );
+    // The record changes meanwhile: she is told the members again, and nothing else of the account.
+    let events = host.node.set_record("larimerllc", &[("alice", 3), ("bob", 3)], 1, 2);
+    let held = step_all(&mut host, &shared, page, "the record changed while offered", events);
+    assert_eq!(held["offers"][0]["people"].as_array().unwrap().len(), 2);
+    assert_eq!(held["offers"][0]["needed"], 1);
+    assert_eq!(held["shared"], json!([]));
+    // She accepts in her terminal: a member now, read once (its proposals are in no event).
+    let events = host.node.accept("larimerllc", "erin");
+    let held = step_all(&mut host, &shared, page, "accepted", events);
+    assert_eq!(held["offers"], json!([]));
+    assert_eq!(held["shared"][0]["account"], "larimerllc");
+    assert_eq!(held["shared"][0]["people"].as_array().unwrap().len(), 3);
+    assert_eq!((host.reads.len(), host.subscriptions.len()), (1, 1));
+}
+
+#[test]
+fn an_offer_that_is_withdrawn_or_declined_is_held_no_more() {
+    let mut node = sample();
+    node.reader = "erin".into();
+    node.set_record("famtrust", &[("bob", 3), ("carol", 3)], 2, 2);
+    node.offer("larimerllc", "erin", 3, "alice");
+    node.offer("famtrust", "erin", 1, "bob");
+    let mut host = Host::start_with(node, "erin", false);
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    let (first, _) = all(&mut host, &shared, page);
+    assert_eq!(first["offers"].as_array().unwrap().len(), 2);
+    let events = host.node.end_offer("famtrust", "erin", 3);
+    let held = step_all(&mut host, &shared, page, "withdrawn", events);
+    assert_eq!(held["offers"].as_array().unwrap().len(), 1);
+    let events = host.node.end_offer("larimerllc", "erin", 2);
+    let held = step_all(&mut host, &shared, page, "declined elsewhere", events);
+    assert_eq!(held, json!({"shared": [], "offers": [], "creating": []}));
+    assert_eq!(host.reads.len(), 0);
+}
+
+#[test]
+fn a_member_sees_who_was_invited_until_the_offer_ends() {
+    let mut host = Host::start(offered_to_erin());
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    let (first, _) = all(&mut host, &shared, page);
+    assert_eq!(first["shared"][0]["invited"], json!([{"account": "erin", "level": 3, "by": "alice"}]));
+    // Erin is not among the people, and counts for nothing.
+    assert_eq!(first["shared"][0]["people"].as_array().unwrap().len(), 4);
+    let events = host.node.offer("larimerllc", "frank", 1, "bob");
+    let held = step_all(&mut host, &shared, page, "another offered", events);
+    assert_eq!(held["shared"][0]["invited"].as_array().unwrap().len(), 2);
+    let events = host.node.end_offer("larimerllc", "frank", 2);
+    step_all(&mut host, &shared, page, "one declined", events);
+    let events = host.node.accept("larimerllc", "erin");
+    let held = step_all(&mut host, &shared, page, "one accepted", events);
+    assert_eq!(held["shared"][0]["invited"], json!([]));
+    assert_eq!(held["shared"][0]["people"].as_array().unwrap().len(), 5);
+    assert_eq!((host.reads.len(), host.subscriptions.len()), (0, 1));
+}
+
+#[test]
+fn the_persons_answer_to_an_offer_is_pending_until_the_chain_says() {
+    let mut node = sample();
+    node.reader = "erin".into();
+    node.offer("larimerllc", "erin", 3, "alice");
+    let mut host = Host::start_with(node, "erin", false);
+    host.hold_transactions = true;
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    let (before, _) = all(&mut host, &shared, page);
+    // Accepting: shown at once, and still no shared account of hers.
+    let request = host.answer_offer("larimerllc", true);
+    let (held, pending) = all(&mut host, &shared, page);
+    assert!(pending);
+    assert_eq!((&held["offers"][0]["accepting"], &held["offers"][0]["declining"]), (&json!(true), &json!(false)));
+    assert_eq!(held["shared"], json!([]));
+    assert_eq!(host.submitted[0][0].method, "accept");
+    // Refused: as it was.
+    host.refused("no such offer");
+    assert_eq!(all(&mut host, &shared, page), (before.clone(), false));
+    assert!(host.reply(request).unwrap().unwrap_err().contains("no such offer"));
+    // Declining, and the chain applies it before its event comes: held no more, nothing read.
+    let request = host.answer_offer("larimerllc", false);
+    let (held, pending) = all(&mut host, &shared, page);
+    assert!(pending && held["offers"][0]["declining"] == true);
+    host.node.end_offer("larimerllc", "erin", 2);
+    host.node.block -= 1;
+    host.applied();
+    assert!(host.reply(request).unwrap().is_ok());
+    let (held, pending) = all(&mut host, &shared, page);
+    assert!(!pending);
+    assert_eq!(held, fresh_all(&host.node, "erin"));
+    assert_eq!(held["offers"], json!([]));
+    assert_eq!(host.reads.len(), 0);
+}
+
+#[test]
+fn accepting_here_makes_the_account_the_persons_once_the_chain_applied_it() {
+    let mut node = sample();
+    node.reader = "erin".into();
+    node.offer("larimerllc", "erin", 3, "alice");
+    let mut host = Host::start_with(node, "erin", false);
+    host.hold_transactions = true;
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    all(&mut host, &shared, page);
+    let request = host.answer_offer("larimerllc", true);
+    assert!(all(&mut host, &shared, page).1);
+    // The chain has it; the transaction's outcome comes before the events.
+    host.node.accept("larimerllc", "erin");
+    host.node.block -= 1;
+    host.applied();
+    assert!(host.reply(request).unwrap().is_ok());
+    let last = host.items(page).pop().unwrap();
+    assert!(!last.pending);
+    let data = shared.read(&last.answer)["data"].clone();
+    assert_eq!(data["offers"], json!([]));
+    assert_eq!(data["shared"], fresh(&host.node, "erin"));
+    assert_eq!(data["shared"][0]["waiting"][0]["reason"], "rent for May");
+    assert_eq!(host.reads.len(), 1);
+}
+
+#[test]
+fn an_account_being_made_shows_as_that_until_the_chain_says() {
+    let mut host = Host::start(sample());
+    host.hold_transactions = true;
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    let (before, _) = all(&mut host, &shared, page);
+    let request = host.create("teamone1", 2, 2, &[("bob", "approve"), ("dave", "view")]);
+    let (held, pending) = all(&mut host, &shared, page);
+    assert!(pending);
+    assert_eq!(held["creating"], json!(["teamone1"]));
+    assert_eq!(held["shared"], before["shared"]);
+    assert_eq!(host.submitted[0][0].method, "newAccount");
+    assert_eq!(
+        psio::from_pssz::<(psibase::AccountNumber, u8, u8, Vec<auth_multi_client_plugin::PackedInvited>)>(&host.submitted[0][0].data)
+            .map(|(name, needed, control, invited)| (name.to_string(), needed, control, invited.len())),
+        Ok(("teamone1".to_string(), 2, 2, 2))
+    );
+    // Refused (the name is taken): as it was.
+    host.refused("account already exists");
+    assert_eq!(all(&mut host, &shared, page), (before, false));
+    assert!(host.reply(request).unwrap().is_err());
+    // Made: hers alone, 1 of 1, with the two invited; read once.
+    let request = host.create("teamone1", 2, 2, &[("bob", "approve"), ("dave", "view")]);
+    host.item(page);
+    host.node.new_account("teamone1", "alice", 2, 2, &[("bob", 3), ("dave", 1)]);
+    host.node.block -= 1;
+    host.applied();
+    assert!(host.reply(request).unwrap().is_ok());
+    let last = host.items(page).pop().unwrap();
+    assert!(!last.pending);
+    let data = shared.read(&last.answer)["data"].clone();
+    assert_eq!(data["creating"], json!([]));
+    let team = &data["shared"][1];
+    assert_eq!((&team["account"], &team["needed"]), (&json!("teamone1"), &json!(1)));
+    assert_eq!(team["people"], json!([{"account": "alice", "level": 3}]));
+    assert_eq!(team["invited"].as_array().unwrap().len(), 2);
+    assert_eq!(host.reads.len(), 1);
+    // Bob accepts: two approvers, so it needs the 2 that were asked.
+    let events = host.node.accept("teamone1", "bob");
+    let held = step_all(&mut host, &shared, page, "the invited accepted", events);
+    assert_eq!(held["shared"][1]["needed"], 2);
+    assert_eq!(host.reads.len(), 1);
+}
+
+#[test]
+fn an_account_that_cannot_be_made_is_not_sent() {
+    let mut host = Host::start(sample());
+    for (needed, control, invited) in [
+        (2u8, 2u8, vec![("dave", "view")]),
+        (1, 1, vec![("alice", "approve")]),
+        (1, 1, vec![("bob", "approve"), ("bob", "view")]),
+        (0, 1, vec![("bob", "approve")]),
+    ] {
+        let request = host.create("teamone1", needed, control, &invited);
+        assert!(host.reply(request).unwrap().is_err(), "{needed} {control} {invited:?}");
+    }
+    // A name the rule does not allow: too short, reserved, ending in a hyphen.
+    for name in ["team", "x-teamone", "teamone-"] {
+        let request = host.create(name, 1, 1, &[("bob", "approve")]);
+        assert!(host.reply(request).unwrap().is_err(), "{name}");
+    }
+    assert!(host.submitted.is_empty());
 }
 
 #[test]
