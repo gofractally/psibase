@@ -24,6 +24,8 @@ use crate::{MicroSeconds, PackageList};
 /// The last result of the tester's own module (`tester_raw`), which keeps
 /// the forms it had: `size` bytes of it.
 fn get_result_bytes(size: u32) -> Vec<u8> {
+    // Written only where the tester's module exists.
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
     let mut result = Vec::with_capacity(size as usize);
     if size > 0 {
         #[cfg(target_family = "wasm")]
