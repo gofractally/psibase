@@ -51,11 +51,9 @@ fn body(index: u8, data: &[u8]) -> Vec<u8> {
 /// The service's events 1 to 5: the proposal's number, its account, who acted.
 fn acted(index: u8, id: u64, account: &str, actor: &str, closed: Option<bool>) -> Vec<u8> {
     let mut w = event_wire::bytes::Writer::new();
-    w.u64(id).u64(n(account).value).u64(if actor.is_empty() {
-        0
-    } else {
-        n(actor).value
-    });
+    w.u64(id)
+        .u64(n(account).value)
+        .u64(if actor.is_empty() { 0 } else { n(actor).value });
     if let Some(closed) = closed {
         w.u8(closed as u8);
     }
@@ -117,11 +115,19 @@ pub struct Node {
 
 impl Node {
     fn reader(&self) -> AccountNumber {
-        n(if self.reader.is_empty() { "alice" } else { &self.reader })
+        n(if self.reader.is_empty() {
+            "alice"
+        } else {
+            &self.reader
+        })
     }
 
     fn member_numbers(&self, account: &str) -> Vec<AccountNumber> {
-        self.accounts[account].members.iter().map(|(member, _)| n(member)).collect()
+        self.accounts[account]
+            .members
+            .iter()
+            .map(|(member, _)| n(member))
+            .collect()
     }
 
     /// The invite of `account` to `person` as its event says it now.
@@ -134,7 +140,10 @@ impl Node {
             by: n(by),
             level: *level as u8,
             needed: record.needed as u8,
-            wanted: record.wanted.map_or(record.needed, |(needed, _)| needed.max(record.needed)) as u8,
+            wanted: record
+                .wanted
+                .map_or(record.needed, |(needed, _)| needed.max(record.needed))
+                as u8,
             members: psio::pssz::BoundedList(
                 record
                     .members
@@ -156,7 +165,9 @@ impl Node {
         let reader = self.reader();
         let mut events = Vec::new();
         if gone.contains(&reader) {
-            events.push(carried(AuthMultiUi::Removed { account: n(account) }));
+            events.push(carried(AuthMultiUi::Removed {
+                account: n(account),
+            }));
         }
         if told.contains(&reader) {
             events.push(self.record_changed(account));
@@ -178,12 +189,23 @@ impl Node {
     /// `inviteMembers`, in the node's next block: one invite for each of
     /// `people` (person, level), each told to its person, the members and
     /// the account; nobody is told another's.
-    pub fn invite_members(&mut self, account: &str, people: &[(&str, u32)], by: &str) -> Vec<Vec<u8>> {
+    pub fn invite_members(
+        &mut self,
+        account: &str,
+        people: &[(&str, u32)],
+        by: &str,
+    ) -> Vec<Vec<u8>> {
         self.block += 1;
         let members = &self.accounts[account].members;
         for (i, (person, _)) in people.iter().enumerate() {
-            assert!(!members.iter().any(|(member, _)| member == person), "already a member");
-            assert!(!people[..i].iter().any(|(other, _)| other == person), "a member is named twice");
+            assert!(
+                !members.iter().any(|(member, _)| member == person),
+                "already a member"
+            );
+            assert!(
+                !people[..i].iter().any(|(other, _)| other == person),
+                "a member is named twice"
+            );
         }
         let mut events = Vec::new();
         for (person, level) in people {
@@ -197,9 +219,15 @@ impl Node {
     fn invite_one(&mut self, account: &str, person: &str, level: u32, by: &str) -> Vec<Vec<u8>> {
         let record = self.accounts.get_mut(account).unwrap();
         record.invites.retain(|(p, _, _)| p != person);
-        record.invites.push((person.to_string(), level, by.to_string()));
+        record
+            .invites
+            .push((person.to_string(), level, by.to_string()));
         record.invites.sort();
-        let told = auth_multi_core::told_of_an_invite(n(account), n(person), &self.member_numbers(account));
+        let told = auth_multi_core::told_of_an_invite(
+            n(account),
+            n(person),
+            &self.member_numbers(account),
+        );
         if told.contains(&self.reader()) {
             vec![self.invited(account, person)]
         } else {
@@ -236,7 +264,11 @@ impl Node {
     }
 
     fn close_invite(&mut self, account: &str, person: &str, how: u8) -> Vec<Vec<u8>> {
-        let told = auth_multi_core::told_of_an_invite(n(account), n(person), &self.member_numbers(account));
+        let told = auth_multi_core::told_of_an_invite(
+            n(account),
+            n(person),
+            &self.member_numbers(account),
+        );
         let record = self.accounts.get_mut(account).unwrap();
         let before = record.invites.len();
         record.invites.retain(|(p, _, _)| p != person);
@@ -264,13 +296,21 @@ impl Node {
     pub fn accept_invite(&mut self, account: &str, person: &str) -> Vec<Vec<u8>> {
         self.block += 1;
         let before = self.member_numbers(account);
-        let level = self.accounts[account].invites.iter().find(|(p, _, _)| p == person).expect("the invite").1;
+        let level = self.accounts[account]
+            .invites
+            .iter()
+            .find(|(p, _, _)| p == person)
+            .expect("the invite")
+            .1;
         let mut events = self.close_invite(account, person, auth_multi_core::INVITE_ACCEPTED);
         let record = self.accounts.get_mut(account).unwrap();
         record.members.push((person.to_string(), level));
         if let Some((needed, control)) = record.wanted {
-            let (now, now_control) =
-                auth_multi_core::numbers_in_force(needed as u8, control as u8, record.approvers().len());
+            let (now, now_control) = auth_multi_core::numbers_in_force(
+                needed as u8,
+                control as u8,
+                record.approvers().len(),
+            );
             record.needed = now as u32;
             record.control = now_control as u32;
         }
@@ -318,13 +358,16 @@ impl Node {
     ) -> Vec<Vec<u8>> {
         if self.accounts.contains_key(account) {
             let named: Vec<AccountNumber> = members.iter().map(|(member, _)| n(member)).collect();
-            if let Some(name) = auth_multi_core::named_but_no_member(&self.member_numbers(account), &named) {
+            if let Some(name) =
+                auth_multi_core::named_but_no_member(&self.member_numbers(account), &named)
+            {
                 panic!("{}", auth_multi_core::not_a_member_text(name));
             }
         }
         self.block += 1;
         let record = self.accounts.entry(account.to_string()).or_default();
-        let before: Vec<AccountNumber> = record.members.iter().map(|(member, _)| n(member)).collect();
+        let before: Vec<AccountNumber> =
+            record.members.iter().map(|(member, _)| n(member)).collect();
         record.members = members
             .iter()
             .map(|(member, level)| (member.to_string(), *level))
@@ -411,7 +454,10 @@ impl Node {
         self.block += 1;
         let (account, record) = self.find(id);
         let proposal = record.proposals.iter_mut().find(|p| p.id == id).unwrap();
-        assert!(!proposal.approved.iter().any(|m| m == member), "already approved");
+        assert!(
+            !proposal.approved.iter().any(|m| m == member),
+            "already approved"
+        );
         proposal.approved.push(member.to_string());
         proposal.rejected.retain(|m| m != member);
         vec![acted(1, id, &account, member, None)]
@@ -563,7 +609,9 @@ impl Host {
     }
 
     fn answer(&self, query: &str) -> String {
-        let at = query.find("sharedOf(person: \"").expect("the picture's query");
+        let at = query
+            .find("sharedOf(person: \"")
+            .expect("the picture's query");
         let rest = &query[at + "sharedOf(person: \"".len()..];
         self.node.shared_of(&rest[..rest.find('"').unwrap()])
     }
@@ -596,7 +644,9 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "read" | "read_at" => {
                         let request = if envelope.method == "read" {
-                            psio::from_pssz::<args::read>(&envelope.body).unwrap().request
+                            psio::from_pssz::<args::read>(&envelope.body)
+                                .unwrap()
+                                .request
                         } else {
                             psio::from_pssz::<args::read_at>(&envelope.body)
                                 .unwrap()
@@ -613,7 +663,8 @@ impl Host {
                     // (What `approve` answers with: asked of the node after the fact.)
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
-                        self.queries.push(String::from_utf8(a.request.body).unwrap());
+                        self.queries
+                            .push(String::from_utf8(a.request.body).unwrap());
                         psio::to_pssz(
                             &br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
                                 .to_vec(),
@@ -773,7 +824,16 @@ impl Host {
 
     /// The app's own view has the person accept (or decline) the invite of `account`.
     pub fn answer_invite(&mut self, account: &str, accept: bool) -> u64 {
-        self.send(APP, VIEW, if accept { "accept_invite" } else { "decline_invite" }, psio::to_pssz(&(account.to_string(),)))
+        self.send(
+            APP,
+            VIEW,
+            if accept {
+                "accept_invite"
+            } else {
+                "decline_invite"
+            },
+            psio::to_pssz(&(account.to_string(),)),
+        )
     }
 
     /// The app's own view has the person make a shared account.
@@ -785,7 +845,12 @@ impl Host {
                 level: level.to_string(),
             })
             .collect();
-        self.send(APP, VIEW, "create", psio::to_pssz(&(name.to_string(), needed, control, invited)))
+        self.send(
+            APP,
+            VIEW,
+            "create",
+            psio::to_pssz(&(name.to_string(), needed, control, invited)),
+        )
     }
 
     /// The app's own view has the person approve `id`. The request's number.

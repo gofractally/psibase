@@ -53,7 +53,12 @@ fn after_each_event_what_is_held_is_what_a_fresh_read_gives_and_nothing_was_read
     );
 
     // Somebody else proposes: it is there whole, with the proposer's approval.
-    let (laptop, events) = host.node.propose("larimerllc", "carol", "new laptop", &[("tokens", "credit"), ("invite", "send")]);
+    let (laptop, events) = host.node.propose(
+        "larimerllc",
+        "carol",
+        "new laptop",
+        &[("tokens", "credit"), ("invite", "send")],
+    );
     let held = step(&mut host, &shared, page, "proposed", events);
     assert_eq!(held[0]["waiting"][1]["approved"], json!(["carol"]));
     // The person approves in their terminal: no longer theirs to approve.
@@ -77,13 +82,26 @@ fn after_each_event_what_is_held_is_what_a_fresh_read_gives_and_nothing_was_read
     let held = step(&mut host, &shared, page, "sent", events);
     assert_eq!(held[0]["waiting"].as_array().unwrap().len(), 1);
     // A change of control needs the account's other number.
-    let (control, events) = host.node.propose("larimerllc", "bob", "", &[("auth-multi", "setRecord")]);
-    let held = step(&mut host, &shared, page, "a change of control proposed", events);
+    let (control, events) =
+        host.node
+            .propose("larimerllc", "bob", "", &[("auth-multi", "setRecord")]);
+    let held = step(
+        &mut host,
+        &shared,
+        page,
+        "a change of control proposed",
+        events,
+    );
     assert_eq!(held[0]["waiting"][1]["needed"], 3);
     // The record changes: carol only views now, one approval is enough.
     // What she said is dropped, and Home is told who may act changed.
     host.told(MEMBERS_CHANGED);
-    let events = host.node.set_record("larimerllc", &[("alice", 3), ("bob", 3), ("carol", 1), ("dave", 1)], 1, 2);
+    let events = host.node.set_record(
+        "larimerllc",
+        &[("alice", 3), ("bob", 3), ("carol", 1), ("dave", 1)],
+        1,
+        2,
+    );
     let held = step(&mut host, &shared, page, "the record changed", events);
     assert_eq!(held[0]["needed"], 1);
     assert_eq!(held[0]["waiting"][0]["approved"], json!([]));
@@ -97,19 +115,28 @@ fn after_each_event_what_is_held_is_what_a_fresh_read_gives_and_nothing_was_read
     // Withdrawn; and another that expires.
     let events = host.node.close(control, 4, "bob");
     step(&mut host, &shared, page, "withdrawn", events);
-    let (old, events) = host.node.propose("larimerllc", "alice", "too late", &[("tokens", "credit")]);
+    let (old, events) =
+        host.node
+            .propose("larimerllc", "alice", "too late", &[("tokens", "credit")]);
     step(&mut host, &shared, page, "proposed by the person", events);
     let events = host.node.close(old, 5, "");
     let held = step(&mut host, &shared, page, "expired", events);
     assert_eq!(held[0]["waiting"], json!([]));
     // The person is no member any more: the account is gone from their list.
-    let events = host.node.set_record("larimerllc", &[("bob", 3), ("carol", 3)], 2, 2);
+    let events = host
+        .node
+        .set_record("larimerllc", &[("bob", 3), ("carol", 3)], 2, 2);
     let held = step(&mut host, &shared, page, "removed", events);
     assert_eq!(held, json!([]));
 
     // All of it from the subscription's one answer and the events after it.
     assert_eq!(
-        (host.subscriptions.len(), host.reads.len(), host.queries.len(), host.pauses),
+        (
+            host.subscriptions.len(),
+            host.reads.len(),
+            host.queries.len(),
+            host.pauses
+        ),
         (1, 0, 0, 0)
     );
 }
@@ -125,7 +152,13 @@ fn all(host: &mut Host, shared: &Prepared, page: u64) -> (Value, bool) {
 }
 
 /// As [`step`], over everything the page watches.
-fn step_all(host: &mut Host, shared: &Prepared, page: u64, what: &str, events: Vec<Vec<u8>>) -> Value {
+fn step_all(
+    host: &mut Host,
+    shared: &Prepared,
+    page: u64,
+    what: &str,
+    events: Vec<Vec<u8>>,
+) -> Value {
     host.block(events);
     let (held, pending) = all(host, shared, page);
     assert!(!pending, "{what}");
@@ -152,7 +185,9 @@ fn an_invite_made_to_the_person_is_no_shared_account_of_theirs_until_they_accept
     assert_eq!(first, json!({"shared": [], "invites": [], "creating": []}));
     // Invited: it is among her invites, with who is in and what
     // it needs; her shared accounts are as they were.
-    let events = host.node.invite_members("larimerllc", &[("erin", 3)], "alice");
+    let events = host
+        .node
+        .invite_members("larimerllc", &[("erin", 3)], "alice");
     let held = step_all(&mut host, &shared, page, "invited", events);
     assert_eq!(held["shared"], json!([]));
     assert_eq!(
@@ -163,8 +198,16 @@ fn an_invite_made_to_the_person_is_no_shared_account_of_theirs_until_they_accept
                 "accepting": false, "declining": false}])
     );
     // The record changes meanwhile: she is told the members again, and nothing else of the account.
-    let events = host.node.set_record("larimerllc", &[("alice", 3), ("bob", 3)], 1, 2);
-    let held = step_all(&mut host, &shared, page, "the record changed while invited", events);
+    let events = host
+        .node
+        .set_record("larimerllc", &[("alice", 3), ("bob", 3)], 1, 2);
+    let held = step_all(
+        &mut host,
+        &shared,
+        page,
+        "the record changed while invited",
+        events,
+    );
     assert_eq!(held["invites"][0]["people"].as_array().unwrap().len(), 2);
     assert_eq!(held["invites"][0]["needed"], 1);
     assert_eq!(held["shared"], json!([]));
@@ -204,10 +247,15 @@ fn a_member_sees_who_was_invited_until_the_invite_ends() {
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
     let (first, _) = all(&mut host, &shared, page);
-    assert_eq!(first["shared"][0]["invited"], json!([{"account": "erin", "level": 3, "by": "alice"}]));
+    assert_eq!(
+        first["shared"][0]["invited"],
+        json!([{"account": "erin", "level": 3, "by": "alice"}])
+    );
     // Erin is not among the people, and counts for nothing.
     assert_eq!(first["shared"][0]["people"].as_array().unwrap().len(), 4);
-    let events = host.node.invite_members("larimerllc", &[("frank", 1)], "bob");
+    let events = host
+        .node
+        .invite_members("larimerllc", &[("frank", 1)], "bob");
     let held = step_all(&mut host, &shared, page, "another invited", events);
     assert_eq!(held["shared"][0]["invited"].as_array().unwrap().len(), 2);
     let events = host.node.end_invite("larimerllc", "frank", 2);
@@ -226,7 +274,9 @@ fn several_invited_at_once_are_each_held_by_a_member() {
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
     all(&mut host, &shared, page);
-    let events = host.node.invite_members("larimerllc", &[("erin", 3), ("frank", 1)], "bob");
+    let events = host
+        .node
+        .invite_members("larimerllc", &[("erin", 3), ("frank", 1)], "bob");
     assert_eq!(events.len(), 2);
     let held = step_all(&mut host, &shared, page, "two invited", events);
     assert_eq!(
@@ -246,12 +296,21 @@ fn one_of_several_invited_at_once_is_told_only_their_own_invite() {
     let mut host = Host::start_with(node, "erin", false);
     let page = host.open(shared.request());
     all(&mut host, &shared, page);
-    let events = host.node.invite_members("larimerllc", &[("erin", 3), ("frank", 1)], "bob");
+    let events = host
+        .node
+        .invite_members("larimerllc", &[("erin", 3), ("frank", 1)], "bob");
     assert_eq!(events.len(), 1);
     let held = step_all(&mut host, &shared, page, "invited with another", events);
     assert_eq!(held["shared"], json!([]));
     assert_eq!(held["invites"].as_array().unwrap().len(), 1);
-    assert_eq!((&held["invites"][0]["account"], &held["invites"][0]["by"], &held["invites"][0]["level"]), (&json!("larimerllc"), &json!("bob"), &json!(3)));
+    assert_eq!(
+        (
+            &held["invites"][0]["account"],
+            &held["invites"][0]["by"],
+            &held["invites"][0]["level"]
+        ),
+        (&json!("larimerllc"), &json!("bob"), &json!(3))
+    );
 }
 
 #[test]
@@ -268,13 +327,23 @@ fn the_persons_answer_to_an_invite_is_pending_until_the_chain_says() {
     let request = host.answer_invite("larimerllc", true);
     let (held, pending) = all(&mut host, &shared, page);
     assert!(pending);
-    assert_eq!((&held["invites"][0]["accepting"], &held["invites"][0]["declining"]), (&json!(true), &json!(false)));
+    assert_eq!(
+        (
+            &held["invites"][0]["accepting"],
+            &held["invites"][0]["declining"]
+        ),
+        (&json!(true), &json!(false))
+    );
     assert_eq!(held["shared"], json!([]));
     assert_eq!(host.submitted[0][0].method, "acceptInvite");
     // Refused: as it was.
     host.refused("no such invite");
     assert_eq!(all(&mut host, &shared, page), (before.clone(), false));
-    assert!(host.reply(request).unwrap().unwrap_err().contains("no such invite"));
+    assert!(host
+        .reply(request)
+        .unwrap()
+        .unwrap_err()
+        .contains("no such invite"));
     // Declining, and the chain applies it before its event comes: held no more, nothing read.
     let request = host.answer_invite("larimerllc", false);
     let (held, pending) = all(&mut host, &shared, page);
@@ -330,8 +399,13 @@ fn an_account_being_made_shows_as_that_until_the_chain_says() {
     assert_eq!(held["shared"], before["shared"]);
     assert_eq!(host.submitted[0][0].method, "newAccount");
     assert_eq!(
-        psio::from_pssz::<(psibase::AccountNumber, u8, u8, Vec<auth_multi_client_plugin::PackedInvited>)>(&host.submitted[0][0].data)
-            .map(|(name, needed, control, invited)| (name.to_string(), needed, control, invited.len())),
+        psio::from_pssz::<(
+            psibase::AccountNumber,
+            u8,
+            u8,
+            Vec<auth_multi_client_plugin::PackedInvited>
+        )>(&host.submitted[0][0].data)
+        .map(|(name, needed, control, invited)| (name.to_string(), needed, control, invited.len())),
         Ok(("teamone1".to_string(), 2, 2, 2))
     );
     // Refused (the name is taken): as it was.
@@ -341,7 +415,8 @@ fn an_account_being_made_shows_as_that_until_the_chain_says() {
     // Made: hers alone, 1 of 1, with the two invited; read once.
     let request = host.create("teamone1", 2, 2, &[("bob", "approve"), ("dave", "view")]);
     host.item(page);
-    host.node.new_account("teamone1", "alice", 2, 2, &[("bob", 3), ("dave", 1)]);
+    host.node
+        .new_account("teamone1", "alice", 2, 2, &[("bob", 3), ("dave", 1)]);
     host.node.block -= 1;
     host.applied();
     assert!(host.reply(request).unwrap().is_ok());
@@ -350,7 +425,10 @@ fn an_account_being_made_shows_as_that_until_the_chain_says() {
     let data = shared.read(&last.answer)["data"].clone();
     assert_eq!(data["creating"], json!([]));
     let team = &data["shared"][1];
-    assert_eq!((&team["account"], &team["needed"]), (&json!("teamone1"), &json!(1)));
+    assert_eq!(
+        (&team["account"], &team["needed"]),
+        (&json!("teamone1"), &json!(1))
+    );
     assert_eq!(team["people"], json!([{"account": "alice", "level": 3}]));
     assert_eq!(team["invited"].as_array().unwrap().len(), 2);
     assert_eq!(host.reads.len(), 1);
@@ -371,7 +449,10 @@ fn an_account_that_cannot_be_made_is_not_sent() {
         (0, 1, vec![("bob", "approve")]),
     ] {
         let request = host.create("teamone1", needed, control, &invited);
-        assert!(host.reply(request).unwrap().is_err(), "{needed} {control} {invited:?}");
+        assert!(
+            host.reply(request).unwrap().is_err(),
+            "{needed} {control} {invited:?}"
+        );
     }
     // A name the rule does not allow: too short, reserved, ending in a hyphen.
     for name in ["team", "x-teamone", "teamone-"] {
@@ -384,13 +465,16 @@ fn an_account_that_cannot_be_made_is_not_sent() {
 #[test]
 fn what_does_not_concern_what_is_held_answers_nothing_again() {
     let mut host = Host::start(sample());
-    host.node.set_record("famtrust", &[("bob", 3), ("carol", 3)], 2, 2);
+    host.node
+        .set_record("famtrust", &[("bob", 3), ("carol", 3)], 2, 2);
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
     host.item(page);
     // An account the person is no member of; and another service's event
     // that looks like an approval of the proposal that is held.
-    let (_, mut events) = host.node.propose("famtrust", "bob", "", &[("tokens", "credit")]);
+    let (_, mut events) = host
+        .node
+        .propose("famtrust", "bob", "", &[("tokens", "credit")]);
     let approval = host.node.approve(31, "carol").remove(0);
     let (_, _, data) = event_wire::unpack_body(&approval).unwrap();
     events.push(body_of("tokens", 1, data));
@@ -402,8 +486,10 @@ fn what_does_not_concern_what_is_held_answers_nothing_again() {
 #[test]
 fn becoming_a_member_of_an_account_that_is_not_held_reads_once() {
     let mut host = Host::start(sample());
-    host.node.set_record("famtrust", &[("bob", 3), ("carol", 3)], 2, 2);
-    host.node.propose("famtrust", "bob", "the boat", &[("tokens", "credit")]);
+    host.node
+        .set_record("famtrust", &[("bob", 3), ("carol", 3)], 2, 2);
+    host.node
+        .propose("famtrust", "bob", "the boat", &[("tokens", "credit")]);
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
     let (_, first) = said(&mut host, &shared, page);
@@ -422,7 +508,13 @@ fn becoming_a_member_of_an_account_that_is_not_held_reads_once() {
     assert_eq!(host.reads.len(), 1);
     // From then on its events are put into what is held, as the others'.
     let events = host.node.approve(32, "carol");
-    step(&mut host, &shared, page, "approved in the new account", events);
+    step(
+        &mut host,
+        &shared,
+        page,
+        "approved in the new account",
+        events,
+    );
     assert_eq!((host.reads.len(), host.subscriptions.len()), (1, 1));
 }
 
@@ -432,14 +524,27 @@ fn the_same_query_asked_again_is_answered_the_same_and_the_node_is_not_asked() {
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
     let first = host.item(page);
-    let asked = (host.subscriptions.len(), host.reads.len(), host.queries.len());
+    let asked = (
+        host.subscriptions.len(),
+        host.reads.len(),
+        host.queries.len(),
+    );
     assert_eq!(asked, (1, 0, 0));
     // (The node has more by now; it is not asked, so this is not in the answer.)
-    host.node.propose("larimerllc", "carol", "not said yet", &[("tokens", "credit")]);
+    host.node.propose(
+        "larimerllc",
+        "carol",
+        "not said yet",
+        &[("tokens", "credit")],
+    );
     let other = host.open(shared.request());
     assert_eq!(host.item(other), first);
     assert_eq!(
-        (host.subscriptions.len(), host.reads.len(), host.queries.len()),
+        (
+            host.subscriptions.len(),
+            host.reads.len(),
+            host.queries.len()
+        ),
         asked
     );
     assert!(host.items(page).is_empty());
@@ -456,7 +561,10 @@ fn the_persons_approval_is_pending_until_the_services_event_of_it_arrives() {
     let item = host.item(page);
     assert!(item.pending);
     let waiting = shared.read(&item.answer)["data"]["shared"][0]["waiting"][0].clone();
-    assert_eq!((&waiting["pending"], &waiting["yours"], &waiting["approved"]), (&json!(true), &json!(true), &json!(["bob"])));
+    assert_eq!(
+        (&waiting["pending"], &waiting["yours"], &waiting["approved"]),
+        (&json!(true), &json!(true), &json!(["bob"]))
+    );
     assert_eq!(host.submitted.len(), 1);
     assert_eq!(host.submitted[0][0].method, "approve");
     // The chain's word comes as the service's event, before the transaction's outcome.
@@ -498,7 +606,11 @@ fn the_persons_approval_is_no_longer_pending_when_the_chain_refuses_it() {
     let item = host.item(page);
     assert_eq!(item, before);
     assert!(!item.pending);
-    assert!(host.reply(request).unwrap().unwrap_err().contains("it has expired"));
+    assert!(host
+        .reply(request)
+        .unwrap()
+        .unwrap_err()
+        .contains("it has expired"));
     assert_eq!((host.reads.len(), host.queries.len()), (0, 0));
 }
 
@@ -544,7 +656,8 @@ fn not_followed_every_answer_says_so_and_nothing_is_read_as_time_passes() {
     // Subscribed again at once, with no pause of the plugin's own.
     assert_eq!((host.subscriptions.len(), host.pauses), (2, 0));
     // What changes meanwhile is not read: the answer stays as it was.
-    host.node.propose("larimerllc", "carol", "meanwhile", &[("tokens", "credit")]);
+    host.node
+        .propose("larimerllc", "carol", "meanwhile", &[("tokens", "credit")]);
     assert!(host.items(page).is_empty());
     assert_eq!(host.reads.len(), 0);
     // The next subscription is answered and its events come: followed, as the node has it.
@@ -562,7 +675,10 @@ fn not_followed_every_answer_says_so_and_nothing_is_read_as_time_passes() {
     assert!(followed);
     assert_eq!(held, fresh(&host.node, "alice"));
     assert_eq!(held[0]["waiting"][1]["reason"], "meanwhile");
-    assert_eq!((host.subscriptions.len(), host.reads.len(), host.pauses), (2, 0, 0));
+    assert_eq!(
+        (host.subscriptions.len(), host.reads.len(), host.pauses),
+        (2, 0, 0)
+    );
 }
 
 #[test]
@@ -585,7 +701,11 @@ fn a_subscription_that_ends_having_said_nothing_is_not_asked_for_in_a_loop() {
 fn a_live_query_is_for_the_apps_own_view() {
     let mut host = Host::start(sample());
     let shared = Prepared::new(SHARED);
-    for (origin, from) in [("tokens", "tokens/view"), (APP, "tokens"), ("tokens", "tokens")] {
+    for (origin, from) in [
+        ("tokens", "tokens/view"),
+        (APP, "tokens"),
+        ("tokens", "tokens"),
+    ] {
         let request = host.send(origin, from, "live", psio::to_pssz(&(shared.request(),)));
         let refusal = host.reply(request).expect("a refusal").unwrap_err();
         assert!(refusal.contains("own page"), "{origin} {from}: {refusal}");

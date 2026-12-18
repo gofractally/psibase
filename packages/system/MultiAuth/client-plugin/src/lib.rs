@@ -43,8 +43,8 @@ pub mod picture;
 pub mod query;
 
 use api::{
-    Act, ApiHandler, Approval, Closed, Invite, Member, Method, NameRule, Outcome, Proposal, Record, Rejection,
-    Rendered, Shared, Step, Working, WrapAsk, Wrapped,
+    Act, ApiHandler, Approval, Closed, Invite, Member, Method, NameRule, Outcome, Proposal, Record,
+    Rejection, Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
 use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
@@ -378,7 +378,9 @@ pub fn new_account_args(
     invited: &[Invite],
 ) -> Result<Vec<u8>> {
     if !name_fits(&name_rule(), name) {
-        return Err(Error::new(format!("{name:?} cannot be a new account's name")));
+        return Err(Error::new(format!(
+            "{name:?} cannot be a new account's name"
+        )));
     }
     let mut packed: Vec<PackedInvited> = Vec::new();
     for one in invited {
@@ -578,13 +580,15 @@ pub fn headline(act: &Act) -> String {
             }
         }
         "setDefiner" => "Change which service names the members".to_string(),
-        "newAccount" => match psio::from_pssz::<(AccountNumber, u8, u8, Vec<PackedInvited>)>(&act.data) {
-            Ok((name, needed, _, invited)) => format!(
-                "Make the shared account {name}: {needed} to approve, {} invited",
-                invited.len()
-            ),
-            Err(_) => "Make a shared account".to_string(),
-        },
+        "newAccount" => {
+            match psio::from_pssz::<(AccountNumber, u8, u8, Vec<PackedInvited>)>(&act.data) {
+                Ok((name, needed, _, invited)) => format!(
+                    "Make the shared account {name}: {needed} to approve, {} invited",
+                    invited.len()
+                ),
+                Err(_) => "Make a shared account".to_string(),
+            }
+        }
         "inviteMembers" => match psio::from_pssz::<(AccountNumber, Vec<PackedInvite>)>(&act.data) {
             Ok((role, invites)) => match &invites[..] {
                 [one] => format!("Invite {} to {role}", one.person),
@@ -758,7 +762,16 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
     let user = signed_in()?;
     let data = psio::to_pssz(&(account(account_name)?,));
     let change = picture::begin_answer(account_name, accepted);
-    match one(if accepted { "acceptInvite" } else { "declineInvite" }, data).await {
+    match one(
+        if accepted {
+            "acceptInvite"
+        } else {
+            "declineInvite"
+        },
+        data,
+    )
+    .await
+    {
         Ok(applied) => picture::confirm_answer(
             change,
             account_name,
@@ -951,12 +964,9 @@ impl ApiHandler for AuthMulti {
         // service's event, the transaction's outcome) replaces that.
         let change = picture::begin_approve(id);
         match one("approve", psio::to_pssz(&(id,))).await {
-            Ok(applied) => picture::confirm(
-                change,
-                id,
-                &user,
-                applied.block.map(|block| block.number),
-            ),
+            Ok(applied) => {
+                picture::confirm(change, id, &user, applied.block.map(|block| block.number))
+            }
             Err(e) => {
                 picture::drop_pending(change);
                 return Err(e);

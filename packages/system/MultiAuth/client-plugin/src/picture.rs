@@ -40,7 +40,7 @@
 //! account, the whole is read once (the new account's open proposals are
 //! in no event), when it is next asked about.
 
-use crate::api::live::{Group, Invited, Invite, Person, Sends, Waiting, APPROVE};
+use crate::api::live::{Group, Invite, Invited, Person, Sends, Waiting, APPROVE};
 use auth_multi_core::ui::AuthMultiUi;
 use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{self as pcp, host, kind, Error, Result, Signal};
@@ -332,7 +332,11 @@ pub fn creating(user: &str) -> Vec<String> {
         if s.user != user {
             return Vec::new();
         }
-        s.pending.making.iter().map(|(_, name)| name.clone()).collect()
+        s.pending
+            .making
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect()
     })
 }
 
@@ -366,7 +370,9 @@ pub fn drop_pending(handle: u64) {
 pub fn begin_answer(account: &str, accepted: bool) -> u64 {
     let handle = with(|s| {
         s.next += 1;
-        s.pending.answers.push((s.next, account.to_string(), accepted));
+        s.pending
+            .answers
+            .push((s.next, account.to_string(), accepted));
         s.next
     });
     announce();
@@ -779,7 +785,8 @@ fn put(
                 wanted,
                 members,
             }) => {
-                let (account, person, by) = (account.to_string(), person.to_string(), by.to_string());
+                let (account, person, by) =
+                    (account.to_string(), person.to_string(), by.to_string());
                 if person == user {
                     let invite = InviteTo {
                         by,
@@ -995,8 +1002,7 @@ async fn follow() -> Result<()> {
                     // The first update after the answer: the events come.
                     if answered.is_some() {
                         changed |= with(|s| {
-                            std::mem::replace(&mut s.status, Status::Following)
-                                != Status::Following
+                            std::mem::replace(&mut s.status, Status::Following) != Status::Following
                         });
                     }
                 }
