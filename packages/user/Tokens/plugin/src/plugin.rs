@@ -37,10 +37,7 @@ impl TrustConfig for TokensPlugin {
     fn capabilities() -> Capabilities {
         Capabilities {
             low: &[],
-            medium: &[
-                "Creating a new token that you are the issuer of",
-                "Removing the icons of tokens you issue",
-            ],
+            medium: &["Creating a new token that you are the issuer of"],
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling, withdrawing and burning your tokens",
@@ -1046,12 +1043,6 @@ impl Issuer for TokensPlugin {
         // one off: nothing does that).
         let setting = logic::setting_to_turn_on(setting_bit(flag), enabled)?;
         Tokens::add_to_tx().setTokenConf(token_id, TokenSettings(setting));
-        Ok(())
-    }
-
-    #[psibase_plugin::authorized(Medium)]
-    fn remove_icon(token_id: u32) -> Result<(), Error> {
-        Tokens::add_to_tx().removeIcon(token_id);
         Ok(())
     }
 }

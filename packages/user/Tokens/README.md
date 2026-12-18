@@ -87,7 +87,7 @@ A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of p
 | `core/` (`tokens-core`) | The rules, the events and the view, with no dependency on the chain. Everything else is a binding of this. |
 | `service/` (`tokens`) | The service on chain: tables, calls to `accounts`, `transact` and (for a proxied action) the token's issuer, and events. It calls neither `nft` nor `sites`, and there is no `symbol` service. |
 | `query-service/` (`r-tokens`) | GraphQL on `tokens+1`: the query that starts a view, public token details, stored history. |
-| `plugin/` (`tokens-plugin`) | The legacy wit plugin, kept compiling; its `src/logic.rs` is shared with the client plugin. |
+| `plugin/` (`tokens-plugin`) | The legacy wit plugin, kept compiling for the plugins and pages that still import it (Config, Explorer, Invite, Escrow, VirtualServer; the terms page). It has no function that changes a token's icon: that is the client plugin's alone. Its `src/logic.rs` is shared with the client plugin. |
 | `client-plugin/` (`tokens-client-plugin`, API crate `tokens-client-api`) | The wallet's plugin: transactions, the live view, amounts and tokens as people write them (`client-plugin/README.md`). |
 | `cli-view/` | The wallet on a terminal. |
 | `terms/`, `terms-service/` | A token's terms page, and the service that serves it for an issuer that is a plain account (`TERMS-PAGE.md`). |
