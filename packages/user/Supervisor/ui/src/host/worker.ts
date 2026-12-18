@@ -53,6 +53,9 @@ const connect = serveHost(
             return undefined;
         }
     },
+    // No frame is on this host any more (remote.ts `lastGone`): the worker ends, and every plugin instance with it.
+    // The account entered again is another worker of the same name.
+    () => self.close(),
 );
 
 self.onconnect = (event) => {

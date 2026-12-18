@@ -162,7 +162,7 @@ fn process_mod(
         let mut psio_fns = Vec::new();
         for fn_index in action_fns.iter() {
             if let Item::Fn(f) = &mut items[*fn_index] {
-                check_method_number(method_number, f, &mut method_numbers);
+                check_method_number(method_number, "action", f, &mut method_numbers);
                 psio_fns.push(psio_interface_fn(f));
                 let mut invoke_args = quote! {};
                 let mut invoke_struct_args = quote! {};
@@ -281,6 +281,18 @@ fn process_mod(
         // of an event is `psio_history_events::args::<event>` (or
         // `psio_merkle_events`).
         for (kind, fns) in &event_fns {
+            // An event is stored under the number of its name: two of
+            // one kind may not share one, and none is 0.
+            let what = match kind {
+                EventType::History => "history event",
+                EventType::Merkle => "merkle event",
+            };
+            let mut event_numbers = IndexMap::new();
+            for (fn_index, _) in fns.iter() {
+                if let Item::Fn(f) = &items[*fn_index] {
+                    check_method_number(method_number, what, f, &mut event_numbers);
+                }
+            }
             let (trait_name, module_name, suffix) = match kind {
                 EventType::History => ("PsioHistoryEvents", "psio_history_events", "history"),
                 EventType::Merkle => ("PsioMerkleEvents", "psio_merkle_events", "merkle"),
