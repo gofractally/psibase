@@ -320,6 +320,29 @@ describe("add, change, remove", () => {
         expect(rows()).toEqual(["carol", "bob", "dave", "erin"]);
     });
 
+    // THE FAULT THIS CATCHES: a command, once answered, closing whatever dialog is open (`close()` in `command`):
+    // the list's live answer comes before the command's own, and a contact's form the person opened meanwhile
+    // would shut under their hands.
+    it("closes the form that sent a command, and not one opened while the command's answer was on its way", async () => {
+        const plugin = alice();
+        plugin.accounts.add("erin");
+        await show(plugin);
+        await press(find("add"));
+        await type(field("contact-who"), "erin");
+        plugin.holdCalls = true;
+        await press(button("Add", find("add-form")!));
+        // The list's live answer has come; the command's own has not.
+        expect(rows()).toContain("erin");
+        await act(async () => { find("dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        await settle();
+        await press(row("bob"));
+        expect(find("change-form")).not.toBeNull();
+        await act(async () => plugin.release());
+        await settle();
+        expect(find("change-form")).not.toBeNull();
+        expect(find("account")!.textContent).toBe("bob");
+    });
+
     it("shows the plugin's sentence when it was not done", async () => {
         const plugin = alice();
         await show(plugin);

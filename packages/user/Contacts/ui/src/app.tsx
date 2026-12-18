@@ -75,19 +75,25 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         setOpen(null);
     }, []);
 
-    /** A command of a form: closes it when done, else gives the plugin's sentence. */
+    /**
+     * A command of a form: closes THAT form when done, else gives the plugin's sentence. (What the command changed
+     * shows by the list's live answer, which can come before the command's own: a dialog the person opened meanwhile
+     * is not the one to close.)
+     */
     const command = useCallback(
         async (answer: Promise<Outcome>): Promise<string | null> => {
+            const mine = open;
             try {
                 const outcome = await answer;
                 if (outcome.problem) return outcome.text;
-                close();
+                leaveField();
+                setOpen((now) => (now === mine ? null : now));
                 return null;
             } catch (error) {
                 return why(error);
             }
         },
-        [close],
+        [open],
     );
 
     /** A row was pressed: the form is filled from the row, which is the plugin's answer. */

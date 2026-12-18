@@ -48,6 +48,13 @@ export class FakePlugin implements ContactsPlugin {
     /** For a test: what an answer names as its account, in place of who is signed in. */
     answersAs?: string;
     private stateHandlers: ((state: ClientPluginState) => void)[] = [];
+    /** For a test: a call's answer is given only at `release()`. */
+    holdCalls = false;
+    private held: (() => void)[] = [];
+    release() {
+        this.holdCalls = false;
+        this.held.splice(0).forEach((release) => release());
+    }
     list: Contact[] = [];
     granted: Granted[] = [];
     /** The accounts of the network, besides the contacts. */
@@ -216,6 +223,9 @@ export class FakePlugin implements ContactsPlugin {
                 }
             }
         };
-        return answer() as Methods[K]["result"];
+        const result = answer() as Methods[K]["result"];
+        // (For a test: the command's own answer comes later than what it changed, which the open queries were told.)
+        if (this.holdCalls) await new Promise<void>((release) => this.held.push(release));
+        return result;
     }
 }
