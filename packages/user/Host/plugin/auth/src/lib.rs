@@ -70,7 +70,10 @@ fn set_active_query_token(token: &str, app: &str, user: &str) {
     let req = post_to_app(
         app,
         SET_HOST_COOKIE_PATH,
-        session_cookie_body(token, query_token::cookie_max_age(remaining_lifetime_now(token))),
+        session_cookie_body(
+            token,
+            query_token::cookie_max_age(remaining_lifetime_now(token)),
+        ),
     );
     Supervisor::send_request(&req, true).unwrap();
 

@@ -16,7 +16,9 @@ struct HostAccounts;
 
 impl API for HostAccounts {
     fn is_logged_in() -> bool {
-        AppsTable::new(&Client::get_active_app()).get_logged_in_user().is_some()
+        AppsTable::new(&Client::get_active_app())
+            .get_logged_in_user()
+            .is_some()
     }
 
     fn get_current_user() -> Option<String> {
