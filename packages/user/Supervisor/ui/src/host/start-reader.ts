@@ -72,7 +72,7 @@ export const readStart = async (app: string, guess: string | undefined, chain: s
         if (row.state === "absent") return { ok: true, session, identity: undefined, waves };
         const bytes = await token.store.open(token.names[at], row.sealed);
         if (!bytes) return none("the record of the token does not open");
-        const found = tokenOf(bytes, user, token.store.utf8);
+        const found = tokenOf(bytes, user, token.store.utf8, (env.now ?? Date.now)());
         if ("why" in found) return none(found.why);
         return { ok: true, session, identity: { user, token: found.token }, waves };
     } catch (e) {
