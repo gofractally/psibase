@@ -313,6 +313,29 @@ TTY checks:
    (non-TTY) or when `--no-color` is set, drop ANSI codes and fall back to
    plain space-aligned columns so output remains easy for scripts to parse.
 
+3. **Integration points:**
+   - **Global CLI flag:** Add a top-level `--no-color` flag to `clpsi`'s CLI
+     options and pass a resolved `Style` config (separate stdout/stderr TTY
+     checks) into command execution and top-level error reporting.
+   - **Error and warning output:** Route `clpsi`'s top-level `stderr` error
+     line (`clpsi: {error:#}`) through the red error helper and notice/warning
+     lines through the yellow warning helper.
+   - **Result renderers:** Wire the `Receipt` renderer to style confirmation
+     sentences with the green success helper, the `Connection` renderer to use
+     the bordered table helper on TTYs (and plain columns otherwise), and leave
+     `Progress` lines and `--json` output unstyled so existing `cmd_` plugins
+     and scripts are unaffected.
+
+4. **Implementation steps:**
+   1. Add the `--no-color` flag to `clpsi`'s CLI parser and implement the
+      `Style` helper module (`crossterm::style` + `NO_COLOR` + `IsTerminal`).
+   2. Update `clpsi`'s top-level error and warning printers to use `Style`.
+   3. Implement the `unicode-width` box-drawing table helper with plain
+      non-TTY fallback and plug it into the `Connection` renderer.
+   4. Wire `Receipt` confirmation output through `Style` and add unit/CLI tests
+      verifying colored TTY output, `--no-color`, `NO_COLOR=1`, `--json`, and
+      piped non-TTY output.
+
 ### Help
 
 `clpsi <app> help` and `clpsi <app> <word> --help` are generated from the
