@@ -82,6 +82,7 @@ impl Open {
                 Ask::PlaceLimit(order) => self.host.intent("place_limit", psio::to_pssz(&(order,))),
                 Ask::Take { market, side, amount, worst_price, at_least } => self.host.intent("take", psio::to_pssz(&(market, side, amount, worst_price, at_least))),
                 Ask::Cancel(order) => self.host.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::SetExpiry { order, expires, auto } => self.host.intent("set_expiry", psio::to_pssz(&(order, expires, auto))),
                 Ask::Claim(order) => self.host.intent("claim", psio::to_pssz(&(order,))),
                 Ask::Deposit { token, amount } => self.host.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))),
                 Ask::Withdraw { token, amount } => self.host.intent("withdraw", psio::to_pssz(&(token, amount))),
@@ -98,6 +99,8 @@ impl Open {
     }
 
     fn press(&mut self, key: &str) -> &mut Open {
+        // (As the terminal's module does: the device's clock with the key.)
+        self.model.now = (psibase_client_plugin::now_ms() / 1000) as u32;
         let asks = self.model.press(key);
         self.sync();
         self.run(asks);
@@ -276,18 +279,80 @@ fn an_open_order_is_cancelled_and_what_it_earned_is_collected_from_the_orders_ta
     assert!(open.text().contains("No open orders"), "{}", open.text());
 }
 
+/// The stamp the view shows for a time.
+fn stamp(at: u32) -> String {
+    model::short_stamp(at)
+}
+
 #[test]
-fn an_order_past_its_time_asks_and_enter_cancels_it() {
+fn a_time_chosen_in_the_order_form_is_the_permission_and_the_order_is_cancelled_then_with_no_key() {
     let mut open = Open::new();
-    open.host.intent("place_limit", psio::to_pssz(&(api::OrderInput { market: 1, mode: "SPOT".into(), side: "SELL".into(), amount: 4_0000, limit: api::RatioInput { quote: 2_600, base: 100 }, kind: "STANDARD".into(), expires: Some(open.host.chain.time + 60), auto: false },)));
-    open.block().press("2");
-    assert!(open.line("Sell").contains("cancels at "), "{}", open.text());
-    open.host.wait(61_000);
+    open.keys("Enter s");
+    // Until cancelled, unless a time is chosen.
+    assert_eq!(cells(&open.line("  Expires")), ["Expires", "Until", "cancelled"]);
+    assert!(open.text().contains("e   Expires: 1 hour") && !open.text().contains("while this app"), "{}", open.text());
+    open.typed("4").press("Tab").typed("260").press("e");
+    let at = open.model.now + 3_600;
+    // The form says what the app will do, in the contract's words: sending it IS the person's permission.
+    assert_eq!(cells(&open.line("  Expires")), ["Expires", "1", "hour"]);
+    assert_eq!(open.line("cancels at").trim(), format!("cancels at {} while this app is open on one of your devices", stamp(at)));
+    open.press("Enter");
+    assert_eq!((open.sent(), open.model.message.as_str()), (vec!["placeLimit".to_string()], "Order placed"));
+    // (The form keeps the choice for the next order, and shows it.)
+    assert_eq!(cells(&open.line("  Expires")), ["Expires", "1", "hour"]);
+    open.block().keys("Esc Esc 2");
+    // Its row says the same: what happens at the time, and while what.
+    let rows = lines(&open.model);
+    let row = rows.iter().position(|l| l.contains("Sell")).unwrap();
+    assert!(rows[row].ends_with(&format!("cancels at {}", stamp(at))), "{}", rows[row]);
+    assert_eq!(rows[row + 1].trim(), "while this app is open on one of your devices");
+    assert!(open.text().contains("a   Ask me at that time"));
+    // The hour passes. Nobody presses a key: the view asks its plugin for nothing, and the ONE cancel leaves.
+    let asked = open.asked;
+    let left = (at - (psibase_client_plugin::now_ms() / 1000) as u32) as u64;
+    open.host.wait((left - 1) * 1000);
     open.sync();
-    // The order carries no permission for its cancel: the plugin sends nothing by itself, the view asks.
+    assert_eq!(open.sent(), ["placeLimit"], "not before its time");
+    open.host.wait(2_000);
+    open.sync();
+    assert_eq!((open.sent(), open.asked), (vec!["placeLimit".to_string(), "cancel".to_string()], asked));
+    open.block();
+    assert!(open.text().contains("No open orders"), "{}", open.text());
+    // A form opened anew is until cancelled again; a market order has no time.
+    open.keys("1 Enter s");
+    assert_eq!(cells(&open.line("  Expires")), ["Expires", "Until", "cancelled"]);
+    open.keys("e e");
+    assert!(cells(&open.line("  Expires")) == ["Expires", "1", "day"] && open.text().contains("e   Expires: 1 week"), "{}", open.text());
+    open.press("t");
+    assert!(!open.text().contains("Expires"), "{}", open.text());
+}
+
+#[test]
+fn the_permission_is_withdrawn_and_given_again_on_the_open_order_and_then_the_row_asks() {
+    let mut open = Open::new();
+    open.keys("Enter s").typed("4").press("Tab").typed("260").keys("e e Enter");
+    let at = open.model.now + 86_400;
+    open.block().keys("Esc Esc 2");
+    assert!(open.line("Sell").ends_with(&format!("cancels at {}", stamp(at))), "{}", open.text());
+    // Withdrawn on the open order: the time stays, the row asks then, and says nothing of the app acting.
+    open.press("a");
+    assert_eq!(open.model.message, "Asks at that time");
+    assert!(open.line("Sell").ends_with(&format!("asks at {}", stamp(at))), "{}", open.text());
+    assert!(!open.text().contains("while this app") && open.text().contains("a   Cancel at that time"), "{}", open.text());
+    // Given again, and withdrawn again.
+    open.press("a");
+    assert_eq!(open.model.message, "Cancels at that time");
+    assert!(open.line("Sell").ends_with(&format!("cancels at {}", stamp(at))) && open.text().contains("while this app is open on one of your devices"));
+    open.press("a");
+    // The day passes: nothing is sent; the row asks, and Enter is the person's own cancel.
+    open.host.wait(86_401_000);
+    open.sync();
     assert!(open.line("Sell").ends_with("Expired: cancel?"), "{}", open.text());
     assert_eq!(open.sent(), ["placeLimit"]);
-    assert!(open.text().contains("Enter   Cancel"));
+    let asked = open.asked;
+    open.press("a");
+    assert_eq!(open.asked, asked, "past its time there is nothing to give or withdraw");
+    assert!(open.text().contains("Enter   Cancel") && !open.text().contains("  a   "), "{}", open.text());
     open.press("Enter");
     assert_eq!(open.sent(), ["placeLimit", "cancel"]);
     open.block();

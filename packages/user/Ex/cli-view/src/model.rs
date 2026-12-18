@@ -338,6 +338,24 @@ pub struct OrderForm {
     pub price: String,
     pub parsed: Option<Parsed>,
     pub quoted: Option<Quoted>,
+    /// When a limit order ends: the place in [`EXPIRES`] (0: until cancelled).
+    pub expires: usize,
+}
+
+/// The times a limit order may be given, as on the page (seconds from now; 0: until cancelled).
+/// (The page's "A date" is not here: this view has no field for a date.)
+pub const EXPIRES: [(u32, &str); 5] = [(0, "Until cancelled"), (3600, "1 hour"), (86_400, "1 day"), (604_800, "1 week"), (2_592_000, "30 days")];
+/// What this app does later with no key pressed, in the contract's words (plugin.schema, LIMIT (i)).
+pub const WHILE_ANY_DEVICE: &str = "while this app is open on one of your devices";
+
+/// An order's time on its row: the app cancels it then (the person's permission, given with
+/// the time), or asks then. And, where the app acts with no key pressed, while what (its second line).
+pub fn expiry_words(auto: &str, at: u32) -> (String, Option<&'static str>) {
+    match auto {
+        "DUE" => ("Expired: cancel?".to_string(), None),
+        "ARMED" => (format!("cancels at {}", short_stamp(at)), Some(WHILE_ANY_DEVICE)),
+        _ => (format!("asks at {}", short_stamp(at)), None),
+    }
 }
 
 /// The pool form: none, entering (two amounts), leaving (shares).
@@ -365,6 +383,8 @@ pub enum Ask {
     PlaceLimit(OrderInput),
     Take { market: u32, side: String, amount: u64, worst_price: RatioInput, at_least: u64 },
     Cancel(u64),
+    /// The time of a resting order, and whether the app may cancel it then with no key pressed.
+    SetExpiry { order: u64, expires: Option<u32>, auto: bool },
     Claim(u64),
     Deposit { token: u32, amount: u64 },
     Withdraw { token: u32, amount: u64 },
@@ -381,6 +401,8 @@ impl Ask {
         match self {
             Ask::PlaceLimit(_) | Ask::Take { .. } => "Order placed",
             Ask::Cancel(_) => "Order cancelled",
+            Ask::SetExpiry { auto: true, .. } => "Cancels at that time",
+            Ask::SetExpiry { .. } => "Asks at that time",
             Ask::Claim(_) => "Collected",
             Ask::Deposit { .. } => "Deposited",
             Ask::Withdraw { .. } => "Withdrawn",
@@ -421,6 +443,8 @@ pub struct Model {
     pub sending: bool,
     /// The word to say when what was asked is applied.
     pub done: &'static str,
+    /// The device's clock, seconds, as the terminal said it with the last key: an order's time is counted from it.
+    pub now: u32,
 }
 
 macro_rules! data {
@@ -690,12 +714,14 @@ impl Model {
                     self.go(Screen::Market);
                 }
             }
-            (Screen::Orders, "c" | "Enter" | "l") => {
+            (Screen::Orders, "c" | "Enter" | "l" | "a") => {
                 let Some(o) = self.orders.get(self.chosen) else { return Vec::new() };
                 let due = o.auto == "DUE";
                 return match key {
                     "c" => self.ask(Ask::Cancel(o.id)),
                     "Enter" if due => self.ask(Ask::Cancel(o.id)),
+                    // The permission for the one cancel at its time: the person's to withdraw, and to give again.
+                    "a" if o.auto == "ARMED" || o.auto == "ASK" => self.ask(Ask::SetExpiry { order: o.id, expires: o.expires, auto: o.auto == "ASK" }),
                     "l" if o.claimable > 0 => self.ask(Ask::Claim(o.id)),
                     _ => Vec::new(),
                 };
@@ -742,6 +768,7 @@ impl Model {
                 self.order.post_only = !self.order.post_only;
                 self.order.quoted = None;
             }
+            (Screen::Order, "e") if !self.order.market => self.order.expires = (self.order.expires + 1) % EXPIRES.len(),
             (Screen::Order, "Enter") => return self.send_order(),
             (Screen::Order, _) => {
                 let Some(m) = self.shown() else { return Vec::new() };
@@ -817,7 +844,8 @@ impl Model {
         let side = if f.sell { "SELL" } else { "BUY" }.to_string();
         self.ask(match f.market {
             true => Ask::Take { market: id, side, amount, worst_price: limit, at_least: 0 },
-            false => Ask::PlaceLimit(OrderInput { market: id, mode: "SPOT".into(), side, amount, limit, kind: if f.post_only { "POST_ONLY" } else { "STANDARD" }.into(), expires: None, auto: false }),
+            // A time chosen in this form carries the person's permission for the one cancel at that time.
+            false => Ask::PlaceLimit(OrderInput { market: id, mode: "SPOT".into(), side, amount, limit, kind: if f.post_only { "POST_ONLY" } else { "STANDARD" }.into(), expires: Some(EXPIRES[f.expires].0).filter(|s| *s != 0).map(|s| self.now + s), auto: true }),
         })
     }
 
@@ -855,7 +883,7 @@ impl Model {
             Ok(r) if r.state == state::APPLIED => {
                 self.say(Ok(self.done.to_string()));
                 match self.screen {
-                    Screen::Order => self.order = OrderForm { sell: self.order.sell, market: self.order.market, post_only: self.order.post_only, ..OrderForm::default() },
+                    Screen::Order => self.order = OrderForm { sell: self.order.sell, market: self.order.market, post_only: self.order.post_only, expires: self.order.expires, ..OrderForm::default() },
                     Screen::Pool => self.pool = PoolForm::default(),
                     Screen::Fund => self.screen = Screen::Balances,
                     _ => {}
@@ -874,11 +902,11 @@ impl Model {
     pub fn hint(&self) -> &'static str {
         match self.screen {
             Screen::Markets => "↑↓ choose · Enter open · 1-4 tabs · q leave",
-            Screen::Orders => "↑↓ choose · c cancel · l collect · 1-4 tabs · q leave",
+            Screen::Orders => "↑↓ choose · c cancel · l collect · a at its time · 1-4 tabs · q leave",
             Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
             Screen::History => "1-4 tabs · q leave",
             Screen::Market => "b buy · s sell · p pool · Esc markets",
-            Screen::Order => "type · Tab next field · t limit/market · k post only · Enter send · Esc back",
+            Screen::Order => "type · Tab next field · t limit/market · k post only · e expires · Enter send · Esc back",
             Screen::Pool => "e enter · x exit · Enter send · Esc back",
             Screen::Fund => "type · Enter send · Esc back",
         }
@@ -979,16 +1007,20 @@ pub fn lines(model: &Model) -> Vec<String> {
                     true => (format!("{} {}", amount(o.remaining, px.bp, 4), model.token_label(&m.base)), format!("{} {}", amount(o.claimable, px.qp, 4), model.token_label(&m.quote))),
                     false => (format!("{} {}", amount(o.remaining, px.qp, 4), model.token_label(&m.quote)), format!("{} {}", amount(o.claimable, px.bp, 4), model.token_label(&m.base))),
                 };
-                let ends = match o.expires {
-                    None => "—".to_string(),
-                    Some(_) if o.auto == "DUE" => "Expired: cancel?".to_string(),
-                    Some(at) => format!("cancels at {}", short_stamp(at)),
-                };
+                let (ends, limit) = o.expires.map_or(("—".to_string(), None), |at| expiry_words(&o.auto, at));
                 out.push(format!("{} {:<18} {:<5} {:>12} {:>16} {:>16}  {}", mark(at), model.pair(m), side_word(&o.side), px.grid(o.price), left, collect, ends));
+                if let Some(limit) = limit {
+                    out.push(format!("    {limit}"));
+                }
             }
             if let Some(o) = model.orders.get(model.chosen) {
                 out.push(String::new());
                 out.push(if o.auto == "DUE" { "  Enter   Cancel".into() } else { "  c   Cancel".into() });
+                match o.auto.as_str() {
+                    "ARMED" => out.push("  a   Ask me at that time".into()),
+                    "ASK" => out.push("  a   Cancel at that time".into()),
+                    _ => {}
+                }
                 if o.claimable > 0 {
                     out.push("  l   Collect".into());
                 }
@@ -1117,6 +1149,14 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     if let Some(p) = f.parsed.as_ref().filter(|_| !f.market) {
         out.push(format!("  {:<12} {}", "Rests at", p.shown));
     }
+    if !f.market {
+        let (seconds, label) = EXPIRES[f.expires];
+        out.push(format!("  {:<12} {label}", "Expires"));
+        if seconds != 0 {
+            let (says, limit) = expiry_words("ARMED", model.now + seconds);
+            out.push(format!("  {:<12} {says} {}", "", limit.unwrap_or_default()));
+        }
+    }
     if let Some(q) = &f.quoted {
         // What trades now, and what the part that waits would trade for at its price
         // (the page's sum: a buy pays it rounded up and the fee, a sell gets it rounded down).
@@ -1140,6 +1180,7 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(format!("  t   {}", if f.market { "Limit" } else { "Market" }));
     if !f.market {
         out.push(format!("  k   {}", if f.post_only { "Standard" } else { "Post only" }));
+        out.push(format!("  e   Expires: {}", EXPIRES[(f.expires + 1) % EXPIRES.len()].1));
     }
 }
 

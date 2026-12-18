@@ -71,6 +71,10 @@ pub struct Rig {
     next_tx: u64,
     sleepers: Vec<(u64, u64)>,
     pub slept: Vec<u32>,
+    /// The words of every transaction sent under a permission given before (`submit_under`).
+    pub under: Vec<String>,
+    /// What the host's gate did not send, in its words.
+    pub unsent: Vec<String>,
     pub other: Vec<String>,
     pub items: BTreeMap<u64, Vec<Live>>,
     replies: BTreeMap<u64, Envelope>,
@@ -168,6 +172,8 @@ impl Rig {
             next_tx: 1,
             sleepers: Vec::new(),
             slept: Vec::new(),
+            under: Vec::new(),
+            unsent: Vec::new(),
             other: Vec::new(),
             items: BTreeMap::new(),
             replies: BTreeMap::new(),
@@ -283,12 +289,28 @@ impl Rig {
     /// the next opens `seconds` later; every subscription is sent the
     /// events its reader may read, and the plugin comes to rest.
     pub fn roll_after(&mut self, seconds: u32) {
-        self.roll_quiet(seconds);
+        let time = self.ends(seconds);
         self.serve(None);
+        // The device's clock goes to the new block's time: every sleep the plugin asked for is answered at
+        // its own time on the way, and what the plugin asks for then is served before the clock goes on.
+        let until = time as u64 * 1000;
+        loop {
+            let next = self.sleepers.iter().map(|(at, _)| *at).min().filter(|at| *at < until && *at > psibase_client_plugin::now_ms());
+            let Some(at) = next else { break };
+            broker::set_now(at);
+            self.timers();
+        }
+        broker::set_now(until);
         self.timers();
     }
 
     fn roll_quiet(&mut self, seconds: u32) {
+        let time = self.ends(seconds);
+        broker::set_now(time as u64 * 1000);
+    }
+
+    /// The open block ends and the next opens `seconds` later: its time. (The device's clock is the caller's.)
+    fn ends(&mut self, seconds: u32) -> u32 {
         let block = self.mock.block;
         assert_eq!(self.b.block(), block, "the chain's open block and the mock's");
         self.b.chain.finish_block();
@@ -324,7 +346,7 @@ impl Rig {
         for id in self.subs.keys() {
             broker::reply(plugin, *id, NEXT, psio::to_pssz(&Update { block, answer: None, events: bodies.clone() }));
         }
-        broker::set_now(time as u64 * 1000);
+        time
     }
 
     fn timers(&mut self) {
@@ -521,9 +543,24 @@ impl Rig {
                         let body = self.ask(self.reader().as_deref(), &text).into_bytes();
                         (OK, psio::to_pssz(&Stamped { body, block: Some(self.stamp()) }))
                     }
-                    "submit" => {
-                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        self.submit(id, a.actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect());
+                    "submit" | "submit_under" => {
+                        let actions = if envelope.method == "submit" {
+                            psio::from_pssz::<args::submit>(&envelope.body).unwrap().actions
+                        } else {
+                            let a: args::submit_under = psio::from_pssz(&envelope.body).unwrap();
+                            self.under.push(a.permission);
+                            a.actions
+                        };
+                        // THE TERMINAL'S OWN GATE (rust/clpsi/src/driver.rs) on a transaction no view's
+                        // call accounts for: `submit` would have to ask and nobody is there;
+                        // `submit_under` is signed on the plugin's word.
+                        if envelope.on_behalf_of.is_none() && envelope.method == "submit" {
+                            let text = "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked";
+                            self.unsent.push(text.to_string());
+                            broker::reply(plugin, id, ERROR, failure("needs-user", text));
+                            continue;
+                        }
+                        self.submit(id, actions.into_iter().map(|action| Step::Ex(action.method, action.data)).collect());
                         continue;
                     }
                     "tx_open" => {
@@ -550,7 +587,8 @@ impl Rig {
                     "sleep" => {
                         let a: args::sleep = psio::from_pssz(&envelope.body).unwrap();
                         self.slept.push(a.ms);
-                        self.sleepers.push((psibase_client_plugin::now_ms() + a.ms as u64, id));
+                        // (Both real hosts answer a sleep after a minute at the most, whatever was asked.)
+                        self.sleepers.push((psibase_client_plugin::now_ms() + a.ms.min(60_000) as u64, id));
                         continue;
                     }
                     other => {

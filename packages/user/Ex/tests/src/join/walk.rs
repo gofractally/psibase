@@ -20,7 +20,11 @@
 //!   transaction, which the REAL token service then does. The wallet's own
 //!   question to the person, its plugin's code and the supervisor's
 //!   consent for a call between two apps' plugins are not walked;
-//! - signing: the tester pushes the person's transaction unsigned.
+//! - signing: the tester pushes the person's transaction unsigned. What
+//!   the terminal's own gate does with a transaction no view's call
+//!   accounts for is kept by the rig as clpsi has it (`rig.rs`, "THE
+//!   TERMINAL'S OWN GATE"): one sent under a permission is pushed, a plain
+//!   one is not.
 //! - the second account (the taker) has no view: its actions are pushed as
 //!   its own transactions.
 
@@ -92,6 +96,7 @@ impl Open {
                 Ask::PlaceLimit(order) => self.rig.intent("place_limit", psio::to_pssz(&(order,))),
                 Ask::Take { market, side, amount, worst_price, at_least } => self.rig.intent("take", psio::to_pssz(&(market, side, amount, worst_price, at_least))),
                 Ask::Cancel(order) => self.rig.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::SetExpiry { order, expires, auto } => self.rig.intent("set_expiry", psio::to_pssz(&(order, expires, auto))),
                 Ask::Claim(order) => self.rig.intent("claim", psio::to_pssz(&(order,))),
                 Ask::Deposit { token, amount } => self.rig.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))),
                 Ask::Withdraw { token, amount } => self.rig.intent("withdraw", psio::to_pssz(&(token, amount))),
@@ -108,6 +113,8 @@ impl Open {
     }
 
     pub fn press(&mut self, key: &str) -> &mut Open {
+        // (As the terminal's module does: the device's clock with the key.)
+        self.model.now = (psibase_client_plugin::now_ms() / 1000) as u32;
         let asks = self.model.press(key);
         self.sync();
         self.run(asks);
@@ -346,6 +353,91 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
             assert_eq!((open.rig.b.wallet(acct(person), token), open.rig.b.spot(acct(person), token)), model, "{person}'s token {token}: own balance, exchange balance");
         }
     }
+    open.rig.b.sound();
+    Ok(())
+}
+
+/// THE PERMISSION IN ADVANCE, ON THE CHAIN: an order given a time in the
+/// terminal's own form is cancelled at that time by the plugin, as the
+/// person's own transaction on the real service, with no key pressed.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn an_order_given_a_time_at_the_terminal_is_cancelled_on_the_chain_at_that_time_with_no_key(chain: Chain) -> Result<(), Error> {
+    let mut rig = Rig::new(chain);
+    rig.person(ALICE);
+    let (base, quote) = (rig.token(4), rig.token(2));
+    rig.give(ALICE, base, 5_000_0000);
+    rig.give(ALICE, quote, 900_000_00);
+    let mut open = Open::over(rig, ALICE);
+    for (token, amount) in [(base, 2_000_0000u64), (quote, 400_000_00u64)] {
+        assert_eq!(open.rig.intent("deposit", psio::to_pssz(&(token, amount, "SPOT".to_string(), None::<u32>, false))).state, state::APPLIED);
+    }
+    assert_eq!(open.rig.intent("create_market", psio::to_pssz(&(base, quote, 1_000_0000u64, 200_000_00u64, 3000u32))).state, state::APPLIED);
+    open.block();
+    open.sent();
+    let alice = acct(ALICE);
+    let before = open.rig.b.spot(alice, base);
+
+    // ---- by keys: a sell of 4 at 260, to end in 1 hour. Sending the form IS the permission.
+    open.keys("1 Enter s").typed("4").press("Tab").typed("260").press("e");
+    let at = open.model.now + 3_600;
+    let stamp = ex_cli_view::model::short_stamp(at);
+    assert_eq!(open.line("cancels at").trim(), format!("cancels at {stamp} while this app is open on one of your devices"));
+    open.press("Enter");
+    assert_eq!(open.model.message, "Order placed");
+    assert_eq!(open.sent(), [["placeLimit"]]);
+    open.block().keys("Esc Esc 2");
+    let rows = lines(&open.model);
+    let row = rows.iter().position(|l| l.contains("Sell")).unwrap();
+    assert!(rows[row].ends_with(&format!("cancels at {stamp}")) && rows[row + 1].trim() == "while this app is open on one of your devices", "{}", open.text());
+    assert_eq!(open.rig.b.spot(alice, base), before - 4_0000, "the token service's own row: the order holds 4");
+    // ONE sleep was asked of the host, toward that time; nothing left under a permission yet.
+    assert_eq!(open.rig.slept.len(), 1, "{:?}", open.rig.slept);
+    assert!(open.rig.under.is_empty() && open.rig.unsent.is_empty());
+    open.rig.reads_taken();
+    open.rig.subscribed_taken();
+
+    // ---- a block a second before the time: nothing.
+    let asked = open.asked;
+    let now = (psibase_client_plugin::now_ms() / 1000) as u32;
+    open.block_after(at - now - 1);
+    assert!(open.sent().is_empty() && open.rig.under.is_empty(), "not before its time");
+    // ---- THE TIME PASSES. NO KEY IS PRESSED: the view asks its plugin for nothing, and the ONE cancel is on the chain.
+    open.block_after(2);
+    assert_eq!(open.sent(), [["cancel"]], "refused: {:?}, not sent: {:?}", open.rig.refused, open.rig.unsent);
+    assert_eq!(open.asked, asked, "the view asked for nothing");
+    // It left under the person's permission, in words the terminal shows; a plain transaction nobody asked for is not signed there.
+    assert_eq!((open.rig.under.clone(), open.rig.unsent.len()), (vec!["cancel order 1 at the time you set".to_string()], 0));
+    open.block();
+    assert!(open.text().contains("No open orders"), "{}", open.text());
+    assert_eq!(open.rig.b.spot(alice, base), before, "the token service's own row: the 4 are back");
+    assert!(open.rig.mock.model.order_figures(1).is_none(), "and the order is gone");
+    // The wait read nothing and subscribed to nothing. It was the host's minutes, one sleep after another (a host
+    // answers a sleep after a minute at the most); with no time ahead nothing is waited for, and nothing is sent again.
+    quiet(&mut open, "the cancel at its time");
+    let slept = open.rig.slept.len();
+    assert!((59..=62).contains(&slept), "an hour: {slept}");
+    open.block_after(3_600);
+    open.block();
+    assert!(open.sent().is_empty() && open.rig.refused.is_empty());
+    assert_eq!(open.rig.slept.len(), slept, "{:?}", &open.rig.slept[slept..]);
+
+    // ---- the permission withdrawn on the open order: the time passes, nothing is sent, the row asks.
+    open.keys("1 Enter s").typed("4").press("Tab").typed("260").keys("e Enter");
+    assert_eq!(open.sent(), [["placeLimit"]]);
+    let at = open.model.now + 3_600;
+    open.block().keys("Esc Esc 2").press("a");
+    assert_eq!(open.model.message, "Asks at that time");
+    assert!(open.line("Sell").ends_with(&format!("asks at {}", ex_cli_view::model::short_stamp(at))), "{}", open.text());
+    open.block_after(3_700);
+    open.block();
+    assert!(open.line("Sell").ends_with("Expired: cancel?"), "{}", open.text());
+    assert!(open.sent().is_empty() && open.rig.under.len() == 1, "withdrawn: nothing was sent");
+    open.press("Enter");
+    assert_eq!(open.model.message, "Order cancelled");
+    assert_eq!(open.sent(), [["cancel"]]);
+    open.block();
+    assert!(open.text().contains("No open orders"));
+    assert_eq!(open.rig.b.spot(alice, base), before);
     open.rig.b.sound();
     Ok(())
 }
