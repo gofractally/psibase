@@ -5,16 +5,29 @@ import { Authorized } from "./authorized-graphql-plugin";
 
 // The interface of packages/user/Tokens/plugin/wit/world.wit.
 // Account names are strings; amounts are decimal strings with exactly the
-// token's number of decimal places.
+// token's number of decimal places. A tag is a 64-bit number (`u64` in the
+// wit): a `bigint` here, 0n for none, never text. An icon is the bytes of
+// its handle in the content store (`list<u8>`): a `Uint8Array`, empty for
+// none; a page asks its own host for the image, at
+// `/proxy/ipfs/ipfs/<cidText(icon)>` (`cidText` of @psibase/common-lib).
 
 type TID = number;
 type Decimal = string;
+/** A tag: a 64-bit number, 0n for none. */
+type Tag = bigint;
 
 export type TokenInfo = {
     id: TID;
     precision: number;
-    /** The token's symbol ("cfe"); empty if it has none. */
-    symbol: string;
+    /** The issuer's name of the token ("usd-savings"); empty while it has none. */
+    name: string;
+    /**
+     * What the token is called, whole: the name alone where it is its
+     * issuer's own name ("psi"), else "mybank.usd-savings"; "alice.#7"
+     * while its issuer has not named it. A page shows this, exactly as
+     * given.
+     */
+    label: string;
     /** The token's issuer: the account that created it, for good. */
     issuer: string;
     /** The issuer gave up taking it from holders. */
@@ -47,8 +60,8 @@ export type TokenInfo = {
     /** What was destroyed: the amount at the token's retired address. */
     retired: Decimal;
     maxIssued: Decimal;
-    /** Hex sha-256 of the icon; empty for none. */
-    iconHash: string;
+    /** The icon's handle in the content store, 36 bytes; empty for none. */
+    icon: Uint8Array;
 };
 
 /** The first hundred tokens a user issues (those it created). */
@@ -117,8 +130,8 @@ export type Address = {
     beneficiary: string;
     /** 0 none, 1 a transfer that waits; from 16 up, the trustee's. */
     kind: number;
-    /** Empty, or 32 hex digits. */
-    tag: string;
+    /** 0n for none. An address of kind 0 has none. */
+    tag: Tag;
 };
 
 /** An address's terms, each as a plain yes or no. */
@@ -142,7 +155,7 @@ export type AddressRow = {
     trustee: string;
     beneficiary: string;
     kind: number;
-    tag: string;
+    tag: Tag;
     amount: Decimal;
     terms: EscrowTerms;
     /** The token's issuer has frozen it. */
@@ -180,8 +193,8 @@ export type PendingTransfer = {
     amount: Decimal;
     /** What the sender said it is for; read from the history. */
     memo: string;
-    /** Which transfer this is, for `accept`, `decline` and `cancel`. */
-    tag: string;
+    /** Which transfer this is, for `accept`, `decline` and `cancel`; never 0n. */
+    tag: Tag;
     /** The token's issuer has frozen it. */
     frozen: boolean;
 };
@@ -195,11 +208,11 @@ export type UserBalance = {
     tokenId: TID;
     /** What the user can spend, as a decimal with the token's places. */
     balance: Decimal;
-    /** The token's symbol ("cfe"); empty if it has none. */
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     precision: number;
-    /** Hex sha-256 of the icon; empty for none. */
-    iconHash: string;
+    /** The icon's handle in the content store, 36 bytes; empty for none. */
+    icon: Uint8Array;
 };
 
 /** A payment an app took under a standing permission. */
@@ -217,8 +230,8 @@ export type StandingPayment = {
 export type StandingPermission = {
     app: string;
     tokenId: TID;
-    /** The token's symbol; empty if it has none. */
-    symbol: string;
+    /** What the token is called, shown exactly as given. */
+    label: string;
     precision: number;
     /** The most one payment may be. */
     each: Decimal;
@@ -241,8 +254,8 @@ export type Held = {
     amount: Decimal;
     /** The kind of the escrow: whatever its custodian means by it. */
     kind: number;
-    /** Which of several escrows this is; empty for the one without a tag. */
-    tag: string;
+    /** Which of several escrows this is; 0n for the one without a tag. */
+    tag: Tag;
     /** The account may take these back itself (`withdraw`). */
     withdrawable: boolean;
     /** They leave only all at once. */
@@ -274,12 +287,19 @@ export type Custody = {
 export type Wallet = {
     user: string;
     block: number;
+    /** The block the view began at, and the movements naming the user it has taken since. */
+    since: number;
+    moves: number;
     tokens: TokenInfo[];
     balances: Balance[];
     /** Transfers that wait, either way. */
     pending: PendingTransfer[];
     /** What others hold for the user, other than waiting transfers. */
     heldForMe: Held[];
+    /** The user has more of these than the view holds. */
+    moreBalances: boolean;
+    morePending: boolean;
+    moreHeld: boolean;
 };
 
 export type LiveView = {
@@ -322,8 +342,8 @@ export type Activity = {
     amount: Decimal;
     /** What whoever made this movement said. */
     memo: string;
-    /** The tag of the waiting transfer it sent or ended; else empty. */
-    waitingTag: string;
+    /** The tag of the waiting transfer it sent or ended; else 0n. */
+    waitingTag: Tag;
     /** For one that ended a waiting transfer: what its sender said. */
     sentMemo: string;
     /** Whose act it was: a party of the address it left, or the issuer. */
@@ -336,6 +356,8 @@ export type ActivityPage = {
     items: Activity[];
     /** Pass as `after` for the next page; empty at the end. */
     next: string;
+    /** The block the page was read at. */
+    block: number;
 };
 
 /**
@@ -402,7 +424,7 @@ class Transfer extends PluginInterface {
             [
                 tokenId: TID,
                 creditor: Account,
-                tag: string,
+                tag: Tag,
                 amount: Decimal,
                 memo: string,
             ]
@@ -419,7 +441,7 @@ class Transfer extends PluginInterface {
             [
                 tokenId: TID,
                 creditor: Account,
-                tag: string,
+                tag: Tag,
                 amount: Decimal,
                 memo: string,
             ]
@@ -431,7 +453,7 @@ class Transfer extends PluginInterface {
             [
                 tokenId: TID,
                 creditor: Account,
-                tag: string,
+                tag: Tag,
                 amount: Decimal,
                 memo: string,
             ]
@@ -443,7 +465,7 @@ class Transfer extends PluginInterface {
             [
                 tokenId: TID,
                 debitor: Account,
-                tag: string,
+                tag: Tag,
                 amount: Decimal,
                 memo: string,
             ]
@@ -490,7 +512,7 @@ class Transfer extends PluginInterface {
                 tokenId: TID,
                 custodian: Account,
                 kind: number,
-                tag: string,
+                tag: Tag,
                 amount: Decimal,
             ]
         >("withdraw");
@@ -522,11 +544,44 @@ class Transfer extends PluginInterface {
                 tokenId: TID,
                 beneficiary: Account,
                 kind: number,
-                tag: string,
+                tag: Tag,
                 terms: EscrowTerms,
                 order: boolean,
             ]
         >("setUpEscrow");
+    }
+
+    /**
+     * Moves some of the user's balance into an escrow of the user's own,
+     * `{user, beneficiary, kind, tag}` (`terms` given: it is opened on
+     * them first).
+     */
+    get setAside() {
+        return this._call<
+            [
+                tokenId: TID,
+                beneficiary: Account,
+                kind: number,
+                tag: Tag,
+                amount: Decimal,
+                memo: string,
+                terms: EscrowTerms | undefined,
+            ]
+        >("setAside");
+    }
+
+    /** Takes it back from such an escrow into the user's balance. */
+    get takeBack() {
+        return this._call<
+            [
+                tokenId: TID,
+                beneficiary: Account,
+                kind: number,
+                tag: Tag,
+                amount: Decimal,
+                memo: string,
+            ]
+        >("takeBack");
     }
 }
 
@@ -594,11 +649,19 @@ class Issuer extends PluginInterface {
         >("sweep");
     }
 
-    /** What the issuer records for an account before it accepts the token. */
-    get setHolder() {
-        return this._call<
-            [tokenId: TID, account: Account, standing: HolderStanding]
-        >("setHolder");
+    /** The issuer approves an account before it accepts the token. */
+    get allowHolder() {
+        return this._call<[tokenId: TID, account: Account]>("allowHolder");
+    }
+
+    /** The issuer rejects an account: its accepting the token will fail. */
+    get denyHolder() {
+        return this._call<[tokenId: TID, account: Account]>("denyHolder");
+    }
+
+    /** Takes away what the issuer recorded for an account. */
+    get forgetHolder() {
+        return this._call<[tokenId: TID, account: Account]>("forgetHolder");
     }
 
     get mint() {
@@ -636,13 +699,10 @@ class Issuer extends PluginInterface {
         );
     }
 
-    /** `mime` is image/png, image/jpeg or image/webp; at most 32 KiB. */
-    get setIcon() {
-        return this._call<[tokenId: TID, image: Uint8Array, mime: string]>(
-            "setIcon",
-        );
-    }
-
+    /**
+     * Takes the token's icon away. (Setting one is the wallet's client
+     * plugin's `set_icon`, which stores the image in the Files app.)
+     */
     get removeIcon() {
         return this._call<[tokenId: TID]>("removeIcon");
     }
@@ -657,7 +717,7 @@ class Queries extends PluginInterface {
         );
     }
 
-    /** A token by what a person typed: "3", "#3" or its symbol. */
+    /** A token by what a person typed: "3", "#3" or its label ("psi", "mybank.usd-savings", "alice.#3"). */
     get findToken() {
         return this._call<[name: string], TokenInfo | undefined | null>(
             "findToken",
@@ -768,6 +828,13 @@ class Helpers extends PluginInterface {
     /** What the signed-in user can spend, a line per token they hold. */
     get getUserBalances() {
         return this._call<[], UserBalance[]>("getUserBalances");
+    }
+
+    /** The same for one token; nothing if the user holds none of it. */
+    get getUserBalance() {
+        return this._call<[tokenId: TID], UserBalance | undefined | null>(
+            "getUserBalance",
+        );
     }
 
     /** "100.00" of a token with 4 decimal places is 1000000. */

@@ -227,7 +227,7 @@ export const NOT_SIGNED = `T${CANNOT_SIGN_FOR_TWO_APPS.slice(1)}`;
 /** The plugin's answer where the wallet's part of a receive was not signed. */
 
 export const LET_IT_SEE = "Choose from my tokens";
-export const NOT_LET = "You did not let the bridge see your balances: name the token by its symbol or its number.";
+export const NOT_LET = "You did not let the bridge see your balances: name the token by its name or its number.";
 /**
  * AFTER A NO, the wallet does not put the bridge before the person again
  * until they have it forget the answer: the button here would do nothing.
@@ -238,7 +238,7 @@ export const SAID_NO = "You said no to this. To allow it, open Wallet, Settings,
 export const OPEN_WALLET_SETTINGS = "Open Wallet's Settings";
 export const WALLET_SETTINGS_PATH = "/settings";
 export const ASK_AGAIN = "Ask again";
-export const NOTHING_TO_SEND = "You hold no token here. Name one by its symbol or its number if that is wrong.";
+export const NOTHING_TO_SEND = "You hold no token here. Name one by its name or its number if that is wrong.";
 /** A token of the send form: its name, and what the person has of it. */
 export const youHave = (name: string, balance: string) => `${name}   you have ${balance}`;
 export const DEFAULT_DAYS = 7;
@@ -366,7 +366,7 @@ export const sourceWords = (source: { what: string; from: { trustee: string }; n
 
 // ---- what the bridge says of a token (the page the wallet links as its issuer's) ----
 
-type AboutSaid = { token_name: string; bridged: boolean; home_token: number; home_symbol: string; home_issuer: string; same_name: string; unrecallable: boolean; unfreezable: boolean };
+type AboutSaid = { token_name: string; bridged: boolean; home_token: number; home_name: string; home_issuer: string; same_name: string; unrecallable: boolean; unfreezable: boolean };
 export const BRIDGE_TITLE = "Bridge";
 export const NO_SUCH_TOKEN = "There is no such token on this network.";
 export const ABOUT_COULD_NOT_BE_READ = "What the bridge knows of this token could not be read. Try again.";
@@ -375,20 +375,20 @@ export const NOT_KNOWN_HERE = "not known here";
 export const aboutTitle = (about: AboutSaid) => (about.bridged ? `${about.token_name} is a bridge token` : `${about.token_name} is not a bridge token`);
 export const aboutNotBridged = (about: AboutSaid) =>
     `The bridge did not issue ${about.token_name}: it is a token of this network. What the bridge holds of it is held here for what was sent to other networks.`;
-/** Followed by the chain, as it is shown. With the symbol proven: "It stands for PSI (token #1) of this chain:". */
+/** Followed by the chain, as it is shown. With its name there known: "It stands for psi (token #1) of this chain:". */
 export const aboutStandsFor = (about: AboutSaid) =>
-    about.home_symbol ? `It stands for ${about.home_symbol.toUpperCase()} (token #${about.home_token}) of this network:` : `It stands for token #${about.home_token} of this network:`;
-export const aboutSymbolThere = (about: AboutSaid) => `Its symbol there: ${about.home_symbol ? about.home_symbol.toUpperCase() : NOT_KNOWN_HERE}.`;
+    about.home_name ? `It stands for ${about.home_name} (token #${about.home_token}) of this network:` : `It stands for token #${about.home_token} of this network:`;
+export const aboutNameThere = (about: AboutSaid) => `Its name there: ${about.home_name || NOT_KNOWN_HERE}.`;
 export const aboutIssuerThere = (about: AboutSaid) => `Its issuer there: ${about.home_issuer ? `@${about.home_issuer}` : NOT_KNOWN_HERE}.`;
-/** Why a bridge token has no short name of its own: another from the same network took it first. Empty: nothing to say. */
+/** Why a bridge token has no name of its own: every name it could be given (its network's part, a hyphen, its name there; then with a digit 2 to 9) is another token's. Empty: nothing to say. */
 export const aboutSameName = (about: AboutSaid) =>
     about.same_name
-        ? `It has no name of its own here: ${about.same_name} already stands for another token called ${about.home_symbol ? about.home_symbol.toUpperCase() : "the same"} on that network. The two are different tokens: check the number above before you send or accept it.`
+        ? `It has no name of its own here: every name it could have is taken, the first of them by ${about.same_name}, which stands for another token. The two are different tokens: check the number above before you send or accept it.`
         : "";
 export const aboutHere = (about: AboutSaid) =>
     `On this network it is issued by @bridge. ${about.token_name} is given out here only for the same amount of the original held on that network.`;
 export const aboutBack = (about: AboutSaid) =>
-    `You can send ${about.token_name} back through the bridge and get ${about.home_symbol ? about.home_symbol.toUpperCase() : "the original token"} on that network, if you have an account there or name somebody who has.`;
+    `You can send ${about.token_name} back through the bridge and get ${about.home_name || "the original token"} on that network, if you have an account there or name somebody who has.`;
 export const aboutPowers = (about: AboutSaid) => {
     const can = [about.unrecallable ? null : "take it back from you", about.unfreezable ? null : "freeze what you hold"].filter((what): what is string => !!what);
     return can.length ? `Its issuer here can ${can.join(" and ")}.` : "Its issuer here can neither take it back from you nor freeze what you hold.";
@@ -397,7 +397,7 @@ export const aboutPowers = (about: AboutSaid) => {
 // ---- a send, said plainly ----
 
 export const DETAILS = "Details";
-/** After the send itself: "Sent 10 PSI to bob@closed.localhost." (the plugin's own account of it is under "Details"). */
+/** After the send itself: "Sent 10 psi to bob@closed.localhost." (the plugin's own account of it is under "Details"). */
 export const sentTo = (amount: string, receiver: string, provider: string) => `Sent ${amount} to ${receiver}@${provider}.`;
 /** How long the page waits for the other network's window to say it is still there, after a return from the wallet. */
 export const WINDOW_GONE_SECONDS = 6;

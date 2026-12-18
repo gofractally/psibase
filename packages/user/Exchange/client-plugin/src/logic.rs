@@ -36,12 +36,12 @@ pub fn amount(value: u128, token: &Token) -> String {
     decimal(value, token.precision, token.precision)
 }
 
-/// An amount of a token with its symbol; empty for nothing.
-pub fn with_symbol(value: u128, token: &Token) -> String {
+/// An amount of a token with its label; empty for nothing.
+pub fn with_label(value: u128, token: &Token) -> String {
     if value == 0 {
         String::new()
     } else {
-        format!("{} {}", amount(value, token), token.symbol)
+        format!("{} {}", amount(value, token), token.label)
     }
 }
 
@@ -82,9 +82,9 @@ pub fn relay_ticks(market: &Market) -> u64 {
     (market.y as u128 * market.base_lot as u128 / per).min(u64::MAX as u128) as u64
 }
 
-/// An amount of a token with its symbol, zero too: `0 USD`.
+/// An amount of a token with its label, zero too: `0 USD`.
 pub fn held_text(value: u128, token: &Token) -> String {
-    format!("{} {}", amount(value, token), token.symbol)
+    format!("{} {}", amount(value, token), token.label)
 }
 
 /// Why a market takes no new credit (a margin loan, lending); empty: it does.
@@ -124,21 +124,16 @@ pub fn set_origin(origin: &str) {
 }
 
 /// THE ONE PLACE A TOKEN'S TERMS ADDRESS IS MADE: every issuer serves its
-/// token's terms at `https://<issuer>.<network>/token/<symbol|number>/terms`
+/// token's terms at `https://<issuer>.<network>/token/<number>/terms`
 /// (the contract in words, with Accept and Reject). The network is this
 /// app's own, taken from the address a view gave (`at`): the issuer's name
 /// in place of this app's. Where no view said, the site and the path
-/// (`btc-issuer /token/btc/terms`). Empty where the issuer is not known.
-pub fn terms_url(issuer: &str, symbol: &str, id: u32) -> String {
+/// (`btc-issuer /token/2/terms`). Empty where the issuer is not known.
+pub fn terms_url(issuer: &str, id: u32) -> String {
     if issuer.is_empty() {
         return String::new();
     }
-    let name = if symbol.is_empty() || symbol.starts_with('#') {
-        id.to_string()
-    } else {
-        symbol.to_ascii_lowercase()
-    };
-    let path = format!("/token/{name}/terms");
+    let path = format!("/token/{id}/terms");
     ORIGIN.with(|o| {
         match o.borrow().split_once("//").and_then(|(scheme, rest)| {
             rest.split_once('.')
@@ -155,7 +150,7 @@ pub fn terms_url(issuer: &str, symbol: &str, id: u32) -> String {
 /// taking, 2 freezing, 4 cancelling, 16 it reads everything; `proxies` and
 /// `may_proxy`: 1 transfers, 2 who holds it, 4 set-up, 8 reads). Stated,
 /// not judged.
-pub fn issuer_say(symbol: &str, issuer: &str, settings: u8, proxies: u8, may_proxy: u8) -> String {
+pub fn issuer_say(label: &str, issuer: &str, settings: u8, proxies: u8, may_proxy: u8) -> String {
     let mut can = Vec::new();
     for (bit, what) in [
         (1, "take it from any address"),
@@ -188,9 +183,9 @@ pub fn issuer_say(symbol: &str, issuer: &str, settings: u8, proxies: u8, may_pro
         format!("its issuer {issuer}")
     };
     let mut said = if can.is_empty() {
-        format!("{symbol}: {who} has given up taking, freezing and cancelling")
+        format!("{label}: {who} has given up taking, freezing and cancelling")
     } else {
-        format!("{symbol}: {who} can {}", list(&can))
+        format!("{label}: {who} can {}", list(&can))
     };
     if !now.is_empty() {
         said.push_str(&format!("; its contract answers for {}", list(&now)));
@@ -216,11 +211,11 @@ fn list(items: &[&str]) -> String {
 /// what its link says. `rejected`: the user rejected them.
 pub fn accept_to_trade(token: &Token, rejected: bool) -> (String, String) {
     if rejected {
-        (format!("You rejected {0}'s terms. A market of {0} is traded only by accounts that accepted them.", token.symbol), format!("{}'s terms", token.symbol))
+        (format!("You rejected {0}'s terms. A market of {0} is traded only by accounts that accepted them.", token.label), format!("{}'s terms", token.label))
     } else {
         (
-            format!("Accept {0}'s terms to trade it.", token.symbol),
-            format!("Read and accept {}'s terms", token.symbol),
+            format!("Accept {0}'s terms to trade it.", token.label),
+            format!("Read and accept {}'s terms", token.label),
         )
     }
 }
@@ -228,14 +223,14 @@ pub fn accept_to_trade(token: &Token, rejected: bool) -> (String, String) {
 /// What a withdrawal says that the token ledger refused because the user
 /// has not accepted the token: where its terms are. Nothing was moved.
 pub fn accept_to_withdraw(token: &Token) -> String {
-    format!("{0} goes to your wallet once you have accepted its terms: {1}. Nothing was moved: it is still in your trading balance.", token.symbol, token.terms_url)
+    format!("{0} goes to your wallet once you have accepted its terms: {1}. Nothing was moved: it is still in your trading balance.", token.label, token.terms_url)
 }
 
 /// Why a ticket in a token the exchange does not take up cannot be sent.
 pub fn not_held_text(token: &Token) -> String {
     format!(
         "{} was cancelled by its issuer: the exchange does not take it up.",
-        token.symbol
+        token.label
     )
 }
 
@@ -249,13 +244,13 @@ pub fn held_note(token: &Token, frozen: bool, owed: u64, short: u64) -> String {
     if owed > 0 {
         said.push_str(&format!(
             " · {} kept for you by a market (Collect proceeds)",
-            with_symbol(owed as u128, token)
+            with_label(owed as u128, token)
         ));
     }
     if short > 0 {
         said.push_str(&format!(
             " · {} taken from a market by the token's issuer: owed to you if it is paid back",
-            with_symbol(short as u128, token)
+            with_label(short as u128, token)
         ));
     }
     said
@@ -266,7 +261,7 @@ pub fn set_spread(market: &mut Market, spread: String, percent: String) {
     market.spread_text = if spread.is_empty() {
         "—".to_string()
     } else {
-        format!("{spread} {} · {percent}", market.quote.symbol)
+        format!("{spread} {} · {percent}", market.quote.label)
     };
     market.spread = spread;
     market.spread_percent = percent;
@@ -285,7 +280,7 @@ pub fn mode(margin_enabled: bool, paused: bool) -> &'static str {
 
 /// Fills in what follows from a market's stored figures.
 pub fn finish(mut market: Market) -> Market {
-    market.pair = format!("{}/{}", market.base.symbol, market.quote.symbol);
+    market.pair = format!("{}/{}", market.base.label, market.quote.label);
     market.min_size = amount(market.base_lot as u128, &market.base);
     market.price_step = price_text(1, &market);
     market.base_liquidity = amount(market.x as u128, &market.base);
@@ -296,12 +291,12 @@ pub fn finish(mut market: Market) -> Market {
     market.vault_base_text = format!(
         "{} {}",
         amount(market.vault_base as u128, &market.base),
-        market.base.symbol
+        market.base.label
     );
     market.vault_quote_text = format!(
         "{} {}",
         amount(market.vault_quote as u128, &market.quote),
-        market.quote.symbol
+        market.quote.label
     );
     market.maturity_text = if market.maturity > 0 {
         bar_label(market.maturity, 86_400)
@@ -312,7 +307,7 @@ pub fn finish(mut market: Market) -> Market {
         (market.quote.precision as i32 + 18 - market.base.precision as i32).clamp(0, 36) as u8;
     market.rules_text = format!(
         "Min {} {} · price step {} {}",
-        market.min_size, market.base.symbol, market.price_step, market.quote.symbol
+        market.min_size, market.base.label, market.price_step, market.quote.label
     );
     market.base_reserve_text = held_text(market.x as u128, &market.base);
     market.quote_reserve_text = held_text(market.y as u128, &market.quote);
@@ -625,11 +620,7 @@ pub fn order(
         row_draft("settle", market.id, bid, price, 0),
     ));
     order.shown = Shown {
-        what: format!(
-            "{} {}",
-            if bid { "Buy" } else { "Sell" },
-            market.base.symbol
-        ),
+        what: format!("{} {}", if bid { "Buy" } else { "Sell" }, market.base.label),
         detail: "Limit".to_string(),
         amount: if amount.is_empty() {
             status_text(status)
@@ -664,12 +655,12 @@ fn order_figures(
             format!(
                 "{} {}",
                 amount(remaining_base, &market.base),
-                market.base.symbol
+                market.base.label
             )
         } else {
-            with_symbol(remaining, offered)
+            with_label(remaining, offered)
         },
-        proceeds: with_symbol(proceeds, earned),
+        proceeds: with_label(proceeds, earned),
         status: status.to_string(),
         reserved: remaining.min(u64::MAX as u128) as u64,
         reserved_token: offered.id,
@@ -693,7 +684,7 @@ pub fn stop(
         (&market.quote, &market.base)
     };
     let armed = status == "armed";
-    let (received, returned) = (with_symbol(output, out), with_symbol(refund, input));
+    let (received, returned) = (with_label(output, out), with_label(refund, input));
     let paid = joined(&[
         if received.is_empty() {
             String::new()
@@ -710,14 +701,14 @@ pub fn stop(
         what: format!(
             "{} {}",
             if sell { "Sell" } else { "Buy" },
-            market.base.symbol
+            market.base.label
         ),
         detail: format!(
             "Stop market · at or {}",
             if sell { "below" } else { "above" }
         ),
         amount: if armed {
-            with_symbol(remaining, input)
+            with_label(remaining, input)
         } else if paid.is_empty() {
             "—".to_string()
         } else {
@@ -750,7 +741,7 @@ pub fn stop(
         trigger_ticks: trigger,
         trigger: price_text(trigger as u128, market),
         status: status.to_string(),
-        remaining: with_symbol(remaining, input),
+        remaining: with_label(remaining, input),
         received,
         returned,
         reserved: remaining.min(u64::MAX as u128) as u64,
@@ -775,15 +766,15 @@ pub fn loan(
         (&market.base, &market.quote)
     };
     let (owed, collateral) = (
-        with_symbol(units as u128 * face_unit as u128, debt),
-        with_symbol(units as u128 * collateral_unit as u128, pledge),
+        with_label(units as u128 * face_unit as u128, debt),
+        with_label(units as u128 * collateral_unit as u128, pledge),
     );
-    let left = with_symbol(surplus, debt);
+    let left = with_label(surplus, debt);
     let shown = Shown {
         what: format!(
             "{} {}",
             if long { "Long" } else { "Short" },
-            market.base.symbol
+            market.base.label
         ),
         detail: "Margin loan".to_string(),
         amount: if active {
@@ -818,19 +809,19 @@ pub fn loan(
         price: price_text(price as u128, market),
         units,
         owed: if active {
-            with_symbol(units as u128 * face_unit as u128, debt)
+            with_label(units as u128 * face_unit as u128, debt)
         } else {
             String::new()
         },
         collateral: if active {
-            with_symbol(units as u128 * collateral_unit as u128, pledge)
+            with_label(units as u128 * collateral_unit as u128, pledge)
         } else {
             String::new()
         },
         surplus: if active {
             String::new()
         } else {
-            with_symbol(surplus, debt)
+            with_label(surplus, debt)
         },
         active,
         reserved: if active {
@@ -864,7 +855,7 @@ pub fn reserved(
         .map(|(token, sum)| crate::api::Reserved {
             token: token.clone(),
             units: sum.min(u64::MAX as u128) as u64,
-            text: with_symbol(sum, token),
+            text: with_label(sum, token),
             more,
         })
         .collect()
@@ -887,10 +878,10 @@ pub fn lending(market: &Market, base: bool, shares: u64) -> Share {
         )
     };
     let worth = shares as u128 * (vault as u128 + debt as u128) / (supply.max(1) as u128);
-    let worth_text = format!("{} {}", amount(worth, token), token.symbol);
+    let worth_text = format!("{} {}", amount(worth, token), token.label);
     Share {
         shown: Shown {
-            what: format!("{} lending", token.symbol),
+            what: format!("{} lending", token.label),
             detail: String::new(),
             amount: worth_text.clone(),
             status: String::new(),
@@ -915,9 +906,9 @@ pub fn liquidity(market: &Market, shares: u64) -> Share {
     let worth = format!(
         "{} {} + {} {}",
         amount(shares as u128 * market.x as u128 / supply, &market.base),
-        market.base.symbol,
+        market.base.label,
         amount(shares as u128 * market.y as u128 / supply, &market.quote),
-        market.quote.symbol
+        market.quote.label
     );
     Share {
         shown: Shown {
@@ -950,13 +941,13 @@ mod tests {
             id: 7,
             base: Token {
                 id: 2,
-                symbol: "BTC".to_string(),
+                label: "BTC".to_string(),
                 precision: 8,
                 ..Default::default()
             },
             quote: Token {
                 id: 3,
-                symbol: "USD".to_string(),
+                label: "USD".to_string(),
                 precision: 4,
                 ..Default::default()
             },
@@ -1303,8 +1294,8 @@ pub fn history_row(market: &Market, raw: &RawActivity) -> crate::api::HistoryRow
     use exchange_core::events::activity as kind;
     let (base, quote) = (&market.base, &market.quote);
     let (b, q) = (
-        |n: u64| with_symbol(n as u128, base),
-        |n: u64| with_symbol(n as u128, quote),
+        |n: u64| with_label(n as u128, base),
+        |n: u64| with_label(n as u128, quote),
     );
     let (amount, other) = (raw.amount, raw.other);
     let limit = if raw.price == 0 {

@@ -58,7 +58,7 @@ try {
         const action = JSON.stringify([{ sender: "auth-sig", service: "key-roots", method: "initAccount", data: { account: carol, init: { suite: 2, first_contact: WRONG } } }]);
         // (THE SENDER PAYS: `auth-sig` sends this, so the test chain's producer first gives `auth-sig` fuel, as fund.sh
         // does. On a real network nobody funds auth-sig and nobody can sign as it: this is the test's own forgery.)
-        const fuel = JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: 1, from: { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" }, to: { trustee: "vserver", beneficiary: "auth-sig", kind: 31, tag: "" }, amount: { value: 1000000 }, memo: "", data: "", flags: 0, terms: 0 } }]);
+        const fuel = JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: 1, from: { trustee: "prod", beneficiary: "prod", kind: 0, tag: "0" }, to: { trustee: "vserver", beneficiary: "auth-sig", kind: 31, tag: "0" }, amount: { value: 1000000 }, memo: "", data: "", flags: 0, terms: 0 } }]);
         execFileSync(psibase, ["push", ...api.split(" "), "-"], { input: fuel, encoding: "utf8" });
         execFileSync(psibase, ["push", ...api.split(" "), "-"], { input: action, encoding: "utf8" });
         return "pushed";

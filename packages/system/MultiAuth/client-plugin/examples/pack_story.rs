@@ -20,7 +20,7 @@
 //!
 //! Packed by the chain's own types (psio); nothing is packed by hand.
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens::{action_structs::transfer, Address};
+use psibase::services::tokens::{action_structs::transfer, Address, Terms, TransferFlags};
 use psibase::{AccountNumber, Action, Memo, MethodNumber};
 
 fn account(name: &str) -> AccountNumber {
@@ -45,8 +45,8 @@ fn main() {
             amount: Quantity::from(units.parse::<u64>().expect("units: a number")),
             memo: Memo::new(memo.to_string()).expect("a memo of at most 80 bytes"),
             data: Vec::new().into(),
-            flags: 0,
-            terms: 0,
+            flags: TransferFlags::NONE,
+            terms: Terms::NONE,
         }),
         ["motion", union, title, vote, service, method, data] => psio::to_pssz(&(
             account(union),

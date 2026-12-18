@@ -58,7 +58,6 @@ function(add suffix)
         Nop/include
         Packages/include
         Sites/include
-        Symbol/include
         Tokens/include
     )
 endfunction(add)
@@ -77,7 +76,6 @@ if(DEFINED IS_WASM)
     add_subdirectory(Nop)
     add_subdirectory(Packages)
     add_subdirectory(Sites)
-    add_subdirectory(Symbol)
     add_subdirectory(Tokens)
 
     add_subdirectory(BrotliSvc/test)

@@ -1,6 +1,6 @@
 //! EXAMPLE ISSUER: a token that charges a fee on every payment.
 //!
-//! Its tokens proxy `transfer` (`PROXY_TRANSFER`). On each call the
+//! Its tokens proxy `transfer` (`Proxies::TRANSFER`). On each call the
 //! handler takes 1% of the amount (at least one unit) from the address
 //! the funds leave to this service's own balance (its treasury), by the
 //! token service's `baseTransfer`, and then answers "continue": the
@@ -62,7 +62,7 @@ pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
     use psibase::services::token_types::{Precision, Quantity};
-    use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+    use psibase::services::tokens::{self, Address, Terms, TransferFlags, Wrapper as Tokens};
     use psibase::*;
 
     /// THE TERMS PAGE of each token this service issues, at
@@ -91,11 +91,11 @@ pub mod service {
         let token = tokens.createWith(
             Precision::new(4).unwrap(),
             Quantity::new(1_000_000_000_0000),
-            tokens::TOKEN_ISSUER_SEES_ALL,
-            tokens::PROXY_TRANSFER,
+            tokens::TokenSettings::ISSUER_SEES_ALL,
+            tokens::Proxies::TRANSFER,
         );
         tokens.mint(token, Quantity::new(1_000_000_0000), "".into());
-        tokens.setProxies(token, tokens::PROXY_TRANSFER);
+        tokens.setProxies(token, tokens::Proxies::TRANSFER);
         TokenTable::read_write()
             .put(&Token {
                 token,
@@ -137,8 +137,8 @@ pub mod service {
             amount,
             "".into(),
             Vec::new(),
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         );
     }
 
@@ -162,8 +162,8 @@ pub mod service {
         amount: Quantity,
         memo: String,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) -> bool {
         check(
             get_sender() == TOKENS,
@@ -185,8 +185,8 @@ pub mod service {
                 Quantity::new(fee),
                 "fee".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             );
             token.collected += fee;
             table.put(&token).unwrap();

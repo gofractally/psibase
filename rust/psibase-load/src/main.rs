@@ -455,8 +455,8 @@ async fn sustained(
                     Quantity::from(1u64),
                     memo.try_into()?,
                     Vec::new(),
-                    0,
-                    0,
+                    psibase::services::tokens::TransferFlags::NONE,
+                    psibase::services::tokens::Terms::NONE,
                 );
                 let trx = psibase::Transaction {
                     tapos: head.read().unwrap().clone(),
@@ -659,8 +659,8 @@ async fn main() -> Result<(), anyhow::Error> {
                         Quantity::from(1u64),
                         memo.try_into()?,
                         Vec::new(),
-                        0,
-                        0,
+                        psibase::services::tokens::TransferFlags::NONE,
+                        psibase::services::tokens::Terms::NONE,
                     );
                     let trx = psibase::Transaction {
                         tapos: tapos.clone(),

@@ -79,7 +79,7 @@ const hearProfilesAskingInvite = (context) => context.on("request", (r) => void 
 const asksOnlyWhoYouAre = async (frame, when) => {
     const said = (await frame.locator("body").innerText()).replace(/\s+/g, " ").trim();
     check((await frame.locator("#from, #from-who, #from-what").count()) === 0, `Profile's welcome page (${when}) has a place for who it is from`);
-    check(!/From @|\b(favor|gift|fuel|invit\w*)\b/i.test(said) && !/\d\s*PSI\b/.test(said), `Profile's welcome page (${when}) speaks of the invite: "${said.slice(0, 200)}"`);
+    check(!/From @|\b(favor|gift|fuel|invit\w*)\b/i.test(said) && !/\d\s*psi\b/.test(said), `Profile's welcome page (${when}) speaks of the invite: "${said.slice(0, 200)}"`);
     check((await frame.locator("#display-name").isVisible()) && (await frame.locator("#choose").isVisible()), `Profile's welcome page (${when}) does not ask for a name and a picture`);
     check(toInviteByProfiles.length === 0, `Profile's page asked the invite app: ${toInviteByProfiles.slice(0, 3).join(", ")}`);
 };
@@ -386,7 +386,7 @@ const saidByAHost = async (context, said, who) => {
     // (The one "@" on the page stands before the box the visitor types their own name in: it is no account's.)
     check(!/@[a-z0-9]/i.test(said.words) && !said.title.includes("@"), `the acceptance page of ${who}'s host sign-up names an account: "${said.words.slice(0, 200)}" (its title: "${said.title}")`);
     check(!/favor/i.test(said.words) && !/favor/i.test(said.title), `the acceptance page of ${who}'s host sign-up speaks of a favor: "${said.words.slice(0, 300)}"`);
-    const gives = new RegExp(`A welcome gift from ${HOST_NAME.replace(/\./g, "\\.")}: [\\d.]+ PSI, and [\\d.]+ PSI of fuel to get started\\.`);
+    const gives = new RegExp(`A welcome gift from ${HOST_NAME.replace(/\./g, "\\.")}: [\\d.]+ psi, and [\\d.]+ psi of fuel to get started\\.`);
     check(gives.test(said.words), `the acceptance page of ${who}'s host sign-up does not say what the host gives, by the host's name (${HOST_NAME}): "${said.words.slice(0, 300)}"`);
     // WHAT A LINK TO IT IS SHOWN WITH ELSEWHERE: a title that names no account, and a picture that draws none (no
     // identicon's square) and is lettered from the margin, where the host's gift is said.
@@ -556,10 +556,10 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store 
 // booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
 // the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
 // packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
-// test's asking app is in no package (the walk lists it itself), and a new account has not added the Terminal, Symbols,
+// test's asking app is in no package (the walk lists it itself), and a new account has not added the Terminal,
 // the Exchange or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
 // runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
-const NEEDED = ["cli", SHOP, "symbol", "exchange", "favor", "invite"];
+const NEEDED = ["cli", SHOP, "exchange", "favor", "invite"];
 await step(p, `the apps this walk opens are put on the chain's pre-added list (${NEEDED.join(", ")}; the test's asking app is made first), and ${A}'s dock has them the next time it is loaded, with no welcome started by it`, async () => {
     try {
         P(["create", "-i", SHOP]);
@@ -673,9 +673,9 @@ await step(p, "the wallet's own page, opened from the dock: it runs in a frame b
     return up ? `${asked}; frames of the wallet's own: ${own.join(", ") || "none"}` : `NOT UP in this mode (the wallet's page uses the older supervisor in a frame of its own: ${own.join(", ") || "none"}); the steps below reach the wallet's plugin through the dock`;
 });
 
-await step(p, "the wallet's PLUGIN through the dock's one supervisor: 100 PSI that wait for the account (released to it by the producer, here) are accepted, a signed transaction, and the balance is 100 PSI more than the invite's gift left it", async () => {
+await step(p, "the wallet's PLUGIN through the dock's one supervisor: 100 psi that wait for the account (released to it by the producer, here) are accepted, a signed transaction, and the balance is 100 psi more than the invite's gift left it", async () => {
     // (A new account's tokens are its invite's gift, in its balance already: nothing waits for it. So that the
-    // wallet's plugin has something to sign for, the producer releases 100 PSI of what genesis holds to the account,
+    // wallet's plugin has something to sign for, the producer releases 100 psi of what genesis holds to the account,
     // which wait for it until it accepts them: as the walk does for the asking app's account.)
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: A, amount: { value: 1000000 } } }]));
     const f = await harnessIn("tokens");
@@ -694,7 +694,7 @@ await step(p, "the wallet's PLUGIN through the dock's one supervisor: 100 PSI th
         if (mine || Date.now() > end) break;
         await page.waitForTimeout(500);
     }
-    check(mine, "the 100 PSI the producer released do not wait for the account");
+    check(mine, "the 100 psi the producer released do not wait for the account");
     const from = pushes.length;
     await f.evaluate((a) => window.plugin.call("accept", a), { token: mine.token_id, creditor: "genesis", tag: mine.tag, memo: "" });
     let balance;
@@ -703,9 +703,9 @@ await step(p, "the wallet's PLUGIN through the dock's one supervisor: 100 PSI th
         if (balance === want || Date.now() > end) break;
         await page.waitForTimeout(500);
     }
-    check(balance === want, `the balance is ${balance}; it was ${had}, and 100 PSI were accepted`);
+    check(balance === want, `the balance is ${balance}; it was ${had}, and 100 psi were accepted`);
     check(pushes.length > from, "accepting pushed no transaction from this browser");
-    return `${had} PSI before (the invite's gift), ${balance} after: accepted by the wallet's own plugin through the dock`;
+    return `${had} psi before (the invite's gift), ${balance} after: accepted by the wallet's own plugin through the dock`;
 });
 
 await step(p, `a second app (${SHOP}, the test's asking app, put on the chain above) is opened in the dock beside the wallet: two apps, one supervisor`, async () => {
@@ -1765,11 +1765,11 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     // What that window could see and do of the page that opened it.
     check(hello.seen.hasOpener && hello.seen.openerIsItsTop === false, `its opener: ${JSON.stringify(hello.seen)}`);
     check(hello.seen.sentTheTabAway === "SecurityError" && new URL(page.url()).host === `home.${root}` && tops().length === before, `it tried to send the dock's tab away: ${hello.seen.sentTheTabAway}; the tab is at ${page.url()}`);
-    await f.evaluate(() => window.other.post({ ask: "would you take 5 PSI?" }));
+    await f.evaluate(() => window.other.post({ ask: "would you take 5 psi?" }));
     await f.waitForFunction(() => window.heard.some((m) => m?.echo?.ask), null, { timeout: T });
     const heard = await f.evaluate(() => window.heard);
     const answer = heard.find((m) => m.echo?.ask);
-    check(answer.echo.ask === "would you take 5 PSI?" && answer.from === HOME, `the window heard the app's message from ${answer.from}: ${JSON.stringify(answer)}`);
+    check(answer.echo.ask === "would you take 5 psi?" && answer.from === HOME, `the window heard the app's message from ${answer.from}: ${JSON.stringify(answer)}`);
     // The first thing it was told, in answer to its hello, is the dock's own word on which app asks.
     const first = heard.find((m) => m.echo);
     check(first.echo.dock === 1 && first.echo.type === "from" && first.echo.app === SHOP && first.from === HOME, `what the window was told first: ${JSON.stringify(first)}`);
@@ -1799,7 +1799,7 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     return `the bar: "${said}"; the window's opener is not the dock's page, and its try at sending the tab away gave ${hello.seen.sentTheTabAway}`;
 });
 
-await step(p, "the Terminal, from the dock: every app's text screen in a page, through the dock's one supervisor like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
+await step(p, "the Terminal, from the dock: every app's text screen in a page, through the dock's one supervisor like any app; the wallet's screen opens in it and shows the account's psi", async () => {
     const asked = await open("cli", () => window.__cli?.ready === true);
     const disagreed = p.log.filter((l) => /do not agree on who is signed in/.test(l));
     check(disagreed.length === 0, `the terminal's page said: ${disagreed.join(" | ")}`);
@@ -1820,8 +1820,8 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, t
     check(card, `no card for the wallet on the landing screen:\n${landing}`);
     await f.locator("#terminal").click();
     await page.keyboard.press(card);
-    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI\s+\d+\.\d{4}/.test(t), "the wallet's screen with the PSI balance");
-    const line = wallet.split("\n").find((l) => /PSI\s+\d+\.\d{4}/.test(l)).trim().replace(/\s+/g, " ");
+    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /psi\s+\d+\.\d{4}/.test(t), "the wallet's screen with the psi balance");
+    const line = wallet.split("\n").find((l) => /psi\s+\d+\.\d{4}/.test(l)).trim().replace(/\s+/g, " ");
     check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === "cli", "the terminal is not in front in the dock");
     // WHOSE SUPERVISOR: the dock's one. The terminal's page makes no frame of the supervisor's host of its own; the
     // dock carries its channels, marked as the terminal page's, and the dock's page still holds exactly one such frame.
@@ -1955,7 +1955,6 @@ await step(p, "a browser that does not say where a request comes from: the app's
 // its own host says it is this account, and it shows its first screen. (The Wallet, the Terminal and the asking app
 // are walked above.) An app that does not come up framed fails here.
 const LISTED = [
-    { app: "symbol", name: "Symbols", shows: /Get a symbol/ },
     { app: "ipfs", name: "Files", shows: /Your files/ },
     { app: "exchange", name: "Exchange", shows: /Markets/ },
     { app: "contacts", name: "Contacts", shows: /Add a contact/ },
@@ -2021,10 +2020,10 @@ const walletUser = async (who) => {
 };
 const walletUp = () => !!document.querySelector('[data-testid="token-row"]');
 await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WELCOME OF ITS OWN: Profile's welcome page greets ${C}, and it is the only frame (none of ${A}'s); ${C} leaves it by the bar's Home and it is over; the Wallet then opens as ${C} and shows nothing of ${A}`, async () => {
-    // As A: the wallet and Symbols are open.
+    // As A: the wallet and Files are open.
     await reloadHome(p, A, "/@tokens/");
     await open("tokens", walletUp);
-    await open("symbol", () => /Get a symbol/.test(document.body?.innerText ?? ""));
+    await open("ipfs", () => /Your files/.test(document.body?.innerText ?? ""));
     check((await dockState(page)).frames.length >= 2, "the two apps are not both loaded");
     await toAccounts();
     // (The accounts page's own "New account" button, for a browser that already knows somebody's accounts.)
@@ -2036,7 +2035,7 @@ await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WEL
     let s = await seen(page);
     check(s.account === C && s.me.startsWith(`Your account: ${C}`), `the dock is ${s.account}'s and the bar says "${s.me}"`);
     check(s.welcome?.step?.app === "profiles" && s.welcome.at === 0 && s.active === "profiles", `the second account's welcome: ${JSON.stringify(s.welcome)}; in front: ${s.active}`);
-    // EVERY FRAME IN THE STAGE: the one page of the welcome. The first account's Wallet and Symbols are gone.
+    // EVERY FRAME IN THE STAGE: the one page of the welcome. The first account's Wallet and Files are gone.
     check(s.frames.join() === "profiles" && s.staged.length === 1 && s.staged[0] === `${originOf("profiles")}/welcome.html`, `in the stage after the switch: ${JSON.stringify({ frames: s.frames, staged: s.staged })}`);
     // (The page writes the name once its plugin has said who the account is: waited for, then read.)
     const greeting = await framed(page, "profiles");
@@ -2225,7 +2224,7 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
     f = await framed(tab, "invite");
     await f.waitForFunction(() => { const t = document.getElementById("list")?.innerText ?? "Reading"; return !/Reading/.test(t) && t.trim() !== ""; }, null, { timeout: T });
     const listed = (await f.locator("#list").innerText()).replace(/\s+/g, " ").trim();
-    check(/^OPEN/i.test(listed) && listed.includes("10 PSI fuel") && listed.includes("1 PSI gift") && !(await f.locator("#banner").isVisible()), `${D}'s own invites under the dock: "${listed}"; the page's banner: "${await f.locator("#banner").innerText().catch(() => "")}"`);
+    check(/^OPEN/i.test(listed) && listed.includes("10 psi fuel") && listed.includes("1 psi gift") && !(await f.locator("#banner").isVisible()), `${D}'s own invites under the dock: "${listed}"; the page's banner: "${await f.locator("#banner").innerText().catch(() => "")}"`);
     // ANOTHER INVITER'S LIST IS REFUSED, and so is this one to a request that is nobody's: asked of the invite service
     // through the dock's own host, as the dock's page asks it.
     const others = await tab.evaluate(async (who) => {
@@ -2255,7 +2254,7 @@ await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the
     const said = q.inviteSaid;
     check(said, "the invite's page was not read on the way in");
     check(said.words.startsWith(`@${D} has invited you to `) && said.title.includes(`@${D}`), `the page of ${D}'s invite says: "${said.words.slice(0, 200)}" (its title: "${said.title}")`);
-    check(said.words.includes(`Favor from @${D}`) && /Fuel to get started.*10 PSI/.test(said.words) && /Welcome gift.*1 PSI/.test(said.words), `the page of ${D}'s invite lists: "${said.words.slice(0, 400)}"`);
+    check(said.words.includes(`Favor from @${D}`) && /Fuel to get started.*10 psi/.test(said.words) && /Welcome gift.*1 psi/.test(said.words), `the page of ${D}'s invite lists: "${said.words.slice(0, 400)}"`);
     check(!said.words.includes(`from ${HOST_NAME}`) && !/A welcome gift from/.test(said.words), `the page of ${D}'s invite speaks as a host's: "${said.words.slice(0, 400)}"`);
     // (What a link to it is shown with: the title names @${D}, and the picture draws their identicon.)
     const picture = await pictureOf(q.context, said.picture);

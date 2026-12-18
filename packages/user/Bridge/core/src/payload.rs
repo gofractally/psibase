@@ -49,11 +49,12 @@ pub struct Lock {
     /// An account's number (`AccountNumber` on the wire).
     pub receiver: u64,
     /// WHAT THE TOKEN IS CALLED ON ITS HOME CHAIN, as the sending bridge
-    /// service itself read it there (never the sender's word): its
-    /// registered symbol in capitals, else its issuer's name for it; 1 to
-    /// 6 bytes (`A`-`Z`, `0`-`9`, first a letter), padded with zero bytes.
-    /// All zero: it has no such name. See [`name_bytes`], [`name_text`].
-    pub name: [u8; 6],
+    /// service itself read it there (never the sender's word): the 64-bit
+    /// number of its issuer's name for it (the token ledger's
+    /// `TokenName`: the code of at most 18 characters `a`-`z`, `0`-`9`,
+    /// `-`). 0: it has no name there. A number that is no name's code is
+    /// read as no name. See [`name_number`], [`name_text`].
+    pub name: u64,
     /// The token's issuer on its home chain (an account's number), read
     /// the same way. It travels every time, as the name does.
     pub issuer: u64,
@@ -64,37 +65,25 @@ pub struct Lock {
 }
 
 /// No name: a `Lock` of a token that has none.
-pub const NO_NAME: [u8; 6] = [0; 6];
+pub const NO_NAME: u64 = 0;
 
-/// Whether a text is a token's name: 1 to 6 bytes, `A`-`Z` and `0`-`9`,
-/// first a letter (the token ledger's rule for an issuer's name).
-pub fn is_name(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    (1..=6).contains(&bytes.len())
-        && bytes[0].is_ascii_uppercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+/// The number of a token's name, as a `Lock` carries it; [`NO_NAME`] for
+/// a text that is no name (the token ledger's rule: 1 to 18 characters
+/// `a`-`z`, `0`-`9`, `-`, a letter first, no two hyphens together, and a
+/// code that fits 64 bits).
+pub fn name_number(text: &str) -> u64 {
+    psio::compress_name::name_to_number(text)
 }
 
-/// A name as a `Lock` carries it; [`NO_NAME`] for what is no name.
-pub fn name_bytes(text: &str) -> [u8; 6] {
-    let mut bytes = NO_NAME;
-    if is_name(text) {
-        bytes[..text.len()].copy_from_slice(text.as_bytes());
-    }
-    bytes
-}
-
-/// The name a `Lock` carries, if it carries one: what is not a name
-/// (bytes after a zero, anything outside the rule) is none.
-pub fn name_text(bytes: &[u8; 6]) -> Option<String> {
-    let end = bytes.iter().position(|b| *b == 0).unwrap_or(6);
-    if bytes[end..].iter().any(|b| *b != 0) {
+/// The name a `Lock` carries, if it carries one: the text of a number
+/// that is a name's exact code (the text encodes back to the number).
+/// 0, and any number that is no name's code: none.
+pub fn name_text(number: u64) -> Option<String> {
+    if number == NO_NAME {
         return None;
     }
-    let text = std::str::from_utf8(&bytes[..end]).ok()?;
-    is_name(text).then(|| text.to_string())
+    let text = psio::compress_name::number_to_name(number);
+    (psio::compress_name::name_to_number(&text) == number).then_some(text)
 }
 
 /// A wrapped token is on its way home.

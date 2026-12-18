@@ -144,7 +144,8 @@ per claim.** Built in the `hosts` service and read by `x-files`:
 
 - **The deposit is a row of the token ledger**, not of `hosts`: the address
   `{trustee: hosts, beneficiary: <account>, kind 16, tag: <host>}` in the
-  network's token, opened under a standing offer of `hosts` on terms by
+  network's token (the tag is the host's account number, as the 64-bit
+  number an address's tag is), opened under a standing offer of `hosts` on terms by
   which only the trustee takes out and only the account (and the trustee)
   pays in. **Depositing is the account's own `tokens.transfer`** to that
   address: no action of `hosts`, and nobody else can do it (the token's
@@ -461,7 +462,7 @@ What the query service (`hosts+1`) answers about ONE ACCOUNT:
 
 | Question | The account itself | The host named | Any other signed-in account | Somebody not signed in |
 |---|---|---|---|---|
-| `deposit(account, host)`: where it pays, what was drawn in all, its notice, its cap and what was drawn this month | answered | answered | REFUSED | REFUSED |
+| `deposit(account, host)`: where it pays (`trustee`, and `kind` and `tag` as the token ledger's `Kind` and `Tag` scalars: the tag is the host's account number, its decimal digits in text), what was drawn in all, its notice, its cap and what was drawn this month | answered | answered | REFUSED | REFUSED |
 | `drawn(account, host)`: per app and month, the amount and the statement digest | answered | answered | REFUSED | REFUSED |
 | `hostsOf(account)`: which hosts it lists | THE WHOLE LIST, IN ITS ORDER | the whole list | the whole list | NOTHING (an empty list) |
 

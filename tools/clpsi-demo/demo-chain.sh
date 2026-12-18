@@ -32,7 +32,7 @@ stop() {
 }
 if [ "${1:-}" = stop ]; then stop; exit 0; fi
 for f in "$CLPSI" "$PSIBASE" "$MODULES/tokens/client/client-plugin.wasm" "$MODULES/tokens/cli/cli.wasm" \
-         "$MODULES/symbol/client/client-plugin.wasm" "$MODULES/nft/client/client-plugin.wasm" "$MODULES/sites/client/client-plugin.wasm" \
+         "$MODULES/nft/client/client-plugin.wasm" "$MODULES/sites/client/client-plugin.wasm" \
          "$MODULES/profiles/client/client-plugin.wasm" "$(dirname "$CLPSI")/vault.wasm"; do
     [ -e "$f" ] || { echo "missing: $f (rust/clpsi/dev-build.sh makes the modules and clpsi)" >&2; exit 1; }
 done
@@ -54,8 +54,8 @@ push() { "$PSIBASE" push - "${API[@]}" > /dev/null; }
 # Each app's modules onto its own site. Billing is on: an app's account
 # needs fuel to store its files (what the billing service, `vserver`,
 # holds for it under its own kind 31).
-for app in tokens profiles symbol nft sites; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
+for app in tokens profiles nft sites; do
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
     for file in client/client-plugin.wasm cli/cli.wasm; do
         [ -e "$MODULES/$app/$file" ] || continue
         "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null
@@ -64,19 +64,19 @@ for app in tokens profiles symbol nft sites; do
 done
 
 # Two accounts, each with its key in a vault of its own, funded as a
-# sign-up is: fuel, and 100 PSI that WAIT, held by genesis. Nothing is
-# accepted for an account (gofractally/psibase#2404): each accepts PSI and
+# sign-up is: fuel, and 100 psi that WAIT, held by genesis. Nothing is
+# accepted for an account (gofractally/psibase#2404): each accepts psi and
 # claims the payment in its own wallet, as the lines printed at the end say.
 for who in alice bob; do
     export CLPSI_HOME="$HOMES-$who" CLPSI_PASSPHRASE="$PASSPHRASE"
     "$CLPSI" "${API[@]}" key generate "$who" > "$CHAIN/$who.pub"
     "$PSIBASE" create -k "$CHAIN/$who.pub" "$who" "${API[@]}" > /dev/null
-    # (Fuel from the treasury, and 100 PSI a producer releases from what
+    # (Fuel from the treasury, and 100 psi a producer releases from what
     # genesis holds: they wait for the account, as a payment to an account
-    # that has not accepted PSI does.)
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$who\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
+    # that has not accepted psi does.)
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$who\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
     "$CLPSI" "${API[@]}" login "$who" > /dev/null
-    echo "  $who: fuel, and 100 PSI waiting from genesis; key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
+    echo "  $who: fuel, and 100 psi waiting from genesis; key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
 done
 unset CLPSI_HOME CLPSI_PASSPHRASE
 
@@ -87,15 +87,14 @@ The chain runs (pid $(cat "$CHAIN/psinode.pid")). Two terminals:
   CLPSI_HOME=$HOMES-alice $CLPSI          # alice: the home screen; 1 opens the wallet
   CLPSI_HOME=$HOMES-bob   $CLPSI tokens  # bob: straight into the wallet
 
-FIRST, in each wallet:  2  is Waiting: "genesis sent you 100.0000 PSI". Neither account has
-accepted PSI, so its own balance is 0 and it can send nothing yet.  a  on that line agrees to
-PSI's terms and claims it (one transaction, paid from the fuel the account was given).
+FIRST, in each wallet:  2  is Waiting: "genesis sent you 100.0000 psi". Neither account has
+accepted psi, so its own balance is 0 and it can send nothing yet.  a  on that line agrees to
+psi's terms and claims it (one transaction, paid from the fuel the account was given).
 
 In alice's wallet:  s  sends (bob 5, Enter on the last field; the vault's passphrase
 is asked once: $PASSPHRASE).  In bob's:  2  is Waiting,  a  accepts.
-  5  Issuer:  n  a new token;  m  mint;  y  buy a symbol (the price is shown first;
-     clpsi then asks, with the transaction's arguments decoded: it crosses apps)
-  6  Permissions    F1  back to the home screen (its numbers open Profiles, the symbol market)
+  5  Issuer:  n  a new token;  m  mint
+  6  Permissions    F1  back to the home screen (its numbers open Profiles)
 One app asking another for your data (the wallet asks Profiles for a display name):
   as alice, on the home screen open profiles,  e  and give a display name
   as alice, in the wallet,  s  bob 1 ... with a transfer that waits:  :send is plain; use the

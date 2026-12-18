@@ -50,25 +50,40 @@ Agent, amount, UUID), which transfers from {S, EC, UUID} to {EC, Recv, UUID}."
 
 ## 2. The addresses
 
-**The ticket's id is made by the escrow at opening (owner)**: 16 bytes, which is exactly
-a tag:
+**The ticket's id is a NUMBER the escrow counts (owner, superseding the 128-bit id
+quoted in section 1).** A tag of the token service is one 64-bit number, so an id of
+"blocktime + creator + seed" does not fit one, and the buyer is no party of `{EC, N, 16,
+tag}`: time and seed alone would let two buyers of one seller, in one block, under one
+seed, share a row. So:
 
-| bits | field |
-|---|---|
-| 32 | the block's time in seconds: the time of the block the opening is in, as the block header gives it (microseconds since 1970), divided by 1,000,000, the low 32 bits |
-| 64 | the creator's account number: the buyer, the sender of `open` |
-| 32 | the seed: a number the creator supplies |
+- The escrow keeps a count of the tickets it ever opened (one row of its own, `Count`,
+  read and written by `open` only). A new ticket's number is the count after its
+  opening: 1, 2, 3, ... **Never 0** (0 is "no tag") and **never given twice**: a number
+  is not free again when its ticket is removed, because what was released under it may
+  still wait in a RELEASED row. Unique by construction: nothing is hashed, and no
+  opening is refused for its number.
+- **A later step replaces the count by the chain's transfer sequence number**
+  (gofractally/psibase#2580): the number of the transfer that opens HELD. Its high half
+  is the block's time, which is what the first 32 bits of the 128-bit id were.
+- `open` ANSWERS the number as the action's result: a service that opens a deal has the
+  ticket's addresses in the same transaction. The token service's events carry it as
+  the tag of EC's rows.
+- The old id's two other parts are ordinary members of the ticket's row, not parts of
+  its address: **who created it** is `buyer` (only a buyer opens), and **the creator's
+  seed** is `seed`. A page, which cannot read the action's result, finds the ticket it
+  just opened by its account and the seed: the display index `BySeed` (creator, seed,
+  id) and the query `opened(user, seed)`. A seed need not be unique: a buyer that opens
+  two deals under one seed is given both, newest first. (The block's time the old id
+  carried is kept nowhere: nothing read it.)
+- In text (a query, a link `/ticket/<number>`, a page: "#12") a number is its decimal
+  digits, never hex. In the escrow's stored `stepped` event it is the number's 64 bits
+  as a signed number, as the token service stores a tag (SQLite has no unsigned 64-bit
+  number).
 
-most significant first, so as the 32 hex digits of a tag it reads: 8 digits of time, 16 of
-creator, 8 of seed. It binds its creator, cannot collide across creators, and collides
-only if one creator uses one seed twice in one second, which `open` refuses (the ticket
-exists). The site draws the seed at random. `open` ANSWERS the id as the action's
-result; the envelope and the events carry it as the tag of EC's rows.
-
-The client cannot know the block's time when it builds the transaction, so the buyer's
-FUNDING row is tagged with the **seed** alone (the seed as a number: 32 hex digits,
-zero-padded). It is in the buyer's own namespace, so creator and seed already identify
-it. HELD and RELEASED are tagged with the ticket's id.
+The client cannot know the number when it builds the transaction, so the buyer's
+FUNDING row is tagged with the **seed** (the tag is the seed; seed 0 is the address with
+no tag). It is in the buyer's own namespace, so creator and seed already identify it.
+HELD and RELEASED are tagged with the ticket's number.
 
 | address | whose namespace | terms | who can withdraw | how it opens |
 |---|---|---|---|---|
@@ -96,13 +111,11 @@ it. HELD and RELEASED are tagged with the ticket's id.
   issuer's contract, so for such a token the check is only as good as the issuer. A
   proxied token promises only its interface; the site labels a ticket in a token with
   any bit in `may_proxy` ("run by its issuer's contract").
-- **An id is not made twice while an earlier deal's funds are at its addresses.** Only
-  its creator can make an id again (same second, same seed, after the first ticket's
-  row has gone within that second), and `open` also refuses an id whose HELD row or
-  whose seller's RELEASED row still holds anything. (While ids were the client's own
-  16 bytes, a new ticket naming an earlier deal's buyer as its seller, with a short
-  term, could `reclaim` that buyer's uncollected refund: found by reading the code,
-  closed by this check and then, by construction, by the id holding its creator.)
+- **A number is never given twice**, so nothing of an earlier deal is ever at a new
+  ticket's addresses. (While ids were the client's own 16 bytes, a new ticket naming an
+  earlier deal's buyer as its seller, with a short term, could `reclaim` that buyer's
+  uncollected refund: found by reading the code. The count closes it by construction;
+  `open` makes no check of the addresses for it.)
 - **RELEASED lets EC withdraw; that EC does not is a property of EC's code.** No action
   but `reclaim` names a RELEASED row as a source, `reclaim` is the buyer's, only after
   the seller's deadline, and it moves only the SELLER's row, to the buyer's. Nothing
@@ -124,8 +137,7 @@ Built by the site's plugin, sent as ONE transaction:
 
 1. `tokens.transfer(K, M's balance → {M, EC, 16, seed}, A)` by M.
 2. `escrow.open(seed, agent, seller, K, A, term, memo, data)` by M, which answers the
-   ticket's id. EC: makes the id and checks it is free (no ticket, no earlier deal's
-   funds); accepts the token (nothing if it has: EC
+   ticket's number. EC: takes the next number of its count; accepts the token (nothing if it has: EC
    holds it as a trustee); transfers exactly A from FUNDING to HELD by its beneficiary
    right, stating HELD's terms, with the envelope; reads HELD back and checks its terms;
    writes the ticket.
@@ -135,9 +147,9 @@ you for a deal with N, agent EA". If `open` fails the transaction fails and noth
 moved. A ticket exists only funded. What M put into FUNDING beyond A, or under a seed
 it never opened, stays M's to take back; the site lists such rows ("set aside for escrow,
 not opened") with a "take back" action. Before the block the page knows the creator and
-the seed; it learns the id from the action's result or by asking for its tickets again
-(a node need not send traces). Two openings by one buyer in one transaction or one
-second need different seeds. Nobody opens a deal out of another account's funding: EC pulls from the SENDER's
+the seed; it learns the number by asking for the tickets it opened under that seed
+(`opened`; a node need not send traces), and a service from the action's result. Two
+openings by one buyer may use one seed: they are two tickets. Nobody opens a deal out of another account's funding: EC pulls from the SENDER's
 own row.
 
 **What N checks before shipping:** the ticket on the escrow site (agent, term) and the
@@ -145,7 +157,7 @@ HELD row, which the wallet lists under "held for you".
 
 ## 4. The ticket and its steps
 
-The ticket row: `id`, `token`, `buyer`, `seller`, `agent`, `expires`, `window`,
+The ticket row: `id` (its number), `token`, `buyer`, `seed`, `seller`, `agent`, `expires`, `window`,
 `released_at`, `disputed`, and the pending proposal (`proposer`, `to_seller`,
 `to_buyer`). **No amount**: EC moved A at opening, but the seller can add to HELD, the
 issuer can take from it, and a stored amount would cost a write at every partial
@@ -211,14 +223,16 @@ resolves its open tickets (to confirm).
 
 | table | key | value | database |
 |---|---|---|---|
-| Ticket | id | token, buyer, seller, agent, expires, window, released_at, disputed, proposer, to_seller, to_buyer | objective |
+| Ticket | id (the number) | token, buyer, seed, seller, agent, expires, window, released_at, disputed, proposer, to_seller, to_buyer | objective |
+| Count | none (one row) | count: the tickets ever opened; a new ticket's number is the count after its opening (to be replaced by the transfer sequence number, gofractally/psibase#2580) | objective |
 | Agent | account | nothing | objective |
 | AgentInfo | account | description | write-only (display) |
 | ByParty | (account, id) | nothing: three entries per ticket, written at `open`, removed with the ticket | write-only (display) |
+| BySeed | (creator, seed, id) | nothing: one entry per ticket, written at `open`, removed with the ticket; how a buyer's page finds the ticket it just opened | write-only (display) |
 
-Per step, EC's own rows: 1 get (the ticket; `open` gets the agent too); a put when the
+Per step, EC's own rows: 1 get (the ticket; `open` gets the agent and the count instead, and puts the count); a put when the
 ticket changes or the seller is paid (`released_at`), a remove when it goes. Calls into
-tokens: `open` 5 (two `getEscrow` for the id, `accept`, `transfer`, `getEscrow` of HELD); a release or refund 2 or 3 (`getEscrow`, `transfer`, and
+tokens: `open` 3 (`accept`, `transfer`, `getEscrow` of HELD); a release or refund 2 or 3 (`getEscrow`, `transfer`, and
 `getEscrow` of N's RELEASED when HELD is emptied toward M); a split up to 5; `dispute`,
 `propose`, `withdraw` none.
 
@@ -375,11 +389,13 @@ to read all events where EC is trustee and thus can interpret the transfer memos
     `open` calls `accept` each time.
 
 21. **Rows outlive the trustee's record and carry no link to it.** A trustee that
-    removes its record must itself guard the address space against reuse (the id rule of
-    section 2; found as a theft of an uncollected refund while ids were the client's).
+    removes its record must itself guard the address space against reuse (the number of
+    section 2, never given twice; found as a theft of an uncollected refund while ids
+    were the client's).
 23. **A tag chosen inside the transaction cannot be known to the client that funds
-    it**: an id with the block's time in it forces a second tag (the seed) for the
-    buyer's set-aside row, and the page learns the id only after the block.
+    it**: a number the escrow makes when the transaction runs forces a second tag (the
+    seed) for the buyer's set-aside row, and the page learns the number only after the
+    block, by the seed.
 22. **The client side: a plugin authors only its own service's actions**, and the
     wallet's plugin has no function for "set aside from my balance into `{me, B, kind,
     tag}`". The owner's one-transaction opening needs one added to the wallet's plugin
@@ -417,5 +433,5 @@ token needs creating: a new account holds the network's token.
 Not done: "take back" of a set-aside row is built but was never exercised in a browser
 (the site cannot leave such a row behind); the "history is being indexed" notice is
 untested (it does not arise on a fresh chain); no pass in real Safari; history shows the
-first 50 lines; the action service's one-page memory report was not produced; "the same
-creator, seed and second is refused" is tested natively only.
+first 50 lines; the action service's one-page memory report was not produced; two
+openings in one block (two buyers, one seller, one seed) are tested natively only.

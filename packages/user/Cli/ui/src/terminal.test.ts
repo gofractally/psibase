@@ -127,7 +127,7 @@ describe("the landing page's own terminal view in the web terminal", () => {
 
     it("signed in: the apps as cards, each as its own plugin describes itself; a number opens one, F1 comes back", async () => {
         const t = await landing("alice", ["www", "tokens", "profiles"], [
-            { app: "tokens", title: "Wallet", lines: ["96.5000 PSI"], notice: "2 transfers wait for you", described: true },
+            { app: "tokens", title: "Wallet", lines: ["96.5000 psi"], notice: "2 transfers wait for you", described: true },
             { app: "profiles", title: "Profile", lines: [], notice: "", described: true },
         ]);
         t.answer("apps", page([]));
@@ -137,7 +137,7 @@ describe("the landing page's own terminal view in the web terminal", () => {
         expect(text).toContain("Your apps");
         expect(text).toMatch(/1 {2}Wallet/);
         expect(text).not.toMatch(/Wallet +tokens/);
-        expect(text).toContain("96.5000 PSI");
+        expect(text).toContain("96.5000 psi");
         expect(text).toContain("⚑ 2 transfers wait for you");
         // The head moves: the plugin's event, as JSON, reaches the view packed.
         t.take(t.shell.input({ t: "event", app: "www", name: "head_changed", text: JSON.stringify({ block: 1235, live: true }) }));
@@ -160,7 +160,7 @@ describe("the landing page's own terminal view in the web terminal", () => {
     });
 
     it("a pointer press on a card is the card's number", async () => {
-        const t = await landing("alice", ["www", "tokens"], [{ app: "tokens", title: "Wallet", lines: ["1 PSI"], notice: "", described: true }]);
+        const t = await landing("alice", ["www", "tokens"], [{ app: "tokens", title: "Wallet", lines: ["1 psi"], notice: "", described: true }]);
         const row = t.screen.text().split("\n").findIndex((line) => /1 {2}Wallet/.test(line));
         expect(row).toBeGreaterThan(0);
         t.take(t.shell.input({ t: "mouse", kind: "down", x: 10, y: row }));

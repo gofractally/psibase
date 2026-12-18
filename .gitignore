@@ -28,6 +28,8 @@ Makefile
 node_modules
 temp
 dist
+# A page's prepared queries (web-apps.cmake, psibase_page_queries): build outputs
+*.pql.ts
 vite.config.*.timestamp-*.mjs
 .pnpm-store
 .env

@@ -72,7 +72,7 @@ describes each step. One `run`:
 2. `psibase boot -p prod --block-key <key>`: the dev chain (DevDefault, 70
    packages) from the C++ build's packages, so the same service wasm on both.
 3. 16 accounts with one secp256k1 key (auth-sig, verify-k1). The dev chain
-   bills resources, so each gets 500,000 PSI of fuel from the producer's
+   bills resources, so each gets 500,000 psi of fuel from the producer's
    treasury (a `tokens` transfer to `vserver.<account>.fuel`). The first
    creates a token of the `tokens` service, takes its NFT, mints, and credits
    the others, who debit.

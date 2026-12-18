@@ -25,14 +25,49 @@ pub fn name(account: &str) -> Span<'static> {
     Span::styled(format!("@{account}"), NAME)
 }
 
+/// A tag in an address's words, as the plugin wrote the address (the
+/// rule is the API's, `api::tag_name`, and the plugin applies it: `name`
+/// is written only for a sub-account of the user's own): nothing for no
+/// tag, that name in quotes, else the tag's number in decimal digits.
+/// The view never reads a number as a name itself.
+fn tag_words(address: &api::Address) -> String {
+    match (address.tag, address.name.as_str()) {
+        (0, _) => String::new(),
+        (tag, "") => format!(" tag {tag}"),
+        (_, name) => format!(" \"{name}\""),
+    }
+}
+
+/// A token's icon as its facts say it: the content id's text of its
+/// handle (`b`, then the 36 bytes in base32, lower case, no padding: what
+/// the image's address ends with, on any host), or "none". Bytes
+/// that are no handle (not 36) are said to be none too: there is no image
+/// to name.
+pub fn icon_text(handle: &[u8]) -> String {
+    if handle.len() != 36 {
+        return "none".to_string();
+    }
+    const LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut text = String::from("b");
+    let (mut bits, mut held) = (0u32, 0u32);
+    for byte in handle {
+        bits = (bits << 8) | u32::from(*byte);
+        held += 8;
+        while held >= 5 {
+            held -= 5;
+            text.push(LETTERS[((bits >> held) & 31) as usize] as char);
+        }
+    }
+    if held > 0 {
+        text.push(LETTERS[((bits << (5 - held)) & 31) as usize] as char);
+    }
+    text
+}
+
 /// A tokens address in words, its accounts as names: "@bob", or "what
 /// @exchange holds for @alice (type 16)".
 fn place(address: &api::Address) -> Vec<Span<'static>> {
-    let tag = match (address.tag.is_empty(), address.name.is_empty()) {
-        (true, _) => String::new(),
-        (false, false) => format!(" \"{}\"", address.name),
-        (false, true) => format!(" tag {}", address.tag),
-    };
+    let tag = tag_words(address);
     if address.is_own() {
         vec![name(&address.trustee)]
     } else if address.trustee == address.beneficiary {
@@ -205,6 +240,17 @@ fn more<T>(list: &crate::List<T>) -> &'static str {
     }
 }
 
+/// The width of a column of tokens' labels: the longest shown, whole
+/// (`issuer.name` is at most 10 + 1 + 18 characters), and never under
+/// `least`.
+fn label_width<'a>(labels: impl Iterator<Item = &'a str>, least: u16) -> u16 {
+    labels
+        .map(|label| label.chars().count() as u16)
+        .max()
+        .unwrap_or(0)
+        .clamp(least, 29)
+}
+
 /// The user's tokens: each with the three figures of its three groups
 /// (yours, held for you, held by you) under the plugin's own labels, and
 /// what waits to be claimed of one not accepted yet. Enter opens a token.
@@ -246,7 +292,8 @@ fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
     let mut header = vec!["Token"];
     header.extend(labels.iter().map(String::as_str));
     header.push("");
-    let mut widths = vec![Constraint::Length(12)];
+    let token = label_width(w.tokens.rows.iter().map(|t| t.token_name.as_str()), 12);
+    let mut widths = vec![Constraint::Length(token)];
     widths.extend(labels.iter().map(|_| Constraint::Length(16)));
     widths.push(Constraint::Fill(1));
     let empty = w.home.as_ref().map(|h| h.empty.clone()).unwrap_or_default();
@@ -272,9 +319,10 @@ fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
             ])
         })
         .collect();
+    let token = label_width(subs.iter().map(|row| row.token_name.as_str()), 10);
     let widths = [
         Constraint::Fill(3),
-        Constraint::Length(10),
+        Constraint::Length(token),
         Constraint::Length(24),
         Constraint::Fill(2),
     ];
@@ -444,12 +492,12 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         .iter()
         .map(|t| {
             Row::new(vec![
-                Cell::from(t.label()).style(Style::new().add_modifier(Modifier::BOLD)),
+                Cell::from(t.label.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
                 Cell::from(format!("#{}", t.id)),
                 right(&t.issued),
                 right(&t.max_issued),
                 Cell::from(if t.unrecallable { "no" } else { "yes" }),
-                Cell::from(if t.icon_hash.is_empty() { "—" } else { "yes" }),
+                Cell::from(if t.icon.is_empty() { "—" } else { "yes" }),
                 Cell::from(if t.cancelled != 0 {
                     "cancelled, to be removed"
                 } else if t.open_to_all {
@@ -462,9 +510,12 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
             ])
         })
         .collect();
-    // (A token's name is its issuer's name of it, whole: "bridge.closed.PSI".)
+    // (A token's label, whole and as given: "mybank.usd-savings".)
     let widths = [
-        Constraint::Length(20),
+        Constraint::Length(label_width(
+            w.owned.rows.iter().map(|t| t.label.as_str()),
+            20,
+        )),
         Constraint::Length(6),
         Constraint::Length(18),
         Constraint::Length(18),
@@ -481,27 +532,13 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         "ICON",
         "HOLDERS",
     ];
-    let [tokens, symbols] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
     list(
         frame,
-        tokens,
+        area,
         &w.owned,
         "You issue no token. n makes one.",
         table(&header, rows, &widths),
     );
-    let free = match w.symbols.len() {
-        0 => "  Your symbols on no token: none (y buys one for the token selected)".to_string(),
-        _ => format!(
-            "  Your symbols on no token: {}  (e puts one on the token selected)",
-            w.symbols
-                .iter()
-                .map(|s| s.symbol.to_uppercase())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-    frame.render_widget(Paragraph::new(free).style(DIM), symbols);
 }
 
 fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
@@ -530,7 +567,10 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         .collect();
     let widths = [
         Constraint::Length(24),
-        Constraint::Length(8),
+        Constraint::Length(label_width(
+            w.permissions.rows.iter().map(|p| p.token.as_str()),
+            8,
+        )),
         Constraint::Length(14),
         Constraint::Length(14),
         Constraint::Length(9),
@@ -983,61 +1023,25 @@ fn form(frame: &mut Frame, area: Rect, ticket: &crate::Ticket, w: &Wallet) {
     }
 }
 
-/// What the plugin says first, to confirm.
-fn confirm(frame: &mut Frame, area: Rect, f: &api::Form, w: &Wallet) {
-    frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(format!(" {} ", f.title))
-        .border_style(Style::new().fg(Color::Cyan));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let mut lines: Vec<Line> = f
-        .confirm
-        .iter()
-        .map(|t| Line::from(said(&format!("  {t}"), &f.names, w)))
-        .collect();
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled("  Enter: ", DIM),
-        Span::styled(f.action.clone(), HEAD),
-        Span::styled("    Esc: no", DIM),
-    ]));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
 /// A token's facts, over its balances (i): its record's members, under
 /// the view's own labels.
 fn facts(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
     let name = w
         .groups
         .as_ref()
-        .map_or_else(|| token.label(), |g| g.token_name.clone());
-    let title = if token.symbol.is_empty() {
-        format!(" {name} ")
-    } else {
-        format!(" Token {name} ")
-    };
-    let inner = popup(frame, area, 110, 13, &title);
+        .map_or_else(|| token.label.clone(), |g| g.token_name.clone());
+    let title = format!(" {name} ");
+    let inner = popup(frame, area, 110, 12, &title);
     let lines = vec![
-        // (The issuer's name of the token: what it is called wherever
-        // no symbol of this chain is on it.)
+        // (What the token is called, as the plugin gives it.)
         Line::from(format!(
             "  name          {}   (token #{})",
-            if token.issuer_name.is_empty() {
+            if token.label.is_empty() {
                 "—"
             } else {
-                &token.issuer_name
+                &token.label
             },
             token.id
-        )),
-        Line::from(format!(
-            "  symbol        {}",
-            if token.symbol.is_empty() {
-                "(none)".to_string()
-            } else {
-                token.symbol.to_ascii_uppercase()
-            }
         )),
         Line::from(format!("  decimals      {}", token.precision)),
         Line::from(format!("  issued        {}", token.issued)),
@@ -1070,14 +1074,7 @@ fn facts(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
                 tokens_client_api::proxy::words(token.may_proxy)
             )
         }),
-        Line::from(format!(
-            "  icon          {}",
-            if token.icon_hash.is_empty() {
-                "(none)"
-            } else {
-                "yes"
-            }
-        )),
+        Line::from(format!("  icon          {}", icon_text(&token.icon))),
     ];
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
@@ -1484,7 +1481,6 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
                 facts(frame, body, w, t);
             }
         }
-        Mode::Confirm(f) => confirm(frame, body, f, w),
         _ => {}
     }
 }

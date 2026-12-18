@@ -2,24 +2,30 @@
 
 gofractally/psibase#2404, decision 33: "A link to genesis.network/token/symbol|num/terms
 is the terms, and it can have a simple contract + accept / reject button on it... Every
-issuer would follow the same convention."
+issuer would follow the same convention." (His sentence is of its day: there is no symbol
+now, the address names the token by its issuer's name of it or by its number, and the
+network token's issuer is the account `psi`.)
 
 ## The convention
 
 Every token's issuer serves the token's terms at one address, on the issuer's own host:
 
 ```
-https://<issuer>.<network>/token/<symbol or number>/terms
+https://<issuer>.<network>/token/<name or number>/terms
 ```
 
 - `<issuer>` is the account that created the token (a token's issuer never changes).
-- The token is named by its number, or by its symbol in either case of letters
-  (`/token/psi/terms`, `/token/PSI/terms`, `/token/1/terms` are one page). The number is
-  the name that lasts: a symbol can be taken off a token and put on another.
+- The token is named by its number, or by the name its issuer gave it, exactly as it is
+  written, in small letters (`/token/psi/terms` and `/token/1/terms` are one page on
+  `psi`'s host; `/token/usd-savings/terms` on `mybank`'s). The issuer is the account of
+  the host that is asked, so the name alone says which token. Both last: a name is given
+  once and never changed. A link is written with the name where the token has one, else
+  with the number (`terms::address_name`).
 - A token of ANOTHER issuer asked for on this host is answered 404 "Not this issuer's
   token", naming the issuer, with a link to the same token's terms on that issuer's host.
   A name that is no token's is answered 404 "No such token".
-- The network token's page is `https://genesis.<network>/token/psi/terms`.
+- The network token's page is `https://psi.<network>/token/psi/terms`: the account `psi`
+  issues it and has no code, so its host is served by the `terms` service (below).
 
 ### What the page shows
 
@@ -70,7 +76,7 @@ refusal by the issuer is the chain's own message, shown as it comes.
 An app that sends a user to a terms page may add where to come back to:
 
 ```
-https://<issuer>.<network>/token/<symbol or number>/terms?return=<address, percent-encoded>
+https://<issuer>.<network>/token/<name or number>/terms?return=<address, percent-encoded>
 ```
 
 The page shows it as a link ("You were sent here from <host>. When you are done:
@@ -86,8 +92,8 @@ chose. The app asks again when the user is back.
 host: `POST /proxy/tokens/graphql`):
 
 ```graphql
-{ token(tokenId: 1) { id precision flags proxies mayProxy cancelled issuer issued retired maxIssued symbol } }
-{ tokenBySymbol(symbol: "psi") { id issuer } }
+{ token(tokenId: 1) { id precision flags proxies mayProxy cancelled issuer issued retired maxIssued name label } }
+{ tokenByName(issuer: "psi", name: "psi") { id issuer } }
 ```
 
 `flags` bits: 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 issuer sees all;
@@ -175,8 +181,9 @@ content policy the library sets (Sites' default policy with what the page does n
 taken out: no script but this host's files, requests to this host only, frames only the
 supervisor's and the key vault's, framed by nobody, no form).
 
-Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issuer` and
-`ti-approve` (package TestIssuers), and `terms` for any account that names it.
+Who serves it today: `terms` for the account `psi` (the network's token; the boot
+registers it and stores the text) and for any other account that names it, the example issuers `fee-issuer`, `bk-issuer` and
+`ti-approve` (package TestIssuers). The `genesis` service serves no terms page and no site.
 
 ## Tests
 
@@ -199,8 +206,8 @@ Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issu
    a refusal made before accepting. Why: the token service has no such record
    (`setState` needs the balance that `accept` opens; DECISIONS-FOR-REVIEW 18), and the
    service's rules were not to change. The "rejection in advance" the design has is the
-   ISSUER's record about an account (`setHolder`), only for a token whose issuer may
-   choose its holders, and never possible for PSI. The other choices: let `setState(reject)`
+   ISSUER's record about an account (`denyHolder`), only for a token whose issuer may
+   choose its holders, and never possible for `psi`. The other choices: let `setState(reject)`
    be recorded for an account without a balance (a rule change: then a sender's payment
    is refused instead of waiting); or have the issuer record the rejection at the
    account's request (needs an action and a plugin on every issuer, and cannot exist
@@ -210,9 +217,9 @@ Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issu
    choice: not offered at all on this page, left to the wallet's token page.
 3. **Accept pairs no `setState`**: after accepting, payments wait to be claimed. The
    other choice: Accept also lets payments land (`setState(accept)`). (The sign-up did
-   that for PSI, as the account, until 6 December 2026; it accepts nothing for an account
+   that for the network's token, as the account, until 6 December 2026; it accepts nothing for an account
    now: a new account's welcome payment waits, and this page is one of the two places
-   where the account accepts PSI before claiming it in the wallet.)
+   where the account accepts `psi` before claiming it in the wallet.)
 4. **The page is not shown to a visitor who is not signed in**: the node's gate sends
    every signed-out page load to sign in first. So a token's terms cannot be read
    before having an account. The other choice: the issuer makes its host public
@@ -229,9 +236,10 @@ Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issu
    are the chain's. The other choices: the text in the issuer's contract (changed only
    with its code); or the page shows the file's hash so that what was agreed to can be
    named.
-7. **The wallet links by symbol where the token has one**, else by number. A symbol can
-   move to another token; an old link then answers for the token that has the symbol
-   now (or "not this issuer's token"). The other choice: always by number.
+7. **The wallet links by the token's name where it has one**, else by number
+   (`termsUrl`, `ui/src/lib/issuer.ts`). A name never changes and never moves to another
+   token, so a link by name lasts as one by number does. (This point was about symbols,
+   which could move; there are none now.)
 8. **The wallet keeps its own accept step** and adds the link to the terms page beside
    it (in the accept panel and in a token's details). The other choice: the wallet's
    step becomes only a link to the page.

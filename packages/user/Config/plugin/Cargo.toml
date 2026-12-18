@@ -29,7 +29,6 @@ world = "impl"
 "producers:plugin" = { path = "../../../system/Producers/plugin/wit/world.wit" }
 "branding:plugin" = { path = "../../Branding/plugin/wit/world.wit" }
 "packages:plugin" = { path = "../../Packages/plugin/wit/world.wit" }
-"symbol:plugin" = { path = "../../Symbol/plugin/wit/world.wit" }
 "tokens:plugin" = { path = "../../Tokens/plugin/wit/world.wit" }
 "accounts:plugin" = { path = "../../../system/Accounts/plugin/accounts/wit/world.wit" }
 "virtual-server:plugin" = { path = "../../../system/VirtualServer/plugin/wit/world.wit" }

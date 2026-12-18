@@ -66,8 +66,8 @@ if run.returncode != 0 and 'exists' not in (run.stdout + run.stderr):
     sys.exit(f'the account demo was not made: {(run.stdout + run.stderr).strip()[-400:]}')
 token = int(open(f'{DIR}/psi-token').read().strip())
 push('prod', 'tokens', ('transfer', {
-    'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-    'to': {'trustee': 'vserver', 'beneficiary': 'demo', 'kind': 31, 'tag': ''},
+    'token_id': token, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
+    'to': {'trustee': 'vserver', 'beneficiary': 'demo', 'kind': 31, 'tag': '0'},
     'amount': {'value': 1000000}, 'memo': 'fuel from the treasury', 'data': '', 'flags': 0, 'terms': 0}))
 push('demo', 'ipfs', ('mkdir', {'path': '/site'}))
 for path, data in FILES.items():

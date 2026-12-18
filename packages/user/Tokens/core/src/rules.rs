@@ -14,15 +14,15 @@
 
 use crate::actions::{self, Action, SweepItem};
 use crate::events::{Audience, Event};
-use crate::ledger::{Addr, Ask, Config, IconType, Ledger, Reply, Row, Token, Totals};
+use crate::ledger::{Addr, Ask, Config, Ledger, Reply, Row, Token, Totals};
 use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
     TRADING,
 };
-use crate::model::{Handler, MemLedger, SERVICE, SYMBOLS};
+use crate::model::{Handler, MemLedger, OTHER_SERVICE, SERVICE};
 use crate::name::TokenName;
 use crate::{
-    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result,
+    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Handle, Holder, Result,
     State, Tid,
 };
 use std::cell::RefCell;
@@ -44,7 +44,7 @@ const NOBODY: Account = 99;
 const CAST: Cast = Cast {
     users: USERS,
     service: SERVICE,
-    symbols: SYMBOLS,
+    other: OTHER_SERVICE,
     exchange: EXCHANGE,
     vserver: VSERVER,
     nobody: NOBODY,
@@ -60,7 +60,8 @@ const UNOFFERED: u8 = 22; // opened by its trustee with no offer
 fn ledger() -> MemLedger {
     let mut l = MemLedger::default();
     l.accounts.extend(USERS);
-    l.accounts.extend([SERVICE, SYMBOLS, EXCHANGE, VSERVER]);
+    l.accounts
+        .extend([SERVICE, OTHER_SERVICE, EXCHANGE, VSERVER]);
     l
 }
 
@@ -169,7 +170,7 @@ enum Kind {
     Treasury,
     Unissued,
     Retired,
-    /// `{TRUSTEE, BEN, PENDING, tag}`: a transfer TRUSTEE sent BEN that
+    /// `{TRUSTEE, BEN, WAITING, tag}`: a transfer TRUSTEE sent BEN that
     /// waits.
     Waiting,
     OneWayOut,
@@ -342,8 +343,7 @@ fn take_cell(kind: Kind, who: Who, whole: bool, recallable: bool, frozen: bool) 
             ISSUER,
             &Action::SetTokenConf {
                 token: t,
-                index: 0,
-                enabled: true,
+                setting: token_flag::UNRECALLABLE,
             },
         )
         .unwrap();
@@ -534,8 +534,7 @@ fn deposit_cell(
             ISSUER,
             &Action::SetTokenConf {
                 token: t,
-                index: 0,
-                enabled: true,
+                setting: token_flag::UNRECALLABLE,
             },
         )
         .unwrap();
@@ -559,7 +558,7 @@ fn deposit_cell(
             let at = rested(&l);
             assert_eq!(
                 (at.trustee, at.beneficiary, at.kind),
-                (sender, addr.trustee, kind::PENDING),
+                (sender, addr.trustee, kind::WAITING),
                 "{cell}"
             );
             assert_eq!(
@@ -717,7 +716,7 @@ fn a_first_payment_is_held_by_its_sender_until_the_receiver_accepts_the_token_an
     // the waiting terms; the receiver still has no row.
     assert_eq!(
         (held.trustee, held.beneficiary, held.kind),
-        (BEN, VSERVER, kind::PENDING)
+        (BEN, VSERVER, kind::WAITING)
     );
     assert_eq!(
         l.row(t, &held),
@@ -790,7 +789,7 @@ fn an_account_that_has_not_accepted_a_token_holds_none_of_it() {
         let held = rested(&l);
         assert_eq!(
             (held.trustee, held.beneficiary, held.kind),
-            (sender, new, kind::PENDING)
+            (sender, new, kind::WAITING)
         );
         // It cannot take it in.
         assert_eq!(
@@ -803,7 +802,7 @@ fn an_account_that_has_not_accepted_a_token_holds_none_of_it() {
         let held = rested(&l);
         assert_eq!(
             (held.trustee, held.beneficiary, held.kind),
-            (ISSUER, new, kind::PENDING)
+            (ISSUER, new, kind::WAITING)
         );
     }
     assert_eq!(l.row(t, &own(new)), None);
@@ -967,7 +966,7 @@ fn an_offer_names_who_may_withdraw_and_only_what_can_be_offered() {
             Err(Error::BadSettings)
         );
     }
-    for reserved in [kind::PENDING, kind::UNISSUED, kind::RETIRED] {
+    for reserved in [kind::WAITING, kind::UNISSUED, kind::RETIRED] {
         let action = Action::SetOffer {
             token: t,
             kind: reserved,
@@ -1398,7 +1397,7 @@ fn only_the_trustee_creates_an_escrow_in_its_namespace() {
     assert_eq!(
         l.push(
             TRUSTEE,
-            &set_up(Addr::tagged(TRUSTEE, BEN, kind::PENDING, 5), None)
+            &set_up(Addr::tagged(TRUSTEE, BEN, kind::WAITING, 5), None)
         ),
         Err(Error::ReservedType)
     );
@@ -1470,13 +1469,15 @@ fn a_waiting_transfer_whose_escrow_is_frozen_is_neither_accepted_nor_refused_unt
 fn the_issuer_gives_each_right_up_for_good_and_separately() {
     let (mut l, t) = world();
     let addr = open(&mut l, t, Kind::OneWayOut);
-    let conf = |index, enabled| Action::SetTokenConf {
-        token: t,
-        index,
-        enabled,
-    };
-    assert_eq!(l.push(BEN, &conf(0, true)), Err(Error::NotOwner));
-    assert_eq!(l.push(ISSUER, &conf(5, true)), Err(Error::BadFlag));
+    let conf = |setting| Action::SetTokenConf { token: t, setting };
+    let (recall, freeze) = (token_flag::UNRECALLABLE, token_flag::UNFREEZABLE);
+    assert_eq!(l.push(BEN, &conf(recall)), Err(Error::NotOwner));
+    // A setting is named by its bit's VALUE, as `Create` takes it. A bit
+    // that is no setting, and no bit at all, name none.
+    for none in [0, 8, 32, 64, 128, 8 | recall] {
+        assert_eq!(l.push(ISSUER, &conf(none)), Err(Error::BadFlag), "{none}");
+    }
+    assert_eq!(l.token(t).unwrap().flags, 0);
     // Unfreezable: no new freeze; what is frozen can still be unfrozen;
     // the issuer's transfers go on.
     l.push(
@@ -1488,8 +1489,9 @@ fn the_issuer_gives_each_right_up_for_good_and_separately() {
         },
     )
     .unwrap();
-    l.push(ISSUER, &conf(1, true)).unwrap();
-    assert_eq!(l.push(ISSUER, &conf(1, false)), Err(Error::OneWayFlag));
+    l.push(ISSUER, &conf(freeze)).unwrap();
+    // (2 is the bit's value: the setting of bit NUMBER 2 is another.)
+    assert_eq!(l.token(t).unwrap().flags, token_flag::UNFREEZABLE);
     assert_eq!(
         l.push(
             ISSUER,
@@ -1524,8 +1526,8 @@ fn the_issuer_gives_each_right_up_for_good_and_separately() {
         Err(Error::Unfreezable)
     );
     // Unrecallable: the issuer is a stranger to others' addresses.
-    l.push(ISSUER, &conf(0, true)).unwrap();
-    assert_eq!(l.push(ISSUER, &conf(0, false)), Err(Error::OneWayFlag));
+    l.push(ISSUER, &conf(recall)).unwrap();
+    assert_eq!(l.token(t).unwrap().flags, freeze | recall);
     assert_eq!(
         l.push(ISSUER, &transfer(t, addr, own(ISSUER), 10, 0)),
         Err(Error::Unauthorized)
@@ -1958,20 +1960,20 @@ fn whether_the_issuer_sees_all_is_given_at_creation_and_never_changed() {
         )
         .unwrap()
         .unwrap();
-    let index = token_flag::index(token_flag::ISSUER_SEES_ALL);
-    for (token, enabled) in [(seen, false), (seen, true), (unseen, true), (unseen, false)] {
-        assert_eq!(
-            l.push(
-                ISSUER,
-                &Action::SetTokenConf {
-                    token,
-                    index,
-                    enabled
-                }
-            ),
-            Err(Error::FixedAtCreation)
-        );
+    // (Alone, and with a setting that could be turned on: all of the
+    // call is refused.)
+    for token in [seen, unseen] {
+        for setting in [
+            token_flag::ISSUER_SEES_ALL,
+            token_flag::ISSUER_SEES_ALL | token_flag::UNFREEZABLE,
+        ] {
+            assert_eq!(
+                l.push(ISSUER, &Action::SetTokenConf { token, setting }),
+                Err(Error::FixedAtCreation)
+            );
+        }
     }
+    assert_eq!(l.token(unseen).unwrap().flags, 0);
     assert_eq!(l.token(seen).unwrap().flags, token_flag::ISSUER_SEES_ALL);
     assert_eq!(l.token(unseen).unwrap().flags, 0);
     l.events.clear();
@@ -3155,7 +3157,6 @@ enum Key {
     AccountExists(Account),
     /// The call to a token's issuer.
     Asks(Account, Tid),
-    FileSize(Hash),
     /// The id of the transaction, for a waiting transfer's tag.
     Transaction,
     /// The day of the block, for a token's totals.
@@ -3167,7 +3168,7 @@ impl Key {
     fn is_row(&self) -> bool {
         !matches!(
             self,
-            Key::AccountExists(_) | Key::Asks(..) | Key::FileSize(_) | Key::Transaction | Key::Day
+            Key::AccountExists(_) | Key::Asks(..) | Key::Transaction | Key::Day
         )
     }
 }
@@ -3190,9 +3191,6 @@ impl Counting<'_> {
 }
 
 impl Ledger for Counting<'_> {
-    fn symbol_service(&self) -> Account {
-        self.l.symbol_service()
-    }
     fn config(&self) -> Config {
         self.read(Key::Config);
         self.l.config()
@@ -3221,13 +3219,13 @@ impl Ledger for Counting<'_> {
         self.writes.push(Key::Totals(token));
         self.l.set_totals(token, totals)
     }
-    fn icon(&self, token: Tid) -> Option<Hash> {
+    fn icon(&self, token: Tid) -> Option<Handle> {
         self.read(Key::Icon(token));
         self.l.icon(token)
     }
-    fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
+    fn set_icon(&mut self, token: Tid, handle: Option<Handle>) {
         self.writes.push(Key::Icon(token));
-        self.l.set_icon(token, hash)
+        self.l.set_icon(token, handle)
     }
     fn name(&self, token: Tid) -> Option<TokenName> {
         self.read(Key::Name(token));
@@ -3301,20 +3299,10 @@ impl Ledger for Counting<'_> {
         self.before_asking.push(before);
         self.l.ask(issuer, token, question)
     }
-    fn file_size(&self, hash: &Hash) -> Option<u32> {
-        self.read(Key::FileSize(*hash));
-        self.l.file_size(hash)
-    }
-    fn link_icon(&mut self, token: Tid, kind: IconType, hash: &Hash) {
-        self.l.link_icon(token, kind, hash)
-    }
-    fn unlink_icon(&mut self, token: Tid) {
-        self.l.unlink_icon(token)
-    }
     fn data_ok(&self, data: &[u8]) -> bool {
         self.l.data_ok(data)
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u128 {
+    fn pending_tag(&mut self, about: &[u8]) -> u64 {
         self.read(Key::Transaction);
         self.l.pending_tag(about)
     }
@@ -4025,7 +4013,7 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
                         };
                         assert_eq!(said, did, "{action:?}: can_receive said {said}");
                         if did == receive::WAITS {
-                            assert_eq!(at.map(|a| a.kind), Some(kind::PENDING));
+                            assert_eq!(at.map(|a| a.kind), Some(kind::WAITING));
                         }
                     }
                     // What may fail though it would arrive: the leaving.

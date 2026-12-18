@@ -111,7 +111,7 @@ const Dashboard = ({ user }: { user: string }) => {
 
     // Private, user-authorized data
     const status = useResourcesStatus();
-    const symbol = status.billingToken?.symbol ?? "";
+    const tokenLabel = status.billingToken?.label ?? "";
     const precision = status.billingToken?.precision ?? 4;
     const resources = useUserResources(user, status.resourcesAvailable);
     const consumed = useConsumedHistory(user, status.resourcesAvailable);
@@ -277,7 +277,7 @@ const Dashboard = ({ user }: { user: string }) => {
                             }
                             sub={
                                 resources.data
-                                    ? `${formatUnits(resources.data.balance, precision)} / ${formatUnits(resources.data.bufferCapacity, precision)} ${symbol}`
+                                    ? `${formatUnits(resources.data.balance, precision)} / ${formatUnits(resources.data.bufferCapacity, precision)} ${tokenLabel}`
                                     : resourcesRefused
                                       ? "details available in Settings"
                                       : "prepaid CPU · net · storage"
@@ -286,7 +286,7 @@ const Dashboard = ({ user }: { user: string }) => {
                     ) : null}
                     {status.hasBillingToken ? (
                         <StatCard
-                            label={`${symbol} balance`}
+                            label={`${tokenLabel} balance`}
                             icon={Coins}
                             accent="var(--chart-1)"
                             value={
@@ -362,7 +362,7 @@ const Dashboard = ({ user }: { user: string }) => {
                 <div className="grid gap-4 xl:grid-cols-3">
                     <Panel
                         title="Resource buffer"
-                        description={`Prepaid ${symbol} that pays for the CPU, bandwidth and storage your transactions use`}
+                        description={`Prepaid ${tokenLabel} that pays for the CPU, bandwidth and storage your transactions use`}
                         className="xl:col-span-2"
                         actions={
                             <Button
@@ -403,7 +403,7 @@ const Dashboard = ({ user }: { user: string }) => {
                         ) : (
                             <ResourceBuffer
                                 resources={resources.data}
-                                symbol={symbol}
+                                tokenLabel={tokenLabel}
                                 precision={precision}
                                 isPending={resources.isPending}
                             />
@@ -456,7 +456,7 @@ const Dashboard = ({ user }: { user: string }) => {
                     >
                         <ConsumptionBreakdown
                             events={consumed.data}
-                            symbol={symbol}
+                            tokenLabel={tokenLabel}
                             precision={precision}
                             isPending={consumed.isPending}
                             isError={consumed.isError}
@@ -479,7 +479,7 @@ const Dashboard = ({ user }: { user: string }) => {
                     >
                         <ResourcePrices
                             pricing={pricing.data}
-                            symbol={symbol}
+                            tokenLabel={tokenLabel}
                             precision={precision}
                             isPending={pricing.isPending}
                             isError={pricing.isError}

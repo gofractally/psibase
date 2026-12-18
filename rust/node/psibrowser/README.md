@@ -169,7 +169,7 @@ information is unavailable for this database engine" today.
 directory: head's sign-up (the sign-in page's "Create an account", the
 sign-up service's own page with the development sign-in and the username,
 the vault's page where the passkey is made) ends on the home page SIGNED
-IN: "Home · A · Live block N · YOUR APPS Tokens … PSI 100.0000", and the
+IN: "Home · A · Live block N · YOUR APPS Tokens … psi 100.0000", and the
 title says `alice80066 · www.psinet.example`. So what the README says
 above of the packages of 2026-12-03 ("Not signed in" after sign-up) is not
 so with head's. Not tried there: any app beyond the home page; the admin

@@ -89,11 +89,15 @@ pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
     use psibase::services::token_types::{Precision, Quantity};
-    use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+    use psibase::services::tokens::{
+        self, Address, Kind, Orders, Terms, TransferFlags, Wrapper as Tokens,
+    };
     use psibase::*;
 
-    const ALL: u8 =
-        tokens::PROXY_TRANSFER | tokens::PROXY_ACCEPT | tokens::PROXY_SET_UP | tokens::PROXY_READ;
+    const ALL: tokens::Proxies = tokens::Proxies::TRANSFER
+        .with(tokens::Proxies::ACCEPT)
+        .with(tokens::Proxies::SET_UP)
+        .with(tokens::Proxies::READ);
 
     fn only_tokens() {
         check(
@@ -110,8 +114,8 @@ pub mod service {
     fn own_balance(address: &Address) -> AccountNumber {
         check(
             address.trustee == address.beneficiary
-                && address.kind == tokens::KIND_NONE
-                && address.tag.is_empty(),
+                && address.kind == tokens::Kind::NONE
+                && address.tag.is_none(),
             "bk-issuer: this token is held in balances only",
         );
         address.trustee
@@ -144,7 +148,7 @@ pub mod service {
         let token = tokens.createWith(
             Precision::new(4).unwrap(),
             Quantity::new(1_000_000_0000),
-            tokens::TOKEN_ISSUER_SEES_ALL,
+            tokens::TokenSettings::ISSUER_SEES_ALL,
             ALL,
         );
         tokens.setProxies(token, ALL);
@@ -250,8 +254,8 @@ pub mod service {
         amount: Quantity,
         memo: String,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) -> bool {
         only_tokens();
         let mut token = is_token(token_id);
@@ -270,7 +274,7 @@ pub mod service {
         );
         source.amount -= amount.value;
         table.put(&source).unwrap();
-        if to.kind == tokens::KIND_RETIRED {
+        if to.kind == tokens::Kind::RETIRED {
             token.supply -= amount.value;
             TokenTable::read_write().put(&token).unwrap();
         } else {
@@ -308,8 +312,8 @@ pub mod service {
             .get(&(token_id, account));
         Some(tokens::Escrow {
             amount: Quantity::new(balance.as_ref().map_or(0, |b| b.amount)),
-            terms: tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS,
-            orders: 0,
+            terms: tokens::Terms::TRUSTEE_WITHDRAWS | tokens::Terms::BENEFICIARY_WITHDRAWS,
+            orders: Orders::NONE,
             exists: balance.is_some(),
         })
     }
@@ -322,7 +326,7 @@ pub mod service {
         sender: AccountNumber,
         address: Address,
         on: bool,
-        terms: Option<u8>,
+        terms: Option<Terms>,
     ) -> bool {
         only_tokens();
         abort_message("bk-issuer: this token has no escrows");
@@ -330,7 +334,7 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn onSetOffer(token_id: u32, sender: AccountNumber, kind: u8, terms: Option<u8>) -> bool {
+    fn onSetOffer(token_id: u32, sender: AccountNumber, kind: Kind, terms: Option<Terms>) -> bool {
         only_tokens();
         abort_message("bk-issuer: this token has no escrows");
     }

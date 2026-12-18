@@ -15,7 +15,7 @@
 //! the app's name. It is the successor of the legacy `host:home/view`.
 //!
 //! - `title`: the app as a person names it ("Wallet").
-//! - `lines`: one or two short lines of what matters now ("96.5000 PSI",
+//! - `lines`: one or two short lines of what matters now ("96.5000 psi",
 //!   "2 transfers wait for you"). Not a list: a summary.
 //! - `notice`: something the user should act on, or empty.
 //!
@@ -40,10 +40,15 @@ pub const LANDING: &str = "www";
 /// The method's name.
 pub const METHOD: &str = "card";
 
+/// An app's card: what it says of itself on the user's landing page.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Card {
+    /// The app as a person names it ("Wallet").
     pub title: String,
+    /// One or two short lines of what matters now ("96.5000 psi", "2
+    /// transfers wait for you"). Not a list: a summary.
     pub lines: Vec<String>,
+    /// Something the user should act on, or empty.
     pub notice: String,
 }
 

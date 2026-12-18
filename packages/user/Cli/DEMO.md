@@ -13,11 +13,11 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
   passkey. You come back to the terminal as that account. If this browser is
   already signed in to the network, the terminal enters as that account by
   itself.
-- A new account has 100 PSI waiting. In the wallet (press `1`, or click
+- A new account has 100 psi waiting. In the wallet (press `1`, or click
   its card): type `:accepttoken psi` Enter, then `2` (Waiting) and `a`
   (accept). Then `1` for the balances.
 - A transfer: `:send prod 1.25 psi hello` Enter. The line at the foot says
-  "Sent 1.2500 PSI to @prod: applied in block N".
+  "Sent 1.2500 psi to @prod: applied in block N".
 - **F1** (or Ctrl-G, or a click on `clpsi` in the bar): home; again: back to
   the app you came from. **Esc**: back one level; at an app's top, home.
 - Resources (`4`): your fuel, what the network charges now for network, CPU
@@ -34,7 +34,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 
 | What | By |
 |---|---|
-| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; PSI's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: 12 steps pass |
+| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; psi's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: 12 steps pass |
 | The page in a real browser without a chain: drawing (WebGL), keys, pointer, resize, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`: 5 steps pass |
 | The view file the web terminal ran is the file of the app's package on its site (SHA-256), for tokens, vserver, profiles, ipfs | `ui/e2e/terminal.mjs` (the hash the page computed of the bytes it started) |
 | The same five view files run in `clpsi`, from the sites of the same chain | `live/both-hosts.sh`: tokens, vserver, profiles, ipfs, www each "ok", with the same SHA-256 (tokens `59aabaa9728838e0…` in both) |
@@ -53,7 +53,7 @@ Does not, yet:
 
 - **What needs the user's confirmation is declined.** A transaction that
   crosses apps (Resources' "f Fill it now" is the wallet's transfer in the
-  resource app's transaction; a symbol bought from the wallet) is asked
+  resource app's transaction) is asked
   about in clpsi; the browser's host cannot ask yet (for any page), so the
   view shows its "not approved" sentence though nobody was asked. The
   automatic refill of fuel is not affected.

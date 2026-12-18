@@ -71,7 +71,9 @@ pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
     use psibase::services::token_types::{Precision, Quantity};
-    use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+    use psibase::services::tokens::{
+        self, Address, Proxies, Terms, TransferFlags, Wrapper as Tokens,
+    };
     use psibase::*;
 
     fn only_me() {
@@ -90,11 +92,11 @@ pub mod service {
         let token = tokens.createWith(
             Precision::new(0).unwrap(),
             Quantity::new(1_000_000),
-            tokens::TOKEN_ISSUER_SEES_ALL,
-            tokens::PROXY_TRANSFER | tokens::PROXY_SET_UP | tokens::PROXY_READ,
+            tokens::TokenSettings::ISSUER_SEES_ALL,
+            tokens::Proxies::TRANSFER | tokens::Proxies::SET_UP | tokens::Proxies::READ,
         );
         tokens.mint(token, Quantity::new(1_000), "".into());
-        tokens.setProxies(token, tokens::PROXY_TRANSFER);
+        tokens.setProxies(token, tokens::Proxies::TRANSFER);
         token
     }
 
@@ -139,8 +141,8 @@ pub mod service {
                 Quantity::new(1),
                 "".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ),
             1 => tokens.issuerEvent(
                 other,
@@ -151,14 +153,14 @@ pub mod service {
                 Vec::new(),
             ),
             2 => tokens.freeze(other, theirs, true),
-            3 => tokens.setProxies(other, tokens::PROXY_TRANSFER),
+            3 => tokens.setProxies(other, tokens::Proxies::TRANSFER),
             4 => tokens.cancel(other, 0),
             5 => tokens.sweep(other, vec![theirs], Vec::new(), Vec::new(), false),
             6 => tokens.baseSetOrder(other, theirs, true, None),
             7 => tokens.baseSetOffer(
                 other,
-                tokens::KIND_FIRST_FREE,
-                Some(tokens::TRUSTEE_WITHDRAWS),
+                tokens::Kind::FIRST_FREE,
+                Some(tokens::Terms::TRUSTEE_WITHDRAWS),
             ),
             8 => {
                 tokens.baseGetEscrow(other, theirs);
@@ -171,8 +173,8 @@ pub mod service {
                 Quantity::new(1),
                 "".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ),
             _ => abort_message("ti-hostile: no such attack"),
         }
@@ -188,8 +190,8 @@ pub mod service {
         amount: Quantity,
         memo: String,
         data: Vec<u8>,
-        flags: u8,
-        terms: u8,
+        flags: TransferFlags,
+        terms: Terms,
     ) -> bool {
         check(
             get_sender() == TOKENS,
@@ -214,8 +216,8 @@ pub mod service {
                 amount,
                 "taken".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ),
             7 => tokens.baseTransfer(
                 token_id,
@@ -224,8 +226,8 @@ pub mod service {
                 Quantity::new(amount.value / 2),
                 "half".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ),
             2 => tokens.freeze(token_id, from, true),
             // (Left to itself this goes on until the node's stack budget
@@ -241,8 +243,8 @@ pub mod service {
                 Quantity::new(1),
                 "again".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ),
             8 if mode.asked <= 2 => tokens.transfer(
                 token_id,
@@ -251,10 +253,10 @@ pub mod service {
                 Quantity::new(1),
                 "again".into(),
                 Vec::new(),
-                0,
-                0,
+                TransferFlags::NONE,
+                Terms::NONE,
             ),
-            4 => tokens.setProxies(token_id, 0),
+            4 => tokens.setProxies(token_id, Proxies::NONE),
             5 => return true,
             6 => abort_message("ti-hostile: refused"),
             kind @ 10..=19 => attempt(kind - 10, mode.other, mode.victim),

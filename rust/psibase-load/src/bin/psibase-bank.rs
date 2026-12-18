@@ -710,8 +710,8 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                             Quantity::from(args.fuel + hot),
                             "fuel".to_string().try_into().unwrap(),
                             Vec::new(),
-                            0,
-                            0,
+                            psibase::services::tokens::TransferFlags::NONE,
+                            psibase::services::tokens::Terms::NONE,
                         )
                     })
                     .collect();
@@ -735,8 +735,8 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         Quantity::from(args.balance),
                         "bank".to_string().try_into().unwrap(),
                         Vec::new(),
-                        0,
-                        0,
+                        psibase::services::tokens::TransferFlags::NONE,
+                        psibase::services::tokens::Terms::NONE,
                     ));
                 }
                 let mut steps: Vec<(&str, Vec<psibase::Action>, Vec<AnyPrivateKey>)> = Vec::new();
@@ -873,8 +873,8 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                 Quantity::from(1u64),
                 memo.try_into()?,
                 Vec::new(),
-                0,
-                0,
+                psibase::services::tokens::TransferFlags::NONE,
+                psibase::services::tokens::Terms::NONE,
             );
             let trx = psibase::Transaction {
                 tapos: head.read().unwrap().clone(),

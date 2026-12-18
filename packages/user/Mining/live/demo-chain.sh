@@ -49,8 +49,8 @@ POT_ACTION=""
 [ -n "${POT:-}" ] && POT_ACTION=",{\"sender\":\"mining\",\"service\":\"mining\",\"method\":\"setPot\",\"data\":{\"token\":$TOKEN,\"pot\":$POT}}"
 P push - > "$DIR/mining-start.log" 2>&1 <<JSON || { echo "paying the miner's pot failed; see $DIR/mining-start.log" >&2; exit 1; }
 [{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":$TOKEN,
-   "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},
-   "to":{"trustee":"mining","beneficiary":"mining","kind":0,"tag":""},
+   "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},
+   "to":{"trustee":"mining","beneficiary":"mining","kind":0,"tag":"0"},
    "amount":{"value":${FUND:-100000000}},"memo":"mining pot","data":"","flags":0,"terms":0}}$POT_ACTION]
 JSON
 echo "token:  #$TOKEN is the network's token; a window pays ${POT:-3000000} of its smallest units"

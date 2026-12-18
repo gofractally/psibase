@@ -677,8 +677,8 @@ pub mod service {
             row.amount.into(),
             Memo::new("mining".into()).unwrap(),
             Vec::new(),
-            0,
-            0,
+            psibase::services::tokens::TransferFlags::NONE,
+            psibase::services::tokens::Terms::NONE,
         );
         // The record of the row, now that it is gone.
         Wrapper::emit()

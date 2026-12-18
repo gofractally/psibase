@@ -19,22 +19,22 @@ fn market(margin: bool) -> Market {
         // answers for transfers. USD: one whose issuer gave everything up.
         base: Token {
             id: 2,
-            symbol: "BTC".to_string(),
+            label: "BTC".to_string(),
             precision: 8,
             issuer: "btc-issuer".to_string(),
             say: logic::issuer_say("BTC", "btc-issuer", 16, 1, 3),
-            terms_url: logic::terms_url("btc-issuer", "btc", 2),
+            terms_url: logic::terms_url("btc-issuer", 2),
             proxied: true,
             ..Default::default()
         },
         quote: Token {
             id: 3,
-            symbol: "USD".to_string(),
+            label: "USD".to_string(),
             precision: 4,
             issuer: "usd-issuer".to_string(),
             firm: true,
             say: logic::issuer_say("USD", "usd-issuer", 7, 0, 0),
-            terms_url: logic::terms_url("usd-issuer", "usd", 3),
+            terms_url: logic::terms_url("usd-issuer", 3),
             ..Default::default()
         },
         base_lot: 10_000, // 0.0001 BTC
@@ -530,7 +530,7 @@ fn cases() -> Value {
         mark: mark.to_string(),
         ..m.clone()
     };
-    let list = |name: &str, markets: Vec<Market>| json!({ "name": name, "markets": markets.iter().map(record).collect::<Vec<_>>(), "says": markets.iter().flat_map(|m| texts(&[&m.base.symbol, &m.quote.symbol, &m.mark])).collect::<Vec<_>>() });
+    let list = |name: &str, markets: Vec<Market>| json!({ "name": name, "markets": markets.iter().map(record).collect::<Vec<_>>(), "says": markets.iter().flat_map(|m| texts(&[&m.base.label, &m.quote.label, &m.mark])).collect::<Vec<_>>() });
     let lists = vec![
         list(
             "no grant: as the node listed them, nothing marked",
@@ -805,7 +805,7 @@ fn every_divergence_of_the_two_views_has_one_answer() {
             0,
             &Token {
                 id: 3,
-                symbol: "USD".to_string(),
+                label: "USD".to_string(),
                 precision: 4,
                 ..Default::default()
             }

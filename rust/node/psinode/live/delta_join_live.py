@@ -207,7 +207,7 @@ class Live:
         wait('the chain is booted', lambda: a.head()[0] >= 3)
         # alice has a token to move, and bob takes it
         import psinode
-        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
+        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": "0"}
         self.transfer = lambda: psinode.Action('alice', 'tokens', 'transfer', {
             "token_id": 1, "from": own('alice'), "to": own('bob'), "amount": {"value": 1}, "memo": "", "data": "", "flags": 0, "terms": 0})
         actions = [psinode.Action(sender, 'tokens', method, data) for sender, method, data in [

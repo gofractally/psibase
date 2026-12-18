@@ -111,27 +111,6 @@ interface producers {
     graphql: func(query: string) -> result<string, error>;
 }
 
-interface symbol {
-    use host:types/types.{error};
-
-
-    /// Creates a new symbol. An NFT representing ownership of this symbol will be credited to the creator account.
-    ///
-    /// Parameters:
-    /// * `symbol` - The symbol to create
-    /// * `recipient` - The recipient account to receive the ownership NFT
-    create: func(symbol: string, recipient: string) -> result<_, error>;
-
-    /// Start selling symbols of a certain length
-    sell-length: func(length: u8, initial-price: u64, target: u32, floor-price: u64) -> result<_, error>;
-
-    /// Delete symbol length, preventing further sales.
-    ///
-    /// Parameters:
-    /// * `length` - Length of symbol to stop selling
-    del-length: func(length: u8) -> result<_, error>;
-}
-
 interface virtual-server {
     use host:types/types.{error};
     use virtual-server:plugin/types.{
@@ -226,7 +205,6 @@ world imports {
     import branding;
     import packaging;
     import settings;
-    import symbol;
     import virtual-server;
     import staged;
     import sites;

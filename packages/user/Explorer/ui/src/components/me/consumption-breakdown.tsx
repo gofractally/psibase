@@ -15,7 +15,7 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 interface Props {
     events: ConsumptionEvent[] | undefined;
-    symbol: string;
+    tokenLabel: string;
     precision: number;
     isPending?: boolean;
     isError?: boolean;
@@ -74,7 +74,7 @@ const formatCost = (value: number, precision: number) => {
  */
 export const ConsumptionBreakdown = ({
     events,
-    symbol,
+    tokenLabel,
     precision,
     isPending,
     isError,
@@ -176,7 +176,7 @@ export const ConsumptionBreakdown = ({
                                             Math.abs(t.cost),
                                             precision,
                                         )}{" "}
-                                        {symbol}
+                                        {tokenLabel}
                                     </span>
                                 </span>
                                 <span className="opacity-70">
@@ -216,7 +216,7 @@ export const ConsumptionBreakdown = ({
                         {formatNumber(events.length)} events
                     </span>
                     <span className="font-mono tabular-nums">
-                        total {formatCost(totals.spend, precision)} {symbol}
+                        total {formatCost(totals.spend, precision)} {tokenLabel}
                     </span>
                 </div>
             </div>

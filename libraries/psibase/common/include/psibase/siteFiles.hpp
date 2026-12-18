@@ -68,6 +68,11 @@ namespace psibase::site_files
    // The text of a handle (cidToString).  Bytes that are no content id are
    // written in hex, so that the text still tells two of them apart.
    std::string handleToString(const Handle& handle);
+   // The handle a text is, read strictly: `b` and 58 base32 characters in
+   // lower case that are a content id's 36 bytes (cidOf), written the one
+   // way handleToString writes them.  Any other text (hex, capitals, another
+   // length, another codec or hash, bits left over) is none.
+   std::optional<Handle> handleFromString(std::string_view text) noexcept;
 
    // A node of a file's tree: depth 1 links chunks, a deeper one links
    // nodes of the depth below.

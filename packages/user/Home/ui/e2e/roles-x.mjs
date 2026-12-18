@@ -18,7 +18,7 @@
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, AuthMulti and Profiles installed, never somebody's demo):
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
-//   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 10000 = 1 PSI: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
+//   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   ROLES_WALLET_APP=<an account whose site is a page that loads /common/common-lib.js and whose
 //   /client/client-plugin.wasm is the Bitcoin app's client plugin (apps/bitcoin/client-plugin); pre-added in the store
 //   (appstore `setPreAdded`) so that the dock frames it. Nothing of the Bitcoin app's service is needed, or called.>
@@ -60,9 +60,9 @@ const ACCOUNTS_MADE = 1;
     const found = /"retval":\s*\{\s*"value":\s*"?(\d+)"?/.exec(trace)?.[1];
     const has = found === undefined ? NaN : Number(found);
     const wants = ACCOUNTS_MADE * Number(FUEL_EACH);
-    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " PSI"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} PSI of fuel each`);
+    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " psi"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} psi of fuel each`);
     if (!(has >= wants)) {
-        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} PSI this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
+        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} psi this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
         process.exit(2);
     }
 }

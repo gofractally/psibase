@@ -47,8 +47,8 @@ test('the list of markets is in the plugin\'s order with its marks, and the line
 });
 
 test('a link the plugin answered is a link only where it is an address of a site, and says where it leads', () => {
-  assert.match(linkHtml('BTC\'s terms', 'https://btc-issuer.example/token/btc/terms'), /<a class="terms-link" href="https:\/\/btc-issuer\.example\/token\/btc\/terms" target="_blank" rel="noopener">BTC&#39;s terms ↗<\/a> <small class="link-address">https:\/\/btc-issuer\.example\/token\/btc\/terms<\/small>/);
-  assert.ok(!/<a /.test(linkHtml('Terms', 'btc-issuer /token/btc/terms')));
+  assert.match(linkHtml('BTC\'s terms', 'https://btc-issuer.example/token/2/terms'), /<a class="terms-link" href="https:\/\/btc-issuer\.example\/token\/2\/terms" target="_blank" rel="noopener">BTC&#39;s terms ↗<\/a> <small class="link-address">https:\/\/btc-issuer\.example\/token\/2\/terms<\/small>/);
+  assert.ok(!/<a /.test(linkHtml('Terms', 'btc-issuer /token/2/terms')));
   assert.ok(!/<a /.test(linkHtml('Terms', 'javascript:alert(1)')));
   assert.equal(linkHtml('Terms', ''), '');
 });
