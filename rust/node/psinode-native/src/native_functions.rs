@@ -992,6 +992,16 @@ impl NativeFunctions {
 /// `getSequence`: the largest count of a block under one root (24 bits).
 pub const MAX_SEQUENCE_COUNT: u32 = (1 << 24) - 1;
 
+/// `getSequence`: how many numbers one execution may take (a transaction,
+/// a trial run of one, an index request): its share. The count of a block
+/// is everybody's, and a call costs its caller a host call: without a
+/// share one transaction took every number of its block in a sixth of a
+/// second, and every later transaction of that block failed
+/// (gofractally/psibase#2655). The call past the share fails the caller's
+/// own execution. To use up a block's 2^24 numbers now takes
+/// 2^24 / 1024 = 16,384 executions in that block.
+pub const SEQUENCE_SHARE: u32 = 1024;
+
 /// `getSequence`: a block's time in whole seconds (rounded down), the
 /// high half of the numbers made in it.
 pub fn sequence_seconds(time: psibase::BlockTime) -> u32 {
@@ -2459,6 +2469,12 @@ impl Host for NativeFunctions {
             Cause::Refused,
             "getSequence can only be called by a transaction",
         )?;
+        let taken = tc.sequence_taken.get();
+        check_as(
+            taken < SEQUENCE_SHARE,
+            Cause::Refused,
+            "getSequence: this transaction has no more sequence numbers",
+        )?;
         let bc = &tc.block_context;
         let (seconds, root) = match bc.sequence_root.get() {
             Some(index) => index,
@@ -2471,6 +2487,7 @@ impl Host for NativeFunctions {
             "getSequence: the block has no more sequence numbers",
         )?;
         bc.sequence_count.set(count + 1);
+        tc.sequence_taken.set(taken + 1);
         Ok((u64::from(seconds) << 32) | (u64::from(root) << 24) | u64::from(count))
     }
 
