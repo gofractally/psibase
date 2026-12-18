@@ -398,18 +398,15 @@ fn a_wallet_the_node_refused_fails_its_lists_with_the_nodes_word_and_is_answered
     assert_eq!(said["errors"], serde_json::Value::Null);
 }
 
-/// The fault this catches: `live` answered to somebody else than the
-/// wallet's own view (another app's plugin would then read the person's
-/// balances with no grant and no question). Two things hold it, the
-/// method's class (`callers::CALLERS`) and the method's own check: this
-/// fails when both are gone; the class alone made wider fails
-/// `tests/callers.rs`.
+/// The fault this catches: a live query opened by a view of another app,
+/// or by the wallet's own plugin (what another app's PLUGIN is answered,
+/// field by field, is `tests/live_apps.rs`'s to hold).
 #[test]
-fn only_the_wallets_own_view_opens_a_live_query() {
+fn no_view_of_another_app_opens_a_live_query() {
     let subscription = start();
     answer(subscription, 40);
     let wallet = Prepared::new(WALLET);
-    for (from, origin) in [("shop", "shop"), ("shop/view", "shop"), ("shop", "tokens")] {
+    for (from, origin) in [("shop/view", "shop"), ("shop/view", "tokens"), ("tokens", "tokens")] {
         let request = open_as(9, from, origin, wallet.request("{}"));
         assert!(
             items(request).is_empty(),

@@ -21,6 +21,47 @@ use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 /// What a live query selects from: the schema the plugin publishes.
 pub mod live_schema;
 
+/// ONE ADDRESS THE ASKING APP HOLDS FOR THE SIGNED-IN PERSON (a live
+/// query's `heldBy`): a row of the token whose trustee is the app that
+/// asks and whose beneficiary is the person.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
+pub struct HeldByRow {
+    /// The token's number.
+    pub token_id: u32,
+    /// The address's kind: the app's own number for this holding (16 and up).
+    pub kind: u8,
+    /// The address's tag; 0 for none.
+    pub tag: u64,
+    /// What is held there, as the token writes amounts. "0" (with the
+    /// token's places) for a row that is kept while it holds nothing.
+    pub amount: String,
+    /// The row's terms, as the service's bits (who may withdraw, who may
+    /// deposit, kept at zero, all or nothing).
+    pub terms: u8,
+    /// The token's issuer has frozen the row.
+    pub frozen: bool,
+    /// The number (the service's `Seq`) of the last transfer that changed
+    /// the row, as far as this plugin was told since it started; null: no
+    /// transfer has changed it since then (the row is as it was read).
+    pub changed: Option<u64>,
+}
+
+/// What the asking app holds for the signed-in person in the tokens it
+/// named (a live query's `heldBy`).
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
+pub struct HeldBy {
+    /// The rows, in the order of the tokens asked, each token's by kind
+    /// and tag: every row that EXISTS, one that holds nothing included
+    /// (it is kept at zero); a row that was removed is not among them.
+    pub rows: Vec<HeldByRow>,
+    /// A token asked for has more rows than were read (100 of each).
+    pub more: bool,
+}
+
 /// The service's name where it is the network's own.
 pub const SERVICE: &str = "tokens";
 

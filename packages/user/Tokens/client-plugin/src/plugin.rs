@@ -1417,6 +1417,57 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
 /// row of this user and that app, allowed). Without it: the failure
 /// `not-granted`, whether the user was never asked or said no. Nobody is
 /// asked here: the app asks with `request_read`.
+/// WHAT THE ASKING APP HOLDS FOR THE SIGNED-IN USER in one token: the rows
+/// whose TRUSTEE is the app that asks, and whether there are more than
+/// were read. The same rows `held_by_app` answers (its rule: an app is
+/// told what its own account is a party of, without a grant), each as the
+/// row it is: one that holds nothing is there while the service keeps it,
+/// and is gone once it is removed.
+///
+/// WHOSE rows: the sender's, by the broker's stamp. There is no argument
+/// for it.
+pub(crate) async fn held_by(token: u32) -> Result<(Vec<api::HeldByRow>, bool)> {
+    let app = own_data_app()?;
+    signed_in()?;
+    let (user, me) = (host::user(), state::me()?);
+    // The service's list of what is held for the user, within one token
+    // and ONE TRUSTEE, the asking app: read by that key, it has no row of
+    // anybody else's.
+    let query = logic::mine_within_query(&user, token, &app, psibase_client_plugin::page::MAX_PAGE, "")?;
+    let answer = match host::read(query.clone()).await {
+        Ok(read) => String::from_utf8(read.body)
+            .map_err(|_| Error::new("the wallet's answer is not text"))?,
+        Err(_) => host::query(query).await?,
+    };
+    let (view, _) = logic::list_page_from_json(&answer, me)?;
+    let trustee = logic::account_value(&app)?;
+    let precision = view.tokens.get(&token).map_or(0, |info| info.precision);
+    let rows = view
+        .rows
+        .iter()
+        // Held to the rule whatever the answer holds: the asking app is
+        // the trustee, the user the beneficiary, of the token it named.
+        // (A transfer that waits is no holding: as in `held_by_app`.)
+        .filter(|((id, addr), _)| {
+            *id == token
+                && addr.trustee == trustee
+                && addr.beneficiary == me
+                && !addr.is_own()
+                && !addr.is_pending()
+        })
+        .map(|((_, addr), row)| api::HeldByRow {
+            token_id: token,
+            kind: addr.kind,
+            tag: addr.tag,
+            amount: tokens_core::decimal::format(row.amount, precision),
+            terms: row.terms,
+            frozen: row.orders & tokens_core::orders::FROZEN != 0,
+            changed: crate::live::last_change(token, addr),
+        })
+        .collect();
+    Ok((rows, logic::held_through(&view, List::Mine).is_some()))
+}
+
 async fn readers_app() -> Result<String> {
     let app = calling_app()?;
     signed_in()?;
@@ -2178,7 +2229,9 @@ impl ApiHandler for Tokens {
     }
 
     async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
-        own_view_only()?;
+        // (Held to its class by the dispatcher already: the wallet's own
+        // view, or another app's plugin. Each field has its own rule.)
+        callers::held_to(Caller::Live, "live")?;
         crate::live::serve(query).await
     }
 

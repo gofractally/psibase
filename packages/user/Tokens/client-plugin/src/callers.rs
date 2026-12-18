@@ -58,11 +58,21 @@ pub enum Caller {
     /// balances among them) is NOT this: it is `OtherApp`, under the
     /// person's grant.
     OwnData,
+    /// WHO MAY OPEN A LIVE QUERY (`live`): the wallet's own view
+    /// ([`Caller::OwnView`]), or another app's plugin (the sender is a
+    /// plugin, not this app's: as [`Caller::OwnData`]). No view of another
+    /// app, not the broker, not the wallet's own plugin. This lets a
+    /// query be OPENED and nothing more: what each field of the schema
+    /// answers, and to whom, is that field's own rule (`live::Root`),
+    /// which is the rule of the call the field is (the own view's reads
+    /// to the own view alone; an app's own rows by the broker's stamp;
+    /// the person's balances under the person's grant).
+    Live,
     /// Anybody the broker carries a message from: the answer is public.
     Anyone,
 }
 
-use Caller::{Anyone, Host, OtherApp, OwnData, OwnView};
+use Caller::{Anyone, Host, Live, OtherApp, OwnData, OwnView};
 
 /// Every method of the interface (`tokens_client_api::api`), in its
 /// order, with who it answers.
@@ -80,8 +90,9 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("token_stats", Anyone),
     ("find_token", Anyone),
     ("pql", OwnView),
-    // A live query: the wallet's own view's, and nobody else's.
-    ("live", OwnView),
+    // A live query: opened by the wallet's own view or by another app's
+    // plugin; each field then answers by its own rule (`live::Root`).
+    ("live", Live),
     ("issued_tokens", OwnView),
     ("acceptance_state", OwnView),
     ("history", OwnView),
@@ -218,6 +229,9 @@ pub fn is(class: Caller, sender: &str, origin: &str, service: &str) -> bool {
                 && origin == sender
         }
         OwnData => sender != service && sender != envelope::HOST && envelope::valid_app(sender),
+        Live => {
+            is(OwnView, sender, origin, service) || is(OwnData, sender, origin, service)
+        }
         Anyone => true,
     }
 }
@@ -253,6 +267,9 @@ pub fn refusal(
         ),
         OwnData => format!(
             "the wallet's `{method}` tells an app's plugin what that app's own account holds: it is for another app's plugin to ask"
+        ),
+        Live => format!(
+            "the wallet's `{method}` is opened by the wallet's own view, or by another app's plugin"
         ),
         Anyone => unreachable!("anyone is answered"),
     })

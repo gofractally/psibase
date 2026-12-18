@@ -2109,13 +2109,14 @@ await step("4L.3", "the wallet's client plugin cannot be had (the node does not 
         const said = (await failed.innerText()).replace(/\s+/g, " ");
         if (!said.includes("Your wallet could not be loaded.")) throw new Error(`the page says: ${said}`);
         if (!/client plugin|503/.test(said)) throw new Error(`the page does not say why: ${said}`);
-        if (await main(page).locator('[data-testid="your-tokens"]').count()) throw new Error("a wallet is shown beside the failure");
+        // (A page of the wallet is drawn only once there is a wallet: the place they are all drawn in.)
+        if (await main(page).locator('[data-testid="page"]').count()) throw new Error("a wallet is shown beside the failure");
         const shot = await snap(a, "wallet-failed");
         // The node gives the file again: the person presses, and the wallet is there.
         refuse = false;
         await failed.getByRole("button", { name: "Try again" }).click();
         await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
-        await main(page).locator('[data-testid="your-tokens"]').first().waitFor({ timeout: T });
+        await main(page).locator('[data-testid="page"]').waitFor({ timeout: T });
         await failed.waitFor({ state: "detached", timeout: T });
         if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
         return `"${said.slice(0, 160)}"; then the wallet, live, after Try again (the file was asked for ${asked.length} time(s)); ${shot}`;

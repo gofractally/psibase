@@ -60,7 +60,8 @@ type Read = {
  * yet then, and the liveness says why.
  */
 export const walletOfAnswer = (user: string, data: WalletData, block: number, failed?: string): Read => {
-    const state = data.liveness.state;
+    // (Null only where the field failed: the wallet is then not known to be current.)
+    const state = data.liveness?.state ?? "ended";
     const { balances, waiting, heldForMe, mentioned } = data;
     if (!balances || !waiting || !heldForMe || !mentioned)
         return failed === undefined ? { state, wallet: null } : { state, wallet: null, failed };

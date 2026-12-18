@@ -25,9 +25,21 @@
 //! the user ([`announce_moves`]), and a page after a cursor never: what
 //! is older than an entry does not change.
 //!
-//! WHO MAY OPEN ONE. The wallet's own view and nobody else: `live` is of
-//! the class `OwnView` (`callers::CALLERS`), held before the query is
-//! read. Another app's plugin has no live query here.
+//! WHO MAY OPEN ONE, AND WHAT EACH IS ANSWERED. The wallet's own view, or
+//! another app's plugin (`callers::Caller::Live`, held before the query is
+//! read). Every field then has ONE rule, which is the rule of the call the
+//! field is made of; a field asked by somebody it is not for FAILS (it is
+//! null and its reason is among the answer's errors), and nobody is ever
+//! asked anything because of a query:
+//! - the wallet's own view: every field but `heldBy`, `userBalances` and
+//!   `acceptances`;
+//! - another app's plugin: `heldBy` (the rows whose trustee is THAT app,
+//!   by the broker's stamp, never an argument: no grant, as `held_by_app`);
+//!   `userBalances` and `acceptances` (the person's own balances and
+//!   accepted tokens: only for its own page and with the person's read
+//!   grant, as `balance_of_user` and `acceptances`; without it the field
+//!   fails `not-granted`); `tokens` (what is public, for a signed-in user).
+//!   Every other field fails for it: [`NOT_YOURS`].
 //!
 //! BEFORE THE FIRST ANSWER of the wallet's own subscription a field of the
 //! user's lists is null and `liveness.state` says `starting`: a view is
@@ -37,6 +49,7 @@
 
 use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
+use crate::callers;
 use crate::plugin::Tokens;
 use crate::state;
 use psibase_client_plugin::live::Live;
@@ -90,6 +103,56 @@ fn moves() -> u64 {
 /// for one answer only.
 const NOT_HELD: u64 = u64::MAX;
 
+/// A field of the wallet's own view, asked by another app's plugin.
+pub const NOT_YOURS: &str = "this is for the wallet's own view";
+/// A field for another app's plugin, asked by the wallet's own view.
+pub const FOR_AN_APP: &str =
+    "this is for another app's plugin: the wallet's own view reads its own lists";
+/// Nobody is signed in.
+pub const NOT_SIGNED_IN: &str = "not-signed-in";
+
+thread_local! {
+    /// The number of the last transfer that changed each address, as the
+    /// service's events said it since this plugin started.
+    static LAST: RefCell<BTreeMap<(u32, tokens_core::ledger::Addr), u64>> = RefCell::default();
+}
+
+/// Notes, from a block's events, the number of each transfer at the two
+/// addresses it moved funds between.
+pub fn note_transfers(events: &[tokens_core::events::Event]) {
+    let _ = LAST.try_with(|last| {
+        let mut last = last.borrow_mut();
+        for event in events {
+            if let tokens_core::events::Event::Transferred {
+                token,
+                seq,
+                from,
+                to,
+                ..
+            } = event
+            {
+                last.insert((*token, *from), *seq);
+                last.insert((*token, *to), *seq);
+            }
+        }
+    });
+}
+
+/// The number of the last transfer that changed the row at `addr`, if an
+/// event said one since the plugin started.
+pub fn last_change(token: u32, addr: &tokens_core::ledger::Addr) -> Option<u64> {
+    LAST.with(|last| last.borrow().get(&(token, *addr)).copied())
+}
+
+/// Who opened the query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// The wallet's own view.
+    Own,
+    /// Another app's plugin.
+    App,
+}
+
 /// An address as a query names one.
 type Address = (String, String, u8, u64);
 
@@ -133,6 +196,12 @@ pub enum Need {
         address: Address,
         first: u32,
     },
+    /// What the ASKING app holds for the user in one token.
+    HeldBy(u32),
+    /// The user's own balance of one token, under the read grant.
+    UserBalance(u32),
+    /// The tokens the user accepted or rejected, under the read grant.
+    Acceptances(u32),
 }
 
 impl Need {
@@ -285,6 +354,11 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
         } => kept(numbered(
             wallet.history(*token, page(*first, *after)).await?,
         )?),
+        Need::HeldBy(token) => kept(crate::plugin::held_by(*token).await?),
+        Need::UserBalance(token) => kept(wallet.balance_of_user(*token).await?),
+        Need::Acceptances(first) => {
+            kept(connection(wallet.acceptances(Page::first(*first)).await?))
+        }
         Need::AddressHistory {
             token,
             address: a,
@@ -299,16 +373,41 @@ async fn read(need: &Need) -> Result<Option<Rc<dyn Any>>> {
 
 /// What one run of a query is answered from.
 pub struct Root<'a> {
+    asker: Asker,
     held: &'a Held,
     /// What this run selected and is not held.
     needs: RefCell<Vec<Need>>,
 }
 
 impl<'a> Root<'a> {
-    pub fn new(held: &'a Held) -> Root<'a> {
+    pub fn new(asker: Asker, held: &'a Held) -> Root<'a> {
         Root {
+            asker,
             held,
             needs: RefCell::default(),
+        }
+    }
+
+    /// A token's public details, as held or as read.
+    fn token_of(&self, id: u32) -> std::result::Result<Option<api::TokenInfo>, String> {
+        self.get::<Option<api::TokenInfo>>(Need::Token(id))
+            .map(Option::flatten)
+    }
+
+    /// A field of the wallet's own view: nobody else's.
+    fn own(&self) -> std::result::Result<(), String> {
+        match self.asker {
+            Asker::Own => Ok(()),
+            Asker::App => Err(NOT_YOURS.to_string()),
+        }
+    }
+
+    /// A field for another app's plugin. (What it is then told is the
+    /// read's own rule, by the broker's stamps.)
+    fn app(&self) -> std::result::Result<(), String> {
+        match self.asker {
+            Asker::App => Ok(()),
+            Asker::Own => Err(FOR_AN_APP.to_string()),
         }
     }
 
@@ -335,23 +434,25 @@ fn size(first: u32) -> u32 {
 
 // THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
 // description for whoever reads this plugin's query schema. Notes on how
-// it is answered are `//`. EVERY FIELD is for the wallet's own view, which
-// alone may open a live query here.
+// it is answered are `//`. A FIELD IS FOR THE WALLET'S OWN VIEW unless its
+// description says "for another app's plugin".
 #[psio::graphql_object(name = "Query")]
 impl Root<'_> {
     /// The account this answer is of: who is signed in at the wallet where
     /// the plugin runs; empty for nobody. A view that shows one account
     /// selects it with what it shows, and shows nothing of an answer that
     /// names another.
-    fn user(&self) -> String {
-        host::user()
+    fn user(&self) -> std::result::Result<String, String> {
+        self.own()?;
+        Ok(host::user())
     }
 
     /// Whether what the wallet shows is being kept current. Select `state`,
     /// `label` and `title`: the other members say when the node was last
     /// heard from and differ with every answer.
-    fn liveness(&self) -> api::Liveness {
-        state::liveness()
+    fn liveness(&self) -> std::result::Result<api::Liveness, String> {
+        self.own()?;
+        Ok(state::liveness())
     }
 
     /// The user's balances: the first `first` (at most 100) of the tokens
@@ -362,6 +463,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::BalanceLine>>, String> {
+        self.own()?;
         self.get(Need::Balances(size(first)))
     }
 
@@ -372,6 +474,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::PendingTransfer>>, String> {
+        self.own()?;
         self.get(Need::Waiting(size(first)))
     }
 
@@ -382,6 +485,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::Held>>, String> {
+        self.own()?;
         self.get(Need::HeldForMe(size(first)))
     }
 
@@ -389,6 +493,7 @@ impl Root<'_> {
     /// `heldForMe` names: a row of those lists says its token's number,
     /// and this says what each is. Null and failing as `balances`.
     fn mentioned(&self) -> std::result::Result<Option<Vec<api::TokenInfo>>, String> {
+        self.own()?;
         self.get(Need::Mentioned)
     }
 
@@ -399,6 +504,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::TokenFigures>>, String> {
+        self.own()?;
         self.get(Need::Figures(size(first)))
     }
 
@@ -407,17 +513,19 @@ impl Root<'_> {
     /// lists are read (0: the first page). Null as `balances`; it fails
     /// in the plugin's words where there is no such token.
     fn groups(&self, token: u32, rows: u32) -> std::result::Result<Option<api::Groups>, String> {
+        self.own()?;
         self.get(Need::Groups { token, rows })
     }
 
     /// A token's public details, by its number; null: there is no such
     /// token.
     fn token(&self, id: u32) -> std::result::Result<Option<api::TokenInfo>, String> {
-        self.get::<Option<api::TokenInfo>>(Need::Token(id))
-            .map(Option::flatten)
+        self.own()?;
+        self.token_of(id)
     }
 
-    /// The public details of several tokens in one answer: one entry for
+    /// FOR THE WALLET'S OWN VIEW AND FOR ANOTHER APP'S PLUGIN (for a
+    /// signed-in user). The public details of several tokens in one answer: one entry for
     /// each number, in the order given; a number that is no token's is
     /// null at its place. At most 100; more is this field's failure, not a
     /// shorter answer.
@@ -425,13 +533,17 @@ impl Root<'_> {
         if ids.len() > MAX_TOKENS {
             return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
         }
-        ids.into_iter().map(|id| self.token(id)).collect()
+        if self.asker == Asker::App && host::user().is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        ids.into_iter().map(|id| self.token_of(id)).collect()
     }
 
     /// The token a person named, by its number ("3", "#3") or by what it
     /// is called ("psi", "alice.gold"); null: there is none. It fails in
     /// the plugin's words where the text can name no token.
     fn find_token(&self, name: String) -> std::result::Result<Option<api::TokenInfo>, String> {
+        self.own()?;
         self.get::<Option<api::TokenInfo>>(Need::FindToken(name))
             .map(Option::flatten)
     }
@@ -439,6 +551,7 @@ impl Root<'_> {
     /// A token's public totals (transfers, volume, holders); null: there
     /// is no such token, or it has none yet.
     fn token_stats(&self, id: u32) -> std::result::Result<Option<api::TokenStats>, String> {
+        self.own()?;
         self.get::<Option<api::TokenStats>>(Need::TokenStats(id))
             .map(Option::flatten)
     }
@@ -449,6 +562,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::TokenInfo>>, String> {
+        self.own()?;
         self.get(Need::IssuedTokens(size(first)))
     }
 
@@ -456,6 +570,7 @@ impl Root<'_> {
     /// the issuer recorded for it, and the token itself. It fails in the
     /// plugin's words where there is no such token or nobody is signed in.
     fn acceptance(&self, token: u32) -> std::result::Result<Option<api::Acceptance>, String> {
+        self.own()?;
         self.get(Need::Acceptance(token))
     }
 
@@ -470,6 +585,7 @@ impl Root<'_> {
         kind: u8,
         tag: u64,
     ) -> std::result::Result<Option<api::AddressState>, String> {
+        self.own()?;
         self.get(Need::AddressAt {
             token,
             address: (trustee, beneficiary, kind, tag),
@@ -485,6 +601,7 @@ impl Root<'_> {
         custodian: String,
         kind: u8,
     ) -> std::result::Result<Option<api::CustodyTerms>, String> {
+        self.own()?;
         self.get(Need::Custody {
             token,
             custodian,
@@ -498,6 +615,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::StandingPermission>>, String> {
+        self.own()?;
         self.get(Need::Permissions(size(first)))
     }
 
@@ -507,6 +625,7 @@ impl Root<'_> {
         &self,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::BalanceReader>>, String> {
+        self.own()?;
         self.get(Need::Readers(size(first)))
     }
 
@@ -524,6 +643,7 @@ impl Root<'_> {
         first: u32,
         after: Option<u64>,
     ) -> std::result::Result<Option<Connection<api::Activity, u64>>, String> {
+        self.own()?;
         self.get(Need::History {
             token,
             first: size(first),
@@ -543,18 +663,92 @@ impl Root<'_> {
         tag: u64,
         first: u32,
     ) -> std::result::Result<Option<Connection<api::Activity, u64>>, String> {
+        self.own()?;
         self.get(Need::AddressHistory {
             token,
             address: (trustee, beneficiary, kind, tag),
             first: size(first),
         })
     }
+
+    /// FOR ANOTHER APP'S PLUGIN: what the ASKING app holds for the
+    /// signed-in person in these tokens (at most 100): the rows whose
+    /// trustee is the app that asks, each with its kind, tag, amount,
+    /// terms, whether it is frozen, and the number of the last transfer
+    /// that changed it (as far as the plugin was told). Whose rows is the
+    /// broker's word for who asks, never an argument; no grant is needed,
+    /// since they are the app's own account's rows. Answered again when a
+    /// row is opened (also one that holds nothing and is kept), changed
+    /// or removed. It fails with `not-signed-in` if nobody is signed in,
+    /// and for the wallet's own view.
+    fn held_by(&self, tokens: Vec<u32>) -> std::result::Result<Option<api::HeldBy>, String> {
+        self.app()?;
+        if host::user().is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        let mut all = api::HeldBy::default();
+        let mut missing = false;
+        for token in tokens {
+            match self.get::<(Vec<api::HeldByRow>, bool)>(Need::HeldBy(token))? {
+                Some((rows, more)) => {
+                    all.rows.extend(rows);
+                    all.more |= more;
+                }
+                None => missing = true,
+            }
+        }
+        Ok((!missing).then_some(all))
+    }
+
+    /// FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
+    /// person's own balance of each of these tokens (at most 100), in the
+    /// order given; a number that is no token's is null at its place.
+    /// Only for the asking app's own page, and only once the person let
+    /// that app read their balances: without the grant the field fails
+    /// with `not-granted` (the app asks with `request_read`; a query asks
+    /// the person nothing). It fails for the wallet's own view.
+    fn user_balances(
+        &self,
+        tokens: Vec<u32>,
+    ) -> std::result::Result<Option<Vec<Option<api::OneBalance>>>, String> {
+        self.app()?;
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        let mut all = Vec::with_capacity(tokens.len());
+        let mut missing = false;
+        for token in tokens {
+            match self.get::<api::OneBalance>(Need::UserBalance(token)) {
+                Ok(Some(balance)) => all.push(Some(balance)),
+                Ok(None) => missing = true,
+                // (No such token: null at its place. Anything else, the
+                // missing grant above all, is the field's failure.)
+                Err(why) if why.starts_with("There is no token") => all.push(None),
+                Err(why) => return Err(why),
+            }
+        }
+        Ok((!missing).then_some(all))
+    }
+
+    /// FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the tokens
+    /// the person accepted or rejected, the first `first` (at most 100).
+    /// Who may select it, and how it fails, is as for `userBalances`.
+    fn acceptances(
+        &self,
+        first: u32,
+    ) -> std::result::Result<Option<Connection<api::AcceptanceOf>>, String> {
+        self.app()?;
+        self.get(Need::Acceptances(size(first)))
+    }
 }
 
 /// One answer of a live query: the query run over the reads it selects,
 /// each made when it was first selected and again when something was said
 /// to have changed since.
-pub async fn evaluate(query: &[u8], held: &mut Held) -> Result<Live> {
+pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Live> {
     // What was read before the last change is read again if this run
     // selects it; a read that failed is tried again with every run.
     held.0
@@ -563,7 +757,7 @@ pub async fn evaluate(query: &[u8], held: &mut Held) -> Result<Live> {
     // a fixed set of them, so the second round has them all.)
     for _ in 0..3 {
         let (answer, needs) = {
-            let root = Root::new(held);
+            let root = Root::new(asker, held);
             let answer =
                 psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
             (answer, root.needs.take())
@@ -605,13 +799,19 @@ pub async fn evaluate(query: &[u8], held: &mut Held) -> Result<Live> {
 /// answer was FIRST given: an answer that is the same as the one before
 /// is the same item, and is not sent again because blocks went by.
 pub async fn serve(query: Vec<u8>) -> Result<Live> {
+    // Who asks, by the broker's stamps on the request this task serves.
+    let asker = if callers::own_view() {
+        Asker::Own
+    } else {
+        Asker::App
+    };
     let changed = CHANGED.with(Signal::clone);
     let held = RefCell::new(Held::default());
     let last: RefCell<Option<Live>> = RefCell::new(None);
     pcp::live::serve(&changed, || async {
         // (One evaluation at a time: `serve` awaits each before the next.)
         let mut held = held.borrow_mut();
-        let mut item = evaluate(&query, &mut held).await?;
+        let mut item = evaluate(&query, asker, &mut held).await?;
         let mut last = last.borrow_mut();
         if let Some(was) = last.as_ref() {
             if (was.pending, was.followed, &was.answer)

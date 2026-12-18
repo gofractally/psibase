@@ -16,8 +16,13 @@
 //! (`tokens_client_plugin::live::Root`), whose `///` lines are the
 //! descriptions published in `schema.graphql`.
 //!
-//! WHO MAY OPEN ONE: the wallet's own view, and nobody else. EVERY FIELD
-//! is that view's.
+//! WHO MAY OPEN ONE: the wallet's own view, or another app's plugin (with
+//! `psibase_client_plugin::live::open` / `watch`). Each field says in its
+//! description whom it answers; asked by anybody else it fails. For
+//! another app's plugin there are `heldBy` (what THAT app holds for the
+//! signed-in person: no grant), `userBalances` and `acceptances` (the
+//! person's own, only with the person's read grant: `request_read`) and
+//! `tokens` (what is public). A query never asks the person anything.
 //!
 //! Each item says the block it is as of and `followed`: whether the node
 //! sends the plugin the service's events now, so that changes made by

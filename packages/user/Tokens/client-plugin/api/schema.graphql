@@ -7,13 +7,13 @@ type Query {
   selects it with what it shows, and shows nothing of an answer that
   names another.
   """
-  user: String!
+  user: String
   """
   Whether what the wallet shows is being kept current. Select `state`,
   `label` and `title`: the other members say when the node was last
   heard from and differ with every answer.
   """
-  liveness: Liveness!
+  liveness: Liveness
   """
   The user's balances: the first `first` (at most 100) of the tokens
   it holds, has accepted or is offered. Null until the wallet's first
@@ -58,7 +58,8 @@ type Query {
   """
   token(id: Int!): TokenInfo
   """
-  The public details of several tokens in one answer: one entry for
+  FOR THE WALLET'S OWN VIEW AND FOR ANOTHER APP'S PLUGIN (for a
+  signed-in user). The public details of several tokens in one answer: one entry for
   each number, in the order given; a number that is no token's is
   null at its place. At most 100; more is this field's failure, not a
   shorter answer.
@@ -125,6 +126,35 @@ type Query {
   most 100).
   """
   addressHistory(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!, first: Int!): ActivityConnectionByUInt64
+  """
+  FOR ANOTHER APP'S PLUGIN: what the ASKING app holds for the
+  signed-in person in these tokens (at most 100): the rows whose
+  trustee is the app that asks, each with its kind, tag, amount,
+  terms, whether it is frozen, and the number of the last transfer
+  that changed it (as far as the plugin was told). Whose rows is the
+  broker's word for who asks, never an argument; no grant is needed,
+  since they are the app's own account's rows. Answered again when a
+  row is opened (also one that holds nothing and is kept), changed
+  or removed. It fails with `not-signed-in` if nobody is signed in,
+  and for the wallet's own view.
+  """
+  heldBy(tokens: [Int!]!): HeldBy
+  """
+  FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
+  person's own balance of each of these tokens (at most 100), in the
+  order given; a number that is no token's is null at its place.
+  Only for the asking app's own page, and only once the person let
+  that app read their balances: without the grant the field fails
+  with `not-granted` (the app asks with `request_read`; a query asks
+  the person nothing). It fails for the wallet's own view.
+  """
+  userBalances(tokens: [Int!]!): [OneBalance]
+  """
+  FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the tokens
+  the person accepted or rejected, the first `first` (at most 100).
+  Who may select it, and how it fails, is as for `userBalances`.
+  """
+  acceptances(first: Int!): AcceptanceOfConnection
 }
 
 """
@@ -1136,4 +1166,84 @@ type PageInfoByUInt64 {
   hasNextPage: Boolean!
   startCursor: UInt64
   endCursor: UInt64
+}
+
+"""
+What the asking app holds for the signed-in person in the tokens it
+named (a live query's `heldBy`).
+"""
+type HeldBy {
+  """
+  The rows, in the order of the tokens asked, each token's by kind
+  and tag: every row that EXISTS, one that holds nothing included
+  (it is kept at zero); a row that was removed is not among them.
+  """
+  rows: [HeldByRow!]!
+  "A token asked for has more rows than were read (100 of each)."
+  more: Boolean!
+}
+
+"""
+ONE ADDRESS THE ASKING APP HOLDS FOR THE SIGNED-IN PERSON (a live
+query's `heldBy`): a row of the token whose trustee is the app that
+asks and whose beneficiary is the person.
+"""
+type HeldByRow {
+  "The token's number."
+  tokenId: Int!
+  "The address's kind: the app's own number for this holding (16 and up)."
+  kind: Int!
+  "The address's tag; 0 for none."
+  tag: UInt64!
+  """
+  What is held there, as the token writes amounts. "0" (with the
+  token's places) for a row that is kept while it holds nothing.
+  """
+  amount: String!
+  """
+  The row's terms, as the service's bits (who may withdraw, who may
+  deposit, kept at zero, all or nothing).
+  """
+  terms: Int!
+  "The token's issuer has frozen the row."
+  frozen: Boolean!
+  """
+  The number (the service's `Seq`) of the last transfer that changed
+  the row, as far as this plugin was told since it started; null: no
+  transfer has changed it since then (the row is as it was read).
+  """
+  changed: UInt64
+}
+
+"One balance of the user's, as another app is told it."
+type OneBalance {
+  "The amount in the token's smallest unit."
+  units: UInt64!
+  """
+  The same as decimal text ("0" where the user has no record of the
+  token).
+  """
+  text: String!
+}
+
+type AcceptanceOfConnection {
+  edges: [AcceptanceOfEdge!]!
+  pageInfo: PageInfo!
+  nodes: [AcceptanceOf!]!
+}
+
+type AcceptanceOfEdge {
+  node: AcceptanceOf!
+  cursor: String!
+}
+
+"""
+One token the user has accepted, as an app with the read grant is
+told it (`acceptances`).
+"""
+type AcceptanceOf {
+  "The token's number."
+  tokenId: Int!
+  "`accepted::ACCEPTED` or `accepted::REJECTED`."
+  state: String!
 }

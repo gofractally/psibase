@@ -944,6 +944,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
                                     if to.kind == tokens_core::kind::WAITING))
                         })
                         .collect();
+                    // (The number of the last transfer at each address,
+                    // for a live query that says it: `live::last_change`.)
+                    crate::live::note_transfers(&events);
                     let complete = view.apply_block(update.block, &events);
                     // (The same events for the tokens a query asked for:
                     // a view of nobody's takes what is public.)

@@ -72,7 +72,15 @@ fails by itself, in the plugin's words, and is tried again; the query stays
 open. A history entry's cursor is its number (the transfer's sequence
 number), typed.
 
-Only the wallet's own view may open one (`live` is of the class `OwnView`).
+A live query is opened by the wallet's own view or by another app's plugin
+(`live` is of the class `Live`); what each field answers, and whom, is the
+field's own rule, which is the rule of the call it is made of
+(`tests/live_apps.rs`). For another app's plugin: `heldBy(tokens)` (the rows
+whose trustee is the app that asks, by the broker's stamp; no grant, as
+`held_by_app`), `userBalances(tokens)` and `acceptances` (the person's own:
+its own page and the read grant, as `balance_of_user` and `acceptances`),
+`tokens(ids)` (public). Every other field is the wallet's own view's and
+fails for anybody else.
 The page's queries are `ui/src/queries/*.graphql`, prepared by its build
 (`psibase_page_queries` in `web-apps.cmake`); `tests/live.rs` holds the
 behaviour, `tests/schema.rs` the two schema files, and
