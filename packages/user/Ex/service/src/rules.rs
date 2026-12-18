@@ -178,6 +178,7 @@ pub trait World {
 fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
     crate::index::Record {
         kind: crate::index::POOL,
+        priced: false,
         market: p.id,
         side: 0,
         traded_base: 0,
@@ -550,8 +551,8 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// E5: the last order of a closed generation went. What is left of
-    /// its `R` and of its `due` goes to the pool's fee pot.
+    /// E5: the last order of a generation went. What is left of its `R`
+    /// and of its `due` goes to the pool's fee pot, and its row is removed.
     fn sweep(&mut self, g: &GenRow) -> R<()> {
         let leg = Leg { w: "dust", mk: self.id(), ..Default::default() };
         let to = self.pool_at();
@@ -594,16 +595,16 @@ impl<'a, W: World> Act<'a, W> {
     /// A generation after an order of it went (cancel, claim): written,
     /// closed or swept.
     fn settle(&mut self, g: GenRow) -> R<()> {
-        if g.open {
-            if g.s == 0 && g.r != 0 {
-                // TS 7: dust nobody has a share of.
-                return self.close(g);
-            }
-            if g.s == 0 {
-                // Open and empty: off the book, joined again under the
-                // same number.
-                self.w.book_del(g.market, g.side, g.rank);
-            }
+        if g.open && g.n == 0 {
+            // E5 (list 12): the last order left an OPEN generation. It is
+            // off the book, what is left of its R and its due goes to the
+            // pot, its row is removed, and the next order at the level
+            // starts a new generation. One event: R = 0, S = 0, closed.
+            self.w.book_del(g.market, g.side, g.rank);
+            self.w.put_head(&LevelRow { market: g.market, side: g.side, rank: g.rank, g: g.g, open: false });
+            self.note(&GenRow { open: false, r: 0, r0: 0, s: 0, ..g.clone() });
+            self.sweep(&g)
+        } else if g.open {
             self.note(&g);
             self.w.put_gen(&g);
             Ok(())
@@ -662,7 +663,8 @@ impl<'a, W: World> Act<'a, W> {
             // One record for the index service: the trade, and the pool as
             // the action left it.
             if !self.dry {
-                let r = crate::index::Record { kind: crate::index::TRADED, side, traded_base: base, traded_quote: quote, fee, pool_base, levels, seq, ..pool_record(&self.p, time) };
+                let priced = math::prints(base, quote, self.m.bp);
+                let r = crate::index::Record { kind: crate::index::TRADED, priced, side, traded_base: base, traded_quote: quote, fee, pool_base, levels, seq, ..pool_record(&self.p, time) };
                 self.w.index(r);
             }
         } else if pool_changed && !self.dry {

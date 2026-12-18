@@ -269,3 +269,40 @@ fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) ->
     assert!(b.gens().iter().all(|g| g.rank != crate::math::Price { m: 799, x: -3 }.rank()), "the swept generation is still stored");
     Ok(())
 }
+
+/// E5 for an OPEN generation (list 12): when its last order leaves, the
+/// rounding atom it still owes goes to the pot, its row is removed, one
+/// event says it is gone (R 0, S 0, closed), and the next order at the
+/// price starts a new generation.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    b.take(alice, market, 0, 1, 5_000_000, ratio(799, 8), 0).ok();
+    // Two bids in one generation, partly sold into: what the two have
+    // earned is rounded down for each, so the generation owes more than
+    // they are paid.
+    let first = b.post(bob, market, 0, 1000, ratio(799, 8)).u64("order");
+    let second = b.post(alice, market, 0, 2000, ratio(799, 8)).u64("order");
+    b.take(alice, market, 0, 1, 1001, ratio(799, 8), 1001).ok();
+    b.sound();
+    b.cancel(bob, first).ok();
+    assert_eq!(b.gens().len(), 1);
+    let pot = b.pool(market).fx;
+    let c = b.cancel(alice, second);
+    let dust: Vec<&Sent> = c.ok().sent.iter().filter(|s| s.from == paid_row(EX, market)).filter(|s| s.to == pool_row(EX, market)).collect();
+    assert_eq!(dust.len(), 1, "what the generation still owed goes to the pool: {:#?}", c.sent);
+    assert_eq!(b.pool(market).fx, pot + dust[0].amount);
+    assert_eq!(b.at(base, paid_row(EX, market)), 0);
+    assert!(b.gens().is_empty(), "the generation's row is removed: {:#?}", b.gens());
+    let gone: Vec<&serde_json::Value> = c.events.iter().filter(|e| e["name"] == "levelChanged").collect();
+    assert_eq!(gone.len(), 1);
+    assert_eq!((&gone[0]["fields"][4], &gone[0]["fields"][5], &gone[0]["fields"][6], &gone[0]["fields"][8]), (&serde_json::json!(0), &serde_json::json!("0"), &serde_json::json!("0"), &serde_json::json!(false)));
+    b.sound();
+    // The next order at the price: generation 1.
+    b.post(bob, market, 0, 1000, ratio(799, 8)).ok();
+    let gens = b.gens();
+    assert_eq!((gens.len(), gens[0].g, gens[0].open, gens[0].n), (1, 1, true, 1));
+    b.sound();
+    Ok(())
+}

@@ -30,6 +30,10 @@ pub const POOL: u8 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema)]
 pub struct Record {
     pub kind: u8,
+    /// `TRADED`: the trade says a price (`math::prints`). If not it is on
+    /// the tape and in the volume, and sets no last price and no candle's
+    /// open, high, low or close (list 12).
+    pub priced: bool,
     pub market: u32,
     pub side: u8,
     pub traded_base: u64,

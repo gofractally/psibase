@@ -383,7 +383,7 @@ mod service {
         let today = now() / ex_index::DAY;
         let traded_today = kept.as_ref().is_some_and(|k| k.last_time / ex_index::DAY == today);
         let prev_close = kept.as_ref().and_then(|k| if traded_today { (k.prev_base != 0).then_some(Ratio { quote: k.prev_quote, base: k.prev_base }) } else { Some(Ratio { quote: k.last_quote, base: k.last_base }) });
-        let day = if traded_today { indexed::<_, ex_index::tables::CandleTable>().get_index_pk().get(&(m.id, ex_index::DAY, today * ex_index::DAY)).map(|c| candle_of(&c)) } else { None };
+        let day = indexed::<_, ex_index::tables::CandleTable>().get_index_pk().get(&(m.id, ex_index::DAY, today * ex_index::DAY)).map(|c| candle_of(&c));
         Market {
             id: m.id,
             base: m.base,

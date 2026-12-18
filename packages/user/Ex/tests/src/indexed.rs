@@ -114,6 +114,14 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     let t5 = b.take(bob, market, 0, 0, 800_000, ratio(801, 8), 0);
     let p = public(&b, &format!("market(id: {market}) {{ day {{ trades open {{ quote base }} high {{ quote base }} low {{ quote base }} close {{ quote base }} }} }}"));
     assert_eq!(p["market"]["day"], json!({ "trades": 2, "open": px(&t4), "high": px(&t5), "low": px(&t4), "close": px(&t5) }));
+    // A take of one atom is on the tape and in the volume, and says no
+    // price (list 12): the day's close and the last price stay.
+    let t6 = b.take(bob, market, 0, 0, 1, ratio(900, 8), 0);
+    assert_eq!(t6.u64("base"), 1);
+    assert_ne!(px(&t6), px(&t5));
+    let p = public(&b, &format!("market(id: {market}) {{ last {{ quote base }} day {{ trades base high {{ quote base }} low {{ quote base }} close {{ quote base }} }} }} trades(market: {market}, last: 1) {{ base quote }}"));
+    assert_eq!(p["trades"], json!([{ "base": 1, "quote": t6.u64("quote") }]));
+    assert_eq!(p["market"], json!({ "last": px(&t5), "day": { "trades": 3, "base": t4.u64("base") + t5.u64("base") + 1, "high": px(&t5), "low": px(&t4), "close": px(&t5) } }));
     b.sound();
     Ok(())
 }

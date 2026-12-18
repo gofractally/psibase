@@ -31,7 +31,11 @@ fn tests(folder: &str, prefix: &str, names: &str) -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    let (shared, own) = (names("../vectors"), names("../tests/vectors-b"));
+    // The shared vectors, those the stress driver found, this package's
+    // own, and traces the stress driver exported for a replay (the folder
+    // is there only when a replay is being made).
+    let sets = [("vectors", "vector_"), ("vectors/found", "vector_"), ("tests/vectors-b", "vector_b_"), ("tests/vectors-stress", "stress_")];
+    let text: String = sets.iter().map(|(folder, prefix)| tests(folder, prefix, &names(&format!("../{folder}")))).collect();
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("vector_tests.rs");
-    std::fs::write(out, tests("vectors", "vector_", &shared) + &tests("tests/vectors-b", "vector_b_", &own)).unwrap();
+    std::fs::write(out, text).unwrap();
 }

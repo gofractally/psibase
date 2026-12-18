@@ -211,6 +211,15 @@ pub fn too_small(b: u64, p: Price, bp: u8) -> bool {
     b < minb(bp, p) || quote_floor_wide(b, p) == 0
 }
 
+/// List 12: whether a trade of `base` for `quote` says a price (the last
+/// price, a candle's open, high, low, close). Not when it is under the
+/// market's minimum order (N5) at its own price, taken down to the grid:
+/// every leg is rounded against the taker by up to an atom, so a trade of
+/// a few atoms says a price far from any it was made at.
+pub fn prints(base: u64, quote: u64, bp: u8) -> bool {
+    base != 0 && back(true, Ratio { quote, base }).is_some_and(|p| !too_small(base, p, bp))
+}
+
 /// N6: the base floor of a pool: `max(2^(GRID_BITS+1), 10^bp)`.
 pub fn minx(bp: u8) -> u64 {
     MINY.max(10u64.pow(bp as u32))

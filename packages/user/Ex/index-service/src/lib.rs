@@ -196,19 +196,31 @@ pub mod service {
                 let start = now - now % interval;
                 let candle = match candles.get_index_pk().get(&(r.market, *interval, start)) {
                     Some(mut c) => {
-                        if higher(price, (c.high_quote, c.high_base)) {
-                            (c.high_quote, c.high_base) = price;
+                        if r.priced {
+                            if higher(price, (c.high_quote, c.high_base)) {
+                                (c.high_quote, c.high_base) = price;
+                            }
+                            if higher((c.low_quote, c.low_base), price) {
+                                (c.low_quote, c.low_base) = price;
+                            }
+                            (c.close_quote, c.close_base) = price;
                         }
-                        if higher((c.low_quote, c.low_base), price) {
-                            (c.low_quote, c.low_base) = price;
-                        }
-                        (c.close_quote, c.close_base) = price;
                         c.base = c.base.saturating_add(r.traded_base);
                         c.quote = c.quote.saturating_add(r.traded_quote);
                         c.trades += 1;
                         c
                     }
                     None => {
+                        // A trade that says no price (list 12) opens a
+                        // candle at the last price there is, for its
+                        // volume; with none yet, no candle.
+                        let price = if r.priced {
+                            price
+                        } else if m.last_time != 0 {
+                            (m.last_quote, m.last_base)
+                        } else {
+                            continue;
+                        };
                         m.candles[i] += 1;
                         if m.candles[i] > KEPT {
                             if let Some(oldest) = candles.get_index_pk().range((r.market, *interval, 0)..=(r.market, *interval, u32::MAX)).next() {
@@ -237,10 +249,12 @@ pub mod service {
                 candles.put(&candle).unwrap();
             }
             // The last trade, and the close of the day before its day.
-            if m.last_time != 0 && m.last_time / DAY != now / DAY {
-                (m.prev_quote, m.prev_base) = (m.last_quote, m.last_base);
+            if r.priced {
+                if m.last_time != 0 && m.last_time / DAY != now / DAY {
+                    (m.prev_quote, m.prev_base) = (m.last_quote, m.last_base);
+                }
+                (m.last_quote, m.last_base, m.last_time) = (price.0, price.1, now);
             }
-            (m.last_quote, m.last_base, m.last_time) = (price.0, price.1, now);
         }
 
         // The pool's points: the pool as this action left it, and the fee

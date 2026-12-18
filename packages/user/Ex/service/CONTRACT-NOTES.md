@@ -24,7 +24,10 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
    (model 8).
 7. **`fault: spot`** is the refusal of S1's guard (model 9). No action asks for another
    account's spot row, so no chain test reaches it: `rules::tests` does, on the one function.
-8. **E5** (dust to the pool) only when the last order leaves a CLOSED generation (model 10).
+8. **E5** (dust to the pool) when the last order leaves ANY generation, open or closed, and the
+   row is removed (list 12; before it, only a closed one). The emptied open generation's level
+   is marked closed, so the next order there starts generation g + 1; its one event says
+   R 0, S 0, closed, with the generation's `acc`.
 9. **Check order**: `filled too little` before `nothing done` (model 13); `overflow` of a post
    only bid's quote before `insufficient funds` (model 14).
 10. **Events** (lists 8 and 10). Within an action: 0, 1, 2 (generations in the order first
@@ -108,10 +111,66 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
   of a level; `summed` is the page's own; the cursor is `side.rank`.
 - `marketsOf` (cursor: the fee) and `sidePoolsOf` (cursor: the market's id) are connections;
   `reach` is gone from the public root (`Quote.reach` stays).
-- NOT BUILT, and answering an explicit error rather than something made up: `indexBlock`,
-  `trades`, `tradesAfter`, `candles`, `poolPoints` (the index service `ex+2`) and `me.transfers`
-  (Tokens' range read, R3). `Market.last`, `prevClose` and `day` are not in the schema served
-  yet for the same reason: null would say "no trade yet". `ratePoints` is always empty (stage 2).
+- NOT BUILT, and answering an explicit error rather than something made up: `me.transfers`
+  ("not built: the token service's range read of transfers"). It is ONE `transfersIn` call of
+  Tokens (tokens-contract.md R3), and this tree's Tokens (c24a882165) has no `transfersIn` and no
+  pair chain: section S of that file lists it under "what cannot be done until the tree is on
+  the step 3 branch". Nothing of `ex` or `ex+2` stands in for it. `ratePoints` is always empty
+  (stage 2).
+
+## The index service (`ex+2`, crate `ex-index`)
+
+- `ex` hands ONE record per action that traded or changed a pool to `ex+2` with
+  `psibase::index_event` (index thread 2; `service/src/index.rs` has the record, 79 bytes):
+  the trade (event 3's figures and `seq`), the pool as the action left it (X + FX, Y + FY, T),
+  the block's time as events 1 and 3 say it (list 11), and whether the trade says a price
+  (list 12). `ex+2` reads no clock and no other service.
+- Its tables are in the index thread's own database. `ex+1` reads them through the `db`
+  service, which opens that database read only for the accounts of the same app
+  (`packages/system/Db/src/Db.cpp`, "AN INDEX THREAD'S DATABASE, FROM OUTSIDE THE THREAD").
+  FINDING, outside this package: `psibase::KvHandle::new` (rust/psibase_service) sends only the
+  chain's databases to `db` and asks the node itself for an index thread's, which the node
+  refuses an unprivileged service ("service may not open databases"); `ex+1` therefore calls
+  `db.open` by name and imports the handle.
+- The index is read ONE BLOCK LATE (`indexBlock` says which block it holds).
+- NO QUERY SCANS. Every list is one seek and a run of rows in key order, and everything is
+  bounded per market. Bytes are key plus packed value, measured:
+
+  | Query | Index (key) | Kept per market | Cost of a trade |
+  |---|---|---|---|
+  | `trades`, `tradesAfter` | trades (market, seq) | newest 500 | 1 new row, 77 bytes; the oldest removed when full |
+  | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 120 bytes rewritten: 720 |
+  | `poolPoints` | points (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 76 bytes rewritten: 456 |
+  | `Market.last`, `prevClose` | markets (market) | 1 row | 119 bytes rewritten |
+  | `indexBlock` | head | 1 row for the service | 16 bytes rewritten |
+
+  A trade: 15 rows written, 1,388 bytes, of which at most 77 + 6 x 196 are new rows (a new
+  candle and point only when an interval starts) and none once the lists are full. A pool
+  change without a trade: 8 rows, 591 bytes. A market at its bounds holds 1.73 MB whatever is
+  traded. The service's own cost per trade besides: the 79 bytes of the record in the block and
+  one row (the seq counter, list 8).
+- GAS. `ex` states 1,500,000 gas a record (`index::GAS`; the sender is billed the stated figure).
+  The first figure, 400,000, was too little for the worst record (a trade that starts all six
+  intervals with every list full): from the 1,441st trade on, records failed and trades were
+  missing from the tape. The test `only_the_newest_trades_candles_and_points_are_kept` runs that
+  worst record 5 times. NOT MEASURED: how much of 1,500,000 it uses; the figure can come down
+  once measured. A record that fails leaves no row and nothing tells `ex`.
+- `tradesAfter.more` can never be true while the tape keeps 500 and a call gives 500; it is
+  answered as the schema asks.
+- `prevClose`: the last priced trade before the day of the newest one, or, when nothing has
+  traded today, the newest one. `day`: the D1 candle of today, null without one.
+- List 12, the trade that says no price: the rule is `math::prints(base, quote, bp)`: the trade's
+  own price `quote / base` taken down to the grid (N3, as a buy's limit), and the trade is too
+  small when N5 says an order of `base` at that price is. MY READING of "under the N5 minimum of
+  its market" (N5's minimum depends on a price; the trade's own is the only one a trade has).
+  Such a trade is on the tape, counts in a candle's `base`, `quote` and `trades`, and sets no
+  `last`, `prevClose`, open, high, low or close. When it is the first trade of an interval the
+  candle is opened flat at the last price there is; with no priced trade yet, no candle is made
+  (its volume is then only on the tape).
+- An `index` call that is not from the node for `ex` (anybody may push the action in a
+  transaction) writes to the service's chain rows, which no query reads; a request to the index
+  thread by another service is refused ("not ex"). The second is not tested: it needs another
+  service that emits.
 
 ## Building and testing
 
