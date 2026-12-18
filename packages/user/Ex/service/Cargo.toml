@@ -22,11 +22,24 @@ data = [
     # `_csp`, the page's content policy (shown in Home's frame; it asks
     # nothing but its own host and frames only the supervisor).
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
 ]
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the
+# postboot. Without it nobody finds the app in Home's store (H3 2026-12-18: met by the first walk on a node).
+# NOT A PUBLIC HOST (H3 2026-12-18; `http.setPublic` was set here before). On a node that asks every visitor to
+# sign in, a public host's page is served to nobody with no way in: the supervisor under it never starts for a
+# visitor who has not entered this host, and the page, which shows nothing but what the plugin says, stayed blank
+# at the app's own address (met by the first walk on a node). As the default is, and as the wallet's host does, a
+# page load without a session is sent to the network's sign-in page and comes back as the person. The query
+# service still answers its public fields to anybody the node lets through, and refuses the personal ones itself.
 postinstall = [
-    # The public root is for everybody, signed in or not. The personal root
-    # is refused by the query service itself.
-    { sender = "ex", service = "http", method = "setPublic", data = { isPublic = true } },
+    { sender = "ex", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Exchange", line = "Buy and sell tokens, at the market's price or your own.", category = "money" } },
+]
+postboot = [
+    { sender = "ex", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Exchange", line = "Buy and sell tokens, at the market's price or your own.", category = "money" } },
 ]
 
 [dependencies]
