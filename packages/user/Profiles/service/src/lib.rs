@@ -53,8 +53,7 @@ pub mod tables {
     }
 }
 
-/// The most bytes of a provider's origin.
-pub const MAX_PROVIDER: usize = 128;
+pub use profiles_core::{MAX_BIO, MAX_DISPLAY_NAME, MAX_PROVIDER};
 
 /// Whether `origin` is the origin of a node as it is stored: `http://` or
 /// `https://`, a host in lower case (letters, digits, `.`, `-`; or an IPv6
@@ -118,16 +117,49 @@ pub fn valid_provider(origin: &str) -> bool {
     }
 }
 
-#[psibase::service(name = "profiles", tables = "tables")]
+#[psibase::service(
+    name = "profiles",
+    tables = "tables",
+    ui_events = "profiles_core::ui::ProfilesUi"
+)]
 pub mod service {
     use crate::tables::{Profile, ProfileTable, Provider, ProviderTable};
     use crate::{content_type_mime, ImgContentType, MAX_AVATAR_SIZE};
+    use profiles_core::ui::ProfilesUi;
     use psibase::services::sites::Wrapper as Sites;
     use psibase::*;
+    use psio::pssz::BoundedString;
 
+    /// What `account` changed, said to everybody: a profile is public.
+    /// The parts that are `Some` are their new values.
+    fn changed(
+        account: AccountNumber,
+        words: Option<(String, String)>,
+        picture: Option<bool>,
+        provider: Option<String>,
+    ) {
+        // (Each text is within the bound its type declares: the action
+        // refused a longer one before it wrote anything.)
+        let (display_name, bio) = words.unzip();
+        ProfilesUi::Changed {
+            account,
+            display_name: display_name.map(BoundedString),
+            bio: bio.map(BoundedString),
+            picture,
+            provider: provider.map(BoundedString),
+        }
+        .emit_public();
+    }
+
+    /// The sender's display name (at most [`crate::MAX_DISPLAY_NAME`]
+    /// characters) and words about themselves (at most
+    /// [`crate::MAX_BIO`]).
     #[action]
     #[allow(non_snake_case)]
     fn setProfile(display_name: String, bio: String) {
+        if let Some(why) = profiles_core::words_refused(&display_name, &bio) {
+            abort_message(why);
+        }
         let table = ProfileTable::new();
 
         let caller = get_sender();
@@ -138,6 +170,7 @@ pub mod service {
         };
 
         table.put(&new_profile).unwrap();
+        changed(caller, Some((display_name, bio)), None, None);
     }
 
     #[action]
@@ -156,6 +189,7 @@ pub mod service {
         let caller = get_sender();
         if origin.is_empty() {
             table.erase(&caller);
+            changed(caller, None, None, Some(origin));
             return;
         }
         if !crate::valid_provider(&origin) {
@@ -164,9 +198,10 @@ pub mod service {
         table
             .put(&Provider {
                 account: caller,
-                origin,
+                origin: origin.clone(),
             })
             .unwrap();
+        changed(caller, None, None, Some(origin));
     }
 
     /// The account's preferred provider; EMPTY: it has named none.
@@ -198,6 +233,7 @@ pub mod service {
             None,
             image,
         );
+        changed(caller, None, Some(true), None);
     }
 
     #[action]
@@ -205,6 +241,7 @@ pub mod service {
     fn removeAvatar() {
         let caller = get_sender();
         Sites::call().remove(format!("/avatar/{caller}").into());
+        changed(caller, None, Some(false), None);
     }
 }
 

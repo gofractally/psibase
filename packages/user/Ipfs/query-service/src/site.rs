@@ -212,7 +212,7 @@ fn listed_immutable(site: &Folder, path: &str) -> bool {
 
 /// Whether If-None-Match names this content (`*`, or a list with its tag
 /// in it; a weak tag counts).
-fn names_tag(request: &HttpRequest, id: &str) -> bool {
+pub(crate) fn names_tag(request: &HttpRequest, id: &str) -> bool {
     let Some(value) = request.get_header("if-none-match") else {
         return false;
     };

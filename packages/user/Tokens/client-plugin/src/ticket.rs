@@ -13,6 +13,11 @@ pub struct Context {
     pub user: String,
     /// The draft's token, where one was named and exists.
     pub token: Option<api::TokenInfo>,
+    /// Why what was typed names no token although it has a token's form:
+    /// a number written with an account that is not its issuer
+    /// ("bob.#3 is not a token: token 3 is alice.gold."). `token` is
+    /// `None` then.
+    pub token_problem: Option<String>,
     /// The user's balance of it (`None`: no record of it), and what they
     /// do with what they are sent of it.
     pub balance: Option<String>,
@@ -535,6 +540,8 @@ impl<'a> Build<'a> {
             None
         } else if !show::is_token_name(&asked) {
             Some(not_a_token())
+        } else if let Some(problem) = &self.ctx.token_problem {
+            Some(problem.clone())
         } else if self.ctx.token.is_none() {
             Some(NO_SUCH_TOKEN.to_string())
         } else {

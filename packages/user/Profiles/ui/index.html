@@ -5,10 +5,16 @@
     that wait for the user's decision.
 
     It is a VIEW of the profiles service's client plugin
-    (/client/client-plugin.wasm, under the supervisor): it draws what the plugin
-    answers and tells it what the user did. It makes no request of its own,
-    holds no credential and names no service
+    (/client/client-plugin.wasm, under the supervisor): it WATCHES what the
+    plugin answers (two live queries, src/plugin-live.ts) and tells it what
+    the user did; what is shown changes because the watched answer changed,
+    never because the page read again. It makes no request of its own, holds
+    no credential and names no service
     (doc/src/specifications/app-architecture/client-plugins.md).
+
+    The same page with sample data and no node: `yarn mock`, then open
+    mock-dist/index.html from disk (vite.mock.config.mts). Lines marked
+    `data-live` are what the page asks of a node; the mock leaves them out.
 
     Everything needed for the first paint is in this file. A request of
     another app is shown in the list "Waiting for your decision", each with
@@ -26,8 +32,8 @@
         <title>Profile</title>
         <!-- Asked for with the page's script, not after it has been read: the script's one import from outside the build. -->
         <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
-        <script src="/common/preferences.js"></script>
-        <link rel="modulepreload" href="/common/common-lib.js" />
+        <script src="/common/preferences.js" data-live></script>
+        <link rel="modulepreload" href="/common/common-lib.js" data-live />
         <style>
             :root {
                 --bg: #f5f6f8;
@@ -58,25 +64,38 @@
             * { box-sizing: border-box; }
             body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
             main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
-            header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+            header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
             h1 { font-size: 1.5rem; margin: 0; }
             h2 { font-size: 1.05rem; margin: 0 0 0.75rem; }
             #who { color: var(--muted); font-size: 0.9rem; }
-            #home-link { margin-left: auto; color: var(--accent); font-size: 0.9rem; text-decoration: none; }
+            #home-link { margin-left: auto; color: var(--accent); font-size: 0.9rem; text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
             #home-link:hover { text-decoration: underline; }
             #banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
             section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1.1rem 1.2rem; margin-bottom: 1rem; }
             label { display: block; font-size: 0.85rem; color: var(--muted); margin: 0.6rem 0 0.25rem; }
-            input, textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0.55rem 0.7rem; }
+            input, textarea { width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0.55rem 0.7rem; }
             textarea { min-height: 5.5rem; resize: vertical; }
-            button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 9px; padding: 0.45rem 0.9rem; cursor: pointer; }
+            button { min-height: 44px; min-width: 44px; font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 9px; padding: 0.45rem 0.9rem; cursor: pointer; }
             button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
             button:disabled { opacity: 0.55; cursor: default; }
-            .row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+            .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+            .row > div:first-child { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
             .row:first-of-type { border-top: 0; }
             .row small, .note { color: var(--muted); font-size: 0.85rem; }
             .provider-note { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.35rem; min-height: 1.3rem; }
-            .provider-note button { flex: none; min-height: 44px; }
+            .provider-note button { flex: none; }
+            /* Who you are, as others see it: the picture, the name, the account. */
+            .card { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
+            .face { flex: none; width: 88px; height: 88px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--accent); color: var(--accent-ink); font: 700 36px/1 system-ui, sans-serif; }
+            .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            .card .names { min-width: 0; overflow-wrap: anywhere; }
+            #shown-name { font-size: 1.25rem; font-weight: 650; }
+            #shown-account { color: var(--muted); }
+            .chip { display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.5rem; border-radius: 999px; background: var(--warn-bg); color: var(--warn-ink); font-size: 0.8rem; font-weight: 500; vertical-align: middle; }
+            .picture-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.6rem 0 0.2rem; }
+            details { margin-top: 0.9rem; border-top: 1px solid var(--line); padding-top: 0.3rem; }
+            summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--muted); }
+            @media (max-width: 700px) { main { padding: 1rem 0.75rem 3rem; } section { padding: 0.9rem; } .face { width: 72px; height: 72px; font-size: 30px; } }
             .actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.9rem; }
             .bad { color: var(--bad); }
             .empty { color: var(--muted); }
@@ -101,38 +120,59 @@
             <!-- What other apps ask: first, while something waits; each answered here in one press. -->
             <section id="waiting" hidden aria-labelledby="requests-title">
                 <h2 id="requests-title">Waiting for your decision</h2>
-                <div id="requests"></div>
+                <div id="requests" data-testid="requests"></div>
             </section>
             <section id="mine" aria-labelledby="mine-title">
                 <h2 id="mine-title">What you say of yourself</h2>
+                <!-- As others see it: drawn from what the plugin answers, also while the network has not confirmed it. -->
+                <div class="card">
+                    <div class="face" id="face" data-testid="face"><span id="letter"></span></div>
+                    <div class="names">
+                        <div><span id="shown-name" data-testid="shown-name"></span><span class="chip" id="pending" data-testid="pending" hidden>Saving…</span></div>
+                        <div id="shown-account" data-testid="shown-account"></div>
+                        <div class="note" id="shown-bio" data-testid="shown-bio"></div>
+                    </div>
+                </div>
+                <!-- Only while changes made elsewhere do not arrive by themselves. -->
+                <p class="note" id="not-followed" data-testid="not-followed" role="status" hidden>Not updating by itself right now. It refreshes when you open this page or make a change.</p>
+                <div class="picture-actions">
+                    <button type="button" id="choose-picture" data-testid="choose-picture" disabled>Add a picture</button>
+                    <button type="button" id="remove-picture" data-testid="remove-picture" hidden>Remove picture</button>
+                    <span class="note" id="picture-status" data-testid="picture-status" aria-live="polite"></span>
+                </div>
                 <form id="profile-form">
                     <label for="display-name">Display name</label>
-                    <input id="display-name" maxlength="64" autocomplete="off" disabled />
+                    <input id="display-name" data-testid="display-name" maxlength="50" autocomplete="off" disabled />
                     <label for="bio">A few words</label>
-                    <textarea id="bio" maxlength="255" disabled></textarea>
-                    <!-- The node at which others reach this account (an origin); public, as the rest is. -->
-                    <label for="provider">Preferred provider</label>
-                    <input id="provider" type="url" inputmode="url" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://node.example" aria-describedby="provider-note" disabled />
-                    <div class="provider-note">
-                        <span class="note" id="provider-note" aria-live="polite"></span>
-                        <button type="button" id="provider-here" hidden>Use this node</button>
-                    </div>
+                    <textarea id="bio" data-testid="bio" maxlength="300" disabled></textarea>
                     <div class="actions">
-                        <button class="primary" id="save" disabled>Save</button>
-                        <span class="note" id="save-status" aria-live="polite"></span>
+                        <button class="primary" id="save" data-testid="save" disabled>Save</button>
+                        <button type="button" id="retry" data-testid="retry" hidden>Try again</button>
+                        <span class="note" id="save-status" data-testid="save-status" aria-live="polite"></span>
                     </div>
+                    <!-- The node at which others reach this account (an origin); public, as the rest is. Said in the
+                         network's own terms, so it is under Details. -->
+                    <details id="details">
+                        <summary>Details</summary>
+                        <label for="provider">Preferred provider</label>
+                        <input id="provider" data-testid="provider" type="url" inputmode="url" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://node.example" aria-describedby="provider-note" disabled />
+                        <div class="provider-note">
+                            <span class="note" id="provider-note" data-testid="provider-note" aria-live="polite"></span>
+                            <button type="button" id="provider-here" data-testid="provider-here" hidden>Use this node</button>
+                        </div>
+                    </details>
                 </form>
             </section>
 
 
             <section aria-labelledby="granted-title">
                 <h2 id="granted-title">Apps you let read profiles</h2>
-                <div id="granted"><p class="empty">Loading</p></div>
+                <div id="granted" data-testid="granted"><p class="empty">Loading</p></div>
             </section>
             <section id="refused" hidden aria-labelledby="declined-title">
                 <h2 id="declined-title">Apps you said no to</h2>
                 <p class="note">They show account names only, and do not ask again.</p>
-                <div id="declined"></div>
+                <div id="declined" data-testid="declined"></div>
             </section>
         </main>
         <script type="module" src="/src/main.ts"></script>

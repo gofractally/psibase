@@ -126,6 +126,10 @@ fn run() -> Result<(), String> {
         _ => return Err("usage: psinode-http-serve database [OPTIONS]".into()),
     };
     let startup = psinode_options::startup::prepare(&options, &env.current_dir, None, None)?;
+    // The names this node answers to (`handle_request::NODE_HOSTS`).
+    psinode_http::handle_request::set_node_hosts(
+        &psinode_options::options::AdminOptions::of(&options.service)?.hosts,
+    );
     let host_config = psibase::HostConfigRow {
         hostVersion: psinode_options::config::host_version(),
         config: startup.config.to_json_text(),

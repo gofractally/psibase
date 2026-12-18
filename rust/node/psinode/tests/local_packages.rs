@@ -106,6 +106,9 @@ fn start(dir: &Path, binary: &Path, env: &[(&str, &str)]) -> Running {
         .args(["--host", "psibase.localhost", "-l", "db/sock"])
         .arg("--insecure-test-mode")
         .env_remove("PSINODE_RS_PRINT_CONFIG")
+        // (the installation is the one this test made, whatever the
+        // environment of the run names)
+        .env_remove("PSINODE_RS_PREFIX")
         .env_remove("PSIBASE_ADMIN_ENROLL_PASSWORD")
         .env_remove(GO_BACK)
         .envs(env.iter().copied())

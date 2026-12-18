@@ -13,6 +13,7 @@ import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import { invoiceReturn, parseInvoice } from "@/lib/request-link";
 import {
     balanceOf,
+    iconShownFor,
     tokenName,
     tokenOf,
     waitingToClaim,
@@ -123,6 +124,7 @@ export const InvoicePage = () => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token?.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="size-10 text-sm"
                         />
                     )}

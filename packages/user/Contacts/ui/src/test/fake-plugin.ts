@@ -1,20 +1,23 @@
-// The client plugin, mocked at its API (../lib/plugin.ts): a list in
-// memory that answers as the plugin does (with the plugin's own sentences)
-// and writes down every call it was given, so that a test can say what the
-// page asked.
+// The client plugin, mocked at the pages' contract (../lib/plugin.ts): a
+// list in memory. ITS WATCHES ARE ANSWERED AS THE PLUGIN'S ARE: once when
+// opened, and again whenever what one selects is another (after something
+// was done, or when a test says the plugin has more: `push`). It does what
+// it is asked with the plugin's own sentences, and writes down every call
+// and every watch, so that a test can say what the page asked.
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import type {
-    Connection,
+    Asking,
     Contact,
     ContactsPlugin,
-    Events,
     Granted,
     Imported,
+    Listed,
+    Live,
     Methods,
     Outcome,
-    Page,
-    Status,
+    Stop,
+    Window,
 } from "@/lib/plugin";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
@@ -33,7 +36,19 @@ export class FakePlugin implements ContactsPlugin {
     profilesRefused = false;
     /** What `import_list` answers, whatever the text. */
     importing: Imported | null = null;
-    private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
+    /** The requests of other apps that wait. */
+    waiting: Asking[] = [];
+    /** What `show_profiles` fails with; "": it does not. */
+    profilesSay = "";
+    /** What the watches say of themselves: changes made elsewhere arrive by themselves. */
+    followed = true;
+    /** It does what it is asked, and its watches are not answered again until `push`. */
+    silent = false;
+    /** A watch that is opened is not answered until `push`. */
+    late = false;
+    /** Every watch that was opened, in order: "list 0 20 null", "contact bob", "permissions", "request r1". */
+    opened: string[] = [];
+    private watches = new Set<{ name: string; say: () => void; fail: (error: string) => void }>();
 
     constructor(public user = "alice") {}
 
@@ -50,9 +65,74 @@ export class FakePlugin implements ContactsPlugin {
     made(method: keyof Methods) {
         return this.calls.filter((call) => call.method === method).map((call) => call.args);
     }
-    /** The plugin says so (as when another view changed the list). */
-    emit<K extends keyof Events>(event: K, args: Events[K]) {
-        for (const handler of [...(this.handlers[event] ?? [])]) handler(args);
+    /** THE PLUGIN ANSWERS ITS OPEN WATCHES AGAIN: each whose answer is another than the one it gave last. */
+    push() {
+        for (const watch of [...this.watches]) watch.say();
+    }
+    /** The watches that are open now, by name. */
+    open() {
+        return [...this.watches].map((watch) => watch.name);
+    }
+    /** The open watch of that name could not be read. */
+    fail(name: string, error: string) {
+        for (const watch of [...this.watches]) if (watch.name === name) watch.fail(error);
+    }
+    private changed() {
+        if (!this.silent) this.push();
+    }
+
+    // ---- what a page watches ----
+
+    private watch<T>(name: string, now: () => T, onItem: (item: Live<T>) => void): Stop {
+        // (Nobody signed in: no watch is open, as the page's own module of the plugin has it.)
+        if (!this.user) return () => {};
+        this.opened.push(name);
+        let last: string | undefined;
+        const watch = {
+            name,
+            say: () => {
+                const item = { pending: false, followed: this.followed, data: now() };
+                const text = JSON.stringify(item);
+                if (text === last) return;
+                last = text;
+                onItem(item);
+            },
+            fail: (error: string) => {
+                last = undefined;
+                onItem({ pending: false, followed: this.followed, error });
+            },
+        };
+        this.watches.add(watch);
+        // (The first answer comes after the watch was opened, never inside the call that opens it.)
+        if (!this.late)
+            queueMicrotask(() => {
+                if (this.watches.has(watch)) watch.say();
+            });
+        return () => void this.watches.delete(watch);
+    }
+    watchList(window: Window, onItem: (item: Live<Listed>) => void): Stop {
+        return this.watch(
+            `list ${window.skip} ${window.first} ${window.prefix}`,
+            () => {
+                const prefix = window.prefix?.trim().toLowerCase();
+                const all = prefix === undefined ? this.ordered() : this.ordered().filter((c) => c.nickname.toLowerCase().startsWith(prefix));
+                return {
+                    status: { contacts: this.list.length, profiles_on: this.profilesOn, profiles_refused: this.profilesRefused, waiting: this.waiting.length },
+                    contacts: all.slice(window.skip, window.skip + window.first).map((c) => ({ ...c })),
+                    total: all.length,
+                };
+            },
+            onItem,
+        );
+    }
+    watchContact(account: string, onItem: (item: Live<Contact | null>) => void): Stop {
+        return this.watch(`contact ${account}`, () => this.list.find((c) => c.account === account) ?? null, onItem);
+    }
+    watchPermissions(onItem: (item: Live<Granted[]>) => void): Stop {
+        return this.watch("permissions", () => [...this.granted], onItem);
+    }
+    watchRequest(id: string, onItem: (item: Live<Asking | null>) => void): Stop {
+        return this.watch(`request ${id}`, () => this.waiting.find((asking) => asking.id === id) ?? null, onItem);
     }
 
     // ---- the plugin ----
@@ -66,22 +146,6 @@ export class FakePlugin implements ContactsPlugin {
     }
     onSession() {
         return () => {};
-    }
-    on<K extends keyof Events>(event: K, handler: (args: Events[K]) => void) {
-        const list = (this.handlers[event] ??= []) as ((args: Events[K]) => void)[];
-        list.push(handler);
-        return () => {
-            list.splice(list.indexOf(handler), 1);
-        };
-    }
-
-    private page<T>(all: T[], page: Page): Connection<T> {
-        const from = page.after ? Number(page.after) + 1 : 0;
-        const to = Math.min(all.length, from + (page.first ?? all.length));
-        return {
-            edges: all.slice(from, to).map((node, i) => ({ node, cursor: String(from + i) })),
-            pageInfo: { hasNextPage: to < all.length, endCursor: to > from ? String(to - 1) : null },
-        };
     }
     private ordered() {
         return [...this.list].sort((a, b) => shown(a).localeCompare(shown(b)) || a.account.localeCompare(b.account));
@@ -97,21 +161,6 @@ export class FakePlugin implements ContactsPlugin {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const answer = (): unknown => {
             switch (method) {
-                case "status":
-                    return {
-                        contacts: this.list.length,
-                        profiles_on: this.profilesOn,
-                        profiles_refused: this.profilesRefused,
-                        waiting: 0,
-                    } satisfies Status;
-                case "contacts":
-                    return this.page(this.ordered(), (args as Methods["contacts"]["args"]).page);
-                case "find": {
-                    const a = args as Methods["find"]["args"];
-                    return this.page(this.ordered().filter((c) => c.nickname.toLowerCase().startsWith(a.prefix.toLowerCase())), a.page);
-                }
-                case "contact":
-                    return this.list.find((c) => c.account === (args as Methods["contact"]["args"]).account) ?? null;
                 case "add": {
                     const a = args as Methods["add"]["args"];
                     if (this.list.some((c) => c.account === a.account))
@@ -121,7 +170,6 @@ export class FakePlugin implements ContactsPlugin {
                     const names = this.names(a.account, a.nickname);
                     if (names.problem) return names;
                     this.has(a.account, a.nickname, a.note);
-                    this.emit("contacts_changed", {});
                     return DONE;
                 }
                 case "edit": {
@@ -129,13 +177,11 @@ export class FakePlugin implements ContactsPlugin {
                     const names = this.names(a.account, a.nickname);
                     if (names.problem) return names;
                     Object.assign(this.list.find((c) => c.account === a.account)!, { nickname: a.nickname, note: a.note });
-                    this.emit("contacts_changed", {});
                     return DONE;
                 }
                 case "remove": {
                     const a = args as Methods["remove"]["args"];
                     this.list = this.list.filter((c) => c.account !== a.account);
-                    this.emit("contacts_changed", {});
                     return DONE;
                 }
                 case "export_list":
@@ -149,23 +195,41 @@ export class FakePlugin implements ContactsPlugin {
                         kept: 0,
                         skipped: [],
                     };
-                    if (!result.problem) this.emit("contacts_changed", {});
                     return result;
                 }
                 case "show_profiles":
+                    if (this.profilesSay) throw new Error(this.profilesSay);
                     this.profilesOn = (args as Methods["show_profiles"]["args"]).on;
-                    this.emit("contacts_changed", {});
-                    return this.profilesOn;
-                case "permissions":
-                    return this.page(this.granted, (args as Methods["permissions"]["args"]).page);
+                    return null;
                 case "revoke": {
                     const { app } = args as Methods["revoke"]["args"];
                     this.granted = this.granted.filter((g) => g.app !== app);
-                    this.emit("permission_changed", { app });
                     return null;
+                }
+                case "made_by_invite":
+                    return true;
+                case "answer_request":
+                case "choose": {
+                    const { id } = args as { id: string };
+                    this.waiting = this.waiting.filter((asking) => asking.id !== id);
+                    return null;
+                }
+                case "answer_suggestion": {
+                    const a = args as Methods["answer_suggestion"]["args"];
+                    const asking = this.waiting.find((one) => one.id === a.id);
+                    const account = asking?.text.split("\n")[0] ?? "";
+                    if (a.add && account && !this.list.some((c) => c.account === account)) {
+                        const names = this.names(account, a.nickname);
+                        if (names.problem) return names;
+                        this.has(account, a.nickname);
+                    }
+                    this.waiting = this.waiting.filter((one) => one.id !== a.id);
+                    return DONE;
                 }
             }
         };
-        return answer() as Methods[K]["result"];
+        const result = answer() as Methods[K]["result"];
+        this.changed();
+        return result;
     }
 }

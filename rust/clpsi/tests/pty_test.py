@@ -484,6 +484,14 @@ class Broker:
             wait_exit(pid, WAIT)
 
 
+def net_row(s):
+    """The wallet's list has the row of the network's token: the token's
+    label at the start of a line, then its figures. The label is the
+    wallet's plugin's word for it (`w.net_label()`, read once in `main`),
+    never written here."""
+    return re.search(r'(?m)^\s*%s +[0-9]' % re.escape(w.net_label()), s.text()) is not None
+
+
 def landing(terminal, second_view=False):
     """The landing page of a signed-in user, drawn: its bar. (Nothing is
     read off the screen but by `until`: what was written is read in
@@ -659,7 +667,7 @@ def p3_nobodys_terminal(bob, broker, transcripts):
     b.send(b'\x1b[A')
     b.until(lambda s: '▸ 1  Wallet' in s.text(), 'and again')
     b.send(b'\r')
-    b.until(lambda s: 'Held for you' in s.text() and re.search(r'\bPSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
+    b.until(lambda s: 'Held for you' in s.text() and net_row(s) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
     check(alive(pid) and broker.pid() == pid and 'broker process of this session ended' not in b.screen.text(),
           'the other terminal keeps working (keys, the wallet opens) with the same broker process (pid %d): the hang-up was not its to hear' % pid)
     leaves(b, 'the other terminal')
@@ -694,7 +702,7 @@ def p4_an_app_that_does_not_open(bob, broker, transcripts):
     check(private[0] == 1 and private[1] == said, 'a private clpsi says the same words: %s' % (private[1] and private[1][-1][:140]))
     # The next terminal attaches to the process that stayed, and works.
     terminal = Terminal(bob, 'tokens')
-    terminal.until(lambda s: 'Held for you' in s.text() and re.search(r'\bPSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
+    terminal.until(lambda s: 'Held for you' in s.text() and net_row(s) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
     check(broker.pid() == pid and broker.started() == started, 'the next terminal attaches to the same process (pid %d) and its app opens' % pid)
     leaves(terminal, 'that terminal')
     transcripts.append(terminal.screen.transcript)
@@ -1064,6 +1072,9 @@ def main():
     transcripts = []
     try:
         bob.create()
+        # (The network token's label, asked of the wallet's plugin here, in a
+        # clpsi of its own, before any broker process is counted.)
+        w.net_label()
         bob.dev = bob.dev + ['--dev', 'www=' + w.APPS + '/www']
         p1_attached(bob, broker, transcripts)
         p2_hang_up(bob, broker, transcripts)

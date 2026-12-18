@@ -176,10 +176,12 @@ fn state_of(shared: &SharedDatabase, revision: &ConstRevisionPtr) -> State {
 
 /// A node: a store, a fork database, state deltas kept as files.
 struct Node {
-    scratch: Scratch,
     shared: SharedDatabase,
     system_context: Rc<SystemContext>,
     db: ForkDb,
+    /// The last field: the folder is removed when the database in it has
+    /// been closed (a close writes into it, and would leave it behind).
+    scratch: Scratch,
 }
 
 fn context(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>) {

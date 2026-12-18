@@ -236,12 +236,18 @@ has not yet let the wallet keep files for them, which ends the call
 `icons/<token>`, which is `apps/tokens/icons/<token>` among the user's
 files, in place of the image stored there before), and then this plugin
 sends its own one action, `setIcon(token, the 36 bytes of the stored file's
-content id)`. Two transactions: the Files app's, then this one. What the
-wallet checks of the image is its own rule (PNG, JPEG or WebP); the token
-service keeps the handle and knows neither size nor type. `remove_icon` is
-`removeIcon(token)` alone: the file stays in the user's files, theirs to
-delete, and if they delete the file of an icon that is set, the token shows
-no icon. A page asks for an icon through its own host, at
+content id)`. Two transactions: the Files app's, then this one. The Files
+app's plugin has no way to add its write to another plugin's transaction,
+so the wallet refuses first what it can know (the user is not the token's
+issuer; the token is cancelled; the image is no PNG, JPEG or WebP, is empty
+or over 32 KiB), and where `setIcon` is then not applied it puts the user's
+files back as they were: the image taken out again, or the image that was
+there before written back (an outcome that is not known leaves the image).
+The token service holds the size too, by what the store says of the file;
+it does not know the type. `remove_icon` is `removeIcon(token)`, and once
+that is applied the image is taken out of the user's files as well, where
+the file there is still that image. If the user deletes the file of an icon
+that is set, the token shows no icon. A page asks for an icon through its own host, at
 `/proxy/ipfs/ipfs/<content id text>` (anything outside a page reads it
 from the Files app's host, `https://ipfs.<network>/ipfs/<content id
 text>`); `TokenInfo.icon` is the handle's bytes, empty for none.

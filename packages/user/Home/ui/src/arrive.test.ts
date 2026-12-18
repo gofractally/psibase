@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -307,6 +307,40 @@ describe("a second request for an app while the store is being asked about it", 
         asked.clear();
         expect(asked.waits("a")).toBe(false);
         expect(asked.take("a")).toBeUndefined();
+    });
+});
+
+describe("an answer that comes late takes the person nowhere they have left", () => {
+    // (main.ts `show`: what waits for the store's answer about an app is kept with where the person asked from.)
+    const waits = (by: { asker?: string; how?: "pressed" | "removed" }, front: string | undefined) => {
+        const asked = askedOnce<{ path: string } & ReturnType<typeof askedFrom>>();
+        asked.want("accounts", { path: "/alice1/profile", ...askedFrom(by, front) });
+        return asked.take("accounts")!;
+    };
+    it("a press on the dock's own menu with an app in front: the page is shown after the answer", () => {
+        // THE FAULT THIS HOLDS: "Account settings" pressed over Profiles did nothing the first time.
+        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), "profiles")).toBe(true);
+        // (And from the desktop, as before.)
+        expect(stillWhereAsked(waits({ how: "pressed" }, undefined), undefined)).toBe(true);
+    });
+    it("the person went elsewhere before the answer: they are not taken away from there", () => {
+        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), "forum")).toBe(false);
+        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), undefined)).toBe(false);
+        expect(stillWhereAsked(waits({ how: "pressed" }, undefined), "forum")).toBe(false);
+    });
+    it("another app's page asked: only while that app is in front, whatever was in front at the asking", () => {
+        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), "shop")).toBe(true);
+        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), "forum")).toBe(false);
+        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), undefined)).toBe(false);
+        // (An app that is not in front asked: the app in front is not what it may take the person from.)
+        expect(stillWhereAsked(waits({ asker: "shop" }, "forum"), "forum")).toBe(false);
+        // (Its saying "pressed" is not the person's press on the dock.)
+        expect(stillWhereAsked(waits({ asker: "shop", how: "pressed" }, "forum"), "forum")).toBe(false);
+    });
+    it("an address, or the app leaving the list: only while no app is in front", () => {
+        expect(stillWhereAsked(waits({}, undefined), undefined)).toBe(true);
+        expect(stillWhereAsked(waits({}, "forum"), "forum")).toBe(false);
+        expect(stillWhereAsked(waits({ how: "removed" }, "forum"), "forum")).toBe(false);
     });
 });
 

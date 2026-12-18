@@ -132,6 +132,25 @@ export class FakePlugin implements BridgePlugin {
     proceed(need: { hop: string }) {
         this.proceeded.push(need.hop);
     }
+    /**
+     * WHAT THE PLUGIN READS A TYPED TOKEN AS (its one reading: `preview`,
+     * `send`, `about`), where a test says: by the text, trimmed and in small
+     * letters. Else a number is that token (called as the person's list
+     * calls it, or `#<number>`), and a name the token so called in the
+     * list, or `cfe` (token 7). Null: no such token.
+     */
+    reads: Record<string, { token: number; token_name: string }> = {};
+    read(text: string): { token: number; token_name: string } | null {
+        const named = text.trim().toLowerCase();
+        if (this.reads[named]) return this.reads[named];
+        const held = this.tokens?.find((token) => String(token.token) === named || token.token_name.toLowerCase() === named);
+        if (held) return { token: held.token, token_name: held.token_name };
+        // (A number: the token of that number, as a test said it is read, else as it is listed above.)
+        const said = Object.values(this.reads).find((read) => String(read.token) === named);
+        if (said) return said;
+        if (/^[1-9][0-9]{0,9}$/.test(named)) return { token: Number(named), token_name: named === "7" ? "cfe" : `#${named}` };
+        return named === "cfe" ? { token: 7, token_name: "cfe" } : null;
+    }
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
 
     constructor(public user = "alice") {}
@@ -257,6 +276,8 @@ export class FakePlugin implements BridgePlugin {
             case "send": {
                 this.own();
                 const seq = this.sentRows.length;
+                const sentAs = this.read(String(a.token));
+                if (!sentAs) throw new Error(`there is no token ${String(a.token).trim()}`);
                 this.sentRows.push(progress(seq, STATE.sent, { to_chain: String(a.to_chain).toLowerCase(), receiver: String(a.receiver), amount: String(a.amount) }));
                 this.changed();
                 return done({
@@ -265,6 +286,7 @@ export class FakePlugin implements BridgePlugin {
                     seq,
                     link: linkOf(HERE, seq),
                     text: `${a.amount} cfe is locked here. ${a.receiver} receives ${a.amount} cfe on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
+                    token_name: sentAs.token_name,
                 });
             }
             case "take_back":
@@ -305,8 +327,10 @@ export class FakePlugin implements BridgePlugin {
                 return done(this.networkRows);
             case "about": {
                 // Token 12 is the wrapped token of the tests; 7 a token of this chain; no other exists.
-                const named = String(a.token).toLowerCase();
+                const named = String(a.token).trim().toLowerCase();
                 const none = { exists: false, token: 0, token_name: "", bridged: false, home: this.seen(""), home_token: 0, home_name: "", home_issuer: "", same_name: "", unrecallable: false, unfreezable: false };
+                // (What a test says a typed text is read as.)
+                if (this.reads[named]) return done({ ...none, exists: true, ...this.reads[named] });
                 if (named === "12") return done({ ...none, exists: true, token: 12, token_name: "#12", bridged: true, home: this.seen(THERE), home_token: 7, unrecallable: true, unfreezable: true, ...this.aboutMore });
                 if (named === "7" || named === "cfe") return done({ ...none, exists: true, token: 7, token_name: "cfe", unrecallable: true });
                 return done(none);
@@ -325,9 +349,12 @@ export class FakePlugin implements BridgePlugin {
                     throw new Error("not-ready: that message's block 12 is not proven final yet");
                 }
                 return done(PROOF_CARRIED);
-            case "preview":
+            case "preview": {
                 this.own();
-                return done(SAID);
+                const read = this.read(String(a.token));
+                if (!read) throw new Error(`there is no token ${String(a.token).trim()}`);
+                return done({ body: SAID, ...read });
+            }
             case "used_providers":
                 return done(this.user ? this.used : []);
             case "use_provider": {

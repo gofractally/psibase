@@ -1028,9 +1028,11 @@ pub mod Service {
     /// Sets the token's icon, or puts another in its place: `handle` is
     /// the 36 bytes of the content id of an image file in the content
     /// store (the Files app, `ipfs`; [`PackageHandle`](crate::PackageHandle)).
-    /// Issuer only. The service checks only that the bytes are a content
-    /// id's ("not a content id"); the handle the token has already
-    /// changes nothing. A page asks for the image through its own host,
+    /// Issuer only. Refused: bytes that are no content id's ("not a
+    /// content id"); a handle the store has no file under ("the icon's
+    /// file is not in the file store: store it first"); a file of more
+    /// than 32,768 stored bytes ("an icon's file is at most 32,768
+    /// bytes"). The handle the token has already changes nothing. A page asks for the image through its own host,
     /// at `/proxy/ipfs/ipfs/<the handle as text>`.
     #[action]
     fn setIcon(token_id: u32, handle: PackageHandle) {

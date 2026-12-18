@@ -54,10 +54,33 @@ pub struct CodeFile {
     pub name: String,
 }
 
+/// What the store has under a content id (`stat`).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Stat {
+    /// 0: a file; 1: a folder.
+    pub kind: u8,
+    /// A file's bytes, all of them. A folder: 0.
+    pub size: u64,
+    /// 0 objective, 1 replicated. A file of more than one chunk, and a
+    /// folder: 0 (its own rows; its chunks each have their own tier).
+    pub tier: u8,
+}
+
 #[crate::service(name = "ipfs", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use super::{ChunkIn, CodeFile, EntryIn};
+    use super::{ChunkIn, CodeFile, EntryIn, Stat};
     use crate::{AccountNumber, Checksum256};
 
     /// Stores 1 or 2 chunks. `tier`: 0 objective, 1 replicated.
@@ -87,6 +110,27 @@ pub mod service {
     /// Puts the stored file or folder `id` at `path` in the sender's files.
     #[action]
     fn setPath(path: String, id: String) {
+        unimplemented!()
+    }
+
+    /// Stores `bytes` (at most 1,048,576) as one file at `path` in the
+    /// sender's files, in place of what was there, and answers its content
+    /// id. `tier`: 0 objective, 1 replicated.
+    #[action]
+    fn put(path: String, bytes: Vec<u8>, tier: u8) -> String {
+        unimplemented!()
+    }
+
+    /// For each content id (at most 64), in the order asked: what the
+    /// store has under it, or nothing where it is not stored whole.
+    #[action]
+    fn stat(ids: Vec<String>) -> Vec<Option<Stat>> {
+        unimplemented!()
+    }
+
+    /// The content type the store serves a file named `name` with.
+    #[action]
+    fn contentType(name: String) -> String {
         unimplemented!()
     }
 

@@ -86,6 +86,203 @@ TEST_CASE("HttpServer leaves a service's own preflight lifetime alone")
    CHECK(none[0].value == "7200");
 }
 
+// Who a request is served as, and whether a page of another host may make
+// it (HttpServerRequest.hpp): what the chain's HTTP service serves by and
+// x-http charges by.
+namespace
+{
+   namespace hd = SystemService::http_detail;
+   constexpr std::string_view root = "psibase.io";
+   constexpr auto             alice = AccountNumber{"alice"};
+   std::string origin(std::string_view label)
+   {
+      return "https://" + std::string{label} + ".psibase.io";
+   }
+   // A request to an app's host
+   HttpRequest asked(std::string_view        app,
+                     std::string_view        method,
+                     std::string_view        target,
+                     std::vector<HttpHeader> headers)
+   {
+      return HttpRequest{.host    = std::string{app} + ".psibase.io",
+                         .method  = std::string{method},
+                         .target  = std::string{target},
+                         .headers = std::move(headers)};
+   }
+   bool refused(const HttpRequest& req, std::string_view app = "foo")
+   {
+      return hd::betweenHosts(req, root, AccountNumber{app}).refused;
+   }
+   const HttpHeader sameSite{"Sec-Fetch-Site", "same-site"};
+   const HttpHeader navigate{"Sec-Fetch-Mode", "navigate"};
+   const HttpHeader takesPage{"Accept", "text/html,application/xhtml+xml"};
+}  // namespace
+
+TEST_CASE("a request is served as its session's account only when the account itself asks")
+{
+   auto name = [](std::optional<AccountNumber> user)
+   { return user ? user->str() : std::string{"nobody"}; };
+   auto as = [&](bool bearer, std::vector<HttpHeader> headers)
+   {
+      return name(hd::sessionUser(std::optional{alice}, bearer,
+                                  asked("foo", "POST", "/graphql", std::move(headers))));
+   };
+   // A cookie on a request that a page of another origin made: nobody
+   CHECK(as(false, {{"Origin", origin("bar")}}) == "nobody");
+   CHECK(as(false, {{"Origin", origin("supervisor")}}) == "nobody");
+   CHECK(as(false, {{"Origin", "https://elsewhere.example"}}) == "nobody");
+   CHECK(as(false, {{"Origin", "null"}}) == "nobody");
+   CHECK(as(false, {{"oRiGiN", origin("bar")}, sameSite}) == "nobody");
+   // The host's own page, and a client that names no origin: the account
+   CHECK(as(false, {{"Origin", origin("foo")}}) == "alice");
+   CHECK(as(false, {{"Origin", "https://FOO.psibase.io:8443"}}) == "alice");
+   CHECK(as(false, {}) == "alice");
+   CHECK(as(false, {{"Referer", origin("bar") + "/page"}}) == "alice");
+   // A caller that attaches the token itself means it, wherever it asks from
+   CHECK(as(true, {{"Origin", origin("supervisor")}}) == "alice");
+   CHECK(as(true, {{"Origin", origin("bar")}}) == "alice");
+   CHECK(as(true, {}) == "alice");
+   // Nobody stays nobody
+   CHECK(name(hd::sessionUser(std::nullopt, true, asked("foo", "GET", "/", {}))) == "nobody");
+
+   // The same for a request that refers to its body (x-http's)
+   HttpRequestRef ref{.host    = "foo.psibase.io",
+                      .method  = "POST",
+                      .target  = "/graphql",
+                      .headers = {{"Origin", origin("bar")}}};
+   CHECK(name(hd::sessionUser(std::optional{alice}, false, ref)) == "nobody");
+   CHECK(name(hd::sessionUser(std::optional{alice}, true, ref)) == "alice");
+}
+
+TEST_CASE("a page of another app's host is known by the Origin it names, with or without a label")
+{
+   for (bool labelled : {true, false})
+   {
+      INFO("with Sec-Fetch-Site: " << labelled);
+      auto from = [&](std::string_view source, std::vector<HttpHeader> more = {})
+      {
+         more.push_back({"Origin", std::string{source}});
+         if (labelled)
+            more.push_back(sameSite);
+         return more;
+      };
+      // A script's request, a form's, a preflight
+      CHECK(refused(asked("foo", "GET", "/hello.txt", from(origin("bar")))));
+      CHECK(refused(asked("foo", "POST", "/graphql", from(origin("bar")))));
+      CHECK(refused(asked("foo", "OPTIONS", "/graphql", from(origin("bar")))));
+      CHECK(refused(asked("foo", "GET", "/common/whoami", from(origin("bar")))));
+      // Whatever the port and the case of the names
+      CHECK(refused(asked("foo", "GET", "/hello.txt", from("http://BAR.Psibase.IO:8080"))));
+      // The network's bare name is another origin too
+      CHECK(refused(asked("foo", "GET", "/hello.txt", from("https://psibase.io"))));
+      // A name that merely looks like the trusted ones is another app
+      CHECK(refused(asked("foo", "GET", "/hello.txt", from(origin("supervisor2")))));
+      CHECK(refused(asked("foo", "GET", "/hello.txt", from(origin("ax-admin")))));
+      // A GET that says it takes a page is still a script's when it names
+      // an origin and does not say it is a navigation
+      CHECK(refused(asked("foo", "GET", "/", from(origin("bar"), {takesPage}))));
+      // What is asked of the vault, the two frame documents apart
+      CHECK(refused(asked("vault", "GET", "/enter.html", from(origin("bar"))), "vault"));
+      CHECK(refused(asked("vault", "POST", "/common/end-session", from(origin("bar"))), "vault"));
+   }
+   // With a label that says otherwise, the Origin still counts
+   for (auto label : {"cross-site", "same-origin", "none"})
+      CHECK(refused(asked("foo", "POST", "/graphql",
+                          {{"Origin", origin("bar")}, {"Sec-Fetch-Site", label}})));
+}
+
+TEST_CASE("a request that names no host of the network as its origin is asked no more than before")
+{
+   // The command line tool, a script, another node: no label, no Origin
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {})));
+   CHECK_FALSE(refused(asked("foo", "POST", "/graphql", {{"Content-Type", "application/json"}})));
+   CHECK_FALSE(refused(asked("foo", "POST", "/push_transaction", {{"Authorization", "Bearer t"}})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/", {takesPage})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/", {{"Cookie", "__Host-SESSION=t"}})));
+   // A Referer alone, without the browser's label, decides nothing
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {{"Referer", origin("bar") + "/page"}})));
+   // This host's own page
+   CHECK_FALSE(refused(asked("foo", "POST", "/graphql", {{"Origin", origin("foo")}})));
+   CHECK_FALSE(refused(asked("foo", "POST", "/graphql", {{"Origin", "https://Foo.psibase.io:8443"}})));
+   CHECK_FALSE(refused(
+       asked("foo", "POST", "/graphql", {{"Origin", origin("foo")}, {"Sec-Fetch-Site", "same-origin"}})));
+   // Another site entirely, and an origin that is none, are not this rule's
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {{"Origin", "https://example.com"}})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt",
+                             {{"Origin", "https://example.com"}, {"Sec-Fetch-Site", "cross-site"}})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {{"Origin", "null"}})));
+   // A name that ends like the network's is not a host of it
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {{"Origin", "https://bar.notpsibase.io"}})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {{"Origin", "https://bar.psibase.io.example"}})));
+
+   // With the browser's label a source that cannot be told is another
+   // subdomain, as it was
+   CHECK(refused(asked("foo", "GET", "/hello.txt", {sameSite})));
+   CHECK(refused(asked("foo", "GET", "/hello.txt",
+                       {sameSite, {"Sec-Fetch-Dest", "image"}, {"Referer", origin("bar") + "/page"}})));
+   CHECK(refused(asked("foo", "GET", "/hello.txt", {sameSite, {"Origin", "https://example.com"}})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {sameSite, {"Origin", origin("foo")}})));
+}
+
+TEST_CASE("what a page of another host may still ask of an app's host")
+{
+   // Everything of the supervisor's host
+   CHECK_FALSE(refused(asked("supervisor", "POST", "/graphql", {{"Origin", origin("bar")}}),
+                       "supervisor"));
+   CHECK_FALSE(refused(
+       asked("supervisor", "GET", "/plugin.wasm", {sameSite, {"Origin", origin("bar")}}),
+       "supervisor"));
+   // What the supervisor's pages and the node's own services' pages ask
+   for (auto trusted : {"supervisor", "x-admin", "x-packages"})
+   {
+      INFO(trusted);
+      CHECK_FALSE(refused(asked("foo", "POST", "/graphql", {{"Origin", origin(trusted)}})));
+      CHECK_FALSE(refused(asked("foo", "POST", "/graphql", {sameSite, {"Origin", origin(trusted)}})));
+   }
+   // A link from one app to another: a top-level navigation
+   CHECK_FALSE(refused(asked("foo", "GET", "/",
+                             {sameSite, navigate, takesPage, {"Sec-Fetch-Dest", "document"},
+                              {"Referer", origin("bar") + "/"}})));
+   CHECK_FALSE(refused(asked("foo", "GET", "/", {sameSite, navigate, {"Referer", origin("bar") + "/"}})));
+   // ... not a frame of it, and not a navigation that is no GET
+   CHECK(refused(asked("foo", "GET", "/",
+                       {sameSite, navigate, {"Sec-Fetch-Dest", "iframe"}, {"Referer", origin("bar") + "/"}})));
+   CHECK(refused(asked("foo", "POST", "/",
+                       {sameSite, navigate, {"Sec-Fetch-Dest", "document"}, {"Origin", origin("bar")}})));
+
+   // The vault's two frame documents, as the document of a frame
+   for (auto path : {"/enter.html", "/frame.html"})
+   {
+      INFO(path);
+      CHECK_FALSE(refused(asked("vault", "GET", path,
+                                {sameSite, navigate, {"Sec-Fetch-Dest", "iframe"},
+                                 {"Origin", origin("bar")}}),
+                          "vault"));
+      CHECK_FALSE(refused(asked("vault", "HEAD", path, {sameSite, {"Sec-Fetch-Dest", "iframe"}}),
+                          "vault"));
+      // ... not as anything else, and not another host's file of that name
+      CHECK(refused(asked("vault", "GET", path, {sameSite, {"Sec-Fetch-Dest", "script"}}), "vault"));
+      CHECK(refused(asked("vault", "GET", path, {sameSite, {"Sec-Fetch-Dest", "empty"}, {"Origin", origin("bar")}}),
+                    "vault"));
+      CHECK(refused(asked("foo", "GET", path, {sameSite, {"Sec-Fetch-Dest", "iframe"}})));
+   }
+   CHECK(refused(asked("vault", "GET", "/index.html", {sameSite, {"Sec-Fetch-Dest", "iframe"}}),
+                 "vault"));
+
+   // The document of a frame the dock's page asks for, and nothing else of the dock's
+   auto dock = asked("foo", "GET", "/",
+                     {sameSite, navigate, {"Sec-Fetch-Dest", "iframe"}, {"Referer", origin("home") + "/"}});
+   auto between = hd::betweenHosts(dock, root, AccountNumber{"foo"});
+   CHECK_FALSE(between.refused);
+   CHECK(between.dockFrame);
+   CHECK(refused(asked("foo", "GET", "/hello.txt", {sameSite, {"Origin", origin("home")}})));
+   CHECK(refused(asked("foo", "POST", "/graphql", {{"Origin", origin("home")}})));
+   CHECK(refused(asked("foo", "GET", "/",
+                       {sameSite, navigate, {"Sec-Fetch-Dest", "iframe"}})));
+   // A request that is not refused for another reason is no frame of the dock
+   CHECK_FALSE(hd::betweenHosts(asked("foo", "GET", "/", {}), root, AccountNumber{"foo"}).dockFrame);
+}
+
 TEST_CASE("forwardedFor")
 {
    using R = std::vector<std::optional<IPAddress>>;

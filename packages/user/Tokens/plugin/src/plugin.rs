@@ -37,10 +37,7 @@ impl TrustConfig for TokensPlugin {
     fn capabilities() -> Capabilities {
         Capabilities {
             low: &[],
-            medium: &[
-                "Creating a new token that you are the issuer of",
-                "Removing the icons of tokens you issue",
-            ],
+            medium: &["Creating a new token that you are the issuer of"],
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling, withdrawing and burning your tokens",
@@ -1048,12 +1045,6 @@ impl Issuer for TokensPlugin {
         Tokens::add_to_tx().setTokenConf(token_id, TokenSettings(setting));
         Ok(())
     }
-
-    #[psibase_plugin::authorized(Medium)]
-    fn remove_icon(token_id: u32) -> Result<(), Error> {
-        Tokens::add_to_tx().removeIcon(token_id);
-        Ok(())
-    }
 }
 
 impl Queries for TokensPlugin {
@@ -1067,9 +1058,14 @@ impl Queries for TokensPlugin {
     #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
     fn find_token(name: String) -> Result<Option<types::TokenInfo>, Error> {
         let found = match logic::token_name(&name)? {
-            logic::TokenName::Number(id) => {
+            logic::TokenName::Number { id, issuer } => {
                 let json = server::post_graphql_get_json(&logic::token_query(id))?;
-                logic::token_from_json(&json)?
+                let found = logic::token_from_json(&json)?;
+                if let Some((id, info)) = &found {
+                    let details = logic::token_details(*id, info);
+                    logic::number_is_of(issuer.as_deref(), *id, &details.issuer, &details.label)?;
+                }
+                found
             }
             logic::TokenName::Named { issuer, name } => {
                 let json =

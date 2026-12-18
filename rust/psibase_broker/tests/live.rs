@@ -84,6 +84,7 @@ mod board {
                 Ok(Live {
                     block,
                     pending: false,
+                    followed: !text.ends_with('~'),
                     answer,
                 })
             })
@@ -135,6 +136,7 @@ mod old {
             let answer = Live {
                 block: 1,
                 pending: false,
+                followed: true,
                 answer: query,
             };
             pcp::rt::next(psio::to_pssz(&answer))?;
@@ -484,9 +486,14 @@ fn count(broker: &mut Broker, app: &str, method: &str) -> u32 {
 }
 
 fn item(block: u32, answer: &[u8]) -> LiveOut {
+    item_as(block, true, answer)
+}
+
+fn item_as(block: u32, followed: bool, answer: &[u8]) -> LiveOut {
     LiveOut::Item(pcp::live::Live {
         block,
         pending: false,
+        followed,
         answer: answer.to_vec(),
     })
 }
@@ -530,6 +537,28 @@ fn a_page_opens_a_live_query_as_bytes_is_answered_in_bytes_and_stops_it() {
     assert_eq!(count(&mut broker, "board", "evaluated"), 3);
     assert_eq!(broker.open_requests(), 0);
     assert_eq!(broker.counters.stale_replies, 0);
+}
+
+/// (The board says `followed: false` of a text that ends in `~`.)
+#[test]
+fn whether_the_plugin_is_followed_reaches_the_page_as_the_plugin_said_it() {
+    let mut broker = only_the_board();
+    let mut live = LiveCalls::default();
+    let request = live.open(&mut broker, "board", b"q:").unwrap();
+    assert_eq!(
+        came(&mut broker, &mut live),
+        [(request, item_as(1, true, b"q:first"))]
+    );
+    page_asks(&mut broker, "board", "write", &("away~".to_string(),));
+    assert_eq!(
+        came(&mut broker, &mut live),
+        [(request, item_as(2, false, b"q:away~"))]
+    );
+    page_asks(&mut broker, "board", "write", &("back".to_string(),));
+    assert_eq!(
+        came(&mut broker, &mut live),
+        [(request, item_as(3, true, b"q:back"))]
+    );
 }
 
 #[test]

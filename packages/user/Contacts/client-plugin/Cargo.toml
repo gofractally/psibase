@@ -16,5 +16,13 @@ psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 contacts-client-api = { path = "api", version = "0.29.0" }
 profiles-client-api = { path = "../../Profiles/client-plugin/api", version = "0.29.0" }
+# `pql_query!`: the one query this plugin keeps open on Profiles' plugin is
+# prepared when it is built, against the schema that plugin publishes.
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# tests/: Profiles' plugin is played by its own schema over what the test
+# says Profiles has.
+profiles-client-plugin = { path = "../../Profiles/client-plugin", version = "0.29.0" }

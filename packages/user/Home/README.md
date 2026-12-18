@@ -1192,6 +1192,41 @@ Each with the alternative that was not taken.
     installed app is its documented behaviour; a headless browser
     installs nothing.
 
+46. **Every app is used in Home, never at its own address** (the owner,
+    2026-12-17: "all apps need to be done within home, not own address").
+    The node answers a whole-page visit to an app's host by sending the
+    tab to `home.<network>/@<app>/<path>`, so the dock hands the tab, or
+    a new tab, to NO app's own address:
+    - a link that asks for a tab of its own and names an app's place
+      opens a tab AT THE DOCK'S ADDRESS for that place (its own app), or
+      shows that app in the dock (another app): `desk.ts` `linkWay`,
+      `tabAddress`; `ownTab` is the one place a tab is opened;
+    - an app that asks for the tab (`leave`) gets it only if its host
+      keeps its own address; for any other the page it names is a place
+      in its frame (`appMayLeave`, `leaveInDock`).
+    NOT CHANGED, and to be decided with the node's half: the line for an
+    address that names AN ACCOUNT THAT IS NOT AN APP (an issuer's terms,
+    a person's own site) still has its one link, "Open it", to that
+    account's own address in a tab of its own (`strayWords`). If the node
+    sends such a visit to Home as well, that link leads back to the same
+    line.
+    THE HOSTS THAT KEEP THEIR OWN ADDRESS are one list, the node's, said
+    once: `desk.ts` `keepsOwnAddress` (the dock, the sign-in page's host,
+    the vault, the front page, an invitation's page, and a node's own
+    `x-` services).
+    THE NETWORK'S OWN PAGES are framed without being in anybody's list
+    (the owner, 2026-12-13: an app is trusted as the producers are where
+    the producers speak for its account): an account the store does NOT
+    list is framed where the chain says its account is owned, one owner
+    above another, by an account of the producers' own (`roles-hooks.ts`
+    `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
+    page, "Account settings" in the account's menu, is shown that way, at
+    `/@accounts/<account>/<tab>`. An app the store lists is unchanged
+    (decision 45). A site of the network's own whose page does not come
+    up in the dock's frame (its policy does not let the dock frame it)
+    is not one of the dock's pages: the frame is taken away and the
+    address has the plain line it had before. NOT SHOWN ON A CHAIN YET.
+
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,

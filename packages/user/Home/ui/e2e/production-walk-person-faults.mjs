@@ -8,6 +8,7 @@
 //   no-reason      the node's refusal of a push comes with no words      -> the step that sends to no account
 //                  (run with NODE_EXTRA_CA_CERTS=<PSIBASE_CA>/ca.pem: the plant asks the node from this process)
 //   no-passkey     A's device has no passkey after the first payment     -> the sign-in after the sign-out
+//   name-lost      A's push from the Profile page is answered 200 and never reaches the node -> the Profile step
 // (stale-read, B answered its old answers, does NOT fail the walk, and is no gap in it: the plant never fires,
 // because the walk opens B's wallet anew for each read and the wallet asks no question a second time in the words
 // it used before. B's reads are held to the chain by "elsewhere" (fails at B's read) and by the count after the
@@ -82,6 +83,13 @@ export const personFaults = (handOff) => ({
             };
             console.log("     [plant] a refusal's words were taken out: " + JSON.stringify(reply.error));
             return route.fulfill({ response, body: JSON.stringify(wordless(reply)) });
+        }) },
+    // The node "takes" the transaction A's Profile page makes and it never reaches the chain.
+    "name-lost": { plant: async ({ a }) =>
+        a.context.route(/push_transaction/, (route) => {
+            const there = a.page.frames().some((frame) => { try { return new URL(frame.url()).host.startsWith("profiles."); } catch { return false; } });
+            if (there) console.log("     [plant] a push made while the Profile page is open is answered 200 and dropped");
+            return there ? route.fulfill({ status: 200, contentType: "application/json", body: "{}" }) : route.continue();
         }) },
     // The hand-off names an inviting account that is not the node's.
     "wrong-inviter": { before: () => void (handOff.signup.inviter = "nobody") },

@@ -9,14 +9,102 @@
 //! DIGITS (upper case when written; either case when read); a 64-bit
 //! integer is written as a string of digits (and read as that or as a
 //! number that fits 2^53); an absent optional is `null`; arguments are an
-//! object by parameter name (or an array in order). A file's content
-//! travels the same way: hex, twice its size. What bounds it is the
-//! method's own limit (an icon: 32 KiB) and a transaction's size.
+//! object by parameter name (or an array in order). Written in the JSON, a
+//! file's content is hex, twice its size. A host that has the bytes as
+//! bytes (a page's `Uint8Array`) hands them over BESIDE the JSON instead,
+//! and they are never text: see BYTE VALUES BESIDE THE JSON below. What
+//! bounds a byte value is the method's own limit (an icon: 32 KiB), a
+//! transaction's size, and 8 MiB a call for the values beside.
 
 use anyhow::{anyhow, Result};
 use psio::pssz::schema_ir::{AnyType, AnyValue, Func, Schema};
-use psio::pssz_dynamic::json::{json_to_pssz, pssz_to_json};
+use psio::pssz::Pssz;
+use psio::pssz_dynamic::json::{json_to_pssz, json_to_value, pssz_to_json, value_to_json};
+use psio::pssz_dynamic::{decode_compatible, encode, Value};
 use psio::IJson as Json;
+
+// BYTE VALUES BESIDE THE JSON (a page's call, through a host that is not
+// Rust: `wasm`). A page's byte value (a `Uint8Array`) is never text on its
+// way: it travels as bytes BESIDE the JSON of the arguments, and at its
+// place the JSON holds a MARKER: a string of 40 upper-case hex digits, the
+// 16 bytes the sender chose for this one message and the value's number
+// in the list beside (4 bytes, most significant first). The same form
+// carries a result's byte values back.
+//
+// The schema decides what a marker is, through psio's own reader: only
+// where the method takes bytes does the marker's text become a byte value,
+// and only a byte value is replaced. A marker anywhere else is refused in
+// words, and so is a value sent beside that no marker names, or one named
+// twice. Bytes written as hex text in the JSON are read as before.
+
+/// The most the byte values of one call, or of one result, may be together.
+pub const MAX_BESIDE_BYTES: usize = 8 * 1024 * 1024;
+/// The most byte values one call, or one result, may hold.
+pub const MAX_BESIDE_VALUES: usize = 64;
+/// The digits of what the sender chose, in a marker.
+pub const MARKER_CHOSEN_DIGITS: usize = 32;
+
+/// A result as JSON with its byte values beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beside {
+    pub json: String,
+    /// What every marker in `json` begins with.
+    pub marker: String,
+    /// The byte values, by the number their marker holds.
+    pub bytes: Vec<Vec<u8>>,
+}
+
+fn upper_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// The 16 bytes a marker begins with, from their 32 upper-case hex digits.
+fn chosen(marker: &str) -> Result<[u8; 16]> {
+    let digits = marker.as_bytes();
+    let fits = digits.len() == MARKER_CHOSEN_DIGITS
+        && digits
+            .iter()
+            .all(|d| d.is_ascii_digit() || (b'A'..=b'F').contains(d));
+    if !fits {
+        return Err(anyhow!(
+            "what marks the byte values is not {MARKER_CHOSEN_DIGITS} upper-case hex digits"
+        ));
+    }
+    let mut out = [0u8; 16];
+    for (i, pair) in digits.chunks_exact(2).enumerate() {
+        out[i] = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
+    }
+    Ok(out)
+}
+
+fn within(bytes: &[Vec<u8>]) -> Result<()> {
+    if bytes.len() > MAX_BESIDE_VALUES {
+        return Err(anyhow!(
+            "{} byte values are more than one call holds ({MAX_BESIDE_VALUES})",
+            bytes.len()
+        ));
+    }
+    let total: usize = bytes.iter().map(Vec::len).sum();
+    if total > MAX_BESIDE_BYTES {
+        return Err(anyhow!(
+            "byte values of {total} bytes together are more than is taken ({MAX_BESIDE_BYTES} bytes)"
+        ));
+    }
+    Ok(())
+}
+
+/// Every value in `value` that holds no other, in order.
+fn each_leaf(value: &mut Value, visit: &mut impl FnMut(&mut Value) -> Result<()>) -> Result<()> {
+    match value {
+        Value::Sequence(items) => items.iter_mut().try_for_each(|v| each_leaf(v, visit)),
+        Value::Record(members) => members
+            .iter_mut()
+            .try_for_each(|(_, v)| each_leaf(v, visit)),
+        Value::Optional(Some(inner)) => each_leaf(inner, visit),
+        Value::Variant { value, .. } => each_leaf(value, visit),
+        leaf => visit(leaf),
+    }
+}
 
 /// A type as a person reads it.
 pub fn type_text(schema: &Schema, ty: &AnyType) -> String {
@@ -144,6 +232,14 @@ pub fn quoted(text: &str) -> String {
     psio::to_json(&text.to_string())
 }
 
+/// What a result's markers begin with: the `n`-th choice (the next is taken
+/// only where a text of the result holds the one before).
+fn marker_bytes(n: u32) -> [u8; 16] {
+    let mut out = *b"\xFFpsi:beside:\0\0\0\0";
+    out[12..].copy_from_slice(&n.to_be_bytes());
+    out
+}
+
 /// A module's interface, by its schema.
 pub struct Reflect {
     pub service: String,
@@ -203,6 +299,107 @@ impl Reflect {
             json.as_bytes(),
         )
         .map_err(|e| anyhow!("the arguments of {}: {e}", signature(&self.schema, func)))
+    }
+
+    /// A method's arguments, JSON to packed, with the byte values that came
+    /// BESIDE the JSON (see BYTE VALUES BESIDE THE JSON): each takes the
+    /// place of its marker, which must stand where the method takes bytes.
+    pub fn request_body_beside(
+        &self,
+        method: &str,
+        json: &str,
+        marker: &str,
+        bytes: Vec<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let (interface, func) = self.method(method)?;
+        let of =
+            |e: anyhow::Error| anyhow!("the arguments of {}: {e}", signature(&self.schema, func));
+        let chosen = chosen(marker).map_err(of)?;
+        within(&bytes).map_err(of)?;
+        let json = if json.trim().is_empty() { "{}" } else { json };
+        let ty = self.arguments(interface, method)?;
+        let mut value = json_to_value::<Json>(&self.schema, ty, json.as_bytes())
+            .map_err(|e| of(anyhow!("{e}")))?;
+        let mut beside: Vec<Option<Vec<u8>>> = bytes.into_iter().map(Some).collect();
+        each_leaf(&mut value, &mut |leaf| {
+            match leaf {
+                Value::Bytes(found) if found.len() == 20 && found[..16] == chosen => {
+                    let n = u32::from_be_bytes([found[16], found[17], found[18], found[19]]) as usize;
+                    let Some(slot) = beside.get_mut(n) else {
+                        return Err(anyhow!("a marker names the byte value {n}, and no such value came with the call"));
+                    };
+                    let Some(taken) = slot.take() else {
+                        return Err(anyhow!("the byte value {n} is named twice"));
+                    };
+                    *found = taken;
+                }
+                Value::String(text) if text.to_ascii_uppercase().contains(marker) => {
+                    return Err(anyhow!("a byte value was sent where text is taken"));
+                }
+                _ => (),
+            }
+            Ok(())
+        })
+        .map_err(of)?;
+        if let Some(n) = beside.iter().position(Option::is_some) {
+            return Err(of(anyhow!(
+                "the byte value {n} was sent where the method takes no bytes"
+            )));
+        }
+        encode::<Pssz>(&self.schema, ty, &value).map_err(|e| of(anyhow!("{e}")))
+    }
+
+    /// A method's result, packed to JSON with its byte values BESIDE it
+    /// (see BYTE VALUES BESIDE THE JSON); `null` and none for a method
+    /// with no result.
+    pub fn result_json_beside(&self, method: &str, body: &[u8]) -> Result<Beside> {
+        let (_, func) = self.method(method)?;
+        let of = |e: anyhow::Error| anyhow!("the result of {method}: {e}");
+        let Some(result) = &func.result else {
+            return Ok(Beside {
+                json: "null".to_string(),
+                marker: upper_hex(&marker_bytes(0)),
+                bytes: Vec::new(),
+            });
+        };
+        let mut value = decode_compatible::<Pssz>(&self.schema, result, body)
+            .map_err(|e| of(anyhow!("{e}")))?
+            .value;
+        // What marks this result's byte values is in none of its texts: a
+        // text of the plugin's is never taken for a marker.
+        let mut texts: Vec<String> = Vec::new();
+        each_leaf(&mut value, &mut |leaf| {
+            if let Value::String(text) = leaf {
+                if text.len() >= MARKER_CHOSEN_DIGITS {
+                    texts.push(text.clone());
+                }
+            }
+            Ok(())
+        })?;
+        let chosen = (0..=texts.len() as u32)
+            .map(marker_bytes)
+            .find(|c| {
+                let digits = upper_hex(c);
+                !texts.iter().any(|t| t.contains(&digits))
+            })
+            .ok_or_else(|| of(anyhow!("its byte values could not be marked")))?;
+        let mut bytes: Vec<Vec<u8>> = Vec::new();
+        each_leaf(&mut value, &mut |leaf| {
+            if let Value::Bytes(found) = leaf {
+                let mut mark = chosen.to_vec();
+                mark.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                bytes.push(std::mem::replace(found, mark));
+            }
+            Ok(())
+        })?;
+        within(&bytes).map_err(of)?;
+        let json =
+            value_to_json::<Json>(&self.schema, result, &value).map_err(|e| of(anyhow!("{e}")))?;
+        Ok(Beside {
+            json,
+            marker: upper_hex(&chosen),
+            bytes,
+        })
     }
 
     /// A method's arguments, packed to JSON (an object by parameter name).

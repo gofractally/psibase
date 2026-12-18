@@ -77,6 +77,50 @@ pub fn validate(
     Ok(config)
 }
 
+/// Why a test node (`--insecure-test-mode`) may not have these host names
+/// and listeners, if it may not: its keys are behind a value every build
+/// has, so it is never a node that others can reach. Judged when the
+/// node starts (`run.rs`) and again when a configuration is written while
+/// it runs ([`AdminConfig::check`]): a running test node is not given a
+/// public host or a listener beyond this machine afterwards.
+pub fn test_mode_refusal(
+    hosts: &[String],
+    listen: &[psinode_options::listen::ListenSpec],
+) -> Option<String> {
+    use psinode_options::listen::{Address, ListenSpec};
+    let local_only = |address: &Address| match address {
+        Address::V4(a) => a[0] == 127,
+        Address::V6(a, _) => *a == std::net::Ipv6Addr::LOCALHOST.octets(),
+    };
+    // A node behind a reverse proxy listens on this machine alone and is
+    // reached by everybody: its host name says so. A name with a dot that
+    // is not under `localhost` is a name others resolve.
+    if let Some(public) = hosts.iter().find(|host| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        // `lvh.me` and the names under it are everybody's name for
+        // 127.0.0.1: what a test chain is called for a browser that
+        // keeps each name under `.localhost` apart (WebKit).
+        host.contains('.')
+            && host != "localhost"
+            && !host.ends_with(".localhost")
+            && host != "lvh.me"
+            && !host.ends_with(".lvh.me")
+    }) {
+        return Some(format!(
+            "--insecure-test-mode is refused on a node whose host is {public} (only localhost, a name under .localhost or under lvh.me, or a name without a dot). Unlock the vault with the admin passkey"
+        ));
+    }
+    if let Some(open) = listen.iter().find(|spec| match spec {
+        ListenSpec::Http(address, _) | ListenSpec::Https(address, _) => !local_only(address),
+        ListenSpec::Local(_) => false,
+    }) {
+        return Some(format!(
+            "--insecure-test-mode is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
+        ));
+    }
+    None
+}
+
 /// What a document that arrives over HTTP may not set
 /// (gofractally/psibase#2389, the owner's reader): a `pipe` logger runs its
 /// command with `/bin/sh -c` as the node's user, and a `file` logger writes
@@ -237,6 +281,8 @@ pub struct AdminConfig {
     /// The host configuration the node runs with: what it started with,
     /// then every one that was applied
     running: Mutex<PsinodeConfig>,
+    /// `--insecure-test-mode`: see [`test_mode_refusal`]
+    test_node: bool,
 }
 
 impl AdminConfig {
@@ -248,6 +294,7 @@ impl AdminConfig {
             config_path,
             query_threads: options.rust.threads.query_threads as usize,
             running: Mutex::new(startup.config.host.clone()),
+            test_node: options.insecure_test_mode,
         }
     }
 
@@ -258,7 +305,14 @@ impl AdminConfig {
             config_path: root.join("config"),
             query_threads,
             running: Mutex::new(running),
+            test_node: false,
         }
+    }
+
+    /// For tests: the same as a test node's (`--insecure-test-mode`).
+    pub fn as_test_node(mut self) -> AdminConfig {
+        self.test_node = true;
+        self
     }
 
     /// [`validate`] for the bytes of a `HostConfigRow` (the database's
@@ -276,6 +330,12 @@ impl AdminConfig {
         let document = with_running_commands(document, &running.loggers);
         let config = validate(&document, &self.root, self.query_threads)?;
         refuse_over_http(&running.loggers, &config.host.loggers)?;
+        if self.test_node {
+            let hosts = psinode_options::options::AdminOptions::of(&config.service)?.hosts;
+            if let Some(refusal) = test_mode_refusal(&hosts, &config.host.listen) {
+                return Err(refusal);
+            }
+        }
         Ok(config)
     }
 
@@ -793,6 +853,43 @@ mod tests {
                 .unwrap(),
             before
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A test node (`--insecure-test-mode`) is not given a public host or
+    /// a listener beyond this machine while it runs: the write is refused
+    /// with what the start is refused with. Any other node takes both.
+    #[test]
+    fn a_running_test_node_is_not_given_a_public_host_or_an_open_listener() {
+        let root = scratch("test-node");
+        let listen = |text: &str| vec![psinode_options::listen::ListenSpec::parse(text).unwrap()];
+        let mut local = host(&root, &STDERR);
+        local.listen = listen("127.0.0.1:8080");
+        let mut open = local.clone();
+        open.listen = listen("0.0.0.0:8080");
+        let fine = document(&local, &[("host", &["psibase.localhost"])]);
+        let public_host = document(&local, &[("host", &["psibase.localhost", "net.example"])]);
+        let open_listener = document(&open, &[("host", &["psibase.localhost"])]);
+
+        let test_node = AdminConfig::for_directory(&root, local.clone(), 2).as_test_node();
+        test_node.check(&fine).unwrap();
+        let e = test_node.check(&public_host).map(|_| ()).unwrap_err();
+        assert!(
+            e.starts_with("--insecure-test-mode is refused on a node whose host is net.example"),
+            "{e}"
+        );
+        let e = test_node.check(&open_listener).map(|_| ()).unwrap_err();
+        assert!(
+            e.starts_with(
+                "--insecure-test-mode is refused on a node that listens beyond this machine"
+            ),
+            "{e}"
+        );
+
+        let node = AdminConfig::for_directory(&root, local, 2);
+        for document in [&fine, &public_host, &open_listener] {
+            node.check(document).unwrap();
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -8,7 +8,7 @@ export const SignedOut = ({ onSignIn }: { onSignIn: () => void }) => (
     </div>
 );
 
-/** The list is empty (`status().contacts` is 0). */
+/** The list is empty (the list's watch says `status.contacts` is 0). */
 export const NoContacts = ({
     onAdd,
     onBringIn,

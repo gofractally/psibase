@@ -4,6 +4,7 @@
 #include <psibase/nativeTables.hpp>
 #include <psibase/serveGraphQL.hpp>
 #include <psibase/serveSimpleUI.hpp>
+#include <psibase/serveSite.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/HttpServer.hpp>
 
@@ -95,6 +96,11 @@ namespace SystemService
       if (auto result = psibase::serveSimpleUI<Accounts, false>(request))
          return result;
       if (auto result = psibase::serveGraphQL(request, AccountsQuery{}))
+         return result;
+      // The account's page is single-page (`_spa`): a path such as
+      // `/<account>/<tab>` is the page. It is kept in Files, in the folder
+      // `site` of this account's files (packages/user/Ipfs/SITES.md).
+      if (auto result = psibase::serveSite(request, "site"))
          return result;
       return std::nullopt;
    }  // serveSys

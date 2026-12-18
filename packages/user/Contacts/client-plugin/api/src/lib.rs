@@ -8,10 +8,18 @@
 //! read it. It moves to another device as a text the user exports here and
 //! imports there.
 //!
-//! - The app's own views: the list (`contacts`, `find`, `contact`), adding,
-//!   changing and removing (`add`, `edit`, `remove`), `export_list` and
-//!   `import_list`, whether names and pictures are shown (`show_profiles`),
-//!   and the user's decisions about other apps (`requests`, `permissions`).
+//! - The app's own views READ LIVE (`live`, the module [`live`]): the list,
+//!   one contact, the status, the apps that may look up names and the
+//!   requests that wait are prepared queries, answered now and again
+//!   whenever what they select changes. What the user does is an intent
+//!   that returns nothing to draw: adding, changing and removing (`add`,
+//!   `edit`, `remove`), `import_list`, whether names and pictures are shown
+//!   (`show_profiles`), and the decisions about other apps
+//!   (`answer_request`, `choose`, `answer_suggestion`, `revoke`).
+//!   `export_list` gives the list as a text to save. CONTACTS' OWN VIEWS
+//!   READ BY NO EVENT: what changed is the next answer of their queries.
+//!   (One event is still sent, `contacts_changed`, with `contact(account)`
+//!   to read by: DOCK ONLY. Both go when the dock's carrier has live.)
 //! - ANOTHER APP never reads the list. It can ask for two things:
 //!   - `pick()`: the user chooses one contact, in the Contacts app's own
 //!     view, and the app gets that one account. The choice is the
@@ -43,8 +51,10 @@
 //! nickname used twice) is not a failure of the call: it is said in the
 //! result ([`Outcome`]), with a word a view can tell apart ([`problem`]).
 
-use psibase_client_plugin::{interface, Connection, Page};
+use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub mod live;
 
 pub const SERVICE: &str = "contacts";
 
@@ -92,7 +102,8 @@ pub mod problem {
     pub const NOT_A_LIST: &str = "not-a-list";
 }
 
-/// A contact, as a view shows it.
+/// A contact, as `contact(account)` gives it (the dock; a view reads the
+/// live query's [`live::Contact`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Contact {
     pub account: String,
@@ -153,46 +164,6 @@ pub struct Imported {
     pub skipped: Vec<Skipped>,
 }
 
-/// What the list's page says above and below the list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Status {
-    /// How many contacts there are (at most [`MAX_CONTACTS`]).
-    pub contacts: u32,
-    /// Whether the user asked for names and pictures from Profiles.
-    pub profiles_on: bool,
-    /// They are asked for, and Profiles does not let Contacts read them
-    /// (the user decides that in Profiles).
-    pub profiles_refused: bool,
-    /// Requests of other apps that wait for the user.
-    pub waiting: u32,
-}
-
-/// A request of another app that waits for the user.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Asking {
-    pub id: String,
-    /// The app whose plugin asked (the broker's word, not the caller's).
-    pub app: String,
-    /// The app whose view the user was in when it asked.
-    pub origin: String,
-    /// `what::*`
-    pub what: String,
-    /// For `what::RESOLVE`: the name it wanted resolved first.
-    pub text: String,
-    /// When: seconds since 1970.
-    pub asked_at: u64,
-}
-
-/// An app the user let ask which account a name stands for.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Granted {
-    pub app: String,
-    /// `what::RESOLVE`
-    pub what: String,
-    /// When: seconds since 1970.
-    pub since: u64,
-}
-
 interface! {
     pub trait Api = "contacts" {
         fn login(user: String, service: String, chain: String);
@@ -238,12 +209,14 @@ interface! {
         fn suggest(account: String, nickname: String, back: String) -> bool;
 
         // ---- for this app's own view ----
-        /// The list, ordered by the name shown (the nickname, or the
-        /// account's name where there is none), then by account.
-        fn contacts(page: Page) -> Connection<Contact>;
-        /// The contacts whose nickname begins with `prefix` (letter case
-        /// does not matter), in the same order.
-        fn find(prefix: String, page: Page) -> Connection<Contact>;
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// request against this plugin's published schema
+        /// ([`live::SCHEMA`]); each item's `answer` is the pql answer to it
+        /// (read with the query's own generated reader). The first comes at
+        /// once; the next whenever what the query selects changed. For
+        /// this app's own view, nobody else.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+        // (dock only, goes when the dock's carrier has live)
         /// One contact, by its account; none if it is not in the list.
         fn contact(account: String) -> Option<Contact>;
         fn add(account: String, nickname: String, note: String) -> Outcome;
@@ -258,21 +231,15 @@ interface! {
         /// already is left as it is, or (with `replace`) changed to what
         /// the text says.
         fn import_list(text: String, replace: bool) -> Imported;
-        fn status() -> Status;
         /// Whether names and pictures are shown beside the contacts.
         /// Turning it on asks Profiles, which asks the user (in Profiles)
-        /// whether Contacts may read them. True: they can be read now.
-        fn show_profiles(on: bool) -> bool;
+        /// whether Contacts may read them: until they decided there this
+        /// fails with the kind `needs-user`, and `declined` if they said
+        /// no. What is shown then is the live query's to say (`status`).
+        fn show_profiles(on: bool);
 
-        /// The apps that may ask which account a name stands for.
-        fn permissions(page: Page) -> Connection<Granted>;
         /// Takes an app's permission back: it is asked about again.
         fn revoke(app: String);
-        /// The requests of other apps that wait for the user.
-        fn requests(page: Page) -> Connection<Asking>;
-        /// One of them, by its id: what the view shows when the client
-        /// presents it (`present(route, request)`).
-        fn pending_request(id: String) -> Option<Asking>;
         /// The user's answer to a `what::RESOLVE` request.
         fn answer_request(id: String, allow: bool);
         /// The user's answer to a `what::PICK` request: the account of
@@ -291,12 +258,9 @@ pub mod events {
     use super::*;
     interface! {
         pub trait Api = "contacts.events" {
-            /// The list changed, or what is known of a contact's profile.
+            // (dock only, goes when the dock's carrier has live)
+            /// A contact was added, changed or removed.
             fn contacts_changed();
-            /// A request of another app came, or was decided.
-            fn requests_changed();
-            /// An app was let resolve names, or its permission taken back.
-            fn permission_changed(app: String);
         }
     }
 }

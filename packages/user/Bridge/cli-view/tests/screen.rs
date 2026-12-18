@@ -76,6 +76,9 @@ struct Played {
     /// What `send`, `take_back`, `receive`, `void`, `take` and `add_link`
     /// answer: a refusal, if any.
     refuse: Option<String>,
+    /// The label of the token the plugin read the typed text as, where a
+    /// test says (else the text itself).
+    sent_as: Option<String>,
     /// What `add_link` and `transfer` find for a link.
     found: Option<api::Waiting>,
     /// The networks the view kept with `use_provider`.
@@ -231,7 +234,7 @@ impl Played {
                     None => {
                         let seq = self.sent.len() as u64;
                         self.sent.push(progress(seq, state::SENT));
-                        (OK, psio::to_pssz(&api::SendReceipt { id: "f00d".to_string(), block: 12, seq: Some(seq), link: link_of(&here(), seq), text: SENT_TEXT.to_string() }))
+                        (OK, psio::to_pssz(&api::SendReceipt { id: "f00d".to_string(), block: 12, seq: Some(seq), link: link_of(&here(), seq), text: SENT_TEXT.to_string(), token_name: self.sent_as.clone().unwrap_or_else(|| a.token.trim().to_lowercase()) }))
                     }
                 }
             }
@@ -717,7 +720,7 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     // It is ON ITS WAY: that screen, the transfer selected, said plainly in green, with where it is finished.
     assert!(screen.starts_with("On its way"), "{screen}");
     assert_eq!(played.row_with("▸"), "▸ 10.00 cfe to bob number 0");
-    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
+    assert_eq!(played.green, "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
     assert_eq!(played.red, "");
     assert!(
         played
@@ -730,6 +733,30 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
 
 /// A NETWORK NOT SENT TO BEFORE is shown first, by its address and the name it has confirmed here; nothing is
 /// sent until the person presses Enter again, and then it is kept and sent to.
+/// What is said of a send names THE TOKEN THE PLUGIN SENT, by its own
+/// label, and not the text that was typed for it (one word typed here is
+/// the bridge's own token of that name).
+#[test]
+fn what_is_said_of_a_send_names_the_token_by_the_plugins_label_not_by_what_was_typed() {
+    let mut played = Played {
+        sent_as: Some("bridge.open-gold".to_string()),
+        ..Played::default()
+    }
+    .open();
+    played.key("s");
+    played.keys("Open-Gold");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@chain-b.example");
+    played.key("Enter");
+    assert_eq!(
+        played.asked()[0],
+        said("send_to", "Open-Gold|10|bob@chain-b.example|7")
+    );
+    assert_eq!(played.green, "Sent 10 bridge.open-gold to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
+}
+
 #[test]
 fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
     let mut played = Played {
@@ -812,7 +839,7 @@ fn where_the_client_cannot_ask_a_new_network_the_person_is_handed_to_the_bridges
     );
     assert_eq!(
         played.green,
-        "You have not sent to new.example before. Send it from the bridge's page, which can show you that network first: https://bridge.chain-a.example/?to=bob%40new.example&token=cfe&amount=2.5"
+        "You have not sent to new.example before. Send it from the bridge's page, which can show you that network first: https://home.chain-a.example/@bridge/?to=bob%40new.example&token=cfe&amount=2.5"
     );
     assert_eq!(played.red, "");
     assert!(
@@ -1242,6 +1269,14 @@ fn a_link_gives_the_chain_the_number_and_the_body() {
     assert_eq!(
         link_parts(&format!(
             "https://bridge.chain-b.example/receive?from={}&n=7&body={BODY}",
+            here()
+        )),
+        parts
+    );
+    // (The same link as the terminal writes it: the bridge's place in the network's Home.)
+    assert_eq!(
+        link_parts(&format!(
+            "https://home.chain-b.example/@bridge/receive?from={}&n=7&body={BODY}",
             here()
         )),
         parts

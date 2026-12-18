@@ -115,6 +115,10 @@ const watchPage = (p, page) => {
         const body = r.postData() ?? "";
         if (/\b(mine|heldByMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
     });
+    // Every icon the page asks for (an image of the Files app, through the wallet's own host).
+    page.on("request", (r) => {
+        if (new URL(r.url()).pathname.startsWith("/proxy/ipfs/ipfs/")) (p.iconsAsked ??= []).push(r.url());
+    });
     page.on("response", (r) => {
         if (r.status() >= 400)
             noteProblem(p.label, `http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
@@ -901,6 +905,11 @@ await step("3b.2", "B taps the banner, which opens the token: B has not accepted
     if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
     if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
     await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });
+    // THE TOKEN HAS AN ICON (A set it), AND B HAS NOT ACCEPTED THE TOKEN: nothing of the image is asked for. The
+    // token's screen and its row of the list draw the lettered disc, and B's page has asked for no icon at all
+    // since it opened (anybody can send anybody a token; its icon is a file its issuer chose).
+    if (await page.locator('img[data-testid="token-icon-image"]').count()) throw new Error("an icon's image is drawn for a token B has not accepted");
+    if ((b.iconsAsked ?? []).length) throw new Error(`B's page asked for the icon of a token B has not accepted: ${b.iconsAsked.join(", ")}`);
     return `${href}; ${await snap(b, "accept-token")}`;
 });
 await step("3b.3", "B takes the payment there, which accepts the token and claims it in one go; the balance shows 25.5000, no reload; the panel is gone; B is asked whether to always accept this token, or just this once", b, async (page) => {
@@ -926,6 +935,14 @@ await step("3b.3", "B takes the payment there, which accepts the token and claim
     await offer(page).getByRole("button", { name: "Just this once" }).waitFor({ timeout: T });
     if (await cornerOffers(page)) throw new Error("the question is asked in a corner of the page");
     if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    // ACCEPTED: now the token's icon is asked for and drawn, in a box of fixed size, decoded off the page's own work.
+    const image = main(page).locator('img[data-testid="token-icon-image"]').first();
+    await image.waitFor({ timeout: T }).catch(() => {
+        throw new Error("the icon of a token B has accepted is not drawn");
+    });
+    const drawn = await image.evaluate((el) => ({ width: el.getAttribute("width"), height: el.getAttribute("height"), decoding: el.getAttribute("decoding") }));
+    if (drawn.width !== "36" || drawn.height !== "36" || drawn.decoding !== "async") throw new Error(`the icon's image is drawn as ${JSON.stringify(drawn)}`);
+    if (!(b.iconsAsked ?? []).length) throw new Error("the icon of the accepted token was not asked for");
     return await snap(b, "token-accepted");
 });
 

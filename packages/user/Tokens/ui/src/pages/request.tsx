@@ -17,6 +17,7 @@ import { buildRequestLink } from "@/lib/request-link";
 import {
     TOKEN_NAME_PATTERN,
     listedBalances,
+    notIssuersToken,
     tokenName,
     tokenOf,
 } from "@/lib/wallet";
@@ -68,7 +69,8 @@ export const Request = () => {
             : !otherOk
               ? "Enter a token's number, or what it is called, like psi or alice.gold."
               : found.isError
-                ? "That token could not be looked up."
+                ? (notIssuersToken(found.error) ??
+                  "That token could not be looked up.")
                 : found.data === null
                   ? "There is no such token."
                   : null;

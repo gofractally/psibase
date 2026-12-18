@@ -54,6 +54,7 @@ impl ApiHandler for Plugin {
             Ok(Live {
                 block,
                 pending: text.ends_with('?'),
+                followed: !text.ends_with('~'),
                 answer,
             })
         })
@@ -156,6 +157,7 @@ fn a_live_query_is_answered_now_and_again_after_every_change() {
         Live {
             block: 1,
             pending: false,
+            followed: true,
             answer: b"q:one".to_vec()
         }
     );
@@ -176,6 +178,7 @@ fn a_live_query_is_answered_now_and_again_after_every_change() {
         Live {
             block: 2,
             pending: true,
+            followed: true,
             answer: b"q:two?".to_vec()
         }
     );
@@ -218,6 +221,7 @@ fn an_item_is_sent_only_when_it_differs_from_the_one_sent_last() {
         Live {
             block: 1,
             pending: false,
+            followed: true,
             answer: b"q:one".to_vec()
         }
     );
@@ -330,6 +334,7 @@ fn what_a_withdrawn_task_held_open_is_let_go_of_too() {
     let answer = Live {
         block: 9,
         pending: false,
+        followed: false,
         answer: b"theirs".to_vec(),
     };
     host::reply(__dispatcher, theirs.request, NEXT, psio::to_pssz(&answer));
@@ -409,6 +414,7 @@ fn answer(block: u32, text: &str) -> Vec<u8> {
     psio::to_pssz(&Live {
         block,
         pending: false,
+        followed: true,
         answer: text.as_bytes().to_vec(),
     })
 }

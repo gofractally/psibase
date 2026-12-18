@@ -417,7 +417,12 @@ pub mod tables {
     /// Public. A row of its own, so that the record every transfer reads
     /// is no larger for it: `setName` reads and writes it, queries read
     /// it, and no other action touches it. Every member has a fixed
-    /// size, in the row and in both keys.
+    /// size, in the row and in both keys. NEVER REMOVED: a name is
+    /// given once, also where its token is cancelled and its record
+    /// swept, so the row stays (36 bytes with its key, and its
+    /// second-key entry of 32) and the issuer's later `setName` and
+    /// `createNamed` find the name used. A reader of a token by its
+    /// name reads the token's record too.
     #[table(name = "NameTable", index = 10)]
     #[derive(
         Debug,

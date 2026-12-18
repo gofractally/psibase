@@ -12,6 +12,13 @@
 /// name"). The service does not check that a number is a text's code:
 /// [`TokenName::text`] is `None` for one that is not, and a token named
 /// so is shown as an unnamed token is.
+///
+/// A NUMBER THAT IS NO NAME'S CODE IS WRITTEN AS ITS NUMBER,
+/// `#<decimal digits>` (`#1099522116011`), by [`Display`](std::fmt::Display)
+/// and in JSON and GraphQL text: never as the text it decodes to, which
+/// is another name's. `#<digits>` is not read back: a name is only ever
+/// made from a name's text. The same in C++ (`TokenNameText`) and in the
+/// pages' tables of leaf types.
 #[derive(
     Debug,
     Default,
@@ -62,11 +69,12 @@ impl TokenName {
 }
 
 /// The text of a name is the name, read strictly: any other text is not a
-/// value. (A number that is no name's code is written as the text it
-/// decodes to, which does not read back.)
+/// value. (A number that is no name's code is written as its number,
+/// `#<decimal digits>`, which does not read back.)
 impl psio::json::TextForm for TokenName {
     fn to_text(&self, out: &mut String) {
-        out.push_str(&psio::compress_name::number_to_name(self.value));
+        use std::fmt::Write;
+        let _ = write!(out, "{self}");
     }
     fn from_text(text: &str) -> Option<Self> {
         TokenName::from_exact(text)
@@ -77,9 +85,14 @@ psio::json_text_form!(TokenName);
 // for a query sent as pql.
 psio::async_graphql_scalar!(TokenName, "TokenName", pql);
 
+/// The name's text; for a number that is no name's code, the number:
+/// `#<decimal digits>`.
 impl std::fmt::Display for TokenName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&psio::compress_name::number_to_name(self.value))
+        match self.text() {
+            Some(text) => f.write_str(&text),
+            None => write!(f, "#{}", self.value),
+        }
     }
 }
 
@@ -139,6 +152,21 @@ mod tests {
             assert!(psio::from_json::<TokenName>(bad).is_err(), "{bad}");
         }
         assert_eq!(TokenName::from_exact("USD"), None);
+        // A NUMBER THAT IS NO NAME'S CODE is written as its number,
+        // `#<decimal digits>`, by `Display` and in JSON alike: never as
+        // the text it decodes to, which is another name's. It is not
+        // read back.
+        let stray = TokenName::new(1099522116011);
+        assert_eq!(psio::compress_name::number_to_name(stray.value), "usd");
+        assert_ne!(stray, TokenName::from_exact("usd").unwrap());
+        assert_eq!(stray.text(), None);
+        assert_eq!(stray.to_string(), "#1099522116011");
+        assert_eq!(psio::to_json(&stray), "\"#1099522116011\"");
+        assert_eq!(TokenName::new(0).to_string(), "#0");
+        assert_eq!(TokenName::from_exact("usd").unwrap().to_string(), "usd");
+        for bad in ["\"#1099522116011\"", "\"#0\"", "\"#10488235\""] {
+            assert!(psio::from_json::<TokenName>(bad).is_err(), "{bad}");
+        }
         // The code is not an account's number.
         assert_ne!(
             TokenName::from_exact("psi").unwrap().value,

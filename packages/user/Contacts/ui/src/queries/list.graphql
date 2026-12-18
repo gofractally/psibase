@@ -1,0 +1,7 @@
+query($skip: Int!, $first: Int!, $prefix: String) {
+    status { contacts profilesOn profilesRefused waiting }
+    contacts(skip: $skip, first: $first, prefix: $prefix) {
+        rows { account nickname note addedAt displayName bio picture pictureBlock }
+        total
+    }
+}

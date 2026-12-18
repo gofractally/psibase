@@ -185,9 +185,15 @@ service or page outside this package (a service that shows a token calls
 answers it as `Token.label`, the client plugin as `TokenInfo.label`.
 
 **What a person types for a token** is the same rule read backwards
-(`tokens_core::name::typed`): a number (`7`, `#7`, `alice.#7`); `issuer.name`
-(`mybank.usd-savings`); or one word (`psi`), which is the token of that name issued by the
-account of that name. The wallet's plugin lower-cases what a person types before it reads it.
+(`tokens_core::name::typed`): a number (`7`, `#7`); a number with its issuer (`alice.#7`);
+`issuer.name` (`mybank.usd-savings`); or one word (`psi`), which is the token of that name
+issued by the account of that name. A number written with an issuer names the token of that
+number only where that account is its issuer: `typed` gives the issuer with the number, the
+reader checks it against the token's record, and a number written with another account is
+refused: "bob.#7 is not a token: token 7 is alice.gold." The longest label a token can have, and so
+the longest text that names one, is 33 characters (`tokens_core::name::MAX_LABEL`): an
+account's name (10), a sub-account's suffix (`+255`, 4), the dot, and a name (18). Whatever
+bounds a typed token's length bounds it by this, and refuses longer text: it is never cut. The wallet's plugin lower-cases what a person types before it reads it.
 
 **The network's token.** The account `psi` issues the network's token and names it `psi`, so
 it is called `psi`. It is created at boot by the `genesis` service acting as `psi`
@@ -198,8 +204,9 @@ settings.
 
 **A token's icon.** The icon is the 36 bytes of a content id (`psibase::PackageHandle`: the
 version, the codec, the hash's code and length, the 32 bytes of the hash), kept in a row of
-its own (`IconTable`). The service checks only that the bytes are a content id's ("not a
-content id"); it does not know whether the store has the file. A page asks for the image
+its own (`IconTable`). The service checks that the bytes are a content id's ("not a
+content id") and asks the content store for the file's size: a handle the store has no file
+under, or a file over 32 KiB, is refused. A page asks for the image
 through its own host, at `/proxy/ipfs/ipfs/<content id as text>` (the text is 59 characters,
 `b` and then base32 in lower case); anything outside a page (a script, the command line)
 reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id as text>`. If
@@ -555,7 +562,9 @@ unnamed, no icon) was 170 bytes. The new record is not re-measured yet.
 4, `issuer` 8, `name` 8, and the one byte every row's value begins with, 21 bytes of value,
 which a chain test states (`service/src/tests.rs:3912`). Its second key is `issuer` 8,
 `name` 8. (Before, the name was two texts and the row and its second key were of any
-length.) As the node stores it, with the keys' prefixes: not re-measured yet.
+length.) As the node stores it, with the keys' prefixes: the row is 15 + 21 = 36 bytes and
+its second-key entry 27 + 5 = 32, 68 bytes in all, stated by the same test. These 68 bytes
+are never freed: a name's row outlives its token (see [NameTable](#nametable)).
 
 *A token's icon* (`IconTable`): one more row for a token with an icon: `token` 4, `handle`
 36, and the one byte, 41 bytes of value, which a chain test states
@@ -1883,7 +1892,7 @@ starts at 0. For a token whose issuer sees all, the sender is also entered in th
 its holders.
 
 **Emits.** `TokenCreated` (flags = `settings`); then, only where `may_proxy` is not 0,
-`ProxiesSet` (public; [history `tokenLog`](#tokenlog-history-event) kind 12; proxies 0, may_proxy);
+`ProxiesSet` (public; [history `tokenLog`](#tokenlog-history-event) kind 11; proxies 0, may_proxy);
 then `Accepted`.
 
 **Refused when.** As `create`, and:
@@ -1917,7 +1926,7 @@ it from the start.
 | Condition | Words |
 |---|---|
 | `name` is the number 0 | "not a token name" |
-| The sender already has a token of this name | "the issuer has a token of this name" |
+| The sender has given this name before (to a token it has, or to one since cancelled and swept) | "the issuer has used this name before" |
 
 The name is checked to be free before anything is written. As in `setName`, the service
 does not check that the number is the code of a text.
@@ -2440,7 +2449,7 @@ add): any of 1 transfer and burn, 2 accept, 4 `setOrder` and `setOffer`, 8 `getB
 
 **Who may call.** The token's issuer. Never proxied itself.
 **Emits.** `ProxiesSet` (token, proxies, may_proxy), public, [history
-`tokenLog`](#tokenlog-history-event) kind 12,
+`tokenLog`](#tokenlog-history-event) kind 11,
 where the value changed.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
 do this"; "the token may not proxy this" (a bit above 8, or outside `may_proxy`).
@@ -2665,18 +2674,22 @@ what `psibase::files_format::Cid::to_bytes` gives: version 1, codec 0x55 or 0x70
 0x20, then the 32 bytes of the sha-256). Whoever sends this stored the file first and has
 its handle from the store. The image itself is never given to this service.
 
-**Details.** The service checks only the form of the handle. It asks the store nothing: not
-whether the file is there, not its size, not what kind of image it is (the wallet's plugin
-checks what a person uploads: png, jpeg or webp, at most 32 KiB). The handle is kept in a
-row of its own (`IconTable`), which no transfer reads. A page asks for the image through
-its own host, at `/proxy/ipfs/ipfs/<the handle as text>`; an icon whose file the store does
-not have is shown as no icon. Setting the handle the token has already changes nothing and
-emits nothing.
+**Details.** The file must be in the store and at most 32 KiB (32,768 stored bytes): the
+service asks the store for the file's size (the Files app's query service, `ipfs+1`:
+`fileSize(handle)`, which answers inside a transaction for a file every node has a record
+of) and refuses a handle the store has no file under, or a larger file. It does not know
+what kind of image the bytes are (the wallet's plugin checks what a person uploads: png,
+jpeg or webp). The handle is kept in a row of its own (`IconTable`), which no transfer
+reads. A page asks for the image through its own host, at
+`/proxy/ipfs/ipfs/<the handle as text>`; the file is asked for when the icon is set, and
+one taken out of the store later is shown as no icon. Setting the handle the token has
+already changes nothing, emits nothing and asks the store nothing.
 
 **Who may call.** The token's issuer, at any time while the token is live.
 **Emits.** `IconSet` (token, handle), public, where the handle changed.
 **Refused when.** "not a content id"; "token not found"; "this token is cancelled"; "only
-the token's owner may do this".
+the token's owner may do this"; "the icon's file is not in the file store: store it first";
+"an icon's file is at most 32,768 bytes".
 **See also.** `removeIcon`; the query field `Token.icon`; the plugin method `set_icon`.
 
 Source: `service/src/lib.rs:1248`, `core/src/actions.rs:1628`, `core/src/lib.rs:55`
@@ -2689,7 +2702,7 @@ Source: `service/src/lib.rs:1248`, `core/src/actions.rs:1628`, `core/src/lib.rs:
 **Brief.** Takes the token's icon away.
 
 **Details.** Removes the token's row of `IconTable`. The file is the content store's and is
-not touched.
+not touched by this service (the wallet's plugin takes it out of the user's files).
 **Who may call.** The token's issuer.
 **Emits.** `IconRemoved` (token), public.
 **Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
@@ -2710,8 +2723,11 @@ Source: `service/src/lib.rs:1263`, `core/src/actions.rs:1650`; tests
 |---|---|
 | `name` | The name, one 64-bit number: the code of a text of at most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first, no two hyphens together (`TokenName`; in JSON, the text). Unique for the issuer |
 
-**Details.** A name is never changed or removed (it goes only when a cancelled token's
-record is swept). The token is then called `issuer.name`, and by the name alone where that
+**Details.** A name is never changed or removed, and never given again: when a cancelled
+token's record is swept its name's row stays, so the issuer can give that name to no other
+token (a link or another service's record by `issuer.name` never comes to mean another
+token). No reader finds a token by the name of a swept one: `getName`, `getNamed` and the
+query `tokenByName` answer nothing. The token is called `issuer.name`, and by the name alone where that
 is its issuer's account name (the token `psi` of the account `psi` is `psi`); until named,
 `issuer.#number`. An issuer groups its tokens with a hyphen inside the name (`btc-main`,
 `usd-savings`). Never proxied.
@@ -2726,7 +2742,7 @@ coder (`TokenName::from_exact`), which gives only exact codes.
 **Emits.** `NameSet` (token, name), public.
 **Refused when.** "not a token name" (the number 0); "token not found"; "this token is
 cancelled"; "only the token's owner may do this"; "the token is named already"; "the issuer
-has a token of this name".
+has used this name before" (for one of its tokens, also one since cancelled and swept).
 
 Source: `service/src/lib.rs:1294`, `core/src/actions.rs:1659`, `core/src/name.rs:39`;
 tests `core/src/tests.rs:1243`, `service/src/tests.rs:3797`
@@ -2939,19 +2955,20 @@ is for whoever writes such a plugin, or a service's own page.
 | 5 | `IconRemoved` | Everybody | |
 | 6 | `OfferSet` | Everybody | |
 | 7 | `StateSet` | The account | |
-| 8 | (unused) | | |
-| 9 | `HolderSet` | The account and the issuer | |
-| 10 | `OrdersSet` | The accounts of the address | |
-| 11 | `Accepted` | The account (and an issuer that sees all) | |
-| 12 | `ProxiesSet` | Everybody | `tokenLog` kind 12 |
-| 13 | `Cancelled` | Everybody | `tokenLog` kind 13 |
-| 14 | `Swept` | The accounts of the address | |
-| 15 | `TokenRemoved` | Everybody | |
-| 16 | `NameSet` | Everybody | |
-| 17 | `DayClosed` | Everybody | `dayclosed` |
+| 8 | `HolderSet` | The account and the issuer | |
+| 9 | `OrdersSet` | The accounts of the address | |
+| 10 | `Accepted` | The account (and an issuer that sees all) | |
+| 11 | `ProxiesSet` | Everybody | `tokenLog` kind 11 |
+| 12 | `Cancelled` | Everybody | `tokenLog` kind 12 |
+| 13 | `Swept` | The accounts of the address | |
+| 14 | `TokenRemoved` | Everybody | |
+| 15 | `NameSet` | Everybody | |
+| 16 | `DayClosed` | Everybody | `dayclosed` |
 
-Number 8 is unused: it was the event of the removed symbol service (`SymbolSet`), and the
-numbers of the other events did not move. A subscription that selects bit 8 gets nothing.
+The numbers are 0 to 16 with none left out (`events::EVENT_COUNT` is 17); a test holds each
+event to its number (`the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out`).
+When the symbol's event (`SymbolSet`, 8) went with the symbol service, the events after it
+each moved down by one.
 
 Source: `core/src/events.rs:22`, `core/src/events.rs:283` (the numbers),
 `core/src/events.rs:270` (which are kept), `service/src/chain.rs:477` (the emit site)
@@ -5144,7 +5161,8 @@ trimmed and lower-cased:
 
 | Typed | Read as |
 |---|---|
-| "3", "#3", "alice.#3" | the token of that number |
+| "3", "#3" | the token of that number |
+| "alice.#3" | the token of that number where `alice` is its issuer; refused where it is another account's ("alice.#3 is not a token: token 3 is bob.gold.") |
 | "mybank.usd-savings" | the token named `usd-savings` by the account `mybank` |
 | "psi" (one word) | the token named `psi` by the account `psi` |
 
@@ -5157,8 +5175,9 @@ The part before the last dot has to be an account's name. Every label the plugin
 - Emits: nothing.
 - Refused when: the text has none of the forms: `That is not a token. Write what it is called,
   like psi or alice.gold, or its number.`; the number 0:
-  `There is no token 0`. A well-formed name that no token has is not refused: the answer is
-  nothing.
+  `There is no token 0`; a number written with an account that is not the issuer of the
+  token of that number: `bob.#3 is not a token: token 3 is alice.gold.` A well-formed name
+  that no token has is not refused: the answer is nothing.
 - See also: `token`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2133`;
@@ -6041,7 +6060,7 @@ capitals typed are read as small letters. It makes the name's 64-bit code itself
   of that form whose code does not fit 64 bits: `That name is too long to store: a name is kept
   in 64 bits, and this one needs more. Try a shorter one.`; more than 8 places; a bit of
   `may_proxy` above 8: `what a token may route to its issuer is some of: transfers, who may hold
-  it, set-up, balances`; the amount rule; the service's "the issuer has a token of this name".
+  it, set-up, balances`; the amount rule; the service's "the issuer has used this name before".
 - See also: `set_issuer_name`, `create_proxied`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2464`;
@@ -6336,8 +6355,9 @@ Sets the token's icon.
 The image is stored in the content store (the Files app, `ipfs`), and the token is then given
 the stored file's handle. Two transactions: the Files app's, then this plugin's.
 
-1. The plugin checks the image by its own rule: `image/png`, `image/jpeg` or `image/webp`, not
-   empty, at most 32 KiB. (The token service keeps a handle and knows neither size nor type.)
+1. The plugin checks the image: `image/png`, `image/jpeg` or `image/webp`, not empty, at most
+   32 KiB (the size is the token service's limit too). It refuses, before anything is stored,
+   where the user is not the token's issuer or the token is cancelled.
 2. It asks the Files app's plugin whether the wallet may keep files for the user
    (`ipfs.apps.app_usage`). The first time it may not: the plugin asks for room
    (`app_request`, 1 MiB), the Files app asks the user once, and this call ends with the kind
@@ -6346,6 +6366,9 @@ the stored file's handle. Two transactions: the Files app's, then this plugin's.
    `apps/tokens/icons/<token>` (`app_write "icons/<token>"`), in place of the image stored
    there before.
 4. It sends `setIcon(token, the 36 bytes of the stored file's content id)`.
+5. Where that is not applied, it puts the user's files back as they were: the image is taken
+   out again (`app_remove`), or the image that was there before is written back. An outcome
+   that is not known leaves the image.
 
 The image is the user's file. If they delete it from their files, the token shows no icon. A
 page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`.
@@ -6358,8 +6381,9 @@ page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id t
 - Emits: the command events; then `token_changed` (`icon`). The receipt says "Icon set for
   <label> (<n> bytes)".
 - Refused when: not the own view; not signed in; the token rule; `The icon is empty`; `An icon may
-  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`; the
-  Files app's own refusals.
+  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`; `Only a
+  token's issuer sets its icon: <token> is issued by @<issuer>.`; `<token> is cancelled: its icon
+  cannot be changed.`; the Files app's own refusals.
 - See also: `remove_icon`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2574`;
@@ -6372,7 +6396,9 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2574`;
 
 Removes the token's icon.
 
-The image stays in the user's files (`apps/tokens/icons/<token>`), theirs to delete.
+Once `removeIcon` is applied, the image is taken out of the user's files too
+(`apps/tokens/icons/<token>`), where the file there is still the image that was the icon;
+another file there is left alone.
 
 - Arguments: `token` the number of a token the user issues, whose icon is taken away.
 - Caller: the wallet's own view (`OwnView`, `callers.rs:139`), signed in.
@@ -10684,7 +10710,11 @@ keys.
 
 **Keys.** Primary: `token`. Secondary 1: (`issuer`, `name`), which is what makes a
 name unique for its issuer, and is how `getNamed` and the query `tokenByName` find a token.
-**Written by.** `setName`, `createNamed`. **Removed by.** `sweep` with `record`.
+**Written by.** `setName`, `createNamed`. **Removed by.** nothing: the row outlives its
+token. When a cancelled token's record is swept the name's row stays, so that the name is
+never given again (`setName` and `createNamed` find it used: "the issuer has used this name
+before"), and every reader of a token by its name reads the token's record too and finds
+none (`getName`, `getNamed`, `tokenByName`).
 **Read by.** `setName`, `createNamed`, `getName`, `getNamed` and queries; no other action
 touches it.
 
@@ -10694,8 +10724,15 @@ touches it.
 | `issuer` | The token's issuer, repeated for the second key |
 | `name` | The name, a `TokenName`: the 64-bit code of its text. Never 0. Not checked to be a text's code |
 
-**Size.** The row's value is 21 bytes: one byte, `token` 4, `issuer` 8, `name` 8
-(`service/src/tests.rs:3912`). The second key's members are 16 bytes.
+**Size.** The row's value is 21 bytes: one byte, `token` 4, `issuer` 8, `name` 8. As the
+node stores it: the row is a key of 15 bytes (the service and the table, 10; the index, 1;
+`token` 4) and that value of 21, 36 bytes; its second-key entry is a key of 27 (the same
+11; `issuer` 8; `name` 8) and a value of 5 (the row's own key after the service and the
+table: the index and `token`), 32 bytes. A name is 68 stored bytes in two entries, measured by
+`an_issuer_names_its_token_and_a_page_reads_what_it_is_called`. THAT IS WHAT A SWEPT TOKEN
+LEAVES BEHIND, for good. It was paid for by whoever paid for the transaction that gave the
+name (the issuer's `setName` or `createNamed`); a sweep frees none of it, so nobody is
+charged for it again and nobody is credited.
 
 Source: `service/src/tables.rs:427`; test `service/src/tests.rs:3797`
 
@@ -10758,7 +10795,7 @@ that can be searched later, outside the service's own tables. Tokens feeds two.
 
 The first indexer keeps **history events** as SQL tables.
 
-**How Tokens feeds it.** Six of the service's events (numbers 0, 1, 2, 12, 13, 17) are
+**How Tokens feeds it.** Six of the service's events (numbers 0, 1, 2, 11, 12, 16) are
 "kept": besides being streamed as UI events, each is emitted a second time as a history
 event of the service (`stored::record`). A history event is its name and its packed
 arguments.
@@ -10833,8 +10870,8 @@ Source: `service/src/lib.rs:1474`, `service/src/lib.rs:1591` (`stored::record`),
 
 One row per change to a token itself.
 
-**Emitted by.** `create*` (kind 0, and kind 12 where `may_proxy` is not 0), `setTokenConf`
-(kind 1), `setProxies` and `giveUpProxy` (kind 12), `cancel` (kind 13).
+**Emitted by.** `create*` (kind 0, and kind 11 where `may_proxy` is not 0), `setTokenConf`
+(kind 1), `setProxies` and `giveUpProxy` (kind 11), `cancel` (kind 12).
 **Read by.** No query of this package reads it today (not established otherwise).
 **Indexes.** Column 0 (`token_id`).
 
@@ -10842,7 +10879,7 @@ One row per change to a token itself.
 |---|---|
 | `token_id` | The number of the token that changed |
 | `kind` | Which change: the number of the UI event of the same change |
-| `value` | Kind 0: `max_issued`. Kind 1: the whole settings byte. Kind 12: `proxies` + 256 × `may_proxy`. Kind 13: the sweep deadline, seconds since 1970 |
+| `value` | Kind 0: `max_issued`. Kind 1: the whole settings byte. Kind 11: `proxies` + 256 × `may_proxy`. Kind 12: the sweep deadline, seconds since 1970 |
 | `account` | Kind 0: the issuer. Otherwise account number 0 |
 
 Source: `service/src/lib.rs:1501`, `service/src/lib.rs:1591`
@@ -11109,7 +11146,7 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:341`.
 | "no such escrow terms" | Terms that cannot be offered, or are not the row's or the offer's | `setOffer`, `setOrder`, `transfer` |
 | "no such state" | `state` above 2 | `setState` |
 | "not a token name" | The name's number is 0. (Nothing else is checked: a number that is no text's code is taken) | `setName`, `createNamed` |
-| "the issuer has a token of this name" | The issuer has given this name to another of its tokens | `setName`, `createNamed` |
+| "the issuer has used this name before" | The issuer has given this name to another of its tokens, which it may since have cancelled and swept: a name is never given again | `setName`, `createNamed` |
 | "the token is named already" | A second `setName` | `setName` |
 
 Words that come from elsewhere: a proxied action refused by the issuer's service carries
@@ -11326,9 +11363,10 @@ above; where a chapter says "not established", the point is listed here.
   in `tokens-client-api` (the crate depends on psio only, not on the SDK), with the
   constants of its own modules (`proxy`, `flag`). `TokenInfo.icon` is likewise plain bytes
   (36, or none), not a `ContentId`, and `TokenInfo.name` is text, not a `TokenName`.
-- `set_icon` is two transactions (the Files app's write, then `setIcon`). If the second
-  fails, the image stays in the user's files and the token keeps its old icon; nothing
-  undoes the write. Not shown by a test that was read.
+- `set_icon` is two transactions (the Files app's write, then `setIcon`): the Files app's
+  plugin cannot add its write to another plugin's transaction. If the second is not applied,
+  the plugin puts the user's files back as they were and the token keeps its old icon
+  (`setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which`).
 - `set_proxies` and `give_up_proxy` pass their bits to the service unchecked
   (`packages/user/Tokens/client-plugin/src/plugin.rs:4001`,
   `packages/user/Tokens/client-plugin/src/plugin.rs:4026`); what the service refuses was not read.

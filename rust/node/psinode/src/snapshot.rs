@@ -675,6 +675,18 @@ impl Node {
             .map_err(|e| other(format!("block header: {e}")))?;
         self.start_receive_fast_forward(origin, block.block.header.blockNum)?;
         if let Some(ConnectionState::ReceiveFastForward) = self.peer_state(origin) {
+            // A header on the way to a snapshot is not held: while it is
+            // dated ahead of this node's clock the transfer is refused
+            // (the block the snapshot lands on is no earlier), and
+            // offered again when the peer connects again
+            // (gofractally/psibase#2591).
+            if Node::dated_ahead(block.block.header.time) {
+                return Err(other(format!(
+                    "block header {}: {}",
+                    block.block.header.blockNum,
+                    crate::blocknet::FUTURE_BLOCK_REFUSED
+                )));
+            }
             let Node {
                 chain, snapshot, ..
             } = self;
@@ -881,6 +893,27 @@ impl Node {
                 .ok_or_else(|| other("the committed block has no state"))?
         };
 
+        // The snapshot moves the head and the irreversible mark to its
+        // block without that block coming through the door of a block
+        // (`blocknet::recv_packed_block`): while that block is dated ahead
+        // of this node's clock the snapshot is refused, not held
+        // (gofractally/psibase#2591). The time is read from the rows as
+        // they came, before they are verified: rows that say another
+        // time than the signed state has do not pass the checksum below.
+        if let Some(time) = self
+            .snapshot
+            .loaders
+            .get(&origin)
+            .and_then(|loader| self.chain.snapshot_head_time(loader))
+        {
+            if Node::dated_ahead(time) {
+                return Err(other(format!(
+                    "snapshot of block {}: {}",
+                    get_block_num(&msg.blockId),
+                    crate::blocknet::FUTURE_BLOCK_REFUSED
+                )));
+            }
+        }
         // (C++: the loader is moved out of the state; if applying throws,
         // the peer is disconnected and the state goes with it.)
         let loader = self

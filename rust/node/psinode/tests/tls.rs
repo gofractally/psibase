@@ -68,6 +68,9 @@ fn node(dir: &Path, binary: &Path, args: &[&str]) -> Child {
         .args(["--host", "psibase.localhost"])
         .args(args)
         .env_remove("PSINODE_RS_PRINT_CONFIG")
+        // (the installation is the one this test made, whatever the
+        // environment of the run names)
+        .env_remove("PSINODE_RS_PREFIX")
         // These nodes listen on TCP: an x-admin with the admin passkey
         // rules starts them only with a passkey or a one-time password to
         // enrol one (gofractally/psibase#2395; tests/admin_start.rs).

@@ -131,8 +131,13 @@ What was chosen where the rule left room, one line each:
    `genesis` service.)
 7. **The name is a row of its own** (`NameTable`: token, issuer, name; second key
    issuer+name; every member of fixed size), not a member of the token's record, so the
-   record every transfer reads is no larger. The name of a cancelled token goes when its
-   record is swept, and is then the issuer's to give again.
+   record every transfer reads is no larger. The name's row is never removed: when a
+   cancelled token's record is swept the name stays used, and the issuer can give it to
+   no other token ("the issuer has used this name before"). Decided by the owner ("name
+   is set and never changed"); it replaced "swept, the name is the issuer's to give
+   again", under which `issuer.name` could come to mean another token. What stays is 68
+   stored bytes (the row, 15 + 21; its second-key entry, 27 + 5), paid for when the
+   name was given.
 8. **A token is typed as it is shown:** `psi`, `mybank.usd-savings`, `alice.#7`, beside
    its number (`7`, `#7`). One word is the token of that name issued by the account of
    that name. Capitals typed are read as small letters. (It replaced `alice.GOLD`,

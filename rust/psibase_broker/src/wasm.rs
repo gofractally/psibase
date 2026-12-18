@@ -42,6 +42,21 @@
 //!                                      A plugin of contract 2 may answer more than once: each
 //!                                      answer but the last has `method` "next", and the request
 //!                                      stays open until one that has not, or until
+//!   beside(ptr, len)                   one BYTE VALUE of the call made next with `call_beside`
+//!                                      (ptr from `alloc(len)`; this module keeps it): the values
+//!                                      are numbered in the order given
+//!   call_beside(app, method, json, marker, shown, now) -> out
+//!                                      `call` (shown != 0: `call_shown`) with the byte values
+//!                                      given by `beside` since the last call of this: they are
+//!                                      BYTES and are never text. In `json` each one's place holds
+//!                                      its marker, the text `marker` (32 upper-case hex digits the
+//!                                      host chose) and the value's number (8 hex digits); the
+//!                                      plugin's schema says where one may stand (the crate's
+//!                                      `reflect`, BYTE VALUES BESIDE THE JSON). Its reply has
+//!                                      `beside`: `{ "marker", "bytes": [{ "ptr", "len" }] }`, the
+//!                                      result's byte values in this module's memory, valid until
+//!                                      the next call, and their markers in `json`. At most 8 MiB
+//!                                      together, each way
 //!   cancel(app, request, now) -> out   the view of `app` lets go of the request `call` or `live`
 //!                                      numbered `request`: nothing more comes for it, and the
 //!                                      plugin that serves it is told
@@ -51,9 +66,11 @@
 //!                                      prepared, passed as they are (the crate's `live`).
 //!                                      `request` in the outcome numbers its answers. Each answer
 //!                                      comes in `outside` with `method` "next" and `live`:
-//!                                      `{ "block", "pending", "ptr", "len" }`, where ptr and len
-//!                                      are the answer's BYTES in this module's memory, valid
-//!                                      until the next call; its end with `method` "ok" (the
+//!                                      `{ "block", "pending", "followed", "ptr", "len" }`, where
+//!                                      ptr and len are the answer's BYTES in this module's
+//!                                      memory, valid until the next call (`followed`: the
+//!                                      plugin's word, passed as it is; see the crate's `Live`);
+//!                                      its end with `method` "ok" (the
 //!                                      plugin ended it) or "error" (json: the words). The query
 //!                                      has a request's time until its first answer and none
 //!                                      after; it ends by `cancel`
@@ -69,7 +86,8 @@
 //!     "request": number,
 //!     "hostCalls": [{ "id", "from", "app", "origin", "root", "own", "method", "json", "notification",
 //!                     "confirm", "under": string|null, "fuel": number }],
-//!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json", "live": {..}|null }],
+//!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json", "live": {..}|null,
+//!                     "beside": {..}|null }],
 //!     "log": [string], "nextDeadline": number (0: none) }
 //! ```
 //!
@@ -107,7 +125,7 @@ use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psio::JsonText;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[link(wasm_import_module = "host")]
 extern "C" {
@@ -123,8 +141,11 @@ thread_local! {
     static SENT: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
     static STATE: RefCell<Option<State>> = RefCell::new(None);
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
-    /// The bytes of the live answers of the outcome given last (`LiveItemOut`).
+    /// The bytes of the live answers of the outcome given last (`LiveItemOut`),
+    /// and of the byte values of its replies (`BesideOut`).
     static ANSWERS: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
+    /// The byte values given for the call made next (`beside`).
+    static BESIDE: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
 }
 
 impl ModuleIo for Member {
@@ -163,6 +184,9 @@ struct State {
     presenting: HashMap<u64, (String, String)>,
     /// The live queries pages have open.
     live: LiveCalls,
+    /// The open calls whose reply carries its byte values beside its JSON
+    /// (`call_beside`).
+    beside: HashSet<u64>,
 }
 
 #[derive(Default, JsonText)]
@@ -204,6 +228,24 @@ struct OutsideOut {
     json: String,
     /// An answer of a live query (`live`): then `method` is "next".
     live: Option<LiveItemOut>,
+    /// The byte values of a reply to `call_beside`.
+    beside: Option<BesideOut>,
+}
+
+/// A reply's byte values: what their markers in its JSON begin with, and
+/// where each one's bytes are in this module's memory, until the next call.
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct BesideOut {
+    marker: String,
+    bytes: Vec<BytesAt>,
+}
+
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct BytesAt {
+    ptr: u32,
+    len: u32,
 }
 
 /// One answer of a live query: `ptr`, `len` are its bytes in this module's
@@ -213,6 +255,7 @@ struct OutsideOut {
 struct LiveItemOut {
     block: u32,
     pending: bool,
+    followed: bool,
     ptr: u32,
     len: u32,
 }
@@ -322,6 +365,7 @@ impl State {
                     let item = LiveItemOut {
                         block: live.block,
                         pending: live.pending,
+                        followed: live.followed,
                         ptr,
                         len,
                     };
@@ -337,9 +381,11 @@ impl State {
                 method,
                 json,
                 live,
+                beside: None,
             };
         }
         let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
+        let mut beside = None;
         let (method, json) = match message.in_reply_to {
             Some(id) => {
                 // An item of a stream: the call stays open for what follows.
@@ -349,10 +395,49 @@ impl State {
                     self.broker.forget_shown(id);
                     self.calls.remove(&id)
                 };
+                let with_bytes = if message.method == NEXT {
+                    self.beside.contains(&id)
+                } else {
+                    self.beside.remove(&id)
+                };
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body)
                         .unwrap_or_else(|_| "failed".to_string());
                     (ERROR.to_string(), quoted(&why))
+                } else if with_bytes {
+                    // THE RESULT'S BYTE VALUES STAY BYTES: beside its JSON.
+                    let found = asked
+                        .and_then(|(app, method)| {
+                            self.plugins
+                                .get(&app)
+                                .map(|p| p.result_json_beside(&method, &message.body))
+                        })
+                        .unwrap_or_else(|| Err(anyhow::anyhow!("its plugin is gone")));
+                    match found {
+                        Ok(found) => {
+                            let bytes = ANSWERS.with(|kept| {
+                                let mut kept = kept.borrow_mut();
+                                found
+                                    .bytes
+                                    .into_iter()
+                                    .map(|value| {
+                                        kept.push(value);
+                                        let value = kept.last().unwrap();
+                                        BytesAt {
+                                            ptr: value.as_ptr() as u32,
+                                            len: value.len() as u32,
+                                        }
+                                    })
+                                    .collect()
+                            });
+                            beside = Some(BesideOut {
+                                marker: found.marker,
+                                bytes,
+                            });
+                            (message.method, found.json)
+                        }
+                        Err(e) => (ERROR.to_string(), quoted(&format!("{e:#}"))),
+                    }
                 } else {
                     let json = asked
                         .and_then(|(app, method)| {
@@ -381,6 +466,7 @@ impl State {
             method,
             json,
             live: None,
+            beside,
         }
     }
 
@@ -460,6 +546,7 @@ pub unsafe extern "C" fn start(
             host_calls: HashMap::new(),
             presenting: HashMap::new(),
             live: LiveCalls::default(),
+            beside: HashSet::new(),
         })
     });
 }
@@ -614,6 +701,43 @@ pub unsafe extern "C" fn call(
         text(json, json_len),
         now,
         false,
+        None,
+    )
+}
+
+/// One byte value of the call made next with `call_beside`: `ptr` is from
+/// `alloc(len)` and is this module's from here on.
+#[no_mangle]
+pub unsafe extern "C" fn beside(ptr: *mut u8, len: usize) {
+    // (As `alloc` made it: of capacity `len`, and of 1 for none.)
+    let mut value = Vec::from_raw_parts(ptr, len, len.max(1));
+    value.shrink_to_fit();
+    BESIDE.with(|b| b.borrow_mut().push(value));
+}
+
+/// `call` (or, with `shown`, `call_shown`) with the byte values given by
+/// `beside`: see the module's text.
+#[no_mangle]
+pub unsafe extern "C" fn call_beside(
+    app: *const u8,
+    app_len: usize,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    marker: *const u8,
+    marker_len: usize,
+    shown: u32,
+    now: u64,
+) -> u64 {
+    let bytes = BESIDE.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    request(
+        text(app, app_len),
+        text(method, method_len),
+        text(json, json_len),
+        now,
+        shown != 0,
+        Some((text(marker, marker_len), bytes)),
     )
 }
 
@@ -626,6 +750,7 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
         if !state.live.stop(&mut state.broker, &app, request) && !state.live.has(request) {
             state.broker.cancel_as(&view_address(&app), request);
             state.calls.remove(&request);
+            state.beside.remove(&request);
             state.broker.forget_shown(request);
         }
         state.settle(now, Outcome::default())
@@ -689,6 +814,7 @@ pub unsafe extern "C" fn call_shown(
         text(json, json_len),
         now,
         true,
+        None,
     )
 }
 
@@ -711,7 +837,16 @@ pub unsafe extern "C" fn presentation_undecided(
     })
 }
 
-fn request(app: String, method: String, json: String, now: u64, shown: bool) -> u64 {
+/// `beside`: the call's byte values came beside its JSON (what marks them,
+/// and they), and its reply's go back so.
+fn request(
+    app: String,
+    method: String,
+    json: String,
+    now: u64,
+    shown: bool,
+    beside: Option<(String, Vec<Vec<u8>>)>,
+) -> u64 {
     if !crate::broker::valid_app(&app) {
         return give(&Outcome {
             error: Some(format!("{app:?} is not an account's name")),
@@ -719,11 +854,14 @@ fn request(app: String, method: String, json: String, now: u64, shown: bool) -> 
         });
     }
     with(|state| {
+        let with_bytes = beside.is_some();
         let body = match state.plugins.get(&app) {
             None => Err(format!("{app} has no client plugin here")),
-            Some(plugin) => plugin
-                .request_body(&method, &json)
-                .map_err(|e| format!("{e:#}")),
+            Some(plugin) => match beside {
+                None => plugin.request_body(&method, &json),
+                Some((marker, bytes)) => plugin.request_body_beside(&method, &json, &marker, bytes),
+            }
+            .map_err(|e| format!("{e:#}")),
         };
         match body {
             Err(error) => give(&Outcome {
@@ -740,6 +878,9 @@ fn request(app: String, method: String, json: String, now: u64, shown: bool) -> 
                     state.broker.show_others_for(request);
                 }
                 state.calls.insert(request, (app, method));
+                if with_bytes {
+                    state.beside.insert(request);
+                }
                 state.settle(
                     now,
                     Outcome {

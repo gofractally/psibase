@@ -423,7 +423,7 @@ pub mod service {
     /// (`settings` without 1, 2 and 4) and let its issuer see all (16).
     ///
     /// Emits: as `create`, and `ProxiesSet` (public; stored as `tokenLog`
-    /// kind 12) between the two where `may_proxy` is not 0.
+    /// kind 11) between the two where `may_proxy` is not 0.
     ///
     /// Refused: as `create`; "no such setting" (a bit of `settings` other
     /// than 1, 2, 4, 16); "the token may not proxy this" (a bit of
@@ -446,7 +446,7 @@ pub mod service {
 
     /// `createWith` and `setName` as one action: a token that has its
     /// issuer's name of it from the start. Refused whole where the sender
-    /// has a token of that name.
+    /// has given that name before.
     ///
     /// - `precision`, `max_issued`, `settings`, `may_proxy`: as in
     ///   `createWith`.
@@ -454,8 +454,9 @@ pub mod service {
     ///
     /// Emits: the events of `createWith`, then `NameSet` (public).
     ///
-    /// Refused: as `createWith`; "not a token name"; "the issuer has a
-    /// token of this name".
+    /// Refused: as `createWith`; "not a token name"; "the issuer has used
+    /// this name before" (a name is given once: also the name of a token
+    /// that was cancelled and swept is not given again).
     #[action]
     fn createNamed(
         precision: Precision,
@@ -816,7 +817,7 @@ pub mod service {
     /// (refused), answers "continue" (the built-in runs) or "handled"
     /// (it does not).
     ///
-    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
+    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 11) where
     /// the value changed.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -842,7 +843,7 @@ pub mod service {
     ///   `setProxies(token_id, 0)`: `proxies` becomes 0 (all proxying
     ///   stops for now) and `may_proxy` is unchanged.
     ///
-    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
+    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 11) where
     /// anything changed.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -871,7 +872,7 @@ pub mod service {
     /// every other action of the token says "this token is cancelled".
     ///
     /// Emits: `Cancelled` with the deadline (public; stored as `tokenLog`
-    /// kind 13).
+    /// kind 12).
     ///
     /// Refused: "token not found"; "this token is cancelled" (already);
     /// "only the token's owner may do this"; "token is uncancellable";
@@ -901,9 +902,11 @@ pub mod service {
     /// - `holders`: accounts whose record by the issuer (`allowHolder`,
     ///   `denyHolder`) is
     ///   removed.
-    /// - `record`: true removes the token's record, its totals, its icon
-    ///   and its name; taken only when `issued == retired`. It is done
-    ///   after the other items of the same call.
+    /// - `record`: true removes the token's record, its totals and its
+    ///   icon; taken only when `issued == retired`. It is done after the
+    ///   other items of the same call. THE NAME'S ROW STAYS: the issuer
+    ///   can give that name to no other token, and no reader finds a
+    ///   token by it.
     ///
     /// An item that is not stored is skipped without error.
     ///
@@ -1263,11 +1266,15 @@ pub mod service {
     ///   Whoever sends this stored the file first and has its handle from
     ///   the store.
     ///
-    /// THIS SERVICE CHECKS ONLY THE FORM of the handle. It asks the store
-    /// nothing: not whether the file is there, not its size, not what
-    /// kind of image it is (the wallet's plugin checks what a person
-    /// uploads: png, jpeg or webp, at most 32 KiB). An icon whose file
-    /// the store does not have is shown as no icon.
+    /// THE FILE MUST BE IN THE STORE, AND AT MOST 32 KiB (32,768 stored
+    /// bytes): this service asks the store for the file's size (the
+    /// Files app's query service, `ipfs+1`: `fileSize(handle)`, which
+    /// answers for a file every node has a record of) and refuses a
+    /// handle the store has no file under, or a larger file. What kind
+    /// of image the bytes are is not known here (the wallet's plugin
+    /// checks what a person uploads: png, jpeg or webp). The file is
+    /// asked for when the icon is set: one that is taken out of the
+    /// store later is shown as no icon.
     ///
     /// Who: the token's issuer, at any time; the icon may change. After:
     /// the handle is the token's icon (`IconTable`; the query service's
@@ -1278,7 +1285,9 @@ pub mod service {
     /// Emits: `IconSet` with the handle (public) where it changed.
     ///
     /// Refused: "not a content id"; "token not found"; "this token is
-    /// cancelled"; "only the token's owner may do this".
+    /// cancelled"; "only the token's owner may do this"; "the icon's file
+    /// is not in the file store: store it first"; "an icon's file is at
+    /// most 32,768 bytes".
     #[action]
     fn setIcon(token_id: u32, handle: PackageHandle) {
         run(Action::SetIcon {
@@ -1330,8 +1339,9 @@ pub mod service {
     ///
     /// Refused: "not a token name" (the number 0); "token not found";
     /// "this token is cancelled"; "only the token's owner may do this";
-    /// "the token is named already"; "the issuer has a token of this
-    /// name".
+    /// "the token is named already"; "the issuer has used this name
+    /// before" (a name is given once: also the name of a token that was
+    /// cancelled and swept is not given again).
     #[action]
     fn setName(token_id: u32, name: crate::TokenName) {
         let Some(name) = tokens_core::name::TokenName::from_number(name.value) else {
@@ -1360,8 +1370,10 @@ pub mod service {
     }
 
     /// The number of the token `issuer` gave this `name` to, or nothing
-    /// (also for the number 0, which is no name). Public: anyone may
-    /// ask. Changes nothing; never proxied.
+    /// (also for the number 0, which is no name, and for a name whose
+    /// token was cancelled and its record swept: there is no such token
+    /// any more, though the issuer cannot give the name again). Public:
+    /// anyone may ask. Changes nothing; never proxied.
     ///
     /// - `issuer`: the account that issues the token and gave it the name.
     /// - `name`: the name the issuer gave the token, as its 64-bit number
@@ -1369,7 +1381,10 @@ pub mod service {
     #[action]
     fn getNamed(issuer: AccountNumber, name: crate::TokenName) -> Option<u32> {
         let name = tokens_core::name::TokenName::from_number(name.value)?;
-        reading().named(issuer.value, &name)
+        let chain = reading();
+        let token = chain.named(issuer.value, &name)?;
+        // (The name's row outlives the token's record.)
+        chain.token(token).map(|_| token)
     }
 
     // What other services read. These open the tables for reading only:
@@ -1557,8 +1572,8 @@ pub mod service {
     /// what `value` and `account` mean:
     /// - 0 created: `value` is `max_issued`, `account` the issuer;
     /// - 1 settings changed: `value` is the whole settings byte;
-    /// - 12 proxies changed: `value` is `proxies | may_proxy << 8`;
-    /// - 13 cancelled: `value` is the deadline, in seconds since 1970.
+    /// - 11 proxies changed: `value` is `proxies | may_proxy << 8`;
+    /// - 12 cancelled: `value` is the deadline, in seconds since 1970.
     /// `account` is the account number 0 for all but 0. Indexed by token.
     #[event(history)]
     pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}

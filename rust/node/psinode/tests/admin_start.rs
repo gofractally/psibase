@@ -91,6 +91,9 @@ fn start(
     command
         .args(args)
         .env_remove("PSINODE_RS_PRINT_CONFIG")
+        // (the installation is the one this test made, whatever the
+        // environment of the run names)
+        .env_remove("PSINODE_RS_PREFIX")
         .env_remove(VARIABLE);
     if let Some(password) = password {
         command.env(VARIABLE, password);

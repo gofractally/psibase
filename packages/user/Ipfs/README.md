@@ -102,8 +102,22 @@ and `..` are refused). With no grant, `app_request` and `app_write` put ONE ques
 user in this app's own page (`/approve.html`: who asks, for how much, an amount the user can
 change) and answer `needs-user`; a refusal is kept and not asked again. With a grant a
 write is one transaction (`putChunks` if the bytes are new, `setAppPath`), sent under the
-grant: no question. For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
+grant: no question. `app_write_into(tx, path, bytes)` and `app_remove_from(tx, path)` are
+the same two, AS PART OF A TRANSACTION THE CALLING PLUGIN OPENED (`tx`: its handle): the
+actions are added to it with this plugin's word that the user allowed them (the grant, read
+from the chain just before), nothing is submitted here, and the write answers the file's
+content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothing is added
+(the write asks the user, the remove is refused). For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
 delete)`, and the two calls of the approval page.
+
+**On the app's own host** (`serveAppFile(app, account, path, request)` of `ipfs+1`): the
+app's server answers ONE file of its own folder in a person's files (`apps/<app>/<path>` of
+`account`): a profile's picture at the app's own address. Only the app, a sub-account of it
+or its registered server may ask, and only for its own folder. The file is the person's, so
+it is answered as on the Files host and never as a page of the app: the type its name says
+(a picture's ending: that picture; any text or page: `text/plain`), `ETag` the content id
+(304 to a matching `If-None-Match`), `Cache-Control: no-cache`, `nosniff`, and
+`Content-Security-Policy: sandbox; default-src 'none'`. Nothing where no file is there.
 
 **The page**: "Apps" under the user's own files: each app, what it uses of its quota,
 "Change quota", "Stop", "Stop and delete its files", "Allow again".
@@ -113,9 +127,20 @@ delete)`, and the two calls of the approval page.
   node has (a transaction can check it is stored), in ONE transaction. `tier` is in the
   calls and only `files` (0) is taken; `x-files` is refused for now.
 - THE DEFAULT (IP-O26): no size below which an app need not ask. Instead a bundled app has
-  a small default the user can see and end: today the dock (`home`), 64 KiB, set by this
-  package's install. A PROPOSAL, not the owner's decision.
+  a small default the user can see and end: today the dock (`home`), 64 KiB, and Profiles
+  (`profiles`), 256 KiB, for the person's picture, set by this package's install. A
+  PROPOSAL, not the owner's decision.
 - The book's `setAppPath` has no removal and does not make folders; here an empty id
   removes and the folders above the file are made, so that an app's write is one action.
 - An ended app's files stay and still count as the user's storage; "Stop and delete" removes
   the folder in the same transaction.
+
+## From a service, inside its own action (gofractally/psibase#2592)
+
+| Action | |
+|---|---|
+| `put(path, bytes, tier) -> id` | stores `bytes` (at most 1,048,576) as one file at `path` of the SENDER's files, in place of what was there, and answers its content id (text): `putChunks` of one chunk and `setPath` in one step, with the same id |
+| `stat(ids) -> [{kind, size, tier} or nothing]` | for at most 64 content ids, in the order asked: file or folder, a file's whole size, where its bytes are kept; nothing for what is not stored whole. Reads small rows only: a replicated file's size is known, its bytes are not readable |
+| `contentType(name) -> text` | the type a file of that name is served with on an account's site (the store's one table) |
+
+Taking a file out is `unpin(path)`. FORMAT.md, "An account's files", has the contract.

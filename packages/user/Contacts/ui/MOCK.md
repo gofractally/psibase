@@ -35,12 +35,17 @@ Words a user reads are in the boxes. Everything outside a box is a note for the 
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-| Element | Calls |
+What the page shows it WATCHES: a live query of the plugin (`live`, prepared when the page is
+built: `src/queries/*.graphql`), answered now and again whenever what it selects changes. What
+the person does is a call that answers nothing to draw. The page has no call that reads.
+
+| Element | Watches / calls |
 |---|---|
-| "3 contacts", the line about names and pictures | `status()` |
-| the rows, in the order shown (nickname, or the account where there is none; then account) | `contacts(page)`, 20 at a time |
-| "Show more" (only while there are more) | `contacts(page after the last row)` |
-| "Find by nickname…", as the user types | `find(prefix, page)` |
+| "3 contacts", the line about names and pictures | the list's query: `status { … }` |
+| the rows, in the order shown (nickname, or the account where there is none; then account) | the list's query: `contacts(skip: 0, first: 20)` |
+| "Show more" (only while there are more: fewer rows than `total`) | the same query with `first` 20 more (several windows of at most 200 where more is shown) |
+| "Find by nickname…", as the user types | the same query with `prefix` |
+| "Not live" beside the count | only while an answer says changes made elsewhere do not arrive by themselves (`followed: false`) |
 | a row's first line | the nickname; the account's name where there is none |
 | a row's second line | the account, then what the account says its name is (`display_name`), if known |
 | a row's third line | the note |
@@ -48,7 +53,7 @@ Words a user reads are in the boxes. Everything outside a box is a note for the 
 | pressing a row | opens "Change a contact" (section 3) |
 | "Add a contact" | opens "Add a contact" (section 3) |
 | "⋯" | a short menu: "Save my contacts as a file", "Bring in a saved list", "Apps that may look up names" (sections 4, 6) |
-| the page reads again | on the plugin's events `contacts_changed`, `requests_changed`, `permission_changed` |
+| what was done (added, changed, removed, turned on) | is shown when the list's query says so, never from a call's own return |
 
 Names and pictures (`display_name`, `avatar`) are another app's data. They are absent until
 the user turns them on, and absent whenever Profiles does not give them: the list never
@@ -85,7 +90,7 @@ means going to Profiles' page and coming back ("Go to Profiles").
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Shown when `status().contacts` is 0. Signed out, the page says only "Sign in to see your
+Shown when the list's query says `status.contacts` is 0. Signed out, the page says only "Sign in to see your
 contacts." with the client's own sign-in.
 
 The last two lines are there because the old list cannot be read from here (see "The old
@@ -205,8 +210,8 @@ who asked.
 
 | Element | Calls |
 |---|---|
-| what is asked (which app) | `pending_request(id)`; the id comes with the page's address (browser) or from the client (`present`) |
-| the rows, the search | `contacts(page)`, `find(prefix, page)` as in section 1 (notes are not shown here: somebody may be looking on) |
+| what is asked (which app) | watched: `request(id)`; the id comes with the page's address (browser) or from the client (`present`) |
+| the rows, the search | the list's query as in section 1 (notes are not shown here: somebody may be looking on) |
 | "Choose" | `choose(id, account)` |
 | "Don't choose anyone" | `choose(id, "")` |
 | afterwards | the user is back in the app that asked (browser: the page goes back to it; terminal: the client does) |
@@ -254,9 +259,9 @@ the user is asked once for each app, here.
 
 | Element | Calls |
 |---|---|
-| what is asked | `pending_request(id)` |
+| what is asked | watched: `request(id)` |
 | "Allow shop" / "Don't allow" | `answer_request(id, true / false)` |
-| "Apps that may look up names" | `permissions(page)` |
+| "Apps that may look up names" | watched while it is open: `permissions` |
 | "Take it back" | `revoke(app)` |
 
 ## What the page does not have

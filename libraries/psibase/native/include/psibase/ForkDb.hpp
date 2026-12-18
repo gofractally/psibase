@@ -2090,6 +2090,29 @@ namespace psibase
          signers.erase(std::unique(signers.begin(), signers.end()), signers.end());
          check(signers.size() >= producers.weak_threshold(), "Not enough signatures on snapshot");
       }
+      // The time of the block that a snapshot which has all its rows is
+      // the state of, as that state says it. The state is not verified
+      // yet (apply_snapshot holds it to the signed checksum and to the
+      // block's id): its status row is a peer's bytes, and is read as
+      // such, not as a row of this node's database (getStatus, kvGet,
+      // which trust what they read). None if the snapshot is not whole or
+      // has no status row with a head: apply_snapshot refuses those.
+      std::optional<BlockTime> snapshot_block_time(const SnapshotLoader& loader) const
+      {
+         if (!loader.complete() || !loader.revision)
+            return {};
+         Database   db{systemContext->sharedDatabase, loader.revision};
+         auto       session = db.startRead();
+         const auto row     = db.kvGetRaw(StatusRow::db, psio::encode(psio::key{}, statusKey()));
+         if (!row)
+            return {};
+         if (!psio::validate_pssz<StatusRow>(*row).ok())
+            throw std::runtime_error("The status row of the snapshot is not a status row");
+         const auto status = psio::from_pssz<StatusRow>(psio::trusted{*row});
+         if (!status.head)
+            return {};
+         return status.head->header.time;
+      }
       // \post fork switch needed to execute any post-snapshot blocks
       // returns the state for the snapshot or nullptr if the snapshot was not ignored.
       BlockHeaderState* apply_snapshot(SnapshotLoader&&                             loader,

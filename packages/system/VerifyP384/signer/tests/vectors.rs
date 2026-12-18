@@ -1,6 +1,17 @@
 //! The module's code against ../listing/signer-vectors.json, natively
 //! (`cargo test --target <host>` in this directory). The same file through
 //! the built signer.wasm is the loader's test (rust/psibase_signer).
+//!
+//! THE FILE IS WRITTEN HERE TOO. Its type seeds are the P-384 keys of the
+//! cases of packages/user/Vault/vectors/derivation-v3.json, so when those
+//! change (make_vectors.py there), write it again:
+//!
+//! ```text
+//! PSIBASE_WRITE_SIGNER_VECTORS=1 cargo test --target <host> --test vectors write_the_vectors
+//! ```
+//!
+//! and run the tests without the switch. Everything but the type seeds is
+//! what this module makes of them.
 
 use verify_p384_signer::*;
 
@@ -17,6 +28,75 @@ fn vectors() -> Vec<serde_json::Value> {
     assert_eq!(doc["verifier"], "verify-384");
     assert_eq!(doc["version"], VERSION);
     doc["vectors"].as_array().unwrap().clone()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+const ABOUT: &str = "Vectors of the verify-384 signer module (gofractally/psibase#2554). A loader runs the first entry through a freshly fetched signer.wasm before it gives the module any real seed. typeSeed and secret are taken from packages/user/Vault/vectors/derivation-v3.json; txid is SHA-256 of the text \"psibase signer vector <index>\"; every proof is checked by verify-384's own code (packages/system/VerifyP384/core/tests). All values are hexadecimal.";
+
+/// The file's text, made from the derivation cases: for each case its
+/// owner key and then its active key, in the cases' order. The type seed
+/// is the case's; the secret, the public key and the proof are this
+/// module's; the id signed is SHA-256 of "psibase signer vector <index>".
+fn vectors_text() -> String {
+    use sha2::{Digest, Sha256};
+    let derivation: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../user/Vault/vectors/derivation-v3.json"
+    ))
+    .unwrap();
+    let mut entries = Vec::new();
+    for case in derivation["cases"].as_array().unwrap() {
+        for slot in ["owner", "active"] {
+            let index = entries.len();
+            let name = format!("{}; {slot}", case["name"].as_str().unwrap());
+            let seed = unhex(case[slot]["verify-384"]["typeSeed"].as_str().unwrap());
+            let seed_array: [u8; SEED_SIZE] = seed.clone().try_into().unwrap();
+            let txid = Sha256::digest(format!("psibase signer vector {index}"));
+            let fields = [
+                ("name", name),
+                ("typeSeed", hex(&seed)),
+                ("secret", hex(&secret_of_seed(&seed_array))),
+                ("publicKey", hex(&public_key(&seed).unwrap())),
+                ("txid", hex(&txid)),
+                ("proof", hex(&sign(&seed, &txid).unwrap())),
+            ];
+            let lines: Vec<String> = fields
+                .iter()
+                .map(|(key, value)| format!("      {}: {}", quoted(key), quoted(value)))
+                .collect();
+            entries.push(format!("    {{\n{}\n    }}", lines.join(",\n")));
+        }
+    }
+    format!(
+        "{{\n  \"about\": {},\n  \"verifier\": \"verify-384\",\n  \"version\": {VERSION},\n  \"vectors\": [\n{}\n  ]\n}}\n",
+        quoted(ABOUT),
+        entries.join(",\n")
+    )
+}
+
+fn quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap()
+}
+
+/// The file is what `vectors_text` writes: with the switch it is written,
+/// without it it is compared, so a change of the derivation cases that
+/// was not followed here is seen at once, with the command to run.
+#[test]
+fn write_the_vectors() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../listing/signer-vectors.json"
+    );
+    let text = vectors_text();
+    if std::env::var_os("PSIBASE_WRITE_SIGNER_VECTORS").is_some() {
+        std::fs::write(path, &text).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(path).unwrap() == text,
+        "signer-vectors.json is not what the derivation cases give: run PSIBASE_WRITE_SIGNER_VECTORS=1 cargo test --target <host> --test vectors write_the_vectors in packages/system/VerifyP384/signer"
+    );
 }
 
 #[test]

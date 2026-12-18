@@ -698,14 +698,6 @@ class Issuer extends PluginInterface {
             "setFlag",
         );
     }
-
-    /**
-     * Takes the token's icon away. (Setting one is the wallet's client
-     * plugin's `set_icon`, which stores the image in the Files app.)
-     */
-    get removeIcon() {
-        return this._call<[tokenId: TID]>("removeIcon");
-    }
 }
 
 class Queries extends PluginInterface {

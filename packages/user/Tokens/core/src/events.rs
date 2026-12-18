@@ -279,12 +279,13 @@ pub enum Event {
     },
 }
 
-/// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 18;
+/// How many kinds of event there are: their numbers are 0 to one less,
+/// with none left out. A service may have at most 56.
+pub const EVENT_COUNT: u8 = 17;
 /// The numbers of the events that are history; the rest are UI. (An
-/// acceptance, 11, is not: that an account accepted a token is in its
+/// acceptance, 10, is not: that an account accepted a token is in its
 /// balance row, and the event tells the pages.)
-pub const HISTORY: [u8; 6] = [0, 1, 2, 12, 13, 17];
+pub const HISTORY: [u8; 6] = [0, 1, 2, 11, 12, 16];
 
 fn put_addr(w: &mut Writer, a: &Addr) {
     w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u64(a.tag);
@@ -312,16 +313,15 @@ impl Event {
             Event::IconRemoved { .. } => 5,
             Event::OfferSet { .. } => 6,
             Event::StateSet { .. } => 7,
-            // (8 is not used.)
-            Event::HolderSet { .. } => 9,
-            Event::OrdersSet { .. } => 10,
-            Event::Accepted { .. } => 11,
-            Event::ProxiesSet { .. } => 12,
-            Event::Cancelled { .. } => 13,
-            Event::Swept { .. } => 14,
-            Event::TokenRemoved { .. } => 15,
-            Event::NameSet { .. } => 16,
-            Event::DayClosed { .. } => 17,
+            Event::HolderSet { .. } => 8,
+            Event::OrdersSet { .. } => 9,
+            Event::Accepted { .. } => 10,
+            Event::ProxiesSet { .. } => 11,
+            Event::Cancelled { .. } => 12,
+            Event::Swept { .. } => 13,
+            Event::TokenRemoved { .. } => 14,
+            Event::NameSet { .. } => 15,
+            Event::DayClosed { .. } => 16,
         }
     }
 
@@ -533,42 +533,42 @@ impl Event {
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
             },
-            9 => Event::HolderSet {
+            8 => Event::HolderSet {
                 token: r.u32()?,
                 account: r.u64()?,
                 issuer: r.u64()?,
                 holder: crate::Holder::to_u8(crate::Holder::from_u8(r.u8()?)?),
             },
-            10 => Event::OrdersSet {
+            9 => Event::OrdersSet {
                 token: r.u32()?,
                 addr: get_addr(&mut r)?,
                 terms: r.u8()?,
                 orders: r.u8()?,
             },
-            11 => Event::Accepted {
+            10 => Event::Accepted {
                 token: r.u32()?,
                 account: r.u64()?,
                 issuer: r.u64()?,
             },
-            12 => Event::ProxiesSet {
+            11 => Event::ProxiesSet {
                 token: r.u32()?,
                 proxies: r.u8()?,
                 may_proxy: r.u8()?,
             },
-            13 => Event::Cancelled {
+            12 => Event::Cancelled {
                 token: r.u32()?,
                 deadline: r.u32()?,
             },
-            14 => Event::Swept {
+            13 => Event::Swept {
                 token: r.u32()?,
                 addr: get_addr(&mut r)?,
             },
-            15 => Event::TokenRemoved { token: r.u32()? },
-            16 => Event::NameSet {
+            14 => Event::TokenRemoved { token: r.u32()? },
+            15 => Event::NameSet {
                 token: r.u32()?,
                 name: TokenName::from_number(r.u64()?)?,
             },
-            17 => Event::DayClosed {
+            16 => Event::DayClosed {
                 token: r.u32()?,
                 day: r.u16()?,
                 transfers: r.u64()?,

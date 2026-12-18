@@ -53,4 +53,9 @@ pub enum ErrorType {
         "That is not a token. Write what it is called, like psi or alice.gold, or its number."
     )]
     NotAToken,
+    /// A number was written with an account that is not the issuer of the
+    /// token of that number (`logic::number_is_of`); the words are
+    /// `tokens_core::name::not_issuers`.
+    #[error("{0}")]
+    NotIssuersToken(String),
 }

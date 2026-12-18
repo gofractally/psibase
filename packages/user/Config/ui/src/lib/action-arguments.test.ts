@@ -65,6 +65,14 @@ describe("the chain's leaf types among an action's arguments", () => {
             ],
         });
     });
+    // 1099522116011 decodes to "usd" and is not the code of "usd": it is shown as its number, never as that
+    // name's text (the same number and text as Supervisor/ui/src/host/pql.test.ts and the Rust and C++ tests).
+    it("a number that is no name's code is shown as #<its decimal digits>", () => {
+        const read = readArguments(named, "show", `340092b086d4c58b0aab09a00000010000${HANDLE}`);
+        expect(read.shown && read.arguments[1]).toEqual({ name: "name", value: "#1099522116011" });
+        const none = readArguments(named, "show", `340092b086d4c58b0a${"00".repeat(8)}${HANDLE}`);
+        expect(none.shown && none.arguments[1]).toEqual({ name: "name", value: "#0" });
+    });
     it("bytes that are no content id are shown in hex", () => {
         const other = `02${HANDLE.slice(2)}`;
         const read = readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${other}`);

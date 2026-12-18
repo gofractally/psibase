@@ -1,18 +1,14 @@
 // Profiles' approval page: a view of the profiles service's client plugin.
-// See approve.html. It reads one request by the id in the address, shows
-// who asks and what, and tells the plugin the answer in one press. Then it
-// does nothing: the plugin tells the host the request is decided, and in
+// See approve.html. It WATCHES one request by the id in the address (a live
+// query of the plugin: plugin-live.ts), shows who asks, what and why, and
+// tells the plugin the answer in one press. A request decided elsewhere
+// meanwhile is seen to be gone without asking again. Then it does nothing: the plugin tells the host the request is decided, and in
 // the dock the dock takes this frame away.
-import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
+import { type ClientPluginState, account } from "@psibase/common-lib";
 
-type Asking = { id: string; app: string; origin: string; what: string; account: string; asked_at: number };
-type Methods = {
-    pending_request: { args: { id: string }; result: Asking | null };
-    answer_request: { args: { id: string; allow: boolean }; result: null };
-};
-type Events = { requests_changed: Record<string, never> };
+import type { Asking, Live } from "./hooks";
+import { plugin, watchRequest } from "./plugin-live";
 
-const plugin = clientPlugin<Methods, Events>();
 const query = new URLSearchParams(window.location.search);
 /** The request's id, in the form of one; anything else is no request. */
 const id = /^[A-Za-z0-9_-]{1,64}$/.test(query.get("request") ?? "") ? (query.get("request") as string) : undefined;
@@ -68,6 +64,9 @@ const drawDecide = (ask: Asking) => {
     only("decide");
     put($("asker"), [{ account: ask.app }]);
     put($("asks"), ["May ", { account: ask.app }, " show people's names and pictures?"]);
+    const reason = $("reason");
+    reason.hidden = !ask.why;
+    reason.textContent = ask.why ? `It says: “${ask.why}”` : "";
     put($("meaning"), [
         "It would read what every account says of itself in Profile: the display name, the few words and the picture. Nothing else is read and nothing is changed. If you say no, ",
         { account: ask.app },
@@ -88,9 +87,11 @@ const drawAnswered = (ask: Asking, allow: boolean) =>
         framed ? undefined : { label: `Back to @${ask.app}`, href: siteOf(ask.app) },
     );
 
-let reading = 0;
-const read = async () => {
-    if (state.status === "starting" || answered !== undefined) return;
+/** What the watch last handed over; undefined: nothing yet (for this account). */
+let watched: Live<Asking | null> | undefined;
+const draw = () => {
+    // (While the person's own answer is on its way the question stays: the watch says "decided" before the call returns.)
+    if (state.status === "starting" || answered !== undefined || pressing) return;
     if (!id) return other(["This request is not known here"], ["Go back to the app that sent you and try again."]);
     // Nothing of a request is shown, and nothing is decided, under another account than the one it was made as.
     if (!state.user || (hinted && hinted !== state.user))
@@ -99,18 +100,11 @@ const read = async () => {
             state.user ? ["Profile is open as ", { account: state.user }, "."] : [],
             framed ? undefined : { label: state.user ? "Choose the account" : "Sign in", run: () => void (state.user ? account.switchTo() : account.signIn()) },
         );
-    const mine = ++reading;
-    let record: Asking | null;
-    try {
-        record = await plugin.call("pending_request", { id });
-    } catch (e) {
-        if (mine !== reading) return;
-        return other(["The request could not be read"], [why(e)], { label: "Try again", run: () => void read() });
-    }
-    if (mine !== reading || answered !== undefined) return;
-    asked = record;
-    if (!record) return other(["This was answered already"], ["Nothing is waiting for your answer here. What you allowed is in Profile."], undefined, framed ? undefined : { label: "Open Profile", href: "/" });
-    drawDecide(record);
+    if (!watched) return only("wait");
+    if (watched.data === undefined) return other(["The request could not be read"], [watched.error ?? ""]);
+    asked = watched.data;
+    if (!asked) return other(["This was answered already"], ["Nothing is waiting for your answer here. What you allowed is in Profile."], undefined, framed ? undefined : { label: "Open Profile", href: "/" });
+    drawDecide(asked);
 };
 
 const decide = (allow: boolean) => {
@@ -134,26 +128,25 @@ const decide = (allow: boolean) => {
         })
         .finally(() => {
             pressing = false;
-            if (answered === undefined && asked) drawDecide(asked);
+            draw();
         });
 };
 $("allow").addEventListener("click", () => decide(true));
 $("decline").addEventListener("click", () => decide(false));
 
-const quietly = () => void read().catch((e) => console.error("profiles approve:", why(e)));
-// Subscribe first, then read. (Decided elsewhere meanwhile: the page says so.)
-plugin.on("requests_changed", quietly);
+// The request is watched: it is handed over now, and again when it is decided (here or elsewhere).
+if (id)
+    watchRequest(id, (item) => {
+        watched = item;
+        draw();
+    });
 plugin.onSession(() => {
     asked = null;
     answered = undefined;
-    quietly();
+    watched = undefined;
+    draw();
 });
-let started = false;
 plugin.onState((next) => {
-    const user = state.user;
     state = next;
-    if (!started && next.status !== "starting") {
-        started = true;
-        quietly();
-    } else if (started && next.user !== user) quietly();
+    draw();
 });

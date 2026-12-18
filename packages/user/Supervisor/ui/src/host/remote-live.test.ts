@@ -83,13 +83,13 @@ describe("a page's live query between a frame and the shared host (remote.ts)", 
         s.frame.live(s.page, 3, BYTES);
         await turns();
         const answer = new Uint8Array([7, 0xff, 0, 0x80]);
-        s.opened[0].channel.send({ kind: "live", id: 3, block: 9, pending: true, answer });
+        s.opened[0].channel.send({ kind: "live", id: 3, block: 9, pending: true, followed: false, answer });
         s.opened[0].channel.send({ kind: "live-end", id: 3, message: "the plugin stopped" });
         await turns();
         expect(s.got).toHaveLength(2);
         const item = s.got[0] as Extract<Payload, { kind: "live" }>;
         expect(item.answer).toBeInstanceOf(Uint8Array);
-        expect(item).toEqual({ kind: "live", id: 3, block: 9, pending: true, answer: new Uint8Array([7, 0xff, 0, 0x80]) });
+        expect(item).toEqual({ kind: "live", id: 3, block: 9, pending: true, followed: false, answer: new Uint8Array([7, 0xff, 0, 0x80]) });
         expect(s.got[1]).toEqual({ kind: "live-end", id: 3, message: "the plugin stopped" });
         // (Handed over: the host's own array is empty after, as a transferred buffer's is.)
         expect(s.crossed.handedOver).toBe(1);

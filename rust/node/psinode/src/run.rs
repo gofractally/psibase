@@ -552,37 +552,11 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
         // startRefusal). That is safe only while this option cannot be
         // given to a node that others reach. test_vault.py holds both
         // refusals.
-        use psinode_options::listen::{Address, ListenSpec};
-        let local_only = |address: &Address| match address {
-            Address::V4(a) => a[0] == 127,
-            Address::V6(a, _) => *a == std::net::Ipv6Addr::LOCALHOST.octets(),
-        };
-        // A node behind a reverse proxy listens on this machine alone
-        // and is reached by everybody: its host name says so. A name with
-        // a dot that is not under `localhost` is a name others resolve.
+        // (The same is judged again when a configuration is written
+        // while the node runs: `AdminConfig::check`.)
         let hosts = psinode_options::options::AdminOptions::of(&options.service)?.hosts;
-        if let Some(public) = hosts.iter().find(|host| {
-            let host = host.trim_end_matches('.').to_ascii_lowercase();
-            // `lvh.me` and the names under it are everybody's name for
-            // 127.0.0.1: what a test chain is called for a browser that
-            // keeps each name under `.localhost` apart (WebKit).
-            host.contains('.')
-                && host != "localhost"
-                && !host.ends_with(".localhost")
-                && host != "lvh.me"
-                && !host.ends_with(".lvh.me")
-        }) {
-            return Err(format!(
-                "--insecure-test-mode is refused on a node whose host is {public} (only localhost, a name under .localhost or under lvh.me, or a name without a dot). Unlock the vault with the admin passkey"
-            ));
-        }
-        if let Some(open) = options.listen.iter().find(|spec| match spec {
-            ListenSpec::Http(address, _) | ListenSpec::Https(address, _) => !local_only(address),
-            ListenSpec::Local(_) => false,
-        }) {
-            return Err(format!(
-                "--insecure-test-mode is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
-            ));
+        if let Some(refusal) = crate::admin_config::test_mode_refusal(&hosts, &options.listen) {
+            return Err(refusal);
         }
         let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
         match vault.unlock_for_development(&psinode_vault::INSECURE_TEST_SECRET)? {

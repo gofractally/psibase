@@ -98,6 +98,151 @@ pub const CATCH_UP_RUN_TIME: std::time::Duration = std::time::Duration::from_sec
 /// How long blocks of the past wait for more of them, at most.
 pub const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How far ahead of this node's clock a block's time may be for the node
+/// to act on it (gofractally/psibase#2591): a node does not build on,
+/// confirm or vote for a block dated further ahead than this; it waits
+/// until that time comes ([`Node::recv_packed_block`]). A constant of the
+/// node: not chain state, not configured. A block is never invalid for
+/// its date, and a block dated in the past is not looked at here.
+pub const FUTURE_BLOCK_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+/// How much waits at most on one connection behind a block dated ahead:
+/// this many blocks and messages, and this many bytes of them.
+pub const HELD_MAX: usize = 256;
+pub const HELD_BYTES_MAX: usize = 32 * 1024 * 1024;
+/// What a connection is refused with when more than that would wait on it.
+pub const FUTURE_BLOCK_NOT_HELD: &str =
+    "a block dated too far ahead of this node's clock is not held: too much waits on this connection already";
+/// What a snapshot, or a header on the way to one, is refused with while
+/// the block it lands on is dated ahead: nothing of them is held.
+pub const FUTURE_BLOCK_REFUSED: &str =
+    "the block is dated too far ahead of this node's clock: it is not taken until its time comes";
+
+/// What waits on a connection ([`FUTURE_BLOCK_BOUND`]).
+pub(crate) enum HeldItem {
+    /// What `recv_packed_block` was called with.
+    Block {
+        /// The block's time, whole seconds.
+        time: u32,
+        id: Checksum256,
+        packed: Rc<Vec<u8>>,
+        bytes: usize,
+        row: Option<Vec<u8>>,
+    },
+    /// A message of the connection that names a block held on it (a
+    /// prepare, a commit, a state checksum): it is handled when the block
+    /// has been taken.
+    Message {
+        block: Checksum256,
+        message: Message,
+    },
+}
+
+pub(crate) struct Held {
+    /// The order of arrival over all connections.
+    seq: u64,
+    /// What it counts toward [`HELD_BYTES_MAX`].
+    size: usize,
+    item: HeldItem,
+}
+
+/// What waits on one connection, in the order it came. It goes with the
+/// connection.
+#[derive(Default)]
+pub(crate) struct HeldQueue {
+    entries: std::collections::VecDeque<Held>,
+    bytes: usize,
+}
+
+impl HeldQueue {
+    fn has_block(&self, id: &Checksum256) -> bool {
+        self.entries
+            .iter()
+            .any(|held| matches!(&held.item, HeldItem::Block { id: held, .. } if held == id))
+    }
+
+    fn has_copy(&self, id: &Checksum256, bytes: &[u8]) -> bool {
+        self.entries.iter().any(|held| {
+            matches!(&held.item, HeldItem::Block { id: held, packed, .. }
+                if held == id && packed.as_slice() == bytes)
+        })
+    }
+
+    /// The first entry that can be taken now: the first block if it is
+    /// no longer ahead (blocks keep their order), or a message whose
+    /// block is not held any more.
+    fn due(&self, now: u64) -> Option<(u64, usize)> {
+        let mut block_before = false;
+        for (index, held) in self.entries.iter().enumerate() {
+            match &held.item {
+                HeldItem::Block { time, .. } => {
+                    if !block_before && !is_ahead(*time, now) {
+                        return Some((held.seq, index));
+                    }
+                    block_before = true;
+                }
+                HeldItem::Message { block, .. } => {
+                    if !self.has_block(block) {
+                        return Some((held.seq, index));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The time of the first block: the one the others wait behind.
+    fn first_time(&self) -> Option<u32> {
+        self.entries.iter().find_map(|held| match &held.item {
+            HeldItem::Block { time, .. } => Some(*time),
+            HeldItem::Message { .. } => None,
+        })
+    }
+}
+
+/// The block a message is about, if it is one that waits for a block
+/// that is held: a prepare, a commit, a state checksum, bare or in a
+/// routing envelope. (A view change, a CFT message and the rest name no
+/// block by its id and never wait.)
+fn block_named(message: &Message) -> Option<Checksum256> {
+    match message {
+        Message::Prepare(msg) => msg.unpack().ok().map(|data| data.block_id),
+        Message::Commit(msg) => msg.unpack().ok().map(|data| data.block_id),
+        Message::StateChecksum(msg) => Some(msg.blockId),
+        // What an envelope carries, for this node or for another
+        // producer: this node verifies the signature of both in the
+        // block's state, which it does not have while the block is held,
+        // and dropped both for good.
+        Message::RoutingEnvelope(envelope) => {
+            match psinode_net::decode_native(&envelope.data).ok()?? {
+                Message::RoutingEnvelope(_) => None,
+                inner => block_named(&inner),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// This node's clock in whole seconds, as a block's time is.
+fn clock_seconds() -> u64 {
+    crate::clock::system_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Whether a block of `time` is dated more than [`FUTURE_BLOCK_BOUND`]
+/// ahead of a clock that says `now`. Exactly the bound ahead is not.
+fn is_ahead(time: u32, now: u64) -> bool {
+    u64::from(time) > now + FUTURE_BLOCK_BOUND.as_secs()
+}
+
+/// The time of a packed header in whole seconds: its third member, after
+/// `previous` and `blockNum` (`psibase::packed_header_block_num` reads the
+/// second). Nothing is decoded.
+fn packed_header_time(header: &[u8]) -> Option<u32> {
+    let bytes = header.get(4 + 36..4 + 40)?;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
 /// What a block in compressed parts is refused with when its parts are not
 /// a block (doc/consensus/block-sections.md, W5); the reason follows.
 pub const BLOCK_PARTS_REFUSED: &str = "block parts are not a block";
@@ -192,6 +337,9 @@ impl Node {
     /// does nothing.)
     pub(crate) fn consensus_disconnect(&mut self, id: PeerId) {
         self.peers.retain(|p| p.id != id);
+        // What waited on the connection behind a block dated ahead goes
+        // with it.
+        self.held.remove(&id);
         self.snapshot.forget(id); // T26
     }
 
@@ -780,7 +928,222 @@ impl Node {
     }
 
     /// `row`: the parts the block came in, if it came in parts.
+    ///
+    /// A block dated more than [`FUTURE_BLOCK_BOUND`] ahead of this
+    /// node's clock is held at the door: it is not inserted, so it is not
+    /// the head, nothing is built on it, nothing is signed for it, and
+    /// what it says is irreversible (its header, a proof that came with
+    /// it) is not acted on. It is taken when its time is within the bound
+    /// ([`Self::take_held`]), as if it had come then. Its peer is not at
+    /// fault.
+    ///
+    /// The hold is the connection's: what a peer sends after a block that
+    /// is held waits behind it (a block built on it must not overtake
+    /// it), and a block of a peer that has nothing held, and that is not
+    /// ahead, is taken at once whatever waits on other connections.
     fn recv_packed_block(
+        &mut self,
+        origin: PeerId,
+        packed: &[u8],
+        bytes: usize,
+        row: Option<Vec<u8>>,
+    ) -> ForkResult<()> {
+        let behind = self.held.contains_key(&origin);
+        // (Bytes that are not a block's are refused by `insert`.)
+        let header = psibase::packed_signed_block_header_bytes(packed).ok();
+        let now = clock_seconds();
+        let (Some(header), Some(time)) = (header, header.and_then(packed_header_time)) else {
+            return self.take_packed_block(origin, packed, bytes, row);
+        };
+        let ahead = is_ahead(time, now);
+        if !ahead && !behind {
+            return self.take_packed_block(origin, packed, bytes, row);
+        }
+        let Ok(id) = psibase::packed_header_block_id(header) else {
+            return self.take_packed_block(origin, packed, bytes, row);
+        };
+        if self
+            .held
+            .get(&origin)
+            .is_some_and(|queue| queue.has_copy(&id, packed))
+        {
+            // The same bytes again on this connection: they wait once.
+            // (Other bytes under the same header wait as well, behind
+            // the first: a later copy of a block can carry what shows it
+            // irreversible, which the first did not.)
+            return Ok(());
+        }
+        // The same block from another peer waits on each connection; the
+        // bytes are kept once.
+        let shared = self.held.values().find_map(|queue| {
+            queue.entries.iter().find_map(|held| match &held.item {
+                HeldItem::Block {
+                    id: held, packed, ..
+                } if *held == id => Some(packed.clone()),
+                _ => None,
+            })
+        });
+        let packed = match shared {
+            Some(shared) if shared.as_slice() == packed => shared,
+            _ => Rc::new(packed.to_vec()),
+        };
+        let size = packed.len() + row.as_ref().map_or(0, |row| row.len());
+        self.hold(
+            origin,
+            size,
+            HeldItem::Block {
+                time,
+                id,
+                packed,
+                bytes,
+                row,
+            },
+        )?;
+        if ahead {
+            log::info!(target: "consensus",
+                "block {} {}: dated {} s ahead of this node's clock (its time is {} s since 1970). It waits until its time is no more than {} s ahead",
+                psibase::get_block_num(&id), hex(&id), u64::from(time) - now, time, FUTURE_BLOCK_BOUND.as_secs());
+        } else {
+            log::debug!(target: "consensus", "block {} {}: waits behind a block of peer {origin} that is dated ahead", psibase::get_block_num(&id), hex(&id));
+        }
+        Ok(())
+    }
+
+    /// Puts `item` at the end of what waits on the connection. More than
+    /// a connection may have waiting is refused: the peer is dropped, as
+    /// for any refusal, and what waited on it goes with it.
+    fn hold(&mut self, origin: PeerId, size: usize, item: HeldItem) -> ForkResult<()> {
+        let queue = self.held.entry(origin).or_default();
+        if queue.entries.len() >= HELD_MAX || queue.bytes + size > HELD_BYTES_MAX {
+            return Err(other(FUTURE_BLOCK_NOT_HELD));
+        }
+        self.held_seq += 1;
+        queue.bytes += size;
+        queue.entries.push_back(Held {
+            seq: self.held_seq,
+            size,
+            item,
+        });
+        Ok(())
+    }
+
+    /// A message of `origin` that names a block held on that connection
+    /// waits behind it: handled now it would be dropped, as a message
+    /// about a block the node does not have is, and it is not sent again.
+    /// `Err`: the message, which does not wait.
+    pub(crate) fn hold_message(
+        &mut self,
+        origin: PeerId,
+        message: Message,
+    ) -> Result<ForkResult<()>, Message> {
+        let Some(queue) = self.held.get(&origin) else {
+            return Err(message);
+        };
+        let Some(block) = block_named(&message).filter(|id| queue.has_block(id)) else {
+            return Err(message);
+        };
+        // A block the node has (it came another way, and its copy here
+        // waits behind another block): the message is handled now. Held,
+        // such messages would fill the connection behind a block whose
+        // time does not come.
+        if self.chain.get_state(&block).is_some() {
+            return Err(message);
+        }
+        let size = message.encode().len();
+        Ok(self.hold(origin, size, HeldItem::Message { block, message }))
+    }
+
+    /// Takes what waited and waits no longer: the held blocks whose time
+    /// is not ahead any more ([`FUTURE_BLOCK_BOUND`]) and the messages
+    /// that waited for them, in the order they came, each as if it were
+    /// received now. What is refused now is refused as it would be on
+    /// arrival: the connection it came on is dropped, and no other.
+    pub(crate) fn take_held(&mut self) -> ForkResult<()> {
+        use psinode_native::fork_db::ForkError;
+        while !self.held.is_empty() {
+            let now = clock_seconds();
+            let next = self
+                .held
+                .iter()
+                .filter_map(|(peer, queue)| queue.due(now).map(|(seq, index)| (seq, *peer, index)))
+                .min();
+            let Some((_, peer, index)) = next else {
+                break;
+            };
+            let queue = self.held.get_mut(&peer).expect("found");
+            let held = queue.entries.remove(index).expect("found");
+            queue.bytes -= held.size;
+            if queue.entries.is_empty() {
+                self.held.remove(&peer);
+            }
+            let result = match held.item {
+                HeldItem::Block {
+                    id,
+                    packed,
+                    bytes,
+                    row,
+                    ..
+                } => {
+                    log::debug!(target: "consensus", "block {} {}: it waited for its time and is taken", psibase::get_block_num(&id), hex(&id));
+                    self.take_packed_block(peer, &packed, bytes, row)
+                }
+                HeldItem::Message { message, .. } => self.dispatch(peer, message),
+            };
+            match result {
+                Ok(()) => {}
+                // (The node stops on this.)
+                Err(e @ ForkError::ConsensusFailure) => return Err(e),
+                Err(ForkError::Other(e)) => {
+                    log::warn!(target: "p2p", "[peer {peer}] {e}");
+                    self.stats.peers_disconnected_for_error += 1;
+                    self.stats.last_peer_error = Some(e.to_string());
+                    self.disconnect_peer(peer);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How many blocks wait for their time, or behind one that does.
+    pub fn blocks_held(&self) -> usize {
+        self.held
+            .values()
+            .flat_map(|queue| queue.entries.iter())
+            .filter(|held| matches!(held.item, HeldItem::Block { .. }))
+            .count()
+    }
+
+    /// How many blocks and messages wait on a connection.
+    pub fn held_on(&self, peer: PeerId) -> usize {
+        self.held.get(&peer).map_or(0, |queue| queue.entries.len())
+    }
+
+    /// Whether a block of `time` is dated ahead of this node's clock by
+    /// more than the node acts on ([`FUTURE_BLOCK_BOUND`]).
+    pub(crate) fn dated_ahead(time: psibase::BlockTime) -> bool {
+        is_ahead(time.ticks(), clock_seconds())
+    }
+
+    /// When the first block that is waited for is no longer ahead.
+    pub fn held_deadline(&self) -> Option<std::time::Instant> {
+        let first = self
+            .held
+            .values()
+            .filter_map(|queue| queue.first_time())
+            .min()?;
+        let due = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(
+                u64::from(first).saturating_sub(FUTURE_BLOCK_BOUND.as_secs()),
+            );
+        let wait = due
+            .duration_since(crate::clock::system_now())
+            .unwrap_or(std::time::Duration::ZERO);
+        Some(crate::clock::now() + wait)
+    }
+
+    /// A block that is received and not held: it is inserted and what
+    /// follows from it is done.
+    fn take_packed_block(
         &mut self,
         origin: PeerId,
         packed: &[u8],
@@ -1126,7 +1489,13 @@ impl Node {
                 .get_block_context()
                 .is_none_or(|bc| bc.current.borrow().header.previous != head.blockId)
         {
-            self.stop_leader("Pending block aborted because the head block changed");
+            if self.production.waits_for_head_time {
+                // No block is open: the leader waits for the time of the
+                // head that was (`start_leader`), and now for this one's.
+                self.production.block_timer = None;
+            } else {
+                self.stop_leader("Pending block aborted because the head block changed");
+            }
             self.start_leader()?;
         }
         Ok(())
@@ -1254,4 +1623,36 @@ impl Node {
 
     // T26: `recv_block_header`, `recv_snapshot_part` and `recv_snapshot_verify`
     // are in snapshot.rs.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_of_a_packed_header_is_read_where_it_lies() {
+        let block = psibase::SignedBlock {
+            block: psibase::Block {
+                header: BlockHeader {
+                    blockNum: 7,
+                    time: psibase::BlockTime::from_ticks(0x0102_0304),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let packed = psio::to_pssz(&block);
+        let header = psibase::packed_signed_block_header_bytes(&packed).unwrap();
+        assert_eq!(packed_header_time(header), Some(0x0102_0304));
+        assert_eq!(packed_header_time(&header[..4 + 39]), None);
+    }
+
+    #[test]
+    fn exactly_the_bound_ahead_is_not_ahead() {
+        assert!(!is_ahead(130, 100));
+        assert!(is_ahead(131, 100));
+        assert!(!is_ahead(5, 100));
+        assert!(!is_ahead(u32::MAX, u64::from(u32::MAX)));
+    }
 }

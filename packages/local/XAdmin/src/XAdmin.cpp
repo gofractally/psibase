@@ -763,6 +763,13 @@ namespace LocalService
          }
          {
             // Buffer list options that should hide config file options
+            //
+            // (THE C++ NODE'S HTTP LAYER REPEATS THIS READING OF THE HOST
+            // NAMES, for the rule that names the page a reply is for:
+            // psibase::http::nodeHostNamesOf,
+            // libraries/psibase_http/include/psibase/siblingPage.hpp. An
+            // option added or changed here is added or changed there, or
+            // that node names no page at all when it is given.)
             AdminOptionsRow cli;
             auto            opts = json.serviceArgv();
             auto            iter = opts.begin();

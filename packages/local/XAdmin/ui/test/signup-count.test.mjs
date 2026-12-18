@@ -40,11 +40,11 @@ test("the page's rule is the service's, as its source has it; the amounts are ma
     assert.match(buffer, /const LARGE_TX_MULTIPLIER: u8 = 10;/);
     assert.match(buffer, /pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;/);
     assert.match(buffer, /const FACTOR: u64 = 5;/);
-    // (The one row a simple action is priced by: an address row of the token service. The fuel was 10.25 psi while
-    // that row was 48 + 48 bytes.)
-    assert.match(buffer, /const TOKEN_ADDRESS_ROW_KEY: u64 = 40;/);
-    assert.match(buffer, /const TOKEN_ADDRESS_ROW_VALUE: u64 = 40;/);
-    assert.match(buffer, /disk: psibase::storage_cost\(TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE\),\s*net: 228,\s*cpu: 1,/);
+    // (The one row a simple action is priced by, an address row of the token service, is not read here: its two
+    // lengths and what the node bills it as are held to the rows a chain stores by the billing service's own chain
+    // test, `a_simple_action_is_priced_by_the_token_services_address_row_as_it_is_stored`. The fuel was 10.25 psi
+    // while that row was 48 + 48 bytes: a change there moves the fuel, and the production walk holds the amounts
+    // below to the running service.)
     // One invitation on a new chain: the gift and 9.9415 psi (9.4 of fuel, 0.5415 kept).
     assert.equal(INVITE_TERMS.fuel, 94_000n);
     assert.equal(INVITE_TERMS.fuel + INVITE_TERMS.cost, 99_415n);

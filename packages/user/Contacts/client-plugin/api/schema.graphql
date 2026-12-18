@@ -1,0 +1,150 @@
+scalar UInt64
+
+type Query {
+  """
+  A window of the user's list: `first` contacts (at most 200) after
+  the first `skip`, in the order the list is shown in. With `prefix`:
+  of the contacts whose nickname begins with it (letter case does not
+  matter). Only the Contacts app's own view may select it; it fails
+  with `not-signed-in` if nobody is signed in.
+  """
+  contacts(skip: Int!, first: Int!, prefix: String): ContactPage
+  """
+  One contact, by its account; null if it is not in the list. Only
+  the Contacts app's own view may select it; it fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  contact(account: String!): Contact
+  """
+  How many contacts there are, whether what accounts say of
+  themselves is shown, and how many requests wait. Only the Contacts
+  app's own view may select it; it fails with `not-signed-in` if
+  nobody is signed in.
+  """
+  status: Status
+  """
+  The apps the user let ask which account a name stands for, in the
+  order of their names. Only the Contacts app's own view may select
+  it; it fails with `not-signed-in` if nobody is signed in.
+  """
+  permissions: [Granted!]
+  """
+  The requests of other apps that wait for the user's decision. Only
+  the Contacts app's own view may select it; it fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  requests: [Asking!]
+  """
+  One request that waits for the user's decision, by its id; null if
+  it is not waiting (any more). Only the Contacts app's own view may
+  select it; it fails with `not-signed-in` if nobody is signed in.
+  """
+  request(id: String!): Asking
+}
+
+"A window of the user's list."
+type ContactPage {
+  """
+  The contacts of the window, in the order the list is shown in: by
+  the name shown (the nickname, or the account's name where there is
+  none), then by account.
+  """
+  rows: [Contact!]!
+  """
+  How many contacts the list (or what was found of it) has in all:
+  there are more after the window while `skip` plus the rows is less.
+  """
+  total: Int!
+}
+
+"""
+A contact: an account the user gave a name of their own, with what the
+account says of itself where that is shown.
+"""
+type Contact {
+  "The account's name."
+  account: String!
+  "The user's own name for it; empty if they gave none."
+  nickname: String!
+  "The user's note about it; empty if none."
+  note: String!
+  "When it was added, in seconds since 1970."
+  addedAt: UInt64!
+  """
+  The name the account shows, from Profiles; empty if it is not
+  known (not shown, not allowed, or the account gave none).
+  """
+  displayName: String!
+  """
+  The few words the account wrote about itself, from Profiles; empty
+  if not known.
+  """
+  bio: String!
+  """
+  The path of the account's picture on the Profiles app's site
+  (`/avatar/<account>`); empty if not known.
+  """
+  picture: String!
+  """
+  The block in which the picture was last seen to change; 0 if it has
+  not changed since it was first read. The picture's path stays the
+  same when the picture changes: fetch it again when this number changes.
+  """
+  pictureBlock: Int!
+}
+
+"What the list's view says above and below the list."
+type Status {
+  "How many contacts there are."
+  contacts: Int!
+  """
+  Whether the user has what accounts say of themselves (from
+  Profiles) shown beside their contacts.
+  """
+  profilesOn: Boolean!
+  """
+  It is to be shown, and Profiles does not let Contacts read it: the
+  user has not decided there, or said no.
+  """
+  profilesRefused: Boolean!
+  "How many requests of other apps wait for the user's decision."
+  waiting: Int!
+}
+
+"An app the user let ask which account a name stands for."
+type Granted {
+  "The app's account name."
+  app: String!
+  "What it may do: `resolve`."
+  what: String!
+  "Since when, in seconds since 1970."
+  since: UInt64!
+}
+
+"Another app's request that waits for the user's decision."
+type Asking {
+  """
+  The request's id: what `request(id)` finds it by, and what the
+  user's decision names.
+  """
+  id: String!
+  "The app that asks."
+  app: String!
+  "The app the user was in when it asked."
+  origin: String!
+  """
+  What it asks for: `pick` (the user chooses one contact for it),
+  `resolve` (it may ask which account a name stands for, from now
+  on) or `add` (it suggests an account for the list).
+  """
+  what: String!
+  """
+  For `resolve`: the name it wanted resolved first. For `add`: the
+  account suggested, a line break, the nickname offered (which may be
+  empty), a line break, and the path of the asking app's site to
+  return to (which may be empty). Empty for `pick`.
+  """
+  text: String!
+  "When it asked, in seconds since 1970."
+  askedAt: UInt64!
+}

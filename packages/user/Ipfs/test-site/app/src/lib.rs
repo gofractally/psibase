@@ -44,6 +44,25 @@ pub mod service {
         DocRootTable::new().put(&DocRoot { folder }).unwrap();
     }
 
+    /// Keeps `bytes` at `path` of this app's own files and asks the store
+    /// about what it kept, in this one action, as a service that takes
+    /// bytes as an argument does (gofractally/psibase#2592). Answers the
+    /// id `put` gave and what `stat` said of it and of `other`, in order
+    /// ("<kind> <size> <tier>", or "none").
+    #[action]
+    fn keep(path: String, bytes: Vec<u8>, other: String) -> Vec<String> {
+        let store = psibase::services::ipfs::Wrapper::call();
+        let id = store.put(path, bytes, 0);
+        let mut said = vec![id.clone()];
+        for stat in store.stat(vec![id, other]) {
+            said.push(match stat {
+                Some(stat) => format!("{} {} {}", stat.kind, stat.size, stat.tier),
+                None => "none".to_string(),
+            });
+        }
+        said
+    }
+
     #[action]
     #[allow(unused_variables)]
     fn serveSys(
@@ -70,6 +89,23 @@ pub mod service {
             })
         };
         let path: String = request.path().to_string();
+        // A FILE OF THIS APP'S FOLDER IN A PERSON'S FILES, on this app's own
+        // host: `/avatar/<account>` is that account's
+        // `apps/site-app/picture.png`, through the SDK's `serve_app_file`;
+        // `/file/<app>/<account>/<path>` calls `serveAppFile` itself, in the
+        // name of `app`, for any path (to try what is refused).
+        if let Some(account) = path.strip_prefix("/avatar/") {
+            let account = AccountNumber::from_exact(account).ok()?;
+            return serve_app_file(&request, account, "picture.png");
+        }
+        if let Some(rest) = path.strip_prefix("/file/") {
+            let mut parts = rest.splitn(3, '/');
+            let app = AccountNumber::from_exact(parts.next()?).ok()?;
+            let account = AccountNumber::from_exact(parts.next()?).ok()?;
+            let inner = parts.next()?.to_string();
+            return psibase::services::r_ipfs::Wrapper::call()
+                .serveAppFile(app, account, inner, request);
+        }
         match &path[..] {
             "/api/moved" => return own(302, vec![HttpHeader::new("Location", "/api")]),
             "/api/empty" => return own(200, Vec::new()),

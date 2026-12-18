@@ -9,18 +9,13 @@
 // that made the account was accepted before this page, and what it gave is
 // not this page's to say (it read the invite's record and drew a "From
 // @inviter" box until 2026-12-14). Whatever the address carries is not read.
-import { type ClientPluginState, clientPlugin, dock } from "@psibase/common-lib";
+import { type ClientPluginState, dock } from "@psibase/common-lib";
 
+import type { Mine, PictureBytes } from "./hooks";
+import { shrink } from "./picture-file";
+import { plugin, watchMine } from "./plugin-live";
 import { proposedWords } from "./proposed";
 
-type Profile = { account: string; display_name: string; bio: string; avatar: string };
-type Methods = {
-    my_profile: { args: Record<string, never>; result: Profile };
-    save: { args: { profile: { display_name: string; bio: string } | null; provider: string | null }; result: string };
-    set_picture: { args: { image: string; content_type: string }; result: string };
-};
-
-const plugin = clientPlugin<Methods, Record<string, never>>();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const why = (e: unknown) => (e as Error)?.message ?? String(e);
 
@@ -37,7 +32,7 @@ const bio = $<HTMLTextAreaElement>("bio");
 const status = $("status");
 const save = $<HTMLButtonElement>("save");
 let user = "";
-let saved: Profile | undefined;
+let saved: Mine | undefined;
 let saving = false;
 
 const say = (text: string, bad = false) => {
@@ -60,46 +55,36 @@ const showPicture = (src: string) => {
     $("face").replaceChildren(image);
 };
 
-const read = async () => {
-    saved = await plugin.call("my_profile", {});
+// What the account already says of itself is WATCHED (plugin-live.ts): handed over now, and whenever it changes.
+watchMine((item) => {
+    // (What the network has not confirmed is this page's own Save: it is leaving then.)
+    if (!item.data || item.pending) return;
+    saved = item.data;
     // (What the person already typed is theirs.)
-    if (!name.value) name.value = saved.display_name;
+    if (!name.value) name.value = saved.displayName;
     if (!bio.value) bio.value = saved.bio;
-    if (saved.avatar && !chosen) showPicture(saved.avatar);
-};
+    if (saved.picture && !chosen) showPicture(saved.pictureBlock ? `${saved.picture}?v=${saved.pictureBlock}` : saved.picture);
+});
 
 // ----------------------------------------------------------- the picture
 //
-// What the person chose is drawn small and square here (256 x 256, the
-// middle of the picture) and written as a JPEG of at most 100 KiB, which
-// is what the service takes. Nothing is sent until Save.
+// What the person chose is drawn small and square here (picture-file.ts).
+// Nothing is sent until Save, and what is sent then is the picture's bytes.
 
-const SIDE = 256;
-const MOST = 100 * 1024;
-/** The picture chosen and not yet saved: its bytes as base64. */
-let chosen: string | undefined;
-
-const shrink = async (file: File): Promise<string> => {
-    const picture = await createImageBitmap(file);
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = SIDE;
-    const side = Math.min(picture.width, picture.height);
-    canvas.getContext("2d")!.drawImage(picture, (picture.width - side) / 2, (picture.height - side) / 2, side, side, 0, 0, SIDE, SIDE);
-    for (const quality of [0.86, 0.7, 0.5, 0.3]) {
-        const url = canvas.toDataURL("image/jpeg", quality);
-        const base64 = url.slice(url.indexOf(",") + 1);
-        if ((base64.length * 3) / 4 <= MOST) return base64;
-    }
-    throw new Error("the picture is too large");
-};
+/** The picture chosen and not yet saved. */
+let chosen: PictureBytes | undefined;
+/** The address the chosen picture is shown from, made of its bytes. */
+let chosenUrl = "";
 
 $<HTMLInputElement>("file").addEventListener("change", (event) => {
     const file = (event.target as HTMLInputElement).files?.[0];
     if (!file) return;
     shrink(file).then(
-        (base64) => {
-            chosen = base64;
-            showPicture(`data:image/jpeg;base64,${base64}`);
+        (picture) => {
+            chosen = picture;
+            if (chosenUrl) URL.revokeObjectURL(chosenUrl);
+            chosenUrl = URL.createObjectURL(new Blob([picture.image as BlobPart], { type: picture.contentType }));
+            showPicture(chosenUrl);
             say("");
         },
         () => say("That file could not be read as a picture.", true),
@@ -113,16 +98,16 @@ $("form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (saving || !user) return;
     const words = { display_name: name.value.trim(), bio: bio.value.trim() };
-    const changed = !saved || words.display_name !== saved.display_name || words.bio !== saved.bio;
+    const changed = !saved || words.display_name !== saved.displayName || words.bio !== saved.bio;
     // (Nothing entered: Save is Not now.)
-    if (!chosen && (!changed || (!words.display_name && !words.bio && !saved?.display_name && !saved?.bio))) return void done();
+    if (!chosen && (!changed || (!words.display_name && !words.bio && !saved?.displayName && !saved?.bio))) return void done();
     saving = true;
     drawWho(plugin.state());
     say("Saving…");
     void (async () => {
         try {
             if (chosen) {
-                await plugin.call("set_picture", { image: chosen, content_type: "image/jpeg" });
+                await plugin.call("set_picture", { image: chosen.image, content_type: chosen.contentType });
                 chosen = undefined;
             }
             // (The service shows a picture only with a profile: the profile is set with it, whatever it says.)
@@ -140,11 +125,4 @@ $("skip").addEventListener("click", () => void done());
 
 // --------------------------------------------------------------- wiring
 
-let started = false;
-plugin.onState((state) => {
-    drawWho(state);
-    if (!started && state.status !== "starting") {
-        started = true;
-        if (state.user) void read().catch((e) => console.error("profiles:", why(e)));
-    }
-});
+plugin.onState(drawWho);

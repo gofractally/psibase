@@ -325,7 +325,7 @@ pub fn named_by_bridge(word: &str) -> Option<String> {
     let mut letters = word.bytes();
     let first = letters.next()?;
     let a_name = first.is_ascii_lowercase()
-        && word.len() <= 18
+        && word.len() <= tokens_core::name::MAX_NAME
         && letters.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     a_name.then(|| format!("{BRIDGE}.{word}"))
 }

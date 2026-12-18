@@ -190,18 +190,14 @@ impl Ledger for Chain {
             .get(&(acct(issuer), stored(name)))
             .map(|r| r.token)
     }
-    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
-        let table = table!(self, NameTable);
-        match name {
-            Some(n) => table
-                .put(&NameRow {
-                    token,
-                    issuer: acct(issuer),
-                    name: stored(n),
-                })
-                .unwrap(),
-            None => table.erase(&token),
-        }
+    fn set_name(&mut self, token: Tid, issuer: Account, name: &TokenName) {
+        table!(self, NameTable)
+            .put(&NameRow {
+                token,
+                issuer: acct(issuer),
+                name: stored(name),
+            })
+            .unwrap()
     }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
         // One get, by the whole key.
@@ -318,6 +314,12 @@ impl Ledger for Chain {
                 account: acct(account),
             })
             .unwrap();
+    }
+    fn file_size(&self, handle: &Handle) -> Option<u64> {
+        // THE CALL TO THE CONTENT STORE (the Files app's query service,
+        // `ipfs+1`): the size is in a row every node has, so it is
+        // answered inside a transaction.
+        psibase::services::r_ipfs::Wrapper::call().fileSize(*handle)
     }
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))

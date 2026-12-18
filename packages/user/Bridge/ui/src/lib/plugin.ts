@@ -45,7 +45,16 @@ export type SendReceipt = {
     /** `/receive?from=<this chain>&n=<seq>&body=…`; empty without a number. */
     link: string;
     text: string;
+    /** The token that was sent, by its own label ("bridge.open-gold"): never the text typed for it. */
+    token_name: string;
 };
+
+/**
+ * The transfer as it would be sent (`preview`): its body, as a link carries
+ * one, and THE TOKEN THE TYPED TEXT WAS READ AS, by its number and its own
+ * label. The page shows this label to confirm, and sends by this number.
+ */
+export type Preview = { body: string; token: number; token_name: string };
 
 /** A transfer the person sent from this chain, from this device. */
 export type Progress = {
@@ -212,12 +221,12 @@ export type Methods = {
     logo: { args: { chain: string }; result: { image: Carried; content_type: string } };
     /** The other networks relay knows, each with the tokens that crossed: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
-    /** What the bridge says of a token, named by its number or its name. Anyone may ask. */
+    /** What the bridge says of a token, named by its number or its name (the plugin's one reading of a typed token). Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
     export: { args: { to_chain: string; seq: number; changes: number }; result: Carried };
-    /** The transfer as it would be sent: its body, as a link carries one. Nothing is signed. */
-    preview: { args: { token: string; amount: string; receiver: string }; result: string };
+    /** The transfer as it would be sent, and which token the typed text names here. Nothing is signed. */
+    preview: { args: { token: string; amount: string; receiver: string }; result: Preview };
     /** The providers this device has sent to, each with its chain; and keeping one. */
     used_providers: { args: Record<string, never>; result: UsedProvider[] };
     use_provider: { args: { provider: string; chain: string }; result: null };

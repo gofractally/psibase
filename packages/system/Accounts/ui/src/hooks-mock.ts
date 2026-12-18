@@ -1,20 +1,18 @@
-// THE MOCK'S HOOKS (vite.mock.config.mts): the dummy with sample data, a
-// chooser that is the browser's own file input, and a strip ABOVE the page
-// (not part of it) to show each sample account and each state of the Program
-// tab (`?show=<state>` in the address).
+// THE MOCK'S HOOKS (vite.mock.config.mts): the dummy with sample data, and
+// a strip ABOVE the page (not part of it) to show each sample account and
+// the states a click does not reach (`?show=<state>` in the address).
 //
-// The files the person picks here are checked as the dummy checks them (the
-// first bytes) and go nowhere.
+// THE PANELS inside the Owner and Manager cards are sample pages
+// (panels-mock.ts), given to the same frame the product uses.
 import type { AccountsHooks } from "./hooks";
-import { type DummyFile, makeDummy } from "./hooks-dummy";
+import { makeDummy } from "./hooks-dummy";
+import { samplePanel } from "./panels-mock";
 import { buildView, markAlways } from "./spec-view";
 
 const SHOW = {
-    none: "No program",
-    runs: "Runs a program",
+    tabs: "The tabs",
     asks: "An app asks",
     two: "Two apps ask",
-    fails: "Sending fails",
     out: "Signed out",
 } as const;
 type Show = keyof typeof SHOW;
@@ -25,38 +23,23 @@ const asked = query.get("show") as Show | null;
 const status = query.get("status") === "on";
 /** "What to build": the build list, in the page's place. */
 const building = query.get("view") === "build";
+const show: Show = asked && asked in SHOW ? asked : "tabs";
 /** The address of a state of the mock, keeping what else is on. */
 const where = (change: Record<string, string>, hash = window.location.hash) => {
-    const next = new URLSearchParams({ show, ...(status ? { status: "on" } : {}), ...change });
-    for (const [name, value] of [...next]) if (!value) next.delete(name);
-    return `?${next}${hash}`;
+    const next = new URLSearchParams({ ...(show !== "tabs" ? { show } : {}), ...(status ? { status: "on" } : {}), ...change });
+    for (const [name, value] of [...next]) if (!value || (name === "show" && value === "tabs")) next.delete(name);
+    const text = String(next);
+    return `${text ? `?${text}` : window.location.pathname.split("/").pop()}${hash}`;
 };
-const show: Show = asked && asked in SHOW ? asked : "runs";
-
-/** The browser's file input, as the host's chooser. */
-const pick = () =>
-    new Promise<DummyFile | null>((resolve) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.addEventListener("cancel", () => resolve(null));
-        input.addEventListener("change", () => {
-            const file = input.files?.[0];
-            if (!file) return resolve(null);
-            void file.arrayBuffer().then((bytes) => resolve({ name: file.name, bytes: new Uint8Array(bytes) }));
-        });
-        input.click();
-    });
 
 const dummy = makeDummy({
-    user: show === "out" ? "" : "alice",
-    program: show === "none" ? { known: true, runs: false } : { known: true, runs: true, since: 1_776_000_000 },
+    user: show === "out" ? "" : "alice1",
     // (Where an app asks, none is trusted yet: a trusted app is not asked about.)
-    trusted: show === "runs" || show === "fails" ? [{ account: "alice", app: "appstore", since: 1_779_000_000 }] : [],
-    sendFails: show === "fails" ? () => "The network did not take it: alice has too little to pay for a program of this size." : undefined,
-    pick,
+    trusted: show === "tabs" ? [{ account: "acme24", app: "appstore", since: 1_779_000_000 }] : [],
+    panel: samplePanel,
 });
-if (show === "asks" || show === "two") dummy.appAsks("appstore", "alice");
-if (show === "two") dummy.appAsks("files", "alice", 1_204_003);
+if (show === "asks" || show === "two") dummy.appAsks("appstore", "acme24");
+if (show === "two") dummy.appAsks("files", "teaparty3", 1_204_003);
 
 // The strip: sample data is said to be sample data, outside the page.
 const bar = document.createElement("nav");
@@ -69,29 +52,45 @@ const to = (words: string, href: string, current: boolean) => {
     made.setAttribute("aria-current", String(current));
     return made;
 };
-// The sample accounts (src/hooks-dummy.ts): you are alice throughout.
-const ACCOUNTS = {
-    "alice/profile": "alice (you)",
-    "acme/authority": "acme (a company: CEO manages, board of three controls)",
-    "liddell/security": "liddell (a recovery is under way)",
-    "teaparty/authority": "teaparty (an account you created)",
+const br = () => {
+    const line = document.createElement("span");
+    line.style.flexBasis = "100%";
+    return line;
 };
-bar.append("Mock with sample data. You are alice. Accounts:");
-for (const [account, words] of Object.entries(ACCOUNTS)) bar.append(to(words, building ? where({}, `#${account}`) : `#${account}`, false));
-const line = document.createElement("span");
-line.style.flexBasis = "100%";
-bar.append(line, "Program tab:");
-for (const [name, words] of Object.entries(SHOW)) bar.append(to(words, where({ show: name }, "#program"), name === show && !building));
+// The sample accounts (src/hooks-dummy.ts): you are alice1 throughout.
+const ACCOUNTS = {
+    "alice1/security": "alice1 (you)",
+    "acme24/security": "acme24 (a company, shared)",
+    "croquet5/security": "croquet5 (a club: nothing embedded)",
+    "teaparty3/security": "teaparty3 (yours: a person holds it)",
+    "bob42/security": "bob42 (not yours)",
+};
+bar.append("Mock with sample data. You are alice1. Accounts:");
+for (const [account, words] of Object.entries(ACCOUNTS)) bar.append(to(words, show === "tabs" && !building ? `#${account}` : where({ show: "", view: "" }, `#${account}`), false));
+bar.append(br(), "Other states:");
+for (const [name, words] of Object.entries(SHOW)) bar.append(to(words, where({ show: name, view: "" }, name === "tabs" ? "#profile" : ""), name === show && !building));
 // For the builder, not part of the product: what each item needs, and the list of it all.
-const tools = document.createElement("span");
-tools.style.flexBasis = "100%";
-bar.append(tools, "For the builder:");
+bar.append(br(), "For the builder:");
 const toggle = to(status ? "Build status: on" : "Build status: off", where({ status: status ? "" : "on" }), status);
 toggle.dataset.testid = "mock-status";
 // (The tab the person is on is kept: the address is made when it is pressed.)
 toggle.addEventListener("click", () => void (toggle.href = where({ status: status ? "" : "on" })));
 bar.append(toggle, to("What to build", where({ view: "build" }, ""), building));
+// A way out of Accounts (the App Store, an auth service's own page) leads nowhere from a file: said, not followed.
+const said = document.createElement("span");
+said.style.flexBasis = "100%";
+said.dataset.testid = "mock-leaves";
+said.hidden = true;
+bar.append(said);
 const page = document.getElementById("page")!;
+page.addEventListener("click", (event) => {
+    const link = (event.target as HTMLElement).closest?.("a[href^='http']") as HTMLAnchorElement | null;
+    if (!link) return;
+    event.preventDefault();
+    said.hidden = false;
+    said.textContent = `In the product "${link.textContent || link.getAttribute("aria-label")}" opens ${link.href} (another app's page). The mock stays here.`;
+    said.scrollIntoView({ block: "nearest" });
+});
 if (building) {
     page.hidden = true;
     page.after(buildView(document));

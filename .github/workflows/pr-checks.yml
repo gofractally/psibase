@@ -10,6 +10,9 @@ concurrency:
 jobs:
   build:
     name: Run Builds
+    # Pull requests into other branches (the integration line) are validated by
+    # the landing train's gate machine, not by a hosted full build.
+    if: github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'release/')
     uses: ./.github/workflows/ubuntu-builder.yml
     with:
       all-platforms: false

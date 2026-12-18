@@ -353,19 +353,17 @@ fn drop_ref(cid: &Cid) {
     }
 }
 
-pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
-    require(
-        !chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION,
-        "1 or 2 chunks in one action",
-    );
+fn require_tier(tier: u8) {
     require(
         tier == core::OBJECTIVE || tier == core::REPLICATED,
         "a tier is 0 (objective) or 1 (replicated)",
     );
-    let table = ChunkTable::new();
-    let holds = HoldTable::new();
-    // The write-only database is written without being read: `Write`.
-    let data = chunk_data(
+}
+
+/// The rows of a tier's chunk bytes, open to be written. The write-only
+/// database is written without being read: `Write`.
+fn chunk_data_to_write(tier: u8) -> KvHandle {
+    chunk_data(
         Wrapper::SERVICE,
         tier,
         if tier == core::REPLICATED {
@@ -373,7 +371,67 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
         } else {
             KvMode::ReadWrite
         },
+    )
+}
+
+/// Stores the chunk `bytes`, whose sha-256 IS `hash` (the caller checked
+/// it, or computed it), in `tier`, held by `sender`. A chunk the store
+/// has is not stored again.
+fn keep_chunk(sender: AccountNumber, hash: Checksum256, bytes: &[u8], tier: u8, data: &KvHandle) {
+    let table = ChunkTable::new();
+    let cid = Cid::raw(hash);
+    let held = has_hold(sender, &cid);
+    match table.get_index_pk().get(&hash) {
+        Some(mut row) => {
+            // Replicated, and wanted where a transaction can read it:
+            // the bytes given (they have the hash) are written there,
+            // and the write-only row is let go of.
+            let upgrade = row.tier == core::REPLICATED && tier == core::OBJECTIVE;
+            if upgrade {
+                psibase::kv_put_bytes(data, &hash, bytes);
+                psibase::kv_remove_bytes(
+                    &chunk_data(Wrapper::SERVICE, core::REPLICATED, KvMode::Write),
+                    &hash,
+                );
+                row.tier = core::OBJECTIVE;
+            }
+            if !held {
+                row.refs += 1;
+            }
+            if upgrade || !held {
+                table.put(&row).unwrap();
+            }
+        }
+        None => {
+            psibase::kv_put_bytes(data, &hash, bytes);
+            table
+                .put(&Chunk {
+                    hash,
+                    size: bytes.len() as u32,
+                    refs: 1,
+                    tier,
+                })
+                .unwrap();
+        }
+    }
+    if !held {
+        HoldTable::new()
+            .put(&Hold {
+                account: sender,
+                codec: RAW,
+                hash,
+            })
+            .unwrap();
+    }
+}
+
+pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
+    require(
+        !chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION,
+        "1 or 2 chunks in one action",
     );
+    require_tier(tier);
+    let data = chunk_data_to_write(tier);
     for chunk in chunks {
         require(
             chunk.data.len() <= CHUNK,
@@ -383,51 +441,94 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
             core::sha256(&chunk.data) == chunk.hash,
             "a chunk's bytes do not have the hash given for them",
         );
-        let cid = Cid::raw(chunk.hash);
-        let held = has_hold(sender, &cid);
-        match table.get_index_pk().get(&chunk.hash) {
-            Some(mut row) => {
-                // Replicated, and wanted where a transaction can read it:
-                // the bytes given (they have the hash) are written there,
-                // and the write-only row is let go of.
-                let upgrade = row.tier == core::REPLICATED && tier == core::OBJECTIVE;
-                if upgrade {
-                    psibase::kv_put_bytes(&data, &chunk.hash, &chunk.data);
-                    psibase::kv_remove_bytes(
-                        &chunk_data(Wrapper::SERVICE, core::REPLICATED, KvMode::Write),
-                        &chunk.hash,
-                    );
-                    row.tier = core::OBJECTIVE;
-                }
-                if !held {
-                    row.refs += 1;
-                }
-                if upgrade || !held {
-                    table.put(&row).unwrap();
-                }
-            }
-            None => {
-                psibase::kv_put_bytes(&data, &chunk.hash, &chunk.data);
-                table
-                    .put(&Chunk {
-                        hash: chunk.hash,
-                        size: chunk.data.len() as u32,
-                        refs: 1,
-                        tier,
-                    })
-                    .unwrap();
-            }
-        }
-        if !held {
-            holds
-                .put(&Hold {
-                    account: sender,
-                    codec: RAW,
-                    hash: chunk.hash,
-                })
-                .unwrap();
-        }
+        keep_chunk(sender, chunk.hash, &chunk.data, tier, &data);
     }
+}
+
+/// `put`: the bytes as one chunk (its hash is computed here, once), then
+/// `set_path` of that chunk's id. The id.
+pub fn put(sender: AccountNumber, path: &str, bytes: &[u8], tier: u8) -> String {
+    require(
+        bytes.len() <= CHUNK,
+        "put stores a file of one chunk, at most 1048576 bytes: a larger file is put as its chunks (putChunks, mkNode, setPath)",
+    );
+    require_tier(tier);
+    let hash = core::sha256(bytes);
+    keep_chunk(sender, hash, bytes, tier, &chunk_data_to_write(tier));
+    let id = Cid::raw(hash).to_string();
+    set_path(sender, path, &id);
+    id
+}
+
+/// The most content ids one `stat` takes.
+pub const MAX_STAT: usize = 64;
+
+/// What is stored whole under a content id, from the small rows alone (no
+/// content is read: one to three reads). None: nothing is stored under
+/// it, or nothing holds it, or its release has begun.
+///
+/// `kind`: `FILE` (a chunk, or a node of a file's tree) or `FOLDER`.
+/// `size`: a file's bytes; a folder: 0. `tsize`: the bytes of every block
+/// under it, itself included (what a folder's entry for it says).
+/// `tier`: a chunk's own tier; a node or a folder: objective, which is
+/// where ITS rows are. The chunks under a node each have their own tier,
+/// on their own rows, and are not looked at here.
+pub struct Stored {
+    pub kind: u8,
+    pub size: u64,
+    pub tsize: u64,
+    pub tier: u8,
+}
+
+pub fn stored_whole(service: AccountNumber, cid: &Cid) -> Option<Stored> {
+    if cid.is_raw() {
+        let chunk = ChunkTable::with_service(service)
+            .get_index_pk()
+            .get(&cid.digest)
+            .filter(|chunk| chunk.refs > 0)?;
+        return Some(Stored {
+            kind: FILE,
+            size: chunk.size as u64,
+            tsize: chunk.size as u64,
+            tier: chunk.tier,
+        });
+    }
+    if let Some(node) = NodeTable::with_service(service)
+        .get_index_pk()
+        .get(&cid.digest)
+    {
+        return (node.refs > 0 && !node.releasing).then_some(Stored {
+            kind: FILE,
+            size: node.size,
+            tsize: node.tsize,
+            tier: core::OBJECTIVE,
+        });
+    }
+    let folder = FolderTable::with_service(service)
+        .get_index_pk()
+        .get(&cid.digest)
+        .filter(|folder| folder.refs > 0 && !folder.releasing)?;
+    Some(Stored {
+        kind: FOLDER,
+        size: 0,
+        tsize: folder.tsize,
+        tier: core::OBJECTIVE,
+    })
+}
+
+/// `stat`: for each id, in the order asked.
+pub fn stat(ids: &[String]) -> Vec<Option<crate::Stat>> {
+    require(ids.len() <= MAX_STAT, "at most 64 content ids in one stat");
+    ids.iter()
+        .map(|id| {
+            let found = stored_whole(Wrapper::SERVICE, &Cid::parse(id)?)?;
+            Some(crate::Stat {
+                kind: found.kind,
+                size: found.size,
+                tier: found.tier,
+            })
+        })
+        .collect()
 }
 
 pub fn make_node(sender: AccountNumber, hash: Checksum256, depth: u8, children: Vec<Checksum256>) {

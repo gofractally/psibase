@@ -8,7 +8,7 @@ import { TokenName } from "@/components/info";
 import { TokenIcon } from "@/components/token-icon";
 
 import { formatAmount } from "@/lib/decimal";
-import { tokenName } from "@/lib/wallet";
+import { iconShownFor, tokenName } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -133,12 +133,15 @@ const Figures = ({ row }: { row: Row }) => (
  * whole width says what waits and what claims it. A row opens the token.
  */
 export const TokenList = ({
+    wallet,
     user,
     rows,
     failed,
     selected,
     brief,
 }: {
+    /** The live wallet: which of the tokens the user has accepted. */
+    wallet: Wallet;
     user: string;
     /** `undefined`: the plugin has not answered yet. */
     rows: Row[] | undefined;
@@ -194,6 +197,11 @@ export const TokenList = ({
                         <TokenIcon
                             tokenId={row.token.id}
                             icon={row.token.icon}
+                            accepted={iconShownFor(
+                                wallet,
+                                user,
+                                row.token.id,
+                            )}
                             className="size-10 text-[15px]"
                         />
                         <div className="min-w-0 flex-1">

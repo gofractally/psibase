@@ -153,7 +153,30 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest request, std::optional<std
       // This allows RPC calls to be handled by the registered server
       if (auto registered = to<HttpServer>().getServer(subdomain))
       {
-         auto user = to<RTransact>().getUser(request);
+         // THE CHAIN'S SERVER IS ASKED HERE AS THE CHAIN'S HTTP SERVICE
+         // WOULD ASK IT, by the same two readings of the request's
+         // headers (HttpServerRequest.hpp), since that service is not on
+         // this path:
+         //
+         //  - what a page of another app's host asks of this host is
+         //    refused, with what is let through there let through here
+         //    (betweenHosts);
+         //  - the account the server is told is the one the session
+         //    names, unless a page of another origin asks without a token
+         //    of its own: that is nobody (sessionUser).
+         if (http_detail::betweenHosts(request, to<XHttp>().rootHost(request.host), subdomain)
+                 .refused)
+         {
+            constexpr std::string_view words = http_detail::betweenHostsRefusal;
+            auto                       headers = allowCors();
+            headers.push_back({"Cache-Control", "no-store"});
+            return HttpReply{.status      = HttpStatus::forbidden,
+                             .contentType = "application/json",
+                             .body        = std::vector(words.begin(), words.end()),
+                             .headers     = std::move(headers)};
+         }
+         auto session = to<RTransact>().getSession(request);
+         auto user    = http_detail::sessionUser(session.user, session.bearer, request);
 
          // A CHAIN HOST THAT GOES THROUGH HERE IS HELD TO WHETHER VISITORS
          // MUST SIGN IN, as every other is: the chain's HTTP service, which
@@ -166,7 +189,10 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest request, std::optional<std
          // it on (the sign-in page's own files, a signed transaction) is
          // not let through here: a host routed through this service is one
          // an operator put behind it.
-         if (!user && request.method != "OPTIONS" && to<XHttp>().identityRequired())
+         //
+         // (Whether a request names an account is read from its session,
+         // as before, whoever the server is then told is asking.)
+         if (!session.user && request.method != "OPTIONS" && to<XHttp>().identityRequired())
          {
             constexpr std::string_view words = R"({"error":"sign-in required"})";
             return HttpReply{.status      = HttpStatus::unauthorized,

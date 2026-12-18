@@ -168,6 +168,7 @@ const Issued = ({ user }: { user: string }) => {
                             <TokenIcon
                                 tokenId={token.id}
                                 icon={token.icon}
+                                accepted
                                 className="size-8 text-xs"
                             />
                             <span className="min-w-0 flex-1">
@@ -249,6 +250,7 @@ const Sidebar = ({
                     </h3>
                     <div className="px-1.5 pb-2">
                         <TokenList
+                            wallet={wallet}
                             user={user}
                             rows={rows}
                             failed={figures.isError}

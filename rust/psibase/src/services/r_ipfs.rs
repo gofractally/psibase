@@ -10,7 +10,15 @@ pub const SITE_FOLDER: &str = "site";
 #[crate::service(name = "ipfs+1", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use crate::{AccountNumber, HttpReply, HttpRequest};
+    use crate::{AccountNumber, HttpReply, HttpRequest, PackageHandle};
+
+    /// The stored bytes of the file a content id names. None: the store
+    /// does not have that file (nothing under the id, or a folder).
+    /// Answered inside a transaction.
+    #[action]
+    fn fileSize(handle: PackageHandle) -> Option<u64> {
+        unimplemented!()
+    }
 
     /// `request` answered from `folder` of `account`'s files, as that
     /// account's website. None: nothing there.
@@ -29,6 +37,21 @@ pub mod service {
     fn serveSiteFiles(
         account: AccountNumber,
         folder: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
+        unimplemented!()
+    }
+
+    /// The file at `apps/<app>/<path>` of `account`'s files, for `app`
+    /// (the caller: `app`, a sub-account of it, or its registered server)
+    /// to answer on its own host: the type its name says, sandboxed, with
+    /// its content id as `ETag` and 304 to a matching `If-None-Match`.
+    /// None: no file is there.
+    #[action]
+    fn serveAppFile(
+        app: AccountNumber,
+        account: AccountNumber,
+        path: String,
         request: HttpRequest,
     ) -> Option<HttpReply> {
         unimplemented!()

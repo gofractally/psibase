@@ -219,7 +219,7 @@ impl Chain for Node {
         );
         assert!(
             !self.name_taken(name),
-            "the issuer has a token of this name"
+            "the issuer has used this name before"
         );
         self.names.insert(token, name);
         Ok(())

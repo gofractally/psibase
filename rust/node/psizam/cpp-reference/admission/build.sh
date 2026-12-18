@@ -22,7 +22,8 @@
 #   SIMDJSON_INC   simdjson's include directory
 #   BREW_INC       where boost's headers are
 #   OPENSSL_INC    where openssl's headers are
-#   CXX            the compiler (clang++)
+#   CXX            the compiler, a clang (default: clang++, else the newest
+#                  clang++-NN on PATH)
 #   OUT            where the tool is written (default: cpp-reference/admission/build)
 #
 # The defines are those of the psibase target for PsizamPolicy.cpp in a
@@ -59,7 +60,20 @@ if [ "${SANITIZE:-0}" = 1 ]; then
 fi
 mkdir -p "$out"
 
-: "${CXX:=clang++}"
+# The tools are built with clang whatever compiler built the tree (the flags
+# below are clang's). Where there is no bare `clang++` (Ubuntu's clang-NN
+# packages install only clang++-NN), the newest clang++-NN on PATH is taken.
+if [ -z "${CXX:-}" ]; then
+   if command -v clang++ >/dev/null 2>&1; then
+      CXX=clang++
+   else
+      CXX="$(compgen -c clang++- | grep -E '^clang\+\+-[0-9]+$' | sort -t- -k2 -n | tail -n 1 || true)"
+      if [ -z "$CXX" ]; then
+         echo "no clang++ and no clang++-NN on PATH; set CXX to a clang" >&2
+         exit 1
+      fi
+   fi
+fi
 : "${PSIBASE_DEPS:=$root/external}"
 : "${PSIZAM_DIR:=$PSIBASE_DEPS/psizam}"
 # What is taken from the C++ build directory, unless each is given.

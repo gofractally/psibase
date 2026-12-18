@@ -10,13 +10,17 @@
 
 use accounts_client_api::{Asking, Chosen, TrustedApp};
 
-/// THE TABS THERE ARE. The page's design has four (Profile, Security,
-/// Authority, Program: ui/SPEC.md lists every item and what it needs). A
-/// view shows only what its hooks can say, and a tab they can say nothing
-/// of is not among the tabs: the accounts plugin answers the account's name
-/// and its program today, so these two. Security and Authority come here
-/// when the plugin has their calls, in the page's words.
-pub const TABS: [&str; 2] = ["Profile", "Program"];
+/// THE TABS THERE ARE. The page's design has three (Profile, Security,
+/// Services: ui/SPEC.md lists every item and what it needs). A view shows
+/// only what its hooks can say, and a tab they can say nothing of is not
+/// among the tabs: the accounts plugin answers the account's name and the
+/// replacing of its service's program today, so these two. Security (the
+/// Owner and the Manager of the account, each with its auth service's own
+/// terminal view under it) comes here when the plugin and the terminal's
+/// host have what it needs, in the page's words. Replacing the program from
+/// a file moves to the App Store in the design (`services.replace`); it
+/// stays here until the App Store has it.
+pub const TABS: [&str; 2] = ["Profile", "Services"];
 pub const PROGRAM: usize = 1;
 
 /// What a refusal says of what a program is made of stays inside Details
@@ -527,26 +531,26 @@ pub fn lines(model: &Model) -> Vec<String> {
     match model.tab {
         0 => {
             lines.push(format!("  @{user}"));
-            lines
-                .push("  You can act as this account because you are signed in as it.".to_string());
+            // (The page's own word for it: ui/src/page.ts `ACCESS_WORDS`, `self`.)
+            lines.push("  Signed in".to_string());
         }
         _ => {
             match &model.step {
                 Step::Idle | Step::Choosing => {
                     match &model.program {
                         ProgramState::Unknown => {}
-                        ProgramState::None => lines.push(format!("  @{user} runs no program.")),
+                        ProgramState::None => lines.push(format!("  @{user} runs no service.")),
                         ProgramState::Runs { since: None } => {
-                            lines.push(format!("  @{user} runs a program."))
+                            lines.push(format!("  @{user} runs a service."))
                         }
                         ProgramState::Runs { since: Some(since) } => {
-                            lines.push(format!("  @{user} runs a program, since {}.", when(*since)))
+                            lines.push(format!("  @{user} runs a service, since {}.", when(*since)))
                         }
                     }
-                    lines.push("  A program makes an account an app: it answers when the account is called.".to_string());
+                    lines.push("  A service makes an account an app: it answers when the account is called.".to_string());
                     lines.push(match first {
-                        true => "  Adding one takes effect at once.".to_string(),
-                        false => "  Replacing it takes effect at once.".to_string(),
+                        true => "  Adding its program takes effect at once.".to_string(),
+                        false => "  Replacing its program takes effect at once.".to_string(),
                     });
                     lines.push(String::new());
                     lines.push(match model.step {
@@ -602,9 +606,10 @@ pub fn lines(model: &Model) -> Vec<String> {
                 }
             }
             lines.push(String::new());
-            lines.push("Trusted apps".to_string());
-            lines
-                .push("  These apps replace the program without asking you each time.".to_string());
+            lines.push("Apps you always trust".to_string());
+            lines.push(
+                "  These apps update a service of yours without asking you each time.".to_string(),
+            );
             if model.trusted.is_empty() {
                 lines.push("  No app is trusted.".to_string());
             }

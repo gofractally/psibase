@@ -36,6 +36,8 @@ import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
 import {
     acceptedIn,
+    iconShownFor,
+    notIssuersToken,
     stateOf,
     tokenCalled,
     tokenName,
@@ -47,14 +49,22 @@ import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 import { Switch } from "@shared/shadcn/ui/switch";
 
-const NoSuchToken = ({ failed }: { failed: boolean }) => (
+const NoSuchToken = ({
+    failed,
+    why,
+}: {
+    failed: boolean;
+    /** The plugin's own sentence, where it refused what the address names. */
+    why?: string | null;
+}) => (
     <div className="flex flex-1 flex-col">
         <Back />
         <div className="space-y-4 px-5 pt-6 text-center">
-            <p className="font-semibold">
-                {failed
-                    ? "This token could not be loaded"
-                    : "There is no such token"}
+            <p className="font-semibold" data-testid="no-such-token">
+                {why ??
+                    (failed
+                        ? "This token could not be loaded"
+                        : "There is no such token")}
             </p>
             <Button asChild variant="outline" className="rounded-xl">
                 <Link to="/">Back to your tokens</Link>
@@ -158,7 +168,12 @@ export const TokenPage = () => {
         return <Navigate to={`/token/${found.data.id}`} replace />;
     }
     if (found.isPending) return <Loading />;
-    return <NoSuchToken failed={found.isError} />;
+    return (
+        <NoSuchToken
+            failed={found.isError}
+            why={found.isError ? notIssuersToken(found.error) : null}
+        />
+    );
 };
 
 /**
@@ -442,6 +457,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                         />
                         <div className="min-w-0">

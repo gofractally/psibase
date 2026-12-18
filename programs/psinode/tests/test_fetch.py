@@ -282,6 +282,159 @@ class TestFetch(unittest.TestCase):
             t.join()
             server.server_close()
 
+    # A host with a server on the chain, answered by the chain's HTTP service
+    # or through x-proxy, which asks the server as that service would. The
+    # account the server is told is the session's, unless a page of another
+    # origin asks without a token of its own (nobody); what a page of another
+    # app's host asks is refused; and an account is charged only for what is
+    # served as that account. Three cases share what follows.
+    WHO_ASKS = 'whoasks'
+
+    def who_asks(self, cluster, through_proxy):
+        """A chain with a service on the host WHO_ASKS that answers every request with the
+        account it was told is asking (packages/system/Transact/test/GetUser.cpp), as JSON;
+        with `through_proxy`, the host goes through x-proxy. Returns what the cases ask with."""
+        import shutil, tempfile, time, types
+        from predicates import new_block
+        from services import Transact
+        from test_psibase import TestPackage, make_package_repository
+        from test_usage import identity, forwarded_api, wait_for
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install_local(['XProxy'])
+
+        wasms = testutil.args.test_wasms or os.path.dirname(shutil.which(testutil.args.psinode))
+        with open(os.path.join(wasms, 'GetUser.wasm'), 'rb') as f:
+            wasm = f.read()
+        HOST = self.WHO_ASKS
+        apps = TestPackage('WhoAsks', '1.0.0').service(HOST, wasm=wasm, server=HOST)
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['WhoAsks'], sources=[dir])
+        a.wait(new_block())
+        token = Transact(a).login('alice')
+        if through_proxy:
+            with a.post('/register_server', service='x-http', json={"service": HOST, "server": "x-proxy"}) as reply:
+                reply.raise_for_status()
+
+        REFUSED = "a page may not ask another app's host"
+        def page_of(label):
+            return 'https://%s.%s' % (label, a.hostname)
+        def client(address, **credentials):
+            api = forwarded_api(a, address)
+            api.session.headers.update(credentials)
+            return api
+        def ask(api, headers={}):
+            """(status, the account the server was told) of a request to the host"""
+            with api.get('/', service=HOST, headers=headers) as reply:
+                if reply.status_code == 403:
+                    self.assertIn(REFUSED, reply.json()['error'], headers)
+                    self.assertEqual(reply.headers.get('Cache-Control'), 'no-store')
+                    return 403, None
+                if reply.status_code != 200:
+                    return reply.status_code, reply.text
+                return reply.status_code, reply.json()
+        def requests_of(name):
+            row = identity(a, name)
+            return int(row['total']['requests']) if row else 0
+        def settled(name):
+            """The count of an identity once it has stopped changing (rows are written once a second)"""
+            last = requests_of(name)
+            while True:
+                time.sleep(1.5)
+                now = requests_of(name)
+                if now == last:
+                    return now
+                last = now
+        other = page_of('explorer')
+        return types.SimpleNamespace(
+            a=a, ask=ask, client=client, page_of=page_of, other=other,
+            identity=identity, wait_for=wait_for, requests_of=requests_of, settled=settled,
+            cookie={'Cookie': '__Host-SESSION=' + token},
+            bearer={'Authorization': 'Bearer ' + token},
+            # A page of another app's host, known by its Origin, by the browser's label, or both
+            between=[{'Origin': other},
+                     {'Sec-Fetch-Site': 'same-site', 'Origin': other},
+                     {'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Dest': 'image', 'Referer': other + '/page'},
+                     {'Sec-Fetch-Site': 'same-site'}])
+
+    def who_asks_refused(self, t, address):
+        """Refused: a page of another app's host, whatever it carries. Returns how many were asked."""
+        by_cookie, by_token = t.client(address, **t.cookie), t.client(address, **t.bearer)
+        for headers in t.between:
+            self.assertEqual(t.ask(by_cookie, headers), (403, None), headers)
+            self.assertEqual(t.ask(by_token, headers), (403, None), headers)
+        self.assertEqual(t.ask(by_cookie, {'Origin': t.page_of('supervisor2')}), (403, None))
+        return 2 * len(t.between) + 1
+
+    def who_asks_served_as_nobody(self, t, address):
+        """Served as nobody: nobody; and the cookie on a request that names another origin.
+        Returns how many were asked."""
+        by_cookie, nobody = t.client(address, **t.cookie), t.client(address)
+        self.assertEqual(t.ask(nobody), (200, None))
+        for source in [t.page_of('supervisor'), 'https://elsewhere.example', 'null']:
+            self.assertEqual(t.ask(by_cookie, {'Origin': source}), (200, None), source)
+        return 1 + 3
+
+    def who_asks_served_as_account(self, t, address):
+        """Served as the account: a client that names no origin, the host's own page, the
+        token from the supervisor's page (with the label or without), and a link from
+        another app (a top-level navigation: no Origin). Returns how many were asked."""
+        navigate = {'Sec-Fetch-Mode': 'navigate', 'Accept': 'text/html'}
+        by_cookie, by_token = t.client(address, **t.cookie), t.client(address, **t.bearer)
+        self.assertEqual(t.ask(by_cookie), (200, 'alice'))
+        self.assertEqual(t.ask(by_token), (200, 'alice'))
+        self.assertEqual(t.ask(by_cookie, {'Origin': t.page_of(self.WHO_ASKS)}), (200, 'alice'))
+        self.assertEqual(t.ask(by_token, {'Origin': t.page_of('supervisor')}), (200, 'alice'))
+        self.assertEqual(t.ask(by_token, {'Sec-Fetch-Site': 'same-site', 'Origin': t.page_of('supervisor')}), (200, 'alice'))
+        self.assertEqual(t.ask(by_cookie, {**navigate, 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Dest': 'document', 'Referer': t.other + '/'}), (200, 'alice'))
+        return 6
+
+    def who_asks_charged(self, t, alice_before, first, unserved, second=None, served=0):
+        """What was not served as the account is counted against the address it came from
+        (`first`) and not against the account; what was (from `second`), against the account
+        and not against the address."""
+        t.wait_for(lambda: t.requests_of('ip:' + first) >= unserved)
+        self.assertEqual(t.requests_of('ip:' + first), unserved)
+        if served:
+            t.wait_for(lambda: t.requests_of('account:alice') >= alice_before + served)
+        self.assertEqual(t.settled('account:alice'), alice_before + served)
+        if second is not None:
+            self.assertIsNone(t.identity(t.a, 'ip:' + second))
+
+    # The host as the chain's HTTP service answers it
+    @testutil.psinode_test
+    def test_chain_server_who_asks(self, cluster):
+        t = self.who_asks(cluster, through_proxy=False)
+        first, second = '203.0.113.110', '203.0.113.111'
+        alice_before = t.settled('account:alice')
+        unserved = self.who_asks_served_as_nobody(t, first) + self.who_asks_refused(t, first)
+        served = self.who_asks_served_as_account(t, second)
+        self.who_asks_charged(t, alice_before, first, unserved, second, served)
+
+    # The same host through x-proxy: what a page of another app's host asks
+    # is refused there too, and is charged to no account
+    @testutil.psinode_test
+    def test_proxy_chain_server_refusals(self, cluster):
+        t = self.who_asks(cluster, through_proxy=True)
+        first = '203.0.113.120'
+        alice_before = t.settled('account:alice')
+        refused = self.who_asks_refused(t, first)
+        self.who_asks_charged(t, alice_before, first, refused)
+
+    # ... and what is served there is served as the same account, or nobody,
+    # and charged the same.
+    # Expected to fail: the chain server cannot be called by x-proxy until it may call as the HTTP service (remove the marker then).
+    @unittest.expectedFailure
+    @testutil.psinode_test
+    def test_proxy_chain_server_served_as(self, cluster):
+        t = self.who_asks(cluster, through_proxy=True)
+        first, second = '203.0.113.130', '203.0.113.131'
+        alice_before = t.settled('account:alice')
+        unserved = self.who_asks_served_as_nobody(t, first)
+        served = self.who_asks_served_as_account(t, second)
+        self.who_asks_charged(t, alice_before, first, unserved, second, served)
+
     # host, method and contentType of HttpRequest, contentType of HttpReply and the
     # name of an HttpHeader are declared UTF-8. Bytes from the network that are not
     # UTF-8 must be answered with an error and must not stop the node.

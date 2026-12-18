@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectRoles, roles } from "./roles-hooks";
+import { MAX_OWNERS, connectRoles, roles, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 
 /** The accounts service's answer through the dock's host, and what was asked of it. */
@@ -54,5 +54,70 @@ describe("the accounts an account may act as (roles-hooks rolesOf): only a list 
         await expect(roles.rolesOf("alice")).rejects.toThrow();
         connectRoles(async () => null, () => "alice");
         await expect(roles.rolesOf("alice")).rejects.toThrow(COULD_NOT_ASK);
+    });
+});
+
+describe("where an account stands (roles-hooks standingAsked, standingOf): the producers speak for it, or they do not", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    /** A chain: each account's auth service, and the owner of each account an owner speaks for. */
+    const chain = (auth: Record<string, string>, owner: Record<string, string>) => {
+        const asked: string[] = [];
+        return {
+            asked,
+            authOf: async (account: string) => (asked.push(`auth ${account}`), auth[account]),
+            ownerOf: async (account: string) => (asked.push(`owner ${account}`), owner[account] ? { owner: owner[account], auth: auth[owner[account]] } : undefined),
+        };
+    };
+    const NETWORK = { accounts: "auth-delg", root: "auth-delg", "producers+3": "producers", alice: "auth-sig", shop: "auth-delg", mallory: "auth-sig", lookalike: "auth-delg", moved: "auth-sig" };
+    // (`moved`: it has a key of its own now, and the row of the owner it once had is still there.)
+    const OWNERS = { accounts: "root", root: "producers+3", shop: "alice", lookalike: "mallory", moved: "root" };
+    it("an account owned by the network's root, which the producers own: the producers speak for it", async () => {
+        const c = chain(NETWORK, OWNERS);
+        expect(await standingAsked("accounts", c.authOf, c.ownerOf)).toEqual({ there: true, producers: true });
+        expect(c.asked).toEqual(["auth accounts", "owner accounts", "owner root"]);
+    });
+    it("an account a PERSON owns, or one with a key of its own: there, and not the producers'", async () => {
+        const c = chain(NETWORK, OWNERS);
+        expect(await standingAsked("shop", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+        expect(await standingAsked("lookalike", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+        expect(await standingAsked("alice", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+        expect(await standingAsked("moved", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+    });
+    it("NO SUCH ACCOUNT: not there, and nothing more is asked", async () => {
+        const c = chain(NETWORK, OWNERS);
+        expect(await standingAsked("ghost", c.authOf, c.ownerOf)).toEqual({ there: false, producers: false });
+        expect(c.asked).toEqual(["auth ghost"]);
+    });
+    it("an owner that names no owner, and owners without end, are not the producers: the asking stops", async () => {
+        const orphan = chain({ a: "auth-delg" }, {});
+        expect(await standingAsked("a", orphan.authOf, orphan.ownerOf)).toEqual({ there: true, producers: false });
+        const ring = chain({ a: "auth-delg", b: "auth-delg" }, { a: "b", b: "a" });
+        expect(await standingAsked("a", ring.authOf, ring.ownerOf)).toEqual({ there: true, producers: false });
+        expect(ring.asked.filter((q) => q.startsWith("owner")).length).toBe(MAX_OWNERS);
+    });
+    it("COULD NOT BE ASKED, at any step: the question fails; it is not 'not the producers'", async () => {
+        const c = chain(NETWORK, OWNERS);
+        await expect(standingAsked("accounts", c.authOf, async () => Promise.reject(new Error("no answer")))).rejects.toThrow();
+        await expect(standingAsked("accounts", async () => Promise.reject(new Error("no answer")), c.ownerOf)).rejects.toThrow();
+    });
+    it("ASKED OF THE CHAIN through the dock's own host: the accounts service, then the owner of each account in turn", async () => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => {
+            asked.push(`${at} ${init.body}`);
+            if (at === "/proxy/accounts/graphql") return json({ data: { getAccount: { authService: "auth-delg" } } });
+            return init.body.includes('"accounts"') ? json({ data: { owner: { owner: "root" }, ownerAuth: "auth-delg" } }) : json({ data: { owner: { owner: "producers+3" }, ownerAuth: "producers" } });
+        });
+        connectRoles(noPlugin, () => "alice");
+        expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: true });
+        expect(asked).toEqual([
+            '/proxy/accounts/graphql { getAccount(accountName: "accounts") { authService } }',
+            '/proxy/auth-delg/graphql { owner(account: "accounts") { owner } ownerAuth(account: "accounts") }',
+            '/proxy/auth-delg/graphql { owner(account: "root") { owner } ownerAuth(account: "root") }',
+        ]);
+    });
+    it("an owner's name that is not an account's is put into no question: not the producers", async () => {
+        vi.stubGlobal("fetch", async (at: string) => (at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: 'x") { owner } }' }, ownerAuth: "auth-delg" } })));
+        connectRoles(noPlugin, () => "alice");
+        expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: false });
     });
 });

@@ -312,4 +312,183 @@ mod tests {
         );
         Ok(())
     }
+
+    use profiles_core::ui::ProfilesUi;
+
+    /// The profiles service's UI events of the blocks finished since last
+    /// asked (the block being built is finished first): each with whether
+    /// it was sent to everybody, and its data's length.
+    fn changes(chain: &Chain) -> Vec<(bool, ProfilesUi, usize)> {
+        chain.finish_block();
+        chain.start_block();
+        chain
+            .take_events()
+            .iter()
+            .filter(|e| e.service == SERVICE && e.kind == 0)
+            .map(|e| {
+                let event = psibase::unpack_event(&e.event).expect("a UI event");
+                (
+                    event.readers.is_none(),
+                    ProfilesUi::decode(event.r#type, &event.data).expect("a declared event"),
+                    event.data.len(),
+                )
+            })
+            .collect()
+    }
+
+    fn changed(
+        account: AccountNumber,
+        words: Option<(&str, &str)>,
+        picture: Option<bool>,
+        provider: Option<&str>,
+    ) -> ProfilesUi {
+        ProfilesUi::Changed {
+            account,
+            display_name: words.map(|w| psio::pssz::BoundedString(w.0.to_string())),
+            bio: words.map(|w| psio::pssz::BoundedString(w.1.to_string())),
+            picture,
+            provider: provider.map(|p| psio::pssz::BoundedString(p.to_string())),
+        }
+    }
+
+    /// EVERY CHANGE OF A PROFILE IS SAID ONCE, TO EVERYBODY, with the new
+    /// value of what the action changed and nothing of what it did not:
+    /// the words, the provider (named, and taken back), the picture (set,
+    /// and removed). An action that is refused, and one that reads, say
+    /// nothing.
+    #[psibase::test_case(packages("Profiles"))]
+    fn every_change_of_a_profile_is_one_event_to_everybody(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, bob) = (account!("alice"), account!("bob"));
+        chain.new_account(alice)?;
+        chain.new_account(bob)?;
+        let only = |chain: &Chain, at: &str| {
+            let mut all = changes(chain);
+            assert_eq!(all.len(), 1, "{at}: one event: {all:?}");
+            let (public, event, _) = all.remove(0);
+            assert!(public, "{at}: to everybody");
+            event
+        };
+        changes(&chain);
+
+        crate::Wrapper::push_from(&chain, alice)
+            .setProfile("Alice".into(), "Builds things".into())
+            .get()?;
+        assert_eq!(
+            only(&chain, "setProfile"),
+            changed(alice, Some(("Alice", "Builds things")), None, None)
+        );
+
+        crate::Wrapper::push_from(&chain, bob)
+            .setProvider("https://node.example".into())
+            .get()?;
+        assert_eq!(
+            only(&chain, "setProvider"),
+            changed(bob, None, None, Some("https://node.example"))
+        );
+        crate::Wrapper::push_from(&chain, bob)
+            .setProvider(String::new())
+            .get()?;
+        assert_eq!(
+            only(&chain, "setProvider, none"),
+            changed(bob, None, None, Some(""))
+        );
+
+        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        crate::Wrapper::push_from(&chain, alice)
+            .uploadAvatar(png, psibase::image_content_type::PNG)
+            .get()?;
+        assert_eq!(
+            only(&chain, "uploadAvatar"),
+            changed(alice, None, Some(true), None)
+        );
+        crate::Wrapper::push_from(&chain, alice)
+            .removeAvatar()
+            .get()?;
+        assert_eq!(
+            only(&chain, "removeAvatar"),
+            changed(alice, None, Some(false), None)
+        );
+
+        // Refused, and read: nothing is said.
+        assert!(crate::Wrapper::push_from(&chain, alice)
+            .setProvider("node.example".into())
+            .get()
+            .is_err());
+        crate::Wrapper::push(&chain).getProfile(alice).get()?;
+        crate::Wrapper::push(&chain).getProvider(bob).get()?;
+        assert_eq!(changes(&chain), vec![]);
+        Ok(())
+    }
+
+    /// A DISPLAY NAME IS AT MOST 50 CHARACTERS AND THE WORDS ABOUT ONESELF
+    /// 300, counted as characters: one more of either is refused in plain
+    /// words and changes nothing; exactly that many are taken, also of the
+    /// characters that take the most bytes, and the event that says them
+    /// is within what an event may be.
+    #[psibase::test_case(packages("Profiles"))]
+    fn a_profile_longer_than_its_limits_is_refused(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let alice = account!("alice");
+        chain.new_account(alice)?;
+        crate::Wrapper::push_from(&chain, alice)
+            .setProfile("Alice".into(), "Builds things".into())
+            .get()?;
+        changes(&chain);
+        let refused = |name: String, bio: String, why: &str| {
+            let error = crate::Wrapper::push_from(&chain, alice)
+                .setProfile(name, bio)
+                .get()
+                .expect_err("refused")
+                .to_string();
+            assert!(error.contains(why), "{error}");
+        };
+        // (A character of two bytes: 50 of them are 100 bytes, and are 50.)
+        refused(
+            "é".repeat(crate::MAX_DISPLAY_NAME + 1),
+            String::new(),
+            "a display name is at most 50 characters",
+        );
+        refused(
+            String::new(),
+            "é".repeat(crate::MAX_BIO + 1),
+            "the words about yourself are at most 300 characters",
+        );
+        assert_eq!(changes(&chain), vec![]);
+        assert_eq!(
+            crate::Wrapper::push(&chain)
+                .getProfile(alice)
+                .get()?
+                .map(|row| (row.display_name, row.bio)),
+            Some(("Alice".to_string(), "Builds things".to_string()))
+        );
+        // At the limits, in characters of four bytes, with the longest provider.
+        let (name, bio) = (
+            "\u{1F600}".repeat(crate::MAX_DISPLAY_NAME),
+            "\u{1F600}".repeat(crate::MAX_BIO),
+        );
+        crate::Wrapper::push_from(&chain, alice)
+            .setProfile(name.clone(), bio.clone())
+            .get()?;
+        let said = changes(&chain);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].1, changed(alice, Some((&name, &bio)), None, None));
+        assert!(
+            said[0].2 <= profiles_core::MAX_CHANGED_DATA
+                && profiles_core::MAX_CHANGED_DATA <= profiles_core::MAX_EVENT_DATA,
+            "{} bytes",
+            said[0].2
+        );
+        let origin = format!("https://{}", "a".repeat(crate::MAX_PROVIDER - 8));
+        assert!(crate::valid_provider(&origin));
+        crate::Wrapper::push_from(&chain, alice)
+            .setProvider(origin.clone())
+            .get()?;
+        let said = changes(&chain);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].1, changed(alice, None, None, Some(&origin)));
+        Ok(())
+    }
 }

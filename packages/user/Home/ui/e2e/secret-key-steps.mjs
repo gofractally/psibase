@@ -1,6 +1,7 @@
 // SIGNING UP AND SIGNING IN WITH THE ACCOUNT'S SECRET KEY, typed in place of a passkey, as a person does it: the
 // steps, for any walk. (Vault ui/src/passkey/secret-key.ts: behind "Other options", the 128 hex characters that are
-// the secret everything is made of (64 bytes; what a passkey's answer is made into). A walk that uses these needs NO passkey device of any kind: no virtual
+// THIS NETWORK'S root itself, what everything of the person here is made of (64 bytes, used as they are: no hash, no
+// network's id; a key is of the one network it was made or shown on). A walk that uses these needs NO passkey device of any kind: no virtual
 // authenticator, no stand-in for `navigator.credentials`.)
 //
 // Nothing here starts a browser or reads the command line. A step is given the page the person is on and presses
@@ -17,7 +18,7 @@ import { randomBytes } from "node:crypto";
 
 const T = 45000;
 
-/** A new secret key: 64 random bytes, as 128 hex characters. */
+/** A new secret key: 64 random bytes, as 128 hex characters. They are the root of whichever network they are first typed on. */
 export const newSecretKey = () => randomBytes(64).toString("hex");
 
 /**

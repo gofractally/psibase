@@ -18,6 +18,10 @@ pub const MAX_ICON: u64 = 3072;
 pub const MAX_BANNER: u64 = 6144;
 pub const MAX_SHOT: u64 = 256 * 1024;
 pub const MAX_SHOTS: u32 = 6;
+/// The signer module of a key type (gofractally/psibase#2554): one chunk of
+/// the file store, as every file read here is, so 1 MiB: stored, and as
+/// the module it is once decompressed. (The P-384 module is about 155 KB.)
+pub const MAX_SIGNER: u64 = 1024 * 1024;
 pub const MAX_LINK: usize = 200;
 pub const MAX_DEPENDENCIES: usize = 16;
 pub const MAX_REASON: usize = 160;
@@ -49,6 +53,11 @@ pub const SHOT_KINDS: &[(&str, &str)] = &[
 pub fn shot_name(n: u32, ending: &str) -> String {
     format!("appstore/img/screenshot-{n}.{ending}")
 }
+/// A key type's signer module (the listing of a verify service): at the
+/// TOP of the listed folder. The module only: the answers a loader checks
+/// it against are the loader's own, and no file of the folder is served
+/// as them.
+pub const SIGNER: &str = "signer.wasm";
 
 fn resolve(app: AccountNumber, folder: &str, path: &str) -> Option<r_ipfs::Resolved> {
     r_ipfs::Wrapper::call().resolve(app, folder.to_string(), path.to_string())
@@ -94,9 +103,9 @@ fn stored(row: &Listing, name: &str, request: &HttpRequest) -> Option<HttpReply>
         .filter(|reply| reply.status == 200)
 }
 
-/// The text of such a file: decompressed if it was stored compressed, and
+/// The bytes of such a file: decompressed if it was stored compressed, and
 /// within `most` bytes either way.
-fn text(row: &Listing, name: &str, most: u64) -> Option<String> {
+fn bytes(row: &Listing, name: &str, most: u64) -> Option<Vec<u8>> {
     if !folder_holds(row) {
         return None;
     }
@@ -110,12 +119,16 @@ fn text(row: &Listing, name: &str, most: u64) -> Option<String> {
         headers: Vec::new(),
     };
     let bytes: Vec<u8> = stored(row, name, &get)?.body.into();
-    let bytes = if found.encoding == "br" {
-        ipfs_core::compress::decompress(&bytes, most as usize)?
+    if found.encoding == "br" {
+        ipfs_core::compress::decompress(&bytes, most as usize)
     } else {
-        bytes
-    };
-    String::from_utf8(bytes).ok()
+        Some(bytes)
+    }
+}
+
+/// The text of such a file.
+fn text(row: &Listing, name: &str, most: u64) -> Option<String> {
+    String::from_utf8(bytes(row, name, most)?).ok()
 }
 
 pub fn about(row: &Listing) -> String {
@@ -376,8 +389,8 @@ fn not_found() -> HttpReply {
     }
 }
 
-/// `GET /listing/<app>/icon` and `/listing/<app>/shot/<n>`. None: not an
-/// address of this door.
+/// `GET /listing/<app>/icon`, `/banner`, `/shot/<n>` and `/signer`. None:
+/// not an address of this door.
 pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
     use psibase::Table;
     let path = request.path();
@@ -402,7 +415,7 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
     if !is_true(&row) || !folder_holds(&row) {
         return Some(not_found());
     }
-    // Sent as the picture its NAME says, whatever its bytes are, and
+    // Sent as the kind its NAME says, whatever its bytes are, and
     // sandboxed: opened in a tab of its own it runs nothing.
     let headers = |tag: &str| {
         vec![
@@ -446,6 +459,37 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
                 status: 200,
                 contentType: "image/svg+xml".into(),
                 body: text.into_bytes().into(),
+                headers: headers(&tag),
+            });
+        }
+        // A key type's signer module: the one fixed file at the top of
+        // the listed folder, sent as the bytes it is (a file stored
+        // compressed is sent decompressed), under the tag of the file as
+        // it is stored.
+        ("signer", None) => {
+            let (name, kind, most) = (SIGNER, "application/wasm", MAX_SIGNER);
+            // What the name is, first: a file of one chunk within its
+            // bound. Who has it already (its tag) is answered from that
+            // alone; the bytes are read, and decompressed, only to be sent.
+            let Some(at) = file(&row, name, most) else {
+                return Some(not_found());
+            };
+            let tag = format!("\"{}\"", at.handle);
+            if unchanged(&tag) {
+                return Some(HttpReply {
+                    status: 304,
+                    contentType: String::new(),
+                    body: Vec::new().into(),
+                    headers: headers(&tag),
+                });
+            }
+            let Some(body) = bytes(&row, name, most) else {
+                return Some(not_found());
+            };
+            return Some(HttpReply {
+                status: 200,
+                contentType: kind.into(),
+                body: body.into(),
                 headers: headers(&tag),
             });
         }

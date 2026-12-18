@@ -307,14 +307,23 @@ pub trait Ledger {
     fn icon(&self, token: Tid) -> Option<Handle>;
     /// `None` removes the row.
     fn set_icon(&mut self, token: Tid, handle: Option<Handle>);
-    /// The name the token's issuer gave it. Read by `SetName`, by
-    /// sweeping the token's record and by queries; by no transfer.
+    /// A QUESTION TO THE CONTENT STORE: the stored bytes of the file this
+    /// handle names. `None`: the store does not have that file (nothing
+    /// is stored under the handle, or what is there is a folder). Asked
+    /// once by `SetIcon`, where the icon changes; by nothing else.
+    fn file_size(&self, handle: &Handle) -> Option<u64>;
+    /// The name the token's issuer gave it. Read by `SetName` and by
+    /// queries; by no transfer. THE NAME OUTLIVES THE TOKEN: it is
+    /// answered for a token whose record was swept too, so whoever asks
+    /// for a token's name asks for the token first.
     fn name(&self, token: Tid) -> Option<TokenName>;
-    /// The token `issuer` gave this name to.
+    /// The token `issuer` gave this name to: for good, also once that
+    /// token's record is swept (a name is never given again). Whoever
+    /// looks for A TOKEN by its name checks that the token is there.
     fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid>;
     /// Writes the token's name, with its issuer (the name is unique for
-    /// the issuer); `None` removes it.
-    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>);
+    /// the issuer). There is no removing it.
+    fn set_name(&mut self, token: Tid, issuer: Account, name: &TokenName);
     /// The row of an address. `None`: no such row. Never asked for
     /// unissued or retired, which are the token's.
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row>;

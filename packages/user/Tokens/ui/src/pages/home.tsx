@@ -117,6 +117,7 @@ export const Home = () => {
             <Panel data-testid="your-tokens">
                 <PanelHeading>Your tokens</PanelHeading>
                 <TokenList
+                    wallet={wallet}
                     user={user}
                     rows={rows}
                     failed={figures.isError}

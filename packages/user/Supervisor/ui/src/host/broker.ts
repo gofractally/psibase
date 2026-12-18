@@ -6,6 +6,7 @@
 //
 // One instance is one broker: one user on one network. Another account is
 // another instance (rust/psibase_broker/src/wasm.rs has the whole interface).
+import type { Beside } from "./beside";
 import type { PluginModule } from "./wasm-module";
 
 /** Something the host must do for a plugin. `json` is the arguments by name. */
@@ -56,10 +57,16 @@ export type Outside = {
      * One answer of a LIVE QUERY (`Broker.live`): then `method` is "next". `answer` is the bytes the plugin
      * evaluated, copied out of the broker's memory as they are; nothing here reads them.
      */
-    live?: { block: number; pending: boolean; answer: Uint8Array } | null;
+    live?: { block: number; pending: boolean; followed: boolean; answer: Uint8Array } | null;
+    /**
+     * THE BYTE VALUES OF A REPLY to a call made with `Broker.callBeside`: each is the bytes the plugin answered,
+     * copied out of the broker's memory as they are; `json` holds its marker at its place. Nothing here reads them.
+     */
+    beside?: Beside | null;
 };
+type BesideAt = { marker: string; bytes: { ptr: number; len: number }[] };
 /** An answer of a live query as the broker's outcome names it: where its bytes are in the broker's memory, until the next call. */
-type LiveAt = { block: number; pending: boolean; ptr: number; len: number };
+type LiveAt = { block: number; pending: boolean; followed: boolean; ptr: number; len: number };
 
 export type Outcome = {
     /** The call itself could not be made (bad arguments, ...). */
@@ -91,6 +98,9 @@ type Exports = {
     call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     /** What the module numbered `member` said its contract is: before `add_plugin`. */
     member_contract(member: number, contract: number): void;
+    /** One byte value of the call made next with `call_beside` (`ptr` from `alloc`: the broker's from here on), and that call. */
+    beside(ptr: number, len: number): void;
+    call_beside(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, marker: number, markerLen: number, shown: number, now: bigint): bigint;
     /** A live query of `app`'s own view on its plugin: the query is BYTES. */
     live(app: number, appLen: number, query: number, queryLen: number, now: bigint): bigint;
     /** The view of `app` lets go of the request numbered `request`. */
@@ -168,7 +178,10 @@ export class Broker {
         // its memory until then), and handed on as a `Uint8Array`. They are never text.
         for (const message of outcome.outside) {
             const at = message.live as unknown as LiveAt | null | undefined;
-            if (at) message.live = { block: at.block, pending: at.pending, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
+            if (at) message.live = { block: at.block, pending: at.pending, followed: at.followed, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
+            // A REPLY'S BYTE VALUES ARE BYTES, the same way: copied out once, each a `Uint8Array` of its own.
+            const beside = message.beside as unknown as BesideAt | null | undefined;
+            if (beside) message.beside = { marker: beside.marker, bytes: beside.bytes.map((b) => memory.slice(b.ptr >>> 0, (b.ptr >>> 0) + (b.len >>> 0))) };
         }
         return outcome;
     }
@@ -255,6 +268,21 @@ export class Broker {
         const [m, ml] = this.put(method);
         const [j, jl] = this.put(json);
         return this.outcome(this.exports.call(a, al, m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * A view of `app` calls its own app's plugin WITH ITS BYTE VALUES BESIDE THE JSON: each of `beside.bytes` is
+     * copied into the broker's memory as it is, and `json` holds its marker at its place (the broker says, by the
+     * plugin's schema, where one may stand). The reply carries its own byte values so (`Outside.beside`).
+     * `shown`: as `callShown`.
+     */
+    callBeside(app: string, method: string, json: string, beside: Beside, shown: boolean, now: number): Outcome {
+        for (const bytes of beside.bytes) this.exports.beside(...this.put(bytes));
+        const [a, al] = this.put(app);
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        const [k, kl] = this.put(beside.marker);
+        return this.outcome(this.exports.call_beside(a, al, m, ml, j, jl, k, kl, shown ? 1 : 0, BigInt(Math.floor(now))));
     }
 
     /**

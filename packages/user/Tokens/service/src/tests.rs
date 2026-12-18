@@ -594,6 +594,13 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     for account in users.into_iter().chain([exchange, vserver, other]) {
         chain.new_account(account)?;
     }
+    let most = tokens_core::MAX_ICON_BYTES as usize;
+    let icon_files = [vec![1u8; 10], vec![2u8; most], vec![3u8; most + 1]].map(|bytes| {
+        (
+            store_file(&chain, other, &bytes).to_bytes(),
+            bytes.len() as u64,
+        )
+    });
     let cast = Cast {
         users: users.map(|a| a.value),
         service: Wrapper::SERVICE.value,
@@ -604,11 +611,18 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
         // The chain checks `data` with psio, so the model does too, and
         // some of what is sent is real pjson.
         data: Box::leak(psio::pjson::to_pjson(&7u32).into_boxed_slice()),
+        // THE ICONS OF THE SEQUENCE ARE FILES OF THE CHAIN'S STORE: a small
+        // one, one of exactly the most an icon may be, and one a byte
+        // larger (refused). The same hashes under the other codec, which
+        // the sequence also tries, name nothing.
+        icons: [icon_files[0].0, icon_files[1].0, icon_files[2].0],
     };
 
     let mut model = MemLedger {
         service: cast.service,
         valid_data: |data| psio::pjson::lazy::validate(data).is_ok(),
+        // The model's content store has what the chain's has.
+        files: icon_files.into_iter().collect(),
         ..MemLedger::default()
     };
     model.accounts.extend(cast.users);
@@ -641,6 +655,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let mut offered = 0;
     let mut accepted = 0;
     let mut proxied = false;
+    let mut iconed = 0;
     let mut refused = std::collections::BTreeMap::new();
     let mut days_ended = 0;
     let mut days_closed = 0;
@@ -754,6 +769,26 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                     token,
                     proxies: tokens_core::proxy::TRANSFER,
                 },
+            )
+        } else if iconed < 4 {
+            // EACH TOKEN'S ISSUER SETS AN ICON, the ways the content store
+            // answers: a small file (taken), one a byte too large
+            // (refused), the same hash as a file of several chunks, which
+            // nobody stored (refused), and one of exactly the most an
+            // icon may be (taken). What the sequence does to icons from
+            // here on starts from these.
+            iconed += 1;
+            let mut unstored = cast.icons[0];
+            unstored[1] = 0x70;
+            let (token, handle) = [
+                (tokens[0], cast.icons[0]),
+                (tokens[1], cast.icons[2]),
+                (tokens[1], unstored),
+                (tokens[2], cast.icons[1]),
+            ][iconed - 1];
+            (
+                model.state.tokens[&token].issuer,
+                Action::SetIcon { token, handle },
             )
         } else {
             match (r.below(4) != 0)
@@ -882,6 +917,14 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     );
     assert!(agreed_ok > 100, "only {agreed_ok} actions succeeded");
     assert!(waited >= 10, "only {waited} transfers waited");
+    // Both answers of the content store that refuse an icon were met (so
+    // the two sides agreed about the store, and not about nothing).
+    for met in [
+        tokens_core::Error::IconNotStored,
+        tokens_core::Error::IconTooLarge,
+    ] {
+        assert!(refused.contains_key(met.message()), "never met: {met:?}");
+    }
     // The sequence went through days that ended, and tokens closed them
     // (so the comparison above was of something).
     println!("{days_ended} days ended; tokens closed a day {days_closed} times");
@@ -4062,7 +4105,7 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     // Another name for another token; not the same name twice.
     refused(
         set(bridge, from_closed, name("open-psi")),
-        "has a token of this name",
+        "the issuer has used this name before",
     );
     set(bridge, from_closed, name("closed-psi")).get()?;
     // Another issuer's names are its own.
@@ -4082,7 +4125,7 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     assert!(born(alice, name("open-psi"))
         .trace
         .error_text()
-        .is_some_and(|e| e.contains("has a token of this name")));
+        .is_some_and(|e| e.contains("the issuer has used this name before")));
     assert!(born(alice, TokenName::new(0))
         .trace
         .error_text()
@@ -4198,6 +4241,57 @@ fn an_issuer_names_its_token_and_a_page_reads_what_it_is_called(
     assert!(found("bridge", "psi").is_null());
     // Text that is no name is not a `TokenName`: the query is refused.
     assert!(by_name("bridge", "Not A Name").get("errors").is_some());
+
+    // A NAME, ONCE GIVEN, IS NEVER GIVEN AGAIN: also after the token that
+    // had it is cancelled and its record swept. The token is gone for
+    // every reader, by its number and by its name; the name stays used.
+    b.cancel(from_closed, 0).get()?;
+    b.sweep(
+        from_closed,
+        vec![Address::own(bridge)],
+        vec![],
+        vec![],
+        true,
+    )
+    .get()?;
+    assert!(a.getToken(from_closed).get()?.is_none());
+    assert_eq!(a.getName(from_closed).get()?, None);
+    assert_eq!(a.getNamed(bridge, name("closed-psi")).get()?, None);
+    chain.finish_block();
+    assert!(found("bridge", "closed-psi").is_null());
+    refused(
+        set(bridge, unnamed, name("closed-psi")),
+        "the issuer has used this name before",
+    );
+    assert!(born(bridge, name("closed-psi"))
+        .trace
+        .error_text()
+        .is_some_and(|e| e.contains("the issuer has used this name before")));
+    assert_eq!(b.getName(unnamed).get()?, None);
+    // Another issuer's use of the same name is its own.
+    born(alice, name("closed-psi")).get()?;
+    // WHAT STAYS STORED OF A SWEPT TOKEN is its name's row and that row's
+    // second-key entry, as the node keeps them: a key of 15 bytes (the
+    // service and the table, 10; the index, 1; the token, 4) with the
+    // row's 21 bytes, and a key of 27 (the same 11; the issuer, 8; the
+    // name, 8) with the row's own key after the service and the table
+    // (the index and the token, 5 bytes) as its value: 68 bytes in all.
+    let prefix = psio::to_key(&(Wrapper::SERVICE, 10u16));
+    let key = |index: u8, rest: Vec<u8>| {
+        let mut key = prefix.clone();
+        key.extend_from_slice(&psio::to_key(&index));
+        key.extend_from_slice(&rest);
+        key
+    };
+    let row_key = key(0, psio::to_key(&from_closed));
+    let name_key = key(1, psio::to_key(&(bridge, name("closed-psi"))));
+    let row = chain.kv_get_bytes(DbId::Service, &row_key).unwrap();
+    let entry = chain.kv_get_bytes(DbId::Service, &name_key).unwrap();
+    assert_eq!(
+        (row_key.len(), row.len(), name_key.len(), entry.len()),
+        (15, 21, 27, 5)
+    );
+    assert_eq!(entry, row_key[10..]);
     Ok(())
 }
 
@@ -4394,11 +4488,34 @@ fn a_tokens_totals_are_public_and_count_what_changes_hands_and_what_changes_keep
     Ok(())
 }
 
+/// Stores a file of one chunk in the content store (the Files app,
+/// `ipfs`) as `who`, where every node has it: its handle.
+pub(crate) fn store_file(
+    chain: &Chain,
+    who: AccountNumber,
+    bytes: &[u8],
+) -> psibase::files_format::Cid {
+    use psibase::services::ipfs;
+    ipfs::Wrapper::push_from(chain, who)
+        .putChunks(
+            vec![ipfs::ChunkIn {
+                hash: psibase::files_format::sha256(bytes).into(),
+                data: bytes.to_vec(),
+            }],
+            0,
+        )
+        .get()
+        .unwrap();
+    psibase::files_format::Cid::of_chunk(bytes)
+}
+
 /// A TOKEN'S ICON IS A HANDLE INTO THE CONTENT STORE, in binary: the 36
 /// bytes of a content id, in a row of its own; the issuer sets it,
 /// replaces it and takes it away, with an event where it changed; bytes
-/// that are no content id are refused; and a query answers it as the
-/// content id's text (as text) and as its 36 bytes (as pql).
+/// that are no content id are refused; THE FILE IS IN THE STORE AND AT
+/// MOST 32 KiB WHEN IT IS SET (the store is asked, in the transaction);
+/// and a query answers it as the content id's text (as text) and as its
+/// 36 bytes (as pql).
 #[psibase::test_case(packages("Tokens"))]
 fn a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes(
     chain: psibase::Chain,
@@ -4444,7 +4561,7 @@ fn a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes(
     // THE FORM RULE IS THE CONTENT STORE'S: the service's check
     // (`tokens_core::is_content_id`) says what `Cid::from_bytes` says, for
     // every value of each of the four leading bytes.
-    let png = Cid::of_chunk(b"a png, say");
+    let png = store_file(&chain, bob, b"a png, say");
     for place in 0..4 {
         for value in 0..=255u8 {
             let mut bytes = png.to_bytes();
@@ -4473,6 +4590,24 @@ fn a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes(
     refused(b.removeIcon(token), "owner");
     refused(a.removeIcon(token), "token has no icon");
     refused(a.setIcon(999, png.to_bytes()), "token not found");
+    // THE STORE IS ASKED FOR THE FILE'S SIZE. Refused: a handle nothing
+    // is stored under (the same bytes' hash as a file of several chunks;
+    // a file nobody stored); a stored file of one byte more than an icon
+    // may be. Taken: one of exactly that many (below), whoever stored it.
+    refused(
+        a.setIcon(token, Cid::node(png.digest).to_bytes()),
+        "the icon's file is not in the file store: store it first",
+    );
+    refused(
+        a.setIcon(token, Cid::of_chunk(b"stored by nobody").to_bytes()),
+        "the icon's file is not in the file store: store it first",
+    );
+    let most = tokens_core::MAX_ICON_BYTES as usize;
+    let over = store_file(&chain, alice, &vec![7u8; most + 1]);
+    refused(
+        a.setIcon(token, over.to_bytes()),
+        "an icon's file is at most 32,768 bytes",
+    );
     assert!(icons().is_empty());
     assert!(events().is_empty());
 
@@ -4539,8 +4674,8 @@ fn a_tokens_icon_is_a_handle_the_issuer_sets_replaces_and_removes(
         .windows(cid_text.len())
         .any(|window| window == cid_text.as_bytes()));
 
-    // Another in its place: a file of several chunks has the other codec.
-    let large = Cid::node(psibase::files_format::sha256(b"a larger image"));
+    // Another in its place: the largest file an icon may be.
+    let large = store_file(&chain, alice, &vec![7u8; most]);
     a.setIcon(token, large.to_bytes()).get()?;
     assert_eq!(icons(), [(token, large.to_bytes())]);
     assert_eq!(

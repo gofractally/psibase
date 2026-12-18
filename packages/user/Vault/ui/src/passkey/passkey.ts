@@ -41,7 +41,8 @@ export {
 export class Unsupported extends Error {}
 
 // What to do with a passkey that signs but gives no secret (no PRF). The
-// page installs this; without it such a passkey is refused.
+// page installs this; without it such a passkey is refused. What it gives
+// is the passkey's password: this network's root itself (fallback.ts).
 let noPrf: ((evidence: NoPrfEvidence) => Promise<Uint8Array>) | undefined;
 export const onPasskeyWithoutSecret = (handler: typeof noPrf) => {
     noPrf = handler;
@@ -146,8 +147,14 @@ const decodeNotes = (blob: ArrayBuffer | undefined): PasskeyNotes | undefined =>
 
 export interface PrfResult {
     credentialId: Uint8Array;
-    /** W, 64 bytes: the passkey's secret (`passkeySecret`), or the password or key that is W itself. */
+    /** 64 bytes: what `secretIs` says they are. Wiped when the root is made of them (`unlockWith`). */
     secret: Uint8Array;
+    /**
+     * WHAT `secret` IS. `"passkey"`: W, a passkey's answer made 64 bytes (`passkeySecret`), of which each network
+     * has a root of its own. `"root"`: this network's root itself, which is what a secret key typed in place of a
+     * passkey is (secret-key.ts) and what a passkey's password is (fallback.ts).
+     */
+    secretIs: "passkey" | "root";
     /** The passkey's fixed user id, which the password manager knows it by. */
     userId?: Uint8Array;
     /** What the passkey carries, if it carries anything. */
@@ -196,10 +203,12 @@ export const readPasskey = async (
     const own = passkeySecret(ext.prf?.results);
     const response = credential.response as AuthenticatorAssertionResponse;
     let secret: Uint8Array;
+    let secretIs: PrfResult["secretIs"] = "passkey";
     if (own) {
         secret = own;
     } else if (noPrf) {
         secret = await noPrf({ credentialId: new Uint8Array(credential.rawId) });
+        secretIs = "root";
     } else {
         throw new Unsupported(
             "That passkey can't produce the secret this network derives your keys from.",
@@ -209,6 +218,7 @@ export const readPasskey = async (
     return {
         credentialId: new Uint8Array(credential.rawId),
         secret,
+        secretIs,
         userId: handle && handle.byteLength ? new Uint8Array(handle) : undefined,
         notes: writing ? undefined : decodeNotes(ext.largeBlob?.blob),
         notesWritten: writing ? ext.largeBlob?.written === true : undefined,
@@ -257,7 +267,7 @@ export const createPasskey = async (
     const ext = credential.getClientExtensionResults() as ExtensionResults;
     const credentialId = new Uint8Array(credential.rawId);
     const own = passkeySecret(ext.prf?.results);
-    if (own) return { credentialId, secret: own, userId };
+    if (own) return { credentialId, secret: own, secretIs: "passkey", userId };
     if (ext.prf?.enabled === false || !ext.prf) {
         if (!noPrf) {
             throw new Unsupported(
@@ -266,7 +276,7 @@ export const createPasskey = async (
         }
         try {
             const secret = await noPrf({ credentialId, made: { label: label.name } });
-            return { credentialId, secret, userId };
+            return { credentialId, secret, secretIs: "root", userId };
         } catch (e) {
             // No password was kept for this passkey, so nothing could
             // ever be opened with it. Leaving it in the password manager
@@ -370,9 +380,14 @@ export interface Unlocked {
     wipe(): void;
 }
 
-const unlockVia = async (prf: PrfResult, rootOf: typeof rootFrom): Promise<Unlocked> => {
+/**
+ * WHAT A USE OF A PASSKEY, OR A SECRET KEY TYPED IN ITS PLACE, UNLOCKS (secret-key.ts `inPlaceOfPasskey` makes `prf`
+ * of a typed key). The root is this network's root of the passkey's W, or the typed key or the password, which IS
+ * the root; everything after is one way. The 64 bytes given are wiped here.
+ */
+export const unlockWith = async (prf: PrfResult): Promise<Unlocked> => {
     const chainId = await fetchChainId();
-    const root = rootOf(chainId, prf.secret);
+    const root = prf.secretIs === "root" ? rootFromSecretKey(prf.secret) : rootFrom(chainId, prf.secret);
     prf.secret.fill(0);
     const secret = guestSecret(chainId, root);
     return {
@@ -389,13 +404,3 @@ const unlockVia = async (prf: PrfResult, rootOf: typeof rootFrom): Promise<Unloc
         },
     };
 };
-
-/** What a use of a passkey unlocks. */
-export const unlockWith = (prf: PrfResult): Promise<Unlocked> => unlockVia(prf, rootFrom);
-
-/**
- * What a secret key typed in place of a passkey unlocks (secret-key.ts `inPlaceOfPasskey` makes `prf` of it): the
- * same, by the same steps, from the root `rootFromSecretKey` gives. The bytes typed are wiped here as a passkey's
- * secret is.
- */
-export const unlockWithSecretKey = (prf: PrfResult): Promise<Unlocked> => unlockVia(prf, rootFromSecretKey);

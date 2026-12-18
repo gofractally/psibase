@@ -5,11 +5,16 @@ It shares no code with the vault's TypeScript or Rust; both are held to what it 
 
     python3 -I packages/user/Vault/vectors/make_vectors.py packages/user/Vault/vectors/derivation-v3.json
 
-makes `verifiers`, `cases` and `reductions` of that file again and keeps the rest of it
-(`about`, `prfInput`, `passkeySecretLabel`, `passkeys`) as it is. With no argument it prints
-what it makes. `passkeys` are written by the vault's TypeScript, afterwards:
+makes `about`, `verifiers`, `cases`, `secretKeys` and `reductions` of that file again and keeps
+the rest of it (`prfInput`, `passkeySecretLabel`, `purposes`, `passkeys`) as it is. With no
+argument it prints what it makes. `passkeys` are written by the vault's TypeScript, afterwards:
 
     cd packages/user/Vault/ui && VAULT_WRITE_VECTORS=1 yarn vitest run src/passkey/derivation-v3.test.ts
+
+THE ROOT. `cases` start from W, a passkey's secret of 64 bytes, whose root on a network is
+H(1, W). `secretKeys` start from a SECRET KEY as a person types it: its 64 bytes ARE the root
+of the network it is typed on, with nothing hashed and no network put to it. And the secret key
+shown for a root (`secretKey`, in both) is that root, as 128 small hex characters.
 
 An account's number goes into the keys (`account_number` below is psibase::AccountNumber):
 when the coding of account numbers changes, change that one function, run both commands, and
@@ -127,21 +132,23 @@ def key(chain, seed, verifier):
 def keys(chain, seed, verifiers):
     return {v: key(chain, seed, v) for v in verifiers}
 
-def case(name, chain, secret, account, owner_seq, active_seq):
-    assert len(secret) == 64
+def below(name, chain, start, root, account, owner_seq, active_seq):
+    """What a root makes on one network. `start`: what the root was arrived at from."""
+    assert len(root) == 64
     n = account_number(account)
     assert n != 0
-    root = H(chain, 1, secret)
     owner = H(chain, 3, root, u64(n), u64(owner_seq))
     active = H(chain, 4, owner, u64(n), u64(active_seq))
     guest = H(chain, 2, root)
     all3 = list(VERIFIER_CURVE)
     return {
         "name": name,
-        "chainId": chain.hex(), "secret": secret.hex(),
+        "chainId": chain.hex(), **start,
         "account": account, "accountNumber": str(n),
         "ownerSeq": str(owner_seq), "activeSeq": str(active_seq),
         "root": root.hex(),
+        # The secret key shown for this root: the root, written out.
+        "secretKey": root.hex(),
         "guestSeed": guest.hex(), "guest": keys(chain, guest, ["verify-k1"]),
         "ownerSeed": owner.hex(), "owner": keys(chain, owner, all3),
         "activeSeed": active.hex(), "active": keys(chain, active, all3),
@@ -150,6 +157,24 @@ def case(name, chain, secret, account, owner_seq, active_seq):
         "vaultWrapKey": H(chain, 7, root, u64(n))[:32].hex(),
         "vaultSecret": H(chain, 8, root, u64(n))[:32].hex(),
     }
+
+def case(name, chain, secret, account, owner_seq, active_seq):
+    """From W, a passkey's secret: the root is this network's H(1, W)."""
+    assert len(secret) == 64
+    return below(name, chain, {"secret": secret.hex()}, H(chain, 1, secret), account, owner_seq, active_seq)
+
+HEX = "0123456789abcdef"
+
+def secret_key_case(name, chain, typed, account, owner_seq, active_seq):
+    """From a secret key as it is typed: its 64 bytes are the root, as they are."""
+    text = typed.lstrip()
+    if text[:2].lower() == "0x": text = text[2:]
+    digits = "".join(ch for ch in text.lower() if ch in HEX)
+    assert len(digits) == 128
+    root = bytes(int(digits[i:i + 2], 16) for i in range(0, 128, 2))
+    made = below(name, chain, {"typed": typed}, root, account, owner_seq, active_seq)
+    assert made["root"] == made["secretKey"] == digits
+    return made
 
 def reductions():
     out = []
@@ -163,11 +188,23 @@ def reductions():
             out.append({"curve": curve, "what": label, "wide": v.to_bytes(w, "big").hex(), "privateKey": d.to_bytes(c["size"], "big").hex()})
     return out
 
+ABOUT = ("Suite 3 key derivation (gofractally/psibase#2554). `cases` (from W, a passkey's secret of 64 bytes: the root is "
+         "H(1, W) on the case's network), `secretKeys` (from a secret key as it is typed: its 64 bytes ARE the root of the network it "
+         "is typed on) and `reductions` are made by an independent script (python3 standard library only). `secretKey`, wherever it "
+         "is, is the secret key shown for that root: the root itself, 128 small hex characters. `passkeys` (a passkey's answer of 32 "
+         "bytes made into W, W's root on one network, and that root written as a secret key) are written by the vault's TypeScript "
+         "(packages/user/Vault/ui/src/passkey/derivation-v3.test.ts, VAULT_WRITE_VECTORS=1). The TypeScript and the Rust "
+         "implementations are both held to all of it. u64 values are decimal strings; everything else is hex.")
+
 def seq_bytes(start, n):
     return bytes((start + i) & 0xFF for i in range(n))
 
 def main():
+    one, other = bytes([0x11]) * 32, hashlib.sha256(b"another network").digest()
+    key = seq_bytes(0, 64).hex()
+    pasted = "  0x " + " ".join(key.upper()[i:i + 8] for i in range(0, 64, 8)) + "\n" + key.upper()[64:] + "\n"
     made = {
+        "about": ABOUT,
         "verifiers": {v: {"number": str(account_number(v)), "curve": c} for v, c in VERIFIER_CURVE.items()},
         "cases": [
             case("alice, first keys", bytes([0x11]) * 32, seq_bytes(0, 64), "alice", 0, 0),
@@ -176,14 +213,22 @@ def main():
             case("another network and passkey, large sequence numbers", hashlib.sha256(b"another network").digest(),
                  hashlib.sha256(b"out1").digest() + hashlib.sha256(b"out2").digest(), "carol9", 2**32 + 5, 2**64 - 1),
         ],
+        # (The bytes of the first case's W, typed as a secret key: another root, and other keys.)
+        "secretKeys": [
+            secret_key_case("a secret key typed, alice", one, key, "alice", 0, 0),
+            secret_key_case("the same secret key typed on another network: the same root, and other keys", other, key, "alice", 0, 0),
+            secret_key_case("a secret key as a person pastes it, large sequence numbers", one, pasted, "bob-2", 2**32 + 5, 2**64 - 1),
+        ],
         "reductions": reductions(),
     }
+    assert made["secretKeys"][0]["root"] == made["secretKeys"][1]["root"] == made["secretKeys"][2]["root"] == key
+    assert made["secretKeys"][0]["root"] == made["cases"][0]["secret"] and made["secretKeys"][0]["root"] != made["cases"][0]["root"]
+    assert made["secretKeys"][0]["owner"] != made["secretKeys"][1]["owner"] and made["secretKeys"][0]["owner"] != made["cases"][0]["owner"]
     # sanity on the name encoder against known shapes
     assert account_number("") == 0 and account_number("-a") == 0 and account_number("a-") == 0 and account_number("A") == 0
     if len(sys.argv) > 1:
         doc = json.load(open(sys.argv[1]))
         for name in made:
-            assert name in doc, name
             doc[name] = made[name]
         open(sys.argv[1], "w").write(json.dumps(doc, indent=2) + "\n")
     else:

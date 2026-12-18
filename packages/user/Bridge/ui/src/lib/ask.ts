@@ -8,7 +8,19 @@
 // address. In the dock the wallet's page is shown on top and the call
 // simply waits. Back here the page asks its plugin again, the same.
 
+import { MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT } from "@shared/lib/schemas/account";
+
 import { OWN_BALANCE, type PaidFrom, tagOf } from "./plugin";
+
+/**
+ * THE LONGEST LABEL A TOKEN CAN HAVE, and so the longest text that can name
+ * one, in characters (the plugin's `tokens_core::name::MAX_LABEL`): an
+ * account's name (10), a sub-account's suffix ("+255": 4), the dot, and a
+ * token's name (18): 33. Text longer than this names no token: it is
+ * refused, never cut.
+ */
+export const MAX_TOKEN_NAME_LENGTH = 18;
+export const MAX_TOKEN_LABEL_LENGTH = MAX_ACCOUNT_NAME_LENGTH + `+${MAX_SUBACCOUNT}`.length + 1 + MAX_TOKEN_NAME_LENGTH;
 
 /** The addresses such a visit arrives at: `/` (as they were given out while that was the whole bridge), Send and History. */
 const ownPath = (pathname: string) => pathname === "/" || pathname === "/send" || pathname === "/history";
@@ -40,20 +52,23 @@ export const KEPT_FOR_MS = 10 * 60 * 1000;
  * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
  * bridge"): `/?to=<name@network>&token=<number or name>&amount=<amount>`.
  * It only fills the form; nothing is sent without the person's press.
- * Null: the address carries none of it.
+ * A token's text longer than any label (`MAX_TOKEN_LABEL_LENGTH`) is NOT
+ * CUT (a label cut short can be another token's): the link then names no
+ * token. Null: the address carries none of it.
  */
 export const handedOver = (where: { pathname: string; search: string }): { to: string; token: string; amount: string } | null => {
     const asked = new URLSearchParams(where.search);
     if (!ownPath(where.pathname) || asked.has("back")) return null;
     const short = (name: string, most: number) => (asked.get(name) ?? "").trim().slice(0, most);
-    const [to, token, amount] = [short("to", 300), short("token", 32), short("amount", 40)];
+    const named = (asked.get("token") ?? "").trim();
+    const [to, token, amount] = [short("to", 300), named.length <= MAX_TOKEN_LABEL_LENGTH ? named : "", short("amount", 40)];
     return to || token || amount ? { to, token, amount } : null;
 };
 
 // ---- the draft: what the person had entered, kept across the visit ----
 
 /** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; /** The token as it was shown ("psi"), for what is said after the send. */ label: string; again?: boolean };
+export type Draft = { /** The token as it was typed or chosen: what the form is filled with again. */ token: string; /** THE TOKEN THE PERSON CONFIRMED, by its number (the plugin's reading of `token`, `Preview.token`): what is sent. */ id: number; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; /** That token's own label ("bridge.open-gold"), as it was shown to confirm and is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 const takeKey = (user: string) => `bridge:take:${user}`;
@@ -72,8 +87,9 @@ export const keepDraft = (user: string, draft: Draft, now: number = Date.now(), 
 
 /**
  * The form kept for this account, ONCE: it is removed as it is read, before
- * anything is done with it. `fresh`: it was kept within `KEPT_FOR_MS`, so
- * the send may be asked again by itself; otherwise it only fills the form.
+ * anything is done with it. `fresh`: it was kept within `KEPT_FOR_MS` and
+ * names the token that was confirmed by its number, so the send may be
+ * asked again by itself; otherwise it only fills the form.
  */
 export const takeDraft = (user: string, now: number = Date.now(), kept: Kept = window.sessionStorage): { draft: Draft; fresh: boolean } | null => {
     try {
@@ -87,7 +103,9 @@ export const takeDraft = (user: string, now: number = Date.now(), kept: Kept = w
         // (A tag that is no 64-bit number names no place: it is not read as another place with no tag.)
         const tag = tagOf(place.tag);
         const from: PaidFrom = tag === undefined ? OWN_BALANCE : { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag };
-        return { draft: { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true }, fresh: freshAt(read.at, now) };
+        // (The token confirmed: a token's number, or none. Without one nothing is sent by itself: the typed text is not read a second time as what was confirmed.)
+        const id = typeof read.id === "number" && Number.isSafeInteger(read.id) && read.id > 0 && read.id <= 0xffffffff ? read.id : 0;
+        return { draft: { token: of("token"), id, amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true }, fresh: id !== 0 && freshAt(read.at, now) };
     } catch {
         return null;
     }
