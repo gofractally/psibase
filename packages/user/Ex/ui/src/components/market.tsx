@@ -186,6 +186,7 @@ export function Details({ market, book, stamp, orders, marketMargin }: { market:
                   `reference price ${mm.clock.reference.quote} / ${mm.clock.reference.base} quote atoms per base atom; the pool does not trade beyond ${mm.params.speed_ppm} ppm either side of it`,
                   `a Margin order does not wait: its limit is the worst price of a take (place_limit with mode MARGIN), and what does not trade is returned`,
                   `stage 2 reads: market_margin, position, margin_quote, move_preview; and sends: transfer (to_margin, to_spot, withdraw_margin), deposit with target MARGIN, refresh_margin (credit)`,
+                  ...(mm.open.exit_queue ? [`exit queue: ${mm.leaving} shares wait to leave the pool, ${mm.leaving_per_day} can leave a day, a slice at each clock step, pro rata; reads exit; exit_pool joins it (its "at least" is not read), claim_exit, cancel_exit`] : []),
                   `parameters: creation margin ${mm.params.creation_margin_ppm} ppm, maintenance ${mm.params.maintenance_margin_ppm} ppm, debt limit ${mm.params.debt_limit_ppm} ppm of the pool, notice ${mm.params.notice_secs} s, exit ${mm.params.exit_rate_ppm} ppm of the shares per ${mm.params.exit_day} s; ${mm.params.all}`,
               ]
             : []),

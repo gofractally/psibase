@@ -668,7 +668,82 @@ async function perMarket(context, narrow, tag) {
     await w.until("Spot / Margin appears", async () => (await w.count("#modes button")) === 2);
     await w.press("#modes button:nth-child(2)");
     ok((await w.text("#go")) === "Transfer USD", "a Margin account just opened is not empty");
+    // the exit queue is closed here: leaving the pool is stage 1's, paid at once, and no request is drawn
+    await w.atab("pool");
+    await w.press('[data-pool="leave"]');
+    ok((await w.count("#x-r-ends")) === 0, "the exit queue is closed but the sheet says when the exit ends");
+    await w.type("#x-amt", "1");
+    await w.press("#ok");
+    await w.toast("Exited pool");
+    ok((await w.count("#exitq")) === 0, "the exit queue is closed but a request is drawn");
     await done(w, `${tag} per-market`);
+}
+
+/** 2f: margin and the exit queue open. Leaving the pool waits in the queue: asked, waiting, paid, Claim, Cancel. */
+async function exitQueue(context, narrow, tag) {
+    // (the clock stands still: time passes when the walk says so, as a busy market's would)
+    const w = await openWith(context, "tick=off&clock=still&open=margin,exit_queue", narrow);
+    const request = async () => Promise.all(["#x-state", "#x-asked", "#x-waiting", "#x-paid"].map((s) => w.text(s)));
+    await w.atab("balances");
+    await closedParts(w, ["margin", "exit_queue"], "margin and the exit queue open");
+    await w.atab("pool");
+    ok((await w.count("#exitq")) === 0, "a request to leave is drawn before one was made");
+    const shares = num((await w.text("#myshares")).split("·")[0]);
+
+    // ---- the sheet says about what and about when; the request then waits under the pool
+    await w.press('[data-pool="leave"]');
+    await w.targets("the exit sheet");
+    await w.press("#x-max");
+    ok(Number(await w.value("#x-amt")) === shares, `Max filled ${await w.value("#x-amt")} of ${shares} shares`);
+    await w.type("#x-amt", "3");
+    ok((await w.text("#x-out")).startsWith("≈ 3 BTC + "), `what is received is not said as about: ${await w.text("#x-out")}`);
+    const ends = await w.text("#x-ends");
+    ok(/^≈ 12-19 \d\d:\d\d$/.test(ends), `when the exit ends is not said: ${ends}`);
+    await w.press("#ok");
+    await w.toast("Exiting");
+    await w.until("the request is drawn", async () => (await w.count("#exitq")) === 1);
+    let [state, asked, waiting, paid] = await request();
+    ok(state === "Exiting · ends " + ends.slice(2), `the request ends ${state}, the sheet said ${ends}`);
+    ok(asked === "3 shares" && waiting === "3 shares" && paid === "—", `a request just made: ${asked}, ${waiting}, ${paid}`);
+    ok((await w.count("#x-claim")) === 0, "Claim is offered with nothing to claim");
+    ok(num((await w.text("#myshares")).split("·")[0]) === shares - 3, "the shares asked did not leave Spot");
+    await w.see("#x-cancel");
+    await w.targets("the pool with a request");
+
+    // ---- ten minutes of a busy market: a slice is paid, and waits to be claimed
+    await w.mock("exMock.elapse(600)");
+    await w.until("Claim appears", async () => (await w.count("#x-claim")) === 1);
+    [state, asked, waiting, paid] = await request();
+    ok(state.startsWith("Exiting · ends") && asked === "3 shares" && num(waiting) < 3 && num(waiting) > 2.9 && paid === "—", `after a slice: ${state}, ${asked}, ${waiting}, ${paid}`);
+    ok(/^Claim 0\.0\d+ BTC \+ [\d,.]+ USD$/.test(await w.text("#x-claim")), `Claim does not say what it pays: ${await w.text("#x-claim")}`);
+    await w.targets("the pool with something to claim");
+    await w.press("#x-claim");
+    await w.toast("Claimed");
+    await w.until("claimed", async () => (await w.count("#x-claim")) === 0 && (await w.text("#x-paid")) !== "—");
+    ok((await w.text("#x-state")).startsWith("Exiting"), "the request is said to be paid out while shares wait");
+
+    // ---- three days: nothing waits any more; it says so only now, and the last claim ends it
+    await w.mock("exMock.elapse(3 * 86400)");
+    await w.until("paid out", async () => (await w.text("#x-state")) === "Paid out");
+    ok((await w.text("#x-waiting")) === "0 shares" && (await w.count("#x-cancel")) === 0, "paid out, but shares wait or Cancel is offered");
+    await w.press("#x-claim");
+    await w.toast("Claimed");
+    await w.until("the request is gone", async () => (await w.count("#exitq")) === 0);
+
+    // ---- a second request, cancelled: the shares are back
+    await w.press('[data-pool="leave"]');
+    await w.type("#x-amt", "2");
+    await w.press("#ok");
+    await w.toast("Exiting");
+    await w.until("the second request is drawn", async () => (await w.count("#exitq")) === 1);
+    await w.press("#x-cancel");
+    await w.toast("Exit cancelled");
+    await w.until("the request is gone", async () => (await w.count("#exitq")) === 0);
+    ok(num((await w.text("#myshares")).split("·")[0]) === shares - 3, `after the cancel the person has ${await w.text("#myshares")}`);
+    await w.atab("history");
+    const said = await w.text("#acct tbody");
+    ok(said.includes("Exit cancelled") && said.includes("Exit pool"), "the history does not say the exit and its cancel");
+    await done(w, `${tag} exit queue`);
 }
 
 // --------------------------------------------------------------------- run
@@ -714,6 +789,7 @@ try {
             await run("stops", "light", (c) => stops(c, narrow, tag));
             await run("stage 2: margin", "light", (c) => margin(c, narrow, tag));
             await run("stage 2: a part per market", "dark", (c) => perMarket(c, narrow, tag));
+            await run("stage 2: the exit queue", "dark", (c) => exitQueue(c, narrow, tag));
         }
         await browser.close();
     }

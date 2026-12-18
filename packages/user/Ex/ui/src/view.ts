@@ -101,6 +101,10 @@ const WORDS: Record<string, string> = {
     "not open": "Not open yet",
     "margin cannot rest": "A Margin order does not wait",
     "not this market's token": "Not a token of this market",
+    "no exit": "Nothing is leaving the pool",
+    "nothing to claim": "Nothing to claim yet",
+    "exit queue busy": "Too many are leaving the pool. Try again later",
+    "pool is lent out": "The pool is lent out. Try again later",
 };
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";

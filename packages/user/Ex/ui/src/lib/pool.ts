@@ -146,6 +146,14 @@ export function carried(points: PoolPoint[], interval: number, until: number, mo
 /** What `shares` of the pool are, in both tokens (rounded down). */
 export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
     pool.shares > 0n ? { base: (pool.base * shares) / pool.shares, quote: (pool.quote * shares) / pool.shares } : NOTHING;
+/**
+ * When a request to leave a pool would be paid out whole (stage 2, the exit queue): all the shares that wait and these,
+ * at the shares a day that can leave as things stand. An estimate: it moves when others join or leave. Null: nothing leaves.
+ */
+export function exitEnds(now: number, shares: Quantity, leaving: Quantity, perDay: Quantity): number | null {
+    if (shares <= 0n || perDay <= 0n) return null;
+    return now + Number(((leaving + shares) * 86_400n + perDay - 1n) / perDay);
+}
 /** All that is in the pool, in one token: both sides are worth the same, so twice either. */
 export const poolSize = (pool: Pair, inBase: boolean): Quantity => 2n * (inBase ? pool.base : pool.quote);
 

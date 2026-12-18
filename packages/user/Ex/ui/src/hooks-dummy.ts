@@ -29,7 +29,7 @@ import { type TakenOf, take } from "./lib/take";
 export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring";
 export type OpenPart = keyof Open;
 /** The parts of stage 2 this simulation has: one that is not here cannot be opened (the chain's `not built`). */
-export const BUILT: OpenPart[] = ["margin"];
+export const BUILT: OpenPart[] = ["margin", "exit_queue"];
 export type DummyOptions = {
     show?: Show;
     /** The Stop order type; and, alone, every built part of stage 2 open in every market. */
@@ -52,8 +52,10 @@ export type Dummy = ExHooks & {
     asked: { history: string[] };
     /** One trade by somebody else, now. */
     tick_once(): void;
-    /** The clock is moved on by so many seconds (tests). */
+    /** The clock is moved on by so many seconds (tests). Nothing acts in that time: no clock step is made. */
     advance(seconds: number): void;
+    /** The same time passes in a busy market: somebody acts in every market at least every ten minutes, so every clock step is made (tests and the walk). */
+    elapse(seconds: number): void;
     stop(): void;
     /**
      * A market's parts are opened or closed, as the chain's switch is (tests and the walk). Kept to the order the parts
@@ -62,6 +64,8 @@ export type Dummy = ExHooks & {
     set_open(market: MarketId, parts: OpenPart[]): void;
     /** Somebody pays into the person's Margin account from outside this app: it is there, and not yet counted. */
     outside_deposit(market: MarketId, token: TokenId, amount: Quantity): void;
+    /** Somebody else asks to leave a pool with so many shares: they wait in the same queue (tests and the walk). */
+    others_exit(market: MarketId, shares: Quantity): void;
 };
 
 type Part = "MARKETS" | "BOOK" | "TRADES" | "CANDLES" | "POOL" | "RATE" | "BALANCES" | "ORDERS" | "POSITIONS" | "STOPS" | "EXITS" | "HISTORY" | "STAMP" | "SESSION" | "OPEN";
@@ -81,6 +85,8 @@ const RATE_RULE = { gain: 125_000, max_step: 50_000, floor: PARAMS.rate_floor_pp
 const UTILISATION_TARGET = PARAMS.util_target_ppm;
 const MIN_DEBT_PPM = 100n, MIN_LEND_PPM = 1_000n; // prettier-ignore
 const CLOSED: Open = { margin: false, borrow: false, lend: false, exit_queue: false };
+/** After a quiet gap the exit queue is paid for at most this many seconds of it (actions-2.md P: `exit_gap_cap`). */
+const EXIT_GAP_CAP = 600;
 
 const B = (v: number): bigint => BigInt(Math.max(0, Math.round(v)));
 const N = (v: bigint): number => Number(v);
@@ -90,6 +96,13 @@ type Lv = Level & { lendable: Quantity };
 type Ord = Omit<Order, "auto"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean };
 /** The person's Margin account in one market: what it holds and owes of the market's two tokens, and what was paid in from outside and is not counted yet. */
 type Acct = { held: Pair; owed: Pair; uncounted: Pair };
+/** The person's request to leave a pool: shares asked and still waiting, what was paid out and what waits to be claimed. */
+type ExitRow = { asked: bigint; waiting: bigint; paid: Pair; claimable: Pair };
+/**
+ * A pool's exit queue (actions-2.md rule 18, in outline: one generation, pro rata by the shares waiting). `others`: the
+ * shares everybody else has waiting. `paid_at`, `carry`: the time of the last slice and the fraction of a share it left.
+ */
+type Queue = { mine: ExitRow | null; others: bigint; paid_at: Time; carry: bigint };
 type Ent = Omit<Entry, "final">;
 type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: number };
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T. */
@@ -97,6 +110,7 @@ type M = {
     id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint;
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
     /** Fees taken since the pool's open points were last made. */ taken: Pair;
+    queue: Queue;
 }; // prettier-ignore
 
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
@@ -196,7 +210,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const markets = new Map<MarketId, M>();
     const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId): M => ({
         id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
-        taken: { base: 0n, quote: 0n },
+        taken: { base: 0n, quote: 0n }, queue: { mine: null, others: 0n, paid_at: 0, carry: 0n },
     }); // prettier-ignore
     for (const id of [1, 2, 3, 4]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
@@ -232,6 +246,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     };
     /** Which of a market's two tokens this is; null: neither. */
     const leg = (m: M, token: TokenId): "base" | "quote" | null => (token === m.base ? "base" : token === m.quote ? "quote" : null);
+    // (where a pool's exit queue is open at the start, others are leaving it already: a hundredth of its shares wait)
+    for (const m of markets.values()) if (openOf(m.id).exit_queue) Object.assign(m.queue, { others: m.T / 100n, paid_at: now() });
     // (the sample person has 8,000 USD in the Margin account of BTC/USD, where margin is open)
     if (show !== "signedout" && show !== "empty" && openOf(1).margin) acct(1).held.quote = 80_000_000n;
     let orders: Ord[] = [];
@@ -277,6 +293,73 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const poolPrice = (m: M) => (m.X > 0n ? N(m.Y) / N(m.X) / scale(m) : m.spec.price);
     /** What `shares` of a pool are: their part of the reserves and of the fee pot, rounded down. */
     const worth = (m: M, shares: bigint): Pair => (m.T > 0n ? { base: ((m.X + m.FX) * shares) / m.T, quote: ((m.Y + m.FY) * shares) / m.T } : { base: 0n, quote: 0n });
+
+    // ---- stage 2: the exit queue
+    type Slice = { at: Time; carry: bigint; n: bigint; mine: bigint; pay: Pair; got: Pair };
+    /**
+     * THE SLICE of a clock step (rule 18s), worked out and not yet applied: the queue is paid `exit_rate_ppm` of ALL the
+     * pool's shares a day for the time since the last step, and for at most ten minutes of it (a quiet gap is not made
+     * up). Pro rata to the shares waiting. Null: no step (the queue is closed or empty, or this second had its step).
+     */
+    function sliceOf(m: M): Slice | null {
+        const q = m.queue, own = q.mine?.waiting ?? 0n, w = own + q.others, at = now(); // prettier-ignore
+        if (!openOf(m.id).exit_queue || w <= 0n || at <= q.paid_at) return null;
+        const whole = BigInt(PARAMS.exit_day) * PPM;
+        const num = BigInt(PARAMS.exit_rate_ppm) * m.T * BigInt(Math.min(at - q.paid_at, EXIT_GAP_CAP)) + q.carry;
+        let n = num / whole, carry = num % whole; // prettier-ignore
+        if (n >= w) [n, carry] = [w, 0n];
+        // (the pool keeps a share: the queue does not empty it)
+        if (n >= m.T) n = m.T - 1n;
+        const pay = n > 0n ? worth(m, n) : { base: 0n, quote: 0n };
+        const mine = n > 0n ? (n * own) / w : 0n;
+        return { at, carry, n, mine, pay, got: n > 0n ? { base: (pay.base * mine) / n, quote: (pay.quote * mine) / n } : { base: 0n, quote: 0n } };
+    }
+    /** The slice is applied: figures only. Both reserves fall by the same part, so the pool's price does not move; what was paid waits to be claimed. */
+    function slice(m: M, s: Slice | null = sliceOf(m)): boolean {
+        if (!s) return false;
+        const q = m.queue;
+        Object.assign(q, { paid_at: s.at, carry: s.carry });
+        if (s.n <= 0n) return false;
+        const fx = (m.FX * s.n) / m.T, fy = (m.FY * s.n) / m.T; // prettier-ignore
+        m.X -= s.pay.base - fx;
+        m.Y -= s.pay.quote - fy;
+        m.FX -= fx;
+        m.FY -= fy;
+        m.T -= s.n;
+        if (q.mine) {
+            q.mine.waiting -= s.mine;
+            q.mine.claimable = { base: q.mine.claimable.base + s.got.base, quote: q.mine.claimable.quote + s.got.quote };
+        }
+        q.others -= s.n - s.mine;
+        return true;
+    }
+    /** A clock step of every market. (The service steps the market an action names; here an applied action steps them all.) */
+    const clockAll = (): boolean => [...markets.values()].map((m) => slice(m)).some(Boolean);
+    const SLICED: Part[] = ["MARKETS", "POOL", "BALANCES", "EXITS"];
+    /** Shares join a market's queue: an empty queue starts its clock then. */
+    function joinQueue(m: M): Queue {
+        slice(m);
+        const q = m.queue;
+        if ((q.mine?.waiting ?? 0n) + q.others <= 0n) Object.assign(q, { paid_at: now(), carry: 0n });
+        return q;
+    }
+    /** What waits to be claimed is paid to Spot; a request of which nothing waits any more is gone. */
+    function payExit(m: M, row: ExitRow) {
+        const c = row.claimable;
+        add(spot, m.base, c.base);
+        add(spot, m.quote, c.quote);
+        row.paid = { base: row.paid.base + c.base, quote: row.paid.quote + c.quote };
+        row.claimable = { base: 0n, quote: 0n };
+        if (c.base > 0n || c.quote > 0n) log("EXIT", { market: m.id, token: m.share, amount: 0n, incoming: true, base: c.base, quote: c.quote });
+        if (row.waiting <= 0n) m.queue.mine = null;
+    }
+    function exitOf(m: M): Exit | null {
+        const q = m.queue, row = q.mine; // prettier-ignore
+        if (!row || !openOf(m.id).exit_queue) return null;
+        // an estimate: the whole queue as it stands, at the rate as it stands
+        const rate = BigInt(PARAMS.exit_rate_ppm) * m.T, secs = rate > 0n ? ((row.waiting + q.others) * BigInt(PARAMS.exit_day) * PPM + rate - 1n) / rate : 0n; // prettier-ignore
+        return { market: m.id, asked: row.asked, waiting: row.waiting, paid: { ...row.paid }, claimable: { ...row.claimable }, done_by: row.waiting > 0n ? q.paid_at + N(secs) : null };
+    }
 
     // ------------------------------------------------- history (entries)
     /** ONE LINE AN ACTION (list 16). A trade's line carries the deal's average price; an order's own price is a detail of it. */
@@ -454,7 +537,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             later(wait, () => {
                 const refused = user ? apply() || null : "not signed in";
                 if (!refused) block++;
-                changed(...parts, "STAMP", "HISTORY", ...(refused ? [] : again()));
+                // (stage 2: an applied action is a clock step, and the exit queue is paid its slice)
+                const sliced = !refused && clockAll();
+                changed(...parts, "STAMP", "HISTORY", ...(sliced ? SLICED : []), ...(refused ? [] : again()));
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
                 done(refused ? { state: "REFUSED", id: null, refused, ask: null } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ask: null });
@@ -700,8 +785,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const t = take({ base: m.X, quote: m.Y }, side === "BUY" ? m.asks : m.bids, side, want, ratioOf(P * (side === "BUY" ? 1.0015 : 0.9985), m), MAX_LEVELS, m.fee);
         if (t.base <= 0n) return;
         applyTake(m, side, t);
+        slice(m);
         block++;
-        others(...ALL, "HISTORY", "STAMP");
+        others(...ALL, "HISTORY", "STAMP", "EXITS");
         checkStops();
     }
     let ticking: ReturnType<typeof setInterval> | null = null;
@@ -714,11 +800,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // in the order the person got them (the mock's order): what is at the exchange first
         // stage 2: what the Margin accounts of every market hold and owe of the token
         const inMargin = (id: TokenId, what: "held" | "owed") => [...accts].reduce((s, [mk, a]) => { const k = leg(M_(mk), id); return s + (k && openOf(mk).margin ? a[what][k] : 0n); }, 0n); // prettier-ignore
+        // and what pool exits have paid and the person has not claimed
+        const toClaim = (id: TokenId) => [...markets.values()].reduce((s, m) => { const k = leg(m, id), x = k && exitOf(m); return s + (k && x ? x.claimable[k] : 0n); }, 0n); // prettier-ignore
         const order = [...spot.keys(), ...wallet.keys()];
         const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || inMargin(id, "held") > 0n || get(wallet, id) > 0n || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
         return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({
             token: tok(id), wallet: get(wallet, id), spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id),
-            margin: inMargin(id, "held"), borrowed: inMargin(id, "owed"), interest: 0n, exit_claimable: 0n,
+            margin: inMargin(id, "held"), borrowed: inMargin(id, "owed"), interest: 0n, exit_claimable: toClaim(id),
         })); // prettier-ignore
     };
     const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK" });
@@ -740,7 +828,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             id, open: { ...o }, params: { ...PARAMS, all: `min_debt_ppm ${MIN_DEBT_PPM}, min_lend_ppm ${MIN_LEND_PPM}` }, debt: [debt(m.base, m.X), debt(m.quote, m.Y)],
             // the pool does not trade further than `speed_ppm` either side of the reference price
             clock: { reference: { quote: m.Y, base: m.X }, band_low: o.margin ? { quote: m.Y * (PPM - speed), base: m.X * PPM } : null, band_high: o.margin ? { quote: m.Y * (PPM + speed), base: m.X * PPM } : null, time: t },
-            leaving: 0n, leaving_per_day: (m.T * BigInt(PARAMS.exit_rate_ppm)) / PPM,
+            leaving: o.exit_queue ? (m.queue.mine?.waiting ?? 0n) + m.queue.others : 0n, leaving_per_day: (m.T * BigInt(PARAMS.exit_rate_ppm)) / PPM,
         }; // prettier-ignore
     }
 
@@ -761,6 +849,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         tick_once,
         advance(seconds) {
             skew += seconds;
+        },
+        elapse(seconds) {
+            let any = false;
+            for (let left = seconds; left > 0; left -= EXIT_GAP_CAP) {
+                skew += Math.min(left, EXIT_GAP_CAP);
+                any = clockAll() || any;
+            }
+            if (!any) return;
+            block++;
+            others(...SLICED, "STAMP");
         },
         stop() {
             if (ticking) clearInterval(ticking);
@@ -904,6 +1002,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const m = markets.get(market);
             if (!m) return "no market";
             if (shares <= 0n || get(spot, m.share) < shares) return "insufficient shares";
+            // stage 2: once the exit queue is open the shares join it and are paid over time (rule 18); "at least" is not read
+            if (openOf(market).exit_queue) {
+                const q = joinQueue(m);
+                q.mine ??= { asked: 0n, waiting: 0n, paid: { base: 0n, quote: 0n }, claimable: { base: 0n, quote: 0n } };
+                q.mine.asked += shares;
+                q.mine.waiting += shares;
+                add(spot, m.share, -shares);
+                log("EXIT", { market, token: m.share, amount: shares, incoming: false });
+                return;
+            }
             const w = worth(m, shares);
             if (m.T - shares <= 0n) return "pool too small";
             if (w.base < atLeastBase || w.quote < atLeastQuote) return "too little";
@@ -952,7 +1060,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             acct(market).uncounted[k] += amount;
             others("POSITIONS");
         },
-        market_margin: (id) => open<MarketMargin | null>(["OPEN", "MARKETS", "POOL", "RATE"], () => marginOf(id)),
+        others_exit(market, shares) {
+            const m = markets.get(market);
+            if (!m || shares <= 0n || !openOf(market).exit_queue) return;
+            joinQueue(m).others += shares;
+            others("EXITS", "MARKETS", "POOL");
+        },
+        market_margin: (id) => open<MarketMargin | null>(["OPEN", "MARKETS", "POOL", "RATE", "EXITS"], () => marginOf(id)),
         position: (market) => open<Position | null>(["OPEN", "POSITIONS", "BALANCES", "POOL", "SESSION"], () => positionOf(market)),
         positions: open<Position[]>(["OPEN", "POSITIONS", "BALANCES", "POOL", "SESSION"], () => [...accts.keys()].map(positionOf).filter((p): p is Position => !!p && p.borrowed_value > 0n).slice(0, 100)),
         margin_quote: (order, atLeast) => open<MarginQuote>(["OPEN", "POOL", "BOOK", "BALANCES", "POSITIONS"], () => marginPlan(order, atLeast)),
@@ -972,11 +1086,38 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             marginGets(m, m.quote, a.uncounted.quote);
             a.uncounted = { base: 0n, quote: 0n };
         }, ...MOVED), // prettier-ignore
+        // ---- the exit queue (rule 18): a request waits and is paid over time; what was paid is claimed
+        exit: (market) => open<Exit | null>(["EXITS", "OPEN", "SESSION"], () => { const m = markets.get(market); return m ? exitOf(m) : null; }), // prettier-ignore
+        exits: open<Exit[]>(["EXITS", "OPEN", "SESSION"], () => [...markets.values()].map(exitOf).filter((x): x is Exit => !!x)),
+        claim_exit: (market) => send(delay, () => {
+            const m = markets.get(market);
+            if (!m) return "no market";
+            if (!openOf(market).exit_queue) return "not open";
+            const row = m.queue.mine;
+            if (!row) return "no exit";
+            // (the clock step comes first: what this very action's slice pays is claimed with it)
+            const s = sliceOf(m);
+            if (row.claimable.base + row.claimable.quote + (s ? s.got.base + s.got.quote : 0n) <= 0n) return "nothing to claim";
+            slice(m, s);
+            payExit(m, row);
+        }, ...SLICED), // prettier-ignore
+        cancel_exit: (market) => send(delay, () => {
+            const m = markets.get(market);
+            if (!m) return "no market";
+            if (!openOf(market).exit_queue) return "not open";
+            const row = m.queue.mine;
+            if (!row) return "no exit";
+            slice(m);
+            // what was paid is the person's; the shares still waiting go back to Spot
+            const back = row.waiting;
+            row.waiting = 0n;
+            payExit(m, row);
+            add(spot, m.share, back);
+            if (back > 0n) log("EXIT", { market, token: m.share, amount: back, incoming: true });
+        }, ...SLICED), // prettier-ignore
         // ---- parts not built here yet: they are closed, and answer as closed parts do
         depth: () => open<Depth>([], () => ({ bids: [], asks: [], threshold_bid: null, threshold_ask: null, mine: [] })),
         lending: () => open<LendOrder[]>([], () => []),
-        exit: () => open<Exit | null>([], () => null),
-        exits: open<Exit[]>([], () => []),
         pay_back_quote: () => open<PayBackQuote>([], () => ({ base: 0n, quote: 0n, fee: 0n, avg: null, repay: 0n, ratio_after_ppm: null, line_after: null, refused: "borrowing not open" })),
         lend_preview: () => open<LendPreview>([], () => ({ earning: false, threshold: null, free: true, notice_ends: null, refused: "lending not open" })),
         pay_back: () => refusedAs("borrowing not open"),
@@ -984,8 +1125,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         move_lending_order: () => refusedAs("lending not open"),
         give_notice: () => refusedAs("lending not open"),
         set_notice_plan: () => refusedAs("lending not open"),
-        claim_exit: () => refusedAs("not open"),
-        cancel_exit: () => refusedAs("not open"),
     };
     return hooks;
 }

@@ -59,10 +59,11 @@ part is open in the market shown (`market_margin(id).open`); a closed part
 draws nothing. The live adapter (`hooks-live.ts`) answers every part closed
 until the plugin has stage 2. The dummy builds the parts in the landing
 order, and one it has not built cannot be opened (`BUILT` in
-`hooks-dummy.ts`: margin so far). The mock page takes
+`hooks-dummy.ts`: margin and the exit queue so far). The mock page takes
 `?open=margin,exit_queue,borrow,lend` (every market) and
 `?open.<market id>=...` (one market), and `exMock.set_open(market, parts)`
-while it runs.
+while it runs; with `?clock=still` time passes only when a walk says so
+(`exMock.elapse(seconds)`: a busy market, a clock step every ten minutes).
 
 The join holds the mock to the real services: every query text the plugin
 sends and every event's bytes are equal on both along a seeded stream. The

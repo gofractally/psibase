@@ -60,6 +60,7 @@ export function App() {
     const marketMargin = useLive(`mm:${id}`, id !== null ? () => hooks.market_margin(id) : null) ?? null;
     const open = marketMargin?.open ?? CLOSED;
     const position = useLive(`position:${user}:${id}`, user && id !== null && open.margin ? () => hooks.position(id) : null) ?? null;
+    const exit = useLive(`exit:${user}:${id}`, user && id !== null && open.exit_queue ? () => hooks.exit(id) : null) ?? null;
     const mode: Mode = open.margin ? modeChosen : "SPOT";
 
     // Dark, light or the device's: the person's setting.
@@ -172,13 +173,13 @@ export function App() {
                     onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                 />
                 <Account
-                    market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode}
+                    market={market} orders={orders} stops={stops} balances={balances} open={open} position={position} mode={mode} exit={exit}
                     pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages}
                 />
                 <Details market={market} book={book} stamp={stamp} orders={orders} marketMargin={marketMargin} />
             </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} open={open} orders={orders} />
+            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} open={open} marketMargin={marketMargin} orders={orders} />
             {toast && (
                 <div id="toast" role="status" key={toast.n}>
                     {toast.text}

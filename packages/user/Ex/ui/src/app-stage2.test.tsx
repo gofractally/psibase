@@ -14,11 +14,13 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 let root: Root | null = null;
 let doc: Document;
 let hooks: Dummy;
-async function page(query: string) {
+/** `before`: what a test sets up on the hooks before the page is drawn (a spy on a query the page opens at once). */
+async function page(query: string, before?: (hooks: Dummy) => void) {
     (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
     vi.resetModules();
     const { App } = await import("./app");
     hooks = (await import("#hooks")).hooks as Dummy;
+    before?.(hooks);
     document.body.innerHTML = '<div id="root"></div>';
     root = createRoot(document.getElementById("root")!);
     await act(async () => root!.render(<App />));
@@ -226,5 +228,88 @@ describe("stage 2, margin open: the sheets", () => {
         expect([$("#uncounted")?.textContent, cells(USD)[2]]).toEqual(["Margin +500 USD", "8,000"]);
         await press("#refreshmargin", 400);
         expect([refresh.mock.calls, $("#refreshmargin"), cells(USD)[2]]).toEqual([[[1]], null, "8,500"]);
+    });
+});
+
+describe("stage 2f: leaving the pool through its queue", () => {
+    /** The page of BTC/USD with the clock still and nobody else in the queue; the person asks to leave with 3 of 12 shares. */
+    const asked = async () => {
+        await page("clock=still");
+        await act(async () => hooks.set_open(1, ["exit_queue"]));
+        await tab("pool");
+        await press('[data-pool="leave"]');
+        await type("#x-amt", "3");
+        await submit();
+    };
+    const request = () => ["#x-state", "#x-asked", "#x-waiting", "#x-paid"].map((s) => $(s)?.textContent);
+    it("closed: the page does not ask for a request and draws none; Exit pool is stage 1's, paid at once, with its 'at least'", async () => {
+        // (hooks that would answer a request all the same: the page must not ask them)
+        const waiting = { market: 1, asked: 300_000_000n, waiting: 300_000_000n, paid: { base: 0n, quote: 0n }, claimable: { base: 1n, quote: 1n }, done_by: null };
+        let asked = 0;
+        await page("open=margin", (h) => void vi.spyOn(h, "exit").mockImplementation(() => (handler) => (asked++, handler(waiting), () => {})));
+        const sent = vi.spyOn(hooks, "exit_pool");
+        await tab("pool");
+        await press('[data-pool="leave"]');
+        await type("#x-amt", "3");
+        expect([$("#x-out")?.textContent, $("#x-r-ends")]).toEqual(["3 BTC + 192,000 USD", null]);
+        await submit();
+        expect(sent.mock.calls).toEqual([[1, 300_000_000n, 298_500_000n, 1_910_400_000n]]);
+        expect([$("#toast")?.textContent, $("#exitq"), asked]).toEqual(["Exited pool", null, 0]);
+    });
+    it("open: Exit pool says about what and about when, and sends the shares with no 'at least'; the request is drawn under the pool, waiting, nothing paid, nothing to claim", async () => {
+        await page("clock=still&open=exit_queue");
+        const sent = vi.spyOn(hooks, "exit_pool");
+        await tab("pool");
+        expect($("#exitq")).toBeNull();
+        await press('[data-pool="leave"]');
+        await type("#x-amt", "3");
+        // others have 0.42 shares waiting and 2.1 shares a day can leave: 3.42 shares take 39 h 5 min from 12-17 14:30
+        expect([$("#x-out")?.textContent, $("#x-ends")?.textContent]).toEqual(["≈ 3 BTC + 192,000 USD", "≈ 12-19 05:35"]);
+        await submit();
+        expect(sent.mock.calls).toEqual([[1, 300_000_000n, 0n, 0n]]);
+        expect($("#toast")?.textContent).toBe("Exiting");
+        expect(request()).toEqual(["Exiting · ends 12-19 05:35", "3 shares", "3 shares", "—"]);
+        expect([$("#x-claim"), $("#x-cancel")?.textContent, $("#myshares")?.textContent]).toEqual([null, "Cancel", "9 · 21.43%"]);
+    });
+    it("a slice arrives by itself: Waiting falls and Claim says what it pays; 'Paid out' is not said while a share waits; Claim sends the claim, and Paid is what reached Spot", async () => {
+        await asked();
+        const claimed = vi.spyOn(hooks, "claim_exit");
+        // ten minutes at 5% of 42 shares a day: 0.01458333 shares, each 1 BTC and 64,000 USD
+        await act(async () => hooks.elapse(600));
+        expect(request()).toEqual([expect.stringMatching(/^Exiting · ends 12-19 \d\d:\d\d$/), "3 shares", "2.9854 shares", "—"]);
+        expect([$("#x-claim")?.textContent, $("#x-cancel")?.textContent]).toEqual(["Claim 0.014583 BTC + 933.33 USD", "Cancel"]);
+        await press("#x-claim", 400);
+        expect(claimed.mock.calls).toEqual([[1]]);
+        expect($("#toast")?.textContent).toBe("Claimed");
+        expect(request()).toEqual([expect.stringMatching(/^Exiting · ends/), "3 shares", "2.9854 shares", "0.014583 BTC933.33 USD"]);
+        expect($("#x-claim")).toBeNull();
+        // days later nothing waits: only now it says so, there is nothing to cancel, and after the last claim the request is gone
+        await act(async () => hooks.elapse(3 * 86_400));
+        expect([$("#x-state")?.textContent, $("#x-waiting")?.textContent, $("#x-cancel")]).toEqual(["Paid out", "0 shares", null]);
+        expect($("#x-claim")?.textContent).toMatch(/^Claim 2\.98\d+ BTC \+ 191,0\d\d(\.\d+)? USD$/);
+        await press("#x-claim", 400);
+        expect($("#exitq")).toBeNull();
+    });
+    it("Cancel sends the cancel: the shares still waiting are the person's again and the request is gone; the history says each step", async () => {
+        await asked();
+        const cancelled = vi.spyOn(hooks, "cancel_exit");
+        await act(async () => hooks.elapse(600));
+        await press("#x-cancel", 400);
+        expect(cancelled.mock.calls).toEqual([[1]]);
+        expect([$("#toast")?.textContent, $("#exitq"), $("#myshares")?.textContent]).toEqual(["Exit cancelled", null, expect.stringMatching(/^11\.9854 · /)]);
+        await tab("history");
+        const lines = all("#acct tbody tr").slice(0, 3).map((r) => [r.children[1].textContent, r.children[3].textContent]);
+        expect(lines).toEqual([["Exit cancelled", "2.985417 shares"], ["Exit pool", "0.014583 BTC + 933.33 USD"], ["Exit pool", "3 shares"]]);
+    });
+    it("a refusal of Claim or of Cancel is said in a person's words, and the request stays as it is", async () => {
+        await asked();
+        await act(async () => hooks.elapse(600));
+        const no = (refused: string) => Promise.resolve({ state: "REFUSED" as const, id: null, refused, ask: null });
+        vi.spyOn(hooks, "claim_exit").mockReturnValueOnce(no("pool is lent out"));
+        await press("#x-claim", 50);
+        expect([$("#toast")?.textContent, $("#x-claim")?.textContent]).toEqual(["The pool is lent out. Try again later", "Claim 0.014583 BTC + 933.33 USD"]);
+        vi.spyOn(hooks, "cancel_exit").mockReturnValueOnce(no("no exit"));
+        await press("#x-cancel", 50);
+        expect([$("#toast")?.textContent, $("#x-waiting")?.textContent]).toEqual(["Nothing is leaving the pool", "2.9854 shares"]);
     });
 });

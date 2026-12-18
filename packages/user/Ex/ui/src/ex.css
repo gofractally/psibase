@@ -183,6 +183,10 @@ td.act .mini{padding:0 7px}
 .pool{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:14px 12px}
 .pool .stat b{font-size:15px}
 .pool .acts{grid-column:1/-1;display:flex;gap:8px}
+/* stage 2: a request to leave the pool, under the pool's own figures */
+.pool.exitq{grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line2)}
+.pool.exitq .state{grid-column:1/-1} .pool.exitq .acts:empty{display:none}
+.pool.exitq .stat b .l{display:block}
 
 /* details */
 #details{grid-area:details;font-size:12px;color:var(--ink2)}

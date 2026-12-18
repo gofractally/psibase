@@ -7,6 +7,7 @@
 //   ?open.2=margin                                the parts open in market 2, in place of `open`
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off                                     the market stands still
+//   ?clock=still                                  the clock stands still too: time passes only when a test moves it
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme } from "./hooks";
 import { type OpenPart, type Show, makeDummy } from "./hooks-dummy";
@@ -29,6 +30,7 @@ export const hooks = makeDummy({
     // ?state=needs-user: the wallet must ask before a token's first deposit
     needsUser: query.get("state") === "needs-user",
     tick: query.get("tick") === "off" ? 0 : 3000,
+    frozen: query.get("clock") === "still",
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

@@ -2,7 +2,7 @@
 // accounts where margin is open), history, and their part of the pool.
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, Market, Mode, Open, Order, OrderId, Position, Seq, Stop } from "../hooks";
+import type { Balance, Entry, Exit, Market, Mode, Open, Order, OrderId, Pair, Position, Seq, Stop } from "../hooks";
 import type { HistoryPages } from "../lib/history";
 import { amount, shortStamp, stamp, trim, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
@@ -27,6 +27,8 @@ export function Account(props: {
     market: Market; orders: Order[]; stops: Stop[]; balances: Balance[];
     /** The parts of stage 2 open in the market shown, the person's Margin account in it, and which of Spot and Margin the form shows. */
     open: Open; position: Position | null; mode: Mode;
+    /** The person's request to leave the pool of the market shown. Null where its exit queue is closed: the page does not ask then. */
+    exit: Exit | null;
     pending: Pending[]; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
 }) {
@@ -311,7 +313,9 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
                                 amt = `${px.base(e.base, 6)} ${b}`;
                                 if (e.fee) fee = sell ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`;
                             } else if (e.what === "ENTER" || e.what === "EXIT") {
-                                amt = [e.base ? `${px.base(e.base, 6)} ${b}` : "", e.quote ? `${px.quote(e.quote, 2)} ${q}` : ""].filter(Boolean).join(" + ") || own;
+                                // (stage 2, the exit queue: a line of shares alone is a request to leave, or the shares that came back when it was cancelled)
+                                amt = [e.base ? `${px.base(e.base, 6)} ${b}` : "", e.quote ? `${px.quote(e.quote, 2)} ${q}` : ""].filter(Boolean).join(" + ") || (e.token === m.share_token ? `${amount(e.amount, m.base.precision, 6)} shares` : own);
+                                if (e.what === "EXIT" && e.incoming && !e.base && !e.quote) what = "Exit cancelled";
                             }
                             // THE PERSON'S PRICE is the average of the match, by the one text function. An order's own
                             // price is a detail of the line, never its price; the tape's price is not the person's.
@@ -337,7 +341,33 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
 }
 
 // ------------------------------------------------------------------- pool
-function PoolTab(props: { market: Market; balances: Balance[]; punit: number; setPunit: (u: number) => void }) {
+/**
+ * STAGE 2, THE EXIT QUEUE: the person's request to leave the pool. Shares asked and still waiting, what was paid out,
+ * what waits to be claimed. It says "Paid out" only when no share waits any more.
+ */
+function ExitQueue({ market: m, exit: x }: { market: Market; exit: Exit }) {
+    const page = usePage(), { hooks } = page, px = prices(m); // prettier-ignore
+    const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
+    const shares = (v: bigint) => `${amount(v, m.base.precision, 4)} shares`;
+    const both = (p: Pair) => [p.base > 0n ? `${px.base(p.base, 6)} ${b}` : "", p.quote > 0n ? `${px.quote(p.quote, 2)} ${q}` : ""].filter(Boolean);
+    const waits = x.waiting > 0n, paid = both(x.paid), claim = both(x.claimable); // prettier-ignore
+    return (
+        <div className="pool exitq" id="exitq">
+            <div className="state">
+                <span className={"tag " + (waits ? "wait" : "b")} id="x-state">{waits ? "Exiting" + (x.done_by !== null ? " · ends " + shortStamp(x.done_by) : "") : "Paid out"}</span>
+            </div>
+            <div className="stat"><small>Asked</small><b id="x-asked">{shares(x.asked)}</b></div>
+            <div className="stat"><small>Waiting</small><b id="x-waiting">{shares(x.waiting)}</b></div>
+            <div className="stat"><small>Paid</small><b id="x-paid">{paid.length ? paid.map((t) => <span key={t} className="l">{t}</span>) : "—"}</b></div>
+            <div className="acts">
+                {claim.length > 0 && <button className="ghost" id="x-claim" onClick={() => void page.act(hooks.claim_exit(m.id), "Claimed")}>Claim {claim.join(" + ")}</button>}
+                {waits && <button className="ghost" id="x-cancel" onClick={() => void page.act(hooks.cancel_exit(m.id), "Exit cancelled")}>Cancel</button>}
+            </div>
+        </div>
+    ); // prettier-ignore
+}
+
+function PoolTab(props: { market: Market; balances: Balance[]; exit: Exit | null; punit: number; setPunit: (u: number) => void }) {
     const page = usePage(), { hooks } = page, m = props.market, px = prices(m); // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
     const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets), inBase = !!props.punit, unit = inBase ? b : q; // prettier-ignore
@@ -375,6 +405,7 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
                         : <button className="ghost" data-pool="market" onClick={() => page.open({ kind: "new", shares: { token: m.share_token, of: m.id } })}>Create a market for these shares</button>)}
                 </div>
             </div>
+            {props.exit && <ExitQueue market={m} exit={props.exit} />}
         </>
     ); // prettier-ignore
 }

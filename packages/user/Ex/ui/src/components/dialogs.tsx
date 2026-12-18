@@ -4,15 +4,16 @@
 // market shown, and Transfer moves between the two, where margin is open.)
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import type { Balance, Market, Open, Order, Pocket, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
-import { amount as show, clean, fieldText, parseAmount, pct, stamp } from "../lib/num";
-import { sharesWorth } from "../lib/pool";
+import type { Balance, Market, MarketMargin, Open, Order, Pocket, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
+import { amount as show, clean, fieldText, parseAmount, pct, shortStamp, stamp } from "../lib/num";
+import { exitEnds, sharesWorth } from "../lib/pool";
 import { fit } from "../lib/price";
 import { useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, pairName, prices, tokenLabel, usePage, words } from "../view";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 
-type Common = { close: () => void; market: Market; balances: Balance[]; open: Open; orders: Order[] };
+/** `open`, `marketMargin`: the parts of stage 2 open in the market shown, and that market's stage 2 side. */
+type Common = { close: () => void; market: Market; balances: Balance[]; open: Open; marketMargin: MarketMargin | null; orders: Order[] };
 
 export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     if (!sheet) return null;
@@ -189,7 +190,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
 }
 
 // --------------------------------------------------------------- exit pool
-function ExitPool({ id, close, balances }: Common & { id: number }) {
+function ExitPool({ id, close, balances, market, open, marketMargin }: Common & { id: number }) {
     const page = usePage(), { hooks, settings } = page, m = page.markets.find((x) => x.id === id); // prettier-ignore
     const [text, setText] = useState("");
     if (!m) return null;
@@ -198,17 +199,23 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
     // its part of the reserves, and of the fees kept beside them
     const w = sharesWorth(m.pool, shares), pot = sharesWorth({ base: m.pool.fee_base, quote: m.pool.fee_quote, shares: m.pool.shares }, shares); // prettier-ignore
     const out = { base: w.base + pot.base, quote: w.quote + pot.quote };
+    // STAGE 2: where the exit queue is open the shares wait in it and are paid over time, at the pool's figures then:
+    // what is received is about this, there is no "at least", and when it ends is an estimate from the queue as it stands.
+    const queued = open.exit_queue && id === market.id;
+    const ends = queued && marketMargin ? exitEnds(hooks.now(), shares, marketMargin.leaving, marketMargin.leaving_per_day) : null;
     const send = () => {
         if (!shares) return "Enter an amount";
         if (shares > mine) return "More than your shares";
+        if (queued) return hooks.exit_pool(id, shares, 0n, 0n);
         return hooks.exit_pool(id, shares, least(out.base, settings.tolerance), least(out.quote, settings.tolerance));
     };
     return (
-        <Frame title="Exit pool" ok="Exit" done="Exited pool" close={close} send={send}>
+        <Frame title="Exit pool" ok="Exit" done={queued ? "Exiting" : "Exited pool"} close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
-                <div><span>You receive</span><b id="x-out">{shares > 0n ? `${px.base(out.base, 6)} ${b} + ${px.quote(out.quote, 2)} ${q}` : "—"}</b></div>
+                <div><span>You receive</span><b id="x-out">{shares > 0n ? `${queued ? "≈ " : ""}${px.base(out.base, 6)} ${b} + ${px.quote(out.quote, 2)} ${q}` : "—"}</b></div>
+                {queued && <div id="x-r-ends"><span>Ends</span><b id="x-ends">{ends !== null ? "≈ " + shortStamp(ends) : "—"}</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore

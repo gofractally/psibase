@@ -2,11 +2,21 @@
 import { describe, expect, it } from "vitest";
 
 import type { Level, Pool, PoolPoint } from "../hooks";
-import { carried, depthPoints, enter, isqrt, largest, poolBaseTo, poolEntry, sharesWorth } from "./pool";
+import { carried, depthPoints, enter, exitEnds, isqrt, largest, poolBaseTo, poolEntry, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
 const pool: Pool = { base: 1_000_000_000n, quote: 2_000_000_000n, fee_base: 0n, fee_quote: 0n, shares: 1_000_000_000n };
+
+describe("when a request to leave the pool ends (stage 2, the exit queue)", () => {
+    it("is the whole queue with these shares, at the shares a day that can leave, rounded up to the second", () => {
+        // 3 shares alone at 2.1 shares a day: 123,428.6 s; behind 6 shares of others: three times that
+        expect(exitEnds(1_000, 300_000_000n, 0n, 210_000_000n)).toBe(1_000 + 123_429);
+        expect(exitEnds(1_000, 300_000_000n, 600_000_000n, 210_000_000n)).toBe(1_000 + 370_286);
+        // nothing asked, or nothing can leave: no time
+        expect([exitEnds(1_000, 0n, 600_000_000n, 210_000_000n), exitEnds(1_000, 300_000_000n, 0n, 0n)]).toEqual([null, null]);
+    });
+});
 
 describe("the whole-number square root", () => {
     it("is rounded down, also for numbers past 2^128", () => {
