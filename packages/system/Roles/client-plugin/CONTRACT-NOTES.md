@@ -6,7 +6,7 @@ The roles registry's client plugin (`roles`, this crate) answers two ways.
 |---|---|---|
 | `live(query)` | the signed-in person's own roles, answered now and again whenever the registry says a row of theirs changed | the Roles app's own view |
 | `refresh()` | reads the registry again now and answers the open live queries again | the Roles app's own view |
-| `roles_of(who)` | one read: the roles of `who` (the person, or a role they hold). Unchanged. | whoever the broker lets call |
+| `roles_of(who)` | one read: the roles of `who` (the person, or a role they hold), without a service's own sub-accounts | whoever the broker lets call |
 
 "The Roles app's own view": the request began in a view of `roles` and its
 sender is a view (`host::origin() == host::service()` and
@@ -80,13 +80,15 @@ is asked only by these, and never because time passed:
 1. THE FIRST QUERY. While a live query is open there is one subscription
    to the registry, and its query is `rolesOf` of the signed-in account:
    the subscription's own answer is the first read. No read beside it.
-2. AN EVENT, `RolesUi::Set` or `RolesUi::Removed` (declared in
-   `roles-core`), emitted by `roles` and naming the signed-in account as
-   its `user`: one `read_at(rolesOf, the event's block)`. Several such
-   events in one block are one read. The plugin has no chain crate in it
-   (it is built for wasm32-unknown-unknown), so it reads an event by
-   records of its own, `src/events.rs`; `tests/shape.rs` holds them, each
-   event's number and its bytes to the declaration.
+2. AN EVENT, `RolesUi::Set` or `RolesUi::Removed`, emitted by `roles` and
+   naming the signed-in account as its `user`: one
+   `read_at(rolesOf, the event's block)`. Several such events in one block
+   are one read. There is ONE declaration of the events, `roles-core`
+   (packages/system/Roles/core): the service emits by it and the plugin
+   decodes a subscriber's body by it (`picture::event`). `tests/shape.rs`
+   holds each event's number and bytes to what the service wrote before
+   that crate was made, and the plugin's reading to the same case and
+   fields.
 3. `refresh()`: one read, now. With no live query open it reads nothing.
 4. A QUERY THAT IS OPENED while the events are not followed, or while the
    last read is a failure: one read, now. Queries opened together share it.
@@ -142,18 +144,43 @@ person's announces:
 ## Sub-accounts are left out
 
 A service's own sub-account (a name with `+`, as `roles+1`) is not shown
-as a role: installing a package writes rows of ownership for them. The one
-place that says which: `query::is_sub_account` (`src/query.rs`).
-`query::shown` applies it to the rows held, and keeps `more` on the last
-row that is answered when the registry's last row was one that was left
-out.
+as a role: installing a package writes rows of ownership for them, and the
+registry answers them to whoever owns the service. The one place that says
+which: `query::is_sub_account` (`src/query.rs`). `query::shown` applies it
+in BOTH ways of asking, the live answer and `roles_of`, and keeps `more`
+on the last row that is answered when the registry's last row was one that
+was left out.
 
-Two things follow that a page cannot tell from the answer:
+A sub-account's row is read before it is left out: its name must be an
+account's name as the chain writes one (`ex+1`; not `ex+`, `ex+256`, `+1`)
+and its level a level. A row that is neither makes the whole answer a
+failure in both ways of asking, never an answer with fewer roles.
 
-- a row may say `deeper: true` with no row under it, when the only roles
-  it has are sub-accounts;
-- if EVERY row the registry answered is left out, there is no row to say
-  `more` on, and it is lost.
+## What a page cannot rely on
+
+- `deeper: true` does not mean a row is shown under it: when the only
+  roles an account has are its sub-accounts, it says `deeper` and no row
+  has it as `via`.
+- `more`: if EVERY row the registry answered is left out, there is no row
+  to say it on, and it is lost (both ways of asking).
+- `waiting`, `ready`, `public`, `deeper`, and every row with a `via`, are
+  as of the last read: no event of the person's announces their change
+  (see the gap above).
+- `slot`, and whether a row is answered at all, after an account changed
+  its own slot: as of the last read, until `refresh`.
+
+## How it is built
+
+The plugin has the chain crate in it (`psibase`, through `roles-core`), so
+it is a wasm32-wasip1 module, as Profiles' and auth-multi's client plugins
+are: `packages/system/MultiAuth/ui/roles-ui.cmake` builds it with
+`cargo build -r --target wasm32-wasip1 -p roles-client-plugin` in
+packages/user's workspace and copies it to
+`dist/client/client-plugin.wasm`. Its imports are `psi.send`, `psi.log`,
+`psi.now_ms` and the six WASI functions both hosts allow (`fd_write`,
+`environ_get`, `environ_sizes_get`, `clock_time_get`, `proc_exit`,
+`random_get`). Built for wasm32-unknown-unknown the chain crate brings
+imports no host allows, and the module is refused.
 
 ## What Home must change to use it
 
@@ -198,9 +225,9 @@ or a role is entered (`packages/user/Home/ui/src/roles-hooks.ts`,
   It is asked when the role is entered and when its list is opened.
 - `roles_of` keeps its own answer (`roles_client_api::Role`: snake case,
   `via: ""`, `more: false`), its own caller rule and its own parsing. It
-  does not leave sub-accounts out: as before, it REFUSES a whole answer
-  that has a sub-account's row (`the registry's answer has a row that is
-  not a role`), since it takes a name with a `+` for no account.
+  leaves a service's sub-accounts out as the live answer does. (It used to
+  refuse a whole answer that had a sub-account's row, taking a name with a
+  `+` for no account: the owner of a service was told an error.)
 
 ## Not built here
 
