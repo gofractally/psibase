@@ -1,0 +1,89 @@
+type Query {
+  """
+  The keys that are no longer the ones this device used, as this
+  device knows them: the accounts whose published key (their own, or
+  their key in an app) changed since an app here last sealed to
+  them, and the accounts' own answers that differ from the key in
+  use. What the one-shot `changed_keys` answers. It is answered
+  again when a plugin on this device finds a key changed, and when
+  one is adopted or dismissed. Only the directory's own view may
+  open a query of it. It fails with `not-signed-in` if nobody is
+  signed in, and with the reason, in words, if the directory could
+  not be read for a key that changed.
+  """
+  changedKeys: ChangedKeys
+  """
+  The keys the signed-in account publishes, an app each, as the key
+  roots directory holds them. It is answered again when the
+  directory says one of them was published or removed. Only the
+  directory's own view may open a query of it. It fails with
+  `not-signed-in` if nobody is signed in, and with the reason, in
+  words, if the directory could not be read.
+  """
+  publishedKeys: PublishedKeys
+}
+
+"The keys that changed, as this device knows them."
+type ChangedKeys {
+  "The keys that changed, at most 128."
+  keys: [ChangedKey!]!
+  """
+  There are more than these: the rest come once some of these have
+  been adopted.
+  """
+  more: Boolean!
+  """
+  The apps (at most 16) that have made this device remember as many
+  keys as one app may: a changed key among the accounts they asked
+  about since would not be shown.
+  """
+  full: [String!]!
+}
+
+"""
+A key that is no longer the one this device used: whose, in which app,
+and both fingerprints.
+"""
+type ChangedKey {
+  "The account whose key it is."
+  account: String!
+  "The app the key is for; empty: the account's own published key."
+  app: String!
+  "The fingerprint of the key this device used."
+  was: String!
+  """
+  The fingerprint of the key there is now: what Adopt and Dismiss
+  are sent.
+  """
+  now: String!
+  """
+  It is the account's own answer that differs from the key in use,
+  not what the chain holds: the one kind that can also be dismissed.
+  """
+  answer: Boolean!
+}
+
+"""
+The keys the signed-in account publishes, an app each, as the
+directory holds them.
+"""
+type PublishedKeys {
+  """
+  One row for each app the account has a key for, in the order of
+  the apps' numbers.
+  """
+  rows: [PublishedKey!]!
+  """
+  The directory answered as many rows as it answers at most (256):
+  the account may have more than these.
+  """
+  more: Boolean!
+}
+
+"A key the signed-in account publishes for an app."
+type PublishedKey {
+  "The app the key is for."
+  app: String!
+  "1: a plain key. 2: an extended key."
+  kind: Int!
+}

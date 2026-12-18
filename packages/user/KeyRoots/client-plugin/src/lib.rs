@@ -10,8 +10,18 @@
 //! app makes of an entry (the peer's key in the app, a note sealed to it)
 //! is pure code in the interface crate; the private half is the host's
 //! (`host::app_decap`, `host::app_sign`: the vault does it).
+//!
+//! FOR THE DIRECTORY'S OWN VIEW (the dock, as this directory's view) there
+//! are two LIVE fields (`live`, `refresh`; `picture`, `query`): the keys
+//! that changed, answered again whenever this instance notes, adopts or
+//! dismisses one, and the signed-in account's published keys, answered
+//! again when the directory's service says one was published or removed.
+//! Nothing is read because time passed. See `CONTRACT-NOTES.md`.
 
 pub use key_roots_client_api as api;
+
+pub mod picture;
+pub mod query;
 
 use api::{
     key_state, state, AccountRead, ApiHandler, Changed, ChangedKeys, Entry, KeyOf, Remembered,
@@ -19,7 +29,9 @@ use api::{
 };
 use psibase_client_plugin::page::Page;
 use psibase_client_plugin::table::Table;
-use psibase_client_plugin::{host, kind, Error, Result};
+use picture::Look;
+use psibase_client_plugin::{host, kind, live::Live, Error, Result};
+use std::collections::BTreeSet;
 
 struct KeyRoots;
 
@@ -255,6 +267,17 @@ fn own_view() -> Result<()> {
     }
 }
 
+/// The same rule, for the live fields.
+fn own_view_only() -> Result<()> {
+    if is_own_view(&host::sender()) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "only the account's own panel opens a live query of the key roots directory",
+        ))
+    }
+}
+
 /// The answer from what the chain says and what the two tables hold, and
 /// the rows to remember.
 fn decided(
@@ -334,6 +357,241 @@ async fn ask_for(
     Ok(Some(made.ask))
 }
 
+/// What a going-through of the keys that changed found ([`review`]).
+pub struct Reviewed {
+    /// The keys that changed, as `changed_keys` answers them: a noted key the directory could not be read for is
+    /// left out.
+    pub keys: ChangedKeys,
+    /// The directory could not be read for a noted key: why (the first).
+    pub unread: Option<String>,
+}
+
+/// The directory's word on the noted key `key` (its account's own key where the app is empty), for a
+/// going-through of the keys that changed: as this instance holds it (`picture`), or read now where `look` says
+/// so or none is held. A word that is read is held from then on. None: it could not be read; `unread` says why.
+async fn word_on(
+    look: Look,
+    key: &picture::Noted,
+    unread: &mut Option<String>,
+) -> Option<AccountRead> {
+    if look == Look::Held {
+        if let Some(read) = picture::read_of(key) {
+            return Some(read);
+        }
+    }
+    let app = if key.1.is_empty() {
+        api::SERVICE
+    } else {
+        key.1.as_str()
+    };
+    match account_now(&key.0, app).await {
+        Ok(read) => {
+            picture::learned(key, &read);
+            Some(read)
+        }
+        Err(error) => {
+            picture::forget(key);
+            unread.get_or_insert_with(|| error.text().to_string());
+            None
+        }
+    }
+}
+
+/// THE KEYS THAT CHANGED, from the plugin's tables on this device and the directory's word on each noted key:
+/// what `changed_keys` answers and what the live field `changedKeys` is made from, by the same rules. A noted key
+/// that is no longer one that changed is dropped from the table here.
+pub async fn review(look: Look) -> Result<Reviewed> {
+    // THE APPS THAT ARE FULL: a changed key among what they asked about since would not be shown.
+    let mut full = Vec::new();
+    let asked = Table::<api::AskedBy>::new();
+    let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
+    'apps: loop {
+        let rows = asked.range(page).await?;
+        for row in rows
+            .edges
+            .iter()
+            .map(|edge| &edge.node)
+            .filter(|row| row.full)
+        {
+            if full.len() >= api::MAX_FULL_SAID {
+                break 'apps;
+            }
+            full.push(row.app.clone());
+        }
+        if !rows.page_info.has_next_page {
+            break;
+        }
+        page = Page::after(
+            psibase_client_plugin::page::MAX_PAGE,
+            rows.page_info.end_cursor.clone(),
+        );
+    }
+    let answer = |keys: Vec<Changed>, more: bool| ChangedKeys {
+        keys,
+        more,
+        full: full.clone(),
+    };
+    // FROM THE TABLE OF WHAT `key_of` FOUND CHANGED, every row of it: however many keys the device
+    // remembers, none that changed is left out. Each is checked against the directory's word on it (`word_on`).
+    let seen = Table::<api::ChangedSeen>::new();
+    let mut found = Vec::new();
+    let mut unread = None;
+    let mut rows_seen = BTreeSet::new();
+    let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
+    loop {
+        let rows = seen.range(page).await?;
+        for row in rows.edges.iter().map(|edge| &edge.node) {
+            // (One more than is listed was found in the table: said, not hidden.)
+            if found.len() >= api::MAX_REVIEWED {
+                return Ok(Reviewed {
+                    keys: answer(found, true),
+                    unread,
+                });
+            }
+            let key = (row.account.clone(), row.app.clone());
+            rows_seen.insert(key.clone());
+            let held = Table::<Remembered>::new().get(&row.account).await?;
+            if row.app.is_empty() {
+                // (An account that cannot be read now is left as it is: nothing is said of it.)
+                let Some(read) = word_on(look, &key, &mut unread).await else {
+                    continue;
+                };
+                match (
+                    api::decide(&row.account, api::SERVICE, &read, held.as_ref()),
+                    held,
+                ) {
+                    (Ok((answer, _)), Some(held)) if answer.state == key_state::CHANGED => {
+                        found.push(Changed {
+                            account: row.account.clone(),
+                            app: String::new(),
+                            was: api::fingerprint(&held.first_contact),
+                            now: api::fingerprint(&read.first_contact),
+                            answer: false,
+                        })
+                    }
+                    // The chain holds the remembered key again (or it was adopted): no longer one that changed.
+                    (Ok(_), _) => {
+                        seen.erase(&key).await?;
+                        picture::forget(&key);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let Some(read) = word_on(look, &key, &mut unread).await else {
+                continue;
+            };
+            let held_app = held_app_of(&row.account, &row.app, &read).await?.0;
+            // THE ACCOUNT'S OWN ANSWER THAT DIFFERS from the key in use (`key_reply`): listed while it is of the
+            // published key the chain holds; one of another published key is dropped.
+            let differing = Table::<api::DifferingAnswer>::new();
+            if let Some(other) = differing.get(&key).await? {
+                if read.state == key_state::KEY && other.first_contact == read.first_contact {
+                    let child = api::first_contact_key(&read.first_contact, &row.app)
+                        .map(|key| key.to_vec())
+                        .unwrap_or_default();
+                    let was = if read.kind != 0 {
+                        read.key.clone()
+                    } else {
+                        held_app.as_ref().map_or(child, |held| held.key.clone())
+                    };
+                    found.push(Changed {
+                        account: row.account.clone(),
+                        app: row.app.clone(),
+                        was: api::fingerprint(&was),
+                        now: api::fingerprint(&other.key),
+                        answer: true,
+                    });
+                    continue;
+                }
+                if read.state == key_state::KEY {
+                    differing.erase(&key).await?;
+                }
+            }
+            match (
+                decided(
+                    &row.account,
+                    &row.app,
+                    &read,
+                    held.as_ref(),
+                    held_app.as_ref(),
+                ),
+                held_app,
+            ) {
+                (Ok((answer, _, _)), Some(held_app))
+                    if answer.state == key_state::CHANGED && answer.changed == 2 =>
+                {
+                    found.push(Changed {
+                        account: row.account.clone(),
+                        app: row.app.clone(),
+                        was: api::fingerprint(&held_app.key),
+                        now: api::fingerprint(&read.key),
+                        answer: false,
+                    })
+                }
+                // (The ACCOUNT's key changed since: that is another row's, written when `key_of` next finds it.)
+                (Ok((answer, _, _)), _) if answer.state == key_state::CHANGED => {}
+                (Ok(_), _) => {
+                    seen.erase(&key).await?;
+                    picture::forget(&key);
+                }
+                _ => {}
+            }
+        }
+        if !rows.page_info.has_next_page {
+            // (The whole table was gone through: nothing is held of a key that is not in it.)
+            picture::only(&rows_seen);
+            return Ok(Reviewed {
+                keys: answer(found, false),
+                unread,
+            });
+        }
+        page = Page::after(
+            psibase_client_plugin::page::MAX_PAGE,
+            rows.page_info.end_cursor.clone(),
+        );
+    }
+}
+
+/// One answer of a live query: the query run over what the plugin holds, once what it selects is held.
+async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
+    let user = host::user();
+    // (Nobody is signed in: nothing is asked, and each field says so.)
+    if !user.is_empty() {
+        let opened = reader.just_opened();
+        if opened {
+            let (changed, published) = query::selects(query);
+            reader.selects(changed, published);
+        }
+        if reader.changed() {
+            picture::changed_current(opened).await;
+        }
+        if reader.published() {
+            picture::published_current(opened).await;
+        }
+    }
+    let root = query::Root {
+        user,
+        changed: picture::changed_held(),
+        published: picture::published_held(),
+    };
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        // (The block the published keys are as of; the keys that changed are this device's, of no block.)
+        block: if reader.published() {
+            picture::as_of()
+        } else {
+            0
+        },
+        // (A live query changes nothing: nothing is shown ahead of the chain.)
+        pending: false,
+        // (Whether the directory's events come is a matter of the published keys. The keys that changed are kept
+        // current by this instance's own writes.)
+        followed: !reader.published() || picture::followed(),
+        answer,
+    })
+}
+
 impl KeyRoots {
     /// An answer that came beside a message from `account` in `app` (see `key_reply`).
     async fn take(&self, account: &str, app: &str, by: &str, bytes: &[u8]) -> Result<()> {
@@ -388,6 +646,8 @@ impl KeyRoots {
                 let count = counted.as_ref().map_or(0, |row| row.remembered);
                 if held_answer.is_some() || api::may_remember(count, 1) {
                     answers.put(&answer).await?;
+                    // (The key in use for the app is another: what a noted key of it "was".)
+                    picture::wrote_of(&key);
                     if held_answer.is_none() {
                         asked
                             .put(&api::AskedBy {
@@ -409,9 +669,54 @@ impl KeyRoots {
                         app: app.into(),
                     })
                     .await?;
+                // THE OPEN LIVE QUERIES ARE ANSWERED AGAIN, from the tables and the word just read.
+                picture::noted(key, &read);
+                picture::wrote();
             }
         }
         Ok(())
+    }
+
+    /// The person is asked about the key that changed (see `review_key`); true: they said to use the new one, and
+    /// it is the one remembered.
+    async fn reviewed(&self, account: &str, app: &str, read: &AccountRead) -> Result<bool> {
+        let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
+        let (held, (held_app, held_row)) = (
+            accounts.get(&account.to_string()).await?,
+            held_app_of(account, app, read).await?,
+        );
+        let (answer, _, _) = decided(account, app, &read, held.as_ref(), held_app.as_ref())?;
+        if answer.state != key_state::CHANGED {
+            return Ok(false);
+        }
+        // (Over the very row the person was shown the fingerprint of, or not at all.)
+        match (answer.changed, held, held_app) {
+            (1, Some(held), _) => {
+                let Some(row) = api::adopted(account, &read) else {
+                    return Ok(false);
+                };
+                Ok(host::ask(changed_question(
+                    account,
+                    "",
+                    &held.first_contact,
+                    &read.first_contact,
+                ))
+                .await?
+                    == 1
+                    && accounts.put_if(&row, Some(&held)).await?)
+            }
+            (2, _, Some(held)) => {
+                let Some(row) = api::adopted_app(account, app, &read) else {
+                    return Ok(false);
+                };
+                // (Over the remembered row; or, where the key in use was the account's own answer, as a first row.)
+                Ok(
+                    host::ask(changed_question(account, app, &held.key, &read.key)).await? == 1
+                        && apps.put_if(&row, held_row.as_ref()).await?,
+                )
+            }
+            _ => Ok(false),
+        }
     }
 }
 
@@ -447,6 +752,8 @@ impl ApiHandler for KeyRoots {
                         full: true,
                     })
                     .await?;
+                // (The app is said as full from now on.)
+                picture::wrote();
             }
             if api::may_remember(count, more) {
                 // (Only where nothing was remembered: another task that remembered one meanwhile is not written
@@ -471,6 +778,9 @@ impl ApiHandler for KeyRoots {
                             full: false,
                         })
                         .await?;
+                    if before.as_ref().is_some_and(|row| row.full) {
+                        picture::wrote();
+                    }
                 }
                 if again {
                     answer = KeyOf {
@@ -512,7 +822,14 @@ impl ApiHandler for KeyRoots {
                 },
             };
             Table::<api::ChangedSeen>::new().put(&seen).await?;
+            // THE OPEN LIVE QUERIES ARE ANSWERED AGAIN, from the tables and the word just read: no read of the
+            // node is made for it.
+            picture::noted((seen.account, seen.app), &read);
         }
+        // (The word just read is also the newest on a key that is noted already: one that is as remembered again
+        // leaves the list.)
+        picture::looked(&(account.clone(), String::new()), &read);
+        picture::looked(&key, &read);
         // THE ASK rides while the key is the first-contact child: for the app whose plugin asks about its own app,
         // about somebody else.
         let by = api::asking_app(&host::sender()).to_string();
@@ -567,180 +884,23 @@ impl ApiHandler for KeyRoots {
 
     async fn review_key(&self, account: String, app: String) -> Result<bool> {
         let read = account_now(&account, &app).await?;
-        let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
-        let (held, (held_app, held_row)) = (
-            accounts.get(&account).await?,
-            held_app_of(&account, &app, &read).await?,
-        );
-        let (answer, _, _) = decided(&account, &app, &read, held.as_ref(), held_app.as_ref())?;
-        if answer.state != key_state::CHANGED {
-            return Ok(false);
+        picture::looked(&(account.clone(), String::new()), &read);
+        picture::looked(&(account.clone(), app.clone()), &read);
+        let adopted = self.reviewed(&account, &app, &read).await?;
+        if adopted {
+            // (The key is the one remembered now: it leaves the list.)
+            picture::wrote();
         }
-        // (Over the very row the person was shown the fingerprint of, or not at all.)
-        match (answer.changed, held, held_app) {
-            (1, Some(held), _) => {
-                let Some(row) = api::adopted(&account, &read) else {
-                    return Ok(false);
-                };
-                Ok(host::ask(changed_question(
-                    &account,
-                    "",
-                    &held.first_contact,
-                    &read.first_contact,
-                ))
-                .await?
-                    == 1
-                    && accounts.put_if(&row, Some(&held)).await?)
-            }
-            (2, _, Some(held)) => {
-                let Some(row) = api::adopted_app(&account, &app, &read) else {
-                    return Ok(false);
-                };
-                // (Over the remembered row; or, where the key in use was the account's own answer, as a first row.)
-                Ok(
-                    host::ask(changed_question(&account, &app, &held.key, &read.key)).await? == 1
-                        && apps.put_if(&row, held_row.as_ref()).await?,
-                )
-            }
-            _ => Ok(false),
-        }
+        Ok(adopted)
     }
 
     async fn changed_keys(&self) -> Result<ChangedKeys> {
         own_view()?;
-        // THE APPS THAT ARE FULL: a changed key among what they asked about since would not be shown.
-        let mut full = Vec::new();
-        let asked = Table::<api::AskedBy>::new();
-        let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
-        'apps: loop {
-            let rows = asked.range(page).await?;
-            for row in rows
-                .edges
-                .iter()
-                .map(|edge| &edge.node)
-                .filter(|row| row.full)
-            {
-                if full.len() >= api::MAX_FULL_SAID {
-                    break 'apps;
-                }
-                full.push(row.app.clone());
-            }
-            if !rows.page_info.has_next_page {
-                break;
-            }
-            page = Page::after(
-                psibase_client_plugin::page::MAX_PAGE,
-                rows.page_info.end_cursor.clone(),
-            );
-        }
-        let answer = |keys: Vec<Changed>, more: bool| ChangedKeys {
-            keys,
-            more,
-            full: full.clone(),
-        };
-        // FROM THE TABLE OF WHAT `key_of` FOUND CHANGED, every row of it: however many keys the device
-        // remembers, none that changed is left out. Each is checked against the chain now.
-        let seen = Table::<api::ChangedSeen>::new();
-        let mut found = Vec::new();
-        let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
-        loop {
-            let rows = seen.range(page).await?;
-            for row in rows.edges.iter().map(|edge| &edge.node) {
-                // (One more than is listed was found in the table: said, not hidden.)
-                if found.len() >= api::MAX_REVIEWED {
-                    return Ok(answer(found, true));
-                }
-                let key = (row.account.clone(), row.app.clone());
-                let held = Table::<Remembered>::new().get(&row.account).await?;
-                if row.app.is_empty() {
-                    // (An account that cannot be read now is left as it is: nothing is said of it.)
-                    let Ok(read) = account_now(&row.account, api::SERVICE).await else {
-                        continue;
-                    };
-                    match (
-                        api::decide(&row.account, api::SERVICE, &read, held.as_ref()),
-                        held,
-                    ) {
-                        (Ok((answer, _)), Some(held)) if answer.state == key_state::CHANGED => {
-                            found.push(Changed {
-                                account: row.account.clone(),
-                                app: String::new(),
-                                was: api::fingerprint(&held.first_contact),
-                                now: api::fingerprint(&read.first_contact),
-                                answer: false,
-                            })
-                        }
-                        // The chain holds the remembered key again (or it was adopted): no longer one that changed.
-                        (Ok(_), _) => seen.erase(&key).await?,
-                        _ => {}
-                    }
-                    continue;
-                }
-                let Ok(read) = account_now(&row.account, &row.app).await else {
-                    continue;
-                };
-                let held_app = held_app_of(&row.account, &row.app, &read).await?.0;
-                // THE ACCOUNT'S OWN ANSWER THAT DIFFERS from the key in use (`key_reply`): listed while it is of the
-                // published key the chain holds; one of another published key is dropped.
-                let differing = Table::<api::DifferingAnswer>::new();
-                if let Some(other) = differing.get(&key).await? {
-                    if read.state == key_state::KEY && other.first_contact == read.first_contact {
-                        let child = api::first_contact_key(&read.first_contact, &row.app)
-                            .map(|key| key.to_vec())
-                            .unwrap_or_default();
-                        let was = if read.kind != 0 {
-                            read.key.clone()
-                        } else {
-                            held_app.as_ref().map_or(child, |held| held.key.clone())
-                        };
-                        found.push(Changed {
-                            account: row.account.clone(),
-                            app: row.app.clone(),
-                            was: api::fingerprint(&was),
-                            now: api::fingerprint(&other.key),
-                            answer: true,
-                        });
-                        continue;
-                    }
-                    if read.state == key_state::KEY {
-                        differing.erase(&key).await?;
-                    }
-                }
-                match (
-                    decided(
-                        &row.account,
-                        &row.app,
-                        &read,
-                        held.as_ref(),
-                        held_app.as_ref(),
-                    ),
-                    held_app,
-                ) {
-                    (Ok((answer, _, _)), Some(held_app))
-                        if answer.state == key_state::CHANGED && answer.changed == 2 =>
-                    {
-                        found.push(Changed {
-                            account: row.account.clone(),
-                            app: row.app.clone(),
-                            was: api::fingerprint(&held_app.key),
-                            now: api::fingerprint(&read.key),
-                            answer: false,
-                        })
-                    }
-                    // (The ACCOUNT's key changed since: that is another row's, written when `key_of` next finds it.)
-                    (Ok((answer, _, _)), _) if answer.state == key_state::CHANGED => {}
-                    (Ok(_), _) => seen.erase(&key).await?,
-                    _ => {}
-                }
-            }
-            if !rows.page_info.has_next_page {
-                return Ok(answer(found, false));
-            }
-            page = Page::after(
-                psibase_client_plugin::page::MAX_PAGE,
-                rows.page_info.end_cursor.clone(),
-            );
-        }
+        // (Every noted key is read now, as ever. What is found is also what the open live queries say from now on.)
+        let number = picture::begin();
+        let found = review(Look::Fresh).await;
+        picture::made(number, &found);
+        Ok(found?.keys)
     }
 
     async fn adopt_key(&self, account: String, app: String, now: String) -> Result<bool> {
@@ -751,6 +911,8 @@ impl ApiHandler for KeyRoots {
                 return Ok(false);
             };
             let read = account_now(&account, api::SERVICE).await?;
+            // (A key that moved on again is listed with the fingerprint it has now.)
+            picture::looked(&seen, &read);
             let Some(row) = api::adopted(&account, &read).filter(|row| {
                 row.first_contact != held.first_contact
                     && api::fingerprint(&row.first_contact) == now
@@ -760,6 +922,7 @@ impl ApiHandler for KeyRoots {
             Table::<Remembered>::new().put_if(&row, Some(&held)).await?
         } else {
             let read = account_now(&account, &app).await?;
+            picture::looked(&seen, &read);
             let (differing, answers, apps) = (
                 Table::<api::DifferingAnswer>::new(),
                 Table::<api::RememberedAnswer>::new(),
@@ -776,6 +939,9 @@ impl ApiHandler for KeyRoots {
                 apps.erase(&seen).await?;
                 differing.erase(&seen).await?;
                 Table::<api::ChangedSeen>::new().erase(&seen).await?;
+                // THE OPEN LIVE QUERIES ARE ANSWERED AGAIN, without the key.
+                picture::forget(&seen);
+                picture::wrote();
                 return Ok(true);
             }
             let (held, held_row) = held_app_of(&account, &app, &read).await?;
@@ -790,6 +956,9 @@ impl ApiHandler for KeyRoots {
         };
         if adopted {
             Table::<api::ChangedSeen>::new().erase(&seen).await?;
+            // THE OPEN LIVE QUERIES ARE ANSWERED AGAIN, without the key.
+            picture::forget(&seen);
+            picture::wrote();
         }
         Ok(adopted)
     }
@@ -812,6 +981,8 @@ impl ApiHandler for KeyRoots {
         differing.erase(&key).await?;
         // (The note that something changed here goes when `changed_keys` next finds nothing that did: the app's
         // published row may have changed as well, and that is still listed.)
+        // THE OPEN LIVE QUERIES ARE ANSWERED AGAIN, without the answer.
+        picture::wrote();
         Ok(true)
     }
 
@@ -829,9 +1000,27 @@ impl ApiHandler for KeyRoots {
         let answer = host::query(query_text(&accounts)?).await?;
         read_answer(&accounts, &answer)
     }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        own_view_only()?;
+        // (Withdrawn: this task is dropped where it waits, and the reader with it.)
+        let reader = picture::Reader::open();
+        let changed = picture::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query, &reader)).await
+    }
+
+    async fn refresh(&self) -> Result<()> {
+        own_view_only()?;
+        if host::user().is_empty() {
+            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        picture::refresh().await;
+        Ok(())
+    }
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag],
     tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade, api::DismissedAnswer],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
