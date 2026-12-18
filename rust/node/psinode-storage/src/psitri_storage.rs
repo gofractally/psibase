@@ -569,13 +569,9 @@ fn foreign() -> Error {
     Error::runtime("foreign storage root")
 }
 
-/// C++ `native`: writer side, continue from a root. The shared reference
-/// makes every edit copy-on-write, so readers of the root never see a change.
-fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
-    native_of(state, state.writer()?, r)
-}
-
-/// [`native`] through the engine session of the thread that edits.
+/// C++ `native`: writer side, continue from a root, through the engine
+/// session of the thread that edits. The shared reference makes every edit
+/// copy-on-write, so readers of the root never see a change.
 fn native_of(
     state: &Arc<State>,
     writer: &engine::WriteSession,
