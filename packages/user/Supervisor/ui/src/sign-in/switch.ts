@@ -104,6 +104,7 @@ import { ENTERED, ENTERED_DONE } from "../entered-message";
 import { leaveBy, submitting } from "./last-step";
 import { loadGuestSession, rootHost } from "../guest-session";
 import { serviceFromOrigin } from "../host/origin";
+import { lifeOf } from "../token-life";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { accountFor, connectedAccounts, heldAccounts, loginFor, rememberChoice, tokenFor } from "./device";
 import { isFast, setFast } from "./fast-switch";
@@ -354,17 +355,6 @@ const visitorStarted = (): boolean => {
 };
 
 // ------------------------------------------------------------- switching
-
-/** When a session's token runs out, in seconds from now; nothing if it does not say. */
-const lifeOf = (token: string): number | undefined => {
-    try {
-        const body = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-        const exp: unknown = (JSON.parse(atob(body)) as { exp?: unknown }).exp;
-        return typeof exp === "number" ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined;
-    } catch {
-        return undefined;
-    }
-};
 
 /** How long "Switching to ..." is shown where nothing was asked (as the vault's page shows what it did unasked). */
 const SHOWN_MS = 1500;
