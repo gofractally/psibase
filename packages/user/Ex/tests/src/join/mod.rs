@@ -14,6 +14,9 @@
 //!   them over the chain and over the mock; the service's `quote` against
 //!   the plugin's own.
 //!
+//! - [`package`]: the package as the tester installs it: the page, the
+//!   client plugin and the terminal view answered from Files by `ex+1`.
+//!
 //! Run: `tests/run.sh join::` (the suite "ex join").
 
 #[path = "../../../client-plugin/tests/common/mod.rs"]
@@ -22,6 +25,7 @@ pub mod played;
 pub mod rig;
 
 mod fold;
+mod package;
 mod wire;
 
 use ex_model as model;

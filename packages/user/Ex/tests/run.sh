@@ -3,6 +3,9 @@
 # Tools and packages: wt-ex/build/env.sh (a snapshot; no cmake build). psitest keeps its chains in
 # memory: no database is left on disk. The whole output goes to build/runs/ex-tests.log; this prints
 # the errors of the Ex crates and the tests' own lines.
+# The package carries the app's site (the page, the client plugin, the terminal view): ../site.sh builds what
+# changed of it first, and a failure there stops the run.
+bash /Users/dlarimer/agents/app/wt-ex/packages/user/Ex/site.sh || exit 2
 source /Users/dlarimer/agents/app/wt-ex/build/env.sh
 LOG=/Users/dlarimer/agents/app/wt-ex/build/runs/ex-tests.log
 cd $EX_TREE/packages/user || exit 2

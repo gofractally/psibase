@@ -13,17 +13,28 @@
 //! world that reads the chain and writes to memory: there is one
 //! arithmetic, the action's.
 //!
-//! NOT BUILT HERE (they need parts that do not exist yet, and say so
-//! rather than answer something made up): `indexBlock`, `trades`,
-//! `tradesAfter`, `candles`, `poolPoints` and a market's `last`,
-//! `prevClose`, `day` (the index service `ex+2`) and `me.transfers` (the token
+//! `indexBlock`, `trades`, `tradesAfter`, `candles`, `poolPoints` and a
+//! market's `last`, `prevClose`, `day` are read from the index service
+//! `ex+2`.
+//!
+//! NOT BUILT HERE (it needs a part that does not exist yet, and says so
+//! rather than answer something made up): `me.transfers` (the token
 //! service's range read, tokens-contract.md R3).
+//!
+//! THE APP'S PAGES: a request that is no query is a file of the folder
+//! `site` of this app's files in Files (`ipfs`): the page, the client
+//! plugin (`/client/client-plugin.wasm`) and the terminal view
+//! (`/cli/cli.wasm`), which the package carries (../service/Cargo.toml,
+//! `site-store`).
 
 mod reader;
 
 /// The header the node puts on a request it hands on from another app's
 /// host, naming that app.
 pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// The folder of the app's files that holds its pages.
+pub const SITE_FOLDER: &str = "site";
 
 /// The most rows of one page, and the rows when `first` is not given.
 pub const MAX_ROWS: usize = 100;
@@ -916,6 +927,10 @@ mod service {
         let via_another_app = request.headers.iter().any(|header| header.matches(crate::VIA_HEADER));
         let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("{EX}.{root}"))).then_some(user).flatten();
 
-        None.or_else(|| serve_graphql(&request, Query { user })).or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_graphql(&request, Query { user }))
+            .or_else(|| serve_graphiql(&request))
+            // Everything else is a file of the site: the folder `site` of this app's files in Files, which a
+            // package install switches in the transaction that sets this service's code.
+            .or_else(|| serve_site(&request, crate::SITE_FOLDER))
     }
 }
