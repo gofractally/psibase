@@ -1,0 +1,126 @@
+// A FAKE of IndexedDB, for tests only (nothing a page loads imports this): as
+// much of it as the host's own stores and removers use (background-store.ts,
+// outside-store.ts, storage-keys.ts). Databases of object stores with
+// out-of-line keys; `get`, `count`, `put`, `delete`, `clear`, a cursor over
+// the keys in order; a transaction that completes when what was asked of it
+// is done; `deleteDatabase`. Everything answers a turn later, as the real one
+// does, and a value is copied when it is put. It has no versions past the
+// first, no indexes and no errors of its own: it is not evidence of how a
+// browser's IndexedDB behaves, only a place for the code to run.
+type Row = { key: unknown; value: unknown };
+type Stores = Map<string, Map<string, Row>>;
+
+const name = (key: unknown) => JSON.stringify(key);
+/** IndexedDB's order for what these stores use as keys: arrays of strings, member by member. */
+const order = (a: unknown, b: unknown): number => {
+    const [x, y] = [a as unknown[], b as unknown[]];
+    for (let i = 0; i < Math.min(x.length, y.length); ++i) if (x[i] !== y[i]) return String(x[i]) < String(y[i]) ? -1 : 1;
+    return x.length - y.length;
+};
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export const fakeIndexedDb = () => {
+    const databases = new Map<string, Stores>();
+    const later = (run: () => void) => queueMicrotask(run);
+
+    const transaction = (stores: Stores, store: string, mode: string) => {
+        const rows = stores.get(store);
+        if (!rows) throw new Error(`no object store ${store}`);
+        const tx: any = { error: null, oncomplete: null, onerror: null, onabort: null };
+        let pending = 0;
+        let done = false;
+        const settle = () =>
+            later(() => {
+                if (done || pending > 0) return;
+                done = true;
+                tx.oncomplete?.();
+            });
+        const asked = <T>(work: () => T) => {
+            const request: any = { result: undefined, onsuccess: null, onerror: null };
+            pending++;
+            later(() => {
+                request.result = work();
+                request.onsuccess?.();
+                pending--;
+                settle();
+            });
+            return request;
+        };
+        const writes = () => {
+            if (mode !== "readwrite") throw new Error("the transaction is read-only");
+        };
+        const cursor = (withValue: boolean) => {
+            const keys = [...rows.values()].map((row) => row.key).sort(order);
+            let next = 0;
+            const request: any = { result: undefined, onsuccess: null, onerror: null };
+            const step = () => {
+                pending++;
+                later(() => {
+                    while (next < keys.length && !rows.has(name(keys[next]))) next++;
+                    if (next >= keys.length) request.result = null;
+                    else {
+                        const key = keys[next++];
+                        request.result = { key, ...(withValue ? { value: rows.get(name(key))!.value } : {}), continue: step };
+                    }
+                    request.onsuccess?.();
+                    pending--;
+                    settle();
+                });
+            };
+            step();
+            return request;
+        };
+        tx.objectStore = (asked_: string) => {
+            if (asked_ !== store) throw new Error(`the transaction is not on ${asked_}`);
+            return {
+                get: (key: unknown) => asked(() => rows.get(name(key))?.value),
+                count: (key: unknown) => asked(() => (rows.has(name(key)) ? 1 : 0)),
+                put: (value: unknown, key: unknown) => (writes(), asked(() => (rows.set(name(key), { key, value: structuredClone(value) }), key))),
+                delete: (key: unknown) => (writes(), asked(() => void rows.delete(name(key)))),
+                clear: () => (writes(), asked(() => rows.clear())),
+                openCursor: () => cursor(true),
+                openKeyCursor: () => cursor(false),
+            };
+        };
+        // (A transaction nothing was asked of completes too.)
+        settle();
+        return tx;
+    };
+
+    const idb = {
+        open: (database: string) => {
+            const request: any = { result: undefined, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+            later(() => {
+                let stores = databases.get(database);
+                const made = !stores;
+                if (!stores) databases.set(database, (stores = new Map()));
+                const held = stores;
+                request.result = {
+                    onversionchange: null,
+                    createObjectStore: (store: string) => void held.set(store, new Map()),
+                    transaction: (store: string, mode = "readonly") => transaction(held, store, mode),
+                    close: () => undefined,
+                };
+                if (made) request.onupgradeneeded?.();
+                request.onsuccess?.();
+            });
+            return request;
+        },
+        deleteDatabase: (database: string) => {
+            const request: any = { onsuccess: null, onerror: null };
+            later(() => {
+                databases.delete(database);
+                request.onsuccess?.();
+            });
+            return request;
+        },
+    };
+    return {
+        idb: idb as unknown as IDBFactory,
+        /** The keys of a store as they are now, in order; none: there is no such database or store. */
+        keys: (database: string, store: string): unknown[] | undefined => {
+            const rows = databases.get(database)?.get(store);
+            return rows && [...rows.values()].map((row) => row.key).sort(order);
+        },
+    };
+};
