@@ -1476,14 +1476,23 @@ namespace psibase::net
             std::ranges::sort(*result.nextPrepares, compareProducer);
          }
          // A producer that was restarted has the prepares it recorded, and
-         // possibly a few that arrived since: the recorded ones were a
-         // quorum.
-         if (_recorded_proof.id == state->blockId() &&
-             result.prepares.size() < _recorded_proof.prepares.size() &&
-             !!result.nextPrepares == !!_recorded_proof.nextPrepares)
+         // possibly a few that arrived since. The recorded lists are taken
+         // whenever they prove the block and the ones in memory do not,
+         // both lists: a quorum of the first set that arrived since can
+         // hold less than a quorum of the next set, and the record, which
+         // is written from this, must never have a proof replaced by less.
+         // (proves_prepared also says no to recorded lists of the wrong
+         // shape: the empty ones written while the block's state was not
+         // there, fill_consensus_record.)
+         if (_recorded_proof.id == state->blockId() && !proves_prepared(state, result))
          {
-            result.prepares     = _recorded_proof.prepares;
-            result.nextPrepares = _recorded_proof.nextPrepares;
+            auto recorded         = result;
+            recorded.prepares     = _recorded_proof.prepares;
+            recorded.nextPrepares = _recorded_proof.nextPrepares;
+            if (proves_prepared(state, recorded))
+            {
+               result = std::move(recorded);
+            }
          }
          return result;
       }
@@ -1526,8 +1535,20 @@ namespace psibase::net
          if (auto* state = chain().get_state(id.id()); state && state->blockId() != Checksum256{})
          {
             auto view_change = make_view_change(state);
-            if (proves_prepared(state, view_change))
+            // The block is irreversible as far as this node knows: a
+            // quorum of commits for it is here, or it is at or below the
+            // commit point of this node's chain.
+            bool irreversible =
+                isCommitted(state) || (state->blockNum() <= chain().commit_index() &&
+                                       chain().get_block_id(state->blockNum()) == state->blockId());
+            if (proves_prepared(state, view_change) || !irreversible)
             {
+               // (Not proven and not known irreversible: named as it is,
+               // with what there is. That is no block this node learned
+               // of from commits, so it may be one it has signed a commit
+               // for, with its proof lost; its claim must stand in the
+               // count of a ready view whether the peers can verify it or
+               // not.)
                return view_change;
             }
             // best_prepared is also raised by a quorum of commits
@@ -1547,13 +1568,16 @@ namespace psibase::net
             // (gofractally/psibase#2679)
             //
             // This is never a block this producer has itself seen
-            // prepared (and may have signed a commit for): it holds those
-            // prepares as long as it holds the block, in confirmations
-            // (dropped with the block, on_erase_block) or, after a
-            // restart, in its record (make_view_change(state) takes them
-            // from there). The test is made on that list, both halves of
-            // it, as the peers make it. And only the message is changed:
-            // best_prepared and the record stay as they are.
+            // prepared (and may have signed a commit for) without the
+            // commits of a quorum being here too. It holds those prepares
+            // as long as it holds the block, in confirmations (dropped
+            // with the block, on_erase_block) or, after a restart, in its
+            // record (make_view_change(state) takes them from there); and
+            // where they are lost all the same, the block is named as
+            // before unless it is known irreversible. The test is made on
+            // that list, both halves of it, as the peers make it. And only
+            // the message is changed: best_prepared and the record stay as
+            // they are.
             return ViewChangeMessage{.term = current_term, .producer = self};
          }
          else

@@ -1176,7 +1176,9 @@ TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][r
    auto viewChange = node.a().make_view_change();
    CHECK(viewChange.best_prepared == joint.id());
    CHECK(viewChange.best_prepared_term == 3);
-   CHECK(names(viewChange.prepares) == quorum);
+   // (the recorded prepares, and e's if a holds its own again by now:
+   // lists that prove the block to both sets, verified below)
+   CHECK(std::ranges::includes(names(viewChange.prepares), quorum));
    REQUIRE(!!viewChange.nextPrepares);
    CHECK(names(*viewChange.nextPrepares) == quorum);
    {
@@ -1194,7 +1196,7 @@ TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][r
       auto* record = store.find(AccountNumber{"a"});
       REQUIRE(record);
       CHECK(record->bestPrepared.id == joint.id());
-      CHECK(names(record->prepares) == quorum);
+      CHECK(std::ranges::includes(names(record->prepares), quorum));
       REQUIRE(!!record->nextPrepares);
       CHECK(names(*record->nextPrepares) == quorum);
    }
