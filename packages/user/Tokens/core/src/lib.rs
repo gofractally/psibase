@@ -450,6 +450,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 #[cfg(test)]
 mod cancel;
 #[cfg(test)]
+mod log_tests;
+#[cfg(test)]
 mod proxies;
 #[cfg(test)]
 mod rules;

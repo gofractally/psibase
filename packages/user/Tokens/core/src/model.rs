@@ -111,6 +111,9 @@ pub struct MemLedger {
     /// How long the log keeps an entry, in seconds. The chain's is
     /// `log::LOG_RETENTION_SECONDS`; a test sets it small.
     pub retention: u32,
+    /// How many entries were removed from the log (expired): while none
+    /// was, the log is the whole history and `check` replays it.
+    pub pruned: u64,
     /// How many calls deep the action being run is, and the node's limit.
     pub depth: u32,
     /// How many writes there have been, and how many there had been
@@ -189,6 +192,7 @@ impl Default for MemLedger {
             time: 1_000_000,
             count: 0,
             retention: LOG_RETENTION_SECONDS,
+            pruned: 0,
             depth: 0,
             writes: 0,
             entered_at: 0,
@@ -314,7 +318,67 @@ impl MemLedger {
     ///   waiting terms and a tag; no row is unissued or retired;
     /// - the display index holds exactly the rows whose trustee is not
     ///   their beneficiary.
+    /// THE LOG REPLAYED: what every address of a token holds, and what was
+    /// issued and retired, from the token's log entries alone, oldest
+    /// first. A transfer takes from its source and adds at where the
+    /// funds are after it (out of unissued raises `issued`, into retired
+    /// raises `retired`; an issuer's own account of a movement, flags
+    /// 128, changed no row); a sweep empties its address and lowers
+    /// `issued`.
+    pub fn replay(&self, token: Tid) -> (BTreeMap<Addr, Amount>, Totals) {
+        let mut rows: BTreeMap<Addr, Amount> = BTreeMap::new();
+        let mut totals = Totals::default();
+        for (_, entry) in self.log_of(token) {
+            match entry {
+                Entry::Transfer {
+                    from,
+                    to,
+                    amount,
+                    flags,
+                    ..
+                } if flags & crate::flag::BY_ISSUER == 0 => {
+                    if from.kind == crate::kind::UNISSUED {
+                        totals.issued += amount;
+                    } else {
+                        *rows.entry(from).or_default() -= amount;
+                    }
+                    if to.kind == crate::kind::RETIRED {
+                        totals.retired += amount;
+                    } else {
+                        *rows.entry(to).or_default() += amount;
+                    }
+                }
+                Entry::Swept { addr, amount, .. } => {
+                    *rows.entry(addr).or_default() -= amount;
+                    totals.issued -= amount;
+                }
+                _ => {}
+            }
+        }
+        rows.retain(|_, amount| *amount != 0);
+        (rows, totals)
+    }
+
     pub fn check(&self, token: Tid) {
+        // THE LOG REPLAYED GIVES EVERY BALANCE, while no entry of it has
+        // expired: every movement of funds is in the log, with its
+        // amount and its two addresses.
+        if self.pruned == 0 {
+            let (rows, totals) = self.replay(token);
+            let stored: BTreeMap<Addr, Amount> = self
+                .rows_of(token)
+                .into_iter()
+                .filter(|(_, row)| row.amount != 0)
+                .map(|(addr, row)| (addr, row.amount))
+                .collect();
+            assert_eq!(rows, stored, "token {token}: the log replayed and the rows");
+            if let Some(stored) = self.state.totals.get(&token) {
+                assert_eq!(
+                    totals, *stored,
+                    "token {token}: the log replayed and the totals"
+                );
+            }
+        }
         // HOLDERS (`crate::stats`): the accounts whose own balance of the
         // token is not zero, kept in the record with each movement. (A
         // cancelled token's rows are swept with no count kept.)
@@ -664,6 +728,7 @@ impl LogStore for MemLedger {
     }
     fn remove(&mut self, seq: Seq, entry: &Entry) {
         let token = entry.token();
+        self.pruned += 1;
         self.state.log.remove(&seq);
         for account in log::accounts(entry) {
             self.state.by_account.remove(&(account, seq));
