@@ -8,13 +8,14 @@
 // user-name-and-password form. The browser's own credential interfaces are
 // not used: they reach only the browser's manager and collide with others.
 //
-//   W = the 64 bytes of the password, as they are
+//   root = the 64 bytes of the password, as they are
 //
-// (account-keys.ts: the secret everything is made of). Nothing of the passkey
-// is in it. The passkey gives what it always gives besides a secret: that
-// its holder is present, its id, and its notes. So the password typed as a
-// secret key under "Other options", with no passkey at all, is the same
-// account.
+// (account-keys.ts: this network's root, what everything of the person here
+// is made of). Nothing of the passkey is in it, and no network's id is put
+// to it: the password is made on one network and is of that network. The
+// passkey gives what it always gives besides a secret: that its holder is
+// present, its id, and its notes. So the password typed as a secret key
+// under "Other options", with no passkey at all, is the same account.
 import { rememberPassword } from "./hints";
 import { SECRET_KEY_BYTES, exportedSecretKey, secretKeyOf } from "./secret-key";
 
@@ -51,8 +52,8 @@ export const looksLikePassword = (text: string): boolean => {
 };
 
 /**
- * W for a passkey without PRF: makes a password for a new passkey and has it
- * saved, or asks for the saved one of an existing passkey.
+ * This network's root for a passkey without PRF: makes a password for a new
+ * passkey and has it saved, or asks for the saved one of an existing passkey.
  */
 export const secretWithoutPrf = async (ev: NoPrfEvidence, ui: FallbackUi): Promise<Uint8Array> => {
     if (ev.made) {
