@@ -4,6 +4,7 @@ mod bindings;
 mod errors;
 mod helpers;
 mod import;
+mod query_token;
 mod session;
 
 use errors::ErrorType::NotConnected;
@@ -14,12 +15,12 @@ use bindings::exports::host::login::api::Guest as Api;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
-use bindings::host::types::types::Error;
+use bindings::host::types::types::{Claim, Error};
 
 struct HostLogin;
 
 impl Api for HostLogin {
-    fn login(user: String) -> Result<(), Error> {
+    fn login(user: String, claim: Option<Claim>) -> Result<(), Error> {
         // NOT FOR AN APP: an app's own page (or its plugin) could otherwise
         // enter the app as any account it was ever entered as, with no
         // question: after the visitor logged out of it (logging out keeps
@@ -35,7 +36,7 @@ impl Api for HostLogin {
             return Err(NotConnected(user).into());
         }
 
-        session::login(&user, &app)
+        session::login(&user, &app, claim.as_ref())
     }
 
     fn logout() -> Result<(), Error> {
@@ -61,9 +62,13 @@ impl Api for HostLogin {
 }
 
 impl Admin for HostLogin {
-    fn adopt_vault_account_for(app: String, account: String) -> Result<(), Error> {
+    fn adopt_vault_account_for(
+        app: String,
+        account: String,
+        claim: Option<Claim>,
+    ) -> Result<(), Error> {
         check_caller(&["supervisor"], "adopt-vault-account-for@host:login/admin");
-        import::adopt_vault_account(account, &app)
+        import::adopt_vault_account(account, &app, claim.as_ref())
     }
 
     fn known_accounts() -> Vec<String> {
@@ -71,9 +76,14 @@ impl Admin for HostLogin {
         import::known_accounts()
     }
 
-    fn login_for(app: String, account: String) -> Result<(), Error> {
+    fn resume_for(app: String, account: String, recent: bool) -> bool {
+        check_caller(&["supervisor", HOST_APP], "resume-for@host:login/admin");
+        import::resume_for(&app, &account, recent)
+    }
+
+    fn login_for(app: String, account: String, claim: Option<Claim>) -> Result<(), Error> {
         check_caller(&["supervisor"], "login-for@host:login/admin");
-        import::login_for(&app, &account)
+        import::login_for(&app, &account, claim.as_ref())
     }
 
     fn logout_for(app: String) {
@@ -86,9 +96,9 @@ impl Admin for HostLogin {
         import::forget_account(&account);
     }
 
-    fn login_to_app(user: String, app: String) -> Result<(), Error> {
+    fn login_to_app(user: String, app: String, claim: Option<Claim>) -> Result<(), Error> {
         check_caller(&[HOST_APP], "login-to-app@host:login/admin");
-        session::login(&user, &app)
+        session::login(&user, &app, claim.as_ref())
     }
 
     fn logout(app: String) {

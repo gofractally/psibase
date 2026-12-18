@@ -12,8 +12,8 @@
 # What it does, each through the account's own actions:
 #   - builds host:vault and the sign-in plugins and uploads them where
 #     their packages put them: host:vault, host:accounts, host:auth,
-#     host:login and login-prompt to `host`; Transact's plugin and
-#     query-auth to `transact`; the Accounts plugin to `accounts`;
+#     host:login and login-prompt to `host`; Transact's plugin to
+#     `transact`; the Accounts plugin to `accounts`;
 #   - builds and uploads Supervisor's files (its side of the vault, and the
 #     sign-in page, which uses the account's passkey through the vault);
 #   - creates `vault`, uploads its site, sets its content policy and makes
@@ -38,7 +38,7 @@ site() { # <account> <directory>: the account exists and holds the directory's f
 if [ -z "${SKIP_BUILD:-}" ]; then
     (cd "$SRC/packages" && cargo component build -r --target wasm32-wasip1 --manifest-path Cargo.toml \
         --target-dir "$TARGET" -p host-vault -p host-accounts -p host-auth -p host-login \
-        -p login-prompt -p transact -p transact-query-auth -p accounts 2>&1 | grep -E "^error|Finished" || true)
+        -p login-prompt -p transact -p accounts 2>&1 | grep -E "^error|Finished" || true)
     for ui in packages/user/Supervisor/ui packages/user/Vault/ui; do
         [ -f "$SRC/$ui/index.html" ] || continue
         (cd "$SRC/$ui" && yarn build 2>&1 | grep -E "error|built in" | sed "s|^|$ui: |")
@@ -52,14 +52,13 @@ plugin() { # <account> <crate file> <path>
 plugin host host_vault /vault.wasm
 # host:login adopts an account whose key the vault holds (no private key is
 # passed to it), keeping its records in host:accounts and its session in
-# host:auth; query-auth mints its query token. They call each other's
+# host:auth, and mints its query token. They call each other's
 # current interfaces, so they go up together.
 plugin host host_accounts /accounts.wasm
 plugin host host_auth /auth.wasm
 plugin host host_login /login.wasm
 plugin host login_prompt /login-prompt.wasm
 plugin transact transact /plugin.wasm
-plugin transact transact_query_auth /query-auth.wasm
 plugin accounts accounts /plugin.wasm
 P upload -r -S supervisor "$SRC/packages/user/Supervisor/ui/dist" / 2>&1 | grep -c "<===" | sed 's|^|supervisor: files uploaded: |'
 

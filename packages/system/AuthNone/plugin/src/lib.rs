@@ -36,6 +36,10 @@ impl Session for AuthNone {
     fn import_credential(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
         Err(denied())
     }
+
+    fn login_claim(_: String) -> Result<Option<Claim>, CommonTypes::Error> {
+        Err(denied())
+    }
 }
 
 bindings::export!(AuthNone with_types_in bindings);

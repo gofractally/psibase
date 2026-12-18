@@ -34,13 +34,18 @@ interface actions {
 }
 
 interface session {
-    use host:types/types.{error, pem};
+    use host:types/types.{error, pem, claim};
 
     /// Verifies that `private-key` can authorize `account-name`, and imports
     /// `private-key` onto this device.
     ///
     /// Can only be called by `host` and `supervisor`.
     import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
+
+    /// The claim that a login of `account-name` is signed for: its key on the chain.
+    ///
+    /// Can only be called by `host` and `supervisor`.
+    login-claim: func(account-name: string) -> result<option<claim>, error>;
 }
 
 world imports {

@@ -25,6 +25,10 @@ impl Session for AuthAny {
     fn import_credential(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
         Ok(())
     }
+
+    fn login_claim(_: String) -> Result<Option<Claim>, CommonTypes::Error> {
+        Ok(None)
+    }
 }
 
 bindings::export!(AuthAny with_types_in bindings);

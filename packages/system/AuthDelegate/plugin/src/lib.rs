@@ -63,6 +63,10 @@ impl Session for AuthDelegate {
     fn import_credential(account_name: String, _private_key: Pem) -> Result<(), Error> {
         Err(UsedThroughOwner(account_name))?
     }
+
+    fn login_claim(account_name: String) -> Result<Option<Claim>, Error> {
+        Err(UsedThroughOwner(account_name))?
+    }
 }
 
 impl Api for AuthDelegate {

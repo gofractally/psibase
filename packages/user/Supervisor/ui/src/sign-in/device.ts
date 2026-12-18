@@ -7,6 +7,7 @@
 import { takeUpArrivals } from "../arrived-list";
 import { DOCK_APP } from "../host/origin";
 import { markSigned } from "../signed-mark";
+import { signInTo } from "../sign-in-to";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
@@ -464,6 +465,9 @@ export const callPlugin = async (call: Call, returnPath = "/"): Promise<unknown>
     return getSupervisor({ progress: false }).functionCall(call, { enabled: false, returnPath });
 };
 
+const asSupervisor = (service: string, plugin: string, intf: string, method: string, params: unknown[]) =>
+    callPlugin({ service, plugin, intf, method, params });
+
 const loginAdmin = (method: string, ...params: unknown[]): Call => ({
     service: "host",
     plugin: "login",
@@ -501,7 +505,7 @@ export const adoptFor = async (net: Network, app: string, account: string, pem: 
     if (!service) throw new Error(`There is no account named ${account}.`);
     await adopting(async () => {
         await callPlugin({ service, plugin: "plugin", intf: "session", method: "importCredential", params: [account, pem] });
-        await callPlugin(loginAdmin("adoptVaultAccountFor", app, account));
+        await signInTo(asSupervisor, "adopt-vault-account-for", app, account);
     });
 };
 
@@ -518,12 +522,12 @@ export const adoptFromVault = async (
     keys: Pick<AccountKeys, "owner" | "active">,
 ) => {
     await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
-    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
+    await adopting(() => signInTo(asSupervisor, "adopt-vault-account-for", app, account));
 };
 
 export const loginFor = async (app: string, account: string) => {
     try {
-        return await callPlugin(loginAdmin("loginFor", app, account));
+        return await signInTo(asSupervisor, "login-for", app, account);
     } catch (e) {
         // An account this browser lists that the plugins HERE have not met: it was made on the
         // vault's own page and came by none of these pages (arrived-list.ts), so only the frame
@@ -531,7 +535,7 @@ export const loginFor = async (app: string, account: string) => {
         // pages told them; the sign-in is signed in the vault, which asks for the passkey where this
         // page's frame of it holds no key for the account.
         if (!/not known to this device/i.test(String((e as Error)?.message ?? e))) throw e;
-        return await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
+        return await adopting(() => signInTo(asSupervisor, "adopt-vault-account-for", app, account));
     }
 };
 /**

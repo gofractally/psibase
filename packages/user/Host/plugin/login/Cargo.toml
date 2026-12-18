@@ -6,6 +6,11 @@ edition.workspace = true
 [dependencies]
 wit-bindgen-rt.workspace = true
 psibase.workspace = true
+psio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = "0.4.38"
+sha2 = "0.10.6"
 psibase-plugin-workspace-hack.workspace = true
 
 [lib]
@@ -24,5 +29,5 @@ world = "impl"
 "host:accounts" = { path = "../accounts/wit/world.wit" }
 "host:crypto" = { path = "../crypto/wit/world.wit" }
 "host:types" = { path = "../types/wit/world.wit" }
-"transact:query-auth" = { path = "../../../../system/Transact/plugin/query-auth/wit/world.wit" }
+"supervisor:bridge" = { path = "../auth/wit/deps/supervisor.wit" }
 "auth-sig:plugin" = { path = "../../../../system/AuthSig/plugin/wit/world.wit" }

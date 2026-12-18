@@ -1,3 +1,4 @@
+use crate::auth_service;
 use crate::bindings::auth_sig::plugin as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::{Credential, Guest as Api};
 use crate::bindings::host::{
@@ -53,7 +54,13 @@ impl Api for LoginPrompt {
         assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
         let app = Client::get_active_app();
-        HostLoginAdmin::login_to_app(&account, &app)?;
+        if !HostLoginAdmin::resume_for(&app, &account, true) {
+            match auth_service::login_claim(&account) {
+                Ok(claim) => HostLoginAdmin::login_to_app(&account, &app, claim.as_ref())?,
+                Err(e) if !HostLoginAdmin::resume_for(&app, &account, false) => return Err(e),
+                Err(_) => {}
+            }
+        }
 
         if Invites::get_active_invite().is_some() {
             Invites::accept();

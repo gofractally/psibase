@@ -71,6 +71,7 @@ import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
+import { type PluginCall, signInTo } from "./sign-in-to";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -121,7 +122,6 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("host", "prompt"),
     pluginId("transact", "plugin"),
     pluginId("transact", "admin"),
-    pluginId("transact", "query-auth"),
     pluginId("clientdata", "plugin"),
 ];
 
@@ -203,7 +203,7 @@ const MAX_REMADE = 2;
 // blocks after its reference block. Made again after a slow signature it is
 // the same bytes, and the signature that was just made is used: the vault
 // is not asked twice. What still has this computer's clock in it is a login
-// (`get-query-token`: three seconds), and a transaction a plugin's hook
+// (host:login's `mint`: three seconds), and a transaction a plugin's hook
 // gave another sender, which expires eight seconds after the head block's
 // time and does not change when it is made again either.)
 
@@ -231,6 +231,9 @@ export const signedElsewhere = (e: unknown): boolean => getRecoverableError(e)?.
 // The supervisor facilitates all communication
 /** The id of a call this frame makes for itself (`seedFromVault`): no page asked, so nothing is posted for it. */
 const OWN_CALL = "own-call-";
+
+const isFailure = (result: any): boolean =>
+    result instanceof Error || (result && typeof result === "object" && typeof result.name === "string" && /ErrorObject$/.test(result.name));
 
 export class Supervisor implements AppInterface {
     private plugins: Plugins;
@@ -540,11 +543,25 @@ export class Supervisor implements AppInterface {
         const next = this.entryQueue.then(run, run);
         this.entryQueue = next.catch(() => undefined);
         const result = await next;
-        if (result instanceof Error || (result && typeof result === "object" && typeof result.name === "string" && /ErrorObject$/.test(result.name)))
+        if (isFailure(result))
             // (WITH WHO PRODUCED IT, where a plugin did, and whether the node left a request of the call unanswered: host/acting.ts `answeredNo`)
             throw failedBy(String(result.message ?? result).slice(0, 300), (result as { pluginId?: { service?: unknown } }).pluginId?.service, unanswered);
         return result;
     }
+
+    /** As `ownCall`, as this origin's own page, in the turn of `entryQueue` it is made in. */
+    private readonly callInTurn: PluginCall = async (service, plugin, intf, method, params) => {
+        const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
+        this.ownResults.set(id, undefined);
+        try {
+            await this.lockedEntry(window.origin, id, getCallArgs(service, plugin, intf, method, params), performance.now());
+            const result = this.ownResults.get(id);
+            if (isFailure(result)) throw new Error(String(result.message ?? result));
+            return result;
+        } finally {
+            this.ownResults.delete(id);
+        }
+    };
 
     private rolesAdd(actions: { service: string; method: string; data: Uint8Array }[]): undefined {
         assertTruthy(this.context, "Uninitialized call context");
@@ -1242,12 +1259,7 @@ export class Supervisor implements AppInterface {
         const page = await enteredAs(callerOrigin);
         if (!page.app || page.app === DOCK_APP || page.user === dock.user) return;
         // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
-        await this.lockedEntry(
-            window.origin,
-            `${OWN_CALL}${window.crypto.randomUUID()}`,
-            getCallArgs("host", "login", "admin", "login-for", [page.app, dock.user]),
-            performance.now(),
-        );
+        await signInTo(this.callInTurn, "login-for", page.app, dock.user).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
         if ((await enteredAs(callerOrigin)).user === dock.user) (await import("./sign-in/device")).rememberChoice(page.app, dock.user);
     }
 
@@ -1348,12 +1360,7 @@ export class Supervisor implements AppInterface {
         }
         // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
         // (`OWN_CALL`: nothing is posted for it, neither an answer nor progress.)
-        await this.lockedEntry(
-            window.origin,
-            `${OWN_CALL}${window.crypto.randomUUID()}`,
-            getCallArgs("host", "login", "admin", "adopt-vault-account-for", [app, latest]),
-            performance.now(),
-        );
+        await signInTo(this.callInTurn, "adopt-vault-account-for", app, latest).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
         if ((await read())?.user === latest) note();
     }
 
@@ -1369,12 +1376,7 @@ export class Supervisor implements AppInterface {
             const service = serviceFromOrigin(callerOrigin);
             const app = service === networkName ? "www" : service;
             if (!app) throw new Error("not an app's page");
-            await this.lockedEntry(
-                window.origin,
-                `${OWN_CALL}${window.crypto.randomUUID()}`,
-                getCallArgs("host", "login", "admin", "adopt-vault-account-for", [app, account]),
-                performance.now(),
-            );
+            await signInTo(this.callInTurn, "adopt-vault-account-for", app, account).catch((e) => console.debug(`Supervisor: ${(e as Error)?.message ?? e}`));
         };
         const next = this.entryQueue.then(run, run);
         this.entryQueue = next.catch(() => undefined);

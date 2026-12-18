@@ -73,6 +73,18 @@ pub fn remaining_lifetime(token: &str, now: i64) -> Result<i64, String> {
         .saturating_sub(now))
 }
 
+// Must match the lifetime of the query tokens `RTransact` mints
+// (`std::chrono::days(30)` in packages/system/Transact/src/RTransact.cpp).
+const TOKEN_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
+
+const RECENT_SECS: i64 = 24 * 60 * 60;
+
+pub fn is_recent(token: &str, now: i64) -> Result<bool, String> {
+    let exp = token_expiry(token)?;
+    let issued = exp.saturating_sub(TOKEN_LIFETIME_SECS);
+    Ok(remaining_lifetime(token, now)? > 0 && now.saturating_sub(issued) < RECENT_SECS)
+}
+
 /// Cookie `Max-Age` for a token with `remaining` seconds of lifetime, clamped
 /// to the non-negative `int` that `set-host-cookie` accepts; 0 expires the cookie.
 pub fn cookie_max_age(remaining: i64) -> i32 {
@@ -140,6 +152,18 @@ mod tests {
         ] {
             assert!(remaining_lifetime(bad, 0).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn recent_for_a_day_after_issue() {
+        let exp = 10 * TOKEN_LIFETIME_SECS;
+        let issued = exp - TOKEN_LIFETIME_SECS;
+        let token = token_with_payload(&format!(r#"{{"exp":{exp}}}"#));
+        assert_eq!(is_recent(&token, issued), Ok(true));
+        assert_eq!(is_recent(&token, issued + RECENT_SECS - 1), Ok(true));
+        assert_eq!(is_recent(&token, issued + RECENT_SECS), Ok(false));
+        assert_eq!(is_recent(&token, exp), Ok(false));
+        assert!(is_recent(&token_with_payload("{}"), issued).is_err());
     }
 
     #[test]
