@@ -261,6 +261,10 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
         return () => {
             clearInterval(timer);
             onlineManager.setOnline(true);
+            // The node answers again: what the pages hold was read before
+            // it went quiet, and the shared query client reads nothing
+            // again by itself when it is back (gofractally/psibase#2583).
+            void queryClient.invalidateQueries();
         };
     }, [isQuiet, recheck]);
 

@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 
+import { proposalsChanged } from "@/lib/after-command";
 import { getStagedTx } from "@/lib/get-staged-tx";
 import { CONFIG } from "@/lib/services";
 
@@ -20,6 +21,7 @@ export const useRejectStaged = () => {
             success: "Rejected proposal",
             isStagable: false,
             onSuccess: async (args) => {
+                proposalsChanged();
                 const id = args[0];
 
                 const res = (await getStagedTx(id)).details;

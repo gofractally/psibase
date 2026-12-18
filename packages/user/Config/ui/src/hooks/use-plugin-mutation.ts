@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import z from "zod";
 
+import { proposalsChanged } from "@/lib/after-command";
 import { TxStatus, checkLastTx } from "@/lib/check-staging";
 
 import { zAccount } from "@shared/lib/schemas/account";
@@ -87,6 +88,8 @@ export const usePluginMutation = <T>(
                         description: "Change is live.",
                     });
                 } else {
+                    // (A proposal the list of pending transactions does not have yet.)
+                    proposalsChanged();
                     toast.success(success, {
                         id,
                         description: "Change is proposed.",

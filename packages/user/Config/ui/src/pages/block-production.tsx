@@ -149,6 +149,7 @@ export const BlockProduction = () => {
 
     const unregister = async () => {
         await unregisterCandidate([]);
+        refetchCandidates();
         setShowModal(false);
     };
 
