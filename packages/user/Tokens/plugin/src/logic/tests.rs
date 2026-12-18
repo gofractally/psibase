@@ -92,7 +92,7 @@ fn send(l: &mut MemLedger, from: &str, to: Addr, token: u32, amount: u64, memo: 
 fn when(seconds: u32) -> serde_json::Value {
     match seconds {
         0 => serde_json::Value::Null,
-        s => serde_json::json!(psibase::TimePointSec::from_ticks(i64::from(s))),
+        s => serde_json::json!(psibase::BlockTime::from_ticks(s)),
     }
 }
 

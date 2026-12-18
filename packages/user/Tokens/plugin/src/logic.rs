@@ -1677,8 +1677,8 @@ fn digits<'de, D: serde::Deserializer<'de>>(
 }
 
 /// A time as an answer written as text has it (`DateTime`: RFC
-/// 3339, "2027-01-31T12:00:00Z"; null for none), as seconds since 1970;
-/// 0 for none.
+/// 3339, "2027-01-31T12:00:00Z", whole seconds within the 32 bits the
+/// token record keeps; null for none), as seconds since 1970; 0 for none.
 fn seconds<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<u32, D::Error> {
@@ -1686,10 +1686,10 @@ fn seconds<'de, D: serde::Deserializer<'de>>(
     let Some(text) = Option::<String>::deserialize(deserializer)? else {
         return Ok(0);
     };
-    let time: psibase::TimePointSec = text
+    let time: psibase::BlockTime = text
         .parse()
         .map_err(|_| D::Error::custom(format!("not a time: {text}")))?;
-    u32::try_from(time.ticks()).map_err(|_| D::Error::custom(format!("not a time: {text}")))
+    Ok(time.ticks())
 }
 
 /// What an issuer recorded for an account, as an answer written as text

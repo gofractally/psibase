@@ -8,7 +8,7 @@ use psibase::services::tokens::{
     Amount, Day, Kind, KindName, Orders, Proxies, Tag, Terms, TokenId, TokenSettings, TransferData,
     TransferFlags, Volume,
 };
-use psibase::{AccountNumber, TimePointSec};
+use psibase::{AccountNumber, BlockTime};
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 use tokens::chain::Chain;
@@ -77,13 +77,11 @@ pub struct Token {
     /// Null, or the issuance is cancelled and this is the time from
     /// which anyone may sweep what is left of it. The scalar
     /// `DateTime`: in text an RFC 3339 time, `"2027-01-31T12:00:00Z"`;
-    /// in binary the seconds since 1970, 8 bytes.
+    /// in binary the whole seconds since 1970, 4 bytes.
     // (`DateTime` is psio's name for a time point; the Rust type is the
-    // SDK's `TimePointSec`, which an async-graphql schema would call
-    // `DateTimeSeconds`: not this one. It is a deadline counted in
-    // seconds as an expiration is, not a block's time, so it is not the
-    // 4-byte `BlockTime`.)
-    pub cancelled: Option<TimePointSec>,
+    // SDK's `BlockTime`, the 4-byte time in whole seconds that a block's
+    // time is: the token record keeps these seconds in 32 bits.)
+    pub cancelled: Option<BlockTime>,
     /// The token's issuer: the account that created it, for good. Its
     /// service and its site are the token's terms.
     pub issuer: AccountNumber,
@@ -131,8 +129,7 @@ impl Token {
             flags: TokenSettings(info.flags),
             proxies: Proxies(info.proxies),
             may_proxy: Proxies(info.may_proxy),
-            cancelled: (info.cancelled != 0)
-                .then(|| TimePointSec::from_ticks(i64::from(info.cancelled))),
+            cancelled: (info.cancelled != 0).then(|| BlockTime::from_ticks(info.cancelled)),
             issuer,
             issued: Amount::new(info.issued),
             retired: Amount::new(info.retired),
@@ -427,6 +424,41 @@ pub fn days_from_rows(json: &str) -> Vec<TokenDay> {
         .collect();
     points.sort_by_key(|p| p.day);
     points
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    fn info(cancelled: u32) -> TokenInfo {
+        TokenInfo {
+            precision: 4,
+            flags: 0,
+            proxies: 0,
+            may_proxy: 0,
+            cancelled,
+            issuer: psibase::account!("psi").value,
+            issued: 0,
+            retired: 0,
+            max_issued: 0,
+            icon: None,
+            name: None,
+        }
+    }
+
+    /// `cancelled` is answered as the token record keeps it: whole seconds
+    /// in 4 bytes (a block's time), null while the token is not cancelled.
+    #[test]
+    fn cancelled_is_the_four_byte_time_in_whole_seconds_and_null_while_live() {
+        assert!(Token::new(7, &info(0)).cancelled.is_none());
+        let at = Token::new(7, &info(1_800_000_000)).cancelled.unwrap();
+        assert_eq!(psio::to_pssz(&at), 1_800_000_000u32.to_le_bytes());
+        assert_eq!(at.to_string(), "2027-01-15T08:00:00Z");
+        // The last second the record can keep is answered, not cut.
+        let last = Token::new(7, &info(u32::MAX)).cancelled.unwrap();
+        assert_eq!(psio::to_pssz(&last), u32::MAX.to_le_bytes());
+        assert_eq!(last.to_string(), "2106-02-07T06:28:15Z");
+    }
 }
 
 #[cfg(test)]

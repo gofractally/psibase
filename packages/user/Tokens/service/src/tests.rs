@@ -5782,8 +5782,8 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
         assert!(squeezed.contains(typed), "{typed}: {sdl}");
     }
     // A time is a time: the schema's scalar `DateTime`, the whole name
-    // (psio's own naming of a time point; NOT `DateTimeSeconds`, which is
-    // what the SDK's `TimePointSec` is called in an async-graphql schema),
+    // (psio's own naming of a time point; NOT `DateTimeSeconds_u32`, which is
+    // what the SDK's `BlockTime` is called in an async-graphql schema),
     // and nullable: null while the token is not cancelled.
     assert!(
         squeezed.contains("scalar DateTime "),
@@ -5909,8 +5909,8 @@ fn the_schemas_values_have_named_types_and_their_text_forms(
     let text = seen["token"]["cancelled"]
         .as_str()
         .expect("a time, as text");
-    let time: psibase::TimePointSec = text.parse().expect("an RFC 3339 time");
-    assert_eq!(time.ticks(), i64::from(deadline), "{text}");
+    let time: psibase::BlockTime = text.parse().expect("an RFC 3339 time");
+    assert_eq!(time.ticks(), deadline, "{text}");
     Ok(())
 }
 

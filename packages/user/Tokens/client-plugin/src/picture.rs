@@ -57,7 +57,7 @@
 // signature is made of the text of its type.)
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{Amount, TokenId};
-use psibase::{AccountNumber, TimePointSec};
+use psibase::{AccountNumber, BlockTime};
 use psio::graphql::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -165,7 +165,7 @@ pub struct Token {
     pub flags: TokenSettings,
     pub proxies: Proxies,
     pub may_proxy: Proxies,
-    pub cancelled: Option<TimePointSec>,
+    pub cancelled: Option<BlockTime>,
     pub issuer: AccountNumber,
     pub issued: Amount,
     pub retired: Amount,
@@ -185,8 +185,7 @@ impl Token {
             flags: TokenSettings(info.flags),
             proxies: Proxies(info.proxies),
             may_proxy: Proxies(info.may_proxy),
-            cancelled: (info.cancelled != 0)
-                .then(|| TimePointSec::from_ticks(i64::from(info.cancelled))),
+            cancelled: (info.cancelled != 0).then(|| BlockTime::from_ticks(info.cancelled)),
             issuer,
             issued: Amount::new(info.issued),
             retired: Amount::new(info.retired),

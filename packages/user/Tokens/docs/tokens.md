@@ -4393,10 +4393,11 @@ What exists of a token now is `issued` less `retired`. What may still be issued 
 
 `cancelled`, when not null, is the time from which anyone may remove what is left of the
 cancelled token: the token record's `cancelled` seconds, as a time. In an answer written
-as text it is an RFC 3339 time (`"2027-01-31T12:00:00Z"`); in pql it is the seconds since
-1 January 1970, 8 bytes. The Rust type is `psibase::TimePointSec`. In the published schema
+as text it is an RFC 3339 time (`"2027-01-31T12:00:00Z"`); in pql it is the whole seconds
+since 1 January 1970, 4 bytes, as a block's time is. The Rust type is `psibase::BlockTime`
+(`TimePointSec32`). In the published schema
 the member is `cancelled: DateTime`, nullable, which a chain test reads from the schema's
-text (`tests.rs:5580`).
+text (`tests.rs:5793`).
 
 `label` is what every page shows for the token and what a person types for it, by the one
 display rule: the name alone where the name's text is the issuer's account name (`"psi"`
@@ -4608,7 +4609,7 @@ form* (a query sent as pql is answered in PSSZ).
 | `ContentId` | The content id's text, 59 characters | 36 bytes | `Token.icon` |
 | `Address` | The object `{trustee, beneficiary, kind, tag}` | 25 bytes | The `keys` of `addresses` |
 | `IssuerName` | The object `{issuer, name}` | 16 bytes | The `names` of `tokensByName` |
-| a time (its name begins with `DateTime`) | RFC 3339 text ending in `Z` | Seconds since 1970, 8 bytes, for `Token.cancelled` | `Token.cancelled`; `EventBlockInfo.blockTime` |
+| a time (its name begins with `DateTime`) | RFC 3339 text ending in `Z` | Whole seconds since 1970, 4 bytes, for `Token.cancelled` and for a block's time | `Token.cancelled`; `EventBlockInfo.blockTime` |
 
 **The text forms of `Amount`, `Volume` and `Tag` are their own**: digits in a string,
 always, so that a reader is never given sometimes a number and sometimes a string. A
