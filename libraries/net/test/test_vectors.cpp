@@ -205,33 +205,18 @@ namespace
       return Claim{AccountNumber{text(v, "service")}, bytes(v, "rawData")};
    }
 
-   // The captures predate the account codec change. The bytes covered by
-   // their signatures cannot be regenerated. Match their exact numbers
-   // (68523387ad), regardless of their current diagnostic spelling.
-   // Constructed vectors continue to use the current codec.
-   constexpr std::pair<std::string_view, AccountNumber> capturedAccounts[] = {
-       {"a", AccountNumber{0x04981ee2fdb95b00ULL}},
-       {"b", AccountNumber{0x050dbb934a4be400ULL}},
-       {"c", AccountNumber{0x0583584396de6d00ULL}},
-       {"d", AccountNumber{0x05f8f4f3e370f600ULL}},
-       {"verify-k1", AccountNumber{0x0e700e814705fc00ULL}},
-   };
-
+   // The captured frames are of the current account coding (the capture of
+   // 2026-12-18, rust/node/psinode-difftest/fixtures): a captured account is
+   // its name, as in a constructed vector. (The capture of 9 December had
+   // the numbers of the coding before; its table of them was here.)
    AccountNumber capturedNumber(std::string_view label)
    {
-      for (const auto& [name, id] : capturedAccounts)
-         if (name == label)
-            return id;
-      throw std::runtime_error("unknown account in capture: " + std::string(label));
+      return AccountNumber{label};
    }
 
    std::string capturedLabel(AccountNumber number)
    {
-      for (const auto& [name, id] : capturedAccounts)
-         if (id == number)
-            return std::string(name);
-      throw std::runtime_error("unknown account number in capture: " +
-                               std::to_string(number.value));
+      return number.str();
    }
 
    Claim capturedClaim(const json& v)
@@ -239,25 +224,8 @@ namespace
       return Claim{capturedNumber(text(v, "service")), bytes(v, "rawData")};
    }
 
-   // Only the account tokens in a capture's expected log are rendered by
-   // today's formatter. The frame fields below still require exact IDs.
    std::string capturedLog(std::string log)
    {
-      auto render = [&](std::size_t start, char delimiter)
-      {
-         auto label = std::string_view(log).substr(start);
-         label      = label.substr(0, label.find(delimiter));
-         log.replace(start, label.size(), capturedNumber(label).str());
-      };
-      if (log.starts_with("to "))
-         render(3, ':');
-      for (std::string_view prefix : {"seqno request: ", "route update: "})
-         if (log.starts_with(prefix))
-            render(prefix.size(), ' ');
-      for (std::string_view field :
-           {" leader=", " producer=", " follower=", " candidate=", " voter="})
-         if (auto pos = log.find(field); pos != std::string::npos)
-            render(pos + field.size(), ' ');
       return log;
    }
 

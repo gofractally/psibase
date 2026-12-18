@@ -5,10 +5,10 @@
 //! What the file holds comes from two places:
 //!
 //! * the `frame` entries marked `captured`: frames a node sent (the Rust
-//!   node, 2026-12-09; a C++ psinode 0.29.0 before the block header
-//!   changed). Their `message`, `enveloped`, `frame` and `log` members are the
-//!   input and are never rewritten; everything else of the file is derived
-//!   from them here;
+//!   node, 2026-12-18, under the current account coding; they are frames
+//!   of this crate's stored captures). Their `message`, `enveloped`,
+//!   `frame` and `log` members are the input and are never rewritten;
+//!   everything else of the file is derived from them here;
 //! * the stored cluster capture of this crate (`fixtures/cluster`), for the
 //!   block signature and the irreversibility proof;
 //! * fixed test keys, for the irreversibility proof by one aggregated
@@ -28,7 +28,7 @@ use psibase::*;
 use psinode_difftest::{capture, corpus};
 use psinode_net::*;
 use std::collections::BTreeMap;
-use vectors::{claim, hex, unhex, verify_captured_k1, J};
+use vectors::{claim, hex, unhex, verify_k1, J};
 
 /// A block a C++ node sent, from the stored cluster capture.
 struct Captured {
@@ -106,7 +106,7 @@ fn frame_vectors(seeds: &[serde_json::Value], out: &mut Vec<J>) {
             "{}",
             name
         );
-        assert_eq!(decoded.log, vectors::rendered_capture_log(log), "{}", name);
+        assert_eq!(decoded.log, log, "{}", name);
         assert_eq!(decoded.encoded, frame, "{}", name);
         let mut entry = vec![
             ("name", J::str(name.clone())),
@@ -127,7 +127,7 @@ fn frame_vectors(seeds: &[serde_json::Value], out: &mut Vec<J>) {
             if !seen.contains(&frame) {
                 seen.push(frame.clone());
                 assert_eq!(
-                    verify_captured_k1(&signed.signer, &signed.preimage, &signed.signature),
+                    verify_k1(&signed.signer, &signed.preimage, &signed.signature),
                     Some(true),
                     "{}: the captured signature verifies over the preimage",
                     name
@@ -163,7 +163,7 @@ fn block_signature_vector(blocks: &[Captured], out: &mut Vec<J>) {
     let signer = claims[&header.producer]
         .iter()
         .find(|claim| {
-            verify_captured_k1(claim, preimage.as_ref(), &block.signed.signature) == Some(true)
+            verify_k1(claim, preimage.as_ref(), &block.signed.signature) == Some(true)
         })
         .expect("the block's signature verifies with a key of its producer");
     out.push(J::Obj(vec![
@@ -193,7 +193,7 @@ fn state_signature_vector(seeds: &[serde_json::Value], out: &mut Vec<J>) {
     };
     let preimage = StateSignatureInfo::new(&m.state);
     assert_eq!(
-        verify_captured_k1(&m.signature.claim, preimage.as_ref(), &m.signature.rawData),
+        verify_k1(&m.signature.claim, preimage.as_ref(), &m.signature.rawData),
         Some(true)
     );
     let state = psio::to_pssz(&m.state);
@@ -235,7 +235,7 @@ fn bft_proof_vector(
         let commit = |confirm: &ProducerConfirm, id: &Checksum256| -> Option<J> {
             let claim_ = claims.get(&confirm.producer)?.iter().find(|claim| {
                 let bytes = commit_signed_bytes(id, confirm.producer, claim);
-                verify_captured_k1(claim, &bytes, &confirm.signature) == Some(true)
+                verify_k1(claim, &bytes, &confirm.signature) == Some(true)
             })?;
             let bytes = commit_signed_bytes(id, confirm.producer, claim_);
             Some(J::Obj(vec![
