@@ -378,6 +378,11 @@ const step = async (label, fn) => {
 const expect = (cond, text) => {
     if (!cond) throw new Error(text);
 };
+/** A tuple (bool, String) of the test plugin's, as it arrives at a page: [whether it was done, the words said]. Anything else fails the step. */
+const pair = (value) => {
+    expect(Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && typeof value[1] === "string", `the plugin answered ${JSON.stringify(value)}, not [done, words]`);
+    return value;
+};
 /**
  * A page that was sent to the sign-in page to LOG OUT does not stay where it was sent: that page, having logged
  * out, goes on by itself to the app's own address, and the node sends a signed-out visit back to the sign-in
