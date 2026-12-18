@@ -98,11 +98,13 @@ const ONE: &str = "1";
 struct Sub {
     gone: Signal,
     said: Signal,
+    /// Which subscription this is (a part that is subscribed to again has another).
+    own: Rc<()>,
 }
 
 impl Sub {
     fn new() -> Sub {
-        Sub { gone: Signal::new(), said: Signal::new() }
+        Sub { gone: Signal::new(), said: Signal::new(), own: Rc::new(()) }
     }
 }
 
@@ -516,76 +518,101 @@ async fn after(part: &Part) -> Result<()> {
     Ok(())
 }
 
-/// Follows one part for as long as it is wanted.
+/// Follows one part: ONE subscription, for as long as it lasts and is
+/// wanted.
+///
+/// WHEN THE SUBSCRIPTION ENDS, NOTHING IS ASKED AGAIN FROM HERE: no pause,
+/// no retry, no second subscription. What is held stands, not followed
+/// ("not live"), or the part has failed in the words it ended with; its
+/// place is free, and it is subscribed to again by the person's press
+/// (`refresh`), their next applied action, or a view opening a query
+/// ([`again`]) and by nothing else (live.md R-F; the owner's rule: no timer
+/// re-reads or re-asks).
 async fn follow(part: Part, sub: Sub) -> Result<()> {
     let service = AccountNumber::from_exact(api::SERVICE).map_err(|_| Error::new("no such service"))?.value;
     let mut gone = sub.gone.wait();
+    let tokens = match &part {
+        Part::Mine(_) => mine_tokens(&world().borrow().picture),
+        _ => Vec::new(),
+    };
+    let mut updates = host::subscribe(part.query());
+    let mut heard = false;
     loop {
-        let tokens = match &part {
-            Part::Mine(_) => mine_tokens(&world().borrow().picture),
-            _ => Vec::new(),
-        };
-        let mut updates = host::subscribe(part.query());
-        let mut heard = false;
-        loop {
-            let item = poll_fn(|cx| {
-                if Pin::new(&mut gone).poll(cx).is_ready() {
-                    return Poll::Ready(None);
+        let item = poll_fn(|cx| {
+            if Pin::new(&mut gone).poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            let mut next = updates.next();
+            Pin::new(&mut next).poll(cx).map(Some)
+        })
+        .await;
+        // Let go of: the stream is dropped here, which says so.
+        let Some(item) = item else { return Ok(()) };
+        match item {
+            Some(Ok(update)) => {
+                heard = true;
+                if let Err(why) = take(&part, &update, &tokens, service) {
+                    world().borrow_mut().failed.insert(part.want(), why);
                 }
-                let mut next = updates.next();
-                Pin::new(&mut next).poll(cx).map(Some)
-            })
-            .await;
-            // Let go of: the stream is dropped here, which says so.
-            let Some(item) = item else { return Ok(()) };
-            match item {
-                Some(Ok(update)) => {
-                    heard = true;
-                    if let Err(why) = take(&part, &update, &tokens, service) {
-                        world().borrow_mut().failed.insert(part.want(), why);
-                    }
-                    sub.said.notify_all();
-                    announce();
-                    if let Err(error) = after(&part).await {
-                        pcp::log(&format!("ex: {part:?}: {}", error.message()));
-                    }
-                    announce();
-                    if matches!(&part, Part::Open(market) if world().borrow().failed.contains_key(&Want::Open(*market))) {
-                        return Ok(());
-                    }
+                sub.said.notify_all();
+                announce();
+                if let Err(error) = after(&part).await {
+                    pcp::log(&format!("ex: {part:?}: {}", error.message()));
                 }
-                Some(Err(error)) => {
-                    ended(&part, error.kind());
-                    if !heard && error.kind() != kind::NO_PLACE {
-                        world().borrow_mut().failed.insert(part.want(), error.text().to_string());
-                    }
-                    sub.said.notify_all();
-                    announce();
-                    break;
+                announce();
+                if matches!(&part, Part::Open(market) if world().borrow().failed.contains_key(&Want::Open(*market))) {
+                    return Ok(());
                 }
-                None => {
-                    ended(&part, kind::LOST);
-                    sub.said.notify_all();
-                    announce();
-                    break;
+            }
+            Some(Err(error)) => {
+                ended(&part, error.kind());
+                if !heard && error.kind() != kind::NO_PLACE {
+                    world().borrow_mut().failed.insert(part.want(), error.text().to_string());
+                }
+                break;
+            }
+            None => {
+                ended(&part, kind::LOST);
+                break;
+            }
+        }
+    }
+    freed(&part, &sub);
+    sub.said.notify_all();
+    announce();
+    Ok(())
+}
+
+/// The part's place, if `sub` still has it: free for the next subscription.
+fn freed(part: &Part, sub: &Sub) {
+    SUBS.with(|s| {
+        let mut s = s.borrow_mut();
+        let own = |held: &Sub| Rc::ptr_eq(&held.own, &sub.own);
+        match part {
+            Part::Base => {
+                if s.base.as_ref().is_some_and(own) {
+                    s.base = None;
+                }
+            }
+            Part::Open(market) => {
+                if s.open.get(market).is_some_and(own) {
+                    s.open.remove(market);
+                }
+            }
+            Part::Mine(_) => {
+                if s.mine.as_ref().is_some_and(|(_, held)| own(held)) {
+                    s.mine = None;
                 }
             }
         }
-        // Subscribed again AT ONCE: the host holds the next subscription
-        // until the node can be asked. One that ended before it said
-        // anything (a host that does not hold it) is not asked for in a loop.
-        if !heard {
-            let _ = host::sleep(2_000).await;
-            world().borrow_mut().failed.remove(&part.want());
-        }
-    }
+    });
 }
 
-/// The part is subscribed to (if it was not) and has said something.
-async fn subscribed(part: Part) -> Result<()> {
+/// The part's subscription, started if it has none: it, and whether it is new.
+fn start(part: &Part) -> (Sub, bool) {
     let (sub, new) = SUBS.with(|s| {
         let mut s = s.borrow_mut();
-        let slot = match &part {
+        let slot = match part {
             Part::Base => &mut s.base,
             Part::Open(market) => {
                 if let Some(sub) = s.open.get(market) {
@@ -619,6 +646,12 @@ async fn subscribed(part: Part) -> Result<()> {
     if new {
         pcp::spawn(follow(part.clone(), sub.clone()));
     }
+    (sub, new)
+}
+
+/// The part is subscribed to (if it was not) and has said something.
+async fn subscribed(part: Part) -> Result<()> {
+    let (sub, _) = start(&part);
     loop {
         let said = sub.said.wait();
         let w = world();
@@ -649,33 +682,72 @@ fn let_go(market: u32) {
     w.failed.remove(&Want::Open(market));
 }
 
-/// THE PERSON'S OWN ACTION, applied, or their asking: every part that is
-/// held and not followed is read again, once (live.md R-F). A part that is
-/// followed is not touched: its events say what changed.
+/// A SUBSCRIPTION THAT ENDED IS ASKED FOR AGAIN, here and nowhere else:
+/// when the person presses Refresh, when an action of their own was
+/// applied, and when a view opens a query (a navigation). Each part that is
+/// held and not followed, and has no subscription, gets ONE: its answer
+/// replaces what is held, and where the node follows it the part is live
+/// again. What ended before it said anything is asked for again by the
+/// queries that want it. A part that is followed is not touched.
+fn again() {
+    let w = world();
+    let parts: Vec<Part> = {
+        let mut w = w.borrow_mut();
+        w.failed.retain(|_, why| why == "no market");
+        let p = &w.picture;
+        let mut parts = Vec::new();
+        if p.base.as_ref().is_some_and(|b| !b.followed) {
+            parts.push(Part::Base);
+        }
+        parts.extend(p.open.iter().filter(|(_, o)| !o.followed).map(|(market, _)| Part::Open(*market)));
+        parts.extend(p.mine.as_ref().filter(|m| !m.followed).map(|m| Part::Mine(m.user.clone())));
+        parts
+    };
+    for part in &parts {
+        start(part);
+    }
+    announce();
+}
+
+/// THE PERSON'S PRESS, OR THEIR OWN APPLIED ACTION: every part that is held
+/// and not followed is read again, once (live.md R-F): the host may hold
+/// the subscription asked for again ([`again`]) until the node has a place,
+/// and what the person just did or asked for is to be seen now. A part
+/// that is followed is not touched: its events say what changed.
 async fn read_again() -> Result<()> {
     let w = world();
     let (base, open, mine) = {
         let w = w.borrow();
         (w.picture.base.as_ref().is_some_and(|b| !b.followed), w.picture.open.iter().filter(|(_, o)| !o.followed).map(|(m, _)| *m).collect::<Vec<_>>(), w.picture.mine.as_ref().filter(|m| !m.followed).map(|m| m.user.clone()))
     };
+    // (A part its new subscription answered meanwhile is followed: the read does not replace it.)
     if base {
         let (body, block) = read(wire::base_query(), 0).await?;
         let fresh = wire::base(&body, block).map_err(Error::new)?;
-        w.borrow_mut().picture.base = Some(picture::Base { followed: false, behind: false, ..fresh });
+        let mut w = w.borrow_mut();
+        if w.picture.base.as_ref().is_none_or(|b| !b.followed) {
+            w.picture.base = Some(picture::Base { followed: false, behind: false, ..fresh });
+        }
     }
     for market in open {
         let kept = picture::book_kept(w.borrow().picture.max_levels());
         let (body, block) = read(wire::open_query(market, kept), 0).await?;
         if let Some(fresh) = wire::open(&body, block).map_err(Error::new)? {
-            // (Not followed: no later block will be heard of, so what the index lacks is not waited for.)
-            w.borrow_mut().picture.open.insert(market, picture::Open { followed: false, caught_up: true, ..fresh });
+            let mut w = w.borrow_mut();
+            if w.picture.open.get(&market).is_some_and(|o| !o.followed) {
+                // (Not followed: no later block will be heard of, so what the index lacks is not waited for.)
+                w.picture.open.insert(market, picture::Open { followed: false, caught_up: true, ..fresh });
+            }
         }
     }
     if let Some(user) = mine {
         let tokens = mine_tokens(&w.borrow().picture);
         let (body, block) = read(wire::mine_query(&user, &tokens), 0).await?;
         let (fresh, _) = wire::mine(&body, block, &user, &tokens).map_err(Error::new)?;
-        w.borrow_mut().picture.mine = Some(picture::Mine { followed: false, ..fresh });
+        let mut w = w.borrow_mut();
+        if w.picture.mine.as_ref().is_some_and(|m| !m.followed && m.user == user) {
+            w.picture.mine = Some(picture::Mine { followed: false, ..fresh });
+        }
     }
     announce();
     Ok(())
@@ -1119,6 +1191,7 @@ fn refusal(error: &Error) -> Receipt {
 /// After the person's own applied action: what has no event is asked for
 /// again (a part that is not followed; the wallet's figures).
 async fn applied() {
+    again();
     let _ = read_again().await;
     wallet_again().await;
     // The person's own transaction moved something: newer history exists.
@@ -1241,8 +1314,9 @@ impl ApiHandler for Ex {
 
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         own_view_only()?;
-        // A view opens a query (a navigation): what could not be read before is asked for again.
-        world().borrow_mut().failed.retain(|_, why| why == "no market");
+        // A view opens a query (a navigation): what could not be read before is asked for again, and a
+        // subscription that ended is asked for again.
+        again();
         let changed = CHANGED.with(Signal::clone);
         let selects = Rc::new(RefCell::new(Selects::default()));
         pcp::live::serve(&changed, || {
@@ -1492,6 +1566,7 @@ impl ApiHandler for Ex {
 
     async fn refresh(&self) -> Result<bool> {
         own_view_only()?;
+        again();
         read_again().await?;
         wallet_again().await;
         announce();

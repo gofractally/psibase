@@ -86,6 +86,8 @@ pub struct Host {
     /// The node follows a subscription with events (false: it answers and
     /// says `no-place`; the next subscription is held until `place`).
     pub follows: bool,
+    /// The node refuses every subscription with these words (kind `refused`): nothing is answered.
+    pub refuse_subscriptions: Option<String>,
     subs: BTreeMap<u64, Sub>,
     held_subs: Vec<(u64, String)>,
     /// Every subscription asked for, by its query's text.
@@ -225,6 +227,7 @@ impl Host {
             user: String::new(),
             wallet: Wallet { approve: true, read: Some(true), ..Wallet::default() },
             follows: true,
+            refuse_subscriptions: None,
             subs: BTreeMap::new(),
             held_subs: Vec::new(),
             subscribed: Vec::new(),
@@ -376,6 +379,10 @@ impl Host {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
+                        if let Some(why) = &self.refuse_subscriptions {
+                            broker::reply(plugin, id, ERROR, failure("refused", why));
+                            continue;
+                        }
                         // After `no-place` the host holds the next subscription until the node can be asked.
                         if self.follows {
                             self.answer_subscription(id, text);
@@ -605,6 +612,11 @@ impl Host {
     /// The newest answer since last asked (there is one).
     pub fn latest(&mut self, query: &Query) -> serde_json::Value {
         self.answers(query).pop().expect("an answer").2["data"].clone()
+    }
+
+    /// The newest answer since last asked, whole: `data`, and `errors` where a field failed.
+    pub fn latest_response(&mut self, query: &Query) -> serde_json::Value {
+        self.answers(query).pop().expect("an answer").2
     }
 
     /// Whether the query was answered again since last asked.

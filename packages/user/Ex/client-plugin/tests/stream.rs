@@ -152,9 +152,14 @@ fn the_picture_kept_by_events_equals_a_fresh_read_after_every_step_and_nothing_i
     }
 }
 
+/// THE NO-TIMER RULE. A subscription that ended (a fork, a lost socket, a
+/// node that refused) leaves its part not live, and NOTHING leaves the
+/// plugin for it: no pause, no retry, no second subscription, however long
+/// it lasts. The person's press subscribes again, each part once, and the
+/// new answers replace what was held.
 #[test]
-fn a_reset_is_exactly_one_re_read_of_each_part() {
-    let (mut host, _queries) = opened();
+fn after_a_subscription_ended_nothing_is_asked_until_the_person_presses() {
+    let (mut host, queries) = opened();
     host.block();
     host.block();
     host.subscribed_taken();
@@ -163,22 +168,60 @@ fn a_reset_is_exactly_one_re_read_of_each_part() {
     host.act("bob", limit(1, 1, 30_000, 230, 100)).unwrap();
     host.act("alice", limit(1, 0, 20_000, 180, 100)).unwrap();
     host.end_subscriptions("reset");
+    assert_eq!(host.latest(&queries[0])["stamp"]["live"], serde_json::json!(false), "the views are told: not live");
+    // Blocks, minutes, an hour: no request of any kind leaves the plugin.
+    host.block();
+    host.block_after(120);
+    host.wait(3_600_000);
+    assert_eq!((host.subscribed_taken(), host.reads_taken()), (Vec::<String>::new(), Vec::<String>::new()), "nothing is asked again by itself");
+    assert!(host.slept.is_empty(), "no pause of the plugin's own: {:?}", host.slept);
+    assert!(host.open_subscriptions().is_empty() && host.held_subscriptions() == 0);
+    // THE PRESS: one subscription a part.
+    assert_eq!(host.view("refresh", psio::to_pssz(&())).map(|b| psio::from_pssz::<bool>(&b).unwrap()), Ok(true));
     let again = host.subscribed_taken();
-    assert_eq!(again.len(), 3, "one subscription a part, at once: {again:?}");
+    assert_eq!(again.len(), 3, "one subscription a part: {again:?}");
     let mut texts = again.clone();
+    texts.sort();
     texts.dedup();
     assert_eq!(texts.len(), 3, "each part once");
-    assert!(host.reads_taken().is_empty(), "the new answer replaces what was held: nothing else is read");
-    assert!(host.slept.is_empty(), "no pause of the plugin's own");
+    assert!(host.slept.is_empty());
     let held = ex_client_plugin::held();
     agrees(&held, &fresh(&host, held.chain_time())).unwrap();
+    assert_eq!(host.latest(&queries[0])["stamp"]["live"], serde_json::json!(true));
     // And it goes on by events.
+    host.reads_taken();
     host.act("carol", take(1, 0, 10_000, 1_000, 1)).unwrap();
     host.block();
     host.block();
     let held = ex_client_plugin::held();
     agrees(&held, &fresh(&host, held.chain_time())).unwrap();
     assert!(host.subscribed_taken().is_empty());
+}
+
+/// The same for a subscription that ended BEFORE IT SAID ANYTHING (the node
+/// refused it): its fields fail in the node's words, nothing is asked again
+/// by itself, and a view opening a query (a navigation) asks once more.
+#[test]
+fn a_subscription_the_node_refused_is_asked_again_only_by_a_navigation() {
+    let mut host = Host::with_market();
+    host.refuse_subscriptions = Some("the node is closing".into());
+    let markets = host.open("{ markets { id } stamp { block live } }");
+    let first = host.latest_response(&markets);
+    assert!(first["errors"][0]["message"].as_str().is_some_and(|m| m.contains("the node is closing")), "{first}");
+    assert_eq!(host.subscribed_taken().len(), 1);
+    host.block();
+    host.block_after(60);
+    host.wait(3_600_000);
+    assert_eq!((host.subscribed_taken(), host.reads_taken()), (Vec::<String>::new(), Vec::<String>::new()), "refused: not asked again by itself");
+    assert!(host.slept.is_empty(), "no pause of the plugin's own: {:?}", host.slept);
+    // The node answers again; still nothing by itself; a view opens a query: asked once, answered.
+    host.refuse_subscriptions = None;
+    host.block();
+    assert!(host.subscribed_taken().is_empty());
+    let orders = host.open("{ markets { id } }");
+    assert_eq!(host.subscribed_taken().len(), 1);
+    assert_eq!(host.latest_response(&orders)["data"]["markets"][0]["id"], serde_json::json!(1));
+    assert_eq!(host.latest_response(&markets)["data"]["stamp"]["live"], serde_json::json!(true));
 }
 
 /// live.md 2.4, the list: the trades of the block in which the one

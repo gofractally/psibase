@@ -140,7 +140,7 @@ fn a_payment_the_person_has_not_approved_is_passed_up_and_nothing_is_sent() {
 }
 
 #[test]
-fn a_node_that_does_not_follow_says_so_and_nothing_is_read_again_without_the_persons_action() {
+fn a_node_that_does_not_follow_says_so_and_nothing_is_asked_again_without_the_persons_action() {
     let mut host = two_markets();
     host.follows = false;
     let market = host.open(MARKET);
@@ -149,32 +149,37 @@ fn a_node_that_does_not_follow_says_so_and_nothing_is_read_again_without_the_per
     assert_eq!(first["stamp"]["live"], json!(false), "answered, not live");
     assert_eq!(first["market"]["pool"]["base"], json!(10_000_000));
     host.answers(&orders);
-    // The plugin subscribed again at once (the host holds it); it asked for no pause and reads nothing.
-    assert_eq!(host.held_subscriptions(), 3);
+    // Each part's subscription ended (`no-place`) and none was asked for again by itself. The second view
+    // opening its query (a navigation) asked once more for the one part that had ended by then, the market:
+    // this host holds that until the node has a place.
+    assert_eq!((host.subscribed.len(), host.held_subscriptions()), (4, 1), "{:?}", host.subscribed);
     host.reads_taken();
-    // The chain moves on; time passes: NOTHING refreshes.
+    // The chain moves on; time passes: NOTHING refreshes, and nothing is asked.
     host.act("bob", take(1, 0, 50_000, 1_000, 1)).unwrap();
     host.block();
     host.block_after(600);
     host.wait(3_600_000);
     assert!(host.quiet(&market) && host.quiet(&orders));
-    assert_eq!(host.reads_taken(), Vec::<String>::new());
+    assert_eq!((host.reads_taken(), host.subscribed.len()), (Vec::<String>::new(), 4));
     assert!(host.slept.is_empty(), "no timer of the plugin's own: {:?}", host.slept);
-    // THE PERSON'S OWN ACTION, applied: each part held is read again, once.
+    // THE PERSON'S OWN ACTION, applied: each part held is read again, once; and the two parts whose
+    // subscription was not asked for again yet (the list, the person's) are, once.
     let receipt = host.intent("place_limit", ask(1, 40_000, 300, 100));
     assert_eq!(receipt.state, state::APPLIED);
     let reads = host.reads_taken();
     assert_eq!(reads.len(), 3, "the list, the open market, the person: {reads:?}");
+    assert_eq!((host.subscribed.len(), host.held_subscriptions()), (6, 3));
     let now = host.latest(&market);
     assert_eq!(now["market"]["pool"]["base"], json!(host.chain.model.markets[&1].x));
     assert_eq!(now["stamp"]["live"], json!(false));
     assert_eq!(host.latest(&orders)["orders"][0]["remaining"], json!(40_000));
-    // The person's own asking does the same; and again nothing by itself.
+    // The person's own asking reads again too; the subscriptions asked for already are not asked for twice.
     host.act("bob", take(1, 0, 10_000, 1_000, 1)).unwrap();
     host.block();
     assert!(host.quiet(&market));
     assert_eq!(host.view("refresh", psio::to_pssz(&())).map(|b| psio::from_pssz::<bool>(&b).unwrap()), Ok(true));
     assert_eq!(host.reads_taken().len(), 3);
+    assert_eq!((host.subscribed.len(), host.held_subscriptions()), (6, 3));
     assert_eq!(host.latest(&market)["market"]["pool"]["base"], json!(host.chain.model.markets[&1].x));
     // The node has a place again: the subscriptions the host held are answered, and it is live.
     host.place();

@@ -392,10 +392,18 @@ fn a_view_that_is_not_live_says_so_and_reads_again_only_when_the_person_says() {
     open.press("r");
     assert!(!open.text().contains("No trades yet"), "{}", open.text());
     assert!(open.text().contains("Not live"));
-    // The node has a place again: the words go.
+    // The node has a place again. Nothing is asked of it by itself (no timer asks again): the person's next
+    // press subscribes, and the words go; from then on it follows by itself.
     open.host.place();
     open.sync();
+    open.press("r");
     assert!(!open.text().contains("Not live"), "{}", open.text());
+    open.host.reads_taken();
+    open.host.act("bob", take(1, 0, 5_0000, 3_000, 100)).unwrap();
+    let before = open.text();
+    open.block();
+    open.block();
+    assert!(open.text() != before && open.host.reads_taken().iter().all(|r| r.contains("tradesAfter") || r.contains("markets(first")), "live again: by events");
 }
 
 #[test]

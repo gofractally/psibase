@@ -27,10 +27,33 @@ One read per subscription (the load), then only the service's events, folded
 in the contract's order (live.md 1). The node is read again only: once per
 part for the handover (live.md 2.4: `tradesAfter` for the open market,
 `markets` for the list rows' `last/prevClose/day`), both when the first block
-AFTER the load is heard; once after a gap or `reset` (a new subscription, no
-separate read); a page a view navigates to (older trades, candles, pool
-points, history, a deeper book page); and on the person's Refresh where the
-node does not follow.
+AFTER the load is heard; a page a view navigates to (older trades, candles,
+pool points, history, a deeper book page); and, for a part whose
+subscription ended, on the person's Refresh, their own applied action or a
+view opening a query (next point).
+
+- **NO TIMER ASKS AGAIN (the owner's rule, 2026-12-18).** A subscription
+  that ends, for whatever reason (`no-place`, `reset`, `lost`, `too-slow`,
+  `refused`, an end without a reason), leaves its part as it is, NOT
+  followed: `stamp.live` is false and the views say "Not live" with
+  Refresh; a part that ended before it said anything fails in the words it
+  ended with. NOTHING leaves the plugin for it: no pause, no retry, no
+  second subscription (`lib.rs::follow` ends; the 2 s `host::sleep` retry
+  that was here is gone, and it had repeated every 2 s for as long as the
+  node refused, not once as this file said). It is subscribed to again,
+  once a part, ONLY by `lib.rs::again`: the person's press (`refresh`),
+  their next applied action, or a view opening a query. On the press and
+  the action each part not followed is also read once (`read_again`, live.md
+  R-F): a host may hold the new subscription until the node has a place.
+  THIS DEPARTS from live.md 2.2 ("the plugin subscribes again" after a gap
+  or a reset) and from the platform runtime's own words
+  (`rust/psibase_client_plugin/src/host.rs`, `Update`: "subscribes again AT
+  ONCE ... the host holds the subscription"): after a fork or a dropped
+  socket the views are not live until the person does something. To
+  subscribe again at once after a subscription that HAD been followed, one
+  line in `follow` does it (`if heard { start(&part); }` after `freed`);
+  the test `after_a_subscription_ended_nothing_is_asked_until_the_person_presses`
+  is the one that then changes.
 
 - The channel carries no block time on this tree (`host::subscribe` gives
   `{ block, answer, events }`). So: `poolChanged` and `traded` carry `time`
@@ -47,9 +70,8 @@ node does not follow.
   generation (R 0, S 0, open false) removes that generation only: the event
   of an old generation never touches the level's new one (list 13).
 - A subscription that the host holds (the node has no place) is assumed not
-  to time out (the harness answers `HELD`); a subscription that ends without
-  a reason is asked for again after 2 s, once, by `host::sleep` (the only
-  pause the plugin asks for besides the wake-up of 3).
+  to time out (the harness answers `HELD`). The plugin asks the host for ONE
+  pause only: the wake-up of 3, which reads nothing.
 
 ## 3. Expiration and stops (client side)
 
