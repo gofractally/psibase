@@ -14,10 +14,10 @@
 use crate::clock::{self, Band};
 use crate::fault::Fault;
 use crate::ledger::{Address, EX};
-use crate::math::{earned, largest, min_x, mul_div_floor, Ratio, BUY, MIN_Y, SHARE_LIMIT};
+use crate::math::{largest, min_x, mul_div_floor, Ratio, BUY, MIN_Y};
 use crate::model::{add, no, Action, Answer, Data, Legs, Model, Run, TakeResult, R};
 use crate::params::{bit, MarginParams, PPM};
-use crate::wide::w;
+use crate::wide::{w, W};
 use std::collections::BTreeMap;
 
 /// Per token of a market (base, quote): what is owed of it, and the two
@@ -47,15 +47,37 @@ pub struct Debt {
     pub lost: u64,
 }
 
+/// `qacc` counts atoms per stake unit in steps of 2^-160 (rule 18).
+pub const QACC_BITS: u32 = 160;
+/// Rule 18: a generation takes a request only while its stake units stay
+/// under 2^112, so that what one slice cannot state in `qacc` is under
+/// 2^(112 - 160) = 2^-48 of an atom.
+pub const QS_LIMIT: u128 = 1 << 112;
+
+/// `(floor(stake * (acc - acc0) / 2^160), what that floor left, in 2^-160 atoms)`.
+/// Nothing when a figure does not fit.
+pub fn exit_earned(stake: u128, acc: W, acc0: W) -> Option<(u64, W)> {
+    if acc < acc0 || acc.bits() > 256 {
+        return None;
+    }
+    let all = w(stake).mul(acc.sub(acc0));
+    let whole = all.shr(QACC_BITS);
+    Some((whole.to_u64()?, all.sub(whole.shl(QACC_BITS))))
+}
+
 /// One generation of the exit queue.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct QGen {
     /// `QR`: shares waiting.
     pub qr: u64,
-    /// `QS`: stake units.
+    /// `QS`: stake units; the sum of its rows' stakes.
     pub qs: u128,
-    /// `qacc`: paid per stake unit, Q64; base, quote.
-    pub acc: [u128; 2],
+    /// `qacc`: put aside per stake unit, Q160 in 256 bits; base, quote.
+    pub acc: [W; 2],
+    /// `qrem`: what slices put aside and `qacc` does not state yet, with the
+    /// fractions of an atom its rows left behind; in 2^-160 atoms.
+    pub rem: [W; 2],
+    /// Shares wait in it (`QR > 0`): it is LIVE.
     pub open: bool,
     /// Its EXIT rows (so that the last one can sweep the rounding).
     pub n: u32,
@@ -79,9 +101,13 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The open generation: the newest, while shares wait in it.
-    pub fn open(&self) -> Option<u32> {
-        self.gens.get(&self.qg).filter(|g| g.open).map(|_| self.qg)
+    /// The LIVE generations (shares wait in them), oldest first, each with its `QR`.
+    pub fn live(&self) -> Vec<(u32, u64)> {
+        self.gens.iter().filter(|(_, g)| g.qr > 0).map(|(g, gen)| (*g, gen.qr)).collect()
+    }
+    /// The shares waiting, over all generations.
+    pub fn waiting(&self) -> u128 {
+        self.gens.values().map(|g| g.qr as u128).sum()
     }
 }
 
@@ -111,7 +137,7 @@ pub struct Position {
 pub struct Exit {
     pub g: u32,
     pub stake: u128,
-    pub acc0: [u128; 2],
+    pub acc0: [W; 2],
     pub taken: [u64; 2],
     pub owed: [u64; 2],
     pub shares_in: u64,
@@ -147,10 +173,10 @@ impl State {
     pub fn exit_figures(&self, account: &str, market: u32) -> Option<(u64, [u64; 2])> {
         let e = self.exits.get(&(account.to_string(), market))?;
         let gen = self.markets.get(&market)?.queue.gens.get(&e.g)?;
-        let waiting = if gen.open && gen.qs > 0 { w(e.stake).mul(w(gen.qr)).div_floor(w(gen.qs)).to_u64()? } else { 0 };
+        let waiting = if gen.qr > 0 && gen.qs > 0 { w(e.stake).mul(w(gen.qr)).div_floor(w(gen.qs)).to_u64()? } else { 0 };
         let mut claimable = [0u64; 2];
         for t in 0..2 {
-            claimable[t] = earned(e.stake, gen.acc[t], e.acc0[t])?.checked_sub(e.taken[t])?.checked_add(e.owed[t])?;
+            claimable[t] = exit_earned(e.stake, gen.acc[t], e.acc0[t])?.0.checked_sub(e.taken[t])?.checked_add(e.owed[t])?;
         }
         Some((waiting, claimable))
     }
@@ -225,9 +251,9 @@ pub enum Event2 {
     /// 10: to the account only.
     PositionChanged { account: String, market: u32, held: [u64; 2], shares: [u128; 2], lend_orders: u16 },
     /// 12.
-    QueueChanged { market: u32, generation: u32, qr: u64, qs: u128, acc: [u128; 2], retired: u64, paid_at: u32, open: bool },
+    QueueChanged { market: u32, generation: u32, qr: u64, qs: u128, acc: [W; 2], retired: u64, paid_at: u32, open: bool },
     /// 14: to the account only. `stake = 0` and nothing owed: gone.
-    ExitChanged { account: String, market: u32, generation: u32, stake: u128, acc0: [u128; 2], taken: [u64; 2], owed: [u64; 2], shares_in: u64, burnt: u64 },
+    ExitChanged { account: String, market: u32, generation: u32, stake: u128, acc0: [W; 2], taken: [u64; 2], owed: [u64; 2], shares_in: u64, burnt: u64 },
     /// 16; `market = 0`: the defaults.
     ParamsChanged { market: u32, params: MarginParams },
     /// 17.
@@ -275,6 +301,26 @@ pub struct PoolLeg {
     pub after: (u64, u64),
 }
 
+/// What one generation of the exit queue took of a slice (for rule 18s's checks).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SliceLeg {
+    pub market: u32,
+    pub generation: u32,
+    /// 4n's netting (no rate), not C5's slice.
+    pub net: bool,
+    /// The shares of this generation the slice retired, and the slice whole.
+    pub shares: u64,
+    pub of: u64,
+    /// Before the slice: the generation's `QR` and `QS`, and the shares waiting in all generations.
+    pub qr: u64,
+    pub qs: u128,
+    pub waiting: u128,
+    /// The pool the slice was taken from: `X`, `FX`, `Y`, `FY`, `T`.
+    pub pool: (u64, u64, u64, u64, u64),
+    /// Put aside for the generation; base, quote.
+    pub pay: [u64; 2],
+}
+
 /// What stage 2 adds to an action's outcome.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct More {
@@ -283,6 +329,8 @@ pub struct More {
     /// For a `take`: the four new fields of its result.
     pub take: Option<TakeMore>,
     pub pool_legs: Vec<PoolLeg>,
+    /// The slices of the exit queue the action ran, in order.
+    pub slices: Vec<SliceLeg>,
 }
 
 /// What an action notes while it runs.
@@ -293,6 +341,7 @@ pub struct Scratch {
     stopped: u8,
     take: Option<TakeMore>,
     pool_legs: Vec<PoolLeg>,
+    slices: Vec<SliceLeg>,
     /// Markets whose clock step advanced the clock.
     clock: Vec<u32>,
     /// Queue generations touched, in order.
@@ -548,18 +597,24 @@ impl Run {
     }
 
     /// 18s: the slice of a clock step; or, with `net`, 4n's slice of at most
-    /// that many shares without the rate. Answers the shares it retired.
-    /// Figures only: no transfer, and both reserves fall by the same part.
+    /// that many shares without the rate. It is split over the live
+    /// generations pro rata to the shares waiting in each, and every one is
+    /// paid from the pool as it stood before the slice. Answers the shares
+    /// it retired. Figures only: no transfer, and both reserves fall by the
+    /// same part.
     fn slice(&mut self, mk: u32, net: Option<u64>) -> R<u64> {
         let f = self.f();
         let now = self.time;
         let m = self.m.markets[&mk].clone();
         let Some(m2) = self.m.s2.markets.get_mut(&mk) else { return Ok(0) };
-        let Some(g) = m2.queue.open() else { return Ok(0) };
+        let live = m2.queue.live();
+        if live.is_empty() {
+            return Ok(0);
+        }
+        let waiting = m2.queue.waiting();
         let p = m2.params;
-        let (qr, qs) = (m2.queue.gens[&g].qr, m2.queue.gens[&g].qs);
         let mut n = match net {
-            Some(shares) => shares.min(qr),
+            Some(shares) => (shares as u128).min(waiting) as u64,
             None => {
                 let gap = now - m2.queue.paid_at;
                 let gap = if f.has(Fault::SliceIgnoresGapCap) { gap } else { gap.min(p.exit_gap_cap) };
@@ -569,9 +624,9 @@ impl Run {
                 // What a second does not pay as a whole share is carried.
                 m2.queue.qcarry = if f.has(Fault::ExitNoCarry) { 0 } else { (num % den) as u64 };
                 m2.queue.paid_at = now;
-                if whole > qr as u128 {
+                if whole > waiting {
                     m2.queue.qcarry = 0;
-                    qr
+                    waiting as u64
                 } else {
                     whole as u64
                 }
@@ -585,51 +640,122 @@ impl Run {
                 x as u128 >= min_x(m.bp) && y >= MIN_Y && x >= sd[0] && y >= sd[1]
             });
         }
-        self.touch_queue(mk, g);
         if n == 0 {
             return Ok(0);
         }
-        let outs = [(part(m.x, n, m.t), part(m.fx, n, m.t)), (part(m.y, n, m.t), part(m.fy, n, m.t))];
-        let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
-        let gen = m2.queue.gens.get_mut(&g).expect("generation");
-        for t in 0..2 {
-            let pay = add(outs[t].0, outs[t].1)?;
-            gen.acc[t] = gen.acc[t].checked_add(((pay as u128) << 64) / qs).ok_or("overflow")?;
-            gen.due[t] = add(gen.due[t], pay)?;
-            m2.debt[t].exit_due = add(m2.debt[t].exit_due, pay)?;
+        // The split: pro rata to the shares waiting; the shares that leaves
+        // over, one each to the oldest generations first.
+        let mut parts: Vec<u64> = if f.has(Fault::SliceOldestOnly) {
+            // PLANTED: the oldest generation is paid first, whole.
+            let mut left = n;
+            live.iter()
+                .map(|(_, qr)| {
+                    let k = left.min(*qr);
+                    left -= k;
+                    k
+                })
+                .collect()
+        } else {
+            live.iter().map(|(_, qr)| (n as u128 * *qr as u128 / waiting) as u64).collect()
+        };
+        let mut left = n - parts.iter().sum::<u64>();
+        let order: Vec<usize> = if f.has(Fault::SliceLeftoverNewest) { (0..live.len()).rev().collect() } else { (0..live.len()).collect() };
+        for i in order {
+            if f.has(Fault::SliceLeftoverToOne) {
+                // PLANTED: all of them to the first in the order.
+                let k = left.min(live[i].1 - parts[i]);
+                parts[i] += k;
+                left -= k;
+            } else if left > 0 && parts[i] < live[i].1 {
+                parts[i] += 1;
+                left -= 1;
+            }
         }
-        gen.qr -= n;
-        if gen.qr == 0 {
-            gen.open = false;
+        let pool = (m.x, m.fx, m.y, m.fy, m.t);
+        // `X`, `FX`, `Y`, `FY` that leave the pool's figures, and the shares.
+        let (mut out, mut retired, mut legs) = ([0u64; 4], 0u64, vec![]);
+        for (i, (g, qr)) in live.iter().enumerate() {
+            let k = parts[i];
+            if k == 0 {
+                continue;
+            }
+            let outs = [(part(m.x, k, m.t), part(m.fx, k, m.t)), (part(m.y, k, m.t), part(m.fy, k, m.t))];
+            let gen = m2.queue.gens.get_mut(g).expect("generation");
+            // What the slice states in `qacc`, and what it carries.
+            let mut next = [(W::ZERO, W::ZERO); 2];
+            let mut pays = [0u64; 2];
+            let mut fits = true;
+            for t in 0..2 {
+                let Some(pay) = outs[t].0.checked_add(outs[t].1) else {
+                    fits = false;
+                    continue;
+                };
+                pays[t] = pay;
+                fits &= gen.due[t].checked_add(pay).is_some() && m2.debt[t].exit_due.checked_add(pay).is_some();
+                let (step, rem) = if f.has(Fault::ExitAccNarrow) {
+                    // PLANTED: the accumulator of the first text, Q64.
+                    (w(((pay as u128) << 64) / gen.qs).shl(QACC_BITS - 64), gen.rem[t])
+                } else {
+                    let (step, rem) = w(pay).shl(QACC_BITS).add(gen.rem[t]).divrem(w(gen.qs));
+                    (step, if f.has(Fault::ExitRemainderDropped) { W::ZERO } else { rem })
+                };
+                let acc = gen.acc[t].add(step);
+                fits &= acc.bits() <= 256;
+                next[t] = (acc, rem);
+            }
+            if !fits {
+                // A figure that would not fit: this generation waits (never on any input a u64 pool can give).
+                continue;
+            }
+            for t in 0..2 {
+                (gen.acc[t], gen.rem[t]) = next[t];
+                gen.due[t] += pays[t];
+                m2.debt[t].exit_due += pays[t];
+            }
+            legs.push(SliceLeg { market: mk, generation: *g, net: net.is_some(), shares: k, of: n, qr: *qr, qs: gen.qs, waiting, pool, pay: pays });
+            gen.qr -= k;
+            if gen.qr == 0 {
+                gen.open = false;
+            }
+            out = [out[0] + outs[0].0, out[1] + outs[0].1, out[2] + outs[1].0, out[3] + outs[1].1];
+            retired += k;
+        }
+        if retired == 0 {
+            return Ok(0);
         }
         let burn_now = f.has(Fault::BurnAtSlice);
         if !burn_now {
-            m2.queue.retired = add(m2.queue.retired, n)?;
+            m2.queue.retired = add(m2.queue.retired, retired)?;
         }
         {
             let m = self.mk(mk);
-            m.x -= outs[0].0;
-            m.fx -= outs[0].1;
-            m.y -= outs[1].0;
-            m.fy -= outs[1].1;
-            m.t -= n;
+            m.x -= out[0];
+            m.fx -= out[1];
+            m.y -= out[2];
+            m.fy -= out[3];
+            m.t -= retired;
+        }
+        let touched: Vec<u32> = legs.iter().map(|l| l.generation).collect();
+        self.x2.slices.extend(legs);
+        for g in &touched {
+            self.touch_queue(mk, *g);
         }
         if burn_now {
             // PLANTED: the retired shares are burnt at the slice.
-            self.send(m.share_token, Address::queue(mk), Address::issuer(), n, Data::new("exit", mk))?;
-            self.m.ledger.burn(m.share_token, n)?;
+            self.send(m.share_token, Address::queue(mk), Address::issuer(), retired, Data::new("exit", mk))?;
+            self.m.ledger.burn(m.share_token, retired)?;
         }
         if f.has(Fault::SlicePaysLeavers) {
             // PLANTED: the slice pays every leaver of the generation itself.
-            let rows: Vec<(String, u32)> = self.m.s2.exits.iter().filter(|((_, market), e)| *market == mk && e.g == g).map(|(k, _)| k.clone()).collect();
+            let rows: Vec<(String, u32)> = self.m.s2.exits.iter().filter(|((_, market), e)| *market == mk && touched.contains(&e.g)).map(|(k, _)| k.clone()).collect();
             for key in rows {
                 let Some((_, pays)) = self.m.s2.exit_figures(&key.0, mk) else { continue };
                 for (t, token) in [m.base, m.quote].into_iter().enumerate() {
                     self.send(token, Address::pool(mk), Address::spot(&key.0), pays[t], Data::new("exit", mk))?;
                 }
                 let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
-                let gen = m2.queue.gens.get_mut(&g).expect("generation");
                 let e = self.m.s2.exits.get_mut(&key).expect("exit");
+                let gen = m2.queue.gens.get_mut(&e.g).expect("generation");
                 for t in 0..2 {
                     gen.due[t] -= pays[t];
                     m2.debt[t].exit_due -= pays[t];
@@ -638,7 +764,7 @@ impl Run {
                 }
             }
         }
-        Ok(n)
+        Ok(retired)
     }
 
     // ----- M1 -------------------------------------------------------------
@@ -822,88 +948,141 @@ impl Run {
         let now = self.time;
         let f = self.f();
         let key = (self.sender.clone(), mk);
+        let had = self.m.s2.exits.remove(&key);
         let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
+        let most = m2.params.exit_generations_max;
         let q = &mut m2.queue;
-        // The open generation, or a new one.
-        let g = match q.open() {
-            Some(g) => g,
-            None => {
-                q.qg += 1;
-                q.gens.insert(q.qg, QGen { open: true, ..QGen::default() });
-                q.paid_at = now;
-                q.qcarry = 0;
-                q.qg
-            }
-        };
-        let mut swept = None;
-        let mut e = match self.m.s2.exits.remove(&key) {
+        let (mut swept, mut touched) = (None, vec![]);
+        // 1. What the sender's row has earned is written down; the fraction
+        // of an atom that leaves stays with its generation. (`g = 0`: no row.)
+        let mut e = match had {
             None => {
                 q.rows += 1;
-                q.gens.get_mut(&g).expect("generation").n += 1;
-                Exit { g, ..Exit::default() }
+                Exit::default()
             }
             Some(mut e) => {
-                // What its stake had earned is first moved to `owed`.
                 let old = q.gens.get_mut(&e.g).expect("its generation");
                 for t in 0..2 {
-                    let had = earned(e.stake, old.acc[t], e.acc0[t]).ok_or("overflow")? - e.taken[t];
-                    e.owed[t] = add(e.owed[t], had)?;
+                    let (whole, left) = exit_earned(e.stake, old.acc[t], e.acc0[t]).ok_or("overflow")?;
+                    e.owed[t] = add(e.owed[t], whole - e.taken[t])?;
                     e.taken[t] = 0;
-                }
-                if e.g != g {
-                    // It leaves a closed generation and takes what it is owed along.
-                    for t in 0..2 {
-                        old.due[t] -= e.owed[t];
-                    }
-                    old.n -= 1;
-                    let (left, dust) = (old.n, old.due);
-                    if left == 0 {
-                        q.gens.remove(&e.g);
-                        swept = Some((e.g, dust));
-                    }
-                    let new = q.gens.get_mut(&g).expect("generation");
-                    for t in 0..2 {
-                        new.due[t] = add(new.due[t], e.owed[t])?;
-                    }
-                    new.n += 1;
-                    e.stake = 0;
-                    e.g = g;
+                    e.acc0[t] = old.acc[t];
+                    old.rem[t] = old.rem[t].add(left);
                 }
                 e
             }
         };
-        let gen = q.gens.get_mut(&g).expect("generation");
-        let units = if gen.qs == 0 || f.has(Fault::UnitsNotProRata) { Some((shares as u128) << 32) } else { w(shares).mul(w(gen.qs)).div_floor(w(gen.qr)).to_u128() };
-        // A figure that does not fit (a generation drained to almost nothing, then joined).
-        let units = units.filter(|u| *u > 0 && *u < SHARE_LIMIT && gen.qs + *u < SHARE_LIMIT).ok_or("overflow")?;
+        // 2. The generation that takes joiners is the newest, while shares
+        // wait in it and the request's units fit under the bound.
+        let takes = |gen: &QGen, shares: u64| -> bool {
+            let units = w(shares).mul(w(gen.qs)).div_floor(w(gen.qr)).to_u128();
+            f.has(Fault::ExitCapIgnored) || units.is_some_and(|u| u > 0 && gen.qs.checked_add(u).is_some_and(|s| s < QS_LIMIT))
+        };
+        let newest = |q: &Queue| q.gens.get(&q.qg).filter(|g| g.qr > 0).cloned();
+        let stays = e.g != 0 && e.g == q.qg && newest(q).is_some_and(|gen| takes(&gen, shares));
+        let mut brings = shares;
+        if e.g != 0 && !stays {
+            // 3. The row leaves its generation. The shares of it that still
+            // wait come along (they stay in the QUEUE row), and what it is
+            // owed with that much of what was put aside.
+            let old = q.gens.get_mut(&e.g).expect("its generation");
+            if old.qr > 0 {
+                let back = w(e.stake).mul(w(old.qr)).div_floor(w(old.qs)).to_u64().expect("at most QR");
+                brings = add(shares, back)?;
+                if !f.has(Fault::ExitMoveDoubles) {
+                    old.qr -= back;
+                }
+                if old.qr == 0 {
+                    old.open = false;
+                }
+            }
+            old.qs -= e.stake;
+            for t in 0..2 {
+                old.due[t] = old.due[t].checked_sub(e.owed[t]).ok_or("fault: exit")?;
+            }
+            old.n -= 1;
+            if old.n == 0 {
+                swept = q.gens.remove(&e.g).map(|gen| (e.g, gen));
+            }
+            touched.push(e.g);
+            e.stake = 0;
+            e.g = 0;
+        }
+        let target = match newest(q) {
+            _ if stays => e.g,
+            Some(gen) if takes(&gen, brings) => q.qg,
+            _ => {
+                // A new generation; never more than `exit_generations_max` with shares waiting.
+                let live = q.live().len();
+                if live as u32 >= most && !f.has(Fault::ExitBusyIgnored) {
+                    return no("exit queue busy");
+                }
+                if live == 0 {
+                    q.paid_at = now;
+                    q.qcarry = 0;
+                }
+                q.qg += 1;
+                q.gens.insert(q.qg, QGen::default());
+                q.qg
+            }
+        };
+        // 4. Its stake units, at the generation's units per waiting share.
+        let gen = q.gens.get_mut(&target).expect("generation");
+        let units = if gen.qs == 0 || f.has(Fault::UnitsNotProRata) { Some((brings as u128) << 32) } else { w(brings).mul(w(gen.qs)).div_floor(w(gen.qr)).to_u128() };
+        let units = units.filter(|u| *u > 0 && gen.qs.checked_add(*u).is_some()).ok_or("overflow")?;
+        if e.g != target {
+            gen.n += 1;
+            for t in 0..2 {
+                gen.due[t] = add(gen.due[t], e.owed[t])?;
+            }
+            e.g = target;
+        }
         e.stake += units;
         gen.qs += units;
-        gen.qr = add(gen.qr, shares)?;
+        gen.qr = add(gen.qr, brings)?;
+        gen.open = true;
         e.acc0 = gen.acc;
         e.shares_in = add(e.shares_in, shares)?;
         self.m.s2.exits.insert(key, e);
-        if let Some((old, dust)) = swept {
-            self.sweep_queue(mk, old, dust);
+        if let Some((old, gen)) = swept {
+            self.sweep_queue(mk, old, &gen)?;
         }
-        self.touch_queue(mk, g);
+        for g in touched {
+            self.touch_queue(mk, g);
+        }
+        self.touch_queue(mk, target);
         self.send(m.share_token, Address::spot(&self.sender), Address::queue(mk), shares, Data::new("exit", mk))
     }
 
-    /// The last row of a closed generation went: what rounding left of its
-    /// payments goes to the fee pot (as E5). No transfer: both are in the
-    /// pool's row.
-    fn sweep_queue(&mut self, mk: u32, g: u32, dust: [u64; 2]) {
+    /// The last row of a generation went: what rounding left of what was put
+    /// aside for it goes to the fee pot (as E5). No transfer: both are in
+    /// the pool's row. A guard, as stage 1's `fault: due`: what is left is
+    /// exactly the generation's remainder, whole atoms.
+    fn sweep_queue(&mut self, mk: u32, g: u32, gen: &QGen) -> R<()> {
         self.touch_queue(mk, g);
+        for t in 0..2 {
+            if gen.rem[t] != w(gen.due[t]).shl(QACC_BITS) {
+                return no("fault: exit");
+            }
+        }
         if self.f().has(Fault::ExitDustKept) {
-            return;
+            return Ok(());
         }
         let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
         for t in 0..2 {
-            m2.debt[t].exit_due -= dust[t];
+            m2.debt[t].exit_due -= gen.due[t];
         }
+        let to_reserve = self.f().has(Fault::ExitDustToReserve);
         let m = self.mk(mk);
-        m.fx += dust[0];
-        m.fy += dust[1];
+        if to_reserve {
+            // PLANTED: to the reserves.
+            m.x += gen.due[0];
+            m.y += gen.due[1];
+        } else {
+            m.fx += gen.due[0];
+            m.fy += gen.due[1];
+        }
+        Ok(())
     }
 
     /// Rules 18b (`claimExit`) and 18c (`cancelExit`).
@@ -923,31 +1102,28 @@ impl Run {
         let q = &mut m2.queue;
         let gen = q.gens.get_mut(&e.g).expect("its generation");
         // What the stake has earned and not taken, and what it brought along.
-        let mut pays = [0u64; 2];
-        let mut had = [0u64; 2];
+        let (mut pays, mut had, mut left) = ([0u64; 2], [0u64; 2], [W::ZERO; 2]);
         for t in 0..2 {
-            had[t] = earned(e.stake, gen.acc[t], e.acc0[t]).ok_or("overflow")?;
+            (had[t], left[t]) = exit_earned(e.stake, gen.acc[t], e.acc0[t]).ok_or("overflow")?;
             pays[t] = add(had[t] - e.taken[t], e.owed[t])?;
         }
         // 18c: the shares still waiting go back.
         let mut returned = 0;
-        if cancel && gen.open {
+        if cancel && gen.qr > 0 {
             returned = w(e.stake).mul(w(gen.qr)).div_floor(w(gen.qs)).to_u64().expect("at most QR");
             if !f.has(Fault::CancelKeepsStake) {
-                gen.qs -= e.stake;
                 gen.qr -= returned;
             }
             if gen.qr == 0 {
                 gen.open = false;
             }
-            e.stake = 0;
             e.shares_in = e.shares_in.saturating_sub(returned).max(e.burnt);
         }
         // The row goes when nothing of it waits.
-        let goes = !gen.open || e.stake == 0;
+        let goes = cancel || gen.qr == 0;
         // The retired shares that are the sender's and not yet burnt: what
         // it put in, less what still waits (rounded up) and what it burnt.
-        let waiting = if gen.open && e.stake > 0 { w(e.stake).mul(w(gen.qr)).div_ceil(w(gen.qs)).to_u64().unwrap_or(u64::MAX) } else { 0 };
+        let waiting = if goes { 0 } else { w(e.stake).mul(w(gen.qr)).div_ceil(w(gen.qs)).to_u64().unwrap_or(u64::MAX) };
         let mut burn = (e.shares_in - e.burnt).saturating_sub(waiting).min(q.retired);
         if goes && q.rows == 1 {
             // The market's last EXIT row: nothing retired stays behind it.
@@ -977,19 +1153,25 @@ impl Run {
         let g = e.g;
         let mut swept = None;
         if goes {
+            // Its stake leaves the generation's units; the fraction of an atom its floor left stays there.
+            if !(cancel && f.has(Fault::CancelKeepsStake)) {
+                gen.qs -= e.stake;
+            }
+            for t in 0..2 {
+                gen.rem[t] = gen.rem[t].add(left[t]);
+            }
             gen.n -= 1;
             q.rows -= 1;
-            if gen.n == 0 && !gen.open {
-                swept = Some(gen.due);
-                q.gens.remove(&g);
+            if gen.n == 0 {
+                swept = q.gens.remove(&g);
             }
             self.m.s2.exits.remove(&key);
         } else {
             self.m.s2.exits.insert(key, e);
         }
         self.touch_queue(mk, g);
-        if let Some(dust) = swept {
-            self.sweep_queue(mk, g, dust);
+        if let Some(gen) = swept {
+            self.sweep_queue(mk, g, &gen)?;
         }
         // The transfers: the payments, the shares that return, the burn.
         let me = Address::spot(&self.sender);
@@ -1092,8 +1274,11 @@ impl Run {
         let mut queue = self.x2.queue.clone();
         for (mk, m2) in &is.markets {
             let b = was.markets.get(mk).map(|b| (b.queue.retired, b.queue.paid_at));
-            if b.is_some_and(|b| b != (m2.queue.retired, m2.queue.paid_at)) && !queue.iter().any(|(m, _)| m == mk) && m2.queue.qg > 0 {
-                queue.push((*mk, m2.queue.qg));
+            if b.is_some_and(|b| b != (m2.queue.retired, m2.queue.paid_at)) && !queue.iter().any(|(m, _)| m == mk) {
+                // The newest generation there is carries them.
+                if let Some(g) = m2.queue.gens.keys().next_back() {
+                    queue.push((*mk, *g));
+                }
             }
         }
         // In the order of their numbers, the oldest first.
@@ -1145,6 +1330,6 @@ impl Run {
         if self.x2.opened {
             events.push(Event2::OpenChanged { open: is.open, built: is.built });
         }
-        More { events, take: self.x2.take, pool_legs: std::mem::take(&mut self.x2.pool_legs) }
+        More { events, take: self.x2.take, pool_legs: std::mem::take(&mut self.x2.pool_legs), slices: std::mem::take(&mut self.x2.slices) }
     }
 }

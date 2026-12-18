@@ -14,8 +14,44 @@ use std::collections::BTreeMap;
 pub struct Gen {
     pub qr: u64,
     pub qs: u128,
-    pub acc: [u128; 2],
+    /// 256 bits, least limb first.
+    pub acc: [[u64; 4]; 2],
     pub open: bool,
+}
+
+/// The low 256 bits of a figure the service states in 256 bits.
+pub fn limbs(v: ex_model::wide::W) -> [u64; 4] {
+    assert!(v.0[4..].iter().all(|l| *l == 0), "more than 256 bits");
+    [v.0[0], v.0[1], v.0[2], v.0[3]]
+}
+
+/// `floor(stake * (acc - acc0) / 2^160)`: the plugin's own arithmetic, limb
+/// by limb. Nothing when it does not fit an amount or `acc < acc0`.
+pub fn earned160(stake: u128, acc: [u64; 4], acc0: [u64; 4]) -> Option<u64> {
+    let mut d = [0u64; 4];
+    let mut borrow = false;
+    for i in 0..4 {
+        let (a, b1) = acc[i].overflowing_sub(acc0[i]);
+        let (b, b2) = a.overflowing_sub(borrow as u64);
+        d[i] = b;
+        borrow = b1 || b2;
+    }
+    if borrow {
+        return None;
+    }
+    let s = [stake as u64, (stake >> 64) as u64];
+    let mut p = [0u64; 6];
+    for i in 0..2 {
+        let mut carry = 0u128;
+        for j in 0..4 {
+            let t = s[i] as u128 * d[j] as u128 + p[i + j] as u128 + carry;
+            p[i + j] = t as u64;
+            carry = t >> 64;
+        }
+        p[i + 4] = carry as u64;
+    }
+    // 160 bits down: two limbs and 32 bits.
+    (p[3] >> 32 == 0 && p[4] == 0 && p[5] == 0).then_some(p[2] >> 32 | p[3] << 32)
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -89,7 +125,7 @@ impl Picture2 {
                 p.queue.insert(*id, (m2.queue.qg, m2.queue.retired, m2.queue.paid_at));
             }
             for (g, gen) in &m2.queue.gens {
-                p.gens.insert((*id, *g), Gen { qr: gen.qr, qs: gen.qs, acc: gen.acc, open: gen.open });
+                p.gens.insert((*id, *g), Gen { qr: gen.qr, qs: gen.qs, acc: gen.acc.map(limbs), open: gen.open });
             }
         }
         p
@@ -115,7 +151,7 @@ impl Picture2 {
                         // No units: its last row went.
                         self.gens.remove(&(market, generation));
                     } else {
-                        self.gens.insert((market, generation), Gen { qr, qs, acc, open });
+                        self.gens.insert((market, generation), Gen { qr, qs, acc: acc.map(limbs), open });
                     }
                 }
                 Event2::PositionChanged { account, market, held, shares, lend_orders } => {
@@ -145,7 +181,7 @@ impl Picture2 {
         let waiting = if gen.open { u64::try_from(muldiv(e.stake, gen.qr as u128, gen.qs)).ok()? } else { 0 };
         let mut claimable = [0u64; 2];
         for t in 0..2 {
-            let earned = u64::try_from(muldiv(e.stake, gen.acc[t] - e.acc0[t], 1u128 << 64)).ok()?;
+            let earned = earned160(e.stake, gen.acc[t], limbs(e.acc0[t]))?;
             claimable[t] = earned.checked_sub(e.taken[t])?.checked_add(e.owed[t])?;
         }
         Some((waiting, claimable))

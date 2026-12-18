@@ -75,6 +75,7 @@
                 "exitRatePpm": 1000000,
                 "exitDay": 1,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -152,7 +153,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "4900", "21474836480000", "85899345", "17179869", "100", 1002, true]
+            "fields": [1, 1, "4900", "21474836480000", "6805647338418769269267492148635364229", "1361129467683753853853498429727072845", "100", 1002, true]
           },
           {
             "name": "poolChanged",
@@ -177,7 +178,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "4900", "21474836480000", "85899345", "17179869", "100", 1003, true]
+            "fields": [1, 1, "4900", "21474836480000", "6805647338418769269267492148635364229", "1361129467683753853853498429727072845", "100", 1003, true]
           }
         ]
       }
@@ -202,7 +203,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "2900", "21474836480000", "1803886263", "369367187", "2100", 1004, true]
+            "fields": [1, 1, "2900", "21474836480000", "142918594106794154654617335121342648811", "29264283555200707857850216239132066185", "2100", 1004, true]
           },
           {
             "name": "balanceChanged",
@@ -235,7 +236,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "2900", "21474836480000", "1803886263", "369367187", "2100", 1005, true]
+            "fields": [1, 1, "2900", "21474836480000", "142918594106794154654617335121342648811", "29264283555200707857850216239132066185", "2100", 1005, true]
           }
         ]
       }
@@ -287,7 +288,7 @@
         }
       },
       {
-        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "config": {
@@ -324,6 +325,7 @@
                 "exitRatePpm": 1000000,
                 "exitDay": 1,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -334,7 +336,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "market": {
@@ -371,6 +373,7 @@
                 "exitRatePpm": 1000000,
                 "exitDay": 1,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -391,10 +394,20 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "2900", "units": "21474836480000", "accBase": "1803886263", "accQuote": "369367187", "retired": "2100", "paidAt": 1005, "open": true } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "2900",
+                "retired": "2100",
+                "paidAt": 1005,
+                "live": [
+                  { "generation": 1, "waiting": "2900", "units": "21474836480000", "accBase": "142918594106794154654617335121342648811", "accQuote": "29264283555200707857850216239132066185" }
+                ]
+              }
+            }
           }
         }
       },

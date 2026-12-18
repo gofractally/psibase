@@ -9,7 +9,7 @@ mod picture2;
 use ex_model::fault::{Fault, Faults};
 use ex_model::stage2::Event2;
 use ex_model::vector;
-use picture2::{muldiv, Picture2};
+use picture2::{earned160, limbs, muldiv, Picture2};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -77,12 +77,13 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
 /// Derivation 7 with typed numbers, from the events of `exit-queue-pin`
 /// alone: alice's stake of 50,000,000 * 2^32 units (event 14) and the
 /// queue after the pinned slice (event 12: QR 49,965,278, the same QS,
-/// acc 2,982,597 and 298,259,708).
+/// acc floor(34,722 * 2^128 / 50,000,000) and floor(3,472,200 * 2^128 /
+/// 50,000,000): `qacc` counts 2^-160 of an atom a unit).
 #[test]
 fn a_leaver_follows_the_queue_from_event_12_alone() {
     let v = common::file("exit-queue-pin");
     let mut m = vector::setup(&v).unwrap();
-    let (mut stake, mut queue) = (0u128, (0u64, 0u128, [0u128; 2]));
+    let (mut stake, mut queue) = (0u128, (0u64, 0u128, [[0u64; 4]; 2]));
     for step in v["steps"].as_array().unwrap().iter().take(4) {
         let act = vector::action(step["action"].as_str().unwrap(), &step["args"]).unwrap();
         let (next, out) = m.step(step["time"].as_u64().unwrap() as u32, step["sender"].as_str().unwrap(), &act).unwrap();
@@ -90,16 +91,35 @@ fn a_leaver_follows_the_queue_from_event_12_alone() {
         for e in out.more.events {
             match e {
                 Event2::ExitChanged { stake: s, .. } => stake = s,
-                Event2::QueueChanged { qr, qs, acc, .. } => queue = (qr, qs, acc),
+                Event2::QueueChanged { qr, qs, acc, .. } => queue = (qr, qs, acc.map(limbs)),
                 _ => {}
             }
         }
     }
     assert_eq!(stake, 214_748_364_800_000_000);
-    assert_eq!(queue, (49_965_278, 214_748_364_800_000_000, [2_982_597, 298_259_708]));
-    // waiting = floor(stake * QR / QS); claimable = floor(stake * acc / 2^64).
+    assert_eq!((queue.0, queue.1), (49_965_278, 214_748_364_800_000_000));
+    // 236,305,686,884,576,506,567,505,862,384,917,116 = 0x2d82c3_6c7c0a47_8ff65d5a_3a4e3a7c... in limbs of 64 bits:
+    let typed = |decimal: &str| decimal.bytes().fold([0u64; 4], |v, digit| {
+        let mut carry = (digit - b'0') as u128;
+        v.map(|limb| {
+            let t = limb as u128 * 10 + carry;
+            carry = t >> 64;
+            t as u64
+        })
+    });
+    assert_eq!(queue.2, [typed("236305686884576506567505862384917116"), typed("23630568688457650656750586238491711676")]);
+    // waiting = floor(stake * QR / QS); claimable = floor(stake * acc / 2^160).
     assert_eq!(muldiv(stake, queue.0 as u128, queue.1), 49_965_278);
-    assert_eq!([muldiv(stake, queue.2[0], 1 << 64), muldiv(stake, queue.2[1], 1 << 64)], [34_721, 3_472_199]);
+    assert_eq!([earned160(stake, queue.2[0], [0; 4]), earned160(stake, queue.2[1], [0; 4])], [Some(34_721), Some(3_472_199)]);
+    // The arithmetic by limbs is the plain one where the plain one fits.
+    // 2^40 units * (6 * 2^20 * 2^128) / 2^160 = 6 * 2^28; with 2^100 units it is 6 * 2^88, no amount.
+    assert_eq!(earned160(1 << 40, [0, 0, 7 << 20, 0], [0, 0, 1 << 20, 0]), Some(6 << 28));
+    assert_eq!(earned160(1 << 100, [0, 0, 7 << 20, 0], [0, 0, 1 << 20, 0]), None);
+    // A borrow across limbs: 2^64 - 1. Times 2^97 units, over 2^160: 2 - 2^-63; times 2^96: under 1.
+    assert_eq!(earned160(1 << 97, [0, 1, 0, 0], [1, 0, 0, 0]), Some(1));
+    assert_eq!(earned160(1 << 96, [0, 1, 0, 0], [1, 0, 0, 0]), Some(0));
+    assert_eq!(earned160(3, [0, 0, 0, 1], [0, 0, 0, 1]), Some(0));
+    assert_eq!(earned160(1, [0; 4], [1, 0, 0, 0]), None);
     // The division by parts is the plain one where the plain one fits.
     assert_eq!(muldiv(123_456_789_012_345, 987_654_321, 1_000_003), 123_456_789_012_345u128 * 987_654_321 / 1_000_003);
     assert_eq!(muldiv(u128::MAX >> 1, u128::MAX >> 1, 1 << 127), (u128::MAX >> 1) - 1);

@@ -75,6 +75,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -458,7 +459,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "19965278", "85899345920000000", "7419341", "749371720", "34722", 1611, true]
+            "fields": [1, 1, "19965278", "85899345920000000", "587820774737575148709806465608007996", "59371344448554504008160172368490392699", "34722", 1611, true]
           },
           {
             "name": "poolChanged",
@@ -487,7 +488,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "19965220", "85899345920000000", "7431581", "750623273", "0", 1612, true]
+            "fields": [1, 1, "19965220", "85899345920000000", "588790579483299823330677083239188536", "59470502730275265476413399729096009956", "0", 1612, true]
           },
           {
             "name": "poolChanged",
@@ -529,7 +530,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "0", "0", "7431581", "750623273", "0", 2212, false]
+            "fields": [1, 1, "0", "0", "588790579483299823330677083239188536", "59470502730275265476413399729096009956", "0", 2212, false]
           },
           {
             "name": "poolChanged",
@@ -639,10 +640,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "0", "units": "0", "accBase": "0", "accQuote": "0", "retired": "0", "paidAt": 2212, "open": false } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "0",
+                "retired": "0",
+                "paidAt": 2212,
+                "live": []
+              }
+            }
           }
         }
       },

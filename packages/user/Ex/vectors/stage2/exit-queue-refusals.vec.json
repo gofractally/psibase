@@ -75,6 +75,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -220,10 +221,20 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "1000", "units": "4294967296000", "accBase": "0", "accQuote": "0", "retired": "0", "paidAt": 1005, "open": true } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "1000",
+                "retired": "0",
+                "paidAt": 1005,
+                "live": [
+                  { "generation": 1, "waiting": "1000", "units": "4294967296000", "accBase": "0", "accQuote": "0" }
+                ]
+              }
+            }
           }
         }
       },

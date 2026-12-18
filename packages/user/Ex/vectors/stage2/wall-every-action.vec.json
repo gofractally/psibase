@@ -75,6 +75,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -368,7 +369,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "998264", "4294967296000000", "7451768", "745997164", "1736", 1014, true]
+            "fields": [1, 1, "998264", "4294967296000000", "590389906607828234108954943894117846", "59103984592864722657416998939431252416", "1736", 1014, true]
           },
           {
             "name": "poolChanged",
@@ -399,7 +400,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "997686", "4294967296000000", "9929964", "994375122", "2314", 1015, true]
+            "fields": [1, 1, "997686", "4294967296000000", "786732832321209727527322092382248104", "78782513871902593999503952487210408084", "2314", 1015, true]
           },
           {
             "name": "poolChanged",
@@ -489,10 +490,20 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "997686", "units": "4294967296000000", "accBase": "9929964", "accQuote": "994375122", "retired": "2314", "paidAt": 1015, "open": true } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "997686",
+                "retired": "2314",
+                "paidAt": 1015,
+                "live": [
+                  { "generation": 1, "waiting": "997686", "units": "4294967296000000", "accBase": "786732832321209727527322092382248104", "accQuote": "78782513871902593999503952487210408084" }
+                ]
+              }
+            }
           }
         }
       },

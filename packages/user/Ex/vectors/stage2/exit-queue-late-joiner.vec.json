@@ -2,7 +2,7 @@
   "v": 1,
   "name": "exit-queue-late-joiner",
   "rules": ["18", "18s", "18b", "18c", "4n", "I12"],
-  "note": "WHAT THE TEXT'S ARITHMETIC DOES, reported by package A2 as an open fault of rule 18 (the model follows the text). Stake units are `floor(shares * QS / QR)` and a slice adds `floor(pay * 2^64 / QS)` to `qacc`. Alice asks to leave with 10,000,000 shares and in the same block enters with the value of 9,999,999: 4n retires all but ONE of her waiting shares, and the open generation keeps `QS` = 10,000,000 * 2^32 for `QR` = 1. Bob, an honest pool member, then asks to leave with 2,000,000 shares and gets 2,000,000 * 10,000,000 * 2^32 units. One step of `qacc` now stands for 4,657 atoms. Every slice of a minute pays about 3,541 atoms of base, less than one step, and about 354,100 of quote, 76 steps: `qacc` of base does not move. After twenty slices 70,809 of the waiting shares are retired; bob's claim pays 7,064,081 quote and NO base for them, half their value. He cancels: the shares still waiting come back. When alice's row, the last, goes, the 70,810 base atoms the slices put aside and nobody could claim are swept to the fee pot, that is to those who stayed. It cost alice nothing. (A step of `qacc` is worth N * V / 2^32 atoms to a joiner of V shares after a first request of N netted to one: here 10,000,000 * 2,000,000 / 2^32 = 4,656.6.)",
+  "note": "Netting to one share, then a joiner (the set-up package A2 reported against the first text of rule 18, where `qacc` had 64 fraction bits: it left bob NO base and 99.8% of the quote for 70,809 retired shares). Alice asks to leave with 10,000,000 shares and in the same block enters with the value of 9,999,999: 4n retires all but ONE of her waiting shares, and the generation keeps `QS` = 10,000,000 * 2^32 units for `QR` = 1. Bob then asks to leave with 2,000,000 shares and gets 2,000,000 * 10,000,000 * 2^32 units, far under the bound of 2^112: he joins generation 1. Twenty slices of a minute retire 70,809 of the waiting shares. Each puts aside about 3,541 base and 354,100 quote and states them in `qacc` to 2^-160 of an atom per unit (the remainder is carried), so bob's claim pays his part by stake of ALL of it, 2,000,000 of every 2,000,001, short by under an atom a token: the set-up cost him nothing and gained alice nothing. He cancels: the shares still waiting come back. When alice's row, the last, goes, what is swept to the fee pot is the atoms the two floors left, no more.",
   "config": { "max_levels": 32, "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -75,6 +75,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -189,7 +190,7 @@
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1", "42949672960000000", "4294966866", "429496686650", "9999999", 1002, true]
+            "fields": [1, 1, "1", "42949672960000000", "340282332892701771369528261094307468279", "34028233289270177136952826109430746827917", "9999999", 1002, true]
           },
           {
             "name": "balanceChanged",
@@ -222,7 +223,7 @@
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1", "42949672960000000", "4294966866", "429496686650", "0", 1002, true]
+            "fields": [1, 1, "1", "42949672960000000", "340282332892701771369528261094307468279", "34028233289270177136952826109430746827917", "0", 1002, true]
           },
           {
             "name": "exitChanged",
@@ -253,11 +254,11 @@
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "2000001", "85899388869672960000000", "4294966866", "429496686650", "0", 1002, true]
+            "fields": [1, 1, "2000001", "85899388869672960000000", "340282332892701771369528261094307468279", "34028233289270177136952826109430746827917", "0", 1002, true]
           },
           {
             "name": "exitChanged",
-            "fields": ["bob", 1, 1, "85899345920000000000000", "4294966866", "429496686650", "0", "0", "0", "0", "2000000", "0"]
+            "fields": ["bob", 1, 1, "85899345920000000000000", "340282332892701771369528261094307468279", "34028233289270177136952826109430746827917", "0", "0", "0", "0", "2000000", "0"]
           },
           {
             "name": "balanceChanged",
@@ -282,7 +283,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1996460", "85899388869672960000000", "4294966866", "429496686726", "3541", 1062, true]
+            "fields": [1, 1, "1996460", "85899388869672960000000", "340282332952948734309398946115155432100", "34028233295294873430939894611515543210098", "3541", 1062, true]
           },
           {
             "name": "poolChanged",
@@ -307,7 +308,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1992918", "85899388869672960000000", "4294966866", "429496686802", "7083", 1122, true]
+            "fields": [1, 1, "1992918", "85899388869672960000000", "340282333013212711359108623139680562814", "34028233301321271135910862313968056281458", "7083", 1122, true]
           },
           {
             "name": "poolChanged",
@@ -332,7 +333,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1989377", "85899388869672960000000", "4294966866", "429496686878", "10624", 1182, true]
+            "fields": [1, 1, "1989377", "85899388869672960000000", "340282333073459674298979308160528526636", "34028233307345967429897930816052852663639", "10624", 1182, true]
           },
           {
             "name": "poolChanged",
@@ -357,7 +358,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1985836", "85899388869672960000000", "4294966866", "429496686954", "14165", 1242, true]
+            "fields": [1, 1, "1985836", "85899388869672960000000", "340282333133706637238849993181376490458", "34028233313370663723884999318137649045820", "14165", 1242, true]
           },
           {
             "name": "poolChanged",
@@ -382,7 +383,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1982294", "85899388869672960000000", "4294966866", "429496687030", "17707", 1302, true]
+            "fields": [1, 1, "1982294", "85899388869672960000000", "340282333193970614288559670205901621171", "34028233319397061428855967020590162117180", "17707", 1302, true]
           },
           {
             "name": "poolChanged",
@@ -407,7 +408,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1978753", "85899388869672960000000", "4294966866", "429496687106", "21248", 1362, true]
+            "fields": [1, 1, "1978753", "85899388869672960000000", "340282333254217577228430355226749584993", "34028233325421757722843035522674958499362", "21248", 1362, true]
           },
           {
             "name": "poolChanged",
@@ -432,7 +433,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1975212", "85899388869672960000000", "4294966866", "429496687182", "24789", 1422, true]
+            "fields": [1, 1, "1975212", "85899388869672960000000", "340282333314464540168301040247597548815", "34028233331446454016830104024759754881543", "24789", 1422, true]
           },
           {
             "name": "poolChanged",
@@ -457,7 +458,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1971672", "85899388869672960000000", "4294966866", "429496687258", "28329", 1482, true]
+            "fields": [1, 1, "1971672", "85899388869672960000000", "340282333374694488998332733264768345745", "34028233337469448899833273326476834574545", "28329", 1482, true]
           },
           {
             "name": "poolChanged",
@@ -482,7 +483,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1968131", "85899388869672960000000", "4294966866", "429496687334", "31870", 1542, true]
+            "fields": [1, 1, "1968131", "85899388869672960000000", "340282333434941451938203418285616309567", "34028233343494145193820341828561630956727", "31870", 1542, true]
           },
           {
             "name": "poolChanged",
@@ -507,7 +508,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1964590", "85899388869672960000000", "4294966866", "429496687410", "35411", 1602, true]
+            "fields": [1, 1, "1964590", "85899388869672960000000", "340282333495188414878074103306464273388", "34028233349518841487807410330646427338908", "35411", 1602, true]
           },
           {
             "name": "poolChanged",
@@ -532,7 +533,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1961050", "85899388869672960000000", "4294966866", "429496687486", "38951", 1662, true]
+            "fields": [1, 1, "1961050", "85899388869672960000000", "340282333555418363708105796323635070318", "34028233355541836370810579632363507031910", "38951", 1662, true]
           },
           {
             "name": "poolChanged",
@@ -557,7 +558,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1957510", "85899388869672960000000", "4294966866", "429496687562", "42491", 1722, true]
+            "fields": [1, 1, "1957510", "85899388869672960000000", "340282333615648312538137489340805867248", "34028233361564831253813748934080586724913", "42491", 1722, true]
           },
           {
             "name": "poolChanged",
@@ -582,7 +583,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1953969", "85899388869672960000000", "4294966866", "429496687638", "46032", 1782, true]
+            "fields": [1, 1, "1953969", "85899388869672960000000", "340282333675895275478008174361653831070", "34028233367589527547800817436165383107094", "46032", 1782, true]
           },
           {
             "name": "poolChanged",
@@ -607,7 +608,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1950429", "85899388869672960000000", "4294966866", "429496687714", "49572", 1842, true]
+            "fields": [1, 1, "1950429", "85899388869672960000000", "340282333736125224308039867378824628000", "34028233373612522430803986737882462800097", "49572", 1842, true]
           },
           {
             "name": "poolChanged",
@@ -632,7 +633,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1946889", "85899388869672960000000", "4294966866", "429496687790", "53112", 1902, true]
+            "fields": [1, 1, "1946889", "85899388869672960000000", "340282333796355173138071560395995424930", "34028233379635517313807156039599542493099", "53112", 1902, true]
           },
           {
             "name": "poolChanged",
@@ -657,7 +658,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1943350", "85899388869672960000000", "4294966866", "429496687865", "56651", 1962, true]
+            "fields": [1, 1, "1943350", "85899388869672960000000", "340282333856568107858264261409489054969", "34028233385656810785826426140948905496923", "56651", 1962, true]
           },
           {
             "name": "poolChanged",
@@ -682,7 +683,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1939810", "85899388869672960000000", "4294966866", "429496687941", "60191", 2022, true]
+            "fields": [1, 1, "1939810", "85899388869672960000000", "340282333916798056688295954426659851899", "34028233391679805668829595442665985189925", "60191", 2022, true]
           },
           {
             "name": "poolChanged",
@@ -707,7 +708,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1936270", "85899388869672960000000", "4294966866", "429496688017", "63731", 2082, true]
+            "fields": [1, 1, "1936270", "85899388869672960000000", "340282333977028005518327647443830648829", "34028233397702800551832764744383064882928", "63731", 2082, true]
           },
           {
             "name": "poolChanged",
@@ -732,7 +733,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1932731", "85899388869672960000000", "4294966866", "429496688092", "67270", 2142, true]
+            "fields": [1, 1, "1932731", "85899388869672960000000", "340282334037240940238520348457324278867", "34028233403724094023852034845732427886751", "67270", 2142, true]
           },
           {
             "name": "poolChanged",
@@ -757,7 +758,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1929192", "85899388869672960000000", "4294966866", "429496688167", "70809", 2202, true]
+            "fields": [1, 1, "1929192", "85899388869672960000000", "340282334097453874958713049470817908905", "34028233409745387495871304947081790890575", "70809", 2202, true]
           },
           {
             "name": "poolChanged",
@@ -775,21 +776,26 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "7064081", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "0", "q": "7064081" } },
-          { "token": 3, "from": "ex.ex.21.1", "to": "ex.ex.0.0", "amount": "70808", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "0", "q": "7064081" } }
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "70808", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "70808", "q": "7080896" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "7080896", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "70808", "q": "7080896" } },
+          { "token": 3, "from": "ex.ex.21.1", "to": "ex.ex.0.0", "amount": "70808", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "70808", "q": "7080896" } }
         ],
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1929192", "85899388869672960000000", "4294966866", "429496688167", "1", 2202, true]
+            "fields": [1, 1, "1929192", "85899388869672960000000", "340282334097453874958713049470817908905", "34028233409745387495871304947081790890575", "1", 2202, true]
           },
           {
             "name": "exitChanged",
-            "fields": ["bob", 1, 1, "85899345920000000000000", "4294966866", "429496686650", "0", "7064081", "0", "0", "2000000", "70808"]
+            "fields": ["bob", 1, 1, "85899345920000000000000", "340282332892701771369528261094307468279", "34028233289270177136952826109430746827917", "70808", "7080896", "0", "0", "2000000", "70808"]
           },
           {
             "name": "balanceChanged",
-            "fields": ["bob", 2, "9999807064081"]
+            "fields": ["bob", 1, "9999998070808"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["bob", 2, "9999807080896"]
           }
         ]
       }
@@ -809,7 +815,7 @@
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "1", "42949672960000000", "4294966866", "429496688167", "0", 2202, true]
+            "fields": [1, 1, "1", "42949672960000000", "340282334097453874958713049470817908905", "34028233409745387495871304947081790890575", "0", 2202, true]
           },
           {
             "name": "exitChanged",
@@ -831,21 +837,26 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "4", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "0", "q": "4" } },
-          { "token": 3, "from": "ex.ex.21.1", "to": "ex.alice.16.0", "amount": "1", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "0", "q": "4" } }
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "1", "q": "4" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "4", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "1", "q": "4" } },
+          { "token": 3, "from": "ex.ex.21.1", "to": "ex.alice.16.0", "amount": "1", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "1", "q": "4" } }
         ],
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "0", "0", "4294966866", "429496688167", "0", 2202, false]
+            "fields": [1, 1, "0", "0", "340282334097453874958713049470817908905", "34028233409745387495871304947081790890575", "0", 2202, false]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "101929191", "10192919100", "101929191", "70810", "16816", 2202]
+            "fields": [1, "101929191", "10192919100", "101929191", "1", "1", 2202]
           },
           {
             "name": "exitChanged",
             "fields": ["alice", 1, 1, "0", "0", "0", "0", "0", "0", "0", "0", "0"]
+          },
+          {
+            "name": "balanceChanged",
+            "fields": ["alice", 1, "9999900000000"]
           },
           {
             "name": "balanceChanged",
@@ -861,18 +872,18 @@
   ],
   "final": {
     "rows": [
-      { "address": "ex.alice.16.0", "token": 1, "amount": "9999899999999", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999900000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9990000000003", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "100000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "9999998000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9999807064081", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "9999998070808", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9999807080896", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 3, "amount": "1929191", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "102000001", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "10192935916", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "101929192", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "10192919101", "terms": 33 },
       { "address": "ex.ex.21.1", "token": 3, "amount": "0", "terms": 33 }
     ],
     "queries": [
@@ -880,7 +891,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "101929191", "quote": "10192919100", "feeBase": "70810", "feeQuote": "16816", "shares": "101929191" } }
+            "market": { "pool": { "base": "101929191", "quote": "10192919100", "feeBase": "1", "feeQuote": "1", "shares": "101929191" } }
           }
         }
       },
@@ -915,10 +926,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "0", "units": "0", "accBase": "0", "accQuote": "0", "retired": "0", "paidAt": 2202, "open": false } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "0",
+                "retired": "0",
+                "paidAt": 2202,
+                "live": []
+              }
+            }
           }
         }
       }

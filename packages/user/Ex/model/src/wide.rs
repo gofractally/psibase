@@ -42,6 +42,29 @@ pub fn w(v: impl Into<u128>) -> W {
     W::from(v.into())
 }
 
+/// In decimal, as every figure of a vector is written.
+impl core::fmt::Display for W {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        const CHUNK: u64 = 10_000_000_000_000_000_000;
+        let mut parts = [0u64; 9];
+        let (mut v, mut n) = (*self, 0);
+        loop {
+            let (q, r) = v.divrem(W::from(CHUNK));
+            parts[n] = r.0[0];
+            n += 1;
+            if q.is_zero() {
+                break;
+            }
+            v = q;
+        }
+        write!(f, "{}", parts[n - 1])?;
+        for i in (0..n - 1).rev() {
+            write!(f, "{:019}", parts[i])?;
+        }
+        Ok(())
+    }
+}
+
 impl W {
     pub const ZERO: W = W([0; 8]);
 

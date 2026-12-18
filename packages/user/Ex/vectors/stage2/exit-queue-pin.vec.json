@@ -75,6 +75,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -164,7 +165,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "49965278", "214748364800000000", "2982597", "298259708", "34722", 1601, true]
+            "fields": [1, 1, "49965278", "214748364800000000", "236305686884576506567505862384917116", "23630568688457650656750586238491711676", "34722", 1601, true]
           },
           {
             "name": "poolChanged",
@@ -189,7 +190,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "49965220", "214748364800000000", "2987579", "298757924", "34780", 1602, true]
+            "fields": [1, 1, "49965220", "214748364800000000", "236700414430204795185123376929537967", "23670041443020479518512337692953796788", "34780", 1602, true]
           },
           {
             "name": "poolChanged",
@@ -266,10 +267,20 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "49965220", "units": "214748364800000000", "accBase": "2987579", "accQuote": "298757924", "retired": "34780", "paidAt": 1602, "open": true } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "49965220",
+                "retired": "34780",
+                "paidAt": 1602,
+                "live": [
+                  { "generation": 1, "waiting": "49965220", "units": "214748364800000000", "accBase": "236700414430204795185123376929537967", "accQuote": "23670041443020479518512337692953796788" }
+                ]
+              }
+            }
           }
         }
       },

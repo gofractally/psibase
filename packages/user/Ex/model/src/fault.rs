@@ -127,6 +127,15 @@ faults! {
     PositionEventMissing = "events-2", "event 10 not sent for a margin take";
     ClockEventOnlyOnMove = "events-2", "event 8 not sent when the clock step left the average where it was";
     CarryKeptAcrossParams = "exit-queue", "the queue's carried fraction kept when exit_day changes (worth many shares under a shorter day)";
+    ExitAccNarrow = "exit-queue", "the queue's accumulator kept in 64 fraction bits: a slice of a generation with many units pays nothing";
+    ExitRemainderDropped = "exit-queue", "what a slice cannot state in the queue's accumulator dropped, not carried";
+    ExitCapIgnored = "exit-queue", "a generation takes a request that carries its stake units past the bound";
+    ExitBusyIgnored = "exit-queue", "a new queue generation opened beyond exit_generations_max";
+    SliceOldestOnly = "exit-queue", "a slice paid to the oldest generation first, not pro rata over those with shares waiting";
+    SliceLeftoverNewest = "exit-queue", "the share a slice cannot split given to the newest generation";
+    ExitMoveDoubles = "exit-queue", "a row that moves to the joining generation keeps its waiting shares in the old one too";
+    SliceLeftoverToOne = "exit-queue", "the shares a slice cannot split all given to the oldest generation, not one each";
+    ExitDustToReserve = "exit-claim", "the rounding a generation leaves added to the reserves, not to the fee pots";
 }
 
 /// A set of planted faults.

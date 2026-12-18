@@ -375,3 +375,79 @@ look for yet.
 needs it), so this run built the crate through a manifest of its own under the ignored
 `target/` (same sources by path, same versions, the lock copied, `--offline --locked`). The
 commands above are the ones to run where the workspace loads.
+
+## Stage 2, run 2 (package A2, 2026-12-18)
+
+Dated lines of this run in the contract read `A2 2026-12-18 (run 2)`.
+
+**A count in history.** The message of run 1's first commit says "37 planted faults, each caught
+by its family". The right figure: 37 faults were added, 35 are caught by vectors of their
+families and 2 (`GuardS2Removed`, `LegIgnoresLent`) have no family and are held by tests of the
+crate (`hand2.rs`, `fuzz2.rs`). History is left as it is.
+
+### Rule 18 repaired
+
+What run 1 reported as "found and NOT decided" (a joiner of a generation netted down to a few
+shares was paid in steps of `qacc` too coarse to pay him) is repaired; the coordinator took the
+decision (the owner's rule is the exit itself, the bookkeeping is ours). The rule's words, the
+bound and the proof of the dust figure are in `actions-2.md` at rule 18, (a) to (h). In short:
+
+- `qacc` counts 2^-160 of an atom per stake unit, in 256 bits (`stage2::QACC_BITS`, `wide::W`).
+- A generation takes a request only while its stake units stay under 2^112
+  (`stage2::QS_LIMIT`): what a division by `QS` leaves is then under 2^-48 of an atom to any row.
+- What a slice's division leaves is carried per generation (`QGen::rem`), with the part of an
+  atom each row's floor leaves when its earnings are written down. The identity
+  `due * 2^160 = sum over rows (stake * (qacc - acc0) + (owed - taken) * 2^160) + qrem` holds
+  after every action (`check2::check_state`), so what a generation leaves to the fee pot when
+  its last row goes is `qrem / 2^160`, whole.
+- Generations with shares waiting are LIVE; the newest takes joiners while the request fits;
+  else the next generation opens, or `exit queue busy` when `exit_generations_max` (new field of
+  `MarginParams`, the 37th, default 8, 1 to 32) are live. A slice is split over the live
+  generations pro rata to their waiting shares, what cannot be split one share each to the
+  oldest first, and every part is paid at the pool's figures before the slice.
+- A row that asks again from a generation that does not take the request leaves it with the
+  shares of it that still wait and its `owed`.
+
+**The dust bound** (per token, per leaver, per generation): short of the pro-rata part by under
+one atom for each time the leaver's own earnings are written down (once when its row leaves the
+generation, once per further request of its own while it stays), and by under 2^-48 of an atom
+once and for each join by another row. Under 2 atoms for a leaver who asks once. A generation
+leaves a pot at most one atom for each row written down in it since its last slice.
+
+**`exit_generations_max` = 8**: by the widths at most 6 generations can hold waiting shares at
+once (rule 18 (g): a closing needs a 2^14-fold drain since the generation opened, the older ones
+drain at least as fast together, and no generation has more than 2^64 shares). The default is
+above that, so `exit queue busy` cannot be reached at the default; it is reached when the
+operator lowers the figure. The argument is on paper: the streams never held more than 2 at
+once, the vector `exit-queue-three-generations` holds 3. Cost of a slice over 8: not measured
+(the model has no rows to count; package B2).
+
+**Checked** (`check2.rs`). State: the identity above; `QS` = the sum of the rows' stakes, under
+2^112; `open` = `QR > 0`; EXITDUE = the sum of `due`. Step (`queue_step`), worked again from the
+state before and the slices the action reports (`Outcome.more.slices`): the split; `pay` from
+the pool's figures before the slice; `qacc` moved by exactly the slices; `qrem` by the slices
+and by under one atom of the sender's own row; a generation goes only with the sender's last
+row, in a leaver's action; the fee pots move by exactly the slices' parts and the whole atoms a
+generation left; at most `exit_generations_max` live after a generation opens; nobody else's
+waiting shares fall without a slice of their generation.
+
+**The streams** (`tests/fuzz2.rs`). Flavour 4 does the set-up at random: by what the queue holds
+it sends the next of a big request, an entry of what waits less a share or three, a joiner, with
+the operator moving `exit_generations_max` (1 to 32, and bad values) and `exit_rate_ppm`. Every
+flavour keeps a SHADOW of each EXIT row from the outcomes alone (slices and transfers) and holds
+the three promises on it after every step (`Shadow::promises`); with the model's own check
+switched off the shadow still sees the reported fault (`the_shadow_alone_sees_a_leaver_paid_short`).
+
+**The text did not decide** (amended at rule 18, 18s, 18b, 18c, 4n, 21, I5', I12, sections 5 and
+6, `service-2.schema`, `live-2.md` 7 and G18): everything above; the move of a row between
+generations; that a lower `exit_generations_max` than there are live generations is accepted;
+`market.queue`'s shape (`live { ... }`); the widths of `acc` in events 12 and 14; `overflow`
+kept as a guard no input reaches (the vector `exit-queue-overflow` is gone).
+
+**Faults added** (9; 112 of 128 bits used): `ExitAccNarrow`, `ExitRemainderDropped`,
+`ExitCapIgnored`, `ExitBusyIgnored`, `SliceOldestOnly`, `SliceLeftoverNewest`,
+`SliceLeftoverToOne`, `ExitMoveDoubles` (family `exit-queue`), `ExitDustToReserve`
+(`exit-claim`). `SliceLeftoverToOne` is not found by a stream (it needs three live generations).
+`CancelKeepsStake` had stopped failing its family (a cancel by a generation's only row removes
+the generation with it): `exit-claim-cancel` gained a cancel beside a row that stays.
+

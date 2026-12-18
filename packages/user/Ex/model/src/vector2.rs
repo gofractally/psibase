@@ -166,10 +166,13 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
             "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
         }));
         let q = &m2.queue;
-        let gen = q.open().map(|g| q.gens[&g].clone()).unwrap_or_default();
+        let live: Vec<Value> = q.live().iter().map(|(g, _)| {
+            let gen = &q.gens[g];
+            json!({ "generation": g, "waiting": s(gen.qr), "units": s(gen.qs), "accBase": s(gen.acc[0]), "accQuote": s(gen.acc[1]) })
+        }).collect();
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ queue {{ generation waiting units accBase accQuote retired paidAt open }} }} }}"),
-            "answer": { "public": { "market": { "queue": { "generation": q.qg, "waiting": s(gen.qr), "units": s(gen.qs), "accBase": s(gen.acc[0]), "accQuote": s(gen.acc[1]), "retired": s(q.retired), "paidAt": q.paid_at, "open": gen.open } } } }
+            "query": format!("public {{ market(id: {id}) {{ queue {{ generation waiting retired paidAt live {{ generation waiting units accBase accQuote }} }} }} }}"),
+            "answer": { "public": { "market": { "queue": { "generation": q.qg, "waiting": s(q.waiting()), "retired": s(q.retired), "paidAt": q.paid_at, "live": live } } } }
         }));
     }
     for ((account, market), p) in &st.positions {
@@ -243,7 +246,7 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("placeLimit", "margin not open"),
     ("exitPool", "no market"),
     ("exitPool", "insufficient shares"),
-    ("exitPool", "overflow"),
+    ("exitPool", "exit queue busy"),
     ("claimExit", "no market"),
     ("claimExit", "not open"),
     ("claimExit", "no exit"),

@@ -2,7 +2,7 @@
   "v": 1,
   "name": "exit-queue-two-leavers",
   "rules": ["18", "18s", "18b", "I12"],
-  "note": "Two leavers, pro rata. Alice asks to leave with 30,000,000 shares; after one slice of 600 s bob, who entered the pool before, asks to leave with 10,000,000 and gets stake units at the queue's rate then (floor(shares * QS / QR), so his units stand for the same shares each as alice's). Two more slices are shared by stake. Both claim: each is paid floor(stake * (qacc - acc0) / 2^64) and burns the retired shares that are theirs; alice's second claim in the block is `nothing to claim`.",
+  "note": "Two leavers, pro rata. Alice asks to leave with 30,000,000 shares; after one slice of 600 s bob, who entered the pool before, asks to leave with 10,000,000 and gets stake units at the queue's rate then (floor(shares * QS / QR), so his units stand for the same shares each as alice's). Two more slices are shared by stake. Both claim: each is paid floor(stake * (qacc - acc0) / 2^160) and burns the retired shares that are theirs; alice's second claim in the block is `nothing to claim`.",
   "config": { "max_levels": 32, "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -75,6 +75,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -191,7 +192,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "39958334", "171858426172141145", "5965136", "596513691", "41666", 1602, true]
+            "fields": [1, 1, "39958334", "171858426172141145", "472606836670927400622165546441735143", "47260683667092740062216554644173514328", "41666", 1602, true]
           },
           {
             "name": "poolChanged",
@@ -199,7 +200,7 @@
           },
           {
             "name": "exitChanged",
-            "fields": ["bob", 1, 1, "43009407292141145", "5965136", "596513691", "0", "0", "0", "0", "10000000", "0"]
+            "fields": ["bob", 1, 1, "43009407292141145", "472606836670927400622165546441735143", "47260683667092740062216554644173514328", "0", "0", "0", "0", "10000000", "0"]
           },
           {
             "name": "balanceChanged",
@@ -224,7 +225,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "39916682", "171858426172141145", "10435930", "1043593186", "83318", 2202, true]
+            "fields": [1, 1, "39916682", "171858426172141145", "826819705681680236818709497783568679", "82681970568168023681870949778356867961", "83318", 2202, true]
           },
           {
             "name": "poolChanged",
@@ -253,7 +254,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "39875044", "171858426172141145", "14905222", "1490522409", "20845", 2802, true]
+            "fields": [1, 1, "39875044", "171858426172141145", "1180913517260229324342758692203314785", "118091351726022932434275869220331478510", "20845", 2802, true]
           },
           {
             "name": "poolChanged",
@@ -290,11 +291,11 @@
         "events": [
           {
             "name": "queueChanged",
-            "fields": [1, 1, "39875044", "171858426172141145", "14905222", "1490522409", "1", 2802, true]
+            "fields": [1, 1, "39875044", "171858426172141145", "1180913517260229324342758692203314785", "118091351726022932434275869220331478510", "1", 2802, true]
           },
           {
             "name": "exitChanged",
-            "fields": ["bob", 1, 1, "43009407292141145", "5965136", "596513691", "20844", "2084421", "0", "0", "10000000", "20844"]
+            "fields": ["bob", 1, 1, "43009407292141145", "472606836670927400622165546441735143", "47260683667092740062216554644173514328", "20844", "2084421", "0", "0", "10000000", "20844"]
           },
           {
             "name": "balanceChanged",
@@ -365,10 +366,20 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "39875044", "units": "171858426172141145", "accBase": "14905222", "accQuote": "1490522409", "retired": "1", "paidAt": 2802, "open": true } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "39875044",
+                "retired": "1",
+                "paidAt": 2802,
+                "live": [
+                  { "generation": 1, "waiting": "39875044", "units": "171858426172141145", "accBase": "1180913517260229324342758692203314785", "accQuote": "118091351726022932434275869220331478510" }
+                ]
+              }
+            }
           }
         }
       },
@@ -384,7 +395,7 @@
         "query": "me(user: \"bob\") { exit(market: 1) { generation stake acc0Base acc0Quote taken { base quote } owed { base quote } sharesIn burnt waiting claimable { base quote } } }",
         "answer": {
           "me": {
-            "exit": { "generation": 1, "stake": "43009407292141145", "acc0Base": "5965136", "acc0Quote": "596513691", "taken": { "base": "20844", "quote": "2084421" }, "owed": { "base": "0", "quote": "0" }, "sharesIn": "10000000", "burnt": "20844", "waiting": "9979155", "claimable": { "base": "0", "quote": "0" } }
+            "exit": { "generation": 1, "stake": "43009407292141145", "acc0Base": "472606836670927400622165546441735143", "acc0Quote": "47260683667092740062216554644173514328", "taken": { "base": "20844", "quote": "2084421" }, "owed": { "base": "0", "quote": "0" }, "sharesIn": "10000000", "burnt": "20844", "waiting": "9979155", "claimable": { "base": "0", "quote": "0" } }
           }
         }
       }

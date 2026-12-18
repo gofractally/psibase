@@ -262,5 +262,14 @@ sub-stage is built, then what is not built.
 - **`clock-functions.txt`**: the paper model's own outputs of `log2_q32`, `exp2_q32`,
   `exp2_int`, `decay`, `pow_q64`, `ema` (its test's inputs, and edges). A build that has its own
   copy of these functions recomputes every line; `model/tests/clock.rs` does it for the model.
-- **Two vectors show what the text does, reported and not decided**: `exit-queue-late-joiner`
-  (a leaver paid nothing of one token by rule 18's arithmetic) and `exit-queue-overflow`.
+- **Run 2 (A2 2026-12-18): rule 18 repaired.** `exit-queue-late-joiner` keeps its steps and now
+  shows the joiner paid his part; `exit-queue-overflow` is gone. New in `exit-queue`:
+  `-last-joiner`, `-bound`, `-busy`, `-generations`, `-three-generations`. `MarginParams` has 37
+  fields (`exitGenerationsMax` after `exitGapCap`), so a `setParams` step and `paramsChanged`
+  carry 37. `accBase`, `accQuote` (event 12, `market.queue`) and `acc0Base`, `acc0Quote` (event
+  14, `me.exit`) are 256-bit numbers as decimal strings: 2^-160 of an atom per stake unit.
+  `market.queue` answers `{ generation waiting retired paidAt live [{ generation waiting units
+  accBase accQuote }] }`: the newest generation's number, the shares waiting over all
+  generations, and the generations that hold waiting shares, oldest first. Event 12's `open` is
+  `QR > 0`; several generations may be open at once, and an action sends one event 12 for each
+  it touched, oldest first.

@@ -76,6 +76,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -317,7 +318,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "19999943", "85899345920000000", "12025", "1225139", "57", 1009, true]
+            "fields": [1, 1, "19999943", "85899345920000000", "952790627378627697697448900808950", "97065545164197696702927606769911882", "57", 1009, true]
           },
           {
             "name": "poolChanged",
@@ -346,7 +347,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "19463723", "85899345920000000", "115047999", "11528106900", "536277", 1609, true]
+            "fields": [1, 1, "19463723", "85899345920000000", "9115041678001102339254376596892545549", "913350727078325052544344835165213416768", "536277", 1609, true]
           },
           {
             "name": "poolChanged",
@@ -402,7 +403,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "19463666", "85899345920000000", "115060024", "11529332039", "0", 1610, true]
+            "fields": [1, 1, "19463666", "85899345920000000", "9115994468628480966952074045793354500", "913447792623489250241047762771983328651", "0", 1610, true]
           },
           {
             "name": "poolChanged",
@@ -462,6 +463,7 @@
           "exitRatePpm": 100000,
           "exitDay": 86400,
           "exitGapCap": 600,
+          "exitGenerationsMax": 8,
           "surchargeCapPpm": 0,
           "nochaseWindow": 0,
           "supportFactorPpm": 1000000,
@@ -510,6 +512,7 @@
                 "exitRatePpm": 100000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -523,7 +526,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "19463608", "85899345920000000", "115072264", "11530578653", "58", 1611, true]
+            "fields": [1, 1, "19463608", "85899345920000000", "9116964273374205641572944663424535040", "913546559580488052630068007251790399374", "58", 1611, true]
           },
           {
             "name": "poolChanged",
@@ -553,7 +556,7 @@
           },
           {
             "name": "queueChanged",
-            "fields": [1, 1, "0", "0", "115072264", "11530578653", "0", 2211, false]
+            "fields": [1, 1, "0", "0", "9116964273374205641572944663424535040", "913546559580488052630068007251790399374", "0", 2211, false]
           },
           {
             "name": "poolChanged",
@@ -633,6 +636,7 @@
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -739,7 +743,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "market": {
@@ -776,6 +780,7 @@
                 "exitRatePpm": 100000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
+                "exitGenerationsMax": 8,
                 "surchargeCapPpm": 0,
                 "nochaseWindow": 0,
                 "supportFactorPpm": 1000000,
@@ -796,10 +801,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 1, "waiting": "0", "units": "0", "accBase": "0", "accQuote": "0", "retired": "0", "paidAt": 2211, "open": false } }
+            "market": {
+              "queue": {
+                "generation": 1,
+                "waiting": "0",
+                "retired": "0",
+                "paidAt": 2211,
+                "live": []
+              }
+            }
           }
         }
       },
@@ -814,10 +827,18 @@
         }
       },
       {
-        "query": "public { market(id: 2) { queue { generation waiting units accBase accQuote retired paidAt open } } }",
+        "query": "public { market(id: 2) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
         "answer": {
           "public": {
-            "market": { "queue": { "generation": 0, "waiting": "0", "units": "0", "accBase": "0", "accQuote": "0", "retired": "0", "paidAt": 0, "open": false } }
+            "market": {
+              "queue": {
+                "generation": 0,
+                "waiting": "0",
+                "retired": "0",
+                "paidAt": 0,
+                "live": []
+              }
+            }
           }
         }
       },

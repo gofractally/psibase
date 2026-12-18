@@ -7,7 +7,15 @@
 //!
 //! Flavours (what the stream does most): 0 everything; 1 deposits by the
 //! owner and by strangers and moves either way; 2 takes to the band's
-//! edge, with the operator changing the parameters; 3 exits racing entries.
+//! edge, with the operator changing the parameters; 3 exits racing entries;
+//! 4 the set-up package A2 reported against rule 18's first text: a request
+//! to leave, an entry of what waits less a share (4n nets it), joiners, and
+//! the operator moving `exit_generations_max`.
+//!
+//! Beside the invariants, every stream keeps a SHADOW of each EXIT row from
+//! the outcomes alone (the slices an action ran, the transfers it sent):
+//! what the slices put aside for the row's stake, what it was paid. Rule
+//! 18's three promises are checked on it after every step (`promises`).
 
 #[path = "common/picture.rs"]
 mod picture;
@@ -17,8 +25,10 @@ use ex_model::check::{check_invariants, check_state};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::model::{Action, Answer, OrderInput};
+use ex_model::math::mul_div_floor;
 use ex_model::stage2::Action2;
-use ex_model::{Address, Ledger, Model, Pair, Ratio, Token};
+use ex_model::wide::{w, W};
+use ex_model::{Address, Ledger, Model, Outcome, Pair, Ratio, Token};
 use picture::Picture;
 use picture2::Picture2;
 use std::collections::BTreeMap;
@@ -94,11 +104,12 @@ fn near(rng: &mut Rng, m: &Model, market: u32) -> Ratio {
 }
 
 /// The weights of the kinds of action, per flavour.
-const WEIGHTS: [[u64; 18]; 4] = [
-    [6, 3, 4, 8, 6, 4, 10, 5, 8, 8, 8, 6, 4, 5, 2, 8, 4, 1],
-    [16, 4, 8, 14, 12, 8, 10, 2, 3, 3, 2, 1, 1, 4, 1, 6, 2, 1],
-    [3, 2, 2, 6, 3, 2, 14, 22, 10, 3, 2, 1, 1, 8, 5, 12, 3, 1],
-    [2, 1, 1, 3, 2, 1, 4, 4, 4, 22, 20, 12, 10, 8, 3, 4, 2, 1],
+const WEIGHTS: [[u64; 20]; 5] = [
+    [6, 3, 4, 8, 6, 4, 10, 5, 8, 8, 8, 6, 4, 5, 2, 8, 4, 1, 2, 1],
+    [16, 4, 8, 14, 12, 8, 10, 2, 3, 3, 2, 1, 1, 4, 1, 6, 2, 1, 0, 0],
+    [3, 2, 2, 6, 3, 2, 14, 22, 10, 3, 2, 1, 1, 8, 5, 12, 3, 1, 0, 0],
+    [2, 1, 1, 3, 2, 1, 4, 4, 4, 22, 20, 12, 10, 8, 3, 4, 2, 1, 2, 1],
+    [1, 0, 0, 1, 1, 0, 2, 1, 1, 5, 14, 9, 7, 10, 1, 2, 1, 0, 18, 3],
 ];
 
 fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
@@ -201,7 +212,38 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             };
             Action::Cancel { order }
         }
-        _ => return (if rng.below(3) == 0 { who } else { "ex" }, Action::Two(Action2::SetOpen { bits: *rng.pick(&[35, 35, 3, 39, 1023]) })),
+        17 => return (if rng.below(3) == 0 { who } else { "ex" }, Action::Two(Action2::SetOpen { bits: *rng.pick(&[35, 35, 3, 39, 1023]) })),
+        18 => {
+            // The next step of the set-up, by what the queue holds. While
+            // many shares wait in the newest generation: an entry, in
+            // proportion, of what waits less a share or three, so that 4n
+            // nets it and few shares stand for many stake units. Else: the
+            // account with the most shares asks to leave with half of them
+            // (the first request, and then the joiner).
+            let q = m.s2.markets.get(&market).map(|k| &k.queue);
+            let waiting = q.map_or(0, |q| q.waiting()) as u64;
+            let newest = q.and_then(|q| q.gens.get(&q.qg)).map_or(0, |g| g.qr);
+            let (x, y, t) = m.markets.get(&market).map_or((1, 1, 1), |k| (k.x.max(1), k.y.max(1), k.t));
+            // An entry cannot mint to the share where an atom is worth many.
+            let fine = 4 * (1 + t / x + t / y);
+            if newest > fine && rng.below(5) != 0 {
+                let want = waiting - 1 - rng.below(3);
+                let b = (want as u128 * x as u128 / t.max(1) as u128) as u64;
+                Action::EnterPool { market, base: b, quote: (b as u128 * y as u128 / x as u128) as u64, at_least: 0 }
+            } else {
+                let holder = PEOPLE.iter().copied().max_by_key(|p| m.ledger.balance(&Address::spot(p), share)).expect("people");
+                let shares = m.ledger.balance(&Address::spot(holder), share);
+                return (holder, Action::ExitPool { market, shares: shares / 2 + 1, at_least: Pair::default() });
+            }
+        }
+        _ => {
+            // The operator: how many generations may hold waiting shares,
+            // and a rate under which a few waiting shares outlive a second.
+            let mut p = m.s2.markets.get(&market).map_or(m.s2.defaults, |k| k.params);
+            p.exit_generations_max = *rng.pick(&[1, 1, 2, 2, 3, 8, 32, 0, 33]);
+            p.exit_rate_ppm = *rng.pick(&[0, 0, 1, 20, 1000, 50_000]);
+            return ("ex", Action::Two(Action2::SetParams { market, params: p }));
+        }
     };
     (who, act)
 }
@@ -243,14 +285,196 @@ struct Seen {
     /// against the atoms their leavers were paid (both tokens, all markets).
     swept: u128,
     paid: u128,
+    /// Rule 18's promises, from the shadow: slices of generations; rows
+    /// that went; generations that opened while another still held waiting
+    /// shares (its bound closed it to joiners); the most that held waiting
+    /// shares at once in a market; the largest shortfall of a row against
+    /// its pro-rata part, in whole atoms of one token, with the times that
+    /// row's earnings had been written down; the most one generation left
+    /// to a fee pot, with the rows written down in it since its last slice.
+    legs: u32,
+    rows_done: u32,
+    by_bound: u32,
+    live_most: u32,
+    short_most: (u64, u64),
+    dust_most: (u64, u64),
+}
+
+/// What a stream knows of one EXIT row, from the outcomes alone.
+#[derive(Clone, Default)]
+struct Row {
+    /// What the slices put aside for its stake, in 2^-160 of an atom: the
+    /// sum over the slices of its generation of `pay * stake / QS`.
+    ideal: [W; 2],
+    paid: [u64; 2],
+    /// Times its earnings were written down in whole atoms: a further
+    /// request of its account, and the row going.
+    writes: u64,
+    /// Times another row changed the units of its generation while it waited.
+    moves: u64,
+    /// Parts of an atom that floors left to the generation while it had a share in them.
+    gifts: u64,
+}
+
+/// The shadow of every EXIT row and, per generation, the rows written down
+/// in it since its last slice.
+#[derive(Default)]
+struct Shadow {
+    rows: BTreeMap<(String, u32), Row>,
+    since: BTreeMap<(u32, u32), u64>,
+}
+
+const ATOM: u32 = 160;
+
+impl Shadow {
+    /// Rule 18's promises after one accepted action, from the model before
+    /// it, the model after it and its outcome:
+    /// (a) what a leaver was paid and may claim is its pro-rata part of what
+    ///     the slices put aside for its generation, short by under one atom
+    ///     a token for each time its earnings were written down and the one
+    ///     floor of what it may claim now, and by under 2^-48 of an atom
+    ///     for each time the generation's units changed;
+    /// (b) what a generation leaves to a fee pot when its last row goes is
+    ///     at most one atom a token for each row written down in it since
+    ///     its last slice;
+    /// (c) is (a) for the others: nothing the sender does takes from them,
+    ///     and what it may give them is the part of an atom its own floor left.
+    fn promises(&mut self, before: &Model, who: &str, act: &Action, after: &Model, out: &Outcome, seen: &mut Seen) -> Result<(), String> {
+        let request = matches!(act, Action::ExitPool { .. });
+        let leaver = request || matches!(act, Action::Two(Action2::ClaimExit { .. }) | Action::Two(Action2::CancelExit { .. }));
+        // The slices, each for the rows as the action found them.
+        for leg in &out.more.slices {
+            for ((account, market), e) in &before.s2.exits {
+                if (*market, e.g) == (leg.market, leg.generation) {
+                    let row = self.rows.entry((account.clone(), *market)).or_default();
+                    for t in 0..2 {
+                        row.ideal[t] = row.ideal[t].add(w(leg.pay[t]).shl(ATOM).mul(w(e.stake)).div_floor(w(leg.qs)));
+                    }
+                }
+            }
+            self.since.insert((leg.market, leg.generation), 0);
+            seen.legs += 1;
+        }
+        for (id, a2) in &after.s2.markets {
+            let Some(b2) = before.s2.markets.get(id) else { continue };
+            let (mk, was) = (&after.markets[id], &before.markets[id]);
+            let key = (who.to_string(), *id);
+            // What the sender's claim paid.
+            for x in &out.transfers {
+                if x.data.w == "exit" && x.from == Address::pool(*id) && x.to == Address::spot(who) {
+                    if let Some(t) = [mk.base, mk.quote].iter().position(|token| *token == x.token) {
+                        self.rows.entry(key.clone()).or_default().paid[t] += x.amount;
+                    }
+                }
+            }
+            // The sender's row: written down by a further request and when it goes.
+            let (b, a) = (before.s2.exits.get(&key), after.s2.exits.get(&key));
+            if let Some(b) = b {
+                if a.is_none() || (request && a != Some(b)) {
+                    self.rows.entry(key.clone()).or_default().writes += 1;
+                    *self.since.entry((*id, b.g)).or_default() += 1;
+                    for ((account, market), e) in &after.s2.exits {
+                        if market == id && e.g == b.g {
+                            self.rows.entry((account.clone(), *market)).or_default().gifts += 1;
+                        }
+                    }
+                }
+            }
+            if let Some(a) = a {
+                if b.is_none_or(|b| b.g != a.g) {
+                    // It joined a generation: it shares in what floors left there since the last slice.
+                    let gifts = self.since.get(&(*id, a.g)).copied().unwrap_or(0);
+                    self.rows.entry(key.clone()).or_default().gifts += gifts;
+                }
+            }
+            // The units of a generation changed: under 2^-48 of an atom to each other row of it.
+            for (g, gen) in &a2.queue.gens {
+                if b2.queue.gens.get(g).is_some_and(|b| b.qs != gen.qs) {
+                    for ((account, market), e) in &after.s2.exits {
+                        if market == id && e.g == *g && *account != who {
+                            self.rows.entry((account.clone(), *market)).or_default().moves += 1;
+                        }
+                    }
+                }
+            }
+            // (b) A generation went.
+            for g in b2.queue.gens.keys().filter(|g| !a2.queue.gens.contains_key(g)) {
+                let rows = self.since.remove(&(*id, *g)).unwrap_or(0);
+                if !leaver {
+                    return Err(format!("rule 18 (b): generation {g} of market {id} went in an action that is no leaver's"));
+                }
+                for (t, (pot, is)) in [(was.fx, mk.fx), (was.fy, mk.fy)].into_iter().enumerate() {
+                    let taken: u64 = out.more.slices.iter().filter(|l| l.market == *id).map(|l| mul_div_floor([l.pool.1, l.pool.3][t], l.shares, l.pool.4) as u64).sum();
+                    let dust = (is + taken).checked_sub(pot).ok_or(format!("rule 18 (b): the fee pot of market {id} fell when generation {g} went"))?;
+                    if dust > rows {
+                        return Err(format!("rule 18 (b): generation {g} of market {id} left {dust} atoms of token {t} to the fee pot; {rows} rows were written down in it since its last slice"));
+                    }
+                    seen.swept += dust as u128;
+                    if dust > seen.dust_most.0 {
+                        seen.dust_most = (dust, rows);
+                    }
+                }
+            }
+            let live = a2.queue.live().len() as u32;
+            seen.live_most = seen.live_most.max(live);
+            if a2.queue.qg > b2.queue.qg && live > 1 {
+                seen.by_bound += 1;
+            }
+        }
+        // (a), (c): every row, the sender's and the others'.
+        let keys: Vec<(String, u32)> = self.rows.keys().cloned().collect();
+        for key in keys {
+            let row = self.rows[&key].clone();
+            let there = after.s2.exits.contains_key(&key);
+            let claimable = match after.s2.exit_figures(&key.0, key.1) {
+                Some((_, c)) => c,
+                None if !there => [0, 0],
+                None => return Err(format!("rule 18 (a): what {} may claim in market {} does not fit", key.0, key.1)),
+            };
+            // Under 2^-48 of an atom for each time the units changed, and once for each stake it held.
+            let small = w(2 * (row.writes + row.moves + 1)).shl(112);
+            for t in 0..2 {
+                let got = w(row.paid[t] + claimable[t]).shl(ATOM);
+                let floors = row.writes + there as u64;
+                if row.ideal[t] > got.add(w(floors).shl(ATOM)).add(small) {
+                    let short = row.ideal[t].sub(got).shr(ATOM);
+                    return Err(format!(
+                        "rule 18 (a): {} in market {} token {t}: paid {} and may claim {}; the slices put aside {short} atoms more for its stake, and its earnings were written down {} times",
+                        key.0, key.1, row.paid[t], claimable[t], row.writes
+                    ));
+                }
+                if got > row.ideal[t].add(w(row.gifts).shl(ATOM)).add(small) {
+                    return Err(format!("rule 18 (c): {} in market {} token {t}: paid {} and may claim {}, more than the slices put aside for its stake and the {} floors of others it shares in", key.0, key.1, row.paid[t], claimable[t], row.gifts));
+                }
+                if row.ideal[t] > got {
+                    let short = row.ideal[t].sub(got).shr(ATOM).to_u64().unwrap_or(u64::MAX);
+                    if short > seen.short_most.0 {
+                        seen.short_most = (short, row.writes);
+                    }
+                }
+            }
+            if !there {
+                self.rows.remove(&key);
+                seen.rows_done += 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Runs `steps` random actions; the first invariant that fails, with its step.
 fn fuzz(seed: u64, flavour: usize, steps: u32, faults: Faults) -> Result<Seen, String> {
+    stream(seed, flavour, steps, faults, false)
+}
+
+/// `shadow_only`: the invariants of the model's own `check` are not asked,
+/// so that what the shadow sees by itself can be shown.
+fn stream(seed: u64, flavour: usize, steps: u32, faults: Faults, shadow_only: bool) -> Result<Seen, String> {
     let mut rng = Rng(seed ^ (flavour as u64) << 32);
     let mut m = start(faults);
     check_state(&m)?;
     let mut seen = Seen::default();
+    let mut shadow = Shadow::default();
     let mut pictures = vec![(Picture::read(&m), Picture2::read(&m))];
     let mut now = 1000u32;
     for i in 0..steps {
@@ -283,7 +507,10 @@ fn fuzz(seed: u64, flavour: usize, steps: u32, faults: Faults) -> Result<Seen, S
         let said = |t: String| format!("{t} (seed {seed}, flavour {flavour}, step {i} at {now}: {who} {act:?})");
         match m.step(now, who, &act) {
             Ok((next, out)) => {
-                check_invariants(&m, who, &act, &next, &out).map_err(&said)?;
+                if !shadow_only {
+                    check_invariants(&m, who, &act, &next, &out).map_err(&said)?;
+                }
+                shadow.promises(&m, who, &act, &next, &out, &mut seen).map_err(&said)?;
                 *seen.accepted.entry(name(&act)).or_default() += 1;
                 if out.more.take.as_ref().is_some_and(|t| t.stopped == 3) {
                     seen.band_stops += 1;
@@ -306,16 +533,15 @@ fn fuzz(seed: u64, flavour: usize, steps: u32, faults: Faults) -> Result<Seen, S
                     }
                     seen.generations += a.queue.qg - b.queue.qg;
                     for t in 0..2 {
-                        let pot = [(next.markets[id].fx, m.markets[id].fx), (next.markets[id].fy, m.markets[id].fy)][t];
                         let paid: u64 = out.transfers.iter().filter(|x| x.data.w == "exit" && x.from == Address::pool(*id) && x.token == [next.markets[id].base, next.markets[id].quote][t]).map(|x| x.amount).sum();
                         seen.paid += paid as u128;
-                        if matches!(act, Action::Two(Action2::ClaimExit { .. }) | Action::Two(Action2::CancelExit { .. })) && pot.0 > pot.1 {
-                            seen.swept += (pot.0 - pot.1) as u128;
-                        }
                     }
                 }
                 m = next;
                 for (p1, p2) in pictures.iter_mut() {
+                    if shadow_only {
+                        break;
+                    }
                     p1.step(who, &act, &out).and_then(|_| p1.agrees(&m)).map_err(|t| said(format!("live: {t}")))?;
                     p2.step(&out);
                     p2.agrees(&m).map_err(|t| said(format!("live-2: {t}")))?;
@@ -323,7 +549,7 @@ fn fuzz(seed: u64, flavour: usize, steps: u32, faults: Faults) -> Result<Seen, S
             }
             Err(text) => {
                 // The service's own alarms never fire on honest input.
-                if text.starts_with("fault:") {
+                if text.starts_with("fault:") && !shadow_only {
                     return Err(said(text));
                 }
                 assert!(m == before, "seed {seed}, step {i}: a refused action changed the state");
@@ -339,8 +565,8 @@ const SEEDS: [u64; 3] = [11, 12, 13];
 const STEPS: u32 = 1500;
 
 #[test]
-fn eighteen_thousand_random_actions_keep_every_invariant() {
-    for flavour in 0..4 {
+fn the_streams_keep_every_invariant() {
+    for flavour in 0..5 {
         let mut all = Seen::default();
         for seed in SEEDS {
             let seen = fuzz(seed, flavour, STEPS, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
@@ -359,19 +585,30 @@ fn eighteen_thousand_random_actions_keep_every_invariant() {
             all.derived = [all.derived[0] + seen.derived[0], all.derived[1] + seen.derived[1]];
             all.swept += seen.swept;
             all.paid += seen.paid;
+            all.legs += seen.legs;
+            all.rows_done += seen.rows_done;
+            all.by_bound += seen.by_bound;
+            all.live_most = all.live_most.max(seen.live_most);
+            all.short_most = all.short_most.max(seen.short_most);
+            all.dust_most = all.dust_most.max(seen.dust_most);
         }
         println!("flavour {flavour}: accepted {:?}", all.accepted);
         println!("flavour {flavour}: refused {:?}", all.refused);
         println!(
-            "flavour {flavour}: takes ended at the band {}, strangers' deposits {}, shares retired by the rate {} and by entries {}, queue generations {}, actions sharing a block {}, exits derived {:?}, leavers paid {} atoms, swept to the pots at a claim {}",
+            "flavour {flavour}: takes ended at the band {}, strangers' deposits {}, shares retired by the rate {} and by entries {}, queue generations {}, actions sharing a block {}, exits derived {:?}, leavers paid {} atoms, swept to the pots {}",
             all.band_stops, all.strangers, all.by_rate, all.by_entries, all.generations, all.same_block, all.derived, all.paid, all.swept
+        );
+        println!(
+            "flavour {flavour}: rule 18: {} slices of generations, {} rows went, {} generations opened beside one that still waited, at most {} waiting at once; the largest shortfall of a row was {} whole atoms (its earnings written down {} times); the most a generation left to a pot {} atoms ({} rows written down in it)",
+            all.legs, all.rows_done, all.by_bound, all.live_most, all.short_most.0, all.short_most.1, all.dust_most.0, all.dust_most.1
         );
         // Not a stream of refusals: what the flavour is for was ACCEPTED.
         let least: &[(&str, u32)] = match flavour {
             0 => &[("toMargin", 100), ("toSpot", 40), ("withdrawMargin", 30), ("take(margin)", 60), ("credit", 100), ("tokens.transfer", 50), ("exitPool", 100), ("claimExit", 30), ("cancelExit", 20), ("enterPool", 150), ("poke", 150), ("setParams", 30)],
             1 => &[("toMargin", 300), ("toSpot", 150), ("withdrawMargin", 100), ("credit", 300), ("tokens.transfer", 200), ("openMargin", 100), ("take(margin)", 100)],
             2 => &[("take", 600), ("take(margin)", 150), ("setParams", 100), ("poke", 250)],
-            _ => &[("exitPool", 500), ("enterPool", 600), ("claimExit", 150), ("cancelExit", 100), ("poke", 250)],
+            3 => &[("exitPool", 500), ("enterPool", 600), ("claimExit", 150), ("cancelExit", 100), ("poke", 250)],
+            _ => &[("exitPool", 500), ("enterPool", 300), ("claimExit", 150), ("cancelExit", 100), ("poke", 250), ("setParams", 60)],
         };
         for (action, n) in least {
             assert!(all.accepted.get(action).copied().unwrap_or(0) >= *n, "flavour {flavour}: {action} accepted {:?} times", all.accepted.get(action));
@@ -380,6 +617,11 @@ fn eighteen_thousand_random_actions_keep_every_invariant() {
             1 => assert!(all.strangers >= 150, "strangers' deposits {}", all.strangers),
             2 => assert!(all.band_stops >= 200, "takes ended at the band {}", all.band_stops),
             3 => assert!(all.by_rate > 0 && all.by_entries > 0 && all.generations >= 20 && all.derived[0] > 1000 && all.derived[1] > 0, "the queue was not worked"),
+            4 => {
+                // The set-up was done: generations were closed by their bound, several waited at once, and the queue was busy.
+                assert!(all.by_bound >= 10 && all.live_most >= 2 && all.rows_done >= 100 && all.legs >= 1000, "rule 18's bound was not reached");
+                assert!(all.refused.get("exit queue busy").copied().unwrap_or(0) >= 5, "`exit queue busy` was not reached");
+            }
             _ => assert!(all.same_block >= 1000),
         }
         for alarm in ["fault: margin", "fault: exit", "fault: paid", "fault: due", "fault: spot"] {
@@ -397,12 +639,29 @@ fn the_streams_are_deterministic() {
     assert!(a != fuzz(7, 3, 300, Faults::NONE).unwrap());
 }
 
+/// The shadow alone (the model's own `check` is not asked, and its alarms
+/// count as refusals) sees the fault that was reported against rule 18's
+/// first text, and a row paid twice: it is not the model checking itself.
+#[test]
+fn the_shadow_alone_sees_a_leaver_paid_short() {
+    for (fault, promise) in [(Fault::ExitAccNarrow, "rule 18 (a)"), (Fault::ClaimPaysAgain, "rule 18 (c)")] {
+        let found = SEEDS.iter().find_map(|seed| stream(*seed, 4, STEPS, Faults::one(fault), true).err());
+        let text = found.unwrap_or_else(|| panic!("{fault:?}: the shadow saw nothing"));
+        println!("{fault:?}: {}", &text[..text.len().min(200)]);
+        assert!(text.starts_with(promise), "{fault:?}: expected {promise}, got {text}");
+    }
+}
+
 /// No vanity: with a fault planted in the model the SAME streams report
 /// the invariant that fault breaks. Two faults of the band are not here
 /// because they break no invariant a stream can see (a level beyond the
 /// band left unfilled; a pool beyond its band refusing the trade back):
 /// `BandOnLevelLegs` and `BandFarPoolFrozen` are held by the `band`
-/// vectors alone.
+/// vectors alone. One of the queue is not here either: `SliceLeftoverToOne`
+/// shows only when three generations hold waiting shares and a slice
+/// leaves two shares over; the streams never hold more than two (a small
+/// old generation is the first a slice empties), so the vector
+/// `exit-queue-three-generations` holds it.
 #[test]
 fn the_streams_find_each_planted_fault() {
     let cases: &[(&[Fault], &[&str])] = &[
@@ -419,7 +678,7 @@ fn the_streams_find_each_planted_fault() {
         (&[Fault::RefFromPool], &["I14"]),
         (&[Fault::AverageAfterTrade], &["C2"]),
         (&[Fault::ClockIgnoresGap], &["C2"]),
-        (&[Fault::ParamsBeforeClock], &["C2", "I12"]),
+        (&[Fault::ParamsBeforeClock], &["C2", "I12", "18s"]),
         (&[Fault::CushionNotTied], &["rule 21"]),
         (&[Fault::KeptBitCleared], &["rule 20"]),
         (&[Fault::OpenAnySender], &["rule 20"]),
@@ -432,17 +691,27 @@ fn the_streams_find_each_planted_fault() {
         (&[Fault::EntrantMintedTwice], &["I5"]),
         (&[Fault::BurnAtSlice], &["I13", "I5'"]),
         (&[Fault::ClaimPaysAgain], &["I12", "fault: exit"]),
-        (&[Fault::CancelKeepsStake], &["I5'"]),
+        (&[Fault::CancelKeepsStake], &["I5'", "rule 18"]),
         (&[Fault::ExitDustKept], &["I12"]),
+        (&[Fault::ExitDustToReserve], &["I12"]),
         (&[Fault::SlicePaysLeavers], &["I13"]),
+        (&[Fault::ExitAccNarrow], &["I12", "18s"]),
+        (&[Fault::ExitRemainderDropped], &["I12", "18s"]),
+        (&[Fault::ExitCapIgnored], &["rule 18"]),
+        (&[Fault::ExitBusyIgnored], &["rule 18"]),
+        (&[Fault::SliceOldestOnly], &["18s"]),
+        (&[Fault::SliceLeftoverNewest], &["18s"]),
+        (&[Fault::ExitMoveDoubles], &["I5'", "rule 18"]),
         (&[Fault::QueueEventDifference], &["live-2: queue"]),
         (&[Fault::PositionEventMissing], &["live-2: position"]),
         (&[Fault::ClockEventOnlyOnMove], &["live-2: clock"]),
     ];
     for (faults, expected) in cases {
         let set = faults.iter().fold(Faults::NONE, |s, f| s.with(*f));
-        let found = (0..4).find_map(|flavour| SEEDS.iter().find_map(|seed| fuzz(*seed, flavour, STEPS, set).err()));
-        let text = found.unwrap_or_else(|| panic!("{faults:?}: 18,000 actions and no invariant failed"));
+        // The faults of rule 18's bound and of several generations show in flavour 4: it is asked first for them.
+        let first = if faults.iter().any(|f| matches!(f, Fault::ExitCapIgnored | Fault::ExitBusyIgnored | Fault::SliceOldestOnly | Fault::SliceLeftoverNewest | Fault::ExitMoveDoubles)) { 4 } else { 0 };
+        let found = (0..5).map(|i| (first + i) % 5).find_map(|flavour| SEEDS.iter().find_map(|seed| fuzz(*seed, flavour, STEPS, set).err()));
+        let text = found.unwrap_or_else(|| panic!("{faults:?}: 22,500 actions and no invariant failed"));
         println!("{faults:?}: {}", &text[..text.len().min(130)]);
         assert!(expected.iter().any(|e| text.starts_with(e)), "{faults:?}: expected one of {expected:?}, got {text}");
     }

@@ -175,7 +175,8 @@ fn bits_and_params() -> Vec<(String, Value)> {
         &[("debtLimitPpm", 900_000), ("rateFloorPpm", 1), ("exitRatePpm", 1_000_000)],
         &[("rateFloorPpm", 50_000), ("rateCeilingPpm", 50_000)],
         &[("rateCeilingPpm", 100_000_000), ("rateInitialPpm", 100_000_000)],
-        &[("ratePeriod", 1), ("slowWindow", 1), ("exitDay", 1)],
+        &[("ratePeriod", 1), ("slowWindow", 1), ("exitDay", 1), ("exitGenerationsMax", 1)],
+        &[("exitGenerationsMax", 32)],
         &[("coverStepPpm", 1), ("coversPerAction", 8), ("coverMax", 32), ("coverLevelsMax", 32), ("edgeWalkMax", 256), ("earnStep", 32), ("rateStepsMax", 4_096)],
         &[("coverStepPpm", 1_000_000), ("coversPerAction", 0), ("coverMax", 0), ("coverLevelsMax", 1), ("edgeWalkMax", 1), ("earnStep", 1), ("rateStepsMax", 0)],
         &[("utilTargetPpm", 1_000_000), ("rateGainPpm", 1_000_000), ("rateMaxUpPpm", 1_000_000), ("rateMaxDownPpm", 1_000_000), ("equityCutPpm", 1_000_000), ("minDebtPpm", 1_000_000), ("minLendPpm", 1_000_000), ("positionCapPpm", 1_000_000), ("penaltyPpm", 1_000_000), ("coverRewardPpm", 1_000_000), ("surchargeCapPpm", 1_000_000), ("supportFactorPpm", 1_000_000), ("supportSharePpm", 1_000_000), ("protectWeakest", 1)],
@@ -194,6 +195,8 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ("slowWindow", 0),
         ("exitDay", 0),
         ("exitRatePpm", 1_000_001),
+        ("exitGenerationsMax", 0),
+        ("exitGenerationsMax", 33),
         ("coverStepPpm", 0),
         ("coverStepPpm", 1_000_001),
         ("coversPerAction", 9),
@@ -571,7 +574,7 @@ fn queue() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("exit-queue-two-leavers", &["18", "18s", "18b", "I12"], "Two leavers, pro rata. Alice asks to leave with 30,000,000 shares; after one slice of 600 s bob, who entered the pool before, asks to leave with 10,000,000 and gets stake units at the queue's rate then (floor(shares * QS / QR), so his units stand for the same shares each as alice's). Two more slices are shared by stake. Both claim: each is paid floor(stake * (qacc - acc0) / 2^64) and burns the retired shares that are theirs; alice's second claim in the block is `nothing to claim`.", QUEUE)
+        s2("exit-queue-two-leavers", &["18", "18s", "18b", "I12"], "Two leavers, pro rata. Alice asks to leave with 30,000,000 shares; after one slice of 600 s bob, who entered the pool before, asks to leave with 10,000,000 and gets stake units at the queue's rate then (floor(shares * QS / QR), so his units stand for the same shares each as alice's). Two more slices are shared by stake. Both claim: each is paid floor(stake * (qacc - acc0) / 2^160) and burns the retired shares that are theirs; alice's second claim in the block is `nothing to claim`.", QUEUE)
             .queue_market()
             .step("bob", enter(1, 20_000_000, 2_000_000_000, 0))
             .step("alice", exit(1, 30_000_000, (0, 0)))
@@ -623,7 +626,7 @@ fn queue() -> Vec<(String, Value)> {
     let mut v = s2(
         "exit-queue-late-joiner",
         &["18", "18s", "18b", "18c", "4n", "I12"],
-        "WHAT THE TEXT'S ARITHMETIC DOES, reported by package A2 as an open fault of rule 18 (the model follows the text). Stake units are `floor(shares * QS / QR)` and a slice adds `floor(pay * 2^64 / QS)` to `qacc`. Alice asks to leave with 10,000,000 shares and in the same block enters with the value of 9,999,999: 4n retires all but ONE of her waiting shares, and the open generation keeps `QS` = 10,000,000 * 2^32 for `QR` = 1. Bob, an honest pool member, then asks to leave with 2,000,000 shares and gets 2,000,000 * 10,000,000 * 2^32 units. One step of `qacc` now stands for 4,657 atoms. Every slice of a minute pays about 3,541 atoms of base, less than one step, and about 354,100 of quote, 76 steps: `qacc` of base does not move. After twenty slices 70,809 of the waiting shares are retired; bob's claim pays 7,064,081 quote and NO base for them, half their value. He cancels: the shares still waiting come back. When alice's row, the last, goes, the 70,810 base atoms the slices put aside and nobody could claim are swept to the fee pot, that is to those who stayed. It cost alice nothing. (A step of `qacc` is worth N * V / 2^32 atoms to a joiner of V shares after a first request of N netted to one: here 10,000,000 * 2,000,000 / 2^32 = 4,656.6.)",
+        "Netting to one share, then a joiner (the set-up package A2 reported against the first text of rule 18, where `qacc` had 64 fraction bits: it left bob NO base and 99.8% of the quote for 70,809 retired shares). Alice asks to leave with 10,000,000 shares and in the same block enters with the value of 9,999,999: 4n retires all but ONE of her waiting shares, and the generation keeps `QS` = 10,000,000 * 2^32 units for `QR` = 1. Bob then asks to leave with 2,000,000 shares and gets 2,000,000 * 10,000,000 * 2^32 units, far under the bound of 2^112: he joins generation 1. Twenty slices of a minute retire 70,809 of the waiting shares. Each puts aside about 3,541 base and 354,100 quote and states them in `qacc` to 2^-160 of an atom per unit (the remainder is carried), so bob's claim pays his part by stake of ALL of it, 2,000,000 of every 2,000,001, short by under an atom a token: the set-up cost him nothing and gained alice nothing. He cancels: the shares still waiting come back. When alice's row, the last, goes, what is swept to the fee pot is the atoms the two floors left, no more.",
         QUEUE,
     )
     .queue_market()
@@ -640,23 +643,175 @@ fn queue() -> Vec<(String, Value)> {
     }
     out.push(v.same().step("bob", claim_exit(1)).same().step("bob", cancel_exit(1)).same().step("alice", cancel_exit(1)).done());
 
-    const BIG: u64 = 8_000_000_000_000_000;
+    let mut v = s2(
+        "exit-queue-last-joiner",
+        &["18", "18s", "18b", "21", "I12"],
+        "A joiner in the last hundredth of a percent of a generation, with a slice every second (honest use; under the first text of rule 18 such a joiner lost about a fifth of each slice to the fee pot). Alice asks to leave with 10,201,000 shares. With a fast rate (all shares in 100 s) one slice of ten seconds retires 10,200,000 of them, a tenth of the pool's 102,000,000: 1,000 wait, each standing for 10,201 times the units of a fresh share. The operator sets the rate back to 5% a day. Bob asks to leave with 2,000,000 shares and joins the generation at 2,000 times alice's remaining stake. Twenty slices of one second retire about 53 shares each, 53 base and 5,300 quote put aside a slice. Bob's claim pays his part by stake of each, 2,000 of every 2,001 units, short by under one atom a token for the whole of it.",
+        QUEUE,
+    )
+    .defaults(&[("exitRatePpm", 1_000_000), ("exitDay", 100)])
+    .queue_market()
+    .step("bob", enter(1, 2_000_000, 200_000_000, 0))
+    .step("alice", exit(1, 10_201_000, (0, 0)))
+    .wait(10)
+    .step("ex", set_params(1, &[]))
+    .same()
+    .step("bob", exit(1, 2_000_000, (0, 0)));
+    for _ in 0..20 {
+        v = v.step("carol", poke(1));
+    }
+    out.push(v.same().step("bob", claim_exit(1)).same().step("alice", claim_exit(1)).done());
+
+    // Rule 18's bound, 2^112 stake units, needs a generation drained far: a
+    // pool of 4 * 10^12 shares (one share an atom of each token) in which a
+    // request of 2^40 shares is netted to one share by its own entry.
+    const POOL: u64 = 4_000_000_000_000;
+    const BIG: u64 = 40_000_000_000_000;
+    const TWO40: u64 = 1 << 40;
+    let big = |name: &str, rules: &[&str], note: &str| {
+        let mut v = s2(name, rules, note, QUEUE).token(1, 4).token(2, 4);
+        for who in ["alice", "bob", "carol"] {
+            v = v.fund(who, 1, BIG).fund(who, 2, BIG);
+        }
+        v
+    };
+    // Alice's request of 2^40 shares, netted to one: `QS` = 2^72 for `QR` = 1.
+    let drained = |v: V, market: u32| v.step("alice", exit(market, TWO40, (0, 0))).same().step("alice", enter(market, TWO40 - 1, TWO40 - 1, 0));
+
+    let mut v = big(
+        "exit-queue-bound",
+        &["18", "18s", "18b", "4n", "I12"],
+        "Rule 18's bound, one share either side. A generation takes a request only while its stake units stay under 2^112 (then what a slice cannot state in `qacc`, which counts 2^-160 of an atom per unit, is under 2^-48 of an atom). Markets 1 and 2 are the same pool. In each alice asks to leave with 2^40 shares and nets all but one by her own entry: 2^72 units for one waiting share. Bob's request of 2^40 - 2 shares in market 1 gets (2^40 - 2) * 2^72 units: with alice's that is 2^112 - 2^72, under the bound, and he joins generation 1. His request of 2^40 - 1 shares in market 2 would make it 2^112 exactly: generation 1 is closed to joiners and his request opens generation 2, at 2^32 units a share. A minute later one slice is split over what waits: in market 2, alice's one share of generation 1 (the share a slice cannot split goes to the oldest generation) and the rest from generation 2. At the bound itself, in market 1, bob's claim still pays his part to the atom.",
+    )
+    .step("alice", create(1, 2, POOL, POOL, 1000))
+    .same()
+    .step("alice", create(1, 2, POOL, POOL, 1001))
+    .same()
+    .step("bob", enter(1, TWO40, TWO40, 0))
+    .same()
+    .step("bob", enter(2, TWO40, TWO40, 0));
+    v = drained(v.same(), 1);
+    v = drained(v.same(), 2);
     out.push(
-        s2("exit-queue-overflow", &["18", "18s", "4n"], "`overflow` at rule 18: stake units that do not fit. A pool of 4 * 10^15 shares. Alice asks to leave with 10^15 shares and in the same block enters with the value of 10^15 - 1: one share waits, for 10^15 * 2^32 units. Carol's request for 10^14 shares would get 10^14 * 10^15 * 2^32 units, more than 2^127: `overflow`, and nothing changes. A second later the slice retires the one share, the generation closes, and the same request opens generation 2. (The text does not say what an exit does when its units do not fit; A2 2026-12-18 took stage 1's `overflow`.)", QUEUE)
-            .token(1, 4)
-            .token(2, 4)
-            .fund("alice", 1, BIG)
-            .fund("alice", 2, BIG)
-            .fund("carol", 1, BIG)
-            .fund("carol", 2, BIG)
-            .step("alice", create(1, 2, 4_000_000_000_000_000, 4_000_000_000_000_000, 1000))
-            .step("carol", enter(1, 100_000_000_000_000, 100_000_000_000_000, 0))
-            .step("alice", exit(1, 1_000_000_000_000_000, (0, 0)))
+        v.same()
+            .step("bob", exit(1, TWO40 - 2, (0, 0)))
             .same()
-            .step("alice", enter(1, 999_999_999_999_999, 999_999_999_999_999, 0))
+            .step("bob", exit(2, TWO40 - 1, (0, 0)))
+            .wait(60)
+            .step("carol", poke(1))
             .same()
-            .step("carol", exit(1, 100_000_000_000_000, (0, 0)))
-            .step("carol", exit(1, 100_000_000_000_000, (0, 0)))
+            .step("carol", poke(2))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(2))
+            .same()
+            .step("alice", claim_exit(2))
+            .done(),
+    );
+
+    let v = big(
+        "exit-queue-busy",
+        &["18", "18s", "21", "P", "I13"],
+        "`exit queue busy`: the work of a slice is bounded by `exit_generations_max`, here 1. Alice's request is netted to one share, which leaves generation 1 closed to a joiner of 2^40 - 1 shares (rule 18's bound). Carol's small request still fits and joins it. Bob's does not fit and would open a second generation while shares wait in the first: refused in words, and nothing changes. A second later the slice retires what waits in generation 1 (the rate allows 2,912 shares; two wait), and the same request opens generation 2.",
+    )
+    .defaults(&[("exitGenerationsMax", 1)])
+    .step("alice", create(1, 2, POOL, POOL, 1000))
+    .same()
+    .step("bob", enter(1, TWO40, TWO40, 0))
+    .same()
+    .step("carol", enter(1, 1000, 1000, 0));
+    out.push(drained(v.same(), 1).same().step("carol", exit(1, 1, (0, 0))).same().step("bob", exit(1, TWO40 - 1, (0, 0))).step("bob", exit(1, TWO40 - 1, (0, 0))).done());
+
+    const TWO30: u64 = 1 << 30;
+    const TWO20: u64 = 1 << 20;
+    let v = big(
+        "exit-queue-generations",
+        &["18", "18s", "18b", "18c", "4n", "I5'", "I12", "I13"],
+        "Two generations with shares waiting, and a row that moves. Alice's request of 2^40 shares is netted to one; dave's request of 3 shares joins her generation (3 * 2^72 units); she asks again with 2^30 and nets all but 2^20: generation 1 now holds 2^20 + 4 waiting shares at about 2^82 units a share. Carol's request of 2^30 shares would carry it past 2^112 units: it opens generation 2. Every slice is then split over the two pro rata to the shares waiting in each (about 1 to 1,024), every share retired is paid for at the same figures of the pool, and each generation's part goes to its own rows by stake; the share a slice cannot split goes to the older. Bob's request joins generation 2, the newest. Alice asks to leave with 1,000 shares more: her row is in generation 1, which takes no joiners, so the shares of it that still wait leave generation 1 with her (no transfer: they stay in the queue's row) and she joins generation 2 with both; what she had earned goes along as `owed`. Generation 1 keeps dave's row, his 3 waiting shares less what slices retired and what was put aside for him: nothing of his changes by her move. All four claim after another slice; bob then cancels.",
+    )
+    .fund("dave", 1, BIG)
+    .fund("dave", 2, BIG)
+    .step("alice", create(1, 2, POOL, POOL, 1000))
+    .same()
+    .step("bob", enter(1, TWO30, TWO30, 0))
+    .same()
+    .step("carol", enter(1, 2 * TWO30, 2 * TWO30, 0))
+    .same()
+    .step("dave", enter(1, 1000, 1000, 0));
+    out.push(
+        drained(v.same(), 1)
+            .same()
+            .step("dave", exit(1, 3, (0, 0)))
+            .same()
+            .step("alice", exit(1, TWO30, (0, 0)))
+            .same()
+            .step("alice", enter(1, TWO30 - TWO20, TWO30 - TWO20, 0))
+            .same()
+            .step("carol", exit(1, TWO30, (0, 0)))
+            .wait(60)
+            .step("bob", poke(1))
+            .same()
+            .step("bob", exit(1, TWO20, (0, 0)))
+            .wait(7)
+            .step("alice", exit(1, 1000, (0, 0)))
+            .wait(60)
+            .step("alice", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .same()
+            .step("dave", claim_exit(1))
+            .same()
+            .step("bob", cancel_exit(1))
+            .done(),
+    );
+
+    // Three generations with shares waiting: 128, 128 and 2^44.
+    const TWO44: u64 = 1 << 44;
+    let mut v = s2(
+        "exit-queue-three-generations",
+        &["18", "18s", "18b", "4n", "I12", "I13"],
+        "Three generations with shares waiting, and a slice that leaves two shares over. A pool of 5 * 2^44 shares, one atom of each token a share; `exit_rate_ppm` 160,000. Alice's request of 2^44 shares is netted to 256 (2^68 units a share); bob's 2^43 still join (2^111 + 2^76 units); carol's 2^43 would pass 2^112 and open generation 2. Carol's entry nets 2^44 of the 2^44 + 256 that wait, pro rata: 128 shares are left in each. Dave's request of 2^44 shares would be 2^112 units in generation 2 by itself: generation 3. Ten minutes later the rate allows 97,734,366,913 shares. Pro rata to 128, 128 and 2^44 waiting that is 0.71, 0.71 and 97,734,366,911.58: two shares cannot be split, and they go one each to the oldest generations: 1, 1 and 97,734,366,911. Each generation's part is paid at the same figures of the pool and goes to its rows by stake.",
+        QUEUE,
+    )
+    .token(1, 4)
+    .token(2, 4)
+    .defaults(&[("exitRatePpm", 160_000)]);
+    for who in ["alice", "bob", "carol", "dave"] {
+        v = v.fund(who, 1, 1 << 48).fund(who, 2, 1 << 48);
+    }
+    out.push(
+        v.step("alice", create(1, 2, 2 * TWO44, 2 * TWO44, 1000))
+            .same()
+            .step("bob", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("carol", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("dave", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("alice", exit(1, TWO44, (0, 0)))
+            .same()
+            .step("alice", enter(1, TWO44 - 256, TWO44 - 256, 0))
+            .same()
+            .step("bob", exit(1, TWO44 / 2, (0, 0)))
+            .same()
+            .step("carol", exit(1, TWO44 / 2, (0, 0)))
+            .same()
+            .step("carol", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("dave", exit(1, TWO44, (0, 0)))
+            .wait(600)
+            .step("alice", poke(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .same()
+            .step("dave", claim_exit(1))
             .done(),
     );
 
@@ -715,7 +870,7 @@ fn queue() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("exit-claim-cancel", &["18c", "18b", "I5'", "I12", "I13"], "Rule 18c. After one slice alice cancels: she is paid for the 34,722 shares already retired (18b's payment), those are burnt, and the 49,965,278 shares still waiting go back QUEUE -> SPOT: four transfers, the most the rule sends. Her row is gone (event 14: stake 0, nothing owed), the generation is closed and swept, and the atom rounding left of what the slice put aside goes to the fee pot. `cancelExit` again: `no exit`. Bob's cancel before any slice returns all his shares and pays nothing.", QUEUE)
+        s2("exit-claim-cancel", &["18c", "18b", "I5'", "I12", "I13"], "Rule 18c. After one slice alice cancels: she is paid for the 34,722 shares already retired (18b's payment), those are burnt, and the 49,965,278 shares still waiting go back QUEUE -> SPOT: four transfers, the most the rule sends. Her row is gone (event 14: stake 0, nothing owed), the generation is closed and swept, and the atom rounding left of what the slice put aside goes to the fee pot. `cancelExit` again: `no exit`. Bob's cancel before any slice returns all his shares and pays nothing. Then alice and bob both ask to leave, in one generation; after a slice bob cancels: he is paid his part of what the slice put aside, the shares of his that still wait go back (his part of what waits, rounded down), and his stake leaves the generation's units. Alice's row, her waiting shares and what was put aside for her stay as they were.", QUEUE)
             .queue_market()
             .step("alice", exit(1, 50_000_000, (0, 0)))
             .wait(600)
@@ -727,6 +882,12 @@ fn queue() -> Vec<(String, Value)> {
             .step("bob", enter(1, 1_000_000, 100_000_000, 0))
             .step("bob", exit(1, 400_000, (0, 0)))
             .same()
+            .step("bob", cancel_exit(1))
+            .same()
+            .step("alice", exit(1, 1_000_000, (0, 0)))
+            .same()
+            .step("bob", exit(1, 400_000, (0, 0)))
+            .wait(600)
             .step("bob", cancel_exit(1))
             .done(),
     );

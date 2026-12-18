@@ -65,6 +65,8 @@ pub struct MarginParams {
     pub exit_rate_ppm: u32,
     pub exit_day: u32,
     pub exit_gap_cap: u32,
+    /// Rule 18: the most generations of the exit queue that may hold waiting shares at once.
+    pub exit_generations_max: u32,
     pub surcharge_cap_ppm: u32,
     pub nochase_window: u32,
     pub support_factor_ppm: u32,
@@ -107,6 +109,7 @@ impl Default for MarginParams {
             exit_rate_ppm: 50_000,
             exit_day: 86_400,
             exit_gap_cap: 600,
+            exit_generations_max: 8,
             surcharge_cap_ppm: 0,
             nochase_window: 0,
             support_factor_ppm: 1_000_000,
@@ -120,7 +123,7 @@ pub type Field = (&'static str, u64);
 
 impl MarginParams {
     /// Every field in the schema's order; `protectWeakest` as 0 or 1.
-    pub fn fields(&self) -> [Field; 36] {
+    pub fn fields(&self) -> [Field; 37] {
         [
             ("creationMarginPpm", self.creation_margin_ppm as u64),
             ("maintenanceMarginPpm", self.maintenance_margin_ppm as u64),
@@ -154,6 +157,7 @@ impl MarginParams {
             ("exitRatePpm", self.exit_rate_ppm as u64),
             ("exitDay", self.exit_day as u64),
             ("exitGapCap", self.exit_gap_cap as u64),
+            ("exitGenerationsMax", self.exit_generations_max as u64),
             ("surchargeCapPpm", self.surcharge_cap_ppm as u64),
             ("nochaseWindow", self.nochase_window as u64),
             ("supportFactorPpm", self.support_factor_ppm as u64),
@@ -201,6 +205,7 @@ impl MarginParams {
             "exitRatePpm" => &mut self.exit_rate_ppm,
             "exitDay" => &mut self.exit_day,
             "exitGapCap" => &mut self.exit_gap_cap,
+            "exitGenerationsMax" => &mut self.exit_generations_max,
             "surchargeCapPpm" => &mut self.surcharge_cap_ppm,
             "nochaseWindow" => &mut self.nochase_window,
             "supportFactorPpm" => &mut self.support_factor_ppm,
@@ -230,6 +235,7 @@ impl MarginParams {
             && p.slow_window >= 1
             && p.exit_day >= 1
             && p.exit_rate_ppm <= million
+            && (1..=32).contains(&p.exit_generations_max)
             && (1..=million).contains(&p.cover_step_ppm)
             && p.covers_per_action <= 8
             && p.cover_max <= 32

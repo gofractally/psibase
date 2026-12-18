@@ -48,10 +48,15 @@ fn the_pinned_exit_slice() {
     let (pool, gen) = (&m.markets[&1], &m.s2.markets[&1].queue.gens[&1]);
     // Both reserves fall by 34,722 / 100,000,000: 34,722 base, 3,472,200 quote. The price stays 100.
     assert_eq!((pool.x, pool.y, pool.t), (99_965_278, 9_996_527_800, 99_965_278));
-    // QS = 50,000,000 * 2^32. qacc: 34,722 * 2^64 / QS = 34,722 * 85.89934592 = 2,982,597.08;
-    // 3,472,200 * 85.89934592 = 298,259,708.9.
-    assert_eq!((gen.qr, gen.qs, gen.acc, gen.due), (49_965_278, 50_000_000u128 << 32, [2_982_597, 298_259_708], [34_722, 3_472_200]));
-    // Alice may claim floor(stake * qacc / 2^64): 2,982,597 / 85.89934592 = 34,721.99; 3,472,199.98.
+    // QS = 50,000,000 * 2^32 = 214,748,364,800,000,000 units. qacc counts 2^-160 of an atom a unit:
+    // floor(34,722 * 2^160 / QS) = floor(34,722 * 2^128 / 50,000,000), and
+    // 163,961,372,957,212,672 of the division is carried (`qrem`); for the quote,
+    // floor(3,472,200 * 2^128 / 50,000,000) and 75,261,570,921,267,200.
+    assert_eq!((gen.qr, gen.qs, gen.due), (49_965_278, 50_000_000u128 << 32, [34_722, 3_472_200]));
+    assert_eq!(gen.acc.map(|a| a.to_string()), ["236305686884576506567505862384917116", "23630568688457650656750586238491711676"]);
+    assert_eq!(gen.rem.map(|r| r.to_string()), ["163961372957212672", "75261570921267200"]);
+    // Alice may claim floor(stake * qacc / 2^160): her stake is all of QS, so it is what was put
+    // aside less the remainder, which is under 2^-48 of an atom: 34,721 and 3,472,199 for now.
     assert_eq!(m.s2.exit_figures("alice", 1), Some((49_965_278, [34_721, 3_472_199])));
     // The supply still counts the retired shares; the queue's row holds waiting + retired.
     assert_eq!(m.ledger.balance(&ex_model::Address::queue(1), pool.share_token), 50_000_000);
@@ -261,38 +266,165 @@ fn an_entry_pays_those_waiting_first() {
     // 60,000,000 more: 49,000,000 net, 11,000,000 are new shares of the pool.
     assert_eq!(figures(4, Faults::NONE), (111_000_000, 11_100_000_000, 111_000_000, 50_000_000, 50_000_000, 161_000_000));
     assert_ne!(figures(3, Faults::one(Fault::EntrantMintedTwice)), figures(3, Faults::NONE));
-    // Alice is paid 49,999,999 and 5,000,000,000 (one atom of rounding to the pot) and her 50,000,000 shares are burnt.
+    // Alice is paid 50,000,000 and 5,000,000,000 and her 50,000,000 shares are burnt. Her stake is
+    // all 50,000,000 * 2^32 units: the first entry's 1,000,000 base are 2^128 / 50 steps of `qacc`
+    // a unit, which is no whole number; what that division left is carried, and with the second
+    // entry's 49,000,000 the two make 2^128 steps exactly. Nothing is left for the pot.
     let v = run("exit-net-entry");
-    assert_eq!(transfers(&v, 4), vec![t("ex.ex.18.1", "ex.alice.16.0", 1, "49999999"), t("ex.ex.18.1", "ex.alice.16.0", 2, "5000000000"), t("ex.ex.21.1", "ex.ex.0.0", 3, "50000000")]);
+    assert_eq!(transfers(&v, 4), vec![t("ex.ex.18.1", "ex.alice.16.0", 1, "50000000"), t("ex.ex.18.1", "ex.alice.16.0", 2, "5000000000"), t("ex.ex.21.1", "ex.ex.0.0", 3, "50000000")]);
+    // Planted: what a slice's division leaves is dropped, and she is an atom short.
+    assert_eq!(at("exit-net-entry", 4, Faults::one(Fault::ExitRemainderDropped)).s2.exit_figures("alice", 1), Some((0, [49_999_999, 5_000_000_000])));
     assert_eq!(figures(5, Faults::NONE), (111_000_000, 11_100_000_000, 111_000_000, 0, 0, 111_000_000));
 }
 
-/// REPORTED, NOT DECIDED (package A2, 2026-12-18): what rule 18's
-/// arithmetic does to a leaver who joins a generation that an entry has
-/// netted down to one share. The model follows the text; these are the
-/// text's figures, typed, so that a change of the rule shows here.
-/// `QS` = 10,000,000 * 2^32 stands for ONE waiting share when bob joins
-/// with 2,000,000: his stake is 2,000,000 * 10,000,000 * 2^32 units, and
-/// one step of `qacc` is worth stake / 2^64 = 4,656.6 atoms to him. A
-/// slice of a minute pays 3,541 base (no step) and 354,100 quote (76).
+/// Rule 18 as repaired (A2 2026-12-18, run 2). The set-up that package
+/// A2 reported against the first text: a generation netted down to ONE
+/// waiting share, then a joiner. `QS` = 10,000,000 * 2^32 stands for one
+/// share when bob joins with 2,000,000: his stake is 2,000,000 * 10,000,000
+/// * 2^32 units, 2,000,000 of every 2,000,001. Twenty slices of a minute
+/// retire 70,809 shares and put aside 70,809 base and 7,080,900 quote (the
+/// pool holds one base and a hundred quote a share). His part:
+/// 70,809 * 2,000,000 / 2,000,001 = 70,808.96 and 7,080,896.46.
 #[test]
-fn a_late_joiner_is_paid_in_steps_of_the_accumulator() {
+fn a_late_joiner_is_paid_his_part() {
     let m = state("exit-queue-late-joiner", 6);
     let bob = &m.s2.exits[&("bob".to_string(), 1)];
     assert_eq!(bob.stake, 2_000_000u128 * 10_000_000 * (1u128 << 32));
-    assert_eq!(bob.stake >> 64, 4656);
-    // Twenty slices later 70,809 shares of the queue are retired...
     let m = state("exit-queue-late-joiner", 26);
     assert_eq!(m.s2.markets[&1].queue.retired, 70_809);
-    // ...and bob may claim no base at all for them, and 7,064,081 quote of about 7,080,800.
-    assert_eq!(m.s2.exit_figures("bob", 1), Some((1_929_191, [0, 7_064_081])));
-    // What nobody could claim ends in the fee pot when the generation's last row goes.
+    assert_eq!(m.s2.exit_figures("bob", 1), Some((1_929_191, [70_808, 7_080_896])));
+    // Planted: the accumulator of the first text (64 fraction bits). One step of it is worth
+    // stake / 2^64 = 4,656.6 atoms to bob; a slice's 3,541 base is no step, its 354,100 quote 76:
+    // NO base at all, and 7,064,081 quote. That is the fault that was reported.
+    let narrow = at("exit-queue-late-joiner", 26, Faults::one(Fault::ExitAccNarrow));
+    assert_eq!(narrow.s2.exit_figures("bob", 1), Some((1_929_191, [0, 7_064_081])));
+    // What reaches the fee pot when the generation's last row goes is the atom each of the two
+    // floors of alice's row left, per token: 10,070,808 base were put aside for the generation
+    // (9,999,999 by her own entry, 70,809 by the slices) and 9,999,998 + 70,808 + 1 paid.
     let m = state("exit-queue-late-joiner", 29);
-    assert_eq!((m.markets[&1].fx, m.markets[&1].fy), (70_810, 16_816));
-    // Units that do not fit are refused for the block they do not fit in.
-    let v = run("exit-queue-overflow");
-    assert_eq!(refused(&v, 4), "overflow");
-    assert!(v["steps"][5]["expect"]["refused"].is_null());
+    assert_eq!((m.markets[&1].fx, m.markets[&1].fy), (1, 1));
+    let v = run("exit-queue-late-joiner");
+    assert_eq!(transfers(&v, 26)[..2], [t("ex.ex.18.1", "ex.bob.16.0", 1, "70808"), t("ex.ex.18.1", "ex.bob.16.0", 2, "7080896")]);
+}
+
+/// The milder, honest form: a joiner in the last hundredth of a percent of
+/// a generation, with a slice every second. 1,000 of alice's shares wait
+/// when bob joins with 2,000,000: 2,000 of every 2,001 units are his.
+/// Twenty slices retire 1,062 shares: 1,062 base and 106,200 quote.
+/// 1,062 * 2,000 / 2,001 = 1,061.47; 106,200 * 2,000 / 2,001 = 106,146.9.
+#[test]
+fn a_joiner_at_the_end_of_a_generation_is_paid_his_part() {
+    let m = state("exit-queue-last-joiner", 4);
+    let gen = &m.s2.markets[&1].queue.gens[&1];
+    assert_eq!((gen.qr, gen.qs), (1_000, 10_201_000u128 << 32));
+    let m = state("exit-queue-last-joiner", 25);
+    let (q, bob) = (&m.s2.markets[&1].queue, &m.s2.exits[&("bob".to_string(), 1)]);
+    assert_eq!((q.retired - 10_200_000, q.qg, bob.g), (1_062, 1, 1));
+    assert_eq!(bob.stake * 2_001, q.gens[&1].qs * 2_000);
+    assert_eq!(m.s2.exit_figures("bob", 1).unwrap().1, [1_061, 106_146]);
+    // Planted (the first text's accumulator): he is paid less than his part.
+    let narrow = at("exit-queue-last-joiner", 25, Faults::one(Fault::ExitAccNarrow)).s2.exit_figures("bob", 1).unwrap().1;
+    assert!(narrow[0] < 1_061 && narrow[1] < 106_146, "{narrow:?}");
+}
+
+/// Rule 18's bound, typed: a generation takes a request only while its
+/// stake units stay under 2^112. After alice's 2^40 shares are netted to
+/// one, `QS` = 2^72 for `QR` = 1; a request of V shares gets V * 2^72 units.
+/// V = 2^40 - 2: 2^72 + (2^40 - 2) * 2^72 = 2^112 - 2^72, under it.
+/// V = 2^40 - 1: 2^112 exactly: a new generation.
+#[test]
+fn a_generation_takes_joiners_under_its_bound_only() {
+    let m = state("exit-queue-bound", 10);
+    let (one, two) = (&m.s2.markets[&1].queue, &m.s2.markets[&2].queue);
+    assert_eq!((one.qg, one.gens[&1].qs, one.gens[&1].qr), (1, (1u128 << 112) - (1u128 << 72), (1u64 << 40) - 1));
+    assert_eq!((two.qg, two.gens[&1].qs, two.gens[&1].qr), (2, 1u128 << 72, 1));
+    assert_eq!((two.gens[&2].qs, two.gens[&2].qr), ((((1u128 << 40) - 1) << 32), (1 << 40) - 1));
+    // Planted: the bound is not looked at, and generation 1 of market 2 holds 2^112 units.
+    let m = at("exit-queue-bound", 10, Faults::one(Fault::ExitCapIgnored));
+    assert_eq!((m.s2.markets[&2].queue.qg, m.s2.markets[&2].queue.gens[&1].qs), (1, 1u128 << 112));
+    assert!(check_invariants_of(&m).unwrap_err().starts_with("rule 18"));
+    // One slice, split: T = 4 * 10^12 + 2^40 shares; 50,000 ppm a day over 60 s is
+    // floor(50,000 * 5,099,511,627,776 * 60 / (86,400 * 10^6)) = 177,066,375 shares. In market 2
+    // one of them is alice's last (generation 1, the older), 177,066,374 are of generation 2.
+    let m = state("exit-queue-bound", 12);
+    let two = &m.s2.markets[&2].queue;
+    assert_eq!((two.retired, two.gens[&1].qr, two.gens[&2].qr), ((1u64 << 40) - 1 + 177_066_375, 0, (1u64 << 40) - 1 - 177_066_374));
+    // Planted: the share that cannot be split goes to the newest.
+    let m = at("exit-queue-bound", 12, Faults::one(Fault::SliceLeftoverNewest));
+    assert_eq!(m.s2.markets[&2].queue.gens[&1].qr, 1);
+    // `exit queue busy`, and the same request a second later.
+    let v = run("exit-queue-busy");
+    assert_eq!(refused(&v, 6), "exit queue busy");
+    assert!(v["steps"][7]["expect"]["refused"].is_null());
+    assert!(at("exit-queue-busy", 7, Faults::one(Fault::ExitBusyIgnored)).s2.markets[&1].queue.live().len() == 2);
+}
+
+/// Two generations with shares waiting share a slice pro rata. Before the
+/// slice generation 1 holds 2^20 + 4 = 1,048,580 shares and generation 2
+/// 2^30 = 1,073,741,824. T = 4 * 10^12 + 3 * 2^30 + 1,000 = 4,003,221,226,472:
+/// the slice is floor(50,000 * T * 60 / (86,400 * 10^6)) = 139,000,737 shares.
+/// Generation 1: floor(139,000,737 * 1,048,580 / 1,074,790,404) = 135,610 and
+/// the one share that cannot be split, 135,611; generation 2: 138,865,126.
+#[test]
+fn a_slice_is_shared_by_the_generations_pro_rata() {
+    let before = state("exit-queue-generations", 10);
+    let q = &before.s2.markets[&1].queue;
+    assert_eq!((q.gens[&1].qr, q.gens[&2].qr, before.markets[&1].t), (1_048_580, 1_073_741_824, 4_003_221_226_472));
+    assert_eq!(135_610 + 138_865_126 + 1, 139_000_737);
+    let m = state("exit-queue-generations", 11);
+    let q = &m.s2.markets[&1].queue;
+    assert_eq!((1_048_580 - q.gens[&1].qr, 1_073_741_824 - q.gens[&2].qr), (135_611, 138_865_126));
+    // Planted: the oldest generation is paid first, whole.
+    let m = at("exit-queue-generations", 11, Faults::one(Fault::SliceOldestOnly));
+    assert_eq!(m.s2.markets[&1].queue.gens[&1].qr, 0);
+    // Alice's row moves from generation 1 to generation 2 with the shares of it that still
+    // waited there; only her 1,000 new shares are sent. Generation 1 keeps dave's row: his
+    // stake of 3 * 2^72 units is all of it now, and nothing of his row changed.
+    let v = run("exit-queue-generations");
+    assert_eq!(transfers(&v, 12), vec![t("ex.alice.16.0", "ex.ex.21.1", 3, "1000")]);
+    let (was, is) = (state("exit-queue-generations", 12), state("exit-queue-generations", 13));
+    let dave = ("dave".to_string(), 1);
+    assert_eq!(was.s2.exits[&dave], is.s2.exits[&dave]);
+    assert_eq!((is.s2.exits[&dave].stake, is.s2.markets[&1].queue.gens[&1].qs), (3u128 << 72, 3u128 << 72));
+    assert_eq!(is.s2.exits[&("alice".to_string(), 1)].g, 2);
+    // Planted: the shares that moved with her wait in both generations.
+    let m = at("exit-queue-generations", 13, Faults::one(Fault::ExitMoveDoubles));
+    assert!(check_invariants_of(&m).unwrap_err().starts_with("I5'"));
+}
+
+/// Three generations: 128, 128 and 2^44 shares wait; T = 5 * 2^44 =
+/// 87,960,930,222,080 and `exit_rate_ppm` is 160,000. Ten minutes:
+/// floor(160,000 * T * 600 / (86,400 * 10^6)) = floor(T / 900) =
+/// 97,734,366,913 shares. Pro rata to 128 of 2^44 + 256 waiting:
+/// 97,734,366,913 * 128 / 17,592,186,044,672 = 0.711, twice; and
+/// 97,734,366,911.58 for generation 3. The floors are 0, 0 and
+/// 97,734,366,911: two shares over, one each to the oldest.
+#[test]
+fn what_a_slice_cannot_split_goes_one_share_each_to_the_oldest() {
+    assert_eq!(160_000u128 * 87_960_930_222_080 * 600 / 86_400_000_000, 97_734_366_913);
+    assert_eq!(97_734_366_913u128 * 128 / 17_592_186_044_672, 0);
+    assert_eq!(97_734_366_913u128 * (1 << 44) / 17_592_186_044_672, 97_734_366_911);
+    let waits = |m: &Model| m.s2.markets[&1].queue.gens.values().map(|g| g.qr).collect::<Vec<u64>>();
+    let before = state("exit-queue-three-generations", 10);
+    assert_eq!((waits(&before), before.markets[&1].t), (vec![128, 128, 1 << 44], 87_960_930_222_080));
+    // Generation 2 holds 2^75 units for its 128 shares: dave's 2^44 shares would be 2^112 units.
+    assert_eq!(before.s2.markets[&1].queue.gens[&2].qs, 1 << 75);
+    assert_eq!(waits(&state("exit-queue-three-generations", 11)), vec![127, 127, (1 << 44) - 97_734_366_911]);
+    // Planted: both to the oldest.
+    assert_eq!(waits(&at("exit-queue-three-generations", 11, Faults::one(Fault::SliceLeftoverToOne))), vec![126, 128, (1 << 44) - 97_734_366_911]);
+    // Planted: one each beginning with the newest. (It had bent carol's entry too: the one share
+    // her netting could not split stayed in generation 1, which held 129 to generation 2's 127.)
+    assert_eq!(waits(&at("exit-queue-three-generations", 10, Faults::one(Fault::SliceLeftoverNewest))), vec![129, 127, 1 << 44]);
+    assert_eq!(waits(&at("exit-queue-three-generations", 11, Faults::one(Fault::SliceLeftoverNewest))), vec![129, 126, (1 << 44) - 97_734_366_912]);
+    // Every share retired is paid for at the pool's figures, an atom of each token a share:
+    // dave, alone in generation 3 with 2^44 * 2^32 = 2^76 units, may claim 97,734,366,911 of each
+    // (a power of two divides 2^160: nothing is left of the division).
+    let m = state("exit-queue-three-generations", 11);
+    assert_eq!(m.s2.exit_figures("dave", 1).unwrap().1, [97_734_366_911, 97_734_366_911]);
+}
+
+fn check_invariants_of(m: &Model) -> Result<(), String> {
+    ex_model::check::check_state(m)
 }
 
 /// Rule 20, typed: BORROW (4) needs BAND (2), COVER (8) and QUEUE (32);
