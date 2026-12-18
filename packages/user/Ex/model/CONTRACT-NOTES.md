@@ -703,3 +703,98 @@ scenario under the adopted rules and under the faults.
    the price outside; one arbitrageur at the end turns her gain into a loss of 4 to 6 million.
    It is `adv-walk`'s class, and the pool's holders are the ones who pay. In the 300 streams
    the two rule sets differ by one stream (8 against 9 of 300, the same worst case).
+
+### What K2 and K2a cost a taker (D29's measure)
+
+`what_k2a_costs_a_taker` (`tests/k2.rs`; the tables are one run with `K2_SEEDS=30`, the test's
+default is 3). A pool of 100,000,000 base and 100,000,000 quote at 0.1%. Two to four longs owing
+2% to 8% of the pool each, their collateral taken back to their line (0% to 5% over it), on two
+to four lendable bids of 3% to 15% of the pool each. The price OUTSIDE then falls by 0%, 2%, 5%,
+10% or 20%, at once. 250 actions follow, 3 to 60 s apart (about 75 minutes): half of them an
+arbitrageur trading toward the price outside with at most 2% of the pool and never past that
+price; half people with no view, selling or buying 0.001% to 2% of the pool at any price (14 in
+20 under 0.1%, 5 in 20 between 0.1% and 0.5%, 1 in 20 over 0.5%). 30 markets a line; the people
+send 1,901 sells a line. `covers_per_action` is 2, the default of actions-2.md P (not 1).
+
+**K2a costs an ordinary taker nothing beyond K2.** In all 300 markets (two places of the bids,
+five falls, 30 seeds) K2 + K2a came to K2 alone TO THE ATOM: every count, every amount. In 261
+of them nobody was outside its line after any action under K2 alone (there the test asserts the
+equality); in the other 39 somebody was, for up to 24 actions, and K2a still changed nothing.
+Where K2a acts is where the weakest is outside after K1's two steps AND a lendable level it does
+not count stands at the pool's price: the blind route, and the streams made to attack (924
+sells ended against 886 of 5,264; 794 against 785 of 3,994).
+
+**The cost D29 names is K2's first sentence, and in a falling market it is large.** Lendable
+bids 0.5% to 12% under the price:
+
+| the price outside falls | rules | of the base people offered to sell: filled | their sells ended in part / refused, of 1,901 | the arbitrageur's sells ended / refused, of | markets of 30 whose pool came within 0.5% of the price outside; mean actions | covers | K6 booked |
+|---|---|---|---|---|---|---|---|
+| 0% | neither rule | 100.0% | 0 / 0 | 0 / 0 of 288 | | 17 | 0 |
+| 0% | K2 + K2a | 99.2% | 3 / 1 | 0 / 0 of 289 | | 5 | 0 |
+| 2% | neither | 100.0% | 0 / 0 | 0 / 0 of 344 | 30; 4.1 | 99 | 0 |
+| 2% | K2 + K2a | 83.5% | 46 / 82 | 130 / 301 of 734 | 28; 13.8 | 43 | 0 |
+| 5% | neither | 100.0% | 0 / 0 | 0 / 16 of 446 | 30; 10.7 | 404 | 0 |
+| 5% | K2 + K2a | 66.5% | 76 / 274 | 445 / 1,171 of 1,882 | 21; 55.2 | 160 | 0 |
+| 10% | neither | 99.9% | 0 / 0 | 0 / 4 of 601 | 30; 24.2 | 1,288 | 0 |
+| 10% | K2 + K2a | 42.4% | 116 / 503 | 767 / 1,938 of 2,971 | 11; 87.7 | 362 | 0 |
+| 20% | neither | 95.8% | 0 / 0 | 0 / 8 of 830 | 30; 41.4 | 3,241 | 1,842,743 |
+| 20% | K2 + K2a | 35.9% | 110 / 602 | 936 / 2,462 of 3,648 | 3; 158.3 | 488 | 0 |
+
+Lendable bids 6% to 17% under the price:
+
+| falls | rules | filled | ended / refused | the arbitrageur's | reached the price; mean actions | covers | K6 booked |
+|---|---|---|---|---|---|---|---|
+| 0%, 2% | any | 100.0% | 0 / 0 | 0 / 0 | 30; 2.1 (at 2%) | 0, 5 | 0 |
+| 5% | neither | 100.0% | 0 / 0 | 0 / 0 of 337 | 30; 3.7 | 33 | 0 |
+| 5% | K2 + K2a | 98.6% | 9 / 1 | 0 / 0 of 337 | 30; 3.7 | 20 | 0 |
+| 10% | neither | 100.0% | 0 / 0 | 0 / 7 of 644 | 30; 27.2 | 588 | 0 |
+| 10% | K2 + K2a | 63.0% | 85 / 315 | 462 / 1,095 of 2,043 | 22; 81.6 | 321 | 0 |
+| 20% | neither | 97.4% | 0 / 0 | 0 / 6 of 766 | 30; 37.3 | 2,233 | 359,012 |
+| 20% | K2 + K2a | 36.0% | 114 / 620 | 1,016 / 2,268 of 3,591 | 4; 150.2 | 708 | 0 |
+
+(With neither rule the part not filled at 20% is the band's, `stopped = 3`. Nothing was unpaid
+at the end of any market under any rule set.)
+
+What happens: the pool's price comes down to the first lendable bid the weakest needs and
+STAYS there. The bid may not be taken (K2); the pool cannot trade under a bid that stands;
+and nobody is covered, because everybody is inside its line BY that bid. Every sell is then
+ended or refused, the arbitrageur's too, so the pool's price hangs above the price outside:
+after a fall of 10% the pool came within 0.5% of the price outside in 11 of 30 markets in 75
+minutes (in 30 of 30 with no rule, after 24 actions), after 20% in 3 of 30. What moves it is
+interest (an atom puts the weakest outside, one cover step of 10% frees a part of the level),
+and buys. What the rules buy: K6 booked 0 at every fall, against 1,842,743 and 359,012 at 20%
+with neither rule (30 markets each). Who is turned away: a seller at the pool's price while
+the price outside is lower, so against the market outside he loses nothing but the place to
+sell; the pool's holders are not traded against meanwhile; the pool's price is no price.
+C6's form (every cover a trade causes is made first: the trade that reaches the level covers
+the weakest out of it and goes on) is the thing that would let the price through; it is 2e,
+not built, not measured here.
+
+**How long a side takes to clear** (runs of actions after which the weakest was outside its
+line; K1 makes two cover steps before a trade):
+
+| bids | falls | rules | actions with the weakest outside | runs | mean run | longest |
+|---|---|---|---|---|---|---|
+| near | 10% | neither | 790 | 94 | 8.4 | 55 |
+| near | 10% | K2 + K2a | 48 | 7 | 6.9 | 24 |
+| near | 10% | K2 + K2a, K1's covers standing (see below) | 7 | 6 | 1.2 | 2 |
+| near | 20% | neither | 1,833 | 76 | 24.1 | 112 |
+| near | 20% | K2 + K2a | 62 | 11 | 5.6 | 24 |
+| near | 20% | covers standing | 6 | 6 | 1.0 | 1 |
+| deep | 10% | K2 + K2a | 44 | 14 | 3.1 | 22 |
+| deep | 10% | covers standing | 5 | 5 | 1.0 | 1 |
+| deep | 20% | K2 + K2a | 108 | 33 | 3.3 | 22 |
+| deep | 20% | covers standing | 17 | 17 | 1.0 | 1 |
+
+**The text did not decide: a take K1 covered for, ended before its first leg.** K2 and K2a say
+the legs END and what is left is returned, `stopped = 2`. When that is before the FIRST leg
+nothing was done, and rule 9 refuses `nothing done`: the model refuses, and K1's cover steps of
+that action go with the refusal. So a position outside its line stays there while only sells
+come: 368 and 536 such refusals at 10% and 20% (near), 349 and 759 (deep), and runs of up to 24
+actions. Candidate, measured BY THE TEST and not built: K1's covers stand (the take is accepted
+with nothing traded; emulated by the same sender sending rule 14's `cover` after such a
+refusal). Runs fall to at most 2 actions; what sellers get filled does not change (42.7% for
+42.4%, 36.1% for 35.9%, 63.9% for 63.0%, 37.1% for 36.0%).
+
+Seen red: K2a made to act while the weakest is inside (the equality with K2 alone fails);
+K2's first sentence taken out of the implementation (the test's "K2's price" lines fail).

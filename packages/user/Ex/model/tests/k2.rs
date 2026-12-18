@@ -964,6 +964,263 @@ fn streams_of_takers() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 5. D29's measure: what K2 and K2a cost a taker whose trades are of ordinary size.
+
+/// What a market of ordinary trades came to under one rule set.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Cost {
+    /// Sells by people with no view (any price): how many, base offered, base filled.
+    sells: u32,
+    offered: u64,
+    filled: u64,
+    /// Of them: ended by K2 or K2a with a part filled; refused with nothing filled
+    /// (`nothing done`); and of those refusals, how many had K1 covers to make that went with them.
+    ended: u32,
+    refused: u32,
+    undone: u32,
+    /// The arbitrageur's sells toward the price outside: how many, and how many K2 or K2a ended or refused.
+    arb_sells: u32,
+    arb_stopped: u32,
+    arb_refused: u32,
+    /// Actions after which the weakest was outside its line; the longest run of them; such runs.
+    backlog: u32,
+    longest: u32,
+    runs: u32,
+    /// Markets whose last action still left the weakest outside.
+    stuck: u32,
+    /// Streams in which the pool came within 0.5% of the price outside, and the actions that took, summed.
+    arrived: u32,
+    arrival: u32,
+    covers: u32,
+    booked: u64,
+    /// `liquidate_all` at the end.
+    unpaid: u64,
+}
+
+/// One market: two to four longs back at their line (0% to 5% over it) on
+/// two to four lendable bids `bids.0 / 1024` to `bids.1 / 1024` of the
+/// price (0.5% to 12% under it, or 6% to 17%). The price OUTSIDE
+/// then falls by `drop_ppm`. `actions` actions follow, 3 to 60 s apart:
+/// half of them an arbitrageur trading toward the price outside with at
+/// most 2% of the pool, half people with no view, selling or buying 0.001%
+/// to 2% of the pool (seven in ten under 0.1%, one in twenty over 0.5%).
+fn ordinary_market(seed: u64, rules: Rules, stand: bool, bids: (u64, u64), drop_ppm: u64, actions: u32) -> Cost {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut w = World::new(rules, 100_000_000, 100_000_000, 1000);
+    let longs = &["ann", "bea", "cyd", "mal"][..rng.between(2, 4) as usize];
+    let debts: Vec<u64> = longs.iter().map(|_| rng.between(2_000_000, 8_000_000)).collect();
+    w.ok("mm", Action::PlaceLimit(OrderInput { market: MK, mode: 0, side: SELL, amount: 40_000_000, limit: px(1024), kind: 1 }));
+    for (who, debt) in longs.iter().zip(&debts) {
+        w.long(who, 6 * debt, *debt);
+    }
+    w.ok("mm", Action::CancelAll { market: MK });
+    for who in &["len1", "len2", "len3", "mal2"][..rng.between(2, 4) as usize] {
+        w.lend_bid(who, rng.between(bids.0, bids.1), rng.between(3_000_000, 15_000_000));
+    }
+    for who in longs {
+        let keep = rng.between(0, 50_000);
+        w.withdraw_to_the_line(who, keep);
+    }
+    w.quick = true;
+    w.outside = (w.outside.0 * (1_000_000 - drop_ppm as i128) / 1_000_000, w.outside.1);
+    let near = |w: &World| {
+        let mk = &w.m.markets[&MK];
+        let (pool, out) = (mk.y as i128 * w.outside.1, mk.x as i128 * w.outside.0);
+        (pool - out).abs() * 200 <= out
+    };
+    let mut r = Cost::default();
+    let (mut run, mut arrived) = (0u32, drop_ppm == 0);
+    // `K2_TRAIL=<seed>` prints the market after every action of that seed.
+    let trail = std::env::var("K2_TRAIL").ok().and_then(|n| n.parse::<u64>().ok()) == Some(seed);
+    if trail {
+        println!("{} | the price outside {drop_ppm} ppm lower\n{}", rules.name, lines(&w.m));
+    }
+    for i in 0..actions {
+        w.wait([3u32, 3, 12, 12, 60][rng.below(5) as usize]);
+        let before = w.m.clone();
+        // Whether K1 has a cover to make before a trade now: rule 14 on the same state says.
+        let now = w.now;
+        let due = |who: &str| before.step(now, who, &Action::Two(Action2::Cover { market: MK, max: 2 })).is_ok();
+        if rng.below(2) == 0 {
+            // The arbitrageur: toward the price outside, at most 2% of the pool, never past it.
+            let mk = &w.m.markets[&MK];
+            let sell = (mk.y as i128) * w.outside.1 > (mk.x as i128) * w.outside.0;
+            let limit = Ratio { quote: w.outside.0 as u64, base: w.outside.1 as u64 };
+            let far = !near(&w);
+            let out = w.act("kee", Action::Take { market: MK, mode: 0, side: if sell { SELL } else { BUY }, amount: 2_000_000, worst_price: limit, at_least: 0 });
+            if sell && far {
+                r.arb_sells += 1;
+                match &out {
+                    Ok(o) => r.arb_stopped += o.more.take.is_some_and(|t| t.stopped == 2) as u32,
+                    Err(_) => {
+                        r.arb_refused += 1;
+                        let due = due("kee");
+                        r.undone += due as u32;
+                        if stand && due {
+                            w.ok("kee", Action::Two(Action2::Cover { market: MK, max: 2 }));
+                        }
+                    }
+                }
+            }
+        } else {
+            let size = match rng.below(20) {
+                0 => rng.between(500_000, 2_000_000),
+                1..=5 => rng.between(100_000, 500_000),
+                _ => rng.between(1_000, 100_000),
+            };
+            if rng.below(2) == 0 {
+                let _ = w.act("tak", Action::Take { market: MK, mode: 0, side: BUY, amount: size, worst_price: Ratio { quote: u64::MAX, base: 1 }, at_least: 0 });
+            } else {
+                r.sells += 1;
+                r.offered += size;
+                match w.act("tak", Action::Take { market: MK, mode: 0, side: SELL, amount: size, worst_price: ANY_SELL, at_least: 0 }) {
+                    Ok(out) => {
+                        if let Answer::Take(t) = &out.result {
+                            r.filled += t.base;
+                        }
+                        r.ended += out.more.take.is_some_and(|t| t.stopped == 2) as u32;
+                    }
+                    Err(_) => {
+                        r.refused += 1;
+                        let due = due("tak");
+                        r.undone += due as u32;
+                        if stand && due {
+                            w.ok("tak", Action::Two(Action2::Cover { market: MK, max: 2 }));
+                        }
+                    }
+                }
+            }
+        }
+        if !arrived && near(&w) {
+            arrived = true;
+            r.arrived += 1;
+            r.arrival += i + 1;
+        }
+        let inside = w.m.s2.weakest(MK, 1, None).is_none_or(|(_, p)| w.m.inside_position(MK, p));
+        if trail {
+            println!("action {i} at {}: covers so far {}, ended so far {}, refused {}\n{}", w.now, w.covers, w.ended, r.refused, lines(&w.m));
+        }
+        if inside {
+            run = 0;
+        } else {
+            r.backlog += 1;
+            r.runs += (run == 0) as u32;
+            run += 1;
+            r.longest = r.longest.max(run);
+        }
+    }
+    r.stuck += (run > 0) as u32;
+    (r.covers, r.booked, r.unpaid) = (w.covers, w.booked, w.short());
+    r
+}
+
+impl Cost {
+    fn add(&mut self, r: &Cost) {
+        self.sells += r.sells;
+        self.offered += r.offered;
+        self.filled += r.filled;
+        self.ended += r.ended;
+        self.refused += r.refused;
+        self.undone += r.undone;
+        self.arb_sells += r.arb_sells;
+        self.arb_stopped += r.arb_stopped;
+        self.arb_refused += r.arb_refused;
+        self.backlog += r.backlog;
+        self.runs += r.runs;
+        self.longest = self.longest.max(r.longest);
+        self.stuck += r.stuck;
+        self.arrived += r.arrived;
+        self.arrival += r.arrival;
+        self.covers += r.covers;
+        self.booked += r.booked;
+        self.unpaid += r.unpaid;
+    }
+}
+
+/// Where the lendable bids stand, in 1024ths of the price.
+const NEAR: (u64, u64) = (901, 1019);
+const DEEP: (u64, u64) = (850, 962);
+
+/// `K2_SEEDS` markets (default 3) of 250 actions for each place of the
+/// lendable bids, each fall of the price outside and each rule set. The
+/// last line of each is the adopted rules with one thing changed BY THE
+/// TEST, not by the model: a sell or an arbitrageur's sell that was refused
+/// while K1 had covers to make is followed by rule 14's `cover` from the
+/// same sender (what it would come to if K1's covers stood when K2 or K2a
+/// ends a take before its first leg).
+#[test]
+fn what_k2a_costs_a_taker() {
+    let seeds: u64 = std::env::var("K2_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
+    println!("{seeds} markets x 250 actions each line");
+    println!("price outside | rules           | sells | filled | ended in part | refused | arbitrageur's sells: ended, refused, of | refusals that undid K1's covers | actions with the weakest outside | such runs: count, mean, longest, not over at the end | reached the price: markets, mean actions | covers | K6 booked | unpaid at the end");
+    let (mut k2a_same, mut k2a_idle, mut markets) = (0u64, 0u64, 0u64);
+    for (bids, drop) in [NEAR, DEEP].into_iter().flat_map(|b| [0u64, 20_000, 50_000, 100_000, 200_000].map(|d| (b, d))) {
+        if drop == 0 {
+            println!("lendable bids from {:.1}% to {:.1}% under the price", (1024 - bids.1) as f64 / 10.24, (1024 - bids.0) as f64 / 10.24);
+        }
+        let mut sums = vec![];
+        let mut alone_by_seed = vec![];
+        for (rules, stand) in [(off(), false), (no_k2a(), false), (ADOPTED, false), (ADOPTED, true)] {
+            let mut t = Cost::default();
+            for seed in 1..=seeds {
+                let r = ordinary_market(seed, rules, stand, bids, drop, 250);
+                if rules == no_k2a() {
+                    alone_by_seed.push(r.clone());
+                }
+                if rules == ADOPTED && !stand {
+                    // Where the weakest was never outside its line under K2 alone, K2a did nothing: the market is K2's, to the atom.
+                    let alone = &alone_by_seed[seed as usize - 1];
+                    markets += 1;
+                    k2a_same += (&r == alone) as u64;
+                    if alone.backlog == 0 {
+                        assert_eq!(&r, alone, "seed {seed}, the price outside {drop} ppm lower: nobody was outside");
+                        k2a_idle += 1;
+                    }
+                }
+                t.add(&r);
+            }
+            println!(
+                "{:>12}% | {} | {:>5} | {:>5.1}% | {:>13} | {:>7} | {:>12}, {:>5}, {:>5}             | {:>31} | {:>32} | {:>10}, {:>5.1}, {:>5}, {:>5}                       | {:>3} of {seeds}, {:>20.1} | {:>6} | {:>9} | {:>9}",
+                -(drop as f64) / 10_000.0,
+                if stand { "the covers stand" } else { rules.name },
+                t.sells,
+                t.filled as f64 * 100.0 / t.offered.max(1) as f64,
+                t.ended,
+                t.refused,
+                t.arb_stopped,
+                t.arb_refused,
+                t.arb_sells,
+                t.undone,
+                t.backlog,
+                t.runs,
+                t.backlog as f64 / t.runs.max(1) as f64,
+                t.longest,
+                t.stuck,
+                t.arrived,
+                t.arrival as f64 / t.arrived.max(1) as f64,
+                t.covers,
+                t.booked,
+                t.unpaid,
+            );
+            sums.push(t);
+        }
+        let (neither, alone, adopted) = (&sums[0], &sums[1], &sums[2]);
+        // With neither rule no sell is ended at a level, and no person's sell of ordinary size is refused.
+        assert_eq!((neither.ended, neither.refused, neither.arb_stopped), (0, 0, 0), "{neither:?}");
+        // The rules cost fill: K2 some, K2a no less.
+        assert!(neither.filled >= alone.filled && alone.filled >= adopted.filled, "filled: {} / {} / {}", neither.filled, alone.filled, adopted.filled);
+        // What they buy: nothing booked and nothing unpaid, at any fall.
+        assert_eq!((alone.booked, alone.unpaid, adopted.booked, adopted.unpaid), (0, 0, 0, 0), "{drop}");
+        if bids == NEAR && drop >= 50_000 {
+            // K2's price: a fall of 5% or more with lendable bids near the price ends or refuses sells,
+            // and the people get back more than a quarter of what they offered.
+            assert!(alone.ended + alone.refused > 0 && alone.filled * 4 < alone.offered * 3, "{alone:?}");
+        }
+    }
+    println!("markets where nobody was outside under K2 alone (K2a must change nothing, asserted): {k2a_idle} of {markets}; markets where K2 + K2a came to K2 alone to the atom: {k2a_same} of {markets}");
+}
+
 /// Every position owing quote as M3 reads it (for a failure's message).
 fn lines(m: &Model) -> String {
     let line = m.line(MK, 1);
