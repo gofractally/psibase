@@ -87,6 +87,9 @@ mod service {
         /// Empty when hidden from the asker (`membersHidden`).
         members: Vec<MemberView>,
         membersHidden: bool,
+        /// Who is invited and has not accepted: no members. Empty when
+        /// hidden from the asker.
+        invited: Vec<SharedInvite>,
         /// The service that defines the members, when it is not the
         /// record: then they cannot be edited here.
         definedBy: Option<AccountNumber>,
@@ -134,7 +137,7 @@ mod service {
     }
 
     /// An invite of an account that is not accepted yet
-    /// (`sharedOf`): the person is no member.
+    /// (`sharedOf`, `record`): the person is no member.
     #[derive(Debug, Clone, psio::GraphqlObject)]
     struct SharedInvite {
         person: AccountNumber,
@@ -566,6 +569,18 @@ mod service {
                     Vec::new()
                 },
                 membersHidden: !member,
+                invited: if member {
+                    read::invites_of(account)
+                        .into_iter()
+                        .map(|invite| SharedInvite {
+                            person: invite.person,
+                            level: invite.level as u32,
+                            by: invite.by,
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 definedBy: record.definer,
                 approvalsNeeded: set.needed as u32,
                 approvers: set.members.iter().filter(|m| m.level == APPROVE).count() as u32,

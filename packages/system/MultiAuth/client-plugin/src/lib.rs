@@ -56,9 +56,20 @@ struct AuthMulti;
 
 // ------------------------------------------------- query text and parsing
 
-pub const RECORD_FIELDS: &str = "account status members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
+pub const RECORD_FIELDS: &str = "account status members { account keyService key level label } membersHidden invited { person level by } definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
 pub const PROPOSAL_FIELDS: &str = "id account onBehalfOf pointsAt proposer reason proposed expires expired control approved { member when } rejected { member when reason } canStillApprove approvalsNeeded approvals complete steps { account have needed proposal } sentAs actions { sender service method rawData }";
 pub const CLOSED_FIELDS: &str = "id account outcome by when proposer reason closeReason proposed control approved { member when } rejected { member when reason } methods { service method }";
+
+/// The word of a level the service gives as a number.
+fn auth_multi_level_word(level: u64) -> String {
+    match level {
+        1 => "view",
+        2 => "propose",
+        3 => "approve",
+        _ => "none",
+    }
+    .to_string()
+}
 
 /// An account name, checked before it is put into a query or an action.
 pub fn account(name: &str) -> Result<AccountNumber> {
@@ -149,6 +160,13 @@ pub fn read_record(value: &Value) -> Result<Record> {
         status: text(value, "status"),
         members,
         members_hidden: flag(value, "membersHidden"),
+        invited: list(value, "invited")
+            .map(|invite| api::InvitedPerson {
+                account: text(invite, "person"),
+                level: auth_multi_level_word(number(invite, "level")),
+                by: text(invite, "by"),
+            })
+            .collect(),
         defined_by: text(value, "definedBy"),
         approvals_needed: number(value, "approvalsNeeded") as u32,
         approvers: number(value, "approvers") as u32,

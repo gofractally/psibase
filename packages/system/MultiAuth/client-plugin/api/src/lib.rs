@@ -71,6 +71,16 @@ pub struct NameRule {
     pub doubleHyphen: bool,
 }
 
+/// Somebody an account has invited, who has not accepted (`record`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct InvitedPerson {
+    pub account: String,
+    /// `view`, `propose` or `approve`.
+    pub level: String,
+    /// Who invited them.
+    pub by: String,
+}
+
 /// Who controls an account (`record`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Record {
@@ -78,6 +88,8 @@ pub struct Record {
     pub status: String,
     pub members: Vec<Member>,
     pub members_hidden: bool,
+    /// Who is invited and has not accepted: no members.
+    pub invited: Vec<InvitedPerson>,
     /// The service that defines the members; empty: the record does.
     pub defined_by: String,
     pub approvals_needed: u32,

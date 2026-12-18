@@ -3,7 +3,7 @@
 //! `PROPOSAL_FIELDS`, `CLOSED_FIELDS`) and to the arguments the service's
 //! actions take.
 
-use auth_multi_client_plugin::api::{Act, Invite, Member, WrapAsk};
+use auth_multi_client_plugin::api::{Act, Invite, InvitedPerson, Member, WrapAsk};
 use auth_multi_client_plugin::*;
 use psibase::{AccountNumber, Action, MethodNumber};
 use serde_json::json;
@@ -33,6 +33,7 @@ fn a_record_is_read_as_the_service_wrote_it() {
             { "account": "", "keyService": "verify-sig", "key": "0aff10", "level": "view", "label": "auditor" },
         ],
         "membersHidden": true, "definedBy": "auth-multi",
+        "invited": [{ "person": "erin", "level": 3, "by": "alice" }, { "person": "frank", "level": 1, "by": "bob" }],
         "approvalsNeeded": 2, "approvers": 3, "public": false, "controlNeeded": 3,
         "lifetime": 604800, "changes": 4, "changed": "2026-12-14T02:15:00Z", "yourLevel": "approve",
     }))
@@ -42,6 +43,14 @@ fn a_record_is_read_as_the_service_wrote_it() {
         ("larimerllc", "active")
     );
     assert_eq!(record.members.len(), 2);
+    // Who is invited is said apart: no members.
+    assert_eq!(
+        record.invited,
+        [
+            InvitedPerson { account: "erin".into(), level: "approve".into(), by: "alice".into() },
+            InvitedPerson { account: "frank".into(), level: "view".into(), by: "bob".into() },
+        ]
+    );
     assert_eq!(
         (
             record.members[0].account.as_str(),

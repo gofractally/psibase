@@ -337,6 +337,24 @@ fn an_account_invites_several_people_at_once_and_each_is_told(
             (ERIN, VIEW, readers(&[ERIN, ALICE, BOB, CAROL, BOARD])),
         ]
     );
+    // A member reads who is invited beside the members; a stranger does not.
+    let invited = |who: AccountNumber| {
+        super::queries::data(
+            &super::queries::ask(
+                &chain,
+                Some(who),
+                &format!(r#"record(account: "{BOARD}") {{ invited {{ person level by }} }}"#),
+            ),
+            "record",
+        )
+    };
+    assert_eq!(
+        invited(BOB),
+        serde_json::json!({"invited": [
+            {"person": "dave", "level": 3, "by": "alice"},
+            {"person": "erin", "level": 1, "by": "alice"},
+        ]})
+    );
     // Neither is a member; each accepts for itself.
     assert_eq!(members_of(&chain, BOARD).len(), 3);
     ok(push(&chain, vec![Wrapper::pack_from(ERIN).acceptInvite(BOARD)], &[]));
