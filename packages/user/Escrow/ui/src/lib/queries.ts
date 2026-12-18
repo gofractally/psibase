@@ -9,7 +9,7 @@ import { escrow } from "./plugin";
 
 const zToken = z.object({
     precision: z.number(),
-    symbol: z.string(),
+    label: z.string(),
     cancelled: z.boolean(),
     issuerRun: z.boolean(),
 });
@@ -24,6 +24,7 @@ const zTicket = z.object({
     expires: z.number(),
     roles: z.string().array(),
     full: z.boolean(),
+    seed: z.number().nullable(),
     window: z.number().nullable(),
     releasedAt: z.number().nullable(),
     disputed: z.boolean().nullable(),
@@ -37,7 +38,7 @@ const zTicket = z.object({
     token: zToken.nullable(),
 });
 
-const TICKET = `id open tokenId buyer seller agent expires roles full window releasedAt disputed proposer proposalToSeller proposalToBuyer held releasedToSeller releasedToBuyer heldTerms token { precision symbol cancelled issuerRun }`;
+const TICKET = `id open tokenId buyer seller agent expires roles full seed window releasedAt disputed proposer proposalToSeller proposalToBuyer held releasedToSeller releasedToBuyer heldTerms token { precision label cancelled issuerRun }`;
 
 const zAgent = z.object({ account: z.string(), description: z.string() });
 export type Agent = z.infer<typeof zAgent>;
@@ -77,9 +78,9 @@ export type Waiting = z.infer<typeof zWaiting>;
 
 const ask = <T>(query: string) => graphqlAuth<T>(escrow.authorized.graphql, query);
 
-/** A name or an id as a GraphQL string: only what an account name or a ticket id is made of. */
+/** A name or a ticket's number as a GraphQL string: only what an account name or a number is made of. */
 const quoted = (text: string): string => {
-    if (!/^[a-z0-9-]*$/.test(text)) throw new Error("not a name or an id");
+    if (!/^[a-z0-9-]*$/.test(text)) throw new Error("not a name or a number");
     return `"${text}"`;
 };
 
@@ -113,6 +114,19 @@ export const getTickets = async (user: string) =>
             ),
         ).tickets;
 
+/**
+ * The open tickets `user` created under `seed`, newest first: how the
+ * page finds the ticket it just opened, whose number the escrow made.
+ */
+export const getOpened = async (user: string, seed: number) =>
+    z
+        .object({ opened: zTicket.array() })
+        .parse(
+            await ask(
+                `query { opened(user: ${quoted(user)}, seed: ${Math.trunc(seed) >>> 0}) { ${TICKET} } }`,
+            ),
+        ).opened;
+
 /** What the escrow holds released for `user`, of tickets open or over. */
 export const getWaiting = async (user: string) =>
     z
@@ -127,8 +141,8 @@ export const getWaiting = async (user: string) =>
 
 /**
  * One ticket and its history, as whoever is signed in reads them: null
- * where it is not theirs to read (which is also the answer for an id that
- * never was); `history` null for the agent before a dispute.
+ * where it is not theirs to read (which is also the answer for a number
+ * no ticket ever had); `history` null for the agent before a dispute.
  */
 export const getTicket = async (id: string) =>
     z
@@ -153,7 +167,7 @@ export const getToken = async (id: number) =>
         .object({ token: zToken.nullable() })
         .parse(
             await ask(
-                `query { token(id: ${Math.trunc(id)}) { precision symbol cancelled issuerRun } }`,
+                `query { token(id: ${Math.trunc(id)}) { precision label cancelled issuerRun } }`,
             ),
         ).token;
 

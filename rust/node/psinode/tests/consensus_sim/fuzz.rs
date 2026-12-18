@@ -388,7 +388,7 @@ impl Byzantine {
         let one = make_block(&prev, &self.name, term);
         let mut two = one.clone();
         two.block.block.header.time = psibase::BlockTime::from_ticks(
-            one.block.block.header.time.ticks() + 1 + rng.below(1000) as i64,
+            one.block.block.header.time.ticks() + 1 + u32::try_from(rng.below(3)).unwrap(),
         );
         for (i, &link) in links.iter().enumerate() {
             let block = if (i + rng.below(2) as usize) % 2 == 0 {
@@ -455,7 +455,9 @@ impl Byzantine {
                     // and there may be none within its reach)
                     let mut sibling = block.clone();
                     sibling.block.block.header.time = psibase::BlockTime::from_ticks(
-                        block.block.block.header.time.ticks() + 1 + rng.below(1000) as i64,
+                        block.block.block.header.time.ticks()
+                            + 1
+                            + u32::try_from(rng.below(3)).unwrap(),
                     );
                     self.send_some(sim, rng, &sibling.message());
                     if valid {

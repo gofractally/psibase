@@ -145,7 +145,9 @@ fn bft_latency_of(latency: std::time::Duration, time: std::time::Duration) -> Op
             .get_block_by_num(head.commitNum)
             .unwrap()
             .expect("the irreversible block");
-        let behind = head.time.ticks() - irreversible.block.block.header.time.ticks();
+        // (in microseconds, as the latency is; the times are whole seconds)
+        let behind = psinode_native::block_context::block_micros(head.time)
+            - psinode_native::block_context::block_micros(irreversible.block.block.header.time);
         if !(behind >= 3 * micros && behind <= 3 * micros + 2_000_000) {
             return Some(format!(
                 "latency {latency:?}: the head of {} is {behind} us after its irreversible block\n{}",

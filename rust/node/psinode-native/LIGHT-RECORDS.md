@@ -240,10 +240,10 @@ block's id. Example, the header of a first block (no `newConsensus`, and
 a first block has no `previousDelta`):
 
 ```
-9c 00 00 00                  the fixed part is 156 bytes long
+98 00 00 00                  the fixed part is 152 bytes long
 00 × 32                      previous
 02 00 00 00                  blockNum = 2
-40 42 0f 00 00 00 00 00      time = 1000000 microseconds
+01 00 00 00                  time = 1 second
 00 5b b9 fd e2 1e 98 04      producer a
 00 00 00 00                  term
 02 00 00 00                  commitNum
@@ -253,20 +253,20 @@ a first block has no `previousDelta`):
                              (newConsensus, authCode, previousDelta: absent at the end, left out)
 ```
 
-SHA-256 of these 160 bytes is `aa 70 63 62 86 fe 8b 16 ...`; the id is
-`00 00 00 02 86 fe 8b 16 db 95 86 48 38 2e 05 59 3d d8 df 56 78 cf 4b ca 5a
-50 35 26 ae 53 1e 66`. A header that carries `newConsensus` has a fixed part
-of 160 bytes: the 156 above and the place of `newConsensus`.
+SHA-256 of these 156 bytes is `a0 60 b0 f8 24 e0 05 be ...`; the id is
+`00 00 00 02 24 e0 05 be 9e b8 69 46 78 d7 ce bc 2f 87 80 ae a7 33 64 d5 7f
+9a df 92 05 73 3c 69`. A header that carries `newConsensus` has a fixed part
+of 156 bytes: the 152 above and the place of `newConsensus`.
 
 Every block after the first names the state delta of the block before it
-(`previousDelta`), so its header in a record has a fixed part of 168
-bytes (the 156 above and the places of `newConsensus`, `authCode` and
+(`previousDelta`), so its header in a record has a fixed part of 164
+bytes (the 152 above and the places of `newConsensus`, `authCode` and
 `previousDelta`), and the 40 bytes of the reference are its last. The
 absent `authCode` is then not at the end, and PSSZ writes one byte `00`
 for it where its place points: the bytes are those of
 `doc/consensus/vectors/block-header-v2.json` (`hashed` of the cases
 `previousDelta` and `newConsensusAndPreviousDelta`). A reader that takes
-members by their place in the fixed part (the first 156 bytes) reads on
+members by their place in the fixed part (the first 152 bytes) reads on
 unchanged.
 
 Worked example of the record, with stand-ins for the headers (`05 05 05`,

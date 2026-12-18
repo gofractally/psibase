@@ -684,7 +684,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -717,12 +717,12 @@ set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli/cli.wasm)
 # no chain crate in it, so no WASI. It goes beside the app's client plugin,
 # in the directory its package takes its site's files from.
 set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
-# The terminal views of the wallet, the symbols and the profile
-# (`/cli/cli.wasm` of tokens, symbol and profiles): what clpsi runs from
+# The terminal views of the wallet and the profile
+# (`/cli/cli.wasm` of tokens and profiles): what clpsi runs from
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
+set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -1084,16 +1084,6 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Symbol.psi
-    PATH packages/user/Symbol
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins Symbol_js
-)
-# cargo_psibase_package takes ONE value after DEPENDS: the package also
-# serves the symbol app's page (packages/user/Symbol/ui, web-apps.cmake).
-add_dependencies(Symbol_ext Symbol_js)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Credentials.psi
     PATH packages/system/Credentials
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
@@ -1279,7 +1269,7 @@ cargo_psibase_package(
     DEPENDS ${AppStore_js_DEP} ClientPlugins
 )
 
-# Merged mining of PSI (gofractally/psibase#2506): the `mining` service and
+# Merged mining of psi (gofractally/psibase#2506): the `mining` service and
 # its query service, with its page (packages/user/Mining/ui), its client
 # plugin and the page's miner as its site's files. In DevDefault and ProdDefault,
 # where its own scripts start it as a faucet of the network's token (service/Cargo.toml).
@@ -2150,7 +2140,6 @@ psibase_package(
         "StagedTx(^${PSIBASE_VERSION})"
         "Transact(^${PSIBASE_VERSION})"
         "SetCode(^${PSIBASE_VERSION})"
-        "Symbol(^${PSIBASE_VERSION})"
         "Tokens(^${PSIBASE_VERSION})"
         "VirtualServer(^${PSIBASE_VERSION})"
         "ClientData(^${PSIBASE_VERSION})"
@@ -2466,7 +2455,7 @@ psibase_package(
     # VerifyP384: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
                     Chat Teams Mail Forum VerifyP384
 )
 
@@ -2500,7 +2489,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
                     Chat Teams Mail Forum VerifyP384
 )
 
@@ -2513,7 +2502,7 @@ psibase_package(
     # Favor and Contacts as in ProdDefault, and no AuthAny.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
 )
 
 psibase_package(
@@ -2530,7 +2519,7 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    PACKAGE_DEPENDS AuthSig BrotliCodec BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Symbol Tokens
+    PACKAGE_DEPENDS AuthSig BrotliCodec BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
 )
 
 psibase_package(
@@ -2586,7 +2575,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2670,7 +2659,6 @@ install(
           ${SERVICE_DIR}/StagedTx.psi
           ${SERVICE_DIR}/Subgroups.psi
           ${SERVICE_DIR}/Supervisor.psi
-          ${SERVICE_DIR}/Symbol.psi
           ${SERVICE_DIR}/TestDefault.psi
           ${SERVICE_DIR}/Favor.psi
           ${SERVICE_DIR}/TestUsers.psi

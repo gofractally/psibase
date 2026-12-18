@@ -262,8 +262,13 @@ namespace SystemService
       auto snapRow = snap.get({});
       if (snapRow)
       {
+         // Block times count in 32 unsigned bits: the difference is taken
+         // in 64 signed bits, so a row later than this block is a negative
+         // interval, not a huge one.
+         const psibase::Seconds sinceLast{psibase::secondsOf(stat.current.time) -
+                                          psibase::secondsOf(snapRow->lastSnapshot)};
          if (snapRow->snapshotInterval != psibase::Seconds{0} &&
-             stat.current.time - snapRow->lastSnapshot >= snapRow->snapshotInterval)
+             sinceLast >= snapRow->snapshotInterval)
          {
             ScheduledSnapshotRow row{stat.current.blockNum};
             Native::tables(KvMode::write).open<ScheduledSnapshotTable>().put(row);

@@ -114,7 +114,7 @@ behalf... it is practical enough for the UI to do the enforcement."
 - **A withdrawal the ledger refuses for want of acceptance** is answered by the plugin in
   words, with the terms' address.
 - **The terms' address** is made in one function, `logic::terms_url`:
-  `https://<issuer>.<network>/token/<symbol|number>/terms` (every issuer serves its
+  `https://<issuer>.<network>/token/<number>/terms` (every issuer serves its
   token's terms there; that page is not the exchange's). The network is taken from the
   address a view gives the plugin (`at(origin)`: the page gives `location.origin`); a view
   that knows none (the terminal: section 9, finding 4) is answered the site and the path.

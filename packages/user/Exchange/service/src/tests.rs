@@ -11,7 +11,9 @@ use crate::{
     tables::tables::*,
     Wrapper,
 };
-use psibase::services::tokens::{Address, Wrapper as Tokens, KIND_RETIRED};
+use psibase::services::tokens::{
+    Address, Kind, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
+};
 use psibase::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -37,11 +39,11 @@ fn issue_token(
     let id = t.create(4.try_into().unwrap(), supply.into()).get()?;
     t.mint(id, supply.into(), "".into()).get()?;
     if unrecallable || immutable {
-        t.setTokenConf(id, 0, true).get()?;
+        t.setTokenConf(id, TokenSettings::UNRECALLABLE).get()?;
     }
     if immutable {
-        t.setTokenConf(id, 1, true).get()?;
-        t.setTokenConf(id, 2, true).get()?;
+        t.setTokenConf(id, TokenSettings::UNFREEZABLE).get()?;
+        t.setTokenConf(id, TokenSettings::UNCANCELLABLE).get()?;
         assert_eq!(
             t.getToken(id).get()?.unwrap().flags & FIRM_SETTINGS,
             FIRM_SETTINGS
@@ -63,8 +65,8 @@ fn pay(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Err
             n.into(),
             "".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()
 }
@@ -80,7 +82,7 @@ fn deposit(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(),
             n.into(),
             "deposit".into(),
             vec![],
-            0,
+            TransferFlags::NONE,
             FUNDS_TERMS,
         )
         .get()
@@ -104,8 +106,8 @@ fn withdraw(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<()
             n.into(),
             "withdraw".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()
 }
@@ -113,12 +115,7 @@ fn withdraw(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<()
 /// was `recall`): an ordinary transfer to the token's retired address.
 fn recall(chain: &Chain, token: u32, from: Address, n: u64) -> Result<(), Error> {
     let issuer = account!("issuer");
-    let retired = Address {
-        trustee: issuer,
-        beneficiary: issuer,
-        kind: KIND_RETIRED,
-        tag: String::new(),
-    };
+    let retired = Address::held(issuer, issuer, Kind::RETIRED);
     Tokens::push_from(chain, issuer)
         .transfer(
             token,
@@ -127,8 +124,8 @@ fn recall(chain: &Chain, token: u32, from: Address, n: u64) -> Result<(), Error>
             n.into(),
             "issuer recall".into(),
             vec![],
-            0,
-            0,
+            TransferFlags::NONE,
+            Terms::NONE,
         )
         .get()
 }
@@ -1310,8 +1307,8 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
         400_u64.into(),
         "deposit".into(),
         vec![],
-        0,
-        0,
+        TransferFlags::NONE,
+        Terms::NONE,
     );
     assert!(
         refused

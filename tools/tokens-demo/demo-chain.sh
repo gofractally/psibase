@@ -7,9 +7,9 @@
 # node's history indexer (first, so that what the packages after it emit is
 # indexed), the event socket, the wallet and the home page, and points
 # sign-up at the local stand-in for GitHub if it is running. The boot itself
-# makes the network's token, PSI, switches billing on, funds whoever signs
-# up (100.0000 PSI and fuel) and points the network's bare name at the home
-# page. `give.sh <account>` sends an account more PSI from the treasury.
+# makes the network's token, psi, switches billing on, funds whoever signs
+# up (100.0000 psi and fuel) and points the network's bare name at the home
+# page. `give.sh <account>` sends an account more psi from the treasury.
 #
 # It WIPES <chain-dir>, and nothing else: that is why it has no default (it
 # once had one, and the default became somebody's chain). It REFUSES, and
@@ -104,19 +104,19 @@ def walk(x):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' "$@"
 }
-# The network's token, PSI, is made by the boot (the Genesis package): it
+# The network's token, psi, is made by the boot (the Genesis package): it
 # exists, billing in it is on, and somebody who signs up is given fuel and
-# is SENT 100.00 of it, which waits, held by the invite service, until they accept PSI
+# is SENT 100.00 of it, which waits, held by the invite service, until they accept psi
 # in their wallet and take it (the sign-up accepts nothing for them). The first producer, `prod`, holds the treasury, which is
 # what give.sh pays from. Nothing here makes a token.
 TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push --trace json - | returned prod get_token)
 [ -n "$TOKEN" ] && [ "$TOKEN" != "None" ] || { echo "the boot made no network token: is the Genesis package in this build?" >&2; exit 1; }
-# (fund.sh and store.sh: an account the command line acts as accepts PSI
+# (fund.sh and store.sh: an account the command line acts as accepts psi
 # itself and is paid, fuel too, from the treasury.)
 echo "$TOKEN" > "$CHAIN/psi-token"
-echo "token #$TOKEN is PSI; prod holds the treasury"
+echo "token #$TOKEN is psi; prod holds the treasury"
 echo "open:  https://$HOST:$PORT"
 echo "admin: https://x-admin.$HOST:$PORT   one-time password: $(cat "$CHAIN/admin-enroll-password.txt" 2>/dev/null)"
-echo "first: sign up; your wallet shows 0.0000 PSI of your own and 100.0000 waiting from the invite: open PSI, accept its terms and claim it"
-echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI; it waits in your wallet unless you take PSI in automatically)"
+echo "first: sign up; your wallet shows 0.0000 psi of your own and 100.0000 waiting from the invite: open psi, accept its terms and claim it"
+echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 psi; it waits in your wallet unless you take psi in automatically)"
 echo "and:   CHAIN=$CHAIN $HERE/store.sh     (a small store that is paid through the wallet)"

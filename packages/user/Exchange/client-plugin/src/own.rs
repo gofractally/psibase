@@ -427,13 +427,13 @@ mod tests {
             id: 7,
             base: crate::api::Token {
                 id: 2,
-                symbol: "BTC".to_string(),
+                label: "BTC".to_string(),
                 precision: 8,
                 ..Default::default()
             },
             quote: crate::api::Token {
                 id: 3,
-                symbol: "USD".to_string(),
+                label: "USD".to_string(),
                 precision: 4,
                 ..Default::default()
             },

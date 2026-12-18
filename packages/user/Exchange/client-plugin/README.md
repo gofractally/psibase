@@ -233,8 +233,8 @@ own host.
 The plugin holds one market's book (the last one opened); a book's later
 pages are of a later block than its first (the side is as of its first page
 until read again); the estimate of a market order is of the relay alone;
-tokens' details read once are kept for the session (a symbol bought later
-is seen by the next session); the plugin's native tests cover the
+tokens' details read once are kept for the session (a name its issuer
+gives a token later is seen by the next session); the plugin's native tests cover the
 arithmetic, the queries, the fold of the user's positions (`own.rs`) and the
 reads against a scripted host, and the subscription's wiring and the
 commands are covered against a node (`exchange_test.py`), not natively.

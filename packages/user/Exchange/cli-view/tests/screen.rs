@@ -103,13 +103,13 @@ fn market(id: u64, pair: &str) -> api::Market {
         pair: pair.to_string(),
         base: api::Token {
             id: 2,
-            symbol: base.to_string(),
+            label: base.to_string(),
             precision: 8,
             ..Default::default()
         },
         quote: api::Token {
             id: 3,
-            symbol: quote.to_string(),
+            label: quote.to_string(),
             precision: 4,
             ..Default::default()
         },
@@ -1052,10 +1052,10 @@ fn funds_are_shown_from_the_plugin_and_everything_else_is_asked_for_there() {
             .0,
         [2, 3]
     );
-    let held = |id: u32, symbol: &str, text: &str| api::Funds {
+    let held = |id: u32, label: &str, text: &str| api::Funds {
         token: api::Token {
             id,
-            symbol: symbol.to_string(),
+            label: label.to_string(),
             precision: 4,
             ..Default::default()
         },

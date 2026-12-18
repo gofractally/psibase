@@ -39,10 +39,10 @@ pub const INTERVALS: [u32; 5] = [5, 15, 60, 3600, 86400];
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Token {
     pub id: u32,
-    /// How it is called: the wallet's plugin's label of it (its one rule
-    /// for every view), asked of the wallet; where the wallet cannot be
-    /// asked, its symbol in capitals or `#<id>`.
-    pub symbol: String,
+    /// How it is called: the wallet's plugin's label of it (the issuer's
+    /// name of the token, shown as given), asked of the wallet; where the
+    /// wallet cannot be asked, `#<id>`.
+    pub label: String,
     pub precision: u8,
     /// The account that issues it; its site has the token's terms.
     pub issuer: String,
@@ -58,16 +58,12 @@ pub struct Token {
     /// answers for. The exchange states it and does not judge it.
     pub say: String,
     /// The address of the token's terms on its issuer's site
-    /// (`https://<issuer>.<network>/token/<symbol|number>/terms`); where
+    /// (`https://<issuer>.<network>/token/<number>/terms`); where
     /// the plugin was not told the network (`at`), the site and the path.
     pub terms_url: String,
     /// The issuer's contract answers for its transfers, or may come to:
     /// what the exchange pays of it is paid in a transaction of its own.
     pub proxied: bool,
-    /// What the wallet says stands beside `symbol` on request (the (i)):
-    /// the issuer's name of the token where it is shown by a registered
-    /// symbol; empty otherwise. The wallet's word, like `symbol`.
-    pub note: String,
 }
 
 /// One book.

@@ -12,6 +12,8 @@ fn parse_u64_part(s: &str) -> Result<u64, TokensError> {
     }
 }
 
+/// An amount of a token in its smallest unit, with no precision of its
+/// own: 64 bits.
 #[derive(
     Debug,
     Copy,
@@ -33,6 +35,7 @@ fn parse_u64_part(s: &str) -> Result<u64, TokensError> {
 )]
 #[graphql(input_name = "QuantityInput")]
 pub struct Quantity {
+    /// The amount, in the token's smallest unit.
     pub value: u64,
 }
 
@@ -43,10 +46,15 @@ impl From<u64> for Quantity {
 }
 
 impl Quantity {
+    /// The quantity of this many of a token's smallest unit.
     pub fn new(value: u64) -> Self {
         Self { value }
     }
 
+    /// The quantity a decimal text ("12.5") is at a precision: digits
+    /// and at most one point. Refused: a text that is no such number, more
+    /// decimal places than the precision has, a number too large for 64
+    /// bits.
     pub fn from_str(amount: &str, precision: Precision) -> Result<Self, TokensError> {
         if !amount.chars().all(|c| c == '.' || c.is_ascii_digit()) {
             return Err(TokensError::InvalidNumber);

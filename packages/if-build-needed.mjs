@@ -84,6 +84,17 @@ if (!ownSourcesOnly) {
     for (const project of ['package.json', 'yarn.lock', '.yarnrc.yml']) {
         buildDirs.push({ source: path.resolve(rootDir, project) });
     }
+
+    // A page with prepared queries (web-apps.cmake, psibase_page_queries)
+    // depends on the workspace `psio`, the run time its generated modules
+    // import: the page is built from those two files too. They are written
+    // by the build (the target psio_js), from the pinned external/psio.
+    const dependencies = JSON.parse(fs.readFileSync(path.resolve(projectDir, 'package.json'), 'utf-8')).dependencies ?? {};
+    if (dependencies.psio) {
+        for (const file of ['pql-runtime.js', 'pql-errors.js']) {
+            buildDirs.push({ source: path.resolve(scriptDir, 'psio-pql-runtime/dist', file) });
+        }
+    }
 }
 
 const { skip, inputs, record } = checkBuild(projectDir, buildDirs);

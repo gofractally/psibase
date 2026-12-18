@@ -7,31 +7,25 @@ use psibase::AccountNumber;
 use serde::Deserialize;
 
 /// A SEED FOR A NEW TICKET, as the caller drew it: any number but 0 (the
-/// buyer's funding row under seed 0 would be the address with no tag). The escrow makes the ticket's id at `open`, from the
-/// block's time, the buyer's account and this seed.
+/// buyer's funding row under seed 0 would be the address with no tag).
+/// The escrow counts the ticket's number at `open` and keeps the seed in
+/// the ticket: the page finds its new ticket by the user and the seed.
 pub fn seed_from(random: u32) -> Option<u32> {
     (random != 0).then_some(random)
 }
 
-/// The tag of the buyer's funding row for a seed: the seed as a number,
-/// 32 hex digits.
-pub fn seed_tag(seed: u32) -> String {
-    format!("{seed:032x}")
+/// The tag of the buyer's funding row for a seed: the seed.
+pub fn seed_tag(seed: u32) -> u64 {
+    u64::from(seed)
 }
 
-/// The seed as the last 8 hex digits of the ticket's id the escrow will
-/// make: what a page finds the new ticket by.
-pub fn seed_text(seed: u32) -> String {
-    format!("{seed:08x}")
-}
-
-/// A ticket's id as a page gave it, in the one form the service takes.
-pub fn ticket(text: &str) -> Result<String, ErrorType> {
-    let text = text.trim().to_ascii_lowercase();
-    match escrow::id_value(&text) {
-        Some(id) => Ok(escrow::id_text(id)),
-        None => Err(ErrorType::InvalidTicket(text)),
+/// A ticket's number as a page gave it: any number but 0 (no ticket has
+/// the number 0).
+pub fn ticket(number: u64) -> Result<u64, ErrorType> {
+    if number == 0 {
+        return Err(ErrorType::InvalidTicket);
     }
+    Ok(number)
 }
 
 pub fn account(name: &str) -> Result<AccountNumber, ErrorType> {
@@ -88,9 +82,12 @@ pub fn term(seconds: u32) -> Result<u32, ErrorType> {
     Ok(seconds)
 }
 
-/// A funding row's tag as a page gave it: 32 hex digits, not all zero.
-pub fn funding_tag(text: &str) -> Result<String, ErrorType> {
-    ticket(text)
+/// A funding row's tag as a page gave it: a row's own tag, so not 0.
+pub fn funding_tag(tag: u64) -> Result<u64, ErrorType> {
+    if tag == 0 {
+        return Err(ErrorType::NothingSetAside);
+    }
+    Ok(tag)
 }
 
 /// Whether a row the user holds for somebody is one it set aside for the
@@ -101,9 +98,9 @@ pub fn is_set_aside(
     trustee: &str,
     beneficiary: &str,
     kind: u8,
-    tag: &str,
+    tag: u64,
 ) -> bool {
-    trustee == me && beneficiary == escrow && kind == escrow_core::KIND_FUNDING && !tag.is_empty()
+    trustee == me && beneficiary == escrow && kind == escrow_core::KIND_FUNDING && tag != 0
 }
 
 /// The three accounts of a deal: all different.
@@ -124,7 +121,7 @@ pub fn token_query(id: u32) -> String {
 }
 
 /// The query for what the plugin needs of a ticket.
-pub fn ticket_query(id: &str) -> String {
+pub fn ticket_query(id: u64) -> String {
     format!("query {{ ticket(id: \"{id}\") {{ open tokenId buyer seller held releasedToSeller releasedToBuyer token {{ precision }} }} }}")
 }
 
@@ -238,59 +235,39 @@ mod tests {
         assert_eq!(seed_from(0), None, "seed 0 is the address with no tag");
         assert_eq!(seed_from(1), Some(1));
         assert_eq!(seed_from(u32::MAX), Some(u32::MAX));
-        assert_eq!(seed_tag(1), "00000000000000000000000000000001");
-        assert_eq!(seed_tag(0xdeadbeef), "000000000000000000000000deadbeef");
-        assert_eq!(seed_tag(u32::MAX).len(), 32);
         // The tag is the funding address the escrow pulls from.
-        let funding = escrow_core::funding(1, 2, 0xdeadbeef);
-        assert_eq!(format!("{:032x}", funding.tag), seed_tag(0xdeadbeef));
-        // The ticket's id the escrow makes ends in the seed.
-        let id = escrow::id_text(escrow_core::ticket_id(
-            1_700_000_000,
-            psibase::account!("alice").value,
-            0xdeadbeef,
-        ));
-        assert!(id.ends_with(&seed_text(0xdeadbeef)), "{id}");
-        assert_eq!(seed_text(1), "00000001");
-        // A page's id, in the one form.
-        assert_eq!(ticket(&format!(" {} ", id.to_uppercase())), Ok(id));
-        for bad in [
-            "",
-            "xyz",
-            &"0".repeat(32),
-            &"g".repeat(32),
-            &"1".repeat(31),
-            &"1".repeat(33),
-        ] {
-            assert!(
-                matches!(ticket(bad), Err(ErrorType::InvalidTicket(_))),
-                "{bad}"
-            );
+        for seed in [1, 0xdeadbeef, u32::MAX] {
+            assert_eq!(escrow_core::funding(1, 2, seed).tag, seed_tag(seed));
         }
+        assert_eq!(seed_tag(0xdeadbeef), 0xdeadbeef);
+        // A ticket's number: any but 0.
+        assert_eq!(ticket(1), Ok(1));
+        assert_eq!(ticket(u64::MAX), Ok(u64::MAX));
+        assert_eq!(ticket(0), Err(ErrorType::InvalidTicket));
     }
 
     #[test]
     fn a_row_set_aside_for_the_escrow_is_the_users_own_under_a_tag() {
         let tag = seed_tag(7);
-        assert!(is_set_aside("alice", "escrow", "alice", "escrow", 16, &tag));
+        assert!(is_set_aside("alice", "escrow", "alice", "escrow", 16, tag));
         assert!(
-            !is_set_aside("alice", "escrow", "alice", "escrow", 17, &tag),
+            !is_set_aside("alice", "escrow", "alice", "escrow", 17, tag),
             "another kind"
         );
         assert!(
-            !is_set_aside("alice", "escrow", "alice", "exchange", 16, &tag),
+            !is_set_aside("alice", "escrow", "alice", "exchange", 16, tag),
             "for another app"
         );
         assert!(
-            !is_set_aside("alice", "escrow", "escrow", "alice", 16, &tag),
+            !is_set_aside("alice", "escrow", "escrow", "alice", 16, tag),
             "a row the escrow holds for the user"
         );
         assert!(
-            !is_set_aside("alice", "escrow", "alice", "escrow", 16, ""),
+            !is_set_aside("alice", "escrow", "alice", "escrow", 16, 0),
             "no tag"
         );
-        assert_eq!(funding_tag(&tag), Ok(tag));
-        assert!(funding_tag("7").is_err());
+        assert_eq!(funding_tag(tag), Ok(tag));
+        assert_eq!(funding_tag(0), Err(ErrorType::NothingSetAside));
     }
 
     #[test]
@@ -449,7 +426,7 @@ mod tests {
             precision_from_json(7, r#"{"data":{"token":null}}"#),
             Err(ErrorType::TokenNotFound(7))
         );
-        assert!(ticket_query("ab").contains("ticket(id: \"ab\")"));
+        assert!(ticket_query(12).contains("ticket(id: \"12\")"));
         assert!(token_query(7).contains("token(id: 7)"));
     }
 }

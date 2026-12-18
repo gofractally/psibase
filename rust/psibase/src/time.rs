@@ -9,6 +9,27 @@
 pub type TimePointSec = psio::time::TimePoint<psio::time::Seconds>;
 /// Microseconds since the Unix epoch.
 pub type TimePointUSec = psio::time::TimePoint<psio::time::Micros>;
+/// The time of a block (gofractally/psibase#2581): seconds since 1970 in
+/// 32 unsigned bits, to 2106. C++ `psibase::TimePointSec32`. Packed as a
+/// plain `u32`; its text has no fraction of a second.
+pub type TimePointSec32 = psio::time::TimePoint<psio::time::Seconds, u32>;
+
+/// A block's time as 64-bit seconds (what expirations are counted in).
+pub fn seconds_of(time: TimePointSec32) -> TimePointSec {
+    TimePointSec::from_ticks(i64::from(time.ticks()))
+}
+
+/// A block's time in microseconds: for a service whose own rows and
+/// events keep times in microseconds.
+pub fn micros_of(time: TimePointSec32) -> TimePointUSec {
+    TimePointUSec::from_ticks(i64::from(time.ticks()) * 1_000_000)
+}
+
+/// A block's time from 64-bit seconds since 1970; `None` for a time that
+/// is not within 1970 to 2106 (nothing is cut to 32 bits).
+pub fn block_time_from_seconds(seconds: i64) -> Option<TimePointSec32> {
+    u32::try_from(seconds).ok().map(TimePointSec32::from_ticks)
+}
 /// A number of seconds.
 pub type Seconds = psio::time::Duration<psio::time::Seconds>;
 /// A number of microseconds.

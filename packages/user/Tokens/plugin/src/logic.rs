@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use tokens_core::events::{self, Event};
 use tokens_core::ledger::{claimable, held_key, mine_key, Addr, Row, RowKey};
 use tokens_core::view::{TokenInfo, View, PAGE};
-use tokens_core::{decimal, kind, orders, proxy, terms, token_flag, Hash, State};
+use tokens_core::{decimal, kind, orders, proxy, terms, token_flag, State};
 
 /// The token service's account name, and its site.
 pub const SERVICE: &str = "tokens";
@@ -26,7 +26,7 @@ pub const DEFAULT_PAGE: u32 = 50;
 pub const BILLING_SERVICE: &str = "vserver";
 /// The kind the billing service holds an account's fuel under: its own
 /// declaration's, and no kind of the token service.
-pub const FUEL_KIND: u8 = psibase::services::virtual_server::KIND_FUEL;
+pub const FUEL_KIND: u8 = psibase::services::virtual_server::KIND_FUEL.value();
 
 /// Whether an address is the fuel the billing service holds for an
 /// account.
@@ -96,62 +96,51 @@ pub fn check_precision(precision: u8) -> Result<()> {
     Ok(())
 }
 
-pub fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(DIGITS[(byte >> 4) as usize] as char);
-        text.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    text
-}
-
-fn hash_from_hex(text: &str) -> Option<Hash> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-    let mut hash = [0u8; 32];
-    for (i, pair) in bytes.chunks(2).enumerate() {
-        hash[i] = digit(pair[0])? << 4 | digit(pair[1])?;
-    }
-    Some(hash)
-}
-
 // ---------------------------------------------------------------------
 // Icons
 
-/// The service's number for an image type: 0 PNG, 1 JPEG, 2 WebP.
-pub fn icon_kind(mime: &str) -> Result<u8> {
+/// The largest image the wallet takes as an icon, in bytes. THE PLUGIN'S
+/// RULE, with the two below: the token service keeps an icon's handle and
+/// knows neither its size nor its type.
+pub const MAX_ICON_SIZE: usize = 32 * 1024;
+
+/// The kinds of image the wallet takes as an icon.
+pub fn check_icon_type(mime: &str) -> Result<()> {
     match mime.trim().to_ascii_lowercase().as_str() {
-        "image/png" => Ok(0),
-        "image/jpeg" => Ok(1),
-        "image/webp" => Ok(2),
+        "image/png" | "image/jpeg" | "image/webp" => Ok(()),
         _ => Err(ErrorType::IconType(mime.to_string())),
     }
 }
 
-pub fn check_icon(image: &[u8], mime: &str) -> Result<u8> {
+/// What a person may upload as an icon: png, jpeg or webp, not empty, at
+/// most [`MAX_ICON_SIZE`] bytes.
+pub fn check_icon(image: &[u8], mime: &str) -> Result<()> {
     if image.is_empty() {
         return Err(ErrorType::IconEmpty);
     }
-    if image.len() > tokens_core::MAX_ICON_SIZE as usize {
+    if image.len() > MAX_ICON_SIZE {
         return Err(ErrorType::IconTooLarge);
     }
-    icon_kind(mime)
+    check_icon_type(mime)
 }
 
-/// Where the image is put on the user's own site for the length of the
-/// transaction that makes it an icon.
-pub fn temp_icon_path(hash: &Hash) -> String {
-    format!("/tmp-icon/{}", to_hex(hash))
+/// The handle the content store gives a file of these bytes (the Files
+/// app's rule, `psibase::files_format`): what `setIcon` is sent after the
+/// image is stored.
+pub fn icon_handle(image: &[u8]) -> tokens_core::Handle {
+    psibase::package_handle(image).to_bytes()
+}
+
+/// A handle from the text a query answers it as (`Token.icon`).
+pub fn handle_from_text(text: &str) -> Option<tokens_core::Handle> {
+    psibase::package_handle_from_text(text)
 }
 
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol name group";
+const TOKEN_FIELDS: &str =
+    "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued icon name";
 
 const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
@@ -245,13 +234,9 @@ pub fn held_through(view: &View, which: List) -> Option<String> {
 
 /// A row's key in one of its two accounts' lists as the service writes a
 /// cursor: `token/account/kind/tag`, the account being the OTHER one of
-/// the address (the trustee in `mine`, the beneficiary in `heldByMe`).
+/// the address (the trustee in `mine`, the beneficiary in `heldByMe`); the tag in decimal digits, 0 for none.
 pub fn row_cursor((token, other, kind, tag): &RowKey) -> String {
-    format!(
-        "{token}/{}/{kind}/{}",
-        AccountNumber::new(*other),
-        tag_text(*tag)
-    )
+    format!("{token}/{}/{kind}/{tag}", AccountNumber::new(*other))
 }
 
 /// A page of one of the user's lists past what a view holds: `first` rows
@@ -348,13 +333,14 @@ pub fn custody_query(user: &str, token: u32, custodian: &str, kind: u8) -> Resul
     }
     Ok(format!(
         "query {{ offer(tokenId: {token}, account: \"{custodian}\", kind: {kind}) \
-         address(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"\") {{ amount terms orders }} \
+         address(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"0\") {{ amount terms orders }} \
          token(tokenId: {token}) {{ precision }} }}"
     ))
 }
 
 #[derive(Deserialize)]
 struct CustodyRowJson {
+    #[serde(deserialize_with = "digits")]
     amount: String,
     terms: u8,
     orders: u8,
@@ -408,7 +394,7 @@ pub fn custody_from_json(json: &str) -> Result<Custody> {
 pub fn balance_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
     Ok(format!(
-        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") \
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"0\") \
          {{ amount token {{ {TOKEN_FIELDS} }} }} }}"
     ))
 }
@@ -423,7 +409,7 @@ pub fn address_query(token: u32, addr: &Addr) -> String {
         AccountNumber::new(addr.trustee),
         AccountNumber::new(addr.beneficiary),
         addr.kind,
-        tag_text(addr.tag)
+        addr.tag
     )
 }
 
@@ -460,15 +446,15 @@ pub fn address_from_json(json: &str) -> Result<AddressData> {
     })
 }
 
-/// An address as a person or a page names it: two account names, a kind
-/// and a tag (empty, or 32 hex digits). Unissued and retired are the
-/// token's own and are not named here.
-pub fn address(trustee: &str, beneficiary: &str, kind: u8, tag: &str) -> Result<Addr> {
+/// An address as a page names it: two account names, a kind and a tag
+/// (0 for none). Unissued and retired are the token's own and are not
+/// named here.
+pub fn address(trustee: &str, beneficiary: &str, kind: u8, tag: u64) -> Result<Addr> {
     let addr = Addr {
         trustee: account(trustee)?.value,
         beneficiary: account(beneficiary)?.value,
         kind,
-        tag: tag_value(tag).ok_or_else(|| query_error("a tag is empty or 32 hex digits"))?,
+        tag,
     };
     if addr.is_of_token() || (addr.tag != 0 && addr.kind == kind::NONE) {
         return Err(query_error("not an address"));
@@ -507,12 +493,18 @@ pub struct TokenStatsData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StatsJson {
+    #[serde(deserialize_with = "digits")]
     transfers: String,
+    #[serde(deserialize_with = "digits")]
     volume: String,
+    #[serde(deserialize_with = "digits")]
     custody_moves: String,
+    #[serde(deserialize_with = "digits")]
     custody_volume: String,
     holders: u32,
+    #[serde(deserialize_with = "digits")]
     issued: String,
+    #[serde(deserialize_with = "digits")]
     retired: String,
     day: u32,
 }
@@ -610,7 +602,8 @@ pub fn issued_tokens_page_query(user: &str, first: u32, after: &str) -> Result<S
 // Accepting a token, and the issuer's say over who holds it
 
 /// What a token's issuer has recorded for an account, in advance of its
-/// accepting the token (`setHolder`).
+/// accepting the token (`allowHolder`, `denyHolder`; `forgetHolder` takes
+/// the record away).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Standing {
     /// Nothing recorded.
@@ -620,28 +613,6 @@ pub enum Standing {
     Rejected,
 }
 
-impl Standing {
-    /// As the service's `setHolder` takes it and its `holder` query gives
-    /// it: 0 nothing, 1 approved, 2 rejected.
-    pub fn number(self) -> u8 {
-        match self {
-            Standing::None => 0,
-            Standing::Approved => 1,
-            Standing::Rejected => 2,
-        }
-    }
-    pub fn of(number: u8) -> Result<Standing> {
-        match number {
-            0 => Ok(Standing::None),
-            1 => Ok(Standing::Approved),
-            2 => Ok(Standing::Rejected),
-            other => Err(query_error(format!(
-                "not what an issuer records for an account: {other}"
-            ))),
-        }
-    }
-}
-
 /// Where `user` stands with one token: whether it has accepted it (its own
 /// balance row exists, whatever it holds), what the issuer recorded for it
 /// in advance, and the token itself (for its issuer and what the issuer
@@ -649,7 +620,7 @@ impl Standing {
 pub fn acceptance_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
     Ok(format!(
-        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") {{ amount terms }} \
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"0\") {{ amount terms }} \
          holder(tokenId: {token}, account: \"{user}\") token(tokenId: {token}) {{ {TOKEN_FIELDS} }} }}"
     ))
 }
@@ -717,6 +688,7 @@ impl Acceptance {
 #[derive(Deserialize)]
 struct AmountJson {
     #[allow(dead_code)]
+    #[serde(deserialize_with = "digits")]
     amount: String,
     /// The row's terms; a row read through its issuer's contract may say
     /// none.
@@ -727,7 +699,8 @@ struct AmountJson {
 #[derive(Deserialize)]
 struct AcceptanceData {
     address: Option<AmountJson>,
-    holder: u8,
+    #[serde(deserialize_with = "standing")]
+    holder: Standing,
     token: Option<TokenJson>,
 }
 
@@ -741,7 +714,7 @@ pub fn acceptance_from_json(json: &str) -> Result<Acceptance> {
         token_id,
         info,
         accepted: data.address.is_some(),
-        standing: Standing::of(data.holder)?,
+        standing: data.holder,
         state: data
             .address
             .as_ref()
@@ -760,11 +733,12 @@ pub fn holder_query(token: u32, account_name: &str) -> Result<String> {
 
 #[derive(Deserialize)]
 struct HolderData {
-    holder: u8,
+    #[serde(deserialize_with = "standing")]
+    holder: Standing,
 }
 
 pub fn holder_from_json(json: &str) -> Result<Standing> {
-    Standing::of(data::<HolderData>(json)?.holder)
+    Ok(data::<HolderData>(json)?.holder)
 }
 
 /// A page of the holders of a token, for its issuer, where the token was
@@ -809,6 +783,7 @@ pub struct HoldersPage {
 #[derive(Deserialize)]
 struct HolderRowJson {
     trustee: String,
+    #[serde(deserialize_with = "digits")]
     amount: String,
     orders: u8,
 }
@@ -870,105 +845,56 @@ pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> R
     ))
 }
 
-/// The number the service's `setTokenConf` takes for a setting, and
-/// whether the setting can be turned off again; by the setting's bit
-/// (`tokens_core::token_flag`). `Err`: the setting is fixed when the
-/// token is created, in the service's own words.
-pub fn setting_index(bit: u8) -> Result<u8> {
+/// What a plugin says of a setting that is asked to be turned off: the
+/// service has no way to do it (`setTokenConf` only turns settings on),
+/// so nothing is sent.
+pub const CANNOT_TURN_OFF: &str = "this setting cannot be turned off";
+
+/// What the service's `setTokenConf` is sent to turn a setting on: the
+/// setting's own bit (`tokens_core::token_flag`), the value `createWith`
+/// takes for it. `Err`: the setting is fixed when the token is created
+/// (in the service's own words), or it is asked to be turned off
+/// ([`CANNOT_TURN_OFF`]): the three settings an issuer turns on are
+/// rights it gives up for good.
+pub fn setting_to_turn_on(bit: u8, enabled: bool) -> Result<u8> {
     if bit & token_flag::AT_CREATION != 0 {
         return Err(query_error(tokens_core::Error::FixedAtCreation.message()));
     }
-    Ok(token_flag::index(bit))
+    if !enabled {
+        return Err(query_error(CANNOT_TURN_OFF));
+    }
+    Ok(bit)
 }
 
-/// What a person typed to name a token: its number ("3", "#3"), its
-/// symbol ("cfe"), or its issuer's name of it ("alice.GOLD",
-/// "bridge.open.PSI": the issuer, then the group if it has one, then the
-/// name). A symbol is never all digits and has no dot, so they never
-/// clash.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenName {
-    Number(u32),
-    Symbol(String),
-    Issued {
-        issuer: String,
-        group: String,
-        name: String,
-    },
-}
+/// What a person typed to name a token (`tokens_core::name::typed`): its
+/// number ("3", "#3", "alice.#3"), its issuer's name of it
+/// ("mybank.usd-savings"), or one word ("psi": the token of that name
+/// issued by the account of that name). The issuer has to be an
+/// account's name. Letters are read in either case: names have small
+/// letters only. Text of none of these forms is refused as
+/// `ErrorType::NotAToken` ("That is not a token. ..."); the number 0 as
+/// `There is no token 0`.
+pub use tokens_core::name::Typed as TokenName;
 
 pub fn token_name(text: &str) -> Result<TokenName> {
-    let text = text.trim();
-    let digits = text.strip_prefix('#').unwrap_or(text);
-    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        return match digits.parse::<u32>() {
-            Ok(id) if id != 0 => Ok(TokenName::Number(id)),
-            _ => Err(ErrorType::TokenNotFound(0)),
-        };
-    }
-    // The issuer's name of it: the name is last and in capitals; the
-    // group, if there is one, is before it; the rest is the issuer (an
-    // account's own name may have dots in it).
-    if let Some((before, name)) = text.rsplit_once('.') {
-        let bad = || ErrorType::InvalidAccount(text.to_string());
-        if let Some(number) = name.strip_prefix('#') {
-            // ("alice.#7": a token its issuer has not named.)
-            return token_name(number);
+    let text = &text.trim().to_ascii_lowercase();
+    match tokens_core::name::typed(text) {
+        Some(TokenName::Named { issuer, name }) if account_value(&issuer).is_ok_and(|v| v != 0) => {
+            Ok(TokenName::Named { issuer, name })
         }
-        let name = name.to_ascii_uppercase();
-        let whole = |issuer: &str, group: &str| {
-            (account_value(issuer).is_ok_and(|v| v != 0)
-                && tokens_core::name::TokenName::parse(group, &name).is_some())
-            .then(|| TokenName::Issued {
-                issuer: issuer.to_string(),
-                group: group.to_string(),
-                name: name.clone(),
-            })
-        };
-        let before = before.to_ascii_lowercase();
-        // (With a group first: `bridge.open.PSI` is bridge's, not an
-        // account `bridge.open`'s. The lookup tries the other reading if
-        // this one finds nothing: `other_reading`.)
-        let grouped = before
-            .rsplit_once('.')
-            .and_then(|(issuer, group)| whole(issuer, group));
-        return grouped.or_else(|| whole(&before, "")).ok_or_else(bad);
-    }
-    let symbol = text.to_ascii_lowercase();
-    match account_value(&symbol) {
-        Ok(value) if value != 0 => Ok(TokenName::Symbol(symbol)),
-        _ => Err(ErrorType::InvalidAccount(text.to_string())),
-    }
-}
-
-/// `a.b.NAME` read as the token NAME of the account `a.b`, where it was
-/// first read as the token `b`/NAME of the account `a`.
-pub fn other_reading(name: &TokenName) -> Option<TokenName> {
-    match name {
-        TokenName::Issued {
-            issuer,
-            group,
-            name,
-        } if !group.is_empty() => {
-            let whole = format!("{issuer}.{group}");
-            account_value(&whole)
-                .is_ok_and(|v| v != 0)
-                .then(|| TokenName::Issued {
-                    issuer: whole,
-                    group: String::new(),
-                    name: name.clone(),
-                })
+        Some(TokenName::Number(id)) => Ok(TokenName::Number(id)),
+        // (The number 0 names no token; anything else is not a name.)
+        _ if text.trim_start_matches('#').bytes().all(|b| b == b'0') && text.contains('0') => {
+            Err(ErrorType::TokenNotFound(0))
         }
-        _ => None,
+        _ => Err(ErrorType::NotAToken),
     }
 }
 
-pub fn token_by_name_query(issuer: &str, group: &str, name: &str) -> String {
-    format!("query {{ tokenByName(issuer: \"{issuer}\", group: \"{group}\", name: \"{name}\") {{ {TOKEN_FIELDS} }} }}")
-}
-
-pub fn token_by_symbol_query(symbol: &str) -> String {
-    format!("query {{ tokenBySymbol(symbol: \"{symbol}\") {{ {TOKEN_FIELDS} }} }}")
+pub fn token_by_name_query(issuer: &str, name: &tokens_core::name::TokenName) -> String {
+    // (A name made by `typed` is a text's exact code.)
+    let name = name.text().unwrap_or_default();
+    format!("query {{ tokenByName(issuer: \"{issuer}\", name: \"{name}\") {{ {TOKEN_FIELDS} }} }}")
 }
 
 /// A page size as asked for: 0 is the usual page, and none is over 100.
@@ -1031,7 +957,7 @@ pub fn first_fuel_query(holder: &str, user: &str, token: u32) -> Result<String> 
     let holder = account(holder)?;
     let user = account(user)?;
     Ok(format!(
-        "query {{ history(trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"\", user: \"{user}\", first: 1, tokenId: {token}) \
+        "query {{ history(trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\", user: \"{user}\", first: 1, tokenId: {token}) \
          {{ edges {{ cursor node {{ block {{ blockTime }} {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
 }
@@ -1057,7 +983,7 @@ pub fn first_fuel_from_json(
         || node.c != holder
         || node.d != user
         || node.to_kind != FUEL_KIND
-        || !node.to_tag.chars().all(|c| c == '0')
+        || node.to_tag != 0
     {
         return Ok(None);
     }
@@ -1080,7 +1006,7 @@ fn history_of_query(
             AccountNumber::new(at.trustee),
             AccountNumber::new(at.beneficiary),
             at.kind,
-            tag_text(at.tag)
+            at.tag
         );
     }
     if token != 0 {
@@ -1155,7 +1081,7 @@ pub fn escrow_to_set_up(
     me: &str,
     beneficiary: &str,
     kind: u8,
-    tag: &str,
+    tag: u64,
     terms: &TermsData,
     order: bool,
 ) -> Result<(Addr, u8)> {
@@ -1176,13 +1102,13 @@ pub fn escrow_to_set_up(
 /// The escrow of the user's own that funds are set aside in: its address
 /// `{me, beneficiary, kind, tag}` and the `terms` byte of the transfer
 /// (0: nothing stated). Refused in words where the service would refuse
-/// it: a kind that is not the user's to use, a tag that is not one, terms
+/// it: a kind that is not the user's to use, terms
 /// under which nobody could take the funds out.
 pub fn escrow_to_set_aside(
     me: &str,
     beneficiary: &str,
     kind: u8,
-    tag: &str,
+    tag: u64,
     terms: Option<&TermsData>,
 ) -> Result<(Addr, u8)> {
     if kind < kind::FIRST_FREE {
@@ -1207,7 +1133,8 @@ pub struct AddressLine {
     pub trustee: String,
     pub beneficiary: String,
     pub kind: u8,
-    pub tag: String,
+    /// The address's tag; 0 for none.
+    pub tag: u64,
     pub amount: String,
     pub terms: TermsData,
     /// The token's issuer has frozen it.
@@ -1295,7 +1222,7 @@ pub fn address_page(view: &View, block: u32, precision: u8, memos: &Memos) -> Ad
             trustee: account_name(addr.trustee),
             beneficiary: account_name(addr.beneficiary),
             kind: addr.kind,
-            tag: tag_text(addr.tag),
+            tag: addr.tag,
             amount: decimal::format(row.amount, precision),
             terms: terms_of(row.terms),
             frozen: row.orders & orders::FROZEN != 0,
@@ -1347,8 +1274,8 @@ pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String
                  kind: {}, tag: \"{}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }}",
                 name(addr.trustee),
                 name(addr.beneficiary),
-                kind::PENDING,
-                tag_text(addr.tag)
+                kind::WAITING,
+                addr.tag
             )
         })
         .collect();
@@ -1359,7 +1286,8 @@ pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String
 #[serde(rename_all = "camelCase")]
 struct SentJson {
     to_kind: u8,
-    to_tag: String,
+    #[serde(deserialize_with = "number_64")]
+    to_tag: u64,
     memo: String,
 }
 
@@ -1380,9 +1308,9 @@ pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
             .and_then(|list| list.edges.first())
             .map(|edge| &edge.node);
         // The first event of the address is the one that made it.
-        if let Some(sent) = sent.filter(|sent| {
-            sent.to_kind == kind::PENDING && tag_value(&sent.to_tag) == Some(key.1.tag)
-        }) {
+        if let Some(sent) =
+            sent.filter(|sent| sent.to_kind == kind::WAITING && sent.to_tag == key.1.tag)
+        {
             memos.insert(*key, sent.memo.clone());
         }
     }
@@ -1466,13 +1394,13 @@ impl Live {
         for _ in 0..u32_of(&mut rest)? {
             let token = u32_of(&mut rest)?;
             let (trustee, beneficiary) = (u64_of(&mut rest)?, u64_of(&mut rest)?);
-            let tag = u128::from_le_bytes(take(&mut rest, 16)?.try_into().ok()?);
+            let tag = u64_of(&mut rest)?;
             let length = u32_of(&mut rest)? as usize;
             let memo = String::from_utf8(take(&mut rest, length)?.to_vec()).ok()?;
             memos.insert(
                 (
                     token,
-                    Addr::tagged(trustee, beneficiary, kind::PENDING, tag),
+                    Addr::tagged(trustee, beneficiary, kind::WAITING, tag),
                 ),
                 memo,
             );
@@ -1519,26 +1447,28 @@ pub struct TokenJson {
     proxies: u8,
     #[serde(default)]
     may_proxy: u8,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "seconds")]
     cancelled: u32,
     issuer: String,
+    #[serde(deserialize_with = "digits")]
     issued: String,
+    #[serde(deserialize_with = "digits")]
     retired: String,
+    #[serde(deserialize_with = "digits")]
     max_issued: String,
-    icon_hash: Option<String>,
-    symbol: String,
-    /// The name its issuer gave it, and the group; empty for none.
+    /// The icon's handle as the content id's text; null for none.
     #[serde(default)]
-    name: String,
+    icon: Option<String>,
+    /// The name its issuer gave it; null for none.
     #[serde(default)]
-    group: String,
+    name: Option<String>,
 }
 
 impl TokenJson {
     fn info(&self) -> Result<(u32, TokenInfo)> {
-        let icon = match &self.icon_hash {
+        let icon = match &self.icon {
             None => None,
-            Some(hex) => Some(hash_from_hex(hex).ok_or_else(|| query_error("bad icon hash"))?),
+            Some(text) => Some(handle_from_text(text).ok_or_else(|| query_error("bad icon"))?),
         };
         Ok((
             self.id,
@@ -1553,14 +1483,12 @@ impl TokenJson {
                 retired: raw_amount(&self.retired)?,
                 max_issued: raw_amount(&self.max_issued)?,
                 icon,
-                symbol: account_value(&self.symbol).map_err(|_| query_error("bad symbol"))?,
-                name: if self.name.is_empty() {
-                    None
-                } else {
-                    Some(
-                        tokens_core::name::TokenName::parse(&self.group, &self.name)
+                name: match &self.name {
+                    None => None,
+                    Some(text) => Some(
+                        tokens_core::name::TokenName::parse(text)
                             .ok_or_else(|| query_error("bad token name"))?,
-                    )
+                    ),
                 },
             },
         ))
@@ -1574,7 +1502,9 @@ struct AddressJson {
     trustee: String,
     beneficiary: String,
     kind: u8,
-    tag: String,
+    #[serde(deserialize_with = "number_64")]
+    tag: u64,
+    #[serde(deserialize_with = "digits")]
     amount: String,
     terms: u8,
     orders: u8,
@@ -1587,7 +1517,7 @@ impl AddressJson {
             trustee: account_value(&self.trustee)?,
             beneficiary: account_value(&self.beneficiary)?,
             kind: self.kind,
-            tag: tag_value(&self.tag).ok_or_else(|| query_error("bad tag"))?,
+            tag: self.tag,
         })
     }
     fn row(&self) -> Result<Row> {
@@ -1708,30 +1638,90 @@ fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result
     Ok(view)
 }
 
-/// A tag as text: empty for none, else 32 hex digits.
-pub fn tag_text(tag: u128) -> String {
-    if tag == 0 {
-        String::new()
-    } else {
-        format!("{tag:032x}")
+/// A 64-bit number as the query service's answer has it in JSON (a tag):
+/// bare where a JSON number holds it exactly (up to 2^53 - 1), else its
+/// decimal digits in quotes. Either is read.
+fn number_64<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u64, D::Error> {
+    use serde::de::Error;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Bare(u64),
+        Digits(String),
+    }
+    match Written::deserialize(deserializer)? {
+        Written::Bare(number) => Ok(number),
+        Written::Digits(digits) => digits
+            .parse()
+            .map_err(|_| D::Error::custom(format!("not a 64-bit number: {digits}"))),
     }
 }
 
-pub fn tag_value(text: &str) -> Option<u128> {
-    if text.is_empty() {
-        return Some(0);
+/// A WHOLE NUMBER AS AN ANSWER WRITTEN AS TEXT HAS IT (an `Amount`, a
+/// `Volume`, a count), as its digits: the digits in a string, which is
+/// an amount's and a volume's text form, or a bare number, which is a
+/// count's (and what a node that does not know the `Amount` scalar's own
+/// text form writes an amount as). Digits of any length: a volume
+/// outgrows 64 bits.
+fn digits<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    use serde::de::Error;
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Number(number) if number.is_u64() => Ok(number.to_string()),
+        other => Err(D::Error::custom(format!("not a whole number: {other}"))),
     }
-    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u128::from_str_radix(text, 16).ok().filter(|tag| *tag != 0)
 }
 
-/// The tag of a waiting transfer, as a page hands it back.
-pub fn pending_tag(text: &str) -> Result<String> {
-    match tag_value(text) {
-        Some(tag) if tag != 0 => Ok(tag_text(tag)),
-        _ => Err(query_error("not a waiting transfer")),
+/// A time as an answer written as text has it (`DateTime`: RFC
+/// 3339, "2027-01-31T12:00:00Z", whole seconds within the 32 bits the
+/// token record keeps; null for none), as seconds since 1970; 0 for none.
+fn seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u32, D::Error> {
+    use serde::de::Error;
+    let Some(text) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(0);
+    };
+    let time: psibase::BlockTime = text
+        .parse()
+        .map_err(|_| D::Error::custom(format!("not a time: {text}")))?;
+    Ok(time.ticks())
+}
+
+/// What an issuer recorded for an account, as an answer written as text
+/// has it (`HolderState`: "none", "approved", "rejected").
+fn standing<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Standing, D::Error> {
+    use serde::de::Error;
+    match String::deserialize(deserializer)?.as_str() {
+        "none" => Ok(Standing::None),
+        "approved" => Ok(Standing::Approved),
+        "rejected" => Ok(Standing::Rejected),
+        other => Err(D::Error::custom(format!(
+            "not what an issuer records for an account: {other}"
+        ))),
+    }
+}
+
+/// The same, of a value of an answer read member by member. 0 where the
+/// value is neither.
+pub fn number_64_of(value: &serde_json::Value) -> u64 {
+    match value {
+        serde_json::Value::String(digits) => digits.parse().unwrap_or(0),
+        other => other.as_u64().unwrap_or(0),
+    }
+}
+
+/// The tag of a waiting transfer, as a page hands it back: never 0.
+pub fn pending_tag(tag: u64) -> Result<u64> {
+    match tag {
+        0 => Err(query_error("not a waiting transfer")),
+        tag => Ok(tag),
     }
 }
 
@@ -1743,17 +1733,6 @@ struct TokenData {
 pub fn token_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
     let data: TokenData = data(json)?;
     data.token.map(|token| token.info()).transpose()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TokenBySymbolData {
-    token_by_symbol: Option<TokenJson>,
-}
-
-pub fn token_by_symbol_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
-    let data: TokenBySymbolData = data(json)?;
-    data.token_by_symbol.map(|token| token.info()).transpose()
 }
 
 #[derive(Deserialize)]
@@ -1874,22 +1853,10 @@ pub struct Notice {
     pub link: String,
 }
 
-/// HOW A TOKEN IS CALLED, everywhere the wallet says it: the symbol this
-/// chain registered for it, or else its issuer's name of it
-/// (`tokens_core::name::label`: "PSI", "bridge.open.PSI", "alice.#7").
+/// HOW A TOKEN IS CALLED, everywhere the wallet says it
+/// (`tokens_core::name::label`: "psi", "mybank.usd-savings", "alice.#7").
 pub fn token_label(id: u32, info: &TokenInfo) -> String {
-    let symbol = if info.symbol == 0 {
-        String::new()
-    } else {
-        account_name(info.symbol)
-    };
-    tokens_core::name::label(&symbol, &account_name(info.issuer), info.name.as_ref(), id)
-}
-
-/// The issuer's name of a token, whole ("bridge.open.PSI"): what stands
-/// beside a symbol on request.
-pub fn issuer_name(id: u32, info: &TokenInfo) -> String {
-    tokens_core::name::issuer_name(&account_name(info.issuer), info.name.as_ref(), id)
+    tokens_core::name::label(&account_name(info.issuer), info.name.as_ref(), id)
 }
 
 /// A token the wallet holds no details of (it is gone, or not read
@@ -2086,12 +2053,11 @@ pub fn card(view: &View) -> Card {
 pub struct TokenDetails {
     pub id: u32,
     pub precision: u8,
-    pub symbol: String,
-    /// The name its issuer gave it and the group, each empty for none;
-    /// and the issuer's name of it, whole ("bridge.open.PSI").
+    /// The name its issuer gave it, empty for none; and what the token
+    /// is called (`tokens_core::name::label`: "psi",
+    /// "mybank.usd-savings", "alice.#7").
     pub name: String,
-    pub group: String,
-    pub issuer_name: String,
+    pub label: String,
     /// The token's issuer: the account that created it, for good.
     pub issuer: String,
     pub unrecallable: bool,
@@ -2120,7 +2086,9 @@ pub struct TokenDetails {
     pub issued: String,
     pub retired: String,
     pub max_issued: String,
-    pub icon_hash: String,
+    /// The handle of the token's icon in the content store: its 36
+    /// bytes; empty for none.
+    pub icon: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2149,7 +2117,8 @@ pub struct PendingLine {
     /// What the sender said it is for; empty where that is not known
     /// (see [`Memos`]).
     pub memo: String,
-    pub tag: String,
+    /// The temporary escrow's tag: never 0.
+    pub tag: u64,
     pub frozen: bool,
 }
 
@@ -2160,9 +2129,9 @@ pub struct HeldLine {
     pub token_id: u32,
     pub amount: String,
     pub kind: u8,
-    /// Which of several escrows between the same two accounts; empty for
+    /// Which of several escrows between the same two accounts; 0 for
     /// the one without a tag.
-    pub tag: String,
+    pub tag: u64,
     pub withdrawable: bool,
     pub whole_only: bool,
     pub frozen: bool,
@@ -2195,9 +2164,11 @@ pub struct WalletData {
 pub struct UserBalanceLine {
     pub token_id: u32,
     pub balance: String,
-    pub symbol: String,
+    /// What the token is called.
+    pub label: String,
     pub precision: u8,
-    pub icon_hash: String,
+    /// The handle of the token's icon: 36 bytes; empty for none.
+    pub icon: Vec<u8>,
 }
 
 /// What the user can spend, a line per token they hold some of. A token
@@ -2213,9 +2184,9 @@ pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
             Some(UserBalanceLine {
                 token_id: b.token_id,
                 balance: b.amount.clone(),
-                symbol: token.symbol.clone(),
+                label: token.label.clone(),
                 precision: token.precision,
-                icon_hash: token.icon_hash.clone(),
+                icon: token.icon.clone(),
             })
         })
         .collect()
@@ -2223,6 +2194,7 @@ pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
 
 #[derive(Deserialize)]
 struct OwnBalanceJson {
+    #[serde(deserialize_with = "digits")]
     amount: String,
     token: Option<TokenJson>,
 }
@@ -2252,9 +2224,9 @@ pub fn user_balance_from_json(json: &str) -> Result<Option<UserBalanceLine>> {
     Ok(Some(UserBalanceLine {
         token_id: id,
         balance: decimal::format(own, info.precision),
-        symbol: details.symbol,
+        label: details.label,
         precision: details.precision,
-        icon_hash: details.icon_hash,
+        icon: details.icon,
     }))
 }
 
@@ -2263,10 +2235,8 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
     TokenDetails {
         id,
         precision: info.precision,
-        symbol: account_name(info.symbol),
-        name: info.name.map(|n| n.name().to_string()).unwrap_or_default(),
-        group: info.name.map(|n| n.group().to_string()).unwrap_or_default(),
-        issuer_name: issuer_name(id, info),
+        name: info.name.and_then(|n| n.text()).unwrap_or_default(),
+        label: token_label(id, info),
         issuer: account_name(info.issuer),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
         unfreezable: info.flags & token_flag::UNFREEZABLE != 0,
@@ -2280,11 +2250,7 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         issued: amount(info.issued),
         retired: amount(info.retired),
         max_issued: amount(info.max_issued),
-        icon_hash: info
-            .icon
-            .as_ref()
-            .map(|hash| to_hex(hash))
-            .unwrap_or_default(),
+        icon: info.icon.map(|handle| handle.to_vec()).unwrap_or_default(),
     }
 }
 
@@ -2334,7 +2300,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
                 debitor: account_name(key.1.beneficiary),
                 amount: amount(key.0, row.amount),
                 memo: memos.get(key).cloned().unwrap_or_default(),
-                tag: tag_text(key.1.tag),
+                tag: key.1.tag,
                 frozen: frozen(row),
             })
             .collect(),
@@ -2347,7 +2313,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
                 token_id: *token,
                 amount: amount(*token, row.amount),
                 kind: addr.kind,
-                tag: tag_text(addr.tag),
+                tag: addr.tag,
                 withdrawable: claimable(row.terms),
                 whole_only: row.terms & terms::ALL_OR_NOTHING != 0,
                 frozen: frozen(row),
@@ -2389,7 +2355,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
 /// A page words an entry from this and the two addresses.
 pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8), by: &str) -> &'static str {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
-    let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
+    let pending = |a: (&str, &str, u8)| a.2 == kind::WAITING;
     let fuel = |a: (&str, &str, u8)| is_fuel(a.0, a.2);
     if from.2 == kind::UNISSUED {
         "minted"
@@ -2460,8 +2426,11 @@ struct ActivityJson {
     d: String,
     from_kind: u8,
     to_kind: u8,
-    from_tag: String,
-    to_tag: String,
+    #[serde(deserialize_with = "number_64")]
+    from_tag: u64,
+    #[serde(deserialize_with = "number_64")]
+    to_tag: u64,
+    #[serde(deserialize_with = "digits")]
     amount: String,
     /// The transfer's flags as stored: 128 marks the issuer's own account
     /// of a movement (`issuerEvent`).
@@ -2522,8 +2491,8 @@ pub struct ActivityLine {
     /// The tag of the waiting transfer this entry sent (credited) or
     /// ended (debited, returned, and whatever else left one): the two
     /// entries of one waiting transfer have the same token, sender,
-    /// receiver and tag. Empty for an entry of neither.
-    pub waiting_tag: String,
+    /// receiver and tag. 0 for an entry of neither.
+    pub waiting_tag: u64,
     /// For an entry that ended a waiting transfer: what its SENDER said
     /// when it was sent, where that is known. `memo` is then what whoever
     /// ended it said (the receiver accepting, the refuser, the sender
@@ -2584,12 +2553,12 @@ impl RawHistory {
                 describe(from, to, &node.by)
             };
             let effect = effect_on(me, from, to);
-            let waiting_tag = if node.to_kind == kind::PENDING {
-                node.to_tag.clone()
-            } else if node.from_kind == kind::PENDING {
-                node.from_tag.clone()
+            let waiting_tag = if node.to_kind == kind::WAITING {
+                node.to_tag
+            } else if node.from_kind == kind::WAITING {
+                node.from_tag
             } else {
-                String::new()
+                0
             };
             items.push(ActivityLine {
                 cursor,
@@ -2633,7 +2602,7 @@ impl ActivityLine {
     /// The waiting transfer this entry ended, if it ended one: the token
     /// and the temporary escrow it left.
     pub fn ended(&self) -> Option<Waiting> {
-        if self.from_kind != kind::PENDING {
+        if self.from_kind != kind::WAITING {
             return None;
         }
         Some((
@@ -2641,15 +2610,15 @@ impl ActivityLine {
             Addr::tagged(
                 account_value(&self.from_holder).ok()?,
                 account_value(&self.from_owner).ok()?,
-                kind::PENDING,
-                tag_value(&self.waiting_tag)?,
+                kind::WAITING,
+                self.waiting_tag,
             ),
         ))
     }
 
     /// The waiting transfer this entry sent, if it sent one.
     fn sent(&self) -> Option<Waiting> {
-        if self.to_kind != kind::PENDING {
+        if self.to_kind != kind::WAITING {
             return None;
         }
         Some((
@@ -2657,8 +2626,8 @@ impl ActivityLine {
             Addr::tagged(
                 account_value(&self.to_holder).ok()?,
                 account_value(&self.to_owner).ok()?,
-                kind::PENDING,
-                tag_value(&self.waiting_tag)?,
+                kind::WAITING,
+                self.waiting_tag,
             ),
         ))
     }
@@ -2702,5 +2671,7 @@ impl ActivityPageData {
     }
 }
 
-#[cfg(test)]
-mod tests;
+// (Its tests are `logic/tests.rs`, a module of the legacy plugin's crate
+// (`lib.rs`: `logic_tests`), not of this file: this file is also included
+// by path from the client plugin's crate, which has not the test model
+// they run on and must not compile them.)

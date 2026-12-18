@@ -34,6 +34,7 @@
 // and pql-fixture.json holds what that one sends and reads.
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { cidFromText, cidText } from "../../../../CommonApi/common/packages/common-lib/src/cid";
 import { PQL } from "./door";
 import { failure } from "./events";
 import type { Stamped } from "./host";
@@ -44,11 +45,30 @@ export const GRAPHQL = "application/graphql";
 const otherSchema = (answer: Uint8Array) => answer.length === 1 && answer[0] === 2;
 const OTHER_DEFINITIONS = "the service refused the query as compiled for other field definitions than the ones it publishes";
 
-// The text forms of the chain's own leaf types (psibase::schema_handlers):
-// without them an account's name cannot be written as an argument. Each is
-// a record of one number on the wire.
+// The text forms of the chain's own leaf types: without them an account's
+// name cannot be written as an argument, and a token's name or an icon's
+// content id is read as the record under it and not as its text. THE SAME
+// IDS, WITH THE SAME TEXTS, as Rust `psibase::schema_handlers()`
+// (rust/psibase/src/schema.rs) and C++ `psibase::psibase_types()`
+// (libraries/psibase/common/src/schema.cpp): a type added there is added
+// here (and in the Config page's table, Config/ui/src/lib/action-arguments.ts).
+// The first four are a record of one member on the wire; an amount, a volume
+// and a tag are their number.
 const numberOf = (value: unknown): bigint => (typeof value === "bigint" ? value : BigInt((value as { value: bigint | number }).value));
-const handlers: psio.PsszCustomHandlers = {
+const bytesOf = (value: unknown): Uint8Array => (value instanceof Uint8Array ? value : (value as { bytes: Uint8Array }).bytes);
+// A number of the token ledger: its DECIMAL DIGITS IN A STRING, always (a JSON number does not hold 64
+// bits, still less 128), read from the digits of a number written once and from nothing else: no sign,
+// no space, no leading zero but "0" itself. (More than the type holds is refused by the writer of the
+// integer under it; pql.test.ts holds 2^64 and 2^128.)
+const PLAIN_DIGITS = /^(0|[1-9][0-9]*)$/;
+const digits = (what: string): psio.PsszCustomHandler => ({
+    toText: (value) => BigInt(value as bigint | number).toString(),
+    fromText: (text) => {
+        if (!PLAIN_DIGITS.test(text)) throw new Error(`"${text}" is not ${what}`);
+        return BigInt(text);
+    },
+});
+export const leafTypes: psio.PsszCustomHandlers = {
     AccountNumber: {
         toText: (value) => accountName(numberOf(value)),
         fromText: (text) => {
@@ -61,7 +81,36 @@ const handlers: psio.PsszCustomHandlers = {
         toText: (value) => psio.numberToMethod(numberOf(value)),
         fromText: (text) => ({ value: psio.methodToNumber(text) }),
     },
+    // A token's name (psio's coder of identifier names, NOT an account's): its text, read strictly.
+    TokenName: {
+        toText: (value) => psio.numberToName(numberOf(value)),
+        fromText: (text) => {
+            const number = psio.nameToNumber(text);
+            if (number === 0n) throw new Error(`"${text}" is not a token's name`);
+            return { value: number };
+        },
+    },
+    // The handle of a file in the content store: the content id's text, read strictly.
+    // (Bytes that are no content id are written in hex, which does not read back.)
+    ContentId: {
+        toText: (value) => {
+            const bytes = bytesOf(value);
+            const text = cidText(bytes);
+            return cidFromText(text) ? text : psio.toHex(bytes);
+        },
+        fromText: (text) => {
+            const bytes = cidFromText(text);
+            if (!bytes) throw new Error(`"${text}" is not a content id`);
+            return { bytes };
+        },
+    },
+    // The token ledger's numbers (rust/psibase/src/services/tokens.rs): an amount of a token (64 bits), a
+    // sum of amounts (128 bits), and a tag ("0" for none; 64 bits).
+    Amount: digits("an amount"),
+    Volume: digits("a volume"),
+    Tag: digits("a tag"),
 };
+const handlers = leafTypes;
 
 /** How deps.ts tells a path the node does not have (`failure("refused", "the node refused the query (404)...")`). */
 const NO_DOOR = failure("refused", "the node refused the query (404)");

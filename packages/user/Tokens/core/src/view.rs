@@ -31,7 +31,7 @@ use crate::events::Event;
 use crate::ledger::{claimable, held_key, mine_key, Addr, LedgerRead, Row, RowKey, Slice};
 use crate::name::TokenName;
 use crate::wire::{Reader, Writer};
-use crate::{terms, Account, Amount, Hash, State, Tid};
+use crate::{terms, Account, Amount, Handle, State, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The public details of a token.
@@ -51,9 +51,9 @@ pub struct TokenInfo {
     pub issued: Amount,
     pub retired: Amount,
     pub max_issued: Amount,
-    pub icon: Option<Hash>,
-    /// The symbol on the token, as an account number; 0 for none.
-    pub symbol: Account,
+    /// The handle of the token's icon in the content store, if it has
+    /// one.
+    pub icon: Option<Handle>,
     /// The name the token's issuer gave it, if it has.
     pub name: Option<TokenName>,
 }
@@ -138,7 +138,6 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
         retired: totals.retired,
         max_issued: t.max_issued,
         icon: l.icon(id),
-        symbol: t.symbol,
         name: l.name(id),
     })
 }
@@ -290,7 +289,7 @@ impl View {
         let mut h = Holding::default();
         for ((_, addr), row) in self.rows.range(
             (token, Addr::tagged(0, 0, 0, 0))
-                ..=(token, Addr::tagged(u64::MAX, u64::MAX, u8::MAX, u128::MAX)),
+                ..=(token, Addr::tagged(u64::MAX, u64::MAX, u8::MAX, u64::MAX)),
         ) {
             if addr.is_own() {
                 h.own = row.amount;
@@ -442,19 +441,14 @@ impl View {
                     t.retired = *retired;
                 }
             }
-            Event::IconSet { token, hash } => {
+            Event::IconSet { token, handle } => {
                 if let Some(t) = self.tokens.get_mut(token) {
-                    t.icon = Some(*hash);
+                    t.icon = Some(*handle);
                 }
             }
             Event::IconRemoved { token } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.icon = None;
-                }
-            }
-            Event::SymbolSet { token, symbol } => {
-                if let Some(t) = self.tokens.get_mut(token) {
-                    t.symbol = *symbol;
                 }
             }
             Event::NameSet { token, name } => {
@@ -549,7 +543,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(12)
+        w.u8(14)
             .u64(self.me)
             .u32(self.block)
             .u32(self.since)
@@ -557,7 +551,7 @@ impl View {
         for end in [self.reach.mine, self.reach.held] {
             match end {
                 Some((token, account, kind, tag)) => {
-                    w.u8(1).u32(token).u64(account).u8(kind).u128(tag)
+                    w.u8(1).u32(token).u64(account).u8(kind).u64(tag)
                 }
                 None => w.u8(0),
             };
@@ -573,12 +567,15 @@ impl View {
             w.u64(t.issuer).u64(t.issued).u64(t.retired);
             w.u64(t.max_issued);
             match &t.icon {
-                Some(hash) => w.u8(1).hash(hash),
-                None => w.u8(0),
+                Some(handle) => {
+                    w.u8(1);
+                    crate::wire::put_handle(&mut w, handle);
+                }
+                None => {
+                    w.u8(0);
+                }
             };
-            w.u64(t.symbol);
-            let (group, name) = t.name.map_or((0, 0), |n| n.numbers());
-            w.u128(group).u64(name);
+            w.u64(t.name.map_or(0, |n| n.number()));
         }
         w.u32(self.watched.len() as u32);
         for id in &self.watched {
@@ -590,7 +587,7 @@ impl View {
                 .u64(a.trustee)
                 .u64(a.beneficiary)
                 .u8(a.kind)
-                .u128(a.tag);
+                .u64(a.tag);
             w.u64(row.amount).u8(row.terms).u8(row.orders);
         }
         w.0
@@ -598,7 +595,7 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 12 {
+        if r.u8()? != 14 {
             return None;
         }
         let mut v = View {
@@ -612,7 +609,7 @@ impl View {
         fn end(r: &mut Reader<'_>) -> Option<Option<RowKey>> {
             match r.u8()? {
                 0 => Some(None),
-                1 => Some(Some((r.u32()?, r.u64()?, r.u8()?, r.u128()?))),
+                1 => Some(Some((r.u32()?, r.u64()?, r.u8()?, r.u64()?))),
                 _ => None,
             }
         }
@@ -632,14 +629,10 @@ impl View {
                 max_issued: r.u64()?,
                 icon: match r.u8()? {
                     0 => None,
-                    1 => Some(r.hash()?),
+                    1 => Some(crate::wire::handle(&mut r)?),
                     _ => return None,
                 },
-                symbol: r.u64()?,
-                name: match (r.u128()?, r.u64()?) {
-                    (0, 0) => None,
-                    (group, name) => Some(TokenName::from_numbers(group, name)?),
-                },
+                name: TokenName::from_number(r.u64()?),
             };
             v.tokens.insert(id, info);
         }
@@ -652,7 +645,7 @@ impl View {
                 trustee: r.u64()?,
                 beneficiary: r.u64()?,
                 kind: r.u8()?,
-                tag: r.u128()?,
+                tag: r.u64()?,
             };
             let row = Row {
                 amount: r.u64()?,

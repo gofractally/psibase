@@ -6,7 +6,7 @@ import { zPluginToken } from "@/lib/groups";
 import { activityChanged } from "@/lib/history-merge";
 import { retryDelayMs } from "@/lib/live-socket";
 import { FIRST_PAGE, callWallet, callWalletAs, walletPlugin } from "@/lib/plugin";
-import { type TokenInfo, type Wallet, zTokenState } from "@/lib/schemas";
+import { type TokenInfo, type Wallet, zTag, zTokenState } from "@/lib/schemas";
 import { noteWalletTokens } from "@/lib/wallet";
 
 import { refreshHistoryHead } from "./use-history";
@@ -52,7 +52,7 @@ const zWaiting = page(
         debitor: z.string(),
         amount: z.string(),
         memo: z.string(),
-        tag: z.string(),
+        tag: zTag,
         frozen: z.boolean(),
         // (A trailing optional of the plugin's record: absent or null is no.)
         settling: z.boolean().nullish(),
@@ -65,7 +65,7 @@ const zHeld = page(
         custodian: z.string(),
         amount: z.string(),
         kind: z.number().int(),
-        tag: z.string(),
+        tag: zTag,
         withdrawable: z.boolean(),
         whole_only: z.boolean(),
         frozen: z.boolean(),

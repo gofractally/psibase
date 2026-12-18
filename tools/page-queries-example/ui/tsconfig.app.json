@@ -1,0 +1,15 @@
+{
+    "extends": "../../../packages/tsconfig.app.json",
+    "compilerOptions": {
+        "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "baseUrl": "./",
+        // A page outside packages/ restates the paths it uses (as
+        // apps/bitcoin/site does). `psio/pql-runtime` is not one of them: it
+        // is the package this page depends on.
+        "paths": {
+            "@/*": ["./src/*"]
+        }
+    },
+    "include": ["src"]
+}

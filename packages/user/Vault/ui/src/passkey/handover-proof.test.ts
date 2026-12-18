@@ -81,7 +81,7 @@ describe("the account's keys with their proof", () => {
     });
 });
 
-/** chain id 00..1f; the passkey's secret (its two answers) 64 bytes of 0x5a; the account `prod`. */
+/** chain id 00..1f; the secret W 64 bytes of 0x5a; the account `prod`. */
 const VECTOR = {
     chainId: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
     account: "prod",

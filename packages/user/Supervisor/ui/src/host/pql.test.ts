@@ -12,7 +12,8 @@ import type { HostCall } from "./broker";
 import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";
 import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
-import { GRAPHQL, type PqlDeps, createPql, schemaHoldOff } from "./pql";
+import * as psio from "../../../../../../external/psio/js/src/index";
+import { GRAPHQL, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
 
@@ -490,5 +491,101 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         await h.settle();
         expect(reads).toBe(answered + 1);
         expect(h.replies.at(-1)!.method).toBe("ok");
+    });
+});
+
+// THE FAULT (2026-12-17): the Wallet could not read a token that has an icon ("bad icon"), and a token's
+// name came as `{"value":...}`: this host's table knew only AccountNumber and MethodNumber, so a type
+// under another id was written as the record beneath it, which is not what the page's typed reader reads.
+//
+// The record, its bytes and its text are the ones of the Rust test of `psibase::schema_handlers()`
+// (rust/psibase/tests/service_schema.rs, `a_token_name_and_a_content_id_are_their_texts_through_a_schema`)
+// and of the C++ test of `psibase_types()` (libraries/psibase/common/tests/leaf_types.cpp): one value,
+// three readers. NAMED is the schema Rust derives for `Named { issuer: AccountNumber, name: TokenName,
+// icon: ContentId }`, as `psio::to_ijson` writes it.
+describe("the chain's leaf types, by the schema: the same text as the node writes", () => {
+    const NAMED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Named","type":{"value":{"Object":{"members":[{"name":"issuer","type":{"value":{"Type":{"type":"AccountNumber"}}},"attributes":[]},{"name":"name","type":{"value":{"Type":{"type":"TokenName"}}},"attributes":[]},{"name":"icon","type":{"value":{"Type":{"type":"ContentId"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"AccountNumber","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"AccountNumber"}}},"attributes":[]},{"name":"@2","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"TokenName","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"TokenName"}}},"attributes":[]},{"name":"ContentId","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"bytes","type":{"value":{"Type":{"type":"@5"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"ContentId"}}},"attributes":[]},{"name":"@5","type":{"value":{"Custom":{"type":{"value":{"Array":{"type":{"value":{"Type":{"type":"@6"}}},"len":36}}},"id":"hex"}}},"attributes":[]},{"name":"@6","type":{"value":{"Int":{"bits":8,"isSigned":false}}},"attributes":[]}],"ir_version":1}';
+    const HANDLE = "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const PSSZ = `340092b086d4c58b0aab0ac83d2e133000${HANDLE}`;
+    const ICON = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
+    const TEXT = `{"issuer":"mybank","name":"usd-savings","icon":"${ICON}"}`;
+    const named = psio.PsszSchema.fromJson(NAMED, "ijson", { handlers: leafTypes, requireHandlers: true }).type("Named");
+
+    it("a token's name is its text and a content id is its text, both ways", () => {
+        expect(named.psszToJson(fromHex(PSSZ))).toBe(TEXT);
+        expect(toHex(named.jsonToPssz(TEXT))).toBe(PSSZ);
+        // (The name's number is not the account's number of the same text.)
+        expect(psio.nameToNumber("usd-savings")).toBe(13531888208054955n);
+        expect(psio.nameToNumber("psi")).not.toBe(accountNumber("psi"));
+    });
+    it("text that is no token's name is no value", () => {
+        for (const bad of ["USD", "1usd", "usd--savings", "abcdefghijklmnopqrs", ""])
+            expect(() => named.jsonToPssz(TEXT.replace("usd-savings", bad)), bad).toThrow();
+        // The record under the id is not the value either.
+        expect(() => named.jsonToPssz(TEXT.replace('"usd-savings"', '{"value":"13531888208054955"}'))).toThrow();
+    });
+    it("text that is no content id is no value", () => {
+        // (The last: another codec than raw and dag-pb, written as a content id is.)
+        for (const bad of [HANDLE, "bafk", ICON.toUpperCase(), "", "bafyreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4", `${ICON.slice(0, -1)}5`])
+            expect(() => named.jsonToPssz(TEXT.replace(ICON, bad)), bad).toThrow();
+    });
+    it("bytes that are no content id are written in hex, as the node writes them", () => {
+        const other = `02${HANDLE.slice(2)}`;
+        expect(named.psszToJson(fromHex(PSSZ.replace(HANDLE, other)))).toBe(TEXT.replace(ICON, other));
+    });
+});
+
+// THE FAULT (2026-12-17): a token's volume above 2^53 came through the node's text door as a JSON number
+// and lost its digits, and an amount or a tag came as a bare number where the typed reader of a page reads
+// a string: no table knew the ids `Amount`, `Volume` and `Tag`, so each was written as the integer under it.
+//
+// The record, its bytes and its text are the ones of the Rust test of `psibase::schema_handlers()`
+// (rust/psibase/tests/service_schema.rs, `an_amount_a_volume_and_a_tag_are_their_digits_in_a_string_
+// through_a_schema`) and of the C++ test of `psibase_types()` (libraries/psibase/common/tests/
+// leaf_types.cpp). SUMS is the schema Rust derives for `Sums { amount: Amount, volume: Volume, tag: Tag }`,
+// as `psio::to_ijson` writes it.
+describe("the token ledger's numbers, by the schema: their digits in a string, as the node writes them", () => {
+    const SUMS =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Sums","type":{"value":{"Object":{"members":[{"name":"amount","type":{"value":{"Type":{"type":"Amount"}}},"attributes":[]},{"name":"volume","type":{"value":{"Type":{"type":"Volume"}}},"attributes":[]},{"name":"tag","type":{"value":{"Type":{"type":"Tag"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Amount","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Amount"}}},"attributes":[]},{"name":"Volume","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":128,"isSigned":false}}},"id":"Volume"}}},"attributes":[]},{"name":"Tag","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Tag"}}},"attributes":[]}],"ir_version":1}';
+    const AMOUNT = "18446744073709551615";
+    const VOLUME = "340282366920938463463374607431768211455";
+    const PSSZ = `20${"ff".repeat(8)}${"ff".repeat(16)}${"00".repeat(8)}`;
+    const TEXT = `{"amount":"${AMOUNT}","volume":"${VOLUME}","tag":"0"}`;
+    const SMALL = "20393000000000000001000000000020000000000000000000" + "0700000000000000";
+    const SMALL_TEXT = '{"amount":"12345","volume":"9007199254740993","tag":"7"}';
+    const schema = psio.PsszSchema.fromJson(SUMS, "ijson", { handlers: leafTypes, requireHandlers: true });
+    const sums = schema.type("Sums");
+
+    it("each is its decimal digits in a string, both ways, in both JSON formats", () => {
+        for (const format of ["ijson", "json"] as const) {
+            expect(sums.psszToJson(fromHex(PSSZ), format), format).toBe(TEXT);
+            expect(toHex(sums.jsonToPssz(TEXT, format)), format).toBe(PSSZ);
+            // 2^53 + 1, the first number a float does not hold, keeps its last digit.
+            expect(sums.psszToJson(fromHex(SMALL), format), format).toBe(SMALL_TEXT);
+            expect(toHex(sums.jsonToPssz(SMALL_TEXT, format)), format).toBe(SMALL);
+        }
+    });
+    it("what is not the digits of a number written once is no value", () => {
+        // An empty text, a leading zero, a sign, a space, a fraction, an exponent, hex, digits of another
+        // script, a letter: the list of the Rust test.
+        const notDigits = ["", "00", "01", "+1", "-1", "-0", " 1", "1 ", "1.0", "1e3", "0x10", "\\u0661", "1a"];
+        const members: [string, (bad: string) => string, string[]][] = [
+            // 2^64, and a number of 21 digits.
+            [`"${AMOUNT}"`, (bad) => `"${bad}"`, ["18446744073709551616", "100000000000000000000"]],
+            // 2^128, and a number of 40 digits.
+            [`"${VOLUME}"`, (bad) => `"${bad}"`, ["340282366920938463463374607431768211456", "1000000000000000000000000000000000000000"]],
+            ['"tag":"0"', (bad) => `"tag":"${bad}"`, ["18446744073709551616", "100000000000000000000"]],
+        ];
+        for (const [member, quoted, more] of members) {
+            for (const bad of [...notDigits, ...more]) {
+                const text = TEXT.replace(member, quoted(bad));
+                expect(text).not.toBe(TEXT);
+                for (const format of ["ijson", "json"] as const) expect(() => sums.jsonToPssz(text, format), `${format}: ${text}`).toThrow();
+            }
+            // A bare number is not the value either.
+            const bare = TEXT.replace(member, quoted("5").replace('"5"', "5"));
+            for (const format of ["ijson", "json"] as const) expect(() => sums.jsonToPssz(bare, format), `${format}: ${bare}`).toThrow();
+        }
     });
 });

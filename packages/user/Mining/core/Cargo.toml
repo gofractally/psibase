@@ -1,6 +1,6 @@
 [package]
 name = "mining-core"
-description = "Merged mining of PSI: the proof, its check, the target and the windows. No chain access"
+description = "Merged mining of psi: the proof, its check, the target and the windows. No chain access"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

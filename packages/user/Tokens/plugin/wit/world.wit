@@ -6,18 +6,12 @@ interface types {
     record token-info {
         id: u32,
         precision: u8,
-        /// The symbol the `symbol` service has on the token ("cfe");
-        /// empty for none, in which case it is known by its number.
-        symbol: string,
-        /// What its issuer named it ("PSI") and the group the issuer put
-        /// it in ("open"), each empty for none; and the issuer's name of
-        /// it, whole: "bridge.open.PSI", "alice.GOLD", or "alice.#7"
-        /// while its issuer has not named it.
+        /// What its issuer named it ("usd-savings"); empty for none.
         name: string,
-        group: string,
-        issuer-name: string,
-        /// WHAT THE TOKEN IS CALLED: its symbol on this network in
-        /// capitals, or else `issuer-name`. A page shows this.
+        /// WHAT THE TOKEN IS CALLED: its name alone where that is its
+        /// issuer's account name ("psi"), else "mybank.usd-savings", or
+        /// "alice.#7" while its issuer has not named it. A page shows
+        /// this, and a person types it.
         label: string,
         /// The token's issuer: the account that created it, for good. Its
         /// service and its site (`https://<issuer>.<network>/`) are the
@@ -60,9 +54,11 @@ interface types {
         issued: string,
         retired: string,
         max-issued: string,
-        /// Hex sha-256 of the icon, served at /icon/<id> on the tokens
-        /// site; empty for none.
-        icon-hash: string,
+        /// The handle of the token's icon in the content store (the
+        /// Files app): the 36 bytes of its content id; empty for none.
+        /// A page asks its own host for the image, at
+        /// `/proxy/ipfs/ipfs/<the content id's text>`.
+        icon: list<u8>,
     }
 
     /// The first hundred tokens a user issues (those it created), by
@@ -163,8 +159,8 @@ interface types {
         /// 0 none, 1 a transfer that waits; from 16 up, whatever the
         /// trustee means by it.
         kind: u8,
-        /// Empty, or 32 hex digits.
-        tag: string,
+        /// The tag, a number; 0 for none.
+        tag: u64,
     }
 
     /// An address's terms in plain words: who may take funds out of it,
@@ -189,7 +185,7 @@ interface types {
         trustee: string,
         beneficiary: string,
         kind: u8,
-        tag: string,
+        tag: u64,
         amount: string,
         terms: escrow-terms,
         /// The token's issuer has frozen it.
@@ -232,12 +228,14 @@ interface types {
         token-id: u32,
         /// What the user can spend, as a decimal with the token's places.
         balance: string,
-        /// The token's symbol ("cfe"); empty if it has none.
-        symbol: string,
+        /// What the token is called (`token-info.label`).
+        label: string,
         precision: u8,
-        /// Hex sha-256 of the icon, served at /icon/<id> on the tokens
-        /// site; empty for none.
-        icon-hash: string,
+        /// The handle of the token's icon in the content store (the
+        /// Files app): the 36 bytes of its content id; empty for none.
+        /// A page asks its own host for the image, at
+        /// `/proxy/ipfs/ipfs/<the content id's text>`.
+        icon: list<u8>,
     }
 
     /// A payment an app took under a standing permission.
@@ -254,8 +252,8 @@ interface types {
     record standing-permission {
         app: string,
         token-id: u32,
-        /// The token's symbol; empty if it has none.
-        symbol: string,
+        /// What the token is called (`token-info.label`).
+        label: string,
         precision: u8,
         /// The most one payment may be.
         each: string,
@@ -285,7 +283,7 @@ interface types {
         /// history could not be read.
         memo: string,
         /// Which transfer this is, for `accept`, `decline` and `cancel`.
-        tag: string,
+        tag: u64,
         /// The token's issuer has frozen it: it can be neither accepted
         /// nor sent back nor taken back until it is unfrozen.
         frozen: bool,
@@ -303,8 +301,8 @@ interface types {
         /// its own kinds).
         kind: u8,
         /// Which of several escrows between the same two accounts this
-        /// is: 32 hex digits, or empty for the one without a tag.
-        tag: string,
+        /// is: its tag, or 0 for the one without a tag.
+        tag: u64,
         /// The account may take these back itself (`withdraw`). Where it
         /// may not (fuel), only the custodian moves them.
         withdrawable: bool,
@@ -423,9 +421,9 @@ interface types {
         /// (credited) and the one that ended it (debited, returned).
         memo: string,
         /// The tag of the waiting transfer this entry sent or ended;
-        /// empty for an entry of neither. The two entries of one waiting
+        /// 0 for an entry of neither. The two entries of one waiting
         /// transfer have the same token, sender, receiver and tag.
-        waiting-tag: string,
+        waiting-tag: u64,
         /// For an entry that ended a waiting transfer: what its sender
         /// said when it was sent. Empty otherwise, or where not known.
         sent-memo: string,
@@ -515,24 +513,24 @@ interface transfer {
     /// beside what the sender said. It fails where the user has not
     /// accepted the token itself (`settings.accept-token`, or
     /// `accept-first` below).
-    accept: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    accept: func(token-id: u32, creditor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// The first payment of a token: the user ACCEPTS THE TOKEN (agrees
     /// to its issuer's terms, which the wallet showed) and accepts the
     /// transfer `tag`, in one transaction, so that neither happens
     /// without the other. Where the user has accepted the token already
     /// this is `accept`. It fails, with the service's reason, where the
     /// issuer rejected the user or has not approved it.
-    accept-first: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    accept-first: func(token-id: u32, creditor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// Sends the transfer `tag` back to `creditor`, with what the user
     /// says on refusing it.
-    decline: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    decline: func(token-id: u32, creditor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// Takes back the transfer `tag` that the user sent to `debitor`, with
     /// what the user says on taking it back.
-    cancel: func(token-id: u32, debitor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    cancel: func(token-id: u32, debitor: string, tag: u64, amount: string, memo: string) -> result<_, error>;
     /// Takes `amount` of what `custodian` holds for the user, in the
-    /// escrow of type `kind` with this `tag` (empty for none), into the
+    /// escrow of type `kind` with this `tag` (0 for none), into the
     /// user's balance.
-    withdraw: func(token-id: u32, custodian: string, kind: u8, tag: string, amount: string) -> result<_, error>;
+    withdraw: func(token-id: u32, custodian: string, kind: u8, tag: u64, amount: string) -> result<_, error>;
     /// Puts `amount` of the user's balance into what `custodian` holds
     /// for the user, in its holding of type `kind`: a deposit at an
     /// exchange, a payment a service will take its price from. It fails
@@ -559,10 +557,10 @@ interface transfer {
     /// withdrawn again in the same transaction, which leaves a row only if
     /// it is kept at zero (an empty row with neither is not stored): that
     /// combination is refused.
-    set-up-escrow: func(token-id: u32, beneficiary: string, kind: u8, tag: string, terms: escrow-terms, order: bool) -> result<_, error>;
+    set-up-escrow: func(token-id: u32, beneficiary: string, kind: u8, tag: u64, terms: escrow-terms, order: bool) -> result<_, error>;
     /// SETS FUNDS ASIDE: moves `amount` from the user's balance into an
     /// escrow of the user's own, `{user, beneficiary, kind, tag}` (the
-    /// user is its trustee; `tag` empty or 32 hex digits; `kind` 16 or
+    /// user is its trustee; `tag` 0 for none; `kind` 16 or
     /// up), in the transaction being built. It is how another app's
     /// plugin has the user fund an escrow in the same transaction as
     /// that app's own action (a plugin adds only its own service's
@@ -573,13 +571,13 @@ interface transfer {
     /// the row already exists, the terms it must have, or the transfer
     /// fails. None: nothing is stated (a new row lets either party take
     /// from it; an existing one keeps what it has).
-    set-aside: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string, terms: option<escrow-terms>) -> result<_, error>;
+    set-aside: func(token-id: u32, beneficiary: string, kind: u8, tag: u64, amount: string, memo: string, terms: option<escrow-terms>) -> result<_, error>;
     /// TAKES BACK `amount` of what the user set aside (or holds as
     /// trustee in any escrow of its own): from `{user, beneficiary, kind,
     /// tag}` into the user's balance. It fails where the escrow's terms
     /// do not let its trustee withdraw, where it is frozen, and where it
     /// is all-or-nothing and `amount` is not all of it.
-    take-back: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string) -> result<_, error>;
+    take-back: func(token-id: u32, beneficiary: string, kind: u8, tag: u64, amount: string, memo: string) -> result<_, error>;
 }
 
 /// The user's own settings.
@@ -603,7 +601,7 @@ interface settings {
 /// For a token's issuer: the account that created it, for good.
 interface issuer {
     use host:types/types.{error};
-    use types.{token-flag, address, holder-standing};
+    use types.{token-flag, address};
 
     /// Creates a token: the user is its issuer, for good. `max-issued` is
     /// a decimal string with at most `precision` places. The token starts
@@ -640,10 +638,17 @@ interface issuer {
     /// anyone once the deadline has passed.
     sweep: func(token-id: u32, rows: list<address>, offers: list<tuple<string, u8>>, holders: list<string>, with-record: bool) -> result<_, error>;
     /// Records, in advance of `account` accepting the token, that the
-    /// issuer approves it or rejects it, or (`none`) takes the record
-    /// away. It does nothing to what an account already holds. Refused
-    /// once the token is open to all, except to take a record away.
-    set-holder: func(token-id: u32, account: string, standing: holder-standing) -> result<_, error>;
+    /// issuer approves it (the service's `allowHolder`). It does nothing
+    /// to what an account already holds. Refused once the token is open
+    /// to all.
+    allow-holder: func(token-id: u32, account: string) -> result<_, error>;
+    /// Records, in advance, that the issuer rejects `account`
+    /// (`denyHolder`): its accepting the token will fail. Refused once
+    /// the token is open to all.
+    deny-holder: func(token-id: u32, account: string) -> result<_, error>;
+    /// Takes away what the issuer recorded for `account`
+    /// (`forgetHolder`). Never refused for an open token.
+    forget-holder: func(token-id: u32, account: string) -> result<_, error>;
     mint: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
     /// The issuer's right to transfer from any address of its token (what
     /// was "recall"): takes `amount` out of `from`. With `destroy` it goes
@@ -665,9 +670,9 @@ interface issuer {
     /// `issuer-sees-all` is fixed when the token is created and is
     /// refused here.
     set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;
-    /// Stores the image and makes it the token's icon. `mime` is
-    /// image/png, image/jpeg or image/webp; at most 32 KiB.
-    set-icon: func(token-id: u32, image: list<u8>, mime: string) -> result<_, error>;
+    /// Takes the token's icon away. (Setting one is the wallet's client
+    /// plugin's `set_icon`, which stores the image in the content store;
+    /// this plugin has no way to store a file there.)
     remove-icon: func(token-id: u32) -> result<_, error>;
 }
 
@@ -678,8 +683,9 @@ interface queries {
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
-    /// The token a person named: by its number ("3", "#3") or by its
-    /// symbol ("cfe"). Nothing if there is no such token.
+    /// The token a person named: by its number ("3", "#3") or by what
+    /// it is called (`token-info.label`: "psi", "alice.gold"). Nothing
+    /// if there is no such token.
     find-token: func(name: string) -> result<option<token-info>, error>;
     /// The tokens the signed-in user issues (those it created), by
     /// number: the first hundred, and whether there are more than those.
@@ -736,7 +742,7 @@ interface queries {
 }
 
 /// For other apps: what an app that shows or moves tokens needs without
-/// keeping a live view of its own. A token by its number or symbol is
+/// keeping a live view of its own. A token by its number or name is
 /// `queries.token` and `queries.find-token`.
 interface helpers {
     use host:types/types.{error};
@@ -752,7 +758,7 @@ interface helpers {
     /// told (token numbers can be tried one after another).
     ///
     /// The flow: the app asks; on `none` it shows the token's terms
-    /// address (`https://<issuer>.<network>/token/<symbol or
+    /// address (`https://<issuer>.<network>/token/<name or
     /// number>/terms?return=<the app's page>`); the user accepts there and
     /// comes back; the app asks again. The answer is no proof of anything:
     /// it is the user's own browser speaking, and the token service
@@ -790,7 +796,7 @@ interface helpers {
 ///
 /// An app that wants one sends the visitor to the wallet's own page,
 /// `https://tokens.<network>/permission-request?app=<the app>&token=<its
-/// number, or symbol=...>&each=<the most one payment may be>&total=<the
+/// number>&each=<the most one payment may be>&total=<the
 /// most in any stretch>&days=<how many days a stretch is>&user=<who the
 /// app shows as signed in>&return=<a page of the app>`. The wallet shows
 /// that to the user, who allows or declines there; the visitor comes back

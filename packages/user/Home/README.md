@@ -1623,7 +1623,7 @@ it, each with what it needs.
 | In Firefox, Favor shows its own "Connect your psibase account" in the dock | Favor's page uses the older supervisor, which answers no page in the dock where the browser does not list a frame's ancestors ("The dock's session serves every app", part 3) | Favor's page moving to `clientPlugin()` |
 | In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
 | In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |
-| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Exchange, Symbols, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
+| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Exchange, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
 | A text screen in the Terminal that needs the wallet's approval is told so and not shown the approval there | The Terminal's screens are held to a narrower rule than an app's page (decision 15) | The owner's decision whether a text screen may have the wider rule |
 | A window of another network opens as a separate browser window, after the dock's own question each time | That page must be signed in on its own network, which a frame cannot be; the dock asks so that nothing opens unasked | Nothing planned. Remembering a yes per app and host is possible |
 | In Firefox, that window could send the dock's tab to another address | Measured: Firefox lets a window navigate the top of the page that opened it, also when a frame opened it | Accepted (DOCK-APPS.md section 7); nothing planned |
@@ -1881,8 +1881,8 @@ refused the browser nothing.
   runs against this build.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
   Chromium.
-- Bridge and Symbols appear in the list only where their packages are
-  installed and their pages allow the dock to frame them.
+- Bridge appears in the list only where its package is installed and
+  its page allows the dock to frame it.
 
 ## Run the tests
 

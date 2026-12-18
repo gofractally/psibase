@@ -6,13 +6,13 @@ import { test } from "node:test";
 
 const { HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG, hashTapos, isSequenceRefusal, nextSequence, raiseSequence, readHead, secondsOf, sequencedTapos, signedElsewhereText, timeText } = await import("../src/tapos.ts");
 
-// What the node answers (CommonApi `/common/tapos/head`): the time has the six digits of its unit.
-const HEAD = { refBlockIndex: 7, refBlockSuffix: 3141592653, blockNum: 135, time: "2027-01-15T08:00:00.750000Z" };
+// What the node answers (CommonApi `/common/tapos/head`): the time is in whole seconds, with no fraction.
+const HEAD = { refBlockIndex: 7, refBlockSuffix: 3141592653, blockNum: 135, time: "2027-01-15T08:00:00Z" };
 const AT = Date.UTC(2027, 0, 15, 8, 0, 0) / 1000;
 
 test("the head's time is read in whole seconds, rounded down", () => {
     assert.equal(secondsOf(HEAD.time), AT);
-    assert.equal(secondsOf("2027-01-15T08:00:00Z"), AT);
+    assert.equal(secondsOf("2027-01-15T08:00:59Z"), AT + 59);
     assert.equal(secondsOf("2027-01-15T08:00:00.999999Z"), AT);
     assert.ok(Number.isNaN(secondsOf("soon")));
     assert.equal(timeText(AT), "2027-01-15T08:00:00Z");
@@ -42,7 +42,7 @@ test("a sequence is the head's time or one above the last signed, per account", 
     // Another account has its own.
     assert.equal(sequencedTapos(HEAD, "bob", memory).sequence, AT);
     // A later head is above the memory again.
-    assert.equal(sequencedTapos({ ...HEAD, time: "2027-01-15T08:01:00.000000Z" }, "alice", memory).sequence, AT + 60);
+    assert.equal(sequencedTapos({ ...HEAD, time: "2027-01-15T08:01:00Z" }, "alice", memory).sequence, AT + 60);
     // The chain's last, read after a refusal: the next is above it.
     raiseSequence("bob", AT + 9, memory);
     assert.equal(sequencedTapos(HEAD, "bob", memory).sequence, AT + 10);

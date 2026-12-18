@@ -51,7 +51,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
    refuses more than it.
 10. A market of a token the user has NOT accepted: Buy, Limit, Stop, Borrow, Lend, Add
     liquidity and Deposit show "Accept <TOKEN>'s terms to trade it." and the link
-    `https://<issuer>.<network>/token/<symbol|number>/terms` and nothing to fill in;
+    `https://<issuer>.<network>/token/<number>/terms` and nothing to fill in;
     Cancel, Repay, Withdraw still work. Accept on the issuer's page, come back: the ticket
     is there. Reject there: "You rejected <TOKEN>'s terms...".
 11. **WATCH THE NETWORK with the grant given** (the browser's network panel, all
@@ -62,7 +62,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
     grant (`markets(first:100)`). Nothing of it is in localStorage, sessionStorage or
     IndexedDB of the exchange's origin.
 12. In the terminal the terms' link is the site and the path (`btc-issuer
-    /token/btc/terms`): the terminal's host gives the plugin no network address.
+    /token/2/terms`): the terminal's host gives the plugin no network address.
 
 ## What a market says of its tokens
 13. Each market's header says, per token, what its issuer has a say over ("can take it
@@ -72,7 +72,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
 
 ## The recourse rule, on a market whose tokens' issuer kept its rights
 14. With a partly filled order open: as the issuer, FREEZE the book's row (the wallet's
-    issuer page, address `exchange / exchange / 17 / <market as 32 hex digits>`). The
+    issuer page, address `exchange / exchange / 17 / <the market's number>`). The
     market says it takes nothing new; a trade is refused in words; cancelling the order
     pays the other token; the history has "Payout kept"; Funds says "... kept for you by a
     market". Unfreeze: "Collect proceeds" pays it ("Kept payout collected").

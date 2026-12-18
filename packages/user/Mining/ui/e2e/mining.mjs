@@ -24,7 +24,7 @@ const rateOf = (words) => {
     return Number(n) * ({ thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12 }[unit] ?? 1);
 };
 const measured = {};
-/** The figure in an element's words: "Earned 1,250.5 PSI" -> 1250.5 */
+/** The figure in an element's words: "Earned 1,250.5 psi" -> 1250.5 */
 const figureOf = async (sel) => Number(/([0-9][0-9,.]*)/.exec(await text(p, sel))?.[1].replace(/,/g, "") ?? NaN);
 /** The mining service's own public word: what accounts have earned and not claimed, in all, in the token's smallest units; and the token's precision. */
 const owedNow = () =>

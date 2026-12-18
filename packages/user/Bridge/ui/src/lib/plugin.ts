@@ -74,9 +74,25 @@ export type Progress = {
 };
 
 /** A token the person holds, for the send form. */
-/** Where a send is paid from: all empty, the person's own balance. */
-export type PaidFrom = { trustee: string; kind: number; tag: string };
-export const OWN_BALANCE: PaidFrom = { trustee: "", kind: 0, tag: "" };
+/**
+ * Where a send is paid from: no trustee, kind 0 and tag 0 is the person's own balance. `tag` is the address's
+ * 64-bit number as the plugin gave it (a number, or its decimal digits where a number would not hold it): it is
+ * handed back as it came and never computed with.
+ */
+export type PaidFrom = { trustee: string; kind: number; tag: Count };
+export const OWN_BALANCE: PaidFrom = { trustee: "", kind: 0, tag: 0 };
+/** Whether two tags are the same number, in either form. */
+export const sameTag = (a: Count, b: Count): boolean => String(a) === String(b);
+/**
+ * A tag as it may cross: a whole number a JS number holds exactly, or the decimal digits of a number of at most 64
+ * bits, kept as they are. Undefined: it is neither (text that is not all digits, a fraction, a number past 2^53 that
+ * has already lost digits, one that needs more than 64 bits).
+ */
+export const tagOf = (written: unknown): Count | undefined => {
+    if (typeof written === "number") return Number.isSafeInteger(written) && written >= 0 ? written : undefined;
+    if (typeof written !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(written) || BigInt(written) > 0xffffffffffffffffn) return undefined;
+    return written;
+};
 /** One place a token can be paid from. `what`: "balance", "sub-account", "holding", or "bridge" (what the bridge already holds to send). */
 export type Source = { what: string; from: PaidFrom; name: string; amount: string; whole_only: boolean };
 
@@ -88,7 +104,7 @@ export type About = {
     bridged: boolean;
     home: ChainSeen;
     home_token: number;
-    home_symbol: string;
+    home_name: string;
     home_issuer: string;
     /** Another bridge token here has the name this one would have (same name, same network): that token, as shown. Empty: none. */
     same_name: string;
@@ -196,7 +212,7 @@ export type Methods = {
     logo: { args: { chain: string }; result: { image: Carried; content_type: string } };
     /** The other networks relay knows, each with the tokens that crossed: for anybody. */
     networks: { args: Record<string, never>; result: Network[] };
-    /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
+    /** What the bridge says of a token, named by its number or its name. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
     export: { args: { to_chain: string; seq: number; changes: number }; result: Carried };
