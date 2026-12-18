@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 
 pub const SERVICE: &str = "ex";
-/// The trades of a market the index keeps.
-pub const TAPE_KEPT: usize = 500;
+/// The trades of a market the index keeps: its ring, one row of at most
+/// 8,192 bytes (`ex_index::tape::TAPE`; actions.md list (16)).
+pub const TAPE_KEPT: usize = 194;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;
 pub const INTERVALS: [(&str, u32); 6] = [("M1", 60), ("M5", 300), ("M15", 900), ("H1", 3600), ("H4", 14_400), ("D1", 86_400)];
@@ -155,8 +156,6 @@ pub struct TradeRow {
     pub base: u64,
     pub quote: u64,
     pub fee: u64,
-    pub pool_base: u64,
-    pub levels: u32,
     pub px: Px,
     pub time: u32,
 }
@@ -338,8 +337,8 @@ impl MockEx {
         for b in self.blocks.iter().filter(|b| b.number > from && b.number <= block) {
             for e in &b.events {
                 match *e {
-                    Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => {
-                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, pool_base, levels, px, time });
+                    Event::Traded { market, side, base, quote, fee, px, time, seq, .. } => {
+                        self.index.entry(market).or_default().trade(TradeRow { seq, market, side, base, quote, fee, px, time });
                     }
                     Event::PoolChanged { market, x, y, t, fx, fy, time } => self.index.entry(market).or_default().pool(time, x, y, t, fx, fy),
                     _ => {}
@@ -589,7 +588,7 @@ impl MockEx {
 }
 
 fn trade(t: &TradeRow) -> Value {
-    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "fee": t.fee, "poolBase": t.pool_base, "levels": t.levels, "px": px(t.px), "time": t.time })
+    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "fee": t.fee, "px": px(t.px), "time": t.time })
 }
 
 /// A printed price: two JSON numbers.
