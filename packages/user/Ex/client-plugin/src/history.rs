@@ -14,8 +14,17 @@
 //! read gave it again unchanged, or when it is older than [`FINAL_AGE_S`]
 //! by the device's clock (the compare-the-last-page rule, until the plugin
 //! library gives the time of the last final block).
+//!
+//! ONE LINE A MATCH (actions.md list (16)). What is read and kept is a
+//! transfer, a LEG, by its seq. What a view is given is a line an action:
+//! the legs ONE action of the exchange made for the person, put together
+//! when the view selects ([`Reader::select`], [`continues`], [`matched`]).
+//! Nothing of a line is kept: a match whose legs came in two pages, or
+//! around an interrupted walk, is one line as soon as all its legs are
+//! held, and is not shown before.
 
-use ex_client_api::live::Entry;
+use crate::memo::what;
+use ex_client_api::live::{Entry, Ratio};
 use std::collections::BTreeMap;
 
 /// A record this much older than the device's clock is final.
@@ -54,9 +63,98 @@ impl Ask {
     }
 }
 
+/// One transfer of the history: the line it is alone (`legs` 1, no
+/// average), and its place in its action ([`crate::memo::decode`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Leg {
+    pub entry: Entry,
+    pub step: u8,
+}
+
+/// The actions whose transfers are several: a take or a placing that
+/// traded; a claim; a cancel; an entry; an exit. 0: a transfer that is a
+/// line alone (a deposit, a withdrawal, anything else).
+fn family(what: &str) -> u8 {
+    match what {
+        what::FILL | what::PAY | what::PLACE => 1,
+        what::CLAIM => 2,
+        what::CANCEL => 3,
+        what::ENTER => 4,
+        what::EXIT => 5,
+        _ => 0,
+    }
+}
+
+/// Whether `next`, the person's next transfer after `prev`, is a further
+/// leg of the action `prev` is a leg of: the same action's legs carry the
+/// same market, side, order and deal, are of one second, and come in the
+/// service's fixed order. So a leg the order puts FIRST, or no later than
+/// the one before it, starts a new line: two equal takes in one block are
+/// two lines. (Only a level's fill repeats, one a level; and the pool's
+/// leg of an entry or an exit, one a token.)
+pub fn continues(prev: &Leg, next: &Leg) -> bool {
+    let (a, b) = (&prev.entry, &next.entry);
+    let kind = family(&a.what);
+    let same = kind != 0 && kind == family(&b.what) && a.time == b.time && a.market == b.market && a.side == b.side && a.order == b.order;
+    // (The rest placed carries no deal.)
+    let deal = a.base.is_none() || b.base.is_none() || (a.base, a.quote) == (b.base, b.quote);
+    let again = next.step == prev.step
+        && match kind {
+            1 => next.step == 0,
+            4 | 5 => next.step == 1 && a.token != b.token,
+            _ => false,
+        };
+    same && deal && (next.step > prev.step || again)
+}
+
+/// The line of one action: its legs, oldest first.
+pub fn matched(legs: &[&Leg]) -> Entry {
+    let first = &legs[0].entry;
+    let kind = family(&first.what);
+    let traded = kind == 1 && legs.iter().any(|l| l.entry.what != what::PLACE);
+    // What the line is said by: a trade by its fill; anything else by its first leg.
+    let said = if traded { legs.iter().map(|l| &l.entry).find(|e| e.what == what::FILL).unwrap_or(first) } else { first };
+    // What the person got, of one token: a trade's fills; an entry's shares. Else the first leg.
+    let got: Vec<&Entry> = match kind {
+        1 if traded => legs.iter().map(|l| &l.entry).filter(|e| e.incoming).collect(),
+        4 => legs.iter().filter(|l| l.step == 2).map(|l| &l.entry).collect(),
+        _ => Vec::new(),
+    };
+    let (token, amount, incoming) = match got.first() {
+        Some(one) => (one.token, got.iter().filter(|e| e.token == one.token).map(|e| e.amount).sum(), true),
+        None => (first.token, first.amount, first.incoming),
+    };
+    let base = legs.iter().find_map(|l| l.entry.base);
+    let quote = legs.iter().find_map(|l| l.entry.quote);
+    Entry {
+        seq: first.seq,
+        time: first.time,
+        what: if traded { what::FILL.into() } else { first.what.clone() },
+        market: first.market,
+        side: first.side.clone(),
+        // One level's price, where the line is of one level: where the rest rests, what was claimed or cancelled.
+        price: legs.iter().map(|l| &l.entry).find(|e| [what::PLACE, what::CLAIM, what::CANCEL].contains(&e.what.as_str())).and_then(|e| e.price.clone()),
+        order: first.order,
+        token,
+        amount,
+        incoming,
+        base,
+        quote,
+        fee: legs.iter().find_map(|l| l.entry.fee),
+        // THE PERSON'S PRICE of a trade: the average, quote/base of the deal. Never a level's.
+        avg: match (traded, base, quote) {
+            (true, Some(base), Some(quote)) if base != 0 => Some(Ratio { quote, base }),
+            _ => None,
+        },
+        legs: legs.len() as u32,
+        memo: said.memo.clone(),
+        is_final: legs.iter().all(|l| l.entry.is_final),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reader {
-    pub rows: BTreeMap<u64, Entry>,
+    pub rows: BTreeMap<u64, Leg>,
     pub saved: Saved,
     /// Something says newer records may exist (the app opened; an event of
     /// the person's own transaction): a walk from the newest is due.
@@ -72,15 +170,15 @@ pub struct Reader {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changed {
     /// Records that became final: written to the device.
-    pub keep: Vec<Entry>,
+    pub keep: Vec<Leg>,
     /// The reader's saved state changed.
     pub saved: bool,
 }
 
 impl Reader {
     /// From the device: the final records and the saved state.
-    pub fn restored(rows: Vec<Entry>, saved: Saved) -> Reader {
-        Reader { rows: rows.into_iter().map(|e| (e.seq, e)).collect(), saved, due: true, ..Reader::default() }
+    pub fn restored(rows: Vec<Leg>, saved: Saved) -> Reader {
+        Reader { rows: rows.into_iter().map(|l| (l.entry.seq, l)).collect(), saved, due: true, ..Reader::default() }
     }
 
     /// What to ask now, if anything; it is then under way.
@@ -126,7 +224,7 @@ impl Reader {
 
     /// The page asked for: its records (decoded, `is_final` not yet said),
     /// `up_to` (the last record walked: the next `before`), `more`.
-    pub fn page(&mut self, rows: Vec<Entry>, up_to: u64, more: bool, now: u32) -> Changed {
+    pub fn page(&mut self, rows: Vec<Leg>, up_to: u64, more: bool, now: u32) -> Changed {
         let Some(asked) = self.asked.take() else { return Changed::default() };
         let before = self.saved.clone();
         let hi = asked.before().unwrap_or(u64::MAX);
@@ -134,21 +232,22 @@ impl Reader {
         // What is held in the page's range and not final, and is not in the
         // page: it was of a fork that is gone.
         let lo = if more { up_to } else { 0 };
-        let given: Vec<u64> = rows.iter().map(|e| e.seq).collect();
-        self.rows.retain(|seq, e| e.is_final || *seq < lo || *seq >= hi || given.contains(seq));
+        let given: Vec<u64> = rows.iter().map(|l| l.entry.seq).collect();
+        self.rows.retain(|seq, l| l.entry.is_final || *seq < lo || *seq >= hi || given.contains(seq));
         let mut reached = false;
-        for mut e in rows {
+        for mut leg in rows {
+            let e = &mut leg.entry;
             reached |= e.seq <= self.saved.whole;
             let held = self.rows.get(&e.seq);
-            if held.is_some_and(|h| h.is_final) {
+            if held.is_some_and(|h| h.entry.is_final) {
                 continue;
             }
-            let again = held.is_some_and(|h| Entry { is_final: false, ..h.clone() } == e);
+            let again = held.is_some_and(|h| Entry { is_final: false, ..h.entry.clone() } == *e && h.step == leg.step);
             e.is_final = again || now.saturating_sub(e.time) > FINAL_AGE_S;
             if e.is_final {
-                keep.push(e.clone());
+                keep.push(leg.clone());
             }
-            self.rows.insert(e.seq, e);
+            self.rows.insert(leg.entry.seq, leg);
         }
         match asked {
             Ask::Newer(_) => {
@@ -182,7 +281,7 @@ impl Reader {
     /// The chain switched forks: only what is final stands, and the newest
     /// is walked again.
     pub fn reset(&mut self) {
-        self.rows.retain(|_, e| e.is_final);
+        self.rows.retain(|_, l| l.entry.is_final);
         self.asked = None;
         self.due = true;
     }
@@ -192,20 +291,37 @@ impl Reader {
         *self = Reader { due: true, ..Reader::default() };
     }
 
-    /// Newest first: at most `last` records before `before` that fit.
+    /// Newest first: at most `last` LINES before `before` (a line's seq)
+    /// that fit. A line is one action's legs; it is given when all of them
+    /// are held.
     pub fn select(&self, market: Option<u32>, what: Option<&[String]>, order: Option<u64>, last: usize, before: Option<u64>) -> Vec<Entry> {
+        let fits = |e: &Entry| market.is_none_or(|m| e.market == Some(m)) && what.is_none_or(|w| w.iter().any(|w| *w == e.what)) && order.is_none_or(|o| e.order == Some(o));
+        let mut out = Vec::new();
+        // The legs of the line being put together, newest first.
+        let mut line: Vec<&Leg> = Vec::new();
         // Above an unfinished walk's gap everything is shown; below it only once it is closed.
-        self.rows
-            .range(..before.unwrap_or(u64::MAX))
-            .rev()
-            .map(|(_, e)| e)
-            .filter(|e| e.seq >= self.saved.resume)
-            .filter(|e| market.is_none_or(|m| e.market == Some(m)))
-            .filter(|e| what.is_none_or(|w| w.iter().any(|w| *w == e.what)))
-            .filter(|e| order.is_none_or(|o| e.order == Some(o)))
-            .take(last)
-            .cloned()
-            .collect()
+        for leg in self.rows.range(..before.unwrap_or(u64::MAX)).rev().map(|(_, l)| l).take_while(|l| l.entry.seq >= self.saved.resume) {
+            if line.last().is_some_and(|newer| !continues(leg, newer)) {
+                let entry = matched(&line.drain(..).rev().collect::<Vec<_>>());
+                if fits(&entry) {
+                    out.push(entry);
+                    if out.len() == last {
+                        return out;
+                    }
+                }
+            }
+            line.push(leg);
+        }
+        // THE OLDEST LINE HELD. Legs of its action may be older than what is held (the next page; the
+        // gap of an unfinished walk): it is given when they are held, never as a part.
+        let cut = self.saved.resume != 0 || (self.saved.older && self.saved.bottom != 0);
+        if line.last().is_some_and(|oldest| !(cut && family(&oldest.entry.what) != 0)) {
+            let entry = matched(&line.drain(..).rev().collect::<Vec<_>>());
+            if fits(&entry) {
+                out.push(entry);
+            }
+        }
+        out
     }
 
     /// A view that selects `last` records before `before` reaches past

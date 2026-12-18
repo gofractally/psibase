@@ -248,9 +248,13 @@ shape! {
 }
 
 shape! {
-    /// One transfer between the person and the exchange, decoded. `what`:
+    /// One line of the person's history: the transfers between the person
+    /// and the exchange that ONE action made (a match), decoded. `what`:
     /// DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM, CANCEL, ENTER, EXIT
-    /// or OTHER. `final` false: shown, not yet kept on the device.
+    /// or OTHER. `seq`, `time`: of its first transfer. `avg`: the average
+    /// price of a trade, quote/base of the deal; null where the line is no
+    /// trade. `price`: one level's, a detail. `legs`: the transfers in the
+    /// line. `final` false: shown, not yet kept on the device.
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -265,6 +269,8 @@ shape! {
         pub base: Option<u64>,
         pub quote: Option<u64>,
         pub fee: Option<u64>,
+        pub avg: Option<Ratio>,
+        pub legs: u32,
         pub memo: String,
         #[graphql(name = "final")]
         pub is_final: bool,

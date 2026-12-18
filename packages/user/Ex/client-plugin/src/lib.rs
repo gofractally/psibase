@@ -67,6 +67,8 @@ table!(Device, persistent, String, |row| row.key.clone());
 pub struct HistoryRow {
     pub seq: u64,
     pub entry: api::live::Entry,
+    /// Its place among its action's transfers (`memo::decode`).
+    pub step: u8,
 }
 table!(HistoryRow, persistent, u64, |row| row.seq);
 
@@ -873,7 +875,7 @@ async fn history_ready() -> Result<()> {
     let w = world();
     let mut w = w.borrow_mut();
     if !w.history_ready {
-        w.history = history::Reader::restored(rows.into_iter().map(|r| r.entry).collect(), saved);
+        w.history = history::Reader::restored(rows.into_iter().map(|r| history::Leg { entry: r.entry, step: r.step }).collect(), saved);
         w.history_ready = true;
     }
     Ok(())
@@ -891,8 +893,8 @@ async fn history_page(user: &str, ask: history::Ask) -> Result<()> {
     };
     let rows = page.rows.iter().map(|t| memo::decode(t, user, api::SERVICE)).collect();
     let changed = w.borrow_mut().history.page(rows, page.up_to, page.more, now_s());
-    for entry in changed.keep {
-        Table::<HistoryRow>::new().put(&HistoryRow { seq: entry.seq, entry }).await?;
+    for leg in changed.keep {
+        Table::<HistoryRow>::new().put(&HistoryRow { seq: leg.entry.seq, entry: leg.entry, step: leg.step }).await?;
     }
     if changed.saved {
         let saved = w.borrow().history.saved.clone();

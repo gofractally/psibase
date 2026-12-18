@@ -118,6 +118,36 @@ describe("the page", () => {
             vi.useRealTimers();
         }
     });
+    it("the history says what the person paid: one line a trade, at the average of the match, never an order's own price nor the tape's", async () => {
+        const doc = await page("");
+        const { hooks } = await import("#hooks");
+        const { first } = await import("./lib/history");
+        const { prices } = await import("./view");
+        const { gridRatio } = await import("./lib/price");
+        // A buy order a little under the best offer: part of it trades, and the rest of it rests at its own price.
+        const market = (await first(hooks.market(1)))!;
+        const offer = gridRatio(market.best_ask!), limit = { quote: offer.quote * 9999n, base: offer.base * 10000n }; // prettier-ignore
+        await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 30_000_000n, limit, kind: "STANDARD", expires: null, auto: false })));
+        const [line] = await first(hooks.history(null, null, null, 1, null));
+        // ONE line of it: the trade, with the order that rests as its detail.
+        expect([line.what, line.order !== null, line.price !== null, line.legs > 1, line.avg]).toEqual(["FILL", true, true, true, { quote: line.quote, base: line.base }]);
+        // (somebody's trade after hers: the market's last price is no longer her own)
+        await act(async () => void (await hooks.take(1, "SELL", 20_000_000n, { quote: 1n, base: 1_000_000n }, 0n)));
+        await act(async () => [...doc.querySelectorAll("#atabs button")].find((b) => b.textContent?.startsWith("History"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+        const row = doc.querySelector(`#acct tr[data-seq="${line.seq}"]`)!;
+        const cell = row.querySelector("[data-price]")!;
+        const px = prices(market), after = (await first(hooks.market(1)))!; // prettier-ignore
+        // Her price: the average, by the one text function. (The order's own price and the tape's are other figures.)
+        const [average, own, reached] = [px.text(px.ratio(line.avg!)), px.grid(line.price!), px.text(px.ratio(after.last!))];
+        expect(new Set([average, own, reached]).size).toBe(3);
+        expect(cell.textContent).toBe(average);
+        expect(cell.getAttribute("title")).toBe(`Order price ${own}`);
+        expect(row.textContent).toContain("Bought");
+        // A line that is no trade has no price of the person's: an order placed says its own price as a detail only.
+        const placed = (await first(hooks.history(null, ["PLACE"], null, 1, null)))[0];
+        const other = doc.querySelector(`#acct tr[data-seq="${placed.seq}"] [data-price]`)!;
+        expect([placed.avg, other.textContent, other.getAttribute("title")?.startsWith("Order price ")]).toEqual([null, "—", true]);
+    });
     it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
         const doc = await page("stage2=on");
         expect(doc.querySelector("#exp-does")).toBeNull();

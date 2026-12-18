@@ -3,7 +3,9 @@
 Where `mocks/trade/build` (plugin.schema, live.md, service.schema, actions.md,
 tokens-contract.md) was ambiguous, or this tree's platform cannot do what
 plugin.schema assumes, the simplest thing was chosen. Each choice is here.
-Contract as of actions.md list (14).
+Contract as of actions.md list (16), parts (i) and (ii) (history) and (iii)
+(the tape is the index's ring); list (15) LIMIT (ii) (the permission in
+advance).
 
 ## 1. What differs from plugin.schema, and why
 
@@ -20,6 +22,7 @@ Contract as of actions.md list (14).
 | 9 | `PoolEntry.whole` | Derived (the amounts given were taken whole: nothing returned). |
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
 | 11 | `withdraw` when `ex` is frozen | The "transfer alone" path is not built: a withdrawal is the wallet's transfer plus `ex.report`, in one transaction. |
+| 12 | `Entry` (list 16) | One line an ACTION, with `avg` and `legs` as the list says; what was read where the list is short is in 4. |
 
 ## 2. How each part is kept live
 
@@ -71,7 +74,18 @@ view opening a query (next point).
   of an old generation never touches the level's new one (list 13).
 - A subscription that the host holds (the node has no place) is assumed not
   to time out (the harness answers `HELD`). The plugin asks the host for ONE
-  pause only: the wake-up of 3, which reads nothing.
+  pause at a time only: the wake-up of 3, which reads nothing.
+- ONE SUBSCRIPTION A SERVICE ON THE REAL HOSTS (read in their code, NOT
+  met by this plugin, and not played by the tests' hosts): both keep one
+  subscription per service on a socket, and a new one ends the old with
+  `host: replaced by a newer subscription`
+  (`Supervisor/ui/src/host/events.ts` `subscribe`, `rust/clpsi/src/events.rs`
+  `Command::Subscribe`). This plugin opens up to three on `ex+1` (the list,
+  the open market, the person). On a real host only the newest would stay
+  followed and the others would say "Not live". Before a walk on a node:
+  one subscription whose text is all the parts held, asked again whole when
+  a part is added or dropped (a reload of the parts kept), or the hosts
+  carry several. Neither was done.
 
 ## 3. Expiration and stops (client side)
 
@@ -180,13 +194,72 @@ confirmed by the owner 2026-12-18). What changed here on that day:
 
 ## 4. History
 
-Keyed by Tokens' `seq`. A page is final (kept on the device, never read
-again) when it was seen again unchanged or is older than 1 h by the device's
-clock; the live tail comes from the events of the person's own actions and
-of the subscription. The walk back resumes from `resume` after an
-interruption and loops on `more`, never on a page's length. The decoding of
-memo text and transfer data is ONE module (`memo.rs`: memo-format.md is a
-proposal).
+ONE LINE AN ACTION (plugin.schema change (16), parts (i) and (ii)). The
+person's own history is an `Entry` a MATCH: the transfers ONE action of
+theirs made, with the deal's `base`, `quote`, `fee`, the average `avg` and
+the count `legs`.
+
+- THE DEVICE KEEPS TRANSFERS, keyed by Tokens' `seq`, as before; a line is
+  made of them when a view asks (`history::select`). The kept row is
+  `{ seq, entry, step }`: `step` (where rule 9 puts the transfer in its
+  action) is new, and `entry` has the two new fields. No second shape is
+  read; the app was never installed, so no device holds the old one.
+- A transfer is final (kept, never read again) when it was seen again
+  unchanged or is older than 1 h by the device's clock
+  (`history::FINAL_AGE_S`); A LINE IS FINAL WHEN ALL ITS TRANSFERS ARE. The
+  walk back resumes from `resume` after an interruption and loops on `more`,
+  never on a page's length.
+- The decoding of memo text and transfer data is ONE module (`memo.rs`:
+  memo-format.md is a proposal); it also says each transfer's `step`.
+- GROUPING is one function (`history::continues`). Two of the person's
+  transfers NEXT TO EACH OTHER in `seq` are one action's when they are of
+  one family (a trade: fill, pay, place; a claim; a cancel; a pool entry; a
+  pool exit), of the same second, market, side and order, carry the same
+  deal (`b`, `q`) where both carry one, and the second comes LATER in rule
+  9's fixed order. A transfer the order puts first, or no later than the
+  one before it, STARTS A NEW LINE: two equal takes in one block are two
+  lines. What may repeat: a level's fill (one a level), and the pool's
+  transfer of an entry or an exit (one a token).
+  "Next to each other" is among the person's OWN transfers: those between
+  other accounts (the levels' deliveries of a pool entry) are not in their
+  list, so `seq + 1` is not asked for.
+- A LINE (`history::matched`): `seq` and `time` are its FIRST transfer's
+  (the lowest), so a page asked `before` a line never cuts one. `what` is
+  FILL when something traded: a placing that traded is the TRADE's line,
+  `order` the order that rests and `price` where it rests. `token`,
+  `amount`, `incoming` are what the person GOT (a trade: the sum that came
+  in of the token received; a pool entry: the shares); else the first
+  transfer's.
+- `avg` IS `quote / base` OF THE DEAL, exactly (the two integers), and only
+  for a TRADE of the person's (a take, a placing that traded) with `base`
+  not 0. READING TAKEN: the list says "null when base is 0 or the entry is
+  no deal"; a claim's and a pool entry's or exit's `b`, `q` are two amounts
+  of one action and not the two sides of a trade at a price, so `avg` is
+  null for them, as for a cancel, a placing that did not trade, a deposit
+  and a withdrawal. No interface changes with the other reading.
+- `price` IS A DETAIL: given only from a transfer that names ONE level
+  (the rest placed, a claim, a cancel), never a level a take went through.
+  The views show the average through their one text function (the page's
+  `px.text`, the terminal's `Px::text`); the page says an order's own price
+  as the cell's title. The tape and the market keep `px`.
+- NEVER A PART OF A LINE: the oldest line held is withheld while older
+  transfers may be its own (the walk back is unfinished below it, or an
+  interrupted walk left a gap). A line of one transfer is never withheld.
+- THE TEXT DID NOT DECIDE (a known hole): transfers carry no number of
+  their action. In a market with NO fee, a take wholly from the levels
+  followed at once, in the same second, by a take wholly from the pool,
+  with the same market, side, base and quote, reads as ONE action. With a
+  fee every take has its own fee transfer and rule 9's order tells them
+  apart. An action's number in the transfers' data would close it (a
+  change of rule 9: not made).
+- The live tail comes from the events of the person's own actions and of
+  the person's subscription. A history opened while the person's part is
+  not subscribed does not learn of another device's actions until the next
+  event or action of their own (as before list 16).
+- TESTED ON THE MOCK'S TOKEN LOG ONLY: this tree's token service has no
+  range read of transfers, so over a real chain `history` fails in the
+  service's words ("not built: ...") and no line was ever made of a real
+  chain's transfers.
 
 ## 5. The balance seam (stage 1), and its switch
 
@@ -194,7 +267,8 @@ Wired today: `seam_balance.rs` (`ex`'s event 5 `balanceChanged`, and
 `ex.report(token)` appended to a deposit and a withdrawal).
 
 Ready, not wired: `seam_held.rs`, the wallet plugin's live
-`heldBy(tokens)` (Tokens' branch claude/tokens-wallet-live). It gives the
+`heldBy(tokens)` (Tokens' branch claude/tokens-wallet-live, draft PR 2658).
+It gives the
 same internal thing, `Ev::BalanceChanged`, and `tests/seam.rs` holds both
 to the same balances block for block.
 
@@ -224,7 +298,20 @@ service packs them) and `MockTokens` (exactly tokens-contract.md's calls:
 the refusal for a party that did not turn its counterparty index on,
 precision <= 8; and the wallet plugin's `heldBy`, `userBalances`, `tokens`).
 `client-plugin/tests/common`: the played host (device tables, subscriptions,
-reads counted, the wallet's plugin with rules W1/W3/W6 only).
+reads counted, the wallet's plugin with rules W1/W3/W6 only: W1 and W6 as
+the contract says them; of W3 the refusal of a standing permission is not
+played). It plays the two real hosts' rule for a transaction as `Gate`
+(3, last point) and their longest sleep of a minute.
+
+HELD TO THE REAL SERVICES by the join (`tests/src/join`, on a tester
+chain; what it changed in the mock): the mock types a query's arguments as
+the real query service does (a u64 is a plain number; in quotes it is
+refused); an event's type carries the kind bits the node writes
+(`1 << 56`); `indexBlock` is the block of the last record indexed; another
+person's `me` is refused in the service's words; the tape is the index's
+ring (`TAPE_KEPT` = 194, held to `ex_index::tape::TAPE` by a test). Every
+query text of `wire.rs` and every event's bytes are equal on both along a
+seeded stream, but for `me.transfers` (4, last point).
 
 Not reproduced: signatures, authorisation and the transaction envelope;
 forks and reorganisations (a `reset` is played, a real fork is not);
@@ -237,23 +324,42 @@ structs and hands them to the model); the wallet's approval sheets; several
 devices of one person; `heldBy`'s liveness itself (a test asks the mock
 again after each block).
 
-## 8. Before this runs against the real service on a chain
+## 8. Before this runs on a node, in a browser or in clpsi
 
-1. `Live.followed` in the library, and the host's word on a held
-   subscription (2, last point).
-2. The real `ex+1` must answer the query texts of `wire.rs` (`public {
-   config indexBlock market markets book trades tradesAfter candles
-   poolPoints }`, `me(user) { orders opened spot transfers }`) with these
-   names; `me.transfers` over Tokens' pair chain needs `ex`'s counterparty
-   index turned on.
-3. How a page's JSON arguments carry a u64: `ui/src/hooks-live.ts` sends
+Settled by the join (`tests/src/join`, README.md): the real `ex+1` answers
+every text of `wire.rs` as the mock does, but `me.transfers`; the plugin's
+picture over the real chain's events equals a fresh read; every intent's
+bytes are accepted by the real service and do what the intent means; the
+service's `quote` equals the plugin's own (a sell's `atMost` was short by
+the fee in the service: changed there); the package installs and `ex+1`
+serves the page, the plugin and the terminal view from Files; a person
+trades through the terminal view's keys on a tester chain.
+
+Open, in the order they would be met:
+
+1. ONE SUBSCRIPTION A SERVICE on the real hosts (2, last point): with
+   three, only the newest stays followed. THE blocker for any walk on a
+   node.
+2. `me.transfers`: Tokens' range read (step 3, now
+   `transfersIn(party, token_id?, counterparty?, before, limit)`, without
+   `kind` and `tag_prefix`; `counterparty: Some(..)` is refused today and
+   `setCounterpartyIndex` is not built). Until then the history says the
+   service's refusal.
+3. `Live.followed` in the library, and the host's word on a held
+   subscription (2).
+4. The browser's host signs nothing a plugin starts by itself (3, last
+   point): the cancel at an order's time leaves in the page's own call; a
+   stop's take cannot leave without a press. The signing of a permission
+   in advance is open in the contract (LIMIT (ii)).
+5. A wake-up at a time: the hosts' longest sleep is a minute (3).
+6. How a page's JSON arguments carry a u64: `ui/src/hooks-live.ts` sends
    decimal text; the supervisor's argument check against the plugin's
-   published interface was not run here.
-4. The package wiring (`package.cmake`/service manifest entries for
-   `client-plugin.wasm`, `cli/cli.wasm` and the page) and a walk on a chain
-   with a passkey: none was done; everything here ran on the mocks.
-5. The wallet's `request_payment` was exercised against the mock wallet
-   only (APP-REQUESTS.md's shape).
-6. A question for the service: `quote.atMost` for a market order is the
-   plugin's own computation from the model's arithmetic; the service's
-   `quote` was not compared.
+   published interface was not run.
+7. The wallet's `request_payment` and `heldBy`: the wallet's plugin is
+   played everywhere (the transfer itself is the real token service's in
+   the join); its live `heldBy` is draft PR 2658 (5).
+8. Nothing ran in a browser, in clpsi, on a node, or with a key: the
+   tester signs nothing. The page's content policy is in the package and
+   was not checked by a browser. `cli-view/src/module.rs` and the plugin's
+   exports build to wasm and are served; the tests run the same code built
+   natively, not those two files.

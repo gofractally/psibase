@@ -55,10 +55,11 @@ type Query {
   """
   balances(tokens: [Int!]): [Balance!]
   """
-  The person's transfers with the exchange, decoded, newest first,
-  at most 100 a page; `before`: an entry's seq, for older ones.
-  `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM,
-  CANCEL, ENTER, EXIT, OTHER.
+  The person's history with the exchange, ONE LINE AN ACTION (a
+  match: the transfers one action made, with the deal's average
+  price), newest first, at most 100 a page; `before`: an entry's seq,
+  for older ones. `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL,
+  CLAIM, CANCEL, ENTER, EXIT, OTHER.
   """
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
@@ -287,9 +288,13 @@ type Balance {
 }
 
 """
-One transfer between the person and the exchange, decoded. `what`:
+One line of the person's history: the transfers between the person
+and the exchange that ONE action made (a match), decoded. `what`:
 DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM, CANCEL, ENTER, EXIT
-or OTHER. `final` false: shown, not yet kept on the device.
+or OTHER. `seq`, `time`: of its first transfer. `avg`: the average
+price of a trade, quote/base of the deal; null where the line is no
+trade. `price`: one level's, a detail. `legs`: the transfers in the
+line. `final` false: shown, not yet kept on the device.
 """
 type Entry {
   seq: UInt64!
@@ -305,6 +310,8 @@ type Entry {
   base: UInt64
   quote: UInt64
   fee: UInt64
+  avg: Ratio
+  legs: Int!
   memo: String!
   final: Boolean!
 }

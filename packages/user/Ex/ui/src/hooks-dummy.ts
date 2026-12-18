@@ -235,8 +235,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const worth = (m: M, shares: bigint): Pair => (m.T > 0n ? { base: ((m.X + m.FX) * shares) / m.T, quote: ((m.Y + m.FY) * shares) / m.T } : { base: 0n, quote: 0n });
 
     // ------------------------------------------------- history (entries)
+    /** ONE LINE AN ACTION (list 16). A trade's line carries the deal's average price; an order's own price is a detail of it. */
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
-        entries.unshift({ seq: nextSeq++, time: at ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, memo: what.toLowerCase(), ...row });
+        const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
+        entries.unshift({ seq: nextSeq++, time: at ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, avg, legs: 1, memo: what.toLowerCase(), ...row });
     }
     if (user && show !== "empty") {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
@@ -276,6 +278,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
+        // (the line of an order placed carries the price it rests at, as its detail)
+        for (const e of entries) if (e.what === "PLACE" && e.price === null) e.price = orders.find((o) => o.id === e.order)?.price ?? null;
     }
     if (show === "empty") { spot.clear(); margin.clear(); } // prettier-ignore
     if (stage2 && show === "position") { margin.clear(); margin.set(3, 50_000_000n); margin.set(2, 4_000_000n); borrowed.set(2, 208_330_000n); } // prettier-ignore
@@ -598,12 +602,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const { q, t, g } = plan(order, atLeast);
         if (q.refused) return q.refused;
         const m = M_(order.market), buy = order.side === "BUY"; // prettier-ignore
-        if (t && t.base > 0n) {
+        const traded = !!t && t.base > 0n;
+        if (t && traded) {
             pays(order.mode, buy ? m.quote : m.base, (buy ? q.quote : q.base) + q.fee);
             gets(order.mode, buy ? m.base : m.quote, buy ? q.base : q.quote);
             applyTake(m, order.side, t);
-            log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee });
         }
+        let rest: Ord | null = null;
         if (q.rests > 0n && g) {
             const offered = buy ? quoteCeil(q.rests, g) : q.rests;
             pays(order.mode, buy ? m.quote : m.base, offered);
@@ -611,8 +616,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             orders.push(o);
             addToLevel(m.id, order.side, g, offered, order.kind === "LEND");
             edges(m);
-            log("PLACE", { market: m.id, side: order.side, price: g, order: o.id, token: buy ? m.quote : m.base, amount: offered, incoming: false, base: buy ? null : offered, quote: buy ? offered : null });
+            rest = o;
+            if (!traded) log("PLACE", { market: m.id, side: order.side, price: g, order: o.id, token: buy ? m.quote : m.base, amount: offered, incoming: false, base: buy ? null : offered, quote: buy ? offered : null });
         }
+        // The trade and the rest placed are ONE action: one line, at the deal's average; where the rest rests is its detail.
+        if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null, price: rest ? g : null, legs: q.levels + 2 + (rest ? 1 : 0) });
     }
     function collect(o: Ord) {
         if (o.claimable <= 0n) return;

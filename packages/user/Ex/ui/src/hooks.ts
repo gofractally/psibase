@@ -155,7 +155,11 @@ export type Stop = {
  */
 export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity };
 
-/** One movement between the person and the exchange, decoded. */
+/**
+ * One line of the person's history: what ONE action moved between the person and the exchange (a match), decoded.
+ * `avg`: THE PERSON'S PRICE of a trade, the average of the match (quote/base of the deal); null where the line is no
+ * trade. `price`: one level's (where an order rests), a detail and never the line's price. `legs`: the transfers in the line.
+ */
 export type Entry = {
     seq: Seq;
     time: Time;
@@ -170,6 +174,8 @@ export type Entry = {
     base: Quantity | null;
     quote: Quantity | null;
     fee: Quantity | null;
+    avg: Ratio | null;
+    legs: number;
     memo: string;
     /** False while it is not final: shown, not yet kept. */
     final: boolean;

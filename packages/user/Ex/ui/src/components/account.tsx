@@ -369,18 +369,21 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
                         const m = e.market !== null ? page.markets.find((x) => x.id === e.market) : undefined;
                         const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
                         const own = t ? `${amount(e.amount, t.precision, 6)} ${tokenLabel(t, page.markets)}` : String(e.amount);
-                        let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
+                        let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = "", detail: string | undefined; // prettier-ignore
                         if (m) {
                             const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
                             if (e.what === "FILL" && e.base && e.quote) {
                                 const sell = e.side === "SELL";
                                 [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
                                 amt = `${px.base(e.base, 6)} ${b}`;
-                                price = px.text(px.ratio({ base: e.base, quote: e.quote }));
                                 if (e.fee) fee = sell ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`;
                             } else if (e.what === "ENTER" || e.what === "EXIT") {
                                 amt = [e.base ? `${px.base(e.base, 6)} ${b}` : "", e.quote ? `${px.quote(e.quote, 2)} ${q}` : ""].filter(Boolean).join(" + ") || own;
-                            } else if (e.price) price = px.grid(e.price);
+                            }
+                            // THE PERSON'S PRICE is the average of the match, by the one text function. An order's own
+                            // price is a detail of the line, never its price; the tape's price is not the person's.
+                            if (e.avg) price = px.text(px.ratio(e.avg));
+                            if (e.price) detail = `Order price ${px.grid(e.price)}`;
                         }
                         return (
                             <tr key={String(e.seq)} data-seq={String(e.seq)} data-final={String(e.final)}>
@@ -388,7 +391,7 @@ function History({ tail, seen, back, setBack, pages }: { tail: Entry[]; seen: Ma
                                 <td style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span></td>
                                 <td className="hide-n wrap">{m ? pairName(m, page.markets) : "—"}</td>
                                 <td className="wrap">{amt}</td>
-                                <td className="hide-n">{price}</td>
+                                <td className="hide-n" data-price title={detail}>{price}</td>
                                 <td className="hide-n dim">{fee}</td>
                             </tr>
                         ); // prettier-ignore

@@ -502,10 +502,11 @@ impl Root {
         Ok(rows)
     }
 
-    /// The person's transfers with the exchange, decoded, newest first,
-    /// at most 100 a page; `before`: an entry's seq, for older ones.
-    /// `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM,
-    /// CANCEL, ENTER, EXIT, OTHER.
+    /// The person's history with the exchange, ONE LINE AN ACTION (a
+    /// match: the transfers one action made, with the deal's average
+    /// price), newest first, at most 100 a page; `before`: an entry's seq,
+    /// for older ones. `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL,
+    /// CLAIM, CANCEL, ENTER, EXIT, OTHER.
     fn history(&self, market: Option<u32>, what: Option<Vec<String>>, order: Option<u64>, last: Option<u32>, before: Option<u64>) -> Result<Vec<Entry>, String> {
         self.signed_in()?;
         let last = last.unwrap_or(100).min(100) as usize;
