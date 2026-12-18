@@ -12,6 +12,39 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// The account a consensus script means by one of its producer letters.
+///
+/// The scripts name their producers `a`..`g` and take the letters to be in
+/// the order of the producers' account NUMBERS: a producer set is kept in
+/// that order, and the leader of BFT view `v` is the producer at place
+/// `v % n` of it ("view 2 is c's", "view 5 is b's"). The numbers of the
+/// one-letter names are not in the order of the letters (the coding of
+/// long names gives e < a < d < c < g < b < f), so a letter is a ROLE:
+/// the role at place `i` of `a`..`g` is the account whose number is the
+/// `i`-th smallest of those seven names. Today that is
+///
+/// | script letter | a | b | c | d | e | f | g |
+/// |---------------|---|---|---|---|---|---|---|
+/// | account named | e | a | d | c | g | b | f |
+///
+/// The table is not written down as data: it is sorted from the numbers,
+/// so it follows the coder. Every subset of the letters ascends by number
+/// in the order of the letters, which is all a script relies on. Any other
+/// name (`x`, `verify-sig`) is the account of that name.
+/// `consensus_sim/harness.rs` does the same for its `SingleNode` scripts.
+pub fn script_account(name: &str) -> psibase::AccountNumber {
+    static ROLES: std::sync::OnceLock<[psibase::AccountNumber; 7]> = std::sync::OnceLock::new();
+    if let [role @ b'a'..=b'g'] = name.as_bytes() {
+        let roles = ROLES.get_or_init(|| {
+            let mut ids = ["a", "b", "c", "d", "e", "f", "g"].map(|n| n.parse().unwrap());
+            ids.sort_unstable();
+            ids
+        });
+        return roles[usize::from(*role - b'a')];
+    }
+    name.parse().unwrap()
+}
+
 thread_local! {
     static LOG: RefCell<Vec<(log::Level, String, String)>> = const { RefCell::new(Vec::new()) };
 }
