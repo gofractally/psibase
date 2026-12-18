@@ -4,7 +4,7 @@ import { dayOf } from "@/lib/words";
 import { Button } from "@shared/shadcn/ui/button";
 import { DialogHeader, DialogTitle } from "@shared/shadcn/ui/dialog";
 
-/** The apps that may ask which account a name stands for (`permissions`). */
+/** The apps that may ask which account a name stands for (the watch of `permissions`). */
 export const Apps = ({
     apps,
     onTakeBack,

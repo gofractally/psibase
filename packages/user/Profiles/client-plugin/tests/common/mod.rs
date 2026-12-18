@@ -42,8 +42,15 @@ pub struct Host {
     /// Transactions are not answered until `applied` or `refused`.
     pub hold_transactions: bool,
     held: Vec<u64>,
-    /// The events the plugin told its views, by name.
+    /// What the plugin told its views (an event of the plugin's), by name:
+    /// it has none, and nothing is ever here.
     pub events: Vec<String>,
+    /// The tables the plugin had the host read whole, in order.
+    pub ranges: Vec<String>,
+    /// The host does not answer a write of the plugin's tables until
+    /// `release_writes`.
+    pub hold_writes: bool,
+    pub held_writes: Vec<Envelope>,
     /// What the user chooses in the host's chooser the next time it is
     /// shown: (name, bytes) of each file; none: nothing is chosen.
     pub chosen: Vec<(String, Vec<u8>)>,
@@ -169,6 +176,10 @@ impl Host {
                 if envelope.to != HOST || envelope.request == 0 {
                     continue;
                 }
+                if self.hold_writes && envelope.method == "table_apply" {
+                    self.held_writes.push(envelope);
+                    continue;
+                }
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
@@ -176,6 +187,7 @@ impl Host {
                     }
                     "table_range" => {
                         let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                        self.ranges.push(a.table.clone());
                         psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
                     }
                     "table_apply" => {
@@ -284,6 +296,21 @@ impl Host {
                 block: self.stamp(),
             });
             broker::reply(plugin, request, OK, body);
+        }
+        self.serve();
+    }
+
+    /// The host answers the writes it held (`hold_writes`), in order.
+    pub fn release_writes(&mut self) {
+        self.hold_writes = false;
+        for envelope in std::mem::take(&mut self.held_writes) {
+            let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+            broker::reply(
+                plugin,
+                envelope.request,
+                OK,
+                psio::to_pssz(&self.store.apply(&a.writes)),
+            );
         }
         self.serve();
     }
@@ -458,10 +485,10 @@ impl Host {
         self.node.block += 1;
     }
 
-    /// How often the views were told `event` since last asked.
-    pub fn told(&mut self, event: &str) -> usize {
-        let count = self.events.iter().filter(|e| *e == event).count();
-        self.events.retain(|e| e != event);
+    /// How often the plugin had the host read `table` whole since last asked.
+    pub fn ranged(&mut self, table: &str) -> usize {
+        let count = self.ranges.iter().filter(|t| *t == table).count();
+        self.ranges.retain(|t| t != table);
         count
     }
 }
