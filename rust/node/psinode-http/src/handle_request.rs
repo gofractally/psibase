@@ -1942,17 +1942,20 @@ fn locked_redirect(req: &Request, secure: bool, hosts: &[String]) -> Option<Stri
 /// TLS (`X-Forwarded-Proto: https`, or `proto=https` in `Forwarded`). Only
 /// asked of a peer on the socket: nobody else is believed.
 fn proxy_says_https(req: &Request) -> bool {
+    // (A header that is there is the one that is read, whatever its
+    // bytes; only these six characters are white space: as the C++ node's
+    // `proxySaysHttps`.)
     let text = |name: &str| {
         req.headers
             .get(name)
-            .and_then(|v| std::str::from_utf8(v).ok())
-            .map(str::to_ascii_lowercase)
+            .map(|v| String::from_utf8_lossy(v).to_ascii_lowercase())
     };
+    let space = |c: char| " \t\r\n\x0b\x0c".contains(c);
     match text("x-forwarded-proto") {
-        Some(proto) => proto.trim() == "https",
+        Some(proto) => proto.trim_matches(space) == "https",
         None => text("forwarded").is_some_and(|f| {
             f.split([';', ','])
-                .any(|part| part.trim().trim_matches('"') == "proto=https")
+                .any(|part| part.trim_matches(space).trim_matches('"') == "proto=https")
         }),
     }
 }
@@ -2273,6 +2276,19 @@ mod sibling_tests {
         assert!(!says("Forwarded: for=192.0.2.1;proto=http"));
         assert!(!says("Forwarded: for=\"proto=https.example\""));
         assert!(!says("X-Forwarded-For: 192.0.2.1"));
+        // X-Forwarded-Proto, where it is there, is the one that is read
+        assert!(!says("X-Forwarded-Proto: http\r\nForwarded: proto=https"));
+        assert!(!says("X-Forwarded-Proto: \u{a0}\r\nForwarded: proto=https"));
+        // Only the six ASCII characters are white space
+        assert!(!says("X-Forwarded-Proto: https\u{a0}"));
+        assert!(!says("Forwarded: for=192.0.2.1;\u{2003}proto=https"));
+        assert!(says("Forwarded: for=192.0.2.1; \"proto=https\" ,x"));
+        // A header that is not text is still the one that is read
+        let raw = b"GET / HTTP/1.1\r\nHost: net.example\r\nX-Forwarded-Proto: \xff\r\nForwarded: proto=https\r\n\r\n";
+        match parse(raw, 1024).expect("parses") {
+            Parsed::Request(r, _) => assert!(!proxy_says_https(&r)),
+            Parsed::NeedMore => panic!("need more"),
+        }
         // An app's host, another network, a script, a query, a post
         assert_eq!(
             ask(&format!(
