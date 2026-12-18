@@ -193,7 +193,7 @@ export const TokenList = ({
                     >
                         <TokenIcon
                             tokenId={row.token.id}
-                            iconHash={row.token.iconHash}
+                            icon={row.token.icon}
                             className="size-10 text-[15px]"
                         />
                         <div className="min-w-0 flex-1">

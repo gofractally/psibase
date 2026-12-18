@@ -344,7 +344,7 @@ std::vector<std::string> DefaultTestChain::defaultPackages()
    return {"Accounts", "AuthAny",     "AuthDelegate", "AuthNone",   "AuthSig", "CommonApi",
            "CpuLimit", "Credentials", "Events",       "Explorer",   "Invite",
            "Nft",      "Packages",    "Producers",    "HttpServer", "Sites",
-           "SetCode",  "StagedTx",    "Symbol",       "Tokens",    "Transact"};
+           "SetCode",  "StagedTx",    "Tokens",       "Transact"};
 }
 
 // A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as

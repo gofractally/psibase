@@ -64,14 +64,14 @@ describe("a quiet network", () => {
     it("says each resource's price now and what the disk is allocated to", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        expect(said("tile-cpu")).toBe("CPU8.10PSI / ms▲ 85% in 90 d");
-        expect(said("tile-net")).toBe("Network0.90PSI / kB▼ 5% in 90 d");
-        expect(said("tile-spot")).toBe("Disk, spot16.8200PSI / MB▲ 30% in 90 d");
-        expect(said("tile-surge")).toBe("Disk surge0.0000PSI / MBnone in 90 d");
+        expect(said("tile-cpu")).toBe("CPU8.10psi / ms▲ 85% in 90 d");
+        expect(said("tile-net")).toBe("Network0.90psi / kB▼ 5% in 90 d");
+        expect(said("tile-spot")).toBe("Disk, spot16.8200psi / MB▲ 30% in 90 d");
+        expect(said("tile-surge")).toBe("Disk surge0.0000psi / MBnone in 90 d");
         expect(said("tile-allocated")).toBe("Disk allocated60%of 19.0 GB8.8 GB in use, 1.5 GB reserved, 1.1 GB system");
-        expect(said("tile-index")).toBe("Disk index16.4400PSI / MB1 day average of spot");
+        expect(said("tile-index")).toBe("Disk index16.4400psi / MB1 day average of spot");
         expect(said("whoami")).toBe("alice");
-        expect(said("fuel-balance")).toBe("4812.4000PSI");
+        expect(said("fuel-balance")).toBe("4812.4000psi");
         // The page asked for the default range, 90 days, once.
         expect(plugin.made("bars")).toEqual([{ days: 90 }]);
     });
@@ -119,8 +119,8 @@ describe("a quiet network", () => {
         plugin.barsKept = 0;
         await show(plugin);
         expect(said("spot-empty")).toBe("No figures yet for this range.");
-        expect(said("tile-spot")).toBe("Disk, spot16.8200PSI / MBfrom the curve");
-        expect(said("tile-cpu")).toBe("CPU8.10PSI / ms42.0000% in use");
+        expect(said("tile-spot")).toBe("Disk, spot16.8200psi / MBfrom the curve");
+        expect(said("tile-cpu")).toBe("CPU8.10psi / ms42.0000% in use");
     });
 });
 
@@ -129,15 +129,15 @@ describe("a surge in progress", () => {
         const plugin = new FakePlugin("alice").holds().surging();
         plugin.ownSurgePpm = 50_000;
         await show(plugin);
-        expect(said("tile-surge")).toBe("Disk surge2.1025PSI / MB12.5% on top of the curve's price");
+        expect(said("tile-surge")).toBe("Disk surge2.1025psi / MB12.5% on top of the curve's price");
         expect(said("tile-spot")).toContain("16.8200");
         expect(said("surge-figures")).toBe("4 Dec start 0.6308 high 3.15 low 0.00 end 2.10");
         // 64 MB at 16.82: the curve's price, then each surge by itself.
         await type(find<HTMLInputElement>("amount"), "64");
-        expect(said("quote-curve")).toBe("1,076.4800 PSI");
-        expect(said("quote-network-surge")).toBe("134.5600 PSI");
-        expect(said("quote-account-surge")).toBe("53.8240 PSI");
-        expect(said("quote-total")).toBe("1,264.8640 PSI");
+        expect(said("quote-curve")).toBe("1,076.4800 psi");
+        expect(said("quote-network-surge")).toBe("134.5600 psi");
+        expect(said("quote-account-surge")).toBe("53.8240 psi");
+        expect(said("quote-total")).toBe("1,264.8640 psi");
         expect(num(said("quote-curve")) + num(said("quote-network-surge")) + num(said("quote-account-surge"))).toBeCloseTo(num(said("quote-total")), 4);
         expect(said("reserve-note")).toContain("The surge fee is not returned.");
         expect(said("own-surge")).toContain("Your own surge is 5% of the curve's price");
@@ -147,7 +147,7 @@ describe("a surge in progress", () => {
         const plugin = new FakePlugin("alice");
         plugin.pastSurgePpm = 125_000;
         await show(plugin);
-        expect(said("tile-surge")).toBe("Disk surge0.0000PSI / MBnone now; highest 3.15 in 90 d");
+        expect(said("tile-surge")).toBe("Disk surge0.0000psi / MBnone now; highest 3.15 in 90 d");
     });
 });
 
@@ -156,14 +156,14 @@ describe("an account with a reservation", () => {
         await show(new FakePlugin("alice").holds());
         const reserved = said("position-reserved");
         // 109.8 MB that cost 919.0260: nine tenths of it, not 109.8 x 16.82 = 1,846.84.
-        expect(said("position-value")).toBe("827.1234 PSI");
+        expect(said("position-value")).toBe("827.1234 psi");
         expect(reserved).toContain("109.8 MB");
-        expect(reserved).toContain("8.3700 PSI / MB");
+        expect(reserved).toContain("8.3700 psi / MB");
         expect(reserved).toContain("A rise in the price adds nothing.");
         expect(reserved).not.toContain("1,846");
         expect(said("position-in-use")).toContain("277.9 MB");
-        expect(said("position-in-use")).toContain("8.5600 PSI / MB");
-        expect(said("position-in-use")).toContain("It cost you 2,378.8240 PSI. If freed: returns to your reserved disk at what it cost you. No tokens are paid.");
+        expect(said("position-in-use")).toContain("8.5600 psi / MB");
+        expect(said("position-in-use")).toContain("It cost you 2,378.8240 psi. If freed: returns to your reserved disk at what it cost you. No tokens are paid.");
         expect(said("own-surge")).toContain("You pay no surge of your own now");
     });
 
@@ -175,9 +175,9 @@ describe("an account with a reservation", () => {
         expect(list[2]).toContain("—");
         expect(list[2]).toContain("returned to your reserved disk at what it cost you");
         expect(list[1]).toContain("-100.0 MB");
-        expect(list[1]).toContain("+753.2200 PSI");
-        expect(list[3]).toContain("-2,191.9900 PSI");
-        expect(list[3]).toContain("from the curve; curve 2,191.9900 PSI + surge 0.0000 PSI");
+        expect(list[1]).toContain("+753.2200 psi");
+        expect(list[3]).toContain("-2,191.9900 psi");
+        expect(list[3]).toContain("from the curve; curve 2,191.9900 psi + surge 0.0000 psi");
         expect(find("show-older")).toBeNull();
     });
 
@@ -200,12 +200,12 @@ describe("an account with a reservation", () => {
         expect(plugin.made("quote").at(-1)).toEqual({ bytes: 1_000_000 });
         await type(find<HTMLInputElement>("amount"), "10");
         expect(plugin.made("quote").at(-1)).toEqual({ bytes: 10_000_000 });
-        expect(said("quote-curve")).toBe("168.2000 PSI");
-        expect(said("quote-network-surge")).toBe("0.0000 PSI");
-        expect(said("quote-total")).toBe("168.2000 PSI");
+        expect(said("quote-curve")).toBe("168.2000 psi");
+        expect(said("quote-network-surge")).toBe("0.0000 psi");
+        expect(said("quote-total")).toBe("168.2000 psi");
         expect(said("estimate")).toMatch(/^An estimate/);
-        expect(said("reserve-note")).toMatch(/^Giving these 10.0 MB back straight away would pay about [\d,.]+ PSI: your average cost less 10%\. The surge fee is not returned\.$/);
-        expect(said("fuel-note")).toBe("Paid from your fuel (4812.4000 PSI).");
+        expect(said("reserve-note")).toMatch(/^Giving these 10.0 MB back straight away would pay about [\d,.]+ psi: your average cost less 10%\. The surge fee is not returned\.$/);
+        expect(said("fuel-note")).toBe("Paid from your fuel (4812.4000 psi).");
         expect(said("send")).toBe("Reserve 10.0 MB");
         const holdings = plugin.made("holding").length;
         await press(find("send"));
@@ -216,8 +216,8 @@ describe("an account with a reservation", () => {
         expect(said("position-reserved")).toContain("119.8 MB");
         expect(rows()[0]).toContain("Reserve");
         expect(rows()[0]).toContain("+10.0 MB");
-        expect(rows()[0]).toContain("-168.2000 PSI");
-        expect(said("fuel-balance")).toBe("4644.2000PSI");
+        expect(rows()[0]).toContain("-168.2000 psi");
+        expect(said("fuel-balance")).toBe("4644.2000psi");
     });
 
     it("says when a reservation costs more than the fuel holds", async () => {
@@ -235,14 +235,14 @@ describe("an account with a reservation", () => {
         await type(find<HTMLInputElement>("amount"), "9.8");
         expect(said("held")).toBe("109.8 MB");
         // 9.8 of 109.8 MB whose basis is 919.0260: nine tenths to the account, a tenth kept.
-        expect(said("quote-paid")).toBe("73.8234 PSI");
-        expect(said("quote-fee")).toBe("8.2026 PSI");
+        expect(said("quote-paid")).toBe("73.8234 psi");
+        expect(said("quote-fee")).toBe("8.2026 psi");
         expect(said("give-back-note")).toContain("A rise in the price adds nothing.");
         await press(find("send"));
         expect(plugin.made("give_back")).toEqual([{ bytes: 9_800_000 }]);
         expect(said("reserve-done")).toMatch(/^Given back 9.8 MB\./);
         expect(said("position-reserved")).toContain("100.0 MB");
-        expect(rows()[0]).toContain("+73.8234 PSI");
+        expect(rows()[0]).toContain("+73.8234 psi");
         // More than is held cannot be sent.
         await type(find<HTMLInputElement>("amount"), "500");
         expect(said("give-back-note")).toContain("You hold 100.0 MB reserved: that is the most you can give back.");
@@ -288,7 +288,7 @@ describe("while the page is open", () => {
         expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
         await act(async () => plugin.block({ spot: 17.5, surgePpm: 100_000, pool: 950 * 1_000_000 }));
         expect(said("tile-spot")).toContain("17.5000");
-        expect(said("tile-surge")).toBe("Disk surge1.7500PSI / MB10% on top of the curve's price");
+        expect(said("tile-surge")).toBe("Disk surge1.7500psi / MB10% on top of the curve's price");
         expect(said("tile-allocated")).toContain("950.0 MB freed and waiting");
         expect(said("again")).toBe("block 1796001 · read again");
         // The open bar moved with it: its end, its high, and the allocation at its end.
@@ -324,7 +324,7 @@ describe("while the page is open", () => {
         await act(async () => plugin.stores(9_800_000));
         expect(said("position-reserved")).toContain("100.0 MB");
         expect(said("position-in-use")).toContain("287.7 MB");
-        expect(said("fuel-balance")).toBe("4812.3900PSI");
+        expect(said("fuel-balance")).toBe("4812.3900psi");
         expect(rows()[0]).toContain("Use");
         expect(rows()[0]).toContain("-9.8 MB");
         expect(rows()[0]).toContain("from your reservation");
@@ -356,13 +356,13 @@ describe("an account whose history the network does not keep", () => {
         const plugin = new FakePlugin("alice").holds().keepsNoHistory();
         await show(plugin);
         // The positions are the account's row: they need no history.
-        expect(said("position-value")).toBe("827.1234 PSI");
+        expect(said("position-value")).toBe("827.1234 psi");
         expect(said("own-now")).toContain("In use277.9 MB");
         expect(said("own-now")).toContain("Reserved109.8 MB");
         expect(said("own-now")).toContain("Your disk over time is drawn only for an account whose history the network keeps");
         expect(find("own-chart")).toBeNull();
         expect(said("history-off")).toContain("The network keeps no history of your disk");
-        expect(said("history-off")).toContain("Each kept record costs 0.0100 PSI, with the transaction it is of.");
+        expect(said("history-off")).toContain("Each kept record costs 0.0100 psi, with the transaction it is of.");
         expect(said("no-history")).toBe("Nothing since you opened this page.");
         expect(rows()).toEqual([]);
     });
@@ -390,7 +390,7 @@ describe("an account whose history the network does not keep", () => {
         expect(find("history-off")).toBeNull();
         expect(rows()).toHaveLength(4);
         expect(find("own-chart")).toBeTruthy();
-        expect(said("history")).toContain("The network keeps a record of each of your transactions. Each kept record costs 0.0100 PSI");
+        expect(said("history")).toContain("The network keeps a record of each of your transactions. Each kept record costs 0.0100 psi");
         await press(find("stop-history"));
         expect(plugin.made("keep_history").at(-1)).toEqual({ on: false });
         expect(said("history-off")).toContain("The network keeps no history of your disk");
@@ -430,7 +430,7 @@ describe("an account with no reservation", () => {
     it("shows nothing held, nothing to give back and an empty history", async () => {
         await show(new FakePlugin("bob"));
         expect(said("position-reserved")).toContain("0.0 MB");
-        expect(said("position-value")).toBe("0.0000 PSI");
+        expect(said("position-value")).toBe("0.0000 psi");
         expect(said("own-empty")).toBe("You have used and reserved no disk in this range.");
         expect(said("no-history")).toMatch(/^Nothing yet\./);
         await press(find("mode-give-back"));
@@ -450,7 +450,7 @@ describe("nobody signed in", () => {
         // Nothing of an account was asked for.
         for (const method of ["holding", "history", "own_bars", "fuel", "reserve", "give_back", "keep_history"] as const) expect(plugin.made(method)).toEqual([]);
         // The market's price is still quoted, without an account's surge.
-        expect(said("quote-total")).toBe("16.8200 PSI");
+        expect(said("quote-total")).toBe("16.8200 psi");
         expect(said("quote-account-surge")).toBe("sign in to see");
         expect(find("send")).toBeNull();
         await press(find("reserve-sign-in"));
@@ -494,7 +494,7 @@ describe("what is not built yet", () => {
         expect(said("disk-spot")).toContain("This could not be read: the resource service did not answer `candles`");
         expect(said("history")).toContain("This could not be read: the resource service: refused the query");
         expect(said("tile-spot")).toContain("16.8200");
-        expect(said("position-value")).toBe("827.1234 PSI");
+        expect(said("position-value")).toBe("827.1234 psi");
     });
 });
 
@@ -509,7 +509,7 @@ describe("inside the dock", () => {
         const main = document.querySelector("main")!;
         expect(main.contains(find("controls"))).toBe(true);
         expect(main.contains(find("fuel-balance"))).toBe(true);
-        expect(said("fuel-balance")).toBe("4812.4000PSI");
+        expect(said("fuel-balance")).toBe("4812.4000psi");
         await press(find("range-7"));
         expect(plugin.made("bars").at(-1)).toEqual({ days: 7 });
         expect(said("again")).toMatch(/^block \d+ · read again$/);
@@ -538,12 +538,12 @@ describe("get resources", () => {
     it("says the fuel, what a full one holds, and the prices it is spent at: the plugin's figures", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        expect(said("fuel-balance")).toBe("4812.4000PSI");
-        expect(said("fuel-of")).toBe("96% of 5000.0000 PSI, what your fuel is topped up to.");
+        expect(said("fuel-balance")).toBe("4812.4000psi");
+        expect(said("fuel-of")).toBe("96% of 5000.0000 psi, what your fuel is topped up to.");
         expect(find("fuel-meter")?.getAttribute("aria-valuenow")).toBe("96");
-        expect(said("fuel-what")).toContain("8.10 PSI / ms of CPU time, 0.90 PSI / kB of network use, and 16.8200 PSI / MB for disk");
+        expect(said("fuel-what")).toContain("8.10 psi / ms of CPU time, 0.90 psi / kB of network use, and 16.8200 psi / MB for disk");
         // What a fill moves at most is what is missing to the capacity: the one subtraction.
-        expect(said("fill-cost")).toBe("Filling moves 187.6000 PSI from your balance into your fuel: what is missing to 5000.0000 PSI. If your balance holds less, all of it is moved.");
+        expect(said("fill-cost")).toBe("Filling moves 187.6000 psi from your balance into your fuel: what is missing to 5000.0000 psi. If your balance holds less, all of it is moved.");
         // What the plugin does not report is said in words, with no figure.
         expect(said("fill-unknown")).toContain("This page is not told your balance");
         expect(said("fill-unknown")).not.toMatch(/\d/);
@@ -555,7 +555,7 @@ describe("get resources", () => {
         const plugin = new FakePlugin("alice");
         Object.assign(plugin, { fuel: 13.75, initial: 13.75, fuelWaiting: 13.75 });
         await show(plugin);
-        expect(said("fuel-of")).toBe("100% of 13.7500 PSI, what your fuel is topped up to. 0.0000 PSI is credit with the network; 13.7500 PSI is bought and waits to be taken into it.");
+        expect(said("fuel-of")).toBe("100% of 13.7500 psi, what your fuel is topped up to. 0.0000 psi is credit with the network; 13.7500 psi is bought and waits to be taken into it.");
         expect(said("fill-cost")).toBe("Your fuel is full: there is nothing to fill, and filling costs nothing.");
     });
 
@@ -567,7 +567,7 @@ describe("get resources", () => {
         expect(plugin.made("fill")).toEqual([{}]);
         expect(said("fill-done")).toBe("Your fuel was filled from your balance. Transaction f111f111f111…");
         expect(plugin.made("fuel").length).toBeGreaterThan(read);
-        expect(said("fuel-balance")).toBe("5000.0000PSI");
+        expect(said("fuel-balance")).toBe("5000.0000psi");
         expect(said("fill-cost")).toContain("Your fuel is full");
     });
 
@@ -577,7 +577,7 @@ describe("get resources", () => {
         await show(plugin);
         await press(find("fill"));
         expect(said("fill-done")).toBe("Your fuel was filled from your balance.");
-        expect(said("fuel-balance")).toBe("5000.0000PSI");
+        expect(said("fuel-balance")).toBe("5000.0000psi");
     });
 
     it("marks the section on arrival", async () => {
@@ -604,12 +604,12 @@ describe("get resources", () => {
         const plugin = new FakePlugin("alice");
         Object.assign(plugin, { fuel: 10, initial: 13.75, wallet: 0 });
         await show(plugin);
-        expect(said("fill")).toBe("Fill to 13.7500 PSI");
+        expect(said("fill")).toBe("Fill to 13.7500 psi");
         await press(find("fill"));
         expect(said("fill-done")).toBe(
-            "Nothing was added. Your fuel is 3.7500 PSI short of full, and nothing was moved into it: that is the answer when your balance of PSI has nothing to buy fuel with.",
+            "Nothing was added. Your fuel is 3.7500 psi short of full, and nothing was moved into it: that is the answer when your balance of psi has nothing to buy fuel with.",
         );
-        expect(said("fuel-balance")).toBe("10.0000PSI");
+        expect(said("fuel-balance")).toBe("10.0000psi");
     });
 
     it("shows the plugin's own sentence when a fill is refused", async () => {
@@ -626,9 +626,9 @@ describe("get resources", () => {
         Object.assign(invited, { fuel: 100, initial: 100 });
         await show(invited);
         expect(find("auto-state")?.getAttribute("data-on")).toBe("true");
-        expect(said("auto-state")).toBe("On. Before a transaction of yours is signed, if your fuel is below 20.0000 PSI, it is filled to 100.0000 PSI from your balance, in the same transaction.");
+        expect(said("auto-state")).toBe("On. Before a transaction of yours is signed, if your fuel is below 20.0000 psi, it is filled to 100.0000 psi from your balance, in the same transaction.");
         expect(said("below-percent")).toBe("20%");
-        expect(said("below-amount")).toBe("20% of 100.0000 PSI is 20.0000 PSI.");
+        expect(said("below-amount")).toBe("20% of 100.0000 psi is 20.0000 psi.");
         expect(find<HTMLInputElement>("level")?.value).toBe("100.0000");
         expect(said("level-says")).toBe("Your initial amount: the fuel this account was created with. Your fuel is at that level now: a fill would move nothing.");
         expect(find("level-initial")).toBeNull();
@@ -640,9 +640,9 @@ describe("get resources", () => {
         Object.assign(signedUp, { fuel: 10, initial: 13.75 });
         await show(signedUp);
         expect(find<HTMLInputElement>("level")?.value).toBe("13.7500");
-        expect(said("below-amount")).toBe("20% of 13.7500 PSI is 2.7500 PSI.");
+        expect(said("below-amount")).toBe("20% of 13.7500 psi is 2.7500 psi.");
         expect(said("level-says")).toBe(
-            "Your initial amount: the fuel this account was created with. A fill to that level now would move 3.7500 PSI: the level less your fuel. A fill only takes what your balance has.",
+            "Your initial amount: the fuel this account was created with. A fill to that level now would move 3.7500 psi: the level less your fuel. A fill only takes what your balance has.",
         );
     });
 
@@ -650,7 +650,7 @@ describe("get resources", () => {
         const plugin = new FakePlugin("alice");
         plugin.kept = { on: true, threshold_percent: 35, top_up: "", at: 5 };
         await show(plugin);
-        expect(said("auto-state")).toContain("On. Before a transaction of yours is signed, if your fuel is below 1750.0000 PSI, it is filled to 5000.0000 PSI");
+        expect(said("auto-state")).toContain("On. Before a transaction of yours is signed, if your fuel is below 1750.0000 psi, it is filled to 5000.0000 psi");
         await press(find("auto-fill"));
         expect(plugin.made("set_auto_fill").map(({ at: _at, ...rest }) => rest)).toEqual([{ on: false, threshold_percent: 35, top_up: "" }]);
         expect(said("auto-done")).toBe("Auto-fill is off. Kept on this device.");
@@ -671,7 +671,7 @@ describe("get resources", () => {
         await show(plugin);
         await press(find("below-more"));
         expect(said("below-percent")).toBe("25%");
-        expect(said("below-amount")).toBe("25% of 5000.0000 PSI is 1250.0000 PSI.");
+        expect(said("below-amount")).toBe("25% of 5000.0000 psi is 1250.0000 psi.");
         expect(plugin.kept).toMatchObject({ on: true, threshold_percent: 25, top_up: "" });
         await press(find("below-less"));
         await press(find("below-less"));
@@ -687,19 +687,19 @@ describe("get resources", () => {
         await type(find<HTMLInputElement>("level"), "40.5");
         await press(find("level-keep"));
         expect(plugin.kept).toMatchObject({ on: true, threshold_percent: 20, top_up: "405000" });
-        expect(said("auto-done")).toBe("Your fuel is topped up to 40.5000 PSI. Kept on this device.");
+        expect(said("auto-done")).toBe("Your fuel is topped up to 40.5000 psi. Kept on this device.");
         expect(find<HTMLInputElement>("level")?.value).toBe("40.5000");
         expect(said("level-says")).toBe(
-            "Your own choice. Your initial amount, the fuel this account was created with, is 100.0000 PSI. A fill to that level now would move 10.5000 PSI: the level less your fuel. A fill only takes what your balance has.",
+            "Your own choice. Your initial amount, the fuel this account was created with, is 100.0000 psi. A fill to that level now would move 10.5000 psi: the level less your fuel. A fill only takes what your balance has.",
         );
         // The meter, the fill and the auto-fill sentence all go by the same level.
-        expect(said("fuel-of")).toBe("74% of 40.5000 PSI, what your fuel is topped up to.");
-        expect(said("fill")).toBe("Fill to 40.5000 PSI");
-        expect(said("auto-state")).toContain("below 8.1000 PSI, it is filled to 40.5000 PSI");
+        expect(said("fuel-of")).toBe("74% of 40.5000 psi, what your fuel is topped up to.");
+        expect(said("fill")).toBe("Fill to 40.5000 psi");
+        expect(said("auto-state")).toContain("below 8.1000 psi, it is filled to 40.5000 psi");
         await press(find("level-initial"));
         expect(plugin.kept).toMatchObject({ top_up: "" });
         expect(find<HTMLInputElement>("level")?.value).toBe("100.0000");
-        expect(said("auto-done")).toBe("Your fuel is topped up to your initial amount, 100.0000 PSI. Kept on this device.");
+        expect(said("auto-done")).toBe("Your fuel is topped up to your initial amount, 100.0000 psi. Kept on this device.");
         expect(find("level-initial")).toBeNull();
     });
 
@@ -708,9 +708,9 @@ describe("get resources", () => {
         await show(plugin);
         for (const [typed, says] of [
             ["0", "A top-up level is more than nothing."],
-            ["1.23456", "An amount of PSI with at most 4 decimals."],
-            ["abc", "An amount of PSI with at most 4 decimals."],
-            ["2.7499", "At least 2.7500 PSI: what the network says an account needs to act."],
+            ["1.23456", "An amount of psi with at most 4 decimals."],
+            ["abc", "An amount of psi with at most 4 decimals."],
+            ["2.7499", "At least 2.7500 psi: what the network says an account needs to act."],
         ]) {
             await type(find<HTMLInputElement>("level"), typed);
             expect(said("level-says")).toBe(says);

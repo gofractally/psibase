@@ -6,22 +6,19 @@ import type { MiningPlugin, WireEarned } from "./plugin";
 
 import { amountWords } from "./words";
 
-export type Earned = { known: boolean; amount: bigint; token: number; precision: number; tokenName: string; claiming: boolean };
+export type Earned = { known: boolean; amount: bigint; token: number; precision: number; tokenLabel: string; claiming: boolean };
 
 export const earnedFromWire = (w: WireEarned): Earned => ({
     known: w.known,
     amount: BigInt(w.amount),
     token: w.token,
     precision: w.precision,
-    tokenName: w.token_name,
+    tokenLabel: w.token_label,
     claiming: w.claiming,
 });
 
-/** The token's name as the page says it. */
-const named = (e: Earned): string => e.tokenName || "PSI";
-
-/** An amount of it in words: "12.5 PSI". */
-export const earnedWords = (e: Earned, amount: bigint = e.amount): string => `${amountWords(amount, e.precision)} ${named(e)}`;
+/** An amount of it in words, with the token's label as it is given: "12.5 psi". The amount alone where no token is known. */
+export const earnedWords = (e: Earned, amount: bigint = e.amount): string => `${amountWords(amount, e.precision)} ${e.tokenLabel}`.trim();
 
 /**
  * WHAT THE PAGE SHOWS: the amount's words, and the one button. The button is there always and can be pressed
@@ -34,7 +31,7 @@ export const earnedShown = (e: Earned | null): { amount: string; button: string;
 
 /** What the page says after a claim was applied: where the amount went, in one sentence. */
 export const claimedWords = (e: Earned, amount: bigint): string =>
-    `Claimed ${earnedWords(e, amount)}: sent to your Wallet in one transfer. If your Wallet does not take ${named(e)} in by itself, it waits there for you to accept.`;
+    `Claimed ${earnedWords(e, amount)}: sent to your Wallet in one transfer. If your Wallet does not take ${e.tokenLabel || "the token"} in by itself, it waits there for you to accept.`;
 
 /**
  * FOLLOWS what the plugin holds: asked ONCE, then each `earned_changed` replaces it. What the plugin said in an

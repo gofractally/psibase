@@ -19,7 +19,7 @@ import {
     CardTitle,
 } from "@shared/shadcn/ui/card";
 
-/** A token as a permission names it: it carries the symbol itself. */
+/** A token as a permission names it: it carries the label itself. */
 const nameOf = (p: StandingPermission) =>
     p.token || tokenName(p.tokenId);
 

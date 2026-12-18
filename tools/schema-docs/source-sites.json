@@ -74,42 +74,6 @@
   "max": 80
  },
  {
-  "service": "symbol",
-  "what": "the emit site",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 121,
-  "symbol": "pub fn emit(event: &Event)"
- },
- {
-  "service": "symbol",
-  "what": "the events",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 18,
-  "symbol": "pub enum Event {"
- },
- {
-  "service": "symbol",
-  "what": "the number of each event",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 40,
-  "symbol": "pub fn index(&self) -> u8"
- },
- {
-  "service": "symbol",
-  "what": "who may read each event",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 59,
-  "symbol": "pub fn audience(&self) -> Audience"
- },
- {
-  "service": "symbol",
-  "what": "the bytes of each event, as the packer writes them",
-  "path": "packages/user/Symbol/service/src/events.rs",
-  "line": 63,
-  "symbol": "pub fn data(&self) -> Vec<u8>",
-  "max": 60
- },
- {
   "service": "chat",
   "what": "the emit site: the readers are the caller's argument",
   "path": "packages/user/Chat/service/src/lib.rs",

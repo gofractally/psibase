@@ -19,7 +19,9 @@ use crate::services::token_types::{Precision, Quantity, TokensError};
 )]
 #[psio(custom = "Decimal")]
 pub struct Decimal {
+    /// The amount in the smallest unit, as stored.
     pub quantity: Quantity,
+    /// How many of `quantity`'s digits are decimal places.
     pub precision: Precision,
 }
 
@@ -35,6 +37,8 @@ psio::json_text_form!(Decimal);
 psio::async_graphql_scalar!(Decimal, "Decimal");
 
 impl Decimal {
+    /// The decimal number `quantity` is at this precision; nothing is
+    /// converted or rescaled.
     pub fn new(quantity: Quantity, precision: Precision) -> Self {
         Self {
             quantity,

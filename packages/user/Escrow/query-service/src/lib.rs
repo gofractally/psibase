@@ -6,10 +6,12 @@
 //! which answer a trustee's sub-accounts), and the stored events.
 //!
 //! - `agents`, `agent`: public.
-//! - `tickets(user)`, `waiting(user)`: the request's own user only.
+//! - `tickets(user)`, `opened(user, seed)`, `waiting(user)`: the request's
+//!   own user only.
 //! - `ticket(id)`, `history(ticket)`: by the access rule (`logic::access`).
-//!   Anybody else is answered `null`, which is also the answer for an id
-//!   that never was: nothing is said about whether a ticket exists.
+//!   Anybody else is answered `null`, which is also the answer for a
+//!   number no ticket ever had: nothing is said about whether a ticket
+//!   exists.
 #![allow(non_snake_case)]
 
 pub mod logic;
@@ -29,7 +31,7 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
 
 /// The most rows one page of a list holds.
 pub const MAX_LIST: usize = 50;
-/// The most stored events of one ticket id a query reads from each of
+/// The most stored events of one ticket a query reads from each of
 /// its two sources (the token service's transfers, the escrow's own
 /// events). A ticket with more is refused, and the refusal says so.
 pub const MAX_EVENTS: usize = 1000;
@@ -64,14 +66,15 @@ pub fn step_name(step: u8) -> &'static str {
 #[psibase::service(name = "escrow+1", query = "Query")]
 mod service {
     use crate::logic::{self, Access, Deal, Entry, Parties, What};
+    use crate::logic::{number_text, number_value};
     use crate::{page_size, step_name, MAX_EVENTS, MAX_SEEKS};
     use async_graphql::connection::{Connection, Edge};
     use async_graphql::*;
     use core::ops::Bound;
     use escrow::tables::*;
-    use escrow::{id_text, id_value};
     use escrow_core::{Addr, KIND_HELD, KIND_RELEASED};
     use psibase::services::http_server;
+    use psibase::services::tokens::{Kind, Tag};
     use psibase::*;
 
     const ESCROW: AccountNumber = escrow::Wrapper::SERVICE;
@@ -92,8 +95,10 @@ mod service {
     struct TokenFacts {
         id: u32,
         precision: u8,
-        /// The token's symbol; empty if it has none.
-        symbol: String,
+        /// What the token is called: its issuer's name of it (the tokens
+        /// service's `label`: "alice.GOLD"; "alice.#7" while its issuer
+        /// has not named it).
+        label: String,
         cancelled: bool,
         /// The token is run by its issuer's contract: its issuer may
         /// answer some of the token service's actions itself.
@@ -106,8 +111,12 @@ mod service {
     #[derive(SimpleObject)]
     #[graphql(complex)]
     struct Ticket {
-        /// 32 hex digits: the tag of the ticket's rows in the token service.
+        /// THE TICKET'S NUMBER, as decimal digits (a 64-bit number): the
+        /// escrow's count at its opening, and the tag of the ticket's
+        /// rows in the token service.
         id: String,
+        #[graphql(skip)]
+        number: u64,
         /// The escrow has this ticket now. False: it is over (what was
         /// released may still wait to be collected).
         open: bool,
@@ -122,6 +131,11 @@ mod service {
         /// The asker reads all of it. False for the named agent before a
         /// dispute: every field below is then null.
         full: bool,
+        /// The seed its creator, the buyer, opened it under: the tag of
+        /// the buyer's funding row the escrow pulled from. Open tickets
+        /// only (a ticket that is over is read from its events, which do
+        /// not name it).
+        seed: Option<u32>,
         /// The seller's time (seconds) to collect, counted from `releasedAt`.
         window: Option<u32>,
         /// When the seller was last paid (0: not yet). Open tickets only.
@@ -142,8 +156,8 @@ mod service {
             let address = tokens::Address {
                 trustee: ESCROW,
                 beneficiary,
-                kind,
-                tag: self.id.clone(),
+                kind: Kind(kind),
+                tag: Tag(self.number),
             };
             Some(tokens::Wrapper::call().getEscrow(self.token_id, address))
         }
@@ -173,24 +187,26 @@ mod service {
         async fn held_terms(&self) -> Option<u8> {
             self.row(self.seller, KIND_HELD)
                 .filter(|row| row.exists)
-                .map(|row| row.terms)
+                .map(|row| row.terms.0)
         }
         async fn token(&self) -> Option<TokenFacts> {
             token_facts(self.token_id)
         }
     }
 
+    /// What a token is called, by the tokens service's rule (its query
+    /// type `Token.label`, `psibase::services::token_types::label`).
+    fn token_label(id: u32, issuer: AccountNumber) -> String {
+        psibase::services::tokens::label_of(id, issuer)
+    }
+
     fn token_facts(id: u32) -> Option<TokenFacts> {
         tokens::Wrapper::call().getToken(id).map(|t| TokenFacts {
             id,
             precision: t.precision,
-            symbol: if t.symbol.value == 0 {
-                String::new()
-            } else {
-                t.symbol.to_string()
-            },
+            label: token_label(id, t.issuer),
             cancelled: t.cancelled != 0,
-            issuer_run: t.may_proxy != 0,
+            issuer_run: !t.may_proxy.is_empty(),
         })
     }
 
@@ -289,6 +305,7 @@ mod service {
     #[derive(SimpleObject)]
     struct Waiting {
         token_id: u32,
+        /// The ticket's number, as decimal digits.
         ticket: String,
         amount: String,
     }
@@ -308,17 +325,16 @@ mod service {
         }
     }
 
-    fn ticket_row(id: u128) -> Option<TicketRow> {
-        TicketTable::with_service(ESCROW)
-            .get_index_pk()
-            .get(&((id >> 64) as u64, id as u64))
+    fn ticket_row(id: u64) -> Option<TicketRow> {
+        TicketTable::with_service(ESCROW).get_index_pk().get(&id)
     }
 
     /// The ticket the escrow has now, as much of it as `access` gives.
     fn open_ticket(asker: u64, row: &TicketRow, access: Access) -> Ticket {
         let full = access == Access::Full;
         Ticket {
-            id: id_text((u128::from(row.id_hi) << 64) | u128::from(row.id_lo)),
+            id: number_text(row.id),
+            number: row.id,
             open: true,
             token_id: row.token,
             buyer: row.buyer,
@@ -330,6 +346,7 @@ mod service {
                 .map(String::from)
                 .collect(),
             full,
+            seed: full.then_some(row.seed),
             window: full.then_some(row.window),
             released_at: full.then_some(row.released_at),
             disputed: full.then_some(row.disputed),
@@ -341,10 +358,11 @@ mod service {
     }
 
     /// A ticket that is over, from its stored events.
-    fn past_ticket(asker: u64, id: u128, deal: &Deal, access: Access) -> Ticket {
+    fn past_ticket(asker: u64, id: u64, deal: &Deal, access: Access) -> Ticket {
         let full = access == Access::Full;
         Ticket {
-            id: id_text(id),
+            id: number_text(id),
+            number: id,
             open: false,
             token_id: deal.token,
             buyer: n(deal.parties.buyer),
@@ -356,6 +374,7 @@ mod service {
                 .map(String::from)
                 .collect(),
             full,
+            seed: None,
             window: None,
             released_at: None,
             disputed: full.then_some(deal.disputed),
@@ -368,7 +387,7 @@ mod service {
     /// One read of the token service's stored transfers of the escrow's
     /// rows under a tag, all pages of it, into `found` by event number.
     fn transfers_of(
-        tag: &str,
+        tag: u64,
         token: Option<u32>,
         kind: Option<u8>,
         found: &mut std::collections::BTreeMap<u64, logic::Transfer>,
@@ -378,8 +397,8 @@ mod service {
             let json = r_tokens::Wrapper::call().eventsOf(
                 ESCROW,
                 token,
-                kind,
-                Some(tag.to_string()),
+                kind.map(Kind),
+                Some(Tag(tag)),
                 after,
                 100,
             );
@@ -398,7 +417,7 @@ mod service {
         }
     }
 
-    /// The stored events of a ticket id from both sources, merged and cut
+    /// The stored events of a ticket's number from both sources, merged and cut
     /// into deals. Refused where there are more than a query reads.
     ///
     /// The token service reads one ticket's transfers from an index when
@@ -410,14 +429,16 @@ mod service {
     /// of the escrow's own is known by no token: its transfers are then
     /// asked for by the tag alone, which the token service answers by
     /// going through the escrow's transfers.
-    fn deals_of(id: u128, token: Option<u32>) -> async_graphql::Result<Vec<Deal>> {
-        let tag = id_text(id);
+    fn deals_of(id: u64, token: Option<u32>) -> async_graphql::Result<Vec<Deal>> {
+        // (The stored column is the number's bits as a signed number. It
+        // is written into the query's text: as a parameter it is text to
+        // the events reader and equals no number.)
+        let stored = logic::stored(id);
         let mut stepped = Vec::new();
         let mut after = 0;
         loop {
-            let query = format!("SELECT ROWID, * FROM \"history.escrow.stepped\" WHERE ticket = ? AND ROWID > {after} ORDER BY ROWID ASC LIMIT 100");
-            let json = psibase::services::r_events::Wrapper::call()
-                .sqlQuery(query, vec![tag.clone().into()]);
+            let query = format!("SELECT ROWID, * FROM \"history.escrow.stepped\" WHERE ticket = {stored} AND ROWID > {after} ORDER BY ROWID ASC LIMIT 100");
+            let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, Vec::new());
             let page = logic::stepped_from_json(&String::from_utf8(json).unwrap_or_default())
                 .map_err(async_graphql::Error::new)?;
             let (count, last) = (page.len(), page.last().map(|s| s.rowid));
@@ -440,11 +461,11 @@ mod service {
         tokens.dedup();
         let mut transfers = std::collections::BTreeMap::new();
         if tokens.is_empty() {
-            transfers_of(&tag, None, None, &mut transfers)?;
+            transfers_of(id, None, None, &mut transfers)?;
         }
         for token in tokens.into_iter().take(4) {
             for kind in [KIND_HELD, KIND_RELEASED] {
-                transfers_of(&tag, Some(token), Some(kind), &mut transfers)?;
+                transfers_of(id, Some(token), Some(kind), &mut transfers)?;
             }
         }
         Ok(logic::deals(
@@ -524,7 +545,7 @@ mod service {
         }
 
         /// The open tickets `user` is the buyer, the seller or the agent
-        /// of: a connection of at most 50 a page, by id. For `user`'s own
+        /// of: a connection of at most 50 a page, by number. For `user`'s own
         /// session and nobody else. A ticket `user` is the agent of and
         /// that is not disputed is listed with its parties, token and
         /// expiry only.
@@ -538,30 +559,30 @@ mod service {
             let size = page_size(first);
             let start = match after {
                 Some(id) => {
-                    let id = id_value(&id)
+                    let id = number_value(&id)
                         .ok_or_else(|| async_graphql::Error::new("not a place in the list"))?;
-                    Bound::Excluded((user, (id >> 64) as u64, id as u64))
+                    Bound::Excluded((user, id))
                 }
-                None => Bound::Included((user, 0, 0)),
+                None => Bound::Included((user, 0)),
             };
             let index = ByPartyTable::with_service(ESCROW);
             let mut ids: Vec<ByPartyRow> = index
                 .get_index_pk()
-                .range((start, Bound::Included((user, u64::MAX, u64::MAX))))
+                .range((start, Bound::Included((user, u64::MAX))))
                 .take(size + 1)
                 .collect();
             let more = ids.len() > size;
             ids.truncate(size);
             let mut connection = Connection::new(false, more);
             for entry in ids {
-                let id = (u128::from(entry.id_hi) << 64) | u128::from(entry.id_lo);
+                let id = entry.id;
                 // (The index is display data written with the ticket; a
                 // ticket is shown by its own row all the same.)
                 let Some(row) = ticket_row(id) else { continue };
                 let access = logic::access(Some(user.value), &parties(&row), row.disputed);
                 if access != Access::None {
                     connection.edges.push(Edge::new(
-                        id_text(id),
+                        number_text(id),
                         open_ticket(user.value, &row, access),
                     ));
                 }
@@ -569,13 +590,40 @@ mod service {
             Ok(connection)
         }
 
-        /// One ticket, by its id: the open one, or, once it is over, what
+        /// THE OPEN TICKETS `user` CREATED UNDER `seed`, newest first (50
+        /// at most): how a buyer's page finds the ticket it just opened,
+        /// whose number the escrow made when the transaction ran. (A
+        /// service that opens a deal reads the number from the action's
+        /// answer instead.) Usually one; a buyer that opened several
+        /// deals under one seed is given them all. For `user`'s own
+        /// session and nobody else.
+        async fn opened(
+            &self,
+            user: AccountNumber,
+            seed: u32,
+        ) -> async_graphql::Result<Vec<Ticket>> {
+            self.only(user)?;
+            let index = BySeedTable::with_service(ESCROW);
+            Ok(index
+                .get_index_pk()
+                .range((user, seed, 0)..=(user, seed, u64::MAX))
+                .rev()
+                .take(crate::MAX_LIST)
+                .filter_map(|entry| ticket_row(entry.id))
+                // (The index is display data: a ticket is shown by its
+                // own row, and only as its creator's under that seed.)
+                .filter(|row| row.buyer == user && row.seed == seed)
+                .map(|row| open_ticket(user.value, &row, Access::Full))
+                .collect())
+        }
+
+        /// One ticket, by its number: the open one, or, once it is over, what
         /// its stored events say of it. For its buyer and its seller; for
         /// its agent in full once it is disputed, and before that with
         /// its parties, token and expiry only. Null for anybody else and
-        /// for an id that never was.
+        /// for a number no ticket ever had.
         async fn ticket(&self, id: String) -> async_graphql::Result<Option<Ticket>> {
-            let (Some(asker), Some(id)) = (self.asker(), id_value(&id)) else {
+            let (Some(asker), Some(id)) = (self.asker(), number_value(&id)) else {
                 return Ok(None);
             };
             let row = ticket_row(id);
@@ -608,7 +656,7 @@ mod service {
             first: Option<i32>,
             after: Option<String>,
         ) -> async_graphql::Result<Option<Connection<String, Line>>> {
-            let (Some(asker), Some(id)) = (self.asker(), id_value(&ticket)) else {
+            let (Some(asker), Some(id)) = (self.asker(), number_value(&ticket)) else {
                 return Ok(None);
             };
             let row = ticket_row(id);
@@ -659,8 +707,8 @@ mod service {
                 let after = r_tokens::HeldKey {
                     token_id: asked.0,
                     beneficiary: n(asked.1),
-                    kind: asked.2,
-                    tag: tokens::tag_text(asked.3),
+                    kind: Kind(asked.2),
+                    tag: Tag(asked.3),
                 };
                 let page = r_tokens::Wrapper::call().heldBy(ESCROW, Some(after), 20);
                 let read: Vec<logic::Row> = page
@@ -669,15 +717,15 @@ mod service {
                     .map(|r| logic::Row {
                         token: r.token_id,
                         beneficiary: r.beneficiary.value,
-                        kind: r.kind,
-                        tag: logic::tag_value(&r.tag).unwrap_or(0),
+                        kind: r.kind.0,
+                        tag: r.tag.0,
                         amount: r.amount,
                     })
                     .collect();
                 let (mine, next) = logic::next_seek(user.value, asked, &read, page.more);
                 rows.extend(mine.into_iter().filter(|r| r.amount > 0).map(|r| Waiting {
                     token_id: r.token,
-                    ticket: id_text(r.tag),
+                    ticket: number_text(r.tag),
                     amount: r.amount.to_string(),
                 }));
                 seek = next;

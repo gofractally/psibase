@@ -210,8 +210,9 @@ pub struct PaidFrom {
     /// Who holds it for the user; the user themself for a sub-account.
     pub trustee: String,
     pub kind: u8,
-    /// Empty, or 32 hex digits.
-    pub tag: String,
+    /// The address's tag, a number; 0 for none (the wallet's
+    /// `Address::tag`, as it gave it).
+    pub tag: u64,
 }
 
 /// One place a token can be paid from, as the wallet told the bridge
@@ -247,7 +248,7 @@ pub struct About {
     /// There is such a token here.
     pub exists: bool,
     pub token: u32,
-    /// As this chain's wallet calls it: its registered symbol, else "#n".
+    /// As this chain's wallet calls it: the wallet's label for it.
     pub token_name: String,
     /// The bridge issued it: it stands for a token of another chain.
     pub bridged: bool,
@@ -255,13 +256,14 @@ pub struct About {
     /// number there.
     pub home: ChainSeen,
     pub home_token: u32,
-    /// Its symbol and its issuer on that chain. EMPTY: NOT KNOWN HERE
+    /// Its issuer's name of it and its issuer on that chain. EMPTY: NOT KNOWN HERE
     /// (a transfer does not carry them yet).
-    pub home_symbol: String,
+    pub home_name: String,
     pub home_issuer: String,
-    /// ANOTHER BRIDGE TOKEN HERE HAS THE NAME THIS ONE WOULD HAVE (the
-    /// same name, from the same network), so this one has none of its
-    /// own: that token, as it is shown. Empty: none.
+    /// THIS TOKEN HAS NO NAME OF ITS OWN BECAUSE EVERY NAME IT COULD BE
+    /// GIVEN IS ANOTHER BRIDGE TOKEN'S (`<network>-<home name>`, and
+    /// that with a digit 2 to 9 after the network): the token that has
+    /// the first of them, as it is shown. Empty: not so.
     pub same_name: String,
     /// Its issuer here can no longer take it back from a holder, nor
     /// freeze what one holds.
@@ -479,7 +481,7 @@ interface! {
 
         // ---- sending chain ----
         /// Sends `amount` (as a person writes it) of `token` (its number,
-        /// "#3", or its symbol, as the wallet takes them) to `receiver` on
+        /// "#3", or its issuer's name of it, as the wallet takes them) to `receiver` on
         /// the chain `to_chain` (its id, hex). `days`: how long it can be
         /// received there (1 to 22). ONE transaction: the bridge's
         /// `open` first if the token was never sent before, the user's
@@ -657,7 +659,7 @@ interface! {
         /// One other chain, as it is shown ([`ChainSeen`]).
         fn chain(chain: String) -> ChainSeen;
         /// What the bridge says of a token of this chain, named as the
-        /// wallet's link names it: its number, or its symbol. Anyone may
+        /// wallet's link names it: its number, or its name. Anyone may
         /// ask; nobody need be signed in.
         fn about(token: String) -> About;
         /// The other chains this device knows: those the user sent to

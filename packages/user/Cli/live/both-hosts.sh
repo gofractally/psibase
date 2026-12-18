@@ -29,8 +29,8 @@ P() { "$BUILD/rust/release/psibase" "$@" -a "http://$HOST/" --proxy "unix:$DIR/s
 
 "$CLPSI" "${NODE[@]}" key generate "$NAME" > "$WORK/$NAME.pub"
 P create -k "$WORK/$NAME.pub" "$NAME" > "$WORK/$NAME.create.log" 2>&1
-# (Fuel for it from the treasury, and 100 PSI a producer releases from what genesis holds, which wait for it.)
-echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$NAME\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$NAME\",\"amount\":{\"value\":1000000}}}]" | P push - > "$WORK/$NAME.welcome.log" 2>&1
+# (Fuel for it from the treasury, and 100 psi a producer releases from what genesis holds, which wait for it.)
+echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$NAME\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$NAME\",\"amount\":{\"value\":1000000}}}]" | P push - > "$WORK/$NAME.welcome.log" 2>&1
 "$CLPSI" "${NODE[@]}" login "$NAME" > /dev/null
 echo "account: $NAME (clpsi home $CLPSI_HOME)"
 
@@ -62,7 +62,7 @@ while read -r app package marker; do
         echo "FAIL $app: clpsi does not show \"$(echo "$marker" | tr _ ' ')\" (see $out, $out.err)"; failed=1
     fi
 done <<'APPS'
-tokens Tokens PSI
+tokens Tokens psi
 vserver VirtualServer Your_resources
 profiles Profiles Your_profile
 ipfs Ipfs upload

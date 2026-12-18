@@ -395,7 +395,8 @@ what it has used and the host has not drawn for (`owed`).
 
 - `balance` is the row of the deposit's address in the token ledger
   (`{trustee: hosts, beneficiary: <account>, kind 16, tag: <host>}` in the
-  network's token; `Hosts/DESIGN.md`, part A), which the node reads itself
+  network's token, the tag being the host's account number as a 64-bit
+  number; `Hosts/DESIGN.md`, part A), which the node reads itself
   at the head block. It is per ACCOUNT and host, for all the account's apps.
 - `grace` is **`credit_limit` in the host's own listing on chain**: one
   figure of the host's, stated where everyone reads it. The node's

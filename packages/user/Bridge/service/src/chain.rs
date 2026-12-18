@@ -10,8 +10,10 @@ use bridge_core::{
     Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Heard, Look, Received, Result, Tally,
     Tid, TokenInfo, Totals, Wrapped,
 };
-use psibase::services::token_types::Precision;
-use psibase::services::tokens::{Address, Wrapper as Tokens};
+use psibase::services::token_types::{Precision, TokenName};
+use psibase::services::tokens::{
+    Address, Kind, Orders, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
+};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use relay::core::{CheckpointClaim, EventsClaim};
 use relay::Record;
@@ -40,16 +42,7 @@ fn n(a: Account) -> AccountNumber {
 }
 
 pub fn address(a: &Addr) -> Address {
-    Address {
-        trustee: n(a.trustee),
-        beneficiary: n(a.beneficiary),
-        kind: a.kind,
-        tag: if a.tag == 0 {
-            String::new()
-        } else {
-            format!("{:032x}", a.tag)
-        },
-    }
+    Address::tagged(n(a.trustee), n(a.beneficiary), a.kind, a.tag)
 }
 
 fn memo(text: &str) -> psibase::Memo {
@@ -96,7 +89,7 @@ impl Chain for OnChain {
             .get_index_pk()
             .get(&local)
             .map(|row| Heard {
-                name: bridge_core::payload::name_bytes(&row.homeName),
+                name: row.homeName,
                 issuer: row.homeIssuer.value,
             })
     }
@@ -104,44 +97,20 @@ impl Chain for OnChain {
         HeardTable::read_write()
             .put(&HeardRow {
                 token: local,
-                homeName: bridge_core::payload::name_text(&heard.name).unwrap_or_default(),
+                homeName: heard.name,
                 homeIssuer: n(heard.issuer),
             })
             .unwrap();
     }
-    fn group_of(&self, chain: &ChainId) -> Option<String> {
-        GroupTable::with_service(crate::SERVICE)
-            .get_index_pk()
-            .get(chain)
-            .map(|row| row.group)
-    }
-    fn chain_of_group(&self, group: &str) -> Option<ChainId> {
-        GroupTable::with_service(crate::SERVICE)
-            .get_index_by_group()
-            .get(&group.to_string())
-            .map(|row| row.chain)
-    }
-    fn put_group(&mut self, chain: &ChainId, group: &str) {
-        GroupTable::read_write()
-            .put(&GroupRow {
-                chain: *chain,
-                group: group.to_string(),
-            })
-            .unwrap();
-    }
-    fn vault_chain(&self, tag: u128) -> Option<ChainId> {
+    fn vault_chain(&self, tag: u64) -> Option<ChainId> {
         VaultTable::with_service(crate::SERVICE)
             .get_index_pk()
-            .get(&((tag >> 64) as u64, tag as u64))
+            .get(&tag)
             .map(|row| row.chain)
     }
-    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
+    fn set_vault_chain(&mut self, tag: u64, chain: &ChainId) {
         VaultTable::read_write()
-            .put(&VaultRow {
-                tagHi: (tag >> 64) as u64,
-                tagLo: tag as u64,
-                chain: *chain,
-            })
+            .put(&VaultRow { tag, chain: *chain })
             .unwrap();
     }
     fn totals(&self, chain: &ChainId, token: Tid) -> Totals {
@@ -318,27 +287,28 @@ impl Chain for OnChain {
         Tokens::call().getToken(token).map(|t| TokenInfo {
             issuer: t.issuer.value,
             precision: t.precision,
-            flags: t.flags,
+            flags: t.flags.bits(),
             max_issued: t.max_issued,
             issued: t.issued,
             cancelled: t.cancelled != 0,
         })
     }
-    fn home_name(&mut self, token: Tid) -> Option<String> {
+    fn home_name(&mut self, token: Tid) -> u64 {
         home_name(token)
     }
     // THE TOKEN LEDGER'S ISSUER NAMES: a wrapped token is called
-    // `bridge.<group>.<name>` there, given once and for good.
+    // `bridge.<network>-<home name>` there, ONE name, given once and for
+    // good.
     fn is_named(&mut self, token: Tid) -> bool {
         Tokens::call().getName(token).is_some()
     }
-    fn name_taken(&mut self, group: &str, name: &str) -> bool {
+    fn name_taken(&mut self, name: u64) -> bool {
         Tokens::call()
-            .getNamed(psibase::get_service(), group.to_string(), name.to_string())
+            .getNamed(psibase::get_service(), TokenName::new(name))
             .is_some()
     }
-    fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()> {
-        Tokens::call().setName(token, group.to_string(), name.to_string());
+    fn set_name(&mut self, token: Tid, name: u64) -> Result<()> {
+        Tokens::call().setName(token, TokenName::new(name));
         Ok(())
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
@@ -346,7 +316,7 @@ impl Chain for OnChain {
         Ok(())
     }
     fn set_offer(&mut self, token: Tid, kind: u8, terms: u8) -> Result<()> {
-        Tokens::call().setOffer(token, kind, Some(terms));
+        Tokens::call().setOffer(token, Kind(kind), Some(Terms(terms)));
         Ok(())
     }
     fn create(&mut self, precision: u8, max_issued: Amount, flags: u8) -> Result<Tid> {
@@ -354,8 +324,8 @@ impl Chain for OnChain {
         Ok(Tokens::call().createWith(
             Precision::new(precision).unwrap(),
             max_issued.into(),
-            flags,
-            0,
+            TokenSettings(flags),
+            Proxies::NONE,
         ))
     }
     fn mint(&mut self, token: Tid, amount: Amount, text: &str) -> Result<()> {
@@ -366,7 +336,7 @@ impl Chain for OnChain {
         let row = Tokens::call().getEscrow(token, address(addr));
         Ok(Look {
             amount: row.amount.value,
-            frozen: row.orders & psibase::services::tokens::FROZEN != 0,
+            frozen: row.orders.has(Orders::FROZEN),
         })
     }
     fn transfer(
@@ -385,28 +355,20 @@ impl Chain for OnChain {
             amount.into(),
             memo(text),
             vec![],
-            0,
-            terms,
+            TransferFlags::NONE,
+            Terms(terms),
         );
         Ok(())
     }
 }
 
-/// WHAT A TOKEN OF THIS CHAIN IS CALLED HERE, for a `Lock` of it: its
-/// registered symbol in capitals where that is a name the token ledger
-/// takes (1 to 6 of `A`-`Z`, `0`-`9`, first a letter); else its issuer's
-/// own name for it in the ledger (`getName`). None: it has neither.
-pub fn home_name(token: Tid) -> Option<String> {
-    let record = Tokens::call().getToken(token)?;
-    let symbol = (record.symbol.value != 0)
-        .then(|| record.symbol.to_string().to_uppercase())
-        .filter(|symbol| bridge_core::payload::is_name(symbol));
-    symbol.or_else(|| {
-        Tokens::call()
-            .getName(token)
-            .map(|named| named.name)
-            .filter(|name| bridge_core::payload::is_name(name))
-    })
+/// WHAT A TOKEN OF THIS CHAIN IS CALLED HERE, for a `Lock` of it: the
+/// number of its issuer's own name for it in the ledger (`getName`).
+/// 0: its issuer has not named it.
+pub fn home_name(token: Tid) -> u64 {
+    Tokens::call()
+        .getName(token)
+        .map_or(bridge_core::payload::NO_NAME, |named| named.name.value)
 }
 
 fn hi_lo(units: u128) -> (u64, u64) {

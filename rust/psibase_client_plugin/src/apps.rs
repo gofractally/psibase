@@ -75,10 +75,10 @@ mod tests {
 
     #[test]
     fn apps_are_ordered_as_the_one_list_then_by_name_whatever_order_they_come_in() {
-        let expected = ["tokens", "symbol", "ipfs", "profiles", "future", "shop"];
+        let expected = ["tokens", "relay", "ipfs", "profiles", "future", "shop"];
         for given in [
-            ["shop", "profiles", "tokens", "future", "symbol", "ipfs"],
-            ["future", "ipfs", "symbol", "shop", "profiles", "tokens"],
+            ["shop", "profiles", "tokens", "future", "relay", "ipfs"],
+            ["future", "ipfs", "relay", "shop", "profiles", "tokens"],
         ] {
             assert_eq!(in_order(given.to_vec(), |app| app), expected);
         }
@@ -93,7 +93,7 @@ mod tests {
     fn the_names_a_person_reads() {
         assert_eq!(name_of("tokens"), "Wallet");
         assert_eq!(name_of("ipfs"), "Files");
-        assert_eq!(name_of("symbol"), "Symbols");
+        assert_eq!(name_of("relay"), "Networks");
         assert_eq!(name_of("vserver"), "Resources");
         assert_eq!(name_of("cli"), "Terminal");
     }

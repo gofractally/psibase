@@ -22,8 +22,6 @@ pub struct Context {
     /// A keeper's terms for the account the draft names (`deposit`,
     /// `withdraw`): read from the chain, or why they could not be.
     pub custody: Option<Result<api::CustodyTerms, String>>,
-    /// A symbol's price now (`buy-symbol` without a most to pay).
-    pub price: Option<Result<api::Price, String>>,
     /// What is in the account a `move` takes from, where that is not the
     /// balance and the plugin holds it.
     pub from_amount: Option<String>,
@@ -46,10 +44,10 @@ pub struct Context {
 /// (token, sender, tag, amount), in the order they are listed, at most
 /// [`api::ACCEPT_ALL_MOST`]; `eligible`: how many could be taken were
 /// there no bound; `sums`: the total of the taken rows of each token, as
-/// it is shown ("12.5000 PSI"), in the order the tokens first appear.
+/// it is shown ("12.5000 psi"), in the order the tokens first appear.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Claimable {
-    pub rows: Vec<(u32, String, String, String)>,
+    pub rows: Vec<(u32, String, u64, String)>,
     pub eligible: u32,
     pub sums: Vec<String>,
 }
@@ -59,7 +57,7 @@ pub struct Waits<'a> {
     pub token: u32,
     pub creditor: &'a str,
     pub debitor: &'a str,
-    pub tag: &'a str,
+    pub tag: u64,
     pub amount: &'a str,
     pub frozen: bool,
 }
@@ -93,12 +91,8 @@ pub fn claimable<'a>(
         if out.rows.len() >= api::ACCEPT_ALL_MOST as usize {
             continue;
         }
-        out.rows.push((
-            w.token,
-            w.creditor.to_string(),
-            w.tag.to_string(),
-            w.amount.to_string(),
-        ));
+        out.rows
+            .push((w.token, w.creditor.to_string(), w.tag, w.amount.to_string()));
         match totals.iter_mut().find(|(t, _)| t.id == w.token) {
             Some((_, sum)) => *sum = sum.saturating_add(units),
             None => totals.push((info, units)),
@@ -116,7 +110,7 @@ pub fn claimable<'a>(
     out
 }
 
-/// "5 transfers: 12.5000 PSI, 3 FOO"; with more waiting than are taken,
+/// "5 transfers: 12.5000 psi, 3 foo"; with more waiting than are taken,
 /// "the first 16 of 20 transfers: ...". What the approval, the receipt
 /// and the request all say of an `accept-all`.
 pub fn claimable_words(c: &Claimable) -> String {
@@ -133,7 +127,23 @@ pub fn claimable_words(c: &Claimable) -> String {
 
 pub const SIGN_IN: &str = "Sign in to use your wallet: this is done as your account.";
 pub const NO_SUCH_TOKEN: &str = "There is no such token.";
-pub const NOT_A_TOKEN: &str = "A token is its symbol or its number.";
+/// What a form says of a tag typed at one of the user's own sub-accounts
+/// that is neither a number nor a name.
+pub const NOT_A_TAG: &str =
+    "Not an escrow's tag: a tag is a number, or a name of lower-case letters, digits and hyphens.";
+/// What a form says of digits that are no tag's number, where a tag is a
+/// number only.
+pub const NOT_A_TAGS_NUMBER: &str =
+    "Not a tag's number: a tag is a whole number, written without leading zeros.";
+/// What an empty tag field shows: a tag is a number. (A word typed is
+/// refused, `api::TAG_IS_NOT_A_WORD`, but at one of the user's own
+/// sub-accounts, where it is the sub-account's name.)
+pub const TAG_IS_A_NUMBER: &str = "a number";
+/// What a form says of text that has none of a token's forms: the words
+/// of the refusal itself (`ErrorType::NotAToken`, the one place they are).
+pub fn not_a_token() -> String {
+    crate::errors::ErrorType::NotAToken.to_string()
+}
 pub const NOT_AN_ACCOUNT: &str = "That is not an account name.";
 pub const OWN_ACCOUNT: &str = "That is your own account.";
 pub const OWN_KEEPER: &str =
@@ -266,34 +276,6 @@ fn words(kind_: &str) -> [&'static str; 5] {
             "You accepted the token",
             "Could not accept the token",
         ],
-        kind::UNNAME_TOKEN => [
-            "Take the symbol off",
-            "Take the symbol off",
-            "Taking the symbol off",
-            "The symbol is off the token; you hold it again",
-            "Could not take the symbol off",
-        ],
-        kind::PRICE => [
-            "A symbol's price",
-            "Look it up",
-            "Looking it up",
-            "Looked up",
-            "Its price could not be looked up",
-        ],
-        kind::BUY_SYMBOL => [
-            "Buy a symbol",
-            "Buy",
-            "Buying",
-            "The symbol is on the token",
-            "Could not buy the symbol",
-        ],
-        kind::NAME_TOKEN => [
-            "Put a symbol you hold on a token",
-            "Put the symbol on",
-            "Putting the symbol on",
-            "The token has its symbol",
-            "Could not put the symbol on",
-        ],
         kind::NEW_ACCOUNT => [
             "A new sub-account",
             "Create account",
@@ -322,7 +304,6 @@ fn words(kind_: &str) -> [&'static str; 5] {
             "Moved",
             "Could not move",
         ],
-        kind::NAME_ACCOUNT => ["Its name", "Save", "Saving", "Saved", "Could not save"],
         kind::OFFER => [
             "What you offer as a keeper",
             "Save",
@@ -373,7 +354,7 @@ pub fn issuers_address(draft: &api::Draft) -> api::Address {
 }
 
 /// The kinds a form exists for.
-pub const KINDS: [&str; 34] = [
+pub const KINDS: [&str; 29] = [
     kind::SEND,
     kind::BURN,
     kind::DEPOSIT,
@@ -393,15 +374,10 @@ pub const KINDS: [&str; 34] = [
     kind::ICON,
     kind::REMOVE_ICON,
     kind::ACCEPT_TOKEN,
-    kind::UNNAME_TOKEN,
-    kind::PRICE,
-    kind::BUY_SYMBOL,
-    kind::NAME_TOKEN,
     kind::NEW_ACCOUNT,
     kind::PUT_IN,
     kind::TAKE_OUT,
     kind::MOVE,
-    kind::NAME_ACCOUNT,
     kind::OFFER,
     kind::ALLOW,
     kind::REVOKE,
@@ -432,13 +408,11 @@ pub fn token_chosen(draft: &Draft, spendable: &[(api::TokenInfo, String)]) -> St
     }
 }
 
-/// How a person writes a token in a field: its symbol, or else its
-/// issuer's name of it ("alice.GOLD"; "alice.#7" for one not named).
+/// How a person writes a token in a field: its issuer's name of it
+/// ("alice.gold"; "alice.#7" for one not named).
 fn written(token: &api::TokenInfo) -> String {
-    if !token.symbol.is_empty() {
-        token.symbol.clone()
-    } else if !token.issuer_name.is_empty() {
-        token.issuer_name.clone()
+    if !token.label.is_empty() {
+        token.label.clone()
     } else {
         token.id.to_string()
     }
@@ -497,25 +471,6 @@ pub fn keeps(terms: &api::CustodyTerms, keeper: &str) -> String {
         format!(
             "It stays yours while {keeper} holds it, and {keeper} can move it as its own rules say. What it still holds you can take back here, {}.",
             if terms.whole_only { "all at once" } else { "in part or in full" }
-        )
-    }
-}
-
-/// What a symbol costs, in words.
-pub fn price_words(price: &api::Price) -> String {
-    let name = price.symbol.to_uppercase();
-    if price.taken {
-        format!("{name} is taken")
-    } else if !price.for_sale {
-        format!(
-            "symbols of {} letters are not for sale now",
-            price.symbol.len()
-        )
-    } else {
-        format!(
-            "{name} costs {} {} now",
-            show::grouped(&price.price),
-            price.token
         )
     }
 }
@@ -579,7 +534,7 @@ impl<'a> Build<'a> {
         let problem = if asked.is_empty() {
             None
         } else if !show::is_token_name(&asked) {
-            Some(NOT_A_TOKEN.to_string())
+            Some(not_a_token())
         } else if self.ctx.token.is_none() {
             Some(NO_SUCH_TOKEN.to_string())
         } else {
@@ -611,7 +566,7 @@ impl<'a> Build<'a> {
             })
             .collect();
         let field = self.push("token", "Token", false, problem);
-        field.placeholder = "Symbol or number".to_string();
+        field.placeholder = "Name or number".to_string();
         if spends {
             field.choices = choices;
         }
@@ -738,7 +693,9 @@ impl<'a> Build<'a> {
         let problem = if typed.is_empty() || typed == "-" {
             None
         } else {
-            api::name_refusal(typed).map(|why| format!("A sub-account's name: {why}."))
+            api::typed_name(typed)
+                .err()
+                .map(|why| format!("A sub-account's name: {why}."))
         };
         self.push(name, label, optional, problem);
     }
@@ -765,7 +722,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         form.problem = format!("There is no form called {:?}.", draft.kind);
         return form;
     }
-    if ctx.user.is_empty() && draft.kind != kind::PRICE {
+    if ctx.user.is_empty() {
         form.problem = SIGN_IN.to_string();
         return form;
     }
@@ -941,10 +898,24 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             if deposit {
                 b.memo();
             } else {
-                let problem = (!draft.tag.is_empty()
-                    && crate::logic::tag_value(&draft.tag).is_none())
-                .then(|| "Not an escrow's tag.".to_string());
-                b.push("tag", "Tag", true, problem);
+                // (As typed, or as a row gave it: nothing or a number. A
+                // WORD IS REFUSED, but at one of the user's own
+                // sub-accounts, the keeper being the user and the type a
+                // sub-account's, where it is the sub-account's name: a
+                // tag is shown as a name nowhere else (`api::tag_name`),
+                // so it is never turned into its number here.)
+                let kind = keeper_type(&draft.type_text).unwrap_or_default();
+                let own = keeper == ctx.user;
+                let problem = api::typed_tag(&draft.tag, kind, own).err().map(|why| {
+                    if why == api::TAG_IS_NOT_A_WORD {
+                        why
+                    } else if api::is_sub_account(kind, own) {
+                        NOT_A_TAG.to_string()
+                    } else {
+                        NOT_A_TAGS_NUMBER.to_string()
+                    }
+                });
+                b.push("tag", "Tag", true, problem).placeholder = TAG_IS_A_NUMBER.to_string();
             }
             form.note = match (deposit, terms) {
                 (true, Some(terms)) if terms.takes_deposits => keeps(terms, &k),
@@ -1121,12 +1092,22 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             needs_token = false;
             // What the issuer calls it: there from the start, for good.
             let typed = draft.name.trim();
-            let problem = (!typed.is_empty() && show::issuer_token_name(typed).is_none())
-                .then(|| show::NOT_A_TOKEN_NAME.to_string());
-            if let Some(name) = show::issuer_token_name(typed) {
-                form.draft.name = name;
+            let named = show::issuer_token_name(typed);
+            let problem = match &named {
+                Err(why) if !typed.is_empty() => Some(why.to_string()),
+                _ => None,
+            };
+            // (As it will be stored: small letters, in the draft and in
+            // the field that shows it.)
+            let stored = named.ok().and_then(|name| name.text());
+            if let Some(name) = &stored {
+                form.draft.name = name.clone();
             }
-            b.plain("name", "Name", problem).placeholder = "GOLD".to_string();
+            let field = b.plain("name", "Name", problem);
+            field.placeholder = "gold".to_string();
+            if let Some(name) = stored {
+                field.value = name;
+            }
             let decimals = draft.option.trim();
             let places = decimals
                 .parse::<u8>()
@@ -1149,7 +1130,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             };
             let example = places.map(show::example_amount).unwrap_or_default();
             b.plain("second", "At most", problem).placeholder = example;
-            form.note = "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.".to_string();
+            form.note = "Name: what you call your token: 1 to 18 letters, digits and hyphens, starting with a letter, with no two hyphens together. At most: how many can ever exist. Neither can be changed later.".to_string();
         }
         kind::FLAG => {
             b.token();
@@ -1186,49 +1167,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             b.plain("second", "File", problem);
             form.note = "A .png, .jpg or .webp file, at most 32 KiB.".to_string();
         }
-        kind::REMOVE_ICON | kind::ACCEPT_TOKEN | kind::UNNAME_TOKEN => b.token(),
-        kind::PRICE => {
-            needs_token = false;
-            b.plain("option", "Symbol", None).placeholder = "3 to 7 letters".to_string();
-        }
-        kind::BUY_SYMBOL => {
-            b.plain("option", "Symbol", None).placeholder = "3 to 7 letters".to_string();
-            b.token();
-            // (The most to pay is not asked: the price is shown, to confirm.)
-            let most = draft.second.trim().to_string();
-            form.note = "3 to 7 letters. The price is shown before anything is bought.".to_string();
-            // The price first: what is confirmed is the most to pay.
-            if most.is_empty() && !draft.option.trim().is_empty() {
-                match &ctx.price {
-                    Some(Ok(price)) if price.for_sale => {
-                        let name = price.symbol.to_uppercase();
-                        let costs = format!("{} {}", show::grouped(&price.price), price.token);
-                        form.title = format!("Buy the symbol {name}");
-                        form.confirm = vec![
-                            format!("{name} costs {costs} now."),
-                            "The price moves with demand: you pay the price of the moment,"
-                                .to_string(),
-                            format!("and never more than {costs}."),
-                            format!("It is put on {token_name}."),
-                            String::new(),
-                            "One transaction: the payment and the purchase, or neither."
-                                .to_string(),
-                        ];
-                        form.draft.second = price.price.clone();
-                    }
-                    Some(Ok(price)) => form.problem = price_words(price),
-                    Some(Err(why)) => {
-                        form.problem = format!("Its price could not be looked up: {why}")
-                    }
-                    None => {}
-                }
-            }
-        }
-        kind::NAME_TOKEN => {
-            b.token();
-            b.plain("option", "Symbol", None);
-            form.note = "A symbol of yours that is on no token.".to_string();
-        }
+        kind::REMOVE_ICON | kind::ACCEPT_TOKEN => b.token(),
         kind::NEW_ACCOUNT => {
             b.sub_name("name", "Name", false);
             b.token();
@@ -1236,7 +1175,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 form.draft.amount = amount;
             }
             b.push("option", "Keep", true, None).placeholder = "y or n".to_string();
-            form.note = "Name: up to 16 bytes, kept on the chain as written. Amount: what to put in it now. Keep: y stays at 0 when emptied; n: gone when empty.".to_string();
+            form.note = "Name: up to 18 lower-case letters, digits and hyphens, starting with a letter. Amount: what to put in it now. Keep: y stays at 0 when emptied; n: gone when empty.".to_string();
         }
         kind::PUT_IN | kind::TAKE_OUT => {
             b.sub_name("name", "Name", false);
@@ -1264,7 +1203,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                     if address.is_own() {
                         "your balance".to_string()
                     } else if address.trustee == ctx.user {
-                        match api::name_of_tag(&address.tag) {
+                        match address.tag_name(&ctx.user) {
                             Some(name) => format!("your account \"{name}\""),
                             None => format!("your account with the tag {}", address.tag),
                         }
@@ -1315,11 +1254,6 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             if let Some(amount) = b.amount_of("amount", "Amount", most) {
                 form.draft.amount = amount;
             }
-        }
-        kind::NAME_ACCOUNT => {
-            b.sub_name("name", "Name", false);
-            b.token();
-            form.note = "Made by an older wallet, which kept names on the device: say the name it was given.".to_string();
         }
         kind::OFFER => {
             b.token();

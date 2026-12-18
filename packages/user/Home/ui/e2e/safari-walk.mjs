@@ -441,7 +441,7 @@ const walk = async (view) => {
             // (The one "@" on the page stands before the box the person types their own name in: it is no account's.)
             check(!/@[a-z0-9]/i.test(invitation.words) && !invitation.title.includes("@"), `the invitation's page names an account: "${invitation.words.slice(0, 200)}" (its title: "${invitation.title}")`);
             check(!/favor/i.test(invitation.words + invitation.title), `the invitation's page speaks of a favor: "${invitation.words.slice(0, 300)}"`);
-            const gives = new RegExp(`A welcome gift from ${name.replace(/\./g, "\\.")}: [\\d.]+ PSI, and [\\d.]+ PSI of fuel to get started\\.`).exec(invitation.words);
+            const gives = new RegExp(`A welcome gift from ${name.replace(/\./g, "\\.")}: [\\d.]+ psi, and [\\d.]+ psi of fuel to get started\\.`).exec(invitation.words);
             check(gives, `the invitation's page does not say what the host gives, by the host's name: "${invitation.words.slice(0, 300)}"`);
             const welcome = await welcomeOf(page);
             check(welcome?.step?.app === "profiles" && welcome.inviter === "" && welcome.at === 0, `Home's welcome after a host's sign-up: ${JSON.stringify(welcome)}`);

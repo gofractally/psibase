@@ -43,18 +43,18 @@ all four.
 +--------------------------------------------------------------+
 |  Send to another chain                                       |
 |                                                              |
-|  Token        [ CFE  Coffee            v ]   you have 120.00 |
+|  Token        [ cfe  Coffee            v ]   you have 120.00 |
 |  Amount       [ 10.00                    ]                   |
 |  To chain     [ Chain B (chainb.example) v ]                 |
 |  To account   [ bob                      ]  found on Chain B |
 |                                                              |
 |  Can be received for [ 7 ] days                              |
 |                                                              |
-|  10.00 CFE will be locked here. bob receives 10.00 wrapped   |
-|  CFE on Chain B, which can be sent back at any time. If it   |
+|  10.00 cfe will be locked here. bob receives 10.00 wrapped   |
+|  cfe on Chain B, which can be sent back at any time. If it   |
 |  is not received in 7 days you can take it back.             |
 |                                                              |
-|                                   [ Send 10.00 CFE ]         |
+|                                   [ Send 10.00 cfe ]         |
 +--------------------------------------------------------------+
 ```
 
@@ -82,7 +82,7 @@ all four.
 
 ```
 +--------------------------------------------------------------+
-|  10.00 CFE to bob on Chain B                                 |
+|  10.00 cfe to bob on Chain B                                 |
 |                                                              |
 |  (1) Locked here                                    done     |
 |  (2) Received on Chain B                  not known here     |
@@ -121,13 +121,13 @@ chain has been told:
 |  Bridge                                      bob  [account]  |
 +--------------------------------------------------------------+
 |  Received, not yet in your balance                           |
-|   2.00 wrapped CFE                    [ Take into balance ]  |
+|   2.00 wrapped cfe                    [ Take into balance ]  |
 |                                                              |
 |  Waiting for you                                             |
-|   10.00 wrapped CFE for bob   from Chain A   number 42       |
+|   10.00 wrapped cfe for bob   from Chain A   number 42       |
 |   Ready.                                        [ Receive ]  |
 |                                                              |
-|    4.00 wrapped TEA for bob   from Chain A   number 40       |
+|    4.00 wrapped tea for bob   from Chain A   number 40       |
 |   Expired, not received.                           [ Void ]  |
 |                                                              |
 |                                           [ Open a link ]    |
@@ -166,13 +166,13 @@ chain has been told:
 
 ```
 |  Your tokens from other chains                               |
-|   12.00 wrapped CFE   home: Chain A, token 7   [ Send back ] |
+|   12.00 wrapped cfe   home: Chain A, token 7   [ Send back ] |
 |                                                              |
 |  Locked here for other chains                                |
-|   CFE   Chain B  1,240.00                                    |
+|   cfe   Chain B  1,240.00                                    |
 ```
 
-- A wrapped token is named "wrapped <symbol>" with its home chain beside
+- A wrapped token is named "wrapped <name>" with its home chain beside
   it (open: BR-O3).
 
 ## Open for the owner

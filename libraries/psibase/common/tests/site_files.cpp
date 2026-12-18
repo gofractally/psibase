@@ -119,6 +119,7 @@ TEST_CASE("a file's handle is the 36 bytes of its content id")
       auto bytes  = pattern(size);
       auto handle = fileHandle(bytes);
       CHECK(handleToString(handle) == v["cid"].GetString());
+      CHECK(handleFromString(v["cid"].GetString()) == handle);
       auto cid = cidOf(handle);
       REQUIRE(cid.has_value());
       CHECK(*cid == fileLink(bytes).first);
@@ -134,6 +135,8 @@ TEST_CASE("a file's handle is the 36 bytes of its content id")
       other[at] ^= 0x04;
       CHECK(!cidOf(other).has_value());
       CHECK(handleToString(other) == hex(std::vector<unsigned char>(other.begin(), other.end())));
+      // Hex is not read back as a handle.
+      CHECK(!handleFromString(handleToString(other)).has_value());
    }
    CHECK(!cidOf(Handle{}).has_value());
 }

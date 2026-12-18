@@ -11,7 +11,8 @@
 // from packages older than that, `upload.sh` beside this file puts them
 // there.
 //
-//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   (run from a directory that holds node_modules/playwright-core, with the dock's test library beside this file
+//   as lib.mjs or named by DOCK_LIB: packages/user/Home/ui/e2e/lib.mjs, which opens the browser)
 //   PSIBASE_HOST=<the network's host; default psibase.localhost> PSIBASE_CA=<its developer CA's directory; default ~/.psibase-dev-ca> \
 //   node page.mjs <port> <psibase tool> <chain dir> <market> [name]
 //
@@ -20,12 +21,9 @@
 // `psibase` tool, outside the browser.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
-const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 const [port, psibase, chain, market] = process.argv.slice(2);
 if (!/^\d+$/.test(port ?? "") || !psibase || !chain || !/^\d+$/.test(market ?? "")) {
     console.error("usage: node page.mjs <port> <psibase tool> <chain dir> <market> [name]");
@@ -38,11 +36,13 @@ const A = process.argv[6] ?? `exc${rand()}`;
 const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const root = `${host}:${port}`;
 const home = `https://exchange.${root}/`;
-const exe =
-    process.env.CHROME ??
-    path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
-const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+// THE VISITOR IS THE DOCK'S TEST LIBRARY'S (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB):
+// its browser, one page, the passkeys of one device. A sign-up ends in the vault's window (every new account enters by
+// an invite, gofractally/psibase#2532): `page` follows the visitor into it, with the device, as the library moves it.
+const dock = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
+const visitor = await dock.person({ width: 1440, height: 1000 });
+const { context } = visitor;
+const browser = dock.browser;
 // Every timer the PAGE (not a frame) sets that repeats is recorded: there must be ONE, the display clock by which the
 // footer's liveness line counts an age up (1000 ms; it asks nothing of anybody).
 await context.addInitScript(() => {
@@ -54,7 +54,7 @@ await context.addInitScript(() => {
         return real(fn, ms, ...rest);
     };
 });
-const page = await context.newPage();
+const page = visitor.page;
 const log = [];
 const requests = [];
 const refusals = [];
@@ -63,17 +63,13 @@ const heard = (line) => {
     log.push(line);
     if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `${new Date().toISOString().slice(11, 23)} ${line}\n`);
 };
-page.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
-page.on("pageerror", (e) => heard(`[pageerror] ${e.message.slice(0, 300)}`));
-page.on("request", (r) => requests.push(r.url()));
-page.on("response", (r) => {
+// (Heard of every window of the visitor: the page they are on changes at the sign-up.)
+context.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
+context.on("weberror", (e) => heard(`[pageerror] ${String(e.error()?.message ?? e.error()).slice(0, 300)}`));
+context.on("request", (r) => requests.push(r.url()));
+context.on("response", (r) => {
     // While the EXCHANGE's page is the one open (the wallet's and the sign-in page are not ours).
     if (r.status() === 401 && page.url().startsWith(`https://exchange.${root}/`)) refusals.push(r.url());
-});
-const cdp = await context.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
 });
 
 let failed = 0;
@@ -170,8 +166,8 @@ const estimateOf = (selector) => page.evaluate((s) => [...document.querySelector
  * `carryOn` (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB), which follows the
  * sign-in pages as they are. One place knows those pages.
  */
-const { carryOn } = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
-const answerSignIn = (name, host) => carryOn({ page }, name, async () => new URL(page.url()).host === host, 120000);
+// (A sign-up lands in Home; the visitor then goes on to the address they were on their way to.)
+const answerSignIn = (name, host) => dock.carryOn(visitor, name, async () => new URL(page.url()).host === host, 120000, `https://${host}/?market=${market}`);
 const ready = async () => {
     await page.waitForFunction(() => /\d/.test(document.querySelector("#ticker-price")?.textContent ?? ""), null, { timeout: 60000 });
     await until("#account-name", "@" + A);
@@ -217,7 +213,8 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     // (`/common/whoami` is the LIBRARY's question, of the page's own host: who its session is for. The page takes the
     // account from common-lib's `account`, as every page that runs in the dock does; it is not a request of the
     // exchange's service.)
-    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js", "/common/whoami"];
+    // (`/common/preferences.js` is the first script of the page's own index.html: the visitor's colour scheme, a file.)
+    const files = ["/", "/style.css", "/common/preferences.js", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js", "/common/whoami"];
     const asked = own.filter((p) => !files.includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
@@ -230,15 +227,15 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
 await step("the market strip, the network's name and who is signed in come from the plugin and the host", async () => {
     expect((await text("#ticker-price")) === details.price, `the price reads ${await text("#ticker-price")}, the plugin says ${details.price}`);
     expect((await text("#pair-subtitle")).includes(details.min_size) && (await text("#market-mode")) === details.mode, "the lot or the mode is not the plugin's");
-    expect((await text("#market-select")).includes(`${details.base.symbol} / ${details.quote.symbol} · #${market}`), `the selector reads ${await text("#market-select")}`);
+    expect((await text("#market-select")).includes(`${details.base.label} / ${details.quote.label} · #${market}`), `the selector reads ${await text("#market-select")}`);
     const status = await text("#chain-status");
     return `${details.pair} ${details.price}, ${details.mode}; "${status.trim()}"; network ${await text("#network-name")}`;
 });
 
 const base = () => details.base.id;
 const quote = () => details.quote.id;
-const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
-const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "" });
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
+const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "0" });
 const transfer = (sender, token, from, to, units) => ({ sender, service: "tokens", method: "transfer", data: { token_id: token, from, to, amount: { value: units }, memo: "page test", data: "", flags: 0, terms: 0 } });
 const ticks = () => BigInt(details.price_ticks);
 
@@ -329,17 +326,17 @@ const throughWallet = async (way, token, amount) => {
     return `"${label}" -> the page: "${need.sentence}" [${need.buttons[0]}] -> the wallet: "${asks}" -> back, by itself: "${said}"`;
 };
 /** A token's trading balance, as the account dialog of the exchange's page shows it (digits only). */
-const tradingBalance = async (symbol, changedFrom) => {
+const tradingBalance = async (label, changedFrom) => {
     if (!(await page.evaluate(() => document.querySelector("#account-dialog").open))) await page.click("#account-button");
-    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent.trim().split(" ")[0]) && r.children[2].textContent.trim() !== was), [symbol, changedFrom ?? ""], { timeout: 30000 });
-    const shown = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[2].textContent.trim(), symbol);
+    await page.waitForFunction(([s, was]) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent.trim().split(" ")[0]) && r.children[2].textContent.trim() !== was), [label, changedFrom ?? ""], { timeout: 30000 });
+    const shown = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[2].textContent.trim(), label);
     await page.click("[data-account-close]");
     return shown;
 };
 
 await step("FUNDING, as a user does it: paid by another account, which WAITS in the wallet until the person accepts the token there; then the Deposit ticket is SENT from the exchange's page, the page shows the wallet's sentence and one button, the person approves on the wallet's approval page, and back on the exchange the same deposit goes through by itself as ONE transaction; for both tokens", async () => {
     await page.click("#account-button");
-    await until("#balances", details.quote.symbol);
+    await until("#balances", details.quote.label);
     // (A balance of nothing is said, "0 <token>": the figure is what stands before the token.)
     const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent.trim().split(" ")[0]).join(" "));
     expect(!/[1-9]/.test(before), `a new account already has a trading balance: ${before}`);
@@ -354,7 +351,7 @@ await step("FUNDING, as a user does it: paid by another account, which WAITS in 
     const first = await throughWallet("deposit", base(), amountText(2 * 10 ** 8, details.base.precision));
     const second = await throughWallet("deposit", quote(), amountText(3 * 10 ** 9, details.quote.precision));
     await page.click("#account-button");
-    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent)), details.quote.symbol, { timeout: 30000 });
+    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent)), details.quote.label, { timeout: 30000 });
     const rows = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => [...r.children].slice(0, 4).map((c) => c.textContent.trim()).join(" | ")));
     expect(rows.every((r) => /[1-9]/.test(r.split(" | ")[2])), `a trading balance is still empty: ${rows.join(" ;; ")}`);
     // (Nobody else can put funds there: a transfer by another account into what the exchange holds for this one is refused by the token service.)
@@ -606,7 +603,7 @@ await step("WITHDRAW from the exchange's own ticket: the percent button is the p
     const said = await text("#funds-how");
     expect(said.includes("Your wallet asks you to approve it") && !/transaction|plugin|browser/i.test(said), `the page says: ${said}`);
     // Declined: the wallet leads back, the page asks again by itself and is told no; nothing moved, and it does not ask in a loop.
-    const untouched = await tradingBalance(details.quote.symbol);
+    const untouched = await tradingBalance(details.quote.label);
     await page.click('[data-ticket="withdraw"]');
     await page.selectOption("#funds-form-token", String(quote()));
     await page.fill('#funds-form [name="amount"]', "1");
@@ -620,11 +617,11 @@ await step("WITHDRAW from the exchange's own ticket: the percent button is the p
     expect(no === "You declined it in your wallet. Nothing was moved.", `after a decline the page says "${no}"`);
     await ready();
     expect(!(await page.locator("#funds-need .need-user").isVisible().catch(() => false)), "after a decline the page asks again");
-    const still = await tradingBalance(details.quote.symbol);
+    const still = await tradingBalance(details.quote.label);
     expect(still === untouched, `a declined withdrawal moved the trading balance from ${untouched} to ${still}`);
-    const was = await tradingBalance(details.quote.symbol);
+    const was = await tradingBalance(details.quote.label);
     const visit = await throughWallet("withdraw", quote(), "12.5");
-    const now = await tradingBalance(details.quote.symbol, was);
+    const now = await tradingBalance(details.quote.label, was);
     // (The figure is what stands before the token; a token's name may itself hold digits and points: "maker.#3".)
     const number = (shown) => Number(shown.trim().split(" ")[0].replace(/,/g, ""));
     expect(Math.abs(number(was) - number(now) - 12.5) < 1e-9, `the trading balance went from ${was} to ${now}`);
@@ -659,8 +656,8 @@ await step("the account dialog: positions by kind (a connection), the history ta
     await until("#orders-content", "Limit");
     await page.click("#account-button");
     // Reserved: what the order keeps committed, from the plugin.
-    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[3].textContent)), details.quote.symbol, { timeout: 30000 });
-    const reserved = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[3].textContent, details.quote.symbol);
+    await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[3].textContent)), details.quote.label, { timeout: 30000 });
+    const reserved = await page.evaluate((s) => [...document.querySelectorAll("#balances tr")].find((r) => r.children[0].textContent.includes(s)).children[3].textContent, details.quote.label);
     await page.click('[data-account-tab="positions"]');
     await until("#own-position-rows", "Buy");
     const note = await text("#position-page-note");

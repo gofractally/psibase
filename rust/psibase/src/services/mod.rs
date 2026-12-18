@@ -33,7 +33,6 @@ pub mod setcode;
 pub mod sites;
 pub mod staged_tx;
 pub mod subgroups;
-pub mod symbol;
 pub mod token_types;
 pub mod tokens;
 pub mod transact;

@@ -4,7 +4,6 @@
 #include <psibase/Rpc.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/crypto.hpp>
-#include <psio/to_hex.hpp>
 #include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 #include <string>
@@ -163,35 +162,40 @@ namespace SystemService
       /// The escrow kind, of this service's own, of an account's fuel: what
       /// it has prepaid for resources. (The token service knows nothing of
       /// fuel: this is a trustee's kind like any other.)
-      static constexpr std::uint8_t kindFuel = UserService::Tokens::Kind::firstFree + 15;
+      static constexpr UserService::TokensKind kindFuel = UserService::TokensKind::own(15);
       /// The escrow type of a named reserve of fuel. Unlike an account's main
       /// fuel, a reserve is not kept when it is empty.
-      static constexpr std::uint8_t kindReserve = UserService::Tokens::Kind::firstFree + 16;
+      static constexpr UserService::TokensKind kindReserve = UserService::TokensKind::own(16);
       /// The escrow type in which the fees collected for the fee receiver are held.
-      static constexpr std::uint8_t kindFees = UserService::Tokens::Kind::firstFree + 17;
+      static constexpr UserService::TokensKind kindFees = UserService::TokensKind::own(17);
       /// The escrow type in which the spendable half of an inviter's commission
       /// is held where its balance would not take the payment at once. Only
       /// this service pays in; the inviter withdraws, any part, when it likes.
-      static constexpr std::uint8_t kindCommission = UserService::Tokens::Kind::firstFree + 18;
+      static constexpr UserService::TokensKind kindCommission = UserService::TokensKind::own(18);
 
       /// Where an account's fuel is: `vserver.<account>.fuel`, or, with a
       /// `subAccount`, the named reserve `vserver.<account>.<kindReserve>.<tag>`,
-      /// whose tag is the first 16 bytes of the sha-256 of the name.
+      /// whose tag is `reserveTag` of the name.
       static UserService::TokensAddress fuelAddress(psibase::AccountNumber account,
                                                      std::string_view       subAccount = {})
       {
          if (subAccount.empty())
             return UserService::TokensAddress::held(service, account, kindFuel);
-         auto address = UserService::TokensAddress::held(service, account, kindReserve);
-         auto hash    = psibase::sha256(subAccount.data(), subAccount.size());
-         // The token service reads an all-zero tag as "no tag".
-         bool zero = true;
-         for (std::size_t i = 0; i < 16; ++i)
-            zero = zero && hash[i] == 0;
-         if (zero)
-            hash[15] = 1;
-         address.tag = psio::to_hex(hash.begin(), hash.begin() + 16);
-         return address;
+         return UserService::TokensAddress::tagged(service, account, kindReserve,
+                                                   reserveTag(subAccount));
+      }
+
+      /// The tag of the named reserve `subAccount`: the first 8 bytes of the
+      /// sha-256 of the name, as a little-endian number; 1 where that is 0
+      /// (the token service reads 0 as "no tag"). The Rust twin:
+      /// `psibase::services::virtual_server::res_sub_tag`.
+      static UserService::TokensTag reserveTag(std::string_view subAccount)
+      {
+         auto          hash  = psibase::sha256(subAccount.data(), subAccount.size());
+         std::uint64_t value = 0;
+         for (std::size_t i = 0; i < 8; ++i)
+            value |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(hash[i])) << (8 * i);
+         return UserService::TokensTag{value == 0 ? 1 : value};
       }
 
       /// Where the fees collected for `feeReceiver` are held until it withdraws

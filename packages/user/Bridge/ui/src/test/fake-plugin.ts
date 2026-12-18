@@ -42,7 +42,7 @@ export const progress = (seq: number, state: string, more: Partial<Progress> = {
     to_chain: THERE,
     seq,
     token: 7,
-    token_name: "CFE",
+    token_name: "cfe",
     amount: "10.00",
     units: 1000,
     receiver: "bob",
@@ -66,7 +66,7 @@ export const waiting = (seq: number, state: string, more: Partial<Waiting> = {})
     kept: true,
     has_body: true,
     token: 12,
-    token_name: "CFE",
+    token_name: "cfe",
     amount: "10.00",
     units: 1000,
     receiver: "bob",
@@ -74,7 +74,7 @@ export const waiting = (seq: number, state: string, more: Partial<Waiting> = {})
     ...more,
 });
 
-export const deposit = (token = 12, amount = "2.00", token_name = "CFE"): Deposit => ({
+export const deposit = (token = 12, amount = "2.00", token_name = "cfe"): Deposit => ({
     token,
     token_name,
     amount,
@@ -264,14 +264,14 @@ export class FakePlugin implements BridgePlugin {
                     block: 12,
                     seq,
                     link: linkOf(HERE, seq),
-                    text: `${a.amount} CFE is locked here. ${a.receiver} receives ${a.amount} CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
+                    text: `${a.amount} cfe is locked here. ${a.receiver} receives ${a.amount} cfe on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
                 });
             }
             case "take_back":
                 this.own();
                 this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, state: STATE.takenBack } : row));
                 this.changed();
-                return done({ id: "cafe", block: 14, text: "Taken back: 10.00 CFE is in your balance again." });
+                return done({ id: "cafe", block: 14, text: "Taken back: 10.00 cfe is in your balance again." });
             case "sendable":
                 this.own();
                 if (!this.granted) throw new Error("not-granted: the bridge may not read your balances");
@@ -306,9 +306,9 @@ export class FakePlugin implements BridgePlugin {
             case "about": {
                 // Token 12 is the wrapped token of the tests; 7 a token of this chain; no other exists.
                 const named = String(a.token).toLowerCase();
-                const none = { exists: false, token: 0, token_name: "", bridged: false, home: this.seen(""), home_token: 0, home_symbol: "", home_issuer: "", same_name: "", unrecallable: false, unfreezable: false };
+                const none = { exists: false, token: 0, token_name: "", bridged: false, home: this.seen(""), home_token: 0, home_name: "", home_issuer: "", same_name: "", unrecallable: false, unfreezable: false };
                 if (named === "12") return done({ ...none, exists: true, token: 12, token_name: "#12", bridged: true, home: this.seen(THERE), home_token: 7, unrecallable: true, unfreezable: true, ...this.aboutMore });
-                if (named === "7" || named === "cfe") return done({ ...none, exists: true, token: 7, token_name: "CFE", unrecallable: true });
+                if (named === "7" || named === "cfe") return done({ ...none, exists: true, token: 7, token_name: "cfe", unrecallable: true });
                 return done(none);
             }
             case "arrived":
