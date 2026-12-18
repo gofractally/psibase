@@ -474,6 +474,15 @@ pub fn set_running_authority(authority: RunningAuthority) {
     unsafe { RUNNING_AUTHORITY = authority }
 }
 
+/// Aborts unless the sender is a privileged service.
+pub fn check_privileged_sender() {
+    let code = kv_get::<CodeRow, _>(&native(KvMode::Read), &code_key(get_sender())).unwrap();
+    check(
+        code.is_some_and(|code| code.flags & CodeRow::IS_PRIVILEGED != 0),
+        "operation requires a privileged service",
+    );
+}
+
 // The consents of runAs in force: (the account acted as, the service that
 // may act as it, the service and the method it may call), how many times
 // each was given, and how many of those with the account's owner's

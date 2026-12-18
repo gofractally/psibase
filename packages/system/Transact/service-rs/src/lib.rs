@@ -177,7 +177,7 @@ pub struct AuthTarget {
 
 #[psibase::service(name = "transact", recursive = "true", tables = "tables")]
 pub mod service {
-    use crate::auth::{check_run_as_auth, is_auth};
+    use crate::auth::{authorized_by, check_run_as_auth, is_auth};
     use crate::state::*;
     use crate::tables::*;
     use crate::AuthTarget;
@@ -716,6 +716,41 @@ pub mod service {
         for (allowed, by_owner) in allowedActions.iter().zip(&allowed_by_owner) {
             run_as_count(action.sender, action.service, allowed, -1, *by_owner);
         }
+        result
+    }
+
+    #[action]
+    fn runAsAuthorized(action: Action, authorizers: Vec<AccountNumber>) -> Vec<u8> {
+        let _entered = enter();
+        check_privileged_sender();
+        let transact_status = TransactStatusTable::read().get_index_pk().get(&());
+        crate::state::recurse();
+
+        // (No check of authority: the owner's.)
+        let mut by = ApprovedBy::Owner;
+        if transact_status.is_some_and(|status| status.enforceAuth) {
+            let method = ServiceMethod {
+                service: action.service,
+                method: action.method,
+            };
+            match authorized_by(action.sender, method, &authorizers) {
+                Some(true) => {}
+                Some(false) => by = ApprovedBy::Other,
+                None => abort_message(&format!(
+                    "runAsAuthorized: the authorizers do not stand behind {} for {}::{}",
+                    action.sender, action.service, action.method
+                )),
+            }
+        }
+
+        let outer = running_authority();
+        set_running_authority(RunningAuthority {
+            sender: action.sender,
+            service: action.service,
+            by,
+        });
+        let result = call_action(&action);
+        set_running_authority(outer);
         result
     }
 

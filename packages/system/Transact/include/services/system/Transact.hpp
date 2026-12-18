@@ -542,6 +542,17 @@ namespace SystemService
       /// only where every account along it stands behind it as an owner.
       bool isAuth(std::vector<AuthTarget> actions, std::vector<psibase::AccountNumber> authorizers);
 
+      /// Runs `action` as its sender if `authorizers` stand behind the
+      /// sender for it, as [isAuth] says of them (as managers; the level
+      /// is kept along a chain), and aborts if they do not. The action
+      /// runs under the authority they reached: [authorizedAsOwner] is
+      /// true for it only if that is the sender's owner's.
+      ///
+      /// For a service that collects approvals and runs what was approved
+      /// (staged transactions). Only a privileged service may call this.
+      std::vector<char> runAsAuthorized(psibase::Action                     action,
+                                        std::vector<psibase::AccountNumber> authorizers);
+
       /// Checks authorization for the sender of the first action
       bool checkFirstAuth(psibase::Checksum256                   id,
                           psio::pssz_view<psibase::Transaction> transaction);
@@ -648,6 +659,7 @@ namespace SystemService
                 method(regEvIdx, service),
                 method(runAs, action, allowedActions),
                 method(isAuth, actions, authorizers),
+                method(runAsAuthorized, action, authorizers),
                 method(checkFirstAuth, id, transaction),
                 method(resMonitoring, enable),
                 method(isResMonitoring),

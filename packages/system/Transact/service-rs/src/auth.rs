@@ -309,6 +309,24 @@ pub fn check_run_as_auth(
     )
 }
 
+/// Whether the authorizers stand behind `sender` for `action`
+/// (`None`: no), and if so whether as its owner.
+pub fn authorized_by(
+    sender: AccountNumber,
+    action: ServiceMethod,
+    authorizers: &[AccountNumber],
+) -> Option<bool> {
+    let mut state = AuthState::default();
+    for account in authorizers {
+        state.set_account_authorized(*account, false);
+    }
+    let root = state.add_action_root(sender, action);
+    state.run();
+    state.vertices[root]
+        .authorized
+        .then(|| state.vertices[root].by_owner)
+}
+
 /// Whether the authorizers stand behind every one of the targets.
 ///
 /// AN AUTHORIZER STANDS BEHIND THE QUESTION AS A MANAGER: whoever collected

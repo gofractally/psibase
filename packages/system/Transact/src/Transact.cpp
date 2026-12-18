@@ -1484,6 +1484,39 @@ namespace SystemService
       }  // namespace
 
    }  // namespace
+   std::vector<char> Transact::runAsAuthorized(psibase::Action                     action,
+                                               std::vector<psibase::AccountNumber> authorizers)
+   {
+      checkPrivilegedSender();
+      auto transactStatus = open<TransactStatusTable>(KvMode::read).getIndex<0>().get(std::tuple{});
+      auto _              = recurse();
+
+      // (No check of authority: the owner's.)
+      auto by = ApprovedBy::owner;
+      if (transactStatus && transactStatus->enforceAuth)
+      {
+         AuthState     state;
+         ServiceMethod method{action.service, action.method};
+         AuthItem      root{AuthKey{action.sender}, AuthVertex{}};
+         root.second.action = &method;
+         for (auto account : authorizers)
+            state.setAuthorized(account, false);
+         state.addRoot(&root);
+         state.run();
+         if (!root.second.authorized)
+            abortMessage("runAsAuthorized: the authorizers do not stand behind " +
+                         action.sender.str() + " for " + action.service.str() +
+                         "::" + action.method.str());
+         by = root.second.byOwner ? ApprovedBy::owner : ApprovedBy::other;
+      }
+
+      auto outer       = runningAuthority;
+      runningAuthority = {action.sender, action.service, by};
+      auto result      = call(action);
+      runningAuthority = outer;
+      return result;
+   }
+
    bool Transact::checkFirstAuth(Checksum256 id, psio::pssz_view<psibase::Transaction> trx)
    {
       check(trx.actions().size() > 0, "transaction has no actions");

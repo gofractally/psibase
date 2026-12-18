@@ -218,13 +218,12 @@ pub mod service {
                 {
                     abort_message(&format!("Authorization for {} failed", action.sender));
                 }
-                psibase::call_or_abort(
-                    action.sender,
-                    action.service,
-                    action.method,
-                    &action.rawData,
-                    0,
-                );
+                // Run by the transaction service, which asks the same
+                // question at the action's level (an accepter stands
+                // behind it as a manager does: an owner-level action of an
+                // account that set an owner is not run on that) and knows
+                // under whose authority the action runs.
+                Transact::call().runAsAuthorized(action, accepters.clone());
             });
 
         emit_update(staged_tx.txid.clone(), StagedTxEvent::EXECUTED);
