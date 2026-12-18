@@ -556,20 +556,6 @@ namespace SystemService
    // which of them an action is for. Held here, in one place.
    namespace
    {
-      struct AuthSlots
-      {
-         AccountNumber manager;
-         // The auth service of the account's owner row, if it has one
-         std::optional<AccountNumber> owner;
-
-         // No owner row: the manager is the owner
-         AccountNumber ownerService() const { return owner ? *owner : manager; }
-         bool          holds(AccountNumber service) const
-         {
-            return service == manager || (owner && service == *owner);
-         }
-      };
-
       // One read of the accounts service's owner table: a row only where
       // an owner is set. Opened by this service itself: it is privileged,
       // and the row is another service's.
@@ -587,18 +573,16 @@ namespace SystemService
          return {};
       }
 
-      AuthSlots slotsOf(AccountNumber account, AccountNumber manager)
-      {
-         return {manager, ownerRowOf(account)};
-      }
-
-      // THE OWNER-LEVEL ACTIONS of the account whose slots these are, when
-      // it is the sender:
+      // THE OWNER-LEVEL ACTIONS of an account, when it is the sender. Told
+      // from the action and the account's manager alone, which the
+      // account's row gives: no read of the owner row.
       //   1. accounts::setManager
       //   2. accounts::setOwner
       //   3. transact::runAs
-      //   4. any action sent to a service in one of the account's own slots
-      bool isOwnerLevel(const AuthSlots& slots, AccountNumber service, MethodNumber method)
+      //   4. any action sent to the account's manager
+      // (An action sent to the account's OWNER, where that is another
+      // service, is not told here: that service asks `authorizedAsOwner`.)
+      bool isOwnerLevel(AccountNumber manager, AccountNumber service, MethodNumber method)
       {
          if (service == Accounts::service)
          {
@@ -610,8 +594,31 @@ namespace SystemService
             if (method == MethodNumber{"runAs"})
                return true;
          }
-         return slots.holds(service);
+         return service == manager;
       }
+
+      // THE AUTHORITY THE ACTION NOW RUNNING WAS LET THROUGH BY: the
+      // top-level action of the transaction, or the action of the innermost
+      // `runAs`. In this instance's memory, for `authorizedAsOwner`.
+      enum class ApprovedBy : std::uint8_t
+      {
+         // Neither of the two below
+         other,
+         // The sender's manager, asked as a manager, and the owner row was
+         // not read: it is the owner too if the account has no owner row.
+         manager,
+         // The sender's owner: asked with the owner flag, or through its
+         // `isAuthSys` for an owner-level action or after the manager's
+         // no, or the manager of an account known to have no owner row.
+         owner,
+      };
+      struct RunningAuthority
+      {
+         AccountNumber sender;
+         AccountNumber service;
+         ApprovedBy    by = ApprovedBy::other;
+      };
+      RunningAuthority runningAuthority;
    }  // namespace
 
    struct RunAsKey
@@ -640,7 +647,12 @@ namespace SystemService
       std::vector<AuthItem*>    parents;
       std::vector<AuthItem*>    children;
       std::vector<std::uint8_t> childService;
-      bool                      authorized = false;
+      // `authService[0]` is the account's owner: an owner-level action, or
+      // an account with no owner row
+      bool ownerOnly = false;
+      // Authorized through the account's owner's service
+      bool byOwner    = false;
+      bool authorized = false;
       bool                   queued     = false;
       std::uint16_t          refs       = 0;
       const ServiceMethod*   action     = nullptr;
@@ -749,17 +761,20 @@ namespace SystemService
       // account's row (a call of accounts) and one of its owner row.
       void getAuthServices(AuthItem& self)
       {
-         auto slots = slotsOf(self.first, to<Accounts>().getAuthOf(self.first));
+         auto manager = to<Accounts>().getAuthOf(self.first);
+         auto owner   = ownerRowOf(self.first);
          if (self.second.action &&
-             isOwnerLevel(slots, self.second.action->service, self.second.action->method))
+             isOwnerLevel(manager, self.second.action->service, self.second.action->method))
          {
-            self.second.authService[0] = slots.ownerService();
+            self.second.authService[0] = owner ? *owner : manager;
+            self.second.ownerOnly      = true;
          }
          else
          {
-            self.second.authService[0] = slots.manager;
-            if (slots.owner && *slots.owner != slots.manager)
-               self.second.authService[1] = *slots.owner;
+            self.second.authService[0] = manager;
+            self.second.ownerOnly      = !owner;
+            if (owner && *owner != manager)
+               self.second.authService[1] = *owner;
          }
       }
       void getDelegates(AuthItem& self, std::uint8_t which)
@@ -793,6 +808,7 @@ namespace SystemService
             if (to<AuthInterface>(self.second.authService[which])
                     .isAuthSys(self.first, accounts, self.second.getAction()))
             {
+               self.second.byOwner = which == 1 || self.second.ownerOnly;
                setAuthorized(self);
                break;
             }
@@ -820,7 +836,9 @@ namespace SystemService
       }
    };
 
-   void checkRunAsAuth(psibase::AccountNumber     requester,
+   // Returns whether `action` was authorized through the sender's owner
+   // (false if `matched`: it was not asked about).
+   bool checkRunAsAuth(psibase::AccountNumber     requester,
                        psibase::AccountNumber     sender,
                        ServiceMethod              action,
                        std::vector<ServiceMethod> allowedActions,
@@ -850,6 +868,7 @@ namespace SystemService
             abortMessage("runAs: caller is not authorized");
          }
       }
+      return !matched && roots.front().second.byOwner;
    }
 
    std::vector<char> Transact::runAs(psibase::Action            action,
@@ -874,8 +893,12 @@ namespace SystemService
       }
       auto _ = recurse();
 
+      // The authority the action runs under (`authorizedAsOwner`). No
+      // check of authority: the owner's.
+      auto by = ApprovedBy::owner;
       if (transactStatus && transactStatus->enforceAuth)
       {
+         by = ApprovedBy::other;
          // WHO NEEDS NO FURTHER AUTHORITY to act as the sender: the sender
          // itself, the account it is a sub-account of, and the sender's
          // owner (its manager, where no owner is set).
@@ -886,25 +909,37 @@ namespace SystemService
          // asks to be allowed, is the owner's to authorize, as it is for
          // any other requester.
          auto manager = to<Accounts>().getAuthOf(action.sender);
-         bool free    = requester == action.sender || requester == action.sender.base();
+         bool free    = false;
          // What is checked, if not everything: `action` itself unless
          // `actionFree`, and these of `allowedActions`.
          bool                                      actionFree = false;
          std::optional<std::vector<ServiceMethod>> allowedChecked;
-         if (!free)
+         if (requester == action.sender)
          {
-            auto slots = slotsOf(action.sender, manager);
-            if (requester == slots.ownerService())
+            // The sender itself: under the authority it runs under now
+            free = true;
+            by   = runningAuthority.sender == action.sender ? runningAuthority.by : ApprovedBy::other;
+         }
+         else if (requester == action.sender.base())
+         {
+            free = true;
+            by   = ApprovedBy::owner;
+         }
+         else
+         {
+            auto owner = ownerRowOf(action.sender);
+            if (requester == (owner ? *owner : manager))
             {
                free = true;
+               by   = ApprovedBy::owner;
             }
-            else if (requester == slots.manager)
+            else if (requester == manager)
             {
-               actionFree     = !isOwnerLevel(slots, action.service, action.method);
+               actionFree     = !isOwnerLevel(manager, action.service, action.method);
                allowedChecked = allowedActions;
                std::erase_if(*allowedChecked,
                              [&](const ServiceMethod& a)
-                             { return !isOwnerLevel(slots, a.service, a.method); });
+                             { return !isOwnerLevel(manager, a.service, a.method); });
                free = actionFree && allowedChecked->empty();
             }
          }
@@ -929,15 +964,20 @@ namespace SystemService
                }
             }
 
-            checkRunAsAuth(requester, action.sender, ServiceMethod{action.service, action.method},
-                           allowedChecked ? *allowedChecked : allowedActions, matched);
+            if (checkRunAsAuth(requester, action.sender,
+                               ServiceMethod{action.service, action.method},
+                               allowedChecked ? *allowedChecked : allowedActions, matched))
+               by = ApprovedBy::owner;
          }  // if (!free)
       }  // if(enforceAuth)
 
       for (auto& a : allowedActions)
          ++runAsMap[{action.sender, action.service, a.service, a.method}];
 
-      auto result = call(action);
+      auto outer       = runningAuthority;
+      runningAuthority = {action.sender, action.service, by};
+      auto result      = call(action);
+      runningAuthority = outer;
 
       for (auto& a : allowedActions)
          --runAsMap[{action.sender, action.service, a.service, a.method}];
@@ -994,6 +1034,19 @@ namespace SystemService
    {
       check(trxData.data() != nullptr, "No transaction");
       return psio::pssz_view<Transaction>(trxData);
+   }
+
+   bool Transact::authorizedAsOwner(psibase::AccountNumber account)
+   {
+      if (runningAuthority.sender != account || runningAuthority.service != getSender())
+         return false;
+      if (runningAuthority.by == ApprovedBy::manager)
+      {
+         // The manager approved, and nothing was read to know whether the
+         // account has an owner besides: read now, once.
+         runningAuthority.by = ownerRowOf(account) ? ApprovedBy::other : ApprovedBy::owner;
+      }
+      return runningAuthority.by == ApprovedBy::owner;
    }
 
    bool Transact::isTransaction() const
@@ -1212,24 +1265,24 @@ namespace SystemService
       // `authService`: the sender's, if the caller has it already (the
       // sender of the first action of a sequenced transaction: the call
       // that checks its sequence returns it).
-      void checkAuth(psio::pssz_view<Action>      act,
+      // Returns who let the action through: the owner (asked with the owner
+      // flag) or the manager.
+      ApprovedBy checkAuth(psio::pssz_view<Action>      act,
                      const std::vector<Claim>&     claims,
                      bool                          first,
                      bool                          readOnly,
                      std::optional<AccountNumber> knownAuthService = {})
       {
          AccountNumber sender = act.sender();
-         // The sender's two authorities: the account's row (read by the
-         // call above or this one) and its owner row, one read more, of a
-         // row only an account with an owner has.
-         auto slots = slotsOf(
-             sender, knownAuthService ? *knownAuthService : to<Accounts>().getAuthOf(sender));
-         bool ownerLevel = isOwnerLevel(slots, act.service(), act.method());
+         // The sender's manager: from the account's row, read by the call
+         // that gave `knownAuthService` or by this one.
+         auto manager =
+             knownAuthService ? *knownAuthService : to<Accounts>().getAuthOf(sender);
+         bool ownerLevel = isOwnerLevel(manager, act.service(), act.method());
 
          if constexpr (enable_print)
             std::printf("call checkAuthSys on %s for sender account %s\n",
-                        (ownerLevel ? slots.ownerService() : slots.manager).str().c_str(),
-                        sender.str().c_str());
+                        manager.str().c_str(), sender.str().c_str());
          uint32_t flags = 0;
          if (first && !readOnly)
          {
@@ -1254,22 +1307,43 @@ namespace SystemService
             return Actor<AuthInterface>(Transact::service, authService)
                 .checkAuthSys(askFlags, sender, ServiceMethod{act.service(), act.method()}, claims);
          };
-         // THE ORDER OF ASKING (gofractally/psibase#2593). An owner-level
-         // action: the owner only. Any other: the manager, and if it says
-         // no, the owner. An account with no owner row has one authority
-         // and is asked once.
+         // THE ORDER OF ASKING (gofractally/psibase#2593).
+         //
+         // An owner-level action (told with no read): the manager is not
+         // asked. The owner row is read to know whom to ask: the owner, or
+         // the manager's service where no owner is set, with the owner
+         // flag.
+         //
+         // Any other action: the manager, with NO read of the owner row.
+         // Only if it says no is the owner row read, and the owner, if
+         // there is one, asked with the owner flag.
          bool authorized;
+         auto by = ApprovedBy::manager;
          if (ownerLevel)
-            authorized = ask(slots.ownerService(), flags | AuthInterface::ownerFlag);
+         {
+            auto owner = ownerRowOf(sender);
+            authorized = ask(owner ? *owner : manager, flags | AuthInterface::ownerFlag);
+            by         = ApprovedBy::owner;
+         }
          else
-            authorized = ask(slots.manager, flags) ||
-                         (slots.owner && ask(*slots.owner, flags | AuthInterface::ownerFlag));
+         {
+            authorized = ask(manager, flags);
+            if (!authorized)
+            {
+               if (auto owner = ownerRowOf(sender))
+               {
+                  authorized = ask(*owner, flags | AuthInterface::ownerFlag);
+                  by         = ApprovedBy::owner;
+               }
+            }
+         }
          if (!authorized)
          {
             abortMessage(std::format("Authorization for {} -> {}::{} failed",
                                      act.sender().unpack().str(), act.service().unpack().str(),
                                      act.method().unpack().str()));
          }
+         return by;
       }
 
       namespace
@@ -1488,11 +1562,14 @@ namespace SystemService
 
       for (auto act : trx.actions())
       {
+         // (No check of authority: every action runs as its sender's owner.)
+         runningAuthority = {act.sender(), act.service(), ApprovedBy::owner};
          if (enforceAuth)
          {
             auto first = psio::bytes(act).data() == psio::bytes(trx.actions()[0]).data();
-            checkAuth(act, claims, first, false,
-                      first ? firstAuthService : std::optional<AccountNumber>{});
+            auto by = checkAuth(act, claims, first, false,
+                                first ? firstAuthService : std::optional<AccountNumber>{});
+            runningAuthority = {act.sender(), act.service(), by};
 
             if (first)
             {

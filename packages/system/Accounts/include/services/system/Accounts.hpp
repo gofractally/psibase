@@ -187,8 +187,8 @@ namespace SystemService
 
       /// Sets the sender's OWNER: the auth service that alone is asked for
       /// the sender's owner-level actions, and that is asked for any other
-      /// action the manager refuses ([OwnerTable]). This is how an account
-      /// is handed over.
+      /// action the manager refuses ([OwnerTable]). An account uses it to
+      /// put its own owner slot on an auth service.
       ///
       /// An owner-level action, as [setManager] is: the owner in place
       /// decides who the next owner is.

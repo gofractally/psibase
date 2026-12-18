@@ -9,7 +9,8 @@
 // (gofractally/psibase#2593): what it answers `checkAuthSys` when asked as
 // the manager (no owner flag) and as the owner (owner flag), and what it
 // answers `isAuthSys`. An account with no row is refused. Who was asked,
-// and with which flags, is read from the transaction's trace.
+// and with which flags, is read from the transaction's trace. It also has
+// one settings action guarded the way an owner service guards its own.
 struct ProbeAnswer
 {
    psibase::AccountNumber account;
@@ -33,6 +34,9 @@ struct AuthProbe : psibase::Service
    void setAnswer(psibase::AccountNumber account, bool asManager, bool asOwner, bool isAuth);
    // An action of this service that does nothing
    void touch();
+   // An action that changes what the sender has with this service, as an
+   // auth service guards one: `requireOwnerAuthority`, and nothing else
+   void settings();
    // `transact::runAs(action, {})`, requested by this service
    void runAsUser(psibase::Action action);
    // `accounts::incAuthSeq(account)`, sent by this service
@@ -55,6 +59,7 @@ struct AuthProbe : psibase::Service
 PSIO_REFLECT(AuthProbe,
              method(setAnswer, account, asManager, asOwner, isAuth),
              method(touch),
+             method(settings),
              method(runAsUser, action),
              method(bump, account),
              method(canAuthUserSys, user),

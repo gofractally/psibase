@@ -588,8 +588,12 @@ pub mod service {
         let transact_status = TransactStatusTable::read().get_index_pk().get(&());
         crate::state::recurse();
 
+        // The authority the action runs under (`authorizedAsOwner`). No
+        // check of authority: the owner's.
+        let mut by = ApprovedBy::Owner;
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
+            by = ApprovedBy::Other;
             // WHO NEEDS NO FURTHER AUTHORITY to act as the sender: the
             // sender itself, the account it is a sub-account of, and the
             // sender's owner (its manager, where no owner is set).
@@ -600,20 +604,31 @@ pub mod service {
             // asks to be allowed, is the owner's to authorize, as it is
             // for any other requester.
             let manager = accounts().getAuthOf(action.sender);
-            let mut free = requester == action.sender || requester == action.sender.base();
+            let mut free = false;
             // What is checked, if not everything: `action` itself unless
             // `action_free`, and these of `allowedActions`.
             let mut action_free = false;
             let mut allowed_checked: Option<Vec<ServiceMethod>> = None;
-            if !free {
-                let slots = slots_of(action.sender, manager);
-                if requester == slots.owner_service() {
+            if requester == action.sender {
+                // The sender itself: under the authority it runs under now
+                free = true;
+                let running = running_authority();
+                if running.sender == action.sender {
+                    by = running.by;
+                }
+            } else if requester == action.sender.base() {
+                free = true;
+                by = ApprovedBy::Owner;
+            } else {
+                let owner = owner_row_of(action.sender);
+                if requester == owner.unwrap_or(manager) {
                     free = true;
-                } else if requester == slots.manager {
-                    action_free = !is_owner_level(&slots, action.service, action.method);
+                    by = ApprovedBy::Owner;
+                } else if requester == manager {
+                    action_free = !is_owner_level(manager, action.service, action.method);
                     let checked: Vec<ServiceMethod> = allowedActions
                         .iter()
-                        .filter(|a| is_owner_level(&slots, a.service, a.method))
+                        .filter(|a| is_owner_level(manager, a.service, a.method))
                         .cloned()
                         .collect();
                     free = action_free && checked.is_empty();
@@ -623,7 +638,7 @@ pub mod service {
             if !free {
                 let matched = action_free
                     || run_as_matches(action.sender, requester, action.service, action.method);
-                check_run_as_auth(
+                if check_run_as_auth(
                     requester,
                     action.sender,
                     ServiceMethod {
@@ -632,14 +647,23 @@ pub mod service {
                     },
                     allowed_checked.as_deref().unwrap_or(&allowedActions),
                     matched,
-                );
+                ) {
+                    by = ApprovedBy::Owner;
+                }
             }
         }
 
         for allowed in &allowedActions {
             run_as_count(action.sender, action.service, allowed, 1);
         }
+        let outer = running_authority();
+        set_running_authority(RunningAuthority {
+            sender: action.sender,
+            service: action.service,
+            by,
+        });
         let result = call_action(&action);
+        set_running_authority(outer);
         for allowed in &allowedActions {
             run_as_count(action.sender, action.service, allowed, -1);
         }
@@ -729,6 +753,26 @@ pub mod service {
             Some(bytes) => psio::from_pssz(bytes).unwrap(),
             None => abort_message("No transaction"),
         }
+    }
+
+    #[action]
+    fn authorizedAsOwner(account: AccountNumber) -> bool {
+        let _entered = enter();
+        let mut running = running_authority();
+        if running.sender != account || running.service != get_sender() {
+            return false;
+        }
+        if running.by == ApprovedBy::Manager {
+            // The manager approved, and nothing was read to know whether
+            // the account has an owner besides: read now, once.
+            running.by = if owner_row_of(account).is_some() {
+                ApprovedBy::Other
+            } else {
+                ApprovedBy::Owner
+            };
+            set_running_authority(running);
+        }
+        running.by == ApprovedBy::Owner
     }
 
     #[action]

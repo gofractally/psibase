@@ -13,8 +13,15 @@ void AuthProbe::setAnswer(AccountNumber account, bool asManager, bool asOwner, b
 
 void AuthProbe::touch() {}
 
+void AuthProbe::settings()
+{
+   SystemService::requireOwnerAuthority();
+}
+
 void AuthProbe::runAsUser(Action action)
 {
+   // (The action may be one of this service.)
+   auto _ = recurse();
    to<SystemService::Transact>().runAs(std::move(action), std::vector<ServiceMethod>{});
 }
 

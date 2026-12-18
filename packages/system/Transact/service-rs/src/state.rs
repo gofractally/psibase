@@ -380,22 +380,6 @@ pub fn in_transaction() -> bool {
 // THE TWO AUTHORITIES OF AN ACCOUNT (gofractally/psibase#2593), and which
 // of them an action is for. Held here, in one place.
 
-pub struct AuthSlots {
-    pub manager: AccountNumber,
-    /// The auth service of the account's owner row, if it has one
-    pub owner: Option<AccountNumber>,
-}
-
-impl AuthSlots {
-    /// No owner row: the manager is the owner
-    pub fn owner_service(&self) -> AccountNumber {
-        self.owner.unwrap_or(self.manager)
-    }
-    pub fn holds(&self, service: AccountNumber) -> bool {
-        service == self.manager || self.owner == Some(service)
-    }
-}
-
 // A row of the accounts service's owner table (its table 3), as
 // `AccountOwner` of Accounts.hpp
 #[derive(psio::PsszPack, psio::PsszUnpack)]
@@ -420,20 +404,20 @@ pub fn owner_row_of(account: AccountNumber) -> Option<AccountNumber> {
         .map(|row| row.authService)
 }
 
-pub fn slots_of(account: AccountNumber, manager: AccountNumber) -> AuthSlots {
-    AuthSlots {
-        manager,
-        owner: owner_row_of(account),
-    }
-}
-
-/// THE OWNER-LEVEL ACTIONS of the account whose slots these are, when it
-/// is the sender:
+/// THE OWNER-LEVEL ACTIONS of an account, when it is the sender. Told
+/// from the action and the account's manager alone, which the account's
+/// row gives: no read of the owner row.
 ///   1. accounts::setManager
 ///   2. accounts::setOwner
 ///   3. transact::runAs
-///   4. any action sent to a service in one of the account's own slots
-pub fn is_owner_level(slots: &AuthSlots, service: AccountNumber, method: MethodNumber) -> bool {
+///   4. any action sent to the account's manager
+/// (An action sent to the account's OWNER, where that is another service,
+/// is not told here: that service asks `authorizedAsOwner`.)
+pub fn is_owner_level(
+    manager: AccountNumber,
+    service: AccountNumber,
+    method: MethodNumber,
+) -> bool {
     if service == accounts::SERVICE {
         if method == method!("setManager") || method == method!("setOwner") {
             return true;
@@ -443,7 +427,44 @@ pub fn is_owner_level(slots: &AuthSlots, service: AccountNumber, method: MethodN
             return true;
         }
     }
-    slots.holds(service)
+    service == manager
+}
+
+/// THE AUTHORITY THE ACTION NOW RUNNING WAS LET THROUGH BY: the top-level
+/// action of the transaction, or the action of the innermost `runAs`. In
+/// this instance's memory, for `authorizedAsOwner`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ApprovedBy {
+    /// Neither of the two below
+    Other,
+    /// The sender's manager, asked as a manager, and the owner row was not
+    /// read: it is the owner too if the account has no owner row.
+    Manager,
+    /// The sender's owner: asked with the owner flag, or through its
+    /// `isAuthSys` for an owner-level action or after the manager's no, or
+    /// the manager of an account known to have no owner row.
+    Owner,
+}
+
+#[derive(Clone, Copy)]
+pub struct RunningAuthority {
+    pub sender: AccountNumber,
+    pub service: AccountNumber,
+    pub by: ApprovedBy,
+}
+
+static mut RUNNING_AUTHORITY: RunningAuthority = RunningAuthority {
+    sender: AccountNumber::new(0),
+    service: AccountNumber::new(0),
+    by: ApprovedBy::Other,
+};
+
+pub fn running_authority() -> RunningAuthority {
+    unsafe { RUNNING_AUTHORITY }
+}
+
+pub fn set_running_authority(authority: RunningAuthority) {
+    unsafe { RUNNING_AUTHORITY = authority }
 }
 
 // The consents of runAs in force: (the account acted as, the service that
@@ -713,21 +734,20 @@ fn record_applied(id: &Checksum256, tapos: &Tapos) {
 /// `known_auth_service`: the sender's, if the caller has it already (the
 /// sender of the first action of a sequenced transaction: the call that
 /// checks its sequence returns it).
+///
+/// Returns who let the action through: the owner (asked with the owner
+/// flag) or the manager.
 pub fn check_auth(
     act: &Action,
     claims: &[Claim],
     first: bool,
     read_only: bool,
     known_auth_service: Option<AccountNumber>,
-) {
-    // The sender's two authorities: the account's row (read by the call
-    // that gave `known_auth_service` or by this one) and its owner row, one
-    // read more, of a row only an account with an owner has.
-    let slots = slots_of(
-        act.sender,
-        known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender)),
-    );
-    let owner_level = is_owner_level(&slots, act.service, act.method);
+) -> ApprovedBy {
+    // The sender's manager: from the account's row, read by the call that
+    // gave `known_auth_service` or by this one.
+    let manager = known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender));
+    let owner_level = is_owner_level(manager, act.service, act.method);
     let mut flags = 0;
     if first && !read_only {
         flags |= FIRST_AUTH_FLAG;
@@ -754,17 +774,29 @@ pub fn check_auth(
             claims.to_vec(),
         )
     };
-    // THE ORDER OF ASKING (gofractally/psibase#2593). An owner-level
-    // action: the owner only. Any other: the manager, and if it says no,
-    // the owner. An account with no owner row has one authority and is
-    // asked once.
+    // THE ORDER OF ASKING (gofractally/psibase#2593).
+    //
+    // An owner-level action (told with no read): the manager is not asked.
+    // The owner row is read to know whom to ask: the owner, or the
+    // manager's service where no owner is set, with the owner flag.
+    //
+    // Any other action: the manager, with NO read of the owner row. Only
+    // if it says no is the owner row read, and the owner, if there is one,
+    // asked with the owner flag.
+    let mut by = ApprovedBy::Manager;
     let authorized = if owner_level {
-        ask(slots.owner_service(), flags | OWNER_FLAG)
+        by = ApprovedBy::Owner;
+        ask(
+            owner_row_of(act.sender).unwrap_or(manager),
+            flags | OWNER_FLAG,
+        )
+    } else if ask(manager, flags) {
+        true
+    } else if let Some(owner) = owner_row_of(act.sender) {
+        by = ApprovedBy::Owner;
+        ask(owner, flags | OWNER_FLAG)
     } else {
-        ask(slots.manager, flags)
-            || slots
-                .owner
-                .is_some_and(|owner| ask(owner, flags | OWNER_FLAG))
+        false
     };
     if !authorized {
         abort_message(&format!(
@@ -772,6 +804,7 @@ pub fn check_auth(
             act.sender, act.service, act.method
         ));
     }
+    by
 }
 
 // Asks the event indexer for the merkle root of the events and writes it
@@ -839,15 +872,25 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     }
 
     for (index, act) in trx.actions.iter().enumerate() {
+        // (No check of authority: every action runs as its sender's owner.)
+        let mut by = ApprovedBy::Owner;
         if enforce_auth {
             let first = index == 0;
-            check_auth(
+            by = check_auth(
                 act,
                 claims,
                 first,
                 false,
                 if first { first_auth_service } else { None },
             );
+        }
+        set_running_authority(RunningAuthority {
+            sender: act.sender,
+            service: act.service,
+            by,
+        });
+        if enforce_auth {
+            let first = index == 0;
 
             // Anything that could be billed should be done after first
             // auth, because first auth may set a billable subaccount on

@@ -3,7 +3,7 @@
 //! about is authorized (`isAuthSys`) or nothing is left to ask. The calls
 //! are made in the order the C++ makes them.
 
-use crate::state::{accounts, check, is_owner_level, slots_of};
+use crate::state::{accounts, check, is_owner_level, owner_row_of};
 use crate::AuthTarget;
 use psibase::services::transact::auth_interface::AuthWrapper;
 use psibase::*;
@@ -22,6 +22,11 @@ struct Vertex {
     // `children[i]`.
     children: Vec<usize>,
     child_service: Vec<u8>,
+    // `auth_service[0]` is the account's owner: an owner-level action, or
+    // an account with no owner row
+    owner_only: bool,
+    // Authorized through the account's owner's service
+    by_owner: bool,
     authorized: bool,
     queued: bool,
     refs: u16,
@@ -142,17 +147,20 @@ impl AuthState {
     // account's row (a call of accounts) and one of its owner row.
     fn get_auth_services(&mut self, at: usize) {
         let account = self.vertices[at].account;
-        let slots = slots_of(account, accounts().getAuthOf(account));
+        let manager = accounts().getAuthOf(account);
+        let owner = owner_row_of(account);
         let owner_level = self.vertices[at]
             .action
             .as_ref()
-            .is_some_and(|action| is_owner_level(&slots, action.service, action.method));
+            .is_some_and(|action| is_owner_level(manager, action.service, action.method));
         if owner_level {
-            self.vertices[at].auth_service[0] = slots.owner_service();
+            self.vertices[at].auth_service[0] = owner.unwrap_or(manager);
+            self.vertices[at].owner_only = true;
         } else {
-            self.vertices[at].auth_service[0] = slots.manager;
-            if let Some(owner) = slots.owner {
-                if owner != slots.manager {
+            self.vertices[at].auth_service[0] = manager;
+            self.vertices[at].owner_only = owner.is_none();
+            if let Some(owner) = owner {
+                if owner != manager {
                     self.vertices[at].auth_service[1] = owner;
                 }
             }
@@ -198,6 +206,7 @@ impl AuthState {
                 authorizers,
                 self.vertices[at].action.clone(),
             ) {
+                self.vertices[at].by_owner = which == 1 || self.vertices[at].owner_only;
                 self.set_authorized(at);
                 break;
             }
@@ -223,14 +232,15 @@ impl AuthState {
 
 /// Whether `requester` may act as `sender` for `action` and for each of
 /// the actions it asks to be allowed (`matched`: a consent in force covers
-/// `action` already). Aborts if not.
+/// `action` already). Aborts if not. Returns whether `action` was authorized
+/// through the sender's owner (false if `matched`: it was not asked about).
 pub fn check_run_as_auth(
     requester: AccountNumber,
     sender: AccountNumber,
     action: ServiceMethod,
     allowed_actions: &[ServiceMethod],
     matched: bool,
-) {
+) -> bool {
     let mut state = AuthState::default();
     let mut roots: Vec<usize> = Vec::new();
     if !matched {
@@ -244,6 +254,7 @@ pub fn check_run_as_auth(
     if roots.iter().any(|root| !state.vertices[*root].authorized) {
         abort_message("runAs: caller is not authorized");
     }
+    !matched && state.vertices[roots[0]].by_owner
 }
 
 /// Whether the authorizers stand behind every one of the targets

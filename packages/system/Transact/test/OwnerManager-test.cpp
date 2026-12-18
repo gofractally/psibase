@@ -151,7 +151,8 @@ namespace
       }
    };
 
-   const std::string noAuth = "Authorization for ";
+   const std::string noAuth    = "Authorization for ";
+   const std::string needOwner = "this action needs the authority of the owner of alice";
 }  // namespace
 
 using Order = std::vector<Asked>;
@@ -223,15 +224,17 @@ TEST_CASE("owner-manager: setManager, setOwner and runAs are the owner's alone",
    }
 }
 
-TEST_CASE("owner-manager: an action sent to a service in one of the account's own slots is the "
-          "owner's",
+TEST_CASE("owner-manager: an action sent to the account's manager is the owner's; the owner's "
+          "service guards its own settings",
           "[owner-manager]")
 {
    Chain c;
    c.slots(c.alice, probeM, probeO);
    auto touch = [&](AccountNumber probe) { return transactor<AuthProbe>{c.alice, probe}.touch(); };
+   auto settings = [&](AccountNumber probe)
+   { return transactor<AuthProbe>{c.alice, probe}.settings(); };
 
-   SECTION("sent to the manager's service")
+   SECTION("sent to the manager's service: the manager is not asked")
    {
       c.answer(probeM, c.alice, true, true);
       auto trace = c.push(touch(probeM));
@@ -242,16 +245,36 @@ TEST_CASE("owner-manager: an action sent to a service in one of the account's ow
       trace = c.push(touch(probeM));
       CHECK(c.ok(trace));
       CHECK(asked(trace) == Order{{probeO, true}});
-   }
-   SECTION("sent to the owner's service")
-   {
-      c.answer(probeM, c.alice, true, true);
-      auto trace = c.push(touch(probeO));
-      CHECK(c.refused(trace, noAuth + "alice -> auth-prb-o::touch failed"));
+      // Its guarded settings action: under the owner's authority.
+      trace = c.push(settings(probeM));
+      CHECK(c.ok(trace));
       CHECK(asked(trace) == Order{{probeO, true}});
-
+   }
+   SECTION("sent to the owner's service: transact asks the manager first")
+   {
+      c.answer(probeM, c.alice, true, false);
       c.answer(probeO, c.alice, false, true);
-      CHECK(c.ok(c.push(touch(probeO))));
+      // An action the owner's service does not guard: the manager's yes
+      // is enough, and the owner is not asked.
+      auto trace = c.push(touch(probeO));
+      CHECK(c.ok(trace));
+      CHECK(asked(trace) == Order{{probeM, false}});
+   }
+   SECTION("the owner's service refuses its settings to the manager's authority")
+   {
+      c.answer(probeM, c.alice, true, false);
+      c.answer(probeO, c.alice, false, true);
+      auto trace = c.push(settings(probeO));
+      CHECK(c.refused(trace, needOwner));
+      // (Refused by the service, not by transact: only the manager was asked.)
+      CHECK(asked(trace) == Order{{probeM, false}});
+   }
+   SECTION("and takes them under the owner's, after the manager's no")
+   {
+      c.answer(probeO, c.alice, false, true);
+      auto trace = c.push(settings(probeO));
+      CHECK(c.ok(trace));
+      CHECK(asked(trace) == Order{{probeM, false}, {probeO, true}});
    }
    SECTION("the same action sent to a service in neither slot is routine")
    {
@@ -259,6 +282,11 @@ TEST_CASE("owner-manager: an action sent to a service in one of the account's ow
       auto trace = c.push(touch(probeX));
       CHECK(c.ok(trace));
       CHECK(asked(trace) == Order{{probeM, false}});
+      // A guarded action there asks for the owner all the same.
+      CHECK(c.refused(c.push(settings(probeX)), needOwner));
+      c.answer(probeM, c.alice, false, false);
+      c.answer(probeO, c.alice, false, true);
+      CHECK(c.ok(c.push(settings(probeX))));
    }
    SECTION("and to a service in another account's slot is routine")
    {
@@ -268,6 +296,17 @@ TEST_CASE("owner-manager: an action sent to a service in one of the account's ow
       auto trace = c.push(touch(probeX));
       CHECK(c.ok(trace));
       CHECK(asked(trace) == Order{{probeM, false}});
+   }
+   SECTION("runAs sent by the account itself runs its action under the same authority")
+   {
+      auto transact = transactor<Transact>{c.alice, Transact::service};
+      c.answer(probeM, c.alice, true, false);
+      c.answer(probeO, c.alice, false, true);
+      // (runAs is the owner's: the owner approved it, and the settings
+      // action inside runs as the owner's.)
+      auto trace = c.push(transact.runAs(settings(probeO), std::vector<ServiceMethod>{}));
+      CHECK(c.ok(trace));
+      CHECK(asked(trace) == Order{{probeO, true}});
    }
 }
 
@@ -314,6 +353,20 @@ TEST_CASE("owner-manager: an account with no owner set has one authority", "[own
       auto trace = c.push(accounts.setManager(AuthAny::service));
       CHECK(c.ok(trace));
       CHECK(asked(trace) == Order{{probeM, true}});
+   }
+   SECTION("its manager is its owner for a guarded action of any service")
+   {
+      // Of the manager's service: asked as the owner.
+      set(false, true);
+      auto trace = c.push(transactor<AuthProbe>{c.alice, probeM}.settings());
+      CHECK(c.ok(trace));
+      CHECK(asked(trace) == Order{{probeM, true}});
+      // Of a service it is about to move to: the manager's yes is the
+      // owner's, there being no other.
+      set(true, false);
+      trace = c.push(transactor<AuthProbe>{c.alice, probeX}.settings());
+      CHECK(c.ok(trace));
+      CHECK(asked(trace) == Order{{probeM, false}});
    }
    SECTION("an owner-level action it refuses as the owner: refused")
    {
@@ -438,12 +491,31 @@ TEST_CASE("owner-manager: runAs by a service asks the same authorities", "[owner
       c.answer(probeM, c.alice, false, false, true);
       CHECK(c.refused(runAs(probeM, setOwner), notAuthorized));
       CHECK(c.ownerOf(c.alice) == probeO);
-      CHECK(c.refused(runAs(probeM, transactor<AuthProbe>{c.alice, probeO}.touch()),
+      // An action sent to the manager's service is owner-level too.
+      CHECK(c.refused(runAs(probeM, transactor<AuthProbe>{c.alice, probeM}.touch()),
                       notAuthorized));
 
       c.answer(probeO, c.alice, false, false, true);
       CHECK(c.ok(runAs(probeM, setOwner)));
       CHECK(c.ownerOf(c.alice) == AuthAny::service);
+   }
+   SECTION("the manager's service: the owner's guarded settings are refused by the owner's "
+           "service")
+   {
+      auto settings = transactor<AuthProbe>{c.alice, probeO}.settings();
+      // Free for transact (not owner-level), and not the owner's authority.
+      CHECK(c.refused(runAs(probeM, settings), needOwner));
+      // The owner's service itself: the owner's authority.
+      CHECK(c.ok(runAs(probeO, settings)));
+   }
+   SECTION("another service: the owner's guarded settings need the owner's isAuthSys")
+   {
+      auto settings = transactor<AuthProbe>{c.alice, probeO}.settings();
+      c.answer(probeM, c.alice, false, false, true);
+      CHECK(c.refused(runAs(probeX, settings), needOwner));
+      c.answer(probeM, c.alice, false, false, false);
+      c.answer(probeO, c.alice, false, false, true);
+      CHECK(c.ok(runAs(probeX, settings)));
    }
    SECTION("the owner's service: free for an owner-level action")
    {

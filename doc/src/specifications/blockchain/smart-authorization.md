@@ -39,10 +39,12 @@ This is fully dynamic. Third-party developers can write their own authorization 
 
 An account names two auth services, a manager and an owner (see [accounts](../../default-apps/accounts.md#manager-and-owner)); an account that set no owner has one authority, its manager. For each top-level action the transaction service asks, through `checkAuthSys`:
 
-1. An owner-level action (`accounts::setManager`, `accounts::setOwner`, `transact::runAs`, or an action sent to a service that is the sender's manager or owner): the owner only, with the flag `ownerFlag` set.
-2. Any other action: the manager, without the flag; if it answers no, the owner, with the flag.
+1. An owner-level action (`accounts::setManager`, `accounts::setOwner`, `transact::runAs`, or an action sent to the service that is the sender's manager): the owner only, with the flag `ownerFlag` set. The manager is not asked. Where no owner is set, the manager's service is asked, with the flag.
+2. Any other action: the manager, without the flag, and without looking whether the account has an owner. Only if it answers no is that looked up, and the owner, if one is set, asked with the flag.
 
 The flag tells a service that is both the manager and the owner of an account which it is asked as; a service with no notion of an owner ignores it. An auth service answers no by returning `false`: one that aborts ends the transaction, and the owner is not asked.
+
+An action an account sends to its owner's service, where that is not also its manager, is an ordinary action to the transaction service: the manager is asked first. An auth service therefore guards the actions that change an account's settings with it by calling `requireOwnerAuthority` (C++) or `require_owner_authority` (Rust), which asks `transact::authorizedAsOwner` whether the action runs under the owner's authority and aborts if not. For an account with no owner set, the manager's approval is the owner's.
 
 The same order holds where authority is asked through `isAuthSys` (`transact::runAs` requested by another service, staged transactions): the owner's service alone for an owner-level action, otherwise the manager's and then the owner's.
 

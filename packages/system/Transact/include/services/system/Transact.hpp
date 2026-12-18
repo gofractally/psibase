@@ -66,14 +66,20 @@ namespace SystemService
       /// no owner set has one authority, its manager, which is then also
       /// its owner. [Transact] asks in this order:
       ///
-      /// * An owner-level action: the owner only, with this flag.
-      /// * Any other action: the manager, without this flag; if it
-      ///   answers `false`, the owner, with this flag. An account with no
-      ///   owner set is asked once, without this flag.
+      /// * An owner-level action: the owner only, with this flag. The
+      ///   manager is not asked. (No owner set: the manager's service,
+      ///   with this flag.)
+      /// * Any other action: the manager, without this flag. Only if it
+      ///   answers `false`, and an owner is set: the owner, with this
+      ///   flag.
       ///
       /// The owner-level actions of an account are `Accounts::setManager`,
       /// `Accounts::setOwner`, `Transact::runAs`, and any action the
-      /// account sends to a service that is its manager or its owner.
+      /// account sends to the service that is its manager. An action the
+      /// account sends to its OWNER, where that is another service, is
+      /// not told apart by [Transact]: the manager is asked first. A
+      /// service that may sit in an owner slot guards its own settings
+      /// with [requireOwnerAuthority].
       ///
       /// The flag lets one service that is both the manager and the owner
       /// of an account tell which it is asked as. A service with no
@@ -560,6 +566,33 @@ namespace SystemService
       /// Get the currently executing transaction
       psio::pssz_view<psibase::Transaction> getTransaction() const;
 
+      /// Whether the action now running, sent by `account` to the service
+      /// that calls this, runs under the authority of `account`'s OWNER
+      /// (gofractally/psibase#2593): its owner was the one that let it
+      /// through. That is so for
+      ///
+      /// * a top-level action that was approved with
+      ///   `AuthInterface::ownerFlag` (an owner-level action, or one the
+      ///   manager refused and the owner approved);
+      /// * a top-level action the manager approved, of an account that has
+      ///   no owner set: its manager is its owner;
+      /// * the action of a [runAs] requested by the account's owner
+      ///   service or by the account its name is a sub-account of, or
+      ///   authorized through the owner's `isAuthSys`, or requested by
+      ///   the account itself while it runs under its owner's authority.
+      ///
+      /// It is false for any other call: one approved by the manager of an
+      /// account that has an owner set, one a service makes directly, one
+      /// that a consent of an earlier `runAs` (`allowedActions`) lets
+      /// through.
+      ///
+      /// Answered from memory, but for one case: an action the manager
+      /// approved, where the owner row was not read, reads it here, once,
+      /// to know whether the account has an owner. An auth service calls
+      /// [requireOwnerAuthority] in the actions that change an account's
+      /// settings with it.
+      bool authorizedAsOwner(psibase::AccountNumber account);
+
       /// Returns true if running a transaction
       bool isTransaction() const;
 
@@ -614,6 +647,7 @@ namespace SystemService
                 method(systemWrite, enable),
                 method(setWork, work),
                 method(getTransaction),
+                method(authorizedAsOwner, account),
                 method(isTransaction),
                 method(currentBlock),
                 method(headBlock),
@@ -622,6 +656,26 @@ namespace SystemService
    )
 
    PSIBASE_REFLECT_TABLES(Transact, Transact::Tables)
+
+   /// For an auth service, in an action that changes the settings an
+   /// account has with it (a key, a threshold, a member): aborts unless
+   /// the action, sent by the account to this service, runs under the
+   /// authority of the account's OWNER ([Transact::authorizedAsOwner]).
+   ///
+   /// [Transact] sends an action of an account to its MANAGER's service to
+   /// the owner by itself. It does not for an action sent to the OWNER's
+   /// service where that is another one: the manager is asked first, and
+   /// may say yes. This call is what stops the manager's authority from
+   /// changing the owner's settings, in whichever slot the service sits.
+   /// One call of [Transact]; a database read only for an action the
+   /// manager approved.
+   inline void requireOwnerAuthority()
+   {
+      auto account = psibase::getSender();
+      if (!psibase::to<Transact>().authorizedAsOwner(account))
+         psibase::abortMessage("this action needs the authority of the owner of " +
+                               account.str());
+   }
    PSIBASE_REFLECT_HISTORY_EVENTS(Transact,
                                   method(blockStart, blockNum, blockTime),
                                   method(applied, who, id));
