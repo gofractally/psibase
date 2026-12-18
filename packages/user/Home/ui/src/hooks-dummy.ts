@@ -13,7 +13,7 @@ export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | 
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "adoptKey" | "dismissKey" | "writeSettings";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings";
 /**
  * THE STATE A VALUE IS SHOWN IN. "answered": its answer, followed. "pending": its answer, with something the network
  * has not confirmed yet. "not-followed": its answer, as of when it was read. "waiting": nothing has come yet.
@@ -145,6 +145,11 @@ export const hooksDummy = () => {
         addApp: (account) =>
             did("addApp", account, () => {
                 if (!data.mine.includes(account) && data.listing.some((c) => c.account === account)) data.mine.push(account);
+                said("myApps");
+            }),
+        removeApp: (account) =>
+            did("removeApp", account, () => {
+                data.mine = data.mine.filter((one) => one !== account);
                 said("myApps");
             }),
         adoptKey: (key) => settle("adoptKey", key),

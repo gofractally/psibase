@@ -83,6 +83,7 @@ const CALLED: [name: string, call: (hooks: HomeHooks) => Promise<unknown>, asks:
     ["myHosts", (h) => h.myHosts(), ["hosts", "hosts_of", { account: "" }]],
     ["madeMe", (h) => h.madeMe(7), ["invite", "made_me", { id: 7 }]],
     ["addApp", (h) => h.addApp("chat"), ["appstore", "add", { account: "chat" }]],
+    ["removeApp", (h) => h.removeApp("chat"), ["appstore", "remove", { account: "chat" }]],
     ["adoptKey", (h) => h.adoptKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "adopt_key", KEY]],
     ["dismissKey", (h) => h.dismissKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "dismiss_key", KEY]],
     ["writeSettings", (h) => h.writeSettings(BYTES), ["home", "settings_write", { bytes: "00ff80" }]],
@@ -304,9 +305,9 @@ describe("what the person does comes back as a receipt, never as a failure throw
             answers(() => said);
             expect([await hooks.adoptKey(KEY), await hooks.dismissKey(KEY)], String(said)).toEqual([{ state: "refused" }, { state: "refused" }]);
         }
-        // (Adding an app and writing the settings answer nothing to read: done is done.)
+        // (Adding an app, removing one and writing the settings answer nothing to read: done is done.)
         answers(() => null);
-        expect([await hooks.addApp("chat"), await hooks.writeSettings(BYTES)]).toEqual([{ state: "applied" }, { state: "applied" }]);
+        expect([await hooks.addApp("chat"), await hooks.removeApp("chat"), await hooks.writeSettings(BYTES)]).toEqual([{ state: "applied" }, { state: "applied" }, { state: "applied" }]);
     });
 });
 

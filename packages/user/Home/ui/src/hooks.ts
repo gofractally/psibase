@@ -111,6 +111,8 @@ export interface HomeHooks {
 
     // ---- what the person does ----
     addApp(account: string): Promise<Receipt>;
+    /** The app leaves the account's apps (the store's own action, as the account). */
+    removeApp(account: string): Promise<Receipt>;
     /** The new key is used from here on. Refused with no words: it is no longer the key that was shown. */
     adoptKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
     /** The key in use stays in use, and this one is not listed again. Refused with no words: as for `adoptKey`. */

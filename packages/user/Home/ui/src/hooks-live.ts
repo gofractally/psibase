@@ -418,6 +418,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         madeMe: (invite) => ask(INVITE_APP, "made_me", { id: invite }).then((said) => said === true),
 
         addApp: (of) => intent(STORE_APP, "add", { account: of }),
+        removeApp: (of) => intent(STORE_APP, "remove", { account: of }),
         // (`false`: it is no longer the key that was shown, or nothing was held: refused, with no words of the plugin's.)
         adoptKey: (key) => intent(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),
         dismissKey: (key) => intent(KEY_ROOTS_APP, "dismiss_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),

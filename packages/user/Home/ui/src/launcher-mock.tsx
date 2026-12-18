@@ -1,0 +1,237 @@
+// HOME · THE LAUNCHER ON THE DUMMY HOOKS (launcher-mock.html; `yarn mock`). Home's own launcher and style sheet, with
+// the sample of hooks-dummy.ts made a little larger (enough apps for two pages and a folder). What the page around
+// the launcher does here is what Home's page does with the live hooks: hands it the person's apps as they are
+// watched, opens what is pressed, asks the store to add and remove, and keeps the layout when the person is done
+// arranging (here: on this device only). The bar is a picture; the strip at the foot is the mock's own.
+import { widthClass } from "./desk";
+import "./dock.css";
+import { dummy } from "./hooks-dummy";
+import * as L from "./launcher-layout";
+import "./launcher-mock.css";
+import { type LauncherApp, mountLauncher } from "./launcher-mount";
+import { STORE_APP, type StoreCard } from "./store";
+
+const hooks = dummy.hooks;
+const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
+    const made = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) made.setAttribute(name, value);
+    made.append(...kids);
+    return made;
+};
+const mark = (account: string, label: string, cls = "mark") => {
+    let hue = 0;
+    for (const c of account) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+    const made = el("span", { class: cls, "aria-hidden": "true" }, label.charAt(0).toUpperCase());
+    made.style.setProperty("--h", String(hue));
+    return made;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// THE SAMPLE, made larger: more apps in the store, more of them the person's.
+const card = (account: string, name: string, line: string, category: string): StoreCard => ({ account, name, line, category, icon: "", preAdded: false });
+const MORE = [
+    card(STORE_APP, "App Store", "Find apps on this network and add them to your Home.", "network"),
+    card("psitube", "PsiTube", "Watch videos and share your own.", "media"),
+    card("accounts", "Accounts", "Who owns and who manages each of your accounts.", "network"),
+    card("config", "Config", "How this network is set up, for the people who run it.", "network"),
+    card("teams", "Teams", "Channels and calls for a group that works together.", "social"),
+    card("invite", "Invite", "Bring someone onto the network with a link.", "social"),
+    card("activity", "Activity", "Every transaction you signed, the newest first.", "network"),
+    card("names", "Names", "Buy an account name, or sell one of yours.", "money"),
+    card("hosts", "Hosts", "The providers that keep your files and carry your mail.", "network"),
+    card("explorer", "Explorer", "Blocks and transactions as the network makes them.", "developer"),
+    card("polls", "Polls", "Ask a question and count the answers.", "social"),
+    card("notes", "Notes", "Short notes of your own, sealed with your passkey.", "productivity"),
+    card("calendar", "Calendar", "Days, times, and who is coming.", "productivity"),
+];
+const START: L.Layout = {
+    pages: [
+        ["tokens", "mail", "chat", "ipfs", "forum", "exchange", STORE_APP, "profiles", "contacts", "psitube", { id: "f:1", name: "Network", apps: ["vserver", "accounts", "config"] }],
+        ["teams", "invite", "activity"],
+    ],
+};
+const seed = () => {
+    for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
+    dummy.data.mine = L.appsOf(START);
+    dummy.said("myApps");
+    dummy.said("apps");
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// WHAT IS KEPT. In Home the layout is the person's setting; here, this browser's store.
+const KEPT = "home.launcher.mock.v1";
+/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). */
+const PLAIN = location.hash === "#plain";
+const read = (): L.Layout | undefined => {
+    try {
+        const stored: unknown = JSON.parse(localStorage.getItem(KEPT) ?? "null");
+        if (stored) return L.normalize(stored);
+    } catch {
+        // (A browser that keeps nothing, or something else under the name: the start.)
+    }
+    return PLAIN ? undefined : L.normalize(START);
+};
+
+let kept = read();
+/** How many times the launcher handed its layout back to be kept (shown on the page, for whoever counts). */
+let keeps = 0;
+let apps: LauncherApp[] = [];
+let listed: StoreCard[] = [];
+/** What the stage shows: the launcher, the store's list, or an open app (its account). */
+let view = "home";
+/** The network can be asked (the mock's own switch). */
+let net = true;
+/** A launcher is one account's; "Reset" makes it another. */
+let turn = 0;
+
+const launcher = mountLauncher($("launcher-root"));
+const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? app;
+
+const HERE_HOME = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")];
+const fillTop = () => {
+    const who = dummy.data.account;
+    const fuel = Math.round((Number(dummy.data.fuel.balance) / Number(dummy.data.fuel.capacity)) * 100);
+    const line = () => {
+        const bar = el("span", { class: "fuel", title: `Fuel: ${fuel}%` }, el("i"));
+        (bar.firstChild as HTMLElement).style.width = `${fuel}%`;
+        return bar;
+    };
+    $("top").replaceChildren(
+        el("div", { class: "l" }, el("button", { id: "net", class: "btn", type: "button", "aria-label": "Psibase: your apps" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Psibase"), el("span", { class: "caret", "aria-hidden": "true" }, "▾"))),
+        el("span", { class: "slash", "aria-hidden": "true" }, "/"),
+        el("div", { id: "here" }),
+        el("span", { class: "grow" }),
+        el(
+            "div",
+            { class: "r" },
+            el("button", { id: "me", class: "btn", type: "button", "aria-label": `Your account: ${who}, fuel ${fuel}%` }, mark(who, who, "avatar"), el("span", { class: "who" }, el("span", { class: "acct" }, `@${who}`), line()), el("span", { class: "ava" }, mark(who, who, "avatar"), line()), el("span", { class: "caret", "aria-hidden": "true" }, "▾")),
+        ),
+    );
+};
+
+const drawStore = () => {
+    const mine = new Set(apps.map((app) => app.app));
+    $("store-list").replaceChildren(
+        ...listed
+            .filter((c) => c.account !== STORE_APP)
+            .map((c) =>
+                el(
+                    "div",
+                    { class: "app-row store-row", "data-store-app": c.account },
+                    el("span", { class: "store-about" }, mark(c.account, c.name), el("span", { class: "app-words" }, el("b", {}, c.name), el("small", {}, c.line))),
+                    ...(mine.has(c.account)
+                        ? [el("button", { class: "app-open", type: "button", "data-open": c.account, "aria-label": `Open ${c.name}` }, "Open")]
+                        : // (With no network nothing can be added: the press is not offered.)
+                          net
+                          ? [el("button", { class: "app-open app-add", type: "button", "data-add": c.account, "aria-label": `Add ${c.name} to your apps` }, "Add")]
+                          : []),
+                ),
+            ),
+    );
+};
+
+const draw = () => {
+    document.body.dataset.width = widthClass(window.innerWidth);
+    document.body.dataset.view = view === "home" || view === "store" ? "desktop" : "app";
+    $("launcher-root").hidden = view !== "home";
+    $("store-screen").hidden = view !== "store";
+    $("desktop").hidden = view !== "home" && view !== "store";
+    $("mock-app").hidden = view === "home" || view === "store";
+    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
+    if (view !== "home" && view !== "store") $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
+    $("mock-net").setAttribute("aria-pressed", String(net));
+    document.documentElement.dataset.keeps = String(keeps);
+    drawStore();
+    launcher.draw(`${dummy.data.account} ${turn}`, {
+        apps,
+        kept,
+        store: STORE_APP,
+        offer: net,
+        shown: view === "home",
+        hasKeys: () => view === "home",
+        onOpen: (app) => {
+            view = app === STORE_APP ? "store" : app;
+            draw();
+            $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
+        },
+        onRemove: (app) => hooks.removeApp(app).then((receipt) => receipt.state === "applied"),
+        onKeep: (layout) => {
+            kept = layout;
+            keeps++;
+            try {
+                localStorage.setItem(KEPT, JSON.stringify(layout));
+            } catch {
+                // (A browser that keeps nothing: the layout lasts as long as the page.)
+            }
+            draw();
+        },
+    });
+};
+
+const home = () => {
+    view = "home";
+    draw();
+};
+document.addEventListener("click", (event) => {
+    const target = event.target as Element;
+    if (target.closest("#store-back, #mock-app-back")) return home();
+    const add = target.closest<HTMLElement>("[data-add]");
+    if (add?.dataset.add) {
+        const app = add.dataset.add;
+        // (The store answers the person's apps again by itself; the launcher puts the new one at the end of the last page.)
+        void hooks.addApp(app).then(() => $("store-list").querySelector<HTMLElement>(`[data-open="${app}"]`)?.focus({ preventScroll: true }));
+        return;
+    }
+    const open = target.closest<HTMLElement>("#store-list [data-open]");
+    if (open?.dataset.open) {
+        view = open.dataset.open;
+        draw();
+        return $("mock-app-back").focus({ preventScroll: true });
+    }
+    if (target.closest("#mock-net")) {
+        net = !net;
+        return draw();
+    }
+    if (target.closest("#mock-reset")) {
+        try {
+            localStorage.removeItem(KEPT);
+        } catch {
+            // (Nothing was kept.)
+        }
+        dummy.reset();
+        seed();
+        kept = read();
+        keeps = 0;
+        net = true;
+        turn++;
+        home();
+    }
+});
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && view !== "home") {
+        event.preventDefault();
+        home();
+    }
+});
+window.addEventListener("resize", () => {
+    document.body.dataset.width = widthClass(window.innerWidth);
+});
+
+seed();
+fillTop();
+hooks.myApps((now) => {
+    if (!now.data) return;
+    apps = now.data.map((c) => ({ app: c.account, name: c.name, about: c.line }));
+    draw();
+});
+hooks.apps(
+    "",
+    "",
+)((now) => {
+    if (!now.data) return;
+    listed = now.data.cards;
+    draw();
+});
+draw();
+document.documentElement.dataset.ready = "1";

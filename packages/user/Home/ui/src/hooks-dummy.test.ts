@@ -128,6 +128,11 @@ describe("what the person does changes the sample, and whoever watches is handed
         await dummy.hooks.addApp("nosuch1");
         expect(dummy.data.mine).toEqual(["tokens", "chat", "ipfs", "contacts", "profiles", "vserver", "forum"]);
         expect(apps.items[apps.items.length - 1].data?.map((card) => card.account)).toEqual(dummy.data.mine);
+        // (Removed: it has left the account's apps, and whoever watches them is handed the rest. One that is not among them: as it was.)
+        expect(await dummy.hooks.removeApp("chat")).toEqual({ state: "applied" });
+        expect(apps.items[apps.items.length - 1].data?.map((card) => card.account)).toEqual(["tokens", "ipfs", "contacts", "profiles", "vserver", "forum"]);
+        await dummy.hooks.removeApp("nosuch1");
+        expect(dummy.data.mine).toEqual(["tokens", "ipfs", "contacts", "profiles", "vserver", "forum"]);
         const key = dummy.data.changedKeys.keys[0];
         expect(await dummy.hooks.dismissKey({ ...key, now: "0000 0000 0000 0000" })).toEqual({ state: "applied" });
         expect(keys.items[keys.items.length - 1].data?.keys).toEqual([key]);
@@ -136,7 +141,7 @@ describe("what the person does changes the sample, and whoever watches is handed
         const bytes = new Uint8Array([0, 0xff, 0x80]);
         expect(await dummy.hooks.writeSettings(bytes)).toEqual({ state: "applied" });
         expect(file.items[1].data).toBe(bytes);
-        expect(dummy.done.map((one) => one.did)).toEqual(["addApp", "addApp", "addApp", "dismissKey", "adoptKey", "writeSettings"]);
+        expect(dummy.done.map((one) => one.did)).toEqual(["addApp", "addApp", "addApp", "removeApp", "removeApp", "dismissKey", "adoptKey", "writeSettings"]);
         expect(dummy.done[0].with).toBe("forum");
     });
     it("a press that is answered otherwise changes nothing: refused with its reason, or one the person must still be asked about", async () => {
@@ -146,7 +151,9 @@ describe("what the person does changes the sample, and whoever watches is handed
         expect(await dummy.hooks.addApp("forum")).toEqual({ state: "refused", refused: "Not enough fuel." });
         dummy.answer("addApp", { state: "needs-user" });
         expect(await dummy.hooks.addApp("forum")).toEqual({ state: "needs-user" });
-        expect([apps.items.length, dummy.data.mine.includes("forum"), dummy.done.length]).toEqual([1, false, 2]);
+        dummy.answer("removeApp", { state: "refused", refused: "Not enough fuel." });
+        expect(await dummy.hooks.removeApp("chat")).toEqual({ state: "refused", refused: "Not enough fuel." });
+        expect([apps.items.length, dummy.data.mine.includes("forum"), dummy.data.mine.includes("chat"), dummy.done.length]).toEqual([1, false, true, 3]);
     });
     it("another account, a change of members, and the start again", () => {
         const dummy = hooksDummy();
