@@ -134,19 +134,26 @@ TEST_CASE("account arithmetic codes match the pinned model")
 
 TEST_CASE("account hash fallback round trips as tagged hex")
 {
-   static_assert("0ff1ciai"_a.value == 0xb196094bd0f1eb00ull);  // 56 bits
-   static_assert("abcdefghijklmnopqrstuvwx"_a.value == 0x866c01c5bde3a700ull);
-   static_assert("abcdefghijklmnopqrstuvwx+255"_a == "#im3abyw66hjya+255"_a);
-   CHECK("abcdefghijklmnopqrstuvwx+255"_a.str() == "#im3abyw66hjya+255");
+   static_assert("0ff1ciai"_a.value == 0xfd27333ab124ec00ull);  // 56 bits
+   static_assert("abcdefghijklmnopqrstuvwx"_a.value == 0xec95e34669983b00ull);
+   static_assert("abcdefghijklmnopqrstuvwx+255"_a == "#ozfpdizuzqoya+255"_a);
+   CHECK("abcdefghijklmnopqrstuvwx+255"_a.str() == "#ozfpdizuzqoya+255");
    CHECK(AccountNumber{UINT64_MAX}.str() == "#p7777777777ya+255");
    CHECK(AccountNumber{"#iaaaaaaaaaaaa"}.value == 0x8000000000000000ull);
+
+   // XXH64, seed 0, against the reference implementation's values. The last is
+   // longer than 32 bytes: the four-lane part, which no account name reaches.
+   static_assert(psibase::detail::accountHash("") == 0xef46db3751d8e999ull);
+   static_assert(psibase::detail::accountHash("a") == 0xd24ec4f1a98c6e5bull);
+   static_assert(psibase::detail::accountHash("abc") == 0x44bc2cf5ad770999ull);
+   static_assert(psibase::detail::accountHash("Nobody inspects the spammish repetition") ==
+                 0xfbcea83c8a378bf1ull);
 
    std::string s;
    for (unsigned n = 1; n <= 24; ++n)
    {
       s.push_back(static_cast<char>('a' + n - 1));
       auto id = AccountNumber{s};
-      CHECK(psibase::detail::accountHash(s) == psio::detail::seahash(s));
       CHECK(AccountNumber{id.str()} == id);
    }
    for (auto base : {"ethrelay"_a, "abcdefghijklmnopqrstuvwx"_a})

@@ -159,13 +159,13 @@ fn account_number_ijson_is_the_name() {
         7
     );
     const LONG: AccountNumber = psibase::account!("abcdefghijklmnopqrstuvwx+255");
-    assert_eq!(LONG.value, 0x866c_01c5_bde3_a7ff);
+    assert_eq!(LONG.value, 0xec95_e346_6998_3bff);
     assert_eq!(
         psio::from_ijson::<AccountNumber>(r#""abcdefghijklmnopqrstuvwx+255""#).unwrap(),
         LONG
     );
     let literal = psio::to_ijson(&LONG);
-    assert_eq!(literal, r##""#im3abyw66hjya+255""##);
+    assert_eq!(literal, r##""#ozfpdizuzqoya+255""##);
     assert_eq!(psio::from_ijson::<AccountNumber>(&literal).unwrap(), LONG);
     // The same text in plain Json.
     assert_eq!(psio::to_json(&account("alice")), r#""alice""#);

@@ -177,10 +177,10 @@ fn an_account_s_number_is_the_vault_s_number() {
     assert_eq!(number_of("-a"), None);
     assert_eq!(
         number_of("abcdefghijklmnopqrstuvwx"),
-        Some(0x866c01c5bde3a700)
+        Some(0xec95e34669983b00)
     );
     assert_eq!(number_of("abcdefghijklmnopqrstuvwxy"), None);
-    assert_eq!(number_of("#im3abyw66hjya"), None);
+    assert_eq!(number_of("#ozfpdizuzqoya"), None);
     assert_eq!(chain_id(&"07".repeat(32)), Some(CHAIN));
     assert_eq!(chain_id("07"), None);
 }

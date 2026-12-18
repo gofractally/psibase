@@ -3048,7 +3048,7 @@ fn a_send_link_keeps_a_full_length_name_and_checks_its_owner_before_submitting()
         let query = one(out, "query");
         assert_eq!(
             query_of(&query),
-            "query { registeredName(account: \"#im3abyw66hjya\") }"
+            "query { registeredName(account: \"#ozfpdizuzqoya\") }"
         );
         let reply = format!(r#"{{"data":{{"registeredName":"{registered}"}}}}"#);
         broker::reply(

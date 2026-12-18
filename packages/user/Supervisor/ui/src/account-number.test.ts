@@ -28,14 +28,14 @@ describe("AccountNumber", () => {
         for (const text of vectors.refused) expect(accountNumberFromString(text), JSON.stringify(text)).toBe(0n);
     });
 
-    it("shares the arithmetic and raw SeaHash wire vectors, through all 255 subaccounts", () => {
+    it("shares the arithmetic and XXH64 wire vectors, through all 255 subaccounts", () => {
         const cases: [string, bigint][] = [
             ["0", 0x73f0000000000000n],
             ["accounts", 0x0b1f639e7d000000n],
             ["x-signup", 0x7e1e363b1c660000n],
             ["0ff1cia1", 0x7402337a06178e00n], // exactly 55 bits
-            ["0ff1ciai", 0xb196094bd0f1eb00n], // 56 bits
-            ["abcdefghijklmnopqrstuvwx", 0x866c01c5bde3a700n],
+            ["0ff1ciai", 0xfd27333ab124ec00n], // 56 bits
+            ["abcdefghijklmnopqrstuvwx", 0xec95e34669983b00n],
         ];
         for (const [name, id] of cases) {
             expect(accountNumber(name)).toBe(id);

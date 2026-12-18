@@ -88,27 +88,59 @@ function decompress(payload: bigint): string {
     return "";
 }
 
-// Raw SeaHash as in PSIO. Names are ASCII and occupy at most three words.
-function seaHash(name: string): bigint {
-    const p = 0x6eed0e9da4d94a4fn;
-    const diffuse = (n: bigint) => {
-        const v = BigInt.asUintN(64, n * p);
-        return BigInt.asUintN(64, (v ^ ((v >> 32n) >> (v >> 60n))) * p);
-    };
-    const state = [0x16f11fe89b0d677cn, 0xb480a793d8e6c86cn, 0x6fe2e5aaf078ebc9n, 0x14f994a4c5259381n];
-    for (let i = 0; i < name.length; i += 8) {
+// XXH64 (xxHash, 64 bits) with seed 0, of the canonical spelling: the hash of a name whose arithmetic code does
+// not fit. PSIO's method codec uses the same function. Names are ASCII.
+export function xxh64(name: string): bigint {
+    const u = (n: bigint) => BigInt.asUintN(64, n);
+    const rotl = (n: bigint, by: bigint) => u((n << by) | (n >> (64n - by)));
+    const P1 = 0x9e3779b185ebca87n, P2 = 0xc2b2ae3d27d4eb4fn, P3 = 0x165667b19e3779f9n, P4 = 0x85ebca77c2b2ae63n, P5 = 0x27d4eb2f165667c5n;
+    const read = (at: number, n: number) => {
         let word = 0n;
-        for (let j = Math.min(i + 8, name.length); j > i; --j) word = (word << 8n) | BigInt(name.charCodeAt(j - 1));
-        state[i >> 3] = diffuse(state[i >> 3] ^ word);
+        for (let j = n; j > 0; --j) word = (word << 8n) | BigInt(name.charCodeAt(at + j - 1) & 255);
+        return word;
+    };
+    const round = (acc: bigint, input: bigint) => u(rotl(u(acc + input * P2), 31n) * P1);
+    const merge = (acc: bigint, lane: bigint) => u((acc ^ round(0n, lane)) * P1 + P4);
+    const n = name.length;
+    let i = 0;
+    let h = P5;
+    if (n >= 32) {
+        let v1 = u(P1 + P2), v2 = P2, v3 = 0n, v4 = u(-P1);
+        for (; i + 32 <= n; i += 32) {
+            v1 = round(v1, read(i, 8));
+            v2 = round(v2, read(i + 8, 8));
+            v3 = round(v3, read(i + 16, 8));
+            v4 = round(v4, read(i + 24, 8));
+        }
+        h = u(rotl(v1, 1n) + rotl(v2, 7n) + rotl(v3, 12n) + rotl(v4, 18n));
+        h = merge(merge(merge(merge(h, v1), v2), v3), v4);
     }
-    return diffuse(state[0] ^ state[1] ^ state[2] ^ state[3] ^ BigInt(name.length));
+    h = u(h + BigInt(n));
+    for (; i + 8 <= n; i += 8) {
+        h ^= round(0n, read(i, 8));
+        h = u(rotl(h, 27n) * P1 + P4);
+    }
+    if (i + 4 <= n) {
+        h ^= u(read(i, 4) * P1);
+        h = u(rotl(h, 23n) * P2 + P3);
+        i += 4;
+    }
+    for (; i < n; ++i) {
+        h ^= u(BigInt(name.charCodeAt(i) & 255) * P5);
+        h = u(rotl(h, 11n) * P1);
+    }
+    h ^= h >> 33n;
+    h = u(h * P2);
+    h ^= h >> 29n;
+    h = u(h * P3);
+    return h ^ (h >> 32n);
 }
 
 /** A literal base name for user input and key derivation. Zero means invalid. */
 export function accountNumber(name: string): bigint {
     if (!isAccountName(name)) return 0n;
     const payload = compress(name);
-    return payload === undefined ? tag | ((seaHash(name) & mask) << 8n) : payload << 8n;
+    return payload === undefined ? tag | ((xxh64(name) & mask) << 8n) : payload << 8n;
 }
 
 // The text of an ID with no spelling: "#" and 13 characters of lower-case RFC 4648 base32, the number

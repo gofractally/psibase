@@ -111,14 +111,14 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         const read = () => ask(pql, owner.text.replace("alice", name + "+255"));
         expect((await read()).json).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
         await read();
-        expect(calls).toEqual(['{ accountNames(accountNames:["#im3abyw66hjya"]) }']);
+        expect(calls).toEqual(['{ accountNames(accountNames:["#ozfpdizuzqoya"]) }']);
         pql.resetNames();
         await read();
         expect(calls).toHaveLength(2);
     });
     it("restores account fields a plugin formatted again without touching memos, nested JSON in text or numbers", async () => {
         const { pql, sent } = service("root");
-        const id = "#im3abyw66hjya";
+        const id = "#ozfpdizuzqoya";
         const name = "abcdefghijklmnopqrstuvwx";
         const memo = JSON.stringify({ issuer: id });
         const answer = (issuer: string) => JSON.stringify({ memo, name: id, rows: [{ issuer, trustee: issuer + "+7", memo: id }] })

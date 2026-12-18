@@ -76,34 +76,82 @@ pub fn unpack_account_name(mut value: u128) -> String {
     String::from_utf8(bytes[..len].to_vec()).unwrap()
 }
 
-// The raw SeaHash used by PSIO's method codec. It is private there, and the
-// vault compiles this module stand-alone. Account names need at most three
-// little-endian words. Hash exactly the canonical base spelling.
-const fn seahash(bytes: &[u8], len: usize) -> u64 {
-    const fn mix(mut x: u64) -> u64 {
-        const P: u64 = 0x6eed_0e9d_a4d9_4a4f;
-        x = x.wrapping_mul(P);
-        x ^= (x >> 32) >> (x >> 60);
-        x.wrapping_mul(P)
-    }
-    let mut state = [
-        0x16f1_1fe8_9b0d_677c,
-        0xb480_a793_d8e6_c86c,
-        0x6fe2_e5aa_f078_ebc9,
-        0x14f9_94a4_c525_9381,
-    ];
-    let mut i = 0;
-    while i < len {
-        let mut word = 0;
+// XXH64 (xxHash, 64 bits) with seed 0: the hash of a name whose arithmetic
+// code does not fit. PSIO's method codec uses the same function. It is
+// written out here because the vault compiles this module stand-alone and
+// the coder must be a const fn. Hash exactly the canonical base spelling.
+const fn xxh64(bytes: &[u8], len: usize) -> u64 {
+    const P1: u64 = 0x9e37_79b1_85eb_ca87;
+    const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
+    const P3: u64 = 0x1656_67b1_9e37_79f9;
+    const P4: u64 = 0x85eb_ca77_c2b2_ae63;
+    const P5: u64 = 0x27d4_eb2f_1656_67c5;
+    const fn read(bytes: &[u8], at: usize, n: usize) -> u64 {
+        let mut word = 0u64;
         let mut j = 0;
-        while j < 8 && i + j < len {
-            word |= (bytes[i + j] as u64) << (j * 8);
+        while j < n {
+            word |= (bytes[at + j] as u64) << (j * 8);
             j += 1;
         }
-        state[i / 8] = mix(state[i / 8] ^ word);
+        word
+    }
+    const fn round(acc: u64, input: u64) -> u64 {
+        acc.wrapping_add(input.wrapping_mul(P2))
+            .rotate_left(31)
+            .wrapping_mul(P1)
+    }
+    const fn merge(acc: u64, lane: u64) -> u64 {
+        (acc ^ round(0, lane)).wrapping_mul(P1).wrapping_add(P4)
+    }
+    let mut i = 0;
+    let mut h = if len >= 32 {
+        let mut v1 = P1.wrapping_add(P2);
+        let mut v2 = P2;
+        let mut v3 = 0u64;
+        let mut v4 = 0u64.wrapping_sub(P1);
+        while i + 32 <= len {
+            v1 = round(v1, read(bytes, i, 8));
+            v2 = round(v2, read(bytes, i + 8, 8));
+            v3 = round(v3, read(bytes, i + 16, 8));
+            v4 = round(v4, read(bytes, i + 24, 8));
+            i += 32;
+        }
+        let h = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        merge(merge(merge(merge(h, v1), v2), v3), v4)
+    } else {
+        P5
+    };
+    h = h.wrapping_add(len as u64);
+    while i + 8 <= len {
+        h ^= round(0, read(bytes, i, 8));
+        h = h.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
         i += 8;
     }
-    mix(state[0] ^ state[1] ^ state[2] ^ state[3] ^ len as u64)
+    if i + 4 <= len {
+        h ^= read(bytes, i, 4).wrapping_mul(P1);
+        h = h.rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        i += 4;
+    }
+    while i < len {
+        h ^= (bytes[i] as u64).wrapping_mul(P5);
+        h = h.rotate_left(11).wrapping_mul(P1);
+        i += 1;
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(P2);
+    h ^= h >> 29;
+    h = h.wrapping_mul(P3);
+    h ^ (h >> 32)
+}
+
+/// XXH64 with seed 0 (for tests and tools that check this coder against a
+/// reference implementation).
+pub const fn account_hash(bytes: &[u8]) -> u64 {
+    xxh64(bytes, bytes.len())
 }
 
 // The diagnostic form spells the entire primary (including the low zero
@@ -184,7 +232,7 @@ pub const fn account_number_from_str(s: &str) -> u64 {
     }
     let base = match name_encoder::encode(bytes, len) {
         Some(code) => code << 8,
-        None => HASH_FLAG | ((seahash(bytes, len) & PAYLOAD_MASK) << 8),
+        None => HASH_FLAG | ((xxh64(bytes, len) & PAYLOAD_MASK) << 8),
     };
     base | sub
 }
