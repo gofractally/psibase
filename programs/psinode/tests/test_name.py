@@ -76,7 +76,7 @@ class TestName(unittest.TestCase):
                 self.assertEqual(psio.method_to_number(rendered), number)
                 if not psio.is_hash_name(number):
                     self.assertEqual(rendered, text.lower())
-        self.assertEqual(psio.number_to_method(0xd1a24054a986cd32), "#d1a24054a986cd32")
+        self.assertEqual(psio.number_to_method(0xd1a24054a986cd32), "#ndisaksuyntjs")
 
 if __name__ == '__main__':
     unittest.main()

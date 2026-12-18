@@ -310,11 +310,11 @@ TEST_CASE("MethodNumber: I-JSON is the name")
    CHECK(ijson(MethodNumber{}) == R"("")");
    CHECK(ijson(MethodNumber{"setcode"}) == R"("setcode")");
    // A name that does not compress is written as its hash...
-   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#d1a24054a986cd32")");
+   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#ndisaksuyntjs")");
    // ...and read from either spelling.
    CHECK(fromIjson<MethodNumber>(R"("someVeryLongMethodNameThatHashes")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
-   CHECK(fromIjson<MethodNumber>(R"("#d1a24054a986cd32")") ==
+   CHECK(fromIjson<MethodNumber>(R"("#ndisaksuyntjs")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
    // An identifier as written in source names the same method.
    CHECK(fromIjson<MethodNumber>(R"("setCode")") == MethodNumber{"setcode"});

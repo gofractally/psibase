@@ -25,7 +25,7 @@ describe("MethodNumber in the browser host", () => {
         const [action] = actionsOf(pack(name));
         // The hash of the canonical spelling is independent of the probability table.
         expect(action.method).toBe(0x9211fa51b4e6693an);
-        expect(methodName(action.method)).toBe("#9211fa51b4e6693a");
+        expect(methodName(action.method)).toBe("#jeep2kg2om2j2");
         expect(pack(name.toUpperCase())).toEqual(pack(name));
         expect(pack(methodName(action.method))).toEqual(pack(name));
     });
@@ -33,7 +33,11 @@ describe("MethodNumber in the browser host", () => {
     it("reserves zero for an empty field and refuses malformed actions", () => {
         expect(methodName(0n)).toBe("");
         expect(methodNumber("")).toBe(0n);
-        for (const method of ["", 0n, 1n, "#0000000000000000", "#FFFFFFFFFFFFFFFF", "a-b", "\0", "α", "a".repeat(257)]) {
+        // A number that is no name's code has a text and reads back from it (PSIO 3a5821a: no number prints as nothing).
+        expect(methodName(1n)).toBe("#aaaaaaaaaaaab");
+        expect(methodNumber("#aaaaaaaaaaaab")).toBe(1n);
+        expect(pack(1n)).toEqual(pack("#aaaaaaaaaaaab"));
+        for (const method of ["", 0n, "#aaaaaaaaaaaaa", "#0000000000000000", "#FFFFFFFFFFFFFFFF", "a-b", "\0", "α", "a".repeat(257)]) {
             expect(() => pack(method)).toThrow(/method/);
         }
     });
