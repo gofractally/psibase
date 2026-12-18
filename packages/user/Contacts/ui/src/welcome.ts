@@ -9,13 +9,13 @@
 // note, and is kept on this device like the rest of the list.
 import { type ClientPluginState, clientPlugin, dock } from "@psibase/common-lib";
 
-import type { Events, Methods } from "@/lib/plugin";
+import type { Methods } from "@/lib/plugin";
 import { pictureUrl, why } from "@/lib/words";
 
 import { identiconElement } from "./identicon";
 import { invitedBy } from "./invited";
 
-const plugin = clientPlugin<Methods, Events>();
+const plugin = clientPlugin<Methods>();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 /**
  * Who invited this account and by which invite, as the address says: a claim. `inviter` is set once the invite's own

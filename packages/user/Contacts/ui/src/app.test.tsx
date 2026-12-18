@@ -1,13 +1,19 @@
 // @vitest-environment happy-dom
 //
-// The page itself over the plugin mocked at its API: what the list draws
-// from the plugin's answers, what a press becomes as a call of the client
-// plugin, the plugin's own sentences under the forms, and that the page
-// reads again when the plugin says the list changed.
+// The page itself over the plugin played at its API: what the list draws
+// from the answers of the plugin's live queries, what a press becomes as a
+// call of the client plugin, the plugin's own sentences under the forms,
+// and (gofractally/psibase#2583) that what changes elsewhere shows by
+// itself, that the page reads nothing by a call or because time passed,
+// that a plugin that cannot be started and a read that failed say why and
+// offer the one press that tries again, and that another account's answer
+// is shown to nobody. Each of those tests names the fault in the page's
+// source that it was seen to fail under.
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { letGoOfIdle } from "@/lib/live";
 import { saveAs } from "@/lib/save";
 import { FakePlugin } from "@/test/fake-plugin";
 
@@ -23,6 +29,9 @@ vi.mock("@/lib/save", () => ({ saveAs: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
+let shownPlugin: FakePlugin | undefined;
+/** The calls that would be reads: the page makes none (what it shows is a live query's answer). */
+const reads = (plugin: FakePlugin) => plugin.calls.map((call) => call.method).filter((method) => ["status", "contacts", "find", "contact", "permissions", "requests", "pending_request"].includes(method));
 
 const settle = async () => {
     for (let i = 0; i < 20; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
@@ -31,6 +40,7 @@ const show = async (plugin: FakePlugin, dock?: Dock) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
+    shownPlugin = plugin;
     await act(async () => root.render(<App plugin={plugin} dock={dock} />));
     await settle();
 };
@@ -81,14 +91,21 @@ beforeEach(() => {
     vi.mocked(saveAs).mockClear();
     signIn.mockClear();
 });
-afterEach(async () => { await act(async () => root?.unmount()); });
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    // (What lingers is let go of: no timer of one test is left for the next.)
+    if (shownPlugin) letGoOfIdle(shownPlugin);
+    shownPlugin = undefined;
+    vi.useRealTimers();
+});
 
 describe("the list", () => {
     it("draws the rows the plugin gives, in its order", async () => {
         const plugin = alice();
         await show(plugin);
-        expect(plugin.made("status")).toEqual([{}]);
-        expect(plugin.made("contacts")).toEqual([{ page: { first: 20, after: null, last: null, before: null } }]);
+        expect(plugin.asked("status")).toHaveLength(1);
+        expect(plugin.asked("contacts").map((query) => query.variables)).toEqual([{ first: 20, prefix: "" }]);
+        expect(plugin.calls).toEqual([]);
         expect(rows()).toEqual(["carol", "bob", "dave"]);
         expect(find("count")!.textContent).toBe("3 contacts · kept on this device only");
         expect(find("whoami")!.textContent).toBe("alice");
@@ -108,7 +125,8 @@ describe("the list", () => {
         await show(plugin);
         expect(rows()).toHaveLength(20);
         await press(find("show-more"));
-        expect(plugin.made("contacts")[1]).toEqual({ page: { first: 20, after: "19", last: null, before: null } });
+        expect(plugin.asked("contacts").map((query) => query.variables)).toEqual([{ first: 20, prefix: "" }, { first: 40, prefix: "" }]);
+        expect(plugin.calls).toEqual([]);
         expect(rows()).toHaveLength(25);
         expect(find("show-more")).toBeNull();
     });
@@ -117,23 +135,105 @@ describe("the list", () => {
         const plugin = alice();
         await show(plugin);
         await type(find<HTMLInputElement>("find"), "bu");
-        expect(plugin.made("find")).toEqual([{ prefix: "bu", page: { first: 20, after: null, last: null, before: null } }]);
+        expect(plugin.asked("contacts").at(-1)!.variables).toEqual({ first: 20, prefix: "bu" });
+        expect(plugin.calls).toEqual([]);
         expect(rows()).toEqual(["bob"]);
     });
 
-    it("reads again when the plugin says the list changed", async () => {
+    // THE FAULT THIS CATCHES: lib/live.ts taking only the first answer of a query (`onItem` returning once there is
+    // data): a contact added in another tab, or in the dock, would not show until the page is loaded again.
+    it("shows a contact added in another view of this device, with no press and nothing asked", async () => {
         const plugin = alice();
         await show(plugin);
+        const opened = plugin.opened.length;
+        // Another tab adds erin: the same plugin does it, and tells its open queries.
         plugin.has("erin", "Erin");
-        await act(async () => plugin.emit("contacts_changed", {}));
+        await act(async () => plugin.tell());
         await settle();
-        expect(plugin.made("status")).toHaveLength(2);
         expect(rows()).toEqual(["carol", "bob", "dave", "erin"]);
         expect(find("count")!.textContent).toBe("4 contacts · kept on this device only");
-        await act(async () => plugin.emit("requests_changed", {}));
-        await act(async () => plugin.emit("permission_changed", { app: "shop" }));
+        // The page asked nothing for it: no call, and no query opened.
+        expect(plugin.calls).toEqual([]);
+        expect(plugin.opened.length).toBe(opened);
+    });
+
+    // THE FAULT THIS CATCHES: a timer that reads (a retry loop, a refresh on an interval): queries opened, or calls
+    // made, because time passed.
+    it("asks nothing because time passes", async () => {
+        vi.useFakeTimers();
+        const tick = async () => {
+            for (let i = 0; i < 20; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        };
+        const plugin = alice();
+        const host = document.createElement("div");
+        document.body.append(host);
+        root = createRoot(host);
+        shownPlugin = plugin;
+        await act(async () => root.render(<App plugin={plugin} />));
+        await tick();
+        expect(rows()).toEqual(["carol", "bob", "dave"]);
+        const opened = plugin.opened.length;
+        // (Ten minutes: longer than a query nobody watches lingers, and nothing is opened or called.)
+        await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60 * 1000); });
+        await tick();
+        expect(plugin.opened.length).toBe(opened);
+        expect(plugin.calls).toEqual([]);
+        // (And what is told meanwhile is still shown: the queries are open, not asleep.)
+        plugin.has("erin", "Erin");
+        await act(async () => plugin.tell());
+        await tick();
+        expect(rows()).toContain("erin");
+    });
+
+    // THE FAULT THIS CATCHES: hooks/use-contacts.ts waiting for the plugin to say who is signed in before it opens
+    // a query: with a plugin that cannot be started the page would stay blank for ever, with nothing to press.
+    it("says why the plugin could not be started and offers Try again; one press, once it can be, shows the list", async () => {
+        const plugin = alice();
+        plugin.unreachable = "the client plugin of contacts could not be loaded: 503";
+        await show(plugin);
+        expect(find("unread")!.textContent).toContain("Your contacts could not be read: the client plugin of contacts could not be loaded: 503.");
+        const again = find("try-again");
+        expect(again!.textContent).toBe("Try again");
+        // Nothing tries by itself.
+        const opened = plugin.opened.length;
         await settle();
-        expect(plugin.made("status")).toHaveLength(4);
+        expect(plugin.opened.length).toBe(opened);
+        plugin.unreachable = undefined;
+        await press(again);
+        expect(find("unread")).toBeNull();
+        expect(rows()).toEqual(["carol", "bob", "dave"]);
+        expect(plugin.calls).toEqual([]);
+    });
+
+    // THE FAULT THIS CATCHES: the failure's "Try again" not wired to the page's queries (`retry` not handed on): the
+    // reason would be shown with nothing to press, or a button that does nothing.
+    it("says why the list could not be read, and its Try again opens the queries anew", async () => {
+        const plugin = alice();
+        plugin.failing.contacts = "this device's storage is not answering";
+        await show(plugin);
+        expect(find("unread")!.textContent).toContain("Your contacts could not be read: this device's storage is not answering.");
+        const opened = plugin.asked("contacts").length;
+        delete plugin.failing.contacts;
+        await settle();
+        expect(plugin.asked("contacts").length).toBe(opened);
+        await press(find("try-again"));
+        expect(plugin.asked("contacts").length).toBeGreaterThan(opened);
+        expect(find("unread")).toBeNull();
+        expect(rows()).toEqual(["carol", "bob", "dave"]);
+    });
+
+    // THE FAULT THIS CATCHES: lib/live.ts showing whatever answer comes (the check of `user` taken out): after
+    // another account signed in at the same client, the page would show the list of the account before.
+    it("shows nobody an answer that names another account", async () => {
+        const plugin = alice();
+        plugin.answersAs = "mallory";
+        await show(plugin);
+        expect(rows()).toEqual([]);
+        expect(text()).not.toContain("Aunt Carol");
+        plugin.answersAs = undefined;
+        await act(async () => plugin.tell());
+        await settle();
+        expect(rows()).toEqual(["carol", "bob", "dave"]);
     });
 
     it("says where names and pictures come from, and turns them on and off", async () => {
@@ -147,7 +247,7 @@ describe("the list", () => {
         expect(plugin.made("show_profiles")).toEqual([{ on: true }, { on: false }]);
         plugin.profilesOn = true;
         plugin.profilesRefused = true;
-        await act(async () => plugin.emit("contacts_changed", {}));
+        await act(async () => plugin.tell());
         await settle();
         expect(find("profiles-line")!.textContent).toContain("Profiles has not let Contacts read people's profiles yet.");
         expect(find("profiles-line")!.querySelector("a")!.textContent).toBe("Go to Profiles");
@@ -169,7 +269,7 @@ describe("in the dock", () => {
         expect(opened).toEqual(["profiles/"]);
         // Profiles had not let Contacts read: the page asked once by itself (so that Profiles' question can come up), and no more.
         expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
-        await act(async () => plugin.emit("contacts_changed", {}));
+        await act(async () => plugin.tell());
         await settle();
         expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
     });
@@ -196,7 +296,9 @@ describe("nobody yet", () => {
         const plugin = new FakePlugin("");
         await show(plugin);
         expect(find("signed-out")!.textContent).toContain("Sign in to see your contacts.");
+        // Nothing is asked for nobody: no call, and no query.
         expect(plugin.calls).toEqual([]);
+        expect(plugin.opened).toEqual([]);
         await press(find("sign-in"));
         expect(signIn).toHaveBeenCalledTimes(1);
     });
@@ -218,6 +320,29 @@ describe("add, change, remove", () => {
         expect(rows()).toEqual(["carol", "bob", "dave", "erin"]);
     });
 
+    // THE FAULT THIS CATCHES: a command, once answered, closing whatever dialog is open (`close()` in `command`):
+    // the list's live answer comes before the command's own, and a contact's form the person opened meanwhile
+    // would shut under their hands.
+    it("closes the form that sent a command, and not one opened while the command's answer was on its way", async () => {
+        const plugin = alice();
+        plugin.accounts.add("erin");
+        await show(plugin);
+        await press(find("add"));
+        await type(field("contact-who"), "erin");
+        plugin.holdCalls = true;
+        await press(button("Add", find("add-form")!));
+        // The list's live answer has come; the command's own has not.
+        expect(rows()).toContain("erin");
+        await act(async () => { find("dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        await settle();
+        await press(row("bob"));
+        expect(find("change-form")).not.toBeNull();
+        await act(async () => plugin.release());
+        await settle();
+        expect(find("change-form")).not.toBeNull();
+        expect(find("account")!.textContent).toBe("bob");
+    });
+
     it("shows the plugin's sentence when it was not done", async () => {
         const plugin = alice();
         await show(plugin);
@@ -229,11 +354,13 @@ describe("add, change, remove", () => {
         expect(find("add-form")).toBeTruthy();
     });
 
-    it("fills the form of a change from the plugin and saves it", async () => {
+    it("fills the form of a change from the row the plugin answered, and saves it", async () => {
         const plugin = alice();
         await show(plugin);
         await press(row("bob"));
-        expect(plugin.made("contact")).toEqual([{ account: "bob" }]);
+        // (The row is the plugin's answer: nothing is asked to fill the form.)
+        expect(reads(plugin)).toEqual([]);
+        expect(plugin.asked("contact")).toEqual([]);
         expect(text()).toContain("Change a contact");
         expect(find("account")!.textContent).toBe("bob");
         expect(field("contact-called")!.value).toBe("Buddy");
@@ -256,7 +383,8 @@ describe("add, change, remove", () => {
         window.history.replaceState(null, "", "/?contact=bob");
         const plugin = alice();
         await show(plugin);
-        expect(plugin.made("contact")).toEqual([{ account: "bob" }]);
+        expect(plugin.asked("contact").map((query) => query.variables)).toEqual([{ account: "bob" }]);
+        expect(reads(plugin)).toEqual([]);
         expect(text()).toContain("Change a contact");
         expect(field("contact-called")!.value).toBe("Buddy");
         expect(window.location.search).toBe("");
@@ -342,12 +470,13 @@ describe("apps that may look up names", () => {
         const plugin = alice().allows("market");
         await show(plugin);
         await menu("Apps that may look up names");
-        expect(plugin.made("permissions")).toHaveLength(1);
+        expect(plugin.asked("permissions")).toHaveLength(1);
+        expect(reads(plugin)).toEqual([]);
         expect(find("apps")!.textContent).toContain("Apps that may look up names in your contacts");
         expect(document.querySelector('[data-testid="app-row"]')!.textContent).toBe("marketsince 2 December 2026Take it back");
         await press(button("Take it back"));
         expect(plugin.made("revoke")).toEqual([{ app: "market" }]);
-        // Read again on `permission_changed`.
+        // (The live answer, after the plugin's own command.)
         expect(document.querySelector('[data-testid="app-row"]')).toBeNull();
         expect(text()).toContain("An app that is not here is asked about the first time it wants to.");
     });

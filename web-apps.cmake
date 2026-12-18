@@ -323,6 +323,19 @@ psibase_page_queries(VServer_js
     OUT ${VSERVER_DIR}/ui/src/generated
 )
 
+# The App Store's page and the Contacts page: their live queries
+# (packages/user/<App>/ui/src/queries), each prepared against the schema its
+# app's client plugin publishes.
+foreach(live-page AppStore Contacts)
+    set(live-page-dir ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${live-page})
+    psibase_page_queries(${live-page}_js
+        SCHEMA ${live-page-dir}/client-plugin/api/schema.bin
+        SDL ${live-page-dir}/client-plugin/api/schema.graphql
+        QUERIES ${live-page-dir}/ui/src/queries
+        OUT ${live-page-dir}/ui/src/generated
+    )
+endforeach()
+
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no
 # package. Its tests are t-page-queries-example-test and

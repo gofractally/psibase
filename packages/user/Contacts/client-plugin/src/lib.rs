@@ -29,6 +29,7 @@
 
 pub use contacts_client_api as api;
 
+pub mod live;
 mod text;
 
 use api::{
@@ -192,9 +193,13 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-struct Contacts;
+pub struct Contacts;
 
+/// Tells the views that listen, and the open live queries: whatever is
+/// said here changed something a query may select (the list, a request, a
+/// permission, a setting, what is held of a contact's profile).
 fn emit() -> events::api::Proxy<Notify> {
+    live::changed();
     events::api::Proxy(Notify::views())
 }
 
@@ -686,6 +691,20 @@ async fn read_profiles() -> Result<()> {
     Ok(())
 }
 
+/// A contact as the list has it, by its account (as a caller gave it),
+/// with what is already held of its profile; none: it is not a contact.
+/// Nothing is asked of Profiles, and nothing of the node.
+pub(crate) async fn kept_contact(account: &str) -> Result<Option<Contact>> {
+    loaded().await?;
+    let Some(name) = account_name(account) else {
+        return Ok(None);
+    };
+    match Table::<Kept>::new().get(&name).await? {
+        Some(row) => Ok(Some(shown(row).await?)),
+        None => Ok(None),
+    }
+}
+
 fn asking(row: Asked) -> Asking {
     Asking {
         id: row.id,
@@ -777,7 +796,13 @@ mod invite_app {
 
 impl ApiHandler for Contacts {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another account: every open query is answered for who is signed in.
+        live::changed();
         Ok(())
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
+        live::serve(query).await
     }
 
     async fn card(&self) -> Result<pcp::card::Card> {
@@ -1374,6 +1399,8 @@ fn suggestion(text: &str) -> (String, String, String) {
 }
 
 psibase_client_plugin::export! {
+    // (It answers live queries: a request answered more than once.)
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [Kept, Listed, Nick, Seen, Setting, Permission, Asked, Chosen, Suggested],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

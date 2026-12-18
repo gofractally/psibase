@@ -44,7 +44,7 @@
 //! result ([`Outcome`]), with a word a view can tell apart ([`problem`]).
 
 use psibase_client_plugin::{interface, Connection, Page};
-use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "contacts";
 
@@ -93,7 +93,9 @@ pub mod problem {
 }
 
 /// A contact, as a view shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
 pub struct Contact {
     pub account: String,
     /// The user's own name for it; empty: none.
@@ -154,7 +156,9 @@ pub struct Imported {
 }
 
 /// What the list's page says above and below the list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
 pub struct Status {
     /// How many contacts there are (at most [`MAX_CONTACTS`]).
     pub contacts: u32,
@@ -168,7 +172,9 @@ pub struct Status {
 }
 
 /// A request of another app that waits for the user.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
 pub struct Asking {
     pub id: String,
     /// The app whose plugin asked (the broker's word, not the caller's).
@@ -184,7 +190,9 @@ pub struct Asking {
 }
 
 /// An app the user let ask which account a name stands for.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+)]
 pub struct Granted {
     pub app: String,
     /// `what::RESOLVE`
@@ -193,9 +201,48 @@ pub struct Granted {
     pub since: u64,
 }
 
+/// A LIVE QUERY'S ANSWERS (`live(query)`, gofractally/psibase#2583): what
+/// its fields give beside the records above. The schema a query is
+/// prepared against is the file `schema.bin` beside this crate's manifest
+/// ([`live::SCHEMA`]); the same as text, with every field's description,
+/// is `schema.graphql`.
+pub mod live {
+    use super::Contact;
+    use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
+
+    /// The schema the plugin publishes: what queries are prepared against.
+    /// (Kept the plugin's own by a test of the plugin's crate.)
+    pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
+
+    /// Nobody is signed in: a list is somebody's.
+    pub const NOT_SIGNED_IN: &str = "not-signed-in";
+    /// The most accounts `contactsOf(accounts)` names.
+    pub const MAX_ASKED: usize = 200;
+
+    /// The contacts a view shows, in the list's order, from its start.
+    #[derive(
+        Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+    )]
+    pub struct Contacts {
+        pub rows: Vec<Contact>,
+        /// There are more than were asked for: ask with a larger `first`.
+        pub more: bool,
+    }
+}
+
 interface! {
     pub trait Api = "contacts" {
         fn login(user: String, service: String, chain: String);
+        /// A LIVE QUERY of this app's own view (the dock speaks as it):
+        /// `query` is a request prepared against the schema this plugin
+        /// publishes ([`live::SCHEMA`]); it is answered at once and again
+        /// whenever its answer changes: the list, a request of another
+        /// app, a permission, or what Profiles says of a contact. THE
+        /// LIST IS ON THE DEVICE: a change made in any view of this
+        /// device (another tab, the dock) is made by this same plugin and
+        /// is said to every open query. Nothing is read because time
+        /// passed.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         /// Whether the gift invite `id` made THE SIGNED-IN ACCOUNT, as the
         /// invite app's plugin says it (`made_me`: asked of the invite
         /// service with the account's own session, which is answered about

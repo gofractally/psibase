@@ -8,6 +8,8 @@
 
 pub use appstore_client_api as api;
 
+pub mod live;
+
 use api::{events, ApiHandler, AppPage, Card, Rating, Review, WorksWith};
 use appstore::Wrapper as Service;
 use psibase::ServiceWrapper;
@@ -16,7 +18,7 @@ use psibase_client_plugin::{
 };
 use serde::Deserialize;
 
-struct Store;
+pub struct Store;
 
 fn own_view_only() -> Result<()> {
     if host::origin() == host::service() && envelope::is_view(&host::sender()) {
@@ -211,7 +213,15 @@ pub fn apps_query(category: &str, search: &str, page: &Page) -> Result<String> {
 
 impl ApiHandler for Store {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another account: every open query is answered for who is signed
+        // in, and the service's events are followed for them.
+        live::all_changed();
+        live::start();
         Ok(())
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
+        live::serve(query).await
     }
 
     async fn categories(&self) -> Result<Vec<String>> {
@@ -432,6 +442,7 @@ impl ApiHandler for Store {
         let (name, number) = signed_in_for(&account)?;
         let action = Service::pack().review(number, stars, text);
         send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
+        live::own_command(&name, true);
         Ok("Your review is posted".to_string())
     }
 
@@ -440,6 +451,7 @@ impl ApiHandler for Store {
         let (name, number) = signed_in_for(&account)?;
         let action = Service::pack().removeReview(number);
         send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
+        live::own_command(&name, true);
         Ok("Your review is removed".to_string())
     }
 }
@@ -486,6 +498,7 @@ async fn change(app: &str, add: bool) -> Result<String> {
     let mut transaction = host::transaction();
     transaction.add(action.method.to_string(), action.rawData.to_vec());
     transaction.submit().await?;
+    live::own_command(&name, false);
     events::api::Proxy(Notify::views()).changed(name);
     Ok(if add {
         "Added to your dock".to_string()
@@ -494,7 +507,44 @@ async fn change(app: &str, add: bool) -> Result<String> {
     })
 }
 
+/// The cards of these apps (each an account's name, well formed), in
+/// their order: one read. None at the place of one that is not in the
+/// store.
+pub async fn cards_of(accounts: &[String]) -> Result<Vec<Option<Card>>> {
+    #[derive(Deserialize)]
+    struct One {
+        card: CardJson,
+    }
+    let fields: String = accounts
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!(r#" a{i}: app(account: "{name}") {{ card {{ {CARD} }} }}"#))
+        .collect();
+    let mut data: std::collections::BTreeMap<String, Option<One>> =
+        ask(format!("query {{{fields} }}")).await?;
+    Ok((0..accounts.len())
+        .map(|i| data.remove(&format!("a{i}")).flatten().map(|one| card(one.card)))
+        .collect())
+}
+
+/// The signed-in account's own review of `app` (an account's name, well
+/// formed); none: it wrote none.
+pub async fn my_review_of(app: &str) -> Result<Option<Review>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        my_review: Option<ReviewJson>,
+    }
+    let data: Data = ask(format!(
+        "query {{ myReview(app: \"{app}\") {{ {REVIEW} }} }}"
+    ))
+    .await?;
+    Ok(data.my_review.map(review))
+}
+
 psibase_client_plugin::export! {
+    // (It answers live queries: a request answered more than once.)
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

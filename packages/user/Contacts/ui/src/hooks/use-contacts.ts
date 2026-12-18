@@ -1,112 +1,85 @@
-// What the page shows, read from the plugin: who is signed in, the status
-// and the rows. Read at the start, when the user types in "Find", and again
-// whenever the plugin says something changed. Nothing is kept.
+// What the page shows, each a LIVE QUERY of the client plugin
+// (gofractally/psibase#2583): who is signed in, the status, the rows. The
+// plugin answers each at once and again whenever its answer changes (the
+// list is on this device, and every change of it is the plugin's own: one
+// made in another tab or in the dock reaches this page with nothing asked).
+// Nothing here reads with a call, listens to an event of the plugin's, or
+// keeps a timer.
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import {
-    type Contact,
-    type ContactsPlugin,
-    ROWS,
-    type Status,
-    pageOf,
-} from "@/lib/plugin";
-import { why } from "@/lib/words";
+import { contactsQuery } from "@/generated/contacts.pql";
+import { statusQuery } from "@/generated/status.pql";
+import { useLiveQuery } from "@/hooks/use-live-query";
+import { written } from "@/lib/live";
+import { type Contact, type ContactsPlugin, ROWS, type Status } from "@/lib/plugin";
 
-type Rows = { contacts: Contact[]; more: boolean; end: string | null };
+type Rows = { contacts: Contact[]; more: boolean };
 
-const NONE: Rows = { contacts: [], more: false, end: null };
+const NONE: Rows = { contacts: [], more: false };
 
 export const useContacts = (plugin: ContactsPlugin) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
-    const [session, setSession] = useState(0);
-    /** Counts the plugin's events: what was read before is read again. */
-    const [changes, setChanges] = useState(0);
-    const [status, setStatus] = useState<Status | null>(null);
-    const [rows, setRows] = useState<Rows>(NONE);
     const [prefix, setPrefix] = useState("");
-    const [failure, setFailure] = useState<string | null>(null);
-    /** The latest reading: an answer to an earlier one is dropped. */
-    const reading = useRef(0);
-    const shown = useRef(0);
+    /** How many rows are shown: "Show more" asks the same query for more. */
+    const [shown, setShown] = useState(ROWS);
 
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
     const user = state.status === "starting" ? undefined : state.user;
 
-    const read = useCallback(
-        (page: ReturnType<typeof pageOf>, find: string) =>
-            find
-                ? plugin.call("find", { prefix: find, page })
-                : plugin.call("contacts", { page }),
-        [plugin],
-    );
-
     useEffect(() => {
-        const changed = () => setChanges((n) => n + 1);
         const stops = [
-            plugin.on("contacts_changed", changed),
-            plugin.on("requests_changed", changed),
-            plugin.on("permission_changed", changed),
             plugin.onState(setState),
-            // Another account, or the plugin was started again: everything read is void.
-            plugin.onSession(() => {
-                setStatus(null);
-                setRows(NONE);
+            // Another account, or the plugin was started again: the page is the new account's from its top.
+            plugin.onSession((next) => {
+                setState(next);
                 setPrefix("");
-                shown.current = 0;
-                setSession((n) => n + 1);
+                setShown(ROWS);
             }),
         ];
         return () => stops.forEach((stop) => stop());
     }, [plugin]);
 
+    // (Nobody signed in: nothing is asked. Not known yet: the status is asked all the same, so that a plugin that
+    // cannot be started says why.)
+    const who = user === undefined ? null : user;
+    const asks = user !== "";
+    const status = useLiveQuery(plugin, "status", statusQuery, asks ? {} : undefined, who);
+    const list = useLiveQuery(plugin, "contacts", contactsQuery, user ? { first: shown, prefix } : undefined, who);
+
+    const read = list.data?.contacts ? { contacts: written(list.data.contacts.rows) as Contact[], more: list.data.contacts.more } : undefined;
+    // (While more rows, or the rows of what was typed in "Find", are on their way, the rows shown stay.)
+    const last = useRef<{ user: string | null; rows: Rows }>({ user: null, rows: NONE });
     useEffect(() => {
-        if (!user) return;
-        const mine = ++reading.current;
-        void (async () => {
-            try {
-                const [status, got] = await Promise.all([
-                    plugin.call("status", {}),
-                    // As many rows as are shown, from the top.
-                    read(pageOf(Math.max(ROWS, shown.current)), prefix),
-                ]);
-                if (mine !== reading.current) return;
-                shown.current = got.edges.length;
-                setStatus(status);
-                setRows({
-                    contacts: got.edges.map((edge) => edge.node),
-                    more: got.pageInfo.hasNextPage,
-                    end: got.pageInfo.endCursor ?? got.edges.at(-1)?.cursor ?? null,
-                });
-                setFailure(null);
-            } catch (error) {
-                if (mine === reading.current) setFailure(why(error));
-            }
-        })();
-    }, [plugin, read, user, session, changes, prefix]);
+        if (read) last.current = { user: who, rows: read };
+        // (`list.data` is another object only when an answer came.)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [list.data, who]);
+    const rows = read ?? (last.current.user === who ? last.current.rows : NONE);
 
-    /** "Show more": the page after the last row. */
-    const more = useCallback(async () => {
-        const mine = ++reading.current;
-        try {
-            const got = await read(pageOf(ROWS, rows.end), prefix);
-            if (mine !== reading.current) return;
-            shown.current += got.edges.length;
-            setRows((before) => ({
-                contacts: [...before.contacts, ...got.edges.map((edge) => edge.node)],
-                more: got.pageInfo.hasNextPage,
-                end: got.pageInfo.endCursor ?? got.edges.at(-1)?.cursor ?? before.end,
-            }));
-        } catch (error) {
-            if (mine === reading.current) setFailure(why(error));
-        }
-    }, [read, rows.end, prefix]);
-
+    const more = useCallback(() => setShown((n) => n + ROWS), []);
     const find = useCallback((text: string) => {
-        shown.current = 0;
+        setShown(ROWS);
         setPrefix(text);
     }, []);
+    const retry = useCallback(() => {
+        status.retry();
+        list.retry();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [status.retry, list.retry]);
 
-    return { state, user, status, rows, prefix, find, more, failure, changes };
+    return {
+        state,
+        user,
+        status: status.data?.status ? (written(status.data.status) as Status) : null,
+        rows,
+        prefix,
+        find,
+        more,
+        /** Why the page could not be read; null: it could. */
+        failure: status.error ?? list.error ?? null,
+        /** "Try again": the page's queries are opened anew. */
+        retry,
+    };
 };

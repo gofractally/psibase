@@ -9,13 +9,13 @@
 // the app that asked.
 import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
-import { type Asking, type Contact, type Events, type Methods, ROWS, pageOf } from "@/lib/plugin";
+import { type Asking, type Contact, type Methods, ROWS, pageOf } from "@/lib/plugin";
 import { type Words, suggestionOf, wordsFor } from "@/lib/suggestion";
 import { why } from "@/lib/words";
 
 import { identiconElement } from "./identicon";
 
-const plugin = clientPlugin<Methods, Events>();
+const plugin = clientPlugin<Methods>();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const asked = new URLSearchParams(window.location.search);
