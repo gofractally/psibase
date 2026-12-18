@@ -171,6 +171,70 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(requests_of('host:explorer'), host_before + 4)
         self.assertEqual(requests_of('account:explorer'), 0)
 
+        # An account is charged for a request only when the request is
+        # served as that account. A cookie on a request that names another
+        # origin is nobody speaking (the service is told nobody asks), and
+        # what a page of another app's host asks is refused: both are
+        # counted as a request with no session is, against the address and
+        # the host asked, and not against the account the cookie names.
+        def settled(name):
+            """The count of an identity once it has stopped changing (rows are written once a second)"""
+            last = requests_of(name)
+            while True:
+                time.sleep(1.5)
+                now = requests_of(name)
+                if now == last:
+                    return now
+                last = now
+        def page_of(label):
+            return 'https://%s.%s' % (label, a.url.split('//')[1].rstrip('/'))
+        def whoami(api, headers):
+            with api.get('/common/whoami', service='explorer', headers=headers) as reply:
+                return reply.status_code, (reply.json().get('account') if reply.status_code == 200 else None)
+        alice_before = settled('account:alice')
+        host_before = requests_of('host:explorer')
+        by_cookie = forwarded_api(a, '203.0.113.90')
+        by_cookie.session.headers['Cookie'] = '__Host-SESSION=' + token
+        # Served, as nobody: the supervisor's page and another site, by the cookie alone
+        self.assertEqual(whoami(by_cookie, {'Origin': page_of('supervisor')}), (200, None))
+        self.assertEqual(whoami(by_cookie, {'Origin': 'https://elsewhere.example'}), (200, None))
+        # Refused: a page of another app, known by its Origin alone, by the
+        # browser's label and its Referer (an image: no Origin), and with
+        # both; and the same with a token attached
+        other = page_of(SERVICE)
+        refused = [{'Origin': other},
+                   {'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Dest': 'image', 'Referer': other + '/page'},
+                   {'Sec-Fetch-Site': 'same-site', 'Origin': other}]
+        for headers in refused:
+            self.assertEqual(whoami(by_cookie, headers), (403, None), headers)
+        by_token = forwarded_api(a, '203.0.113.90')
+        by_token.session.headers['Authorization'] = 'Bearer ' + token
+        for headers in refused:
+            self.assertEqual(whoami(by_token, headers), (403, None), headers)
+        asked = 2 + 2 * len(refused)
+        wait_for(lambda: requests_of('ip:203.0.113.90') >= asked)
+        self.assertEqual(requests_of('ip:203.0.113.90'), asked)
+        self.assertEqual(requests_of('host:explorer'), host_before + asked)
+        self.assertEqual(settled('account:alice'), alice_before)
+
+        # Served as the account, and charged to it as before: the token,
+        # which the supervisor attaches itself, from the supervisor's page;
+        # the cookie from the host's own page, and from a client that names
+        # no origin
+        host_before = requests_of('host:explorer')
+        by_token = forwarded_api(a, '203.0.113.91')
+        by_token.session.headers['Authorization'] = 'Bearer ' + token
+        by_cookie = forwarded_api(a, '203.0.113.91')
+        by_cookie.session.headers['Cookie'] = '__Host-SESSION=' + token
+        self.assertEqual(whoami(by_token, {'Origin': page_of('supervisor')}), (200, 'alice'))
+        self.assertEqual(whoami(by_token, {'Sec-Fetch-Site': 'same-site', 'Origin': page_of('supervisor')}), (200, 'alice'))
+        self.assertEqual(whoami(by_cookie, {'Origin': page_of('explorer')}), (200, 'alice'))
+        self.assertEqual(whoami(by_cookie, {}), (200, 'alice'))
+        wait_for(lambda: requests_of('account:alice') >= alice_before + 4)
+        self.assertEqual(settled('account:alice'), alice_before + 4)
+        self.assertIsNone(identity(a, 'ip:203.0.113.91'))
+        self.assertEqual(requests_of('host:explorer'), host_before)
+
         # A browser nobody is signed in on is given an id by the node, in a
         # cookie, where it is told it is nobody; what it then asks is
         # counted against that visitor as well. An address does not tell

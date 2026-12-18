@@ -10,13 +10,16 @@
 //! ```text
 //! H(purpose, fields...) = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields... )
 //!
-//! W, the secret everything is made of: 64 bytes, and no network is in it
-//!   a passkey that answers : W = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ),
-//!                            `answer`: the passkey's answer to its ONE PRF input
-//!   a secret key, typed    : W = the 64 bytes typed, as they are
-//!   a passkey's password   : W = the 64 bytes of the password, as they are (a passkey that
+//! The root, what everything of one person on one network is made of: 64 bytes
+//!   a passkey that answers : W    = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ),
+//!                            `answer`: the passkey's answer to its ONE PRF input; no network is in W
+//!                            root = H(1, W[64])      this network's root of the passkey
+//!   a secret key, typed    : root = the 64 bytes typed, as they are
+//!   a passkey's password   : root = the 64 bytes of the password, as they are (a passkey that
 //!                            answers nothing works with a password of 64 random bytes)
-//! root        = H(1, W[64])
+//! A secret key is the root of ONE network, written as 128 hex characters; the secret key
+//! shown for a person is their root on this network. It opens their accounts here without
+//! the passkey and nothing of theirs on any other network.
 //! owner seed  = H(3, root[64],      account u64le, ownerSeq  u64le)
 //! active seed = H(4, ownerSeed[64], account u64le, activeSeq u64le)
 //! guest seed  = H(2, root[64])
@@ -68,7 +71,7 @@ pub mod verifier {
     pub const P384: u64 = crate::account_number::account_number_from_str("verify-384");
 }
 
-/// The secret W, a root, a seed: 64 bytes.
+/// A passkey's secret W, a root, a seed: 64 bytes.
 pub type Wide = [u8; 64];
 
 fn h(chain_id: &[u8; 32], purpose: u8, fields: &[&[u8]]) -> Wide {
@@ -92,7 +95,8 @@ fn leading32(mut wide: Wide) -> [u8; 32] {
 }
 
 /// W of a passkey's answer: the 32 bytes the passkey gave, made 64. No
-/// network is in it.
+/// network is in it; [`passkey_root`] is its root on one network. W is never
+/// shown and never typed: a secret key is a root.
 pub fn passkey_secret(answer: &[u8; 32]) -> Wide {
     let mut hash = Sha512::new();
     hash.update(PASSKEY_SECRET_LABEL.as_bytes());
@@ -100,14 +104,18 @@ pub fn passkey_secret(answer: &[u8; 32]) -> Wide {
     hash.finalize().into()
 }
 
-/// W as a secret key is written: 128 small hex characters.
-pub fn exported_secret_key(secret: &Wide) -> String {
-    secret.iter().map(|b| format!("{b:02x}")).collect()
+/// A network's root as a secret key is written: 128 small hex characters.
+/// `root`: the root of the network the key is shown on (of a passkey,
+/// [`passkey_root`]), never a passkey's W.
+pub fn exported_secret_key(root: &Wide) -> String {
+    root.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The 64 bytes of a secret key as it is typed: hex digits, with spaces,
-/// line ends, capitals and a leading `0x` as a person pastes them; nothing
-/// where what is left is not exactly 128 hex digits.
+/// THE ROOT A SECRET KEY IS, as the key is typed: its 64 bytes as they are,
+/// the root of the network it is typed on, with nothing hashed and no
+/// network's id put to them (never the input of [`passkey_root`]). Hex
+/// digits, with spaces, line ends, capitals and a leading `0x` as a person
+/// pastes them; nothing where what is left is not exactly 128 hex digits.
 pub fn typed_secret_key(text: &str) -> Option<Wide> {
     let text = text.trim_start();
     let text = text
@@ -128,8 +136,10 @@ pub fn typed_secret_key(text: &str) -> Option<Wide> {
     Some(out)
 }
 
-/// The root of W on one network. `secret`: W, however it was arrived at.
-pub fn root(chain_id: &[u8; 32], secret: &Wide) -> Wide {
+/// The root of a passkey on one network. `secret`: W, the passkey's answer
+/// made 64 bytes ([`passkey_secret`]). A typed secret key and a passkey's
+/// password do not come through here: they are roots ([`typed_secret_key`]).
+pub fn passkey_root(chain_id: &[u8; 32], secret: &Wide) -> Wide {
     h(chain_id, purpose::ROOT, &[secret])
 }
 

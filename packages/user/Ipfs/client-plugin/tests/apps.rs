@@ -33,6 +33,10 @@ struct Host {
     defaults: BTreeMap<String, u64>,
     /// Every transaction: (under a permission?, the actions' names).
     submitted: Vec<(bool, Vec<String>)>,
+    /// What was added to transactions other plugins opened: (handle, the
+    /// word said for it: `Allowed` as a number, the action). Not applied
+    /// until the opener submits (`submit_joined`).
+    joined: Vec<(u64, u8, Action)>,
     presented: Vec<(String, String)>,
     dismissed: Vec<String>,
     next: u64,
@@ -308,6 +312,13 @@ impl Host {
                             }
                         }
                     }
+                    "tx_add_allowed" => {
+                        let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
+                        for action in a.actions {
+                            self.joined.push((a.handle, a.how, action));
+                        }
+                        Vec::new()
+                    }
                     "present" => {
                         let a: args::present = psio::from_pssz(&envelope.body).unwrap();
                         self.presented.push((a.route, a.request));
@@ -369,6 +380,46 @@ impl Host {
             "app_write",
             psio::to_pssz(&(path.to_string(), bytes.to_vec())),
         )
+    }
+    fn write_into(
+        &mut self,
+        app: &str,
+        tx: u64,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<[u8; 36], String> {
+        self.app(
+            app,
+            "app_write_into",
+            psio::to_pssz(&(tx, path.to_string(), bytes.to_vec())),
+        )
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    fn remove_from(&mut self, app: &str, tx: u64, path: &str) -> Result<Vec<u8>, String> {
+        self.app(
+            app,
+            "app_remove_from",
+            psio::to_pssz(&(tx, path.to_string())),
+        )
+    }
+    /// The opener submits its transaction `tx`: everything added to it, as one.
+    fn submit_joined(&mut self, tx: u64) -> Result<(), String> {
+        let actions: Vec<Action> = self
+            .joined
+            .iter()
+            .filter(|(handle, _, _)| *handle == tx)
+            .map(|(_, _, action)| action.clone())
+            .collect();
+        self.joined.retain(|(handle, _, _)| *handle != tx);
+        self.apply(&actions)
+    }
+    /// What waits in `tx`: (the word, the action's name).
+    fn waiting(&self, tx: u64) -> Vec<(u8, String)> {
+        self.joined
+            .iter()
+            .filter(|(handle, _, _)| *handle == tx)
+            .map(|(_, how, action)| (*how, action.method.clone()))
+            .collect()
     }
     fn read(&mut self, app: &str, path: &str) -> Option<Vec<u8>> {
         psio::from_pssz(
@@ -675,4 +726,169 @@ fn the_networks_default_grant_needs_no_question_and_the_apps_list_shows_and_ends
         .write("home", "preferences", b"new")
         .unwrap_err()
         .contains("needs-user"));
+}
+
+/// `Allowed::Standing`, as hosts read it.
+const STANDING: u8 = 2;
+
+#[test]
+fn a_write_joins_the_callers_transaction_answers_the_files_id_and_stores_nothing_until_that_is_applied(
+) {
+    let mut host = Host::start();
+    host.grants.insert("shop".into(), 1000);
+    let bytes = b"a picture";
+    let id = host.write_into("shop", 7, "picture", bytes).unwrap();
+    // The id, in binary: the one the store gives these bytes.
+    assert_eq!(id, Cid::of_chunk(bytes).to_bytes());
+    assert_eq!(Cid::from_bytes(&id), Some(Cid::of_chunk(bytes)));
+    // Added to the caller's transaction (its handle), with the word of the
+    // standing grant; nothing was submitted here and nobody was asked.
+    assert_eq!(
+        host.waiting(7),
+        vec![
+            (STANDING, "putChunks".to_string()),
+            (STANDING, "setAppPath".to_string())
+        ]
+    );
+    assert!(host.submitted.is_empty(), "the opener submits, not Files");
+    assert!(host.presented.is_empty());
+    assert!(
+        host.files.is_empty() && host.chunks.is_empty(),
+        "nothing is stored before the caller's transaction is applied"
+    );
+    // The actions are the caller's own folder's, whatever it is.
+    let (_, _, set) = host.joined.last().unwrap().clone();
+    let (app, path, said): (AccountNumber, String, String) = psio::from_pssz(&set.data).unwrap();
+    assert_eq!(
+        (app.to_string().as_str(), path.as_str(), said),
+        ("shop", "picture", Cid::of_chunk(bytes).to_string())
+    );
+    host.submit_joined(7).unwrap();
+    assert_eq!(host.read("shop", "picture").as_deref(), Some(&bytes[..]));
+
+    // Bytes the store has: only the path is added.
+    host.write_into("shop", 8, "again", bytes).unwrap();
+    assert_eq!(host.waiting(8), vec![(STANDING, "setAppPath".to_string())]);
+    // Another transaction's handle is another transaction.
+    assert!(host.waiting(7).is_empty());
+
+    // What `app_write` refuses is refused here, and nothing is added.
+    for (path, bytes, said) in [
+        ("../thief/x", &b"x"[..], ". or .."),
+        ("", &b"x"[..], "name a file"),
+        ("x.br", &b"x"[..], "ending .br"),
+        ("big", &vec![0u8; 1_048_577][..], "at most 1,048,576"),
+    ] {
+        let refusal = host.write_into("shop", 9, path, bytes).unwrap_err();
+        assert!(refusal.contains(said), "{path}: {refusal}");
+    }
+    assert!(host.waiting(9).is_empty());
+    // A view, and the Files app itself, are not an app's plugin.
+    let body = psio::to_pssz(&(9u64, "x".to_string(), b"x".to_vec()));
+    for from in ["shop/view", VIEW, "ipfs", HOST] {
+        let refusal = host
+            .call_from(from, "shop", "app_write_into", body.clone())
+            .unwrap_err();
+        assert!(
+            refusal.contains("that app's own plugin"),
+            "{from}: {refusal}"
+        );
+    }
+    assert!(host.waiting(9).is_empty());
+}
+
+#[test]
+fn with_no_grant_a_joined_write_adds_nothing_and_the_user_is_asked_and_a_joined_remove_is_refused()
+{
+    let mut host = Host::start();
+    // No grant: the question, in Files' own page; the caller's transaction gets nothing.
+    let refusal = host.write_into("shop", 7, "picture", b"abc").unwrap_err();
+    assert!(refusal.contains("yours to decide"), "{refusal}");
+    assert_eq!(host.presented.len(), 1);
+    assert!(host.joined.is_empty());
+    let refusal = host.remove_from("shop", 7, "picture").unwrap_err();
+    assert!(refusal.contains("no grant"), "{refusal}");
+    assert!(host.joined.is_empty());
+
+    // Granted: the remove joins the transaction, with the word, and takes
+    // the file out when the caller's transaction is applied.
+    host.grants.insert("shop".into(), 1000);
+    host.write("shop", "picture", b"abc").unwrap();
+    let submitted = host.submitted.len();
+    host.remove_from("shop", 11, "picture").unwrap();
+    assert_eq!(host.waiting(11), vec![(STANDING, "setAppPath".to_string())]);
+    assert_eq!(host.submitted.len(), submitted, "nothing is submitted here");
+    assert!(
+        host.files.contains_key("/apps/shop/picture"),
+        "still there until the caller's transaction is applied"
+    );
+    let (_, _, set) = host.joined.last().unwrap().clone();
+    let (app, path, id): (AccountNumber, String, String) = psio::from_pssz(&set.data).unwrap();
+    assert_eq!(
+        (app.to_string().as_str(), path.as_str(), id.as_str()),
+        ("shop", "picture", "")
+    );
+    host.submit_joined(11).unwrap();
+    assert!(!host.files.contains_key("/apps/shop/picture"));
+
+    // A path that leaves the folder, and no path, are refused.
+    assert!(host
+        .remove_from("shop", 12, "../other/x")
+        .unwrap_err()
+        .contains(". or .."));
+    assert!(host
+        .remove_from("shop", 12, "")
+        .unwrap_err()
+        .contains("name a file or folder"));
+    assert!(host.waiting(12).is_empty());
+}
+
+#[test]
+fn a_joined_write_or_remove_names_only_the_calling_apps_own_folder_whatever_path_it_is_given() {
+    let mut host = Host::start();
+    host.grants.insert("shop".into(), 1000);
+    host.grants.insert("thief".into(), 1000);
+    host.write("shop", "settings.dat", b"the shop's").unwrap();
+
+    // The only path that would name another app's folder leaves the
+    // caller's own: refused, and nothing is added to the transaction.
+    for path in ["../shop/settings.dat", "x/../../shop/settings.dat", "./x"] {
+        let refusal = host.write_into("thief", 7, path, b"mine now").unwrap_err();
+        assert!(refusal.contains(". or .."), "{path}: {refusal}");
+        let refusal = host.remove_from("thief", 7, path).unwrap_err();
+        assert!(refusal.contains(". or .."), "{path}: {refusal}");
+    }
+    assert!(host.joined.is_empty(), "nothing was added");
+
+    // Any other path is a path INSIDE the caller's folder, whatever it
+    // looks like: the action names the calling app (the host's stamp) and
+    // no other, and the word is said for that action only.
+    for path in ["apps/shop/settings.dat", "/apps/shop/settings.dat"] {
+        host.write_into("thief", 8, path, b"mine now").unwrap();
+        host.remove_from("thief", 9, path).unwrap();
+    }
+    // (The chunk rides with each write until a transaction has stored it.)
+    assert_eq!(host.joined.len(), 6, "two putChunks and four setAppPath");
+    for (_, how, action) in &host.joined {
+        assert_eq!(*how, STANDING);
+        if action.method == "putChunks" {
+            continue;
+        }
+        assert_eq!(action.method, "setAppPath");
+        let (app, path, _): (AccountNumber, String, String) =
+            psio::from_pssz(&action.data).unwrap();
+        assert_eq!(
+            (app.to_string().as_str(), path.as_str()),
+            ("thief", "apps/shop/settings.dat")
+        );
+    }
+    host.submit_joined(8).unwrap();
+    assert!(host
+        .files
+        .contains_key("/apps/thief/apps/shop/settings.dat"));
+    // The shop's file is as it was.
+    assert_eq!(
+        host.read("shop", "settings.dat").as_deref(),
+        Some(&b"the shop's"[..])
+    );
 }

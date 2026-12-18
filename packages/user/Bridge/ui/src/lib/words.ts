@@ -320,6 +320,8 @@ export const notAllowed = (error: unknown) => kindOf(error) === "not-allowed";
 
 export const TO_FORM = "Write who receives it as name@network, as in bob@closed.localhost.";
 export const WHERE_TITLE = "This goes to";
+/** What is about to be sent: the token by ITS OWN LABEL, as the plugin read what was typed. */
+export const sending = (amount: string, token: string, receiver: string) => `You are sending ${amount.trim()} ${token} to ${receiver}.`;
 export const firstTime = (provider: string) =>
     `You have not sent to ${provider} before. Check the name: anyone can run a network with a name close to one you know.`;
 export const SEND = "Send";

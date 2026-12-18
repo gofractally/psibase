@@ -148,6 +148,13 @@ export interface RolesHooks {
      */
     authServiceOf(account: string): Promise<string | undefined>;
     /**
+     * WHERE AN ACCOUNT STANDS, as the chain says it: whether there is such an account (`there`), and whether THE
+     * PRODUCERS SPEAK FOR IT (`producers`): its account is owned, one owner above another, by an account of the
+     * producers' own (`standingAsked`). What the dock frames of the network's own pages rests on this and on no name
+     * (arrive.ts `isNetworksOwn`). REJECTS where any part of it could not be asked: nothing is concluded from that.
+     */
+    standingOf(account: string): Promise<Standing>;
+    /**
      * THE VAULT SIGNS ONE TRANSACTION of the actions the relay ended at, with the keys that satisfy the set the
      * layer answered, and it goes out. `id`: the number the account in use's service gave what now waits there.
      */
@@ -160,10 +167,45 @@ export interface RolesHooks {
     sentAndWaiting(account: string, app: string): Promise<Waiting[]>;
 }
 
+/** Where an account stands (`RolesHooks.standingOf`). */
+export type Standing = { there: boolean; producers: boolean };
+/**
+ * The auth service of the producers' own accounts: the chain lets no other account name it as its own (the service
+ * refuses every account but those), so an account that has it IS the producers.
+ */
+export const PRODUCERS_AUTH = "producers";
+/** The auth service of an account that one other account speaks for whole: its owner. */
+export const OWNED_AUTH = "auth-delg";
+/** The most owners that are followed upward from an account (an app, the network's root, the producers). */
+export const MAX_OWNERS = 4;
+/**
+ * WHERE AN ACCOUNT STANDS, from two questions (made apart from who answers them, so that it is tested without a
+ * node). `authOf(account)`: its auth service, undefined where there is no such account. `ownerOf(account)`: for an
+ * account its owner speaks for, that owner and the owner's auth service; undefined where it names none.
+ * THE PRODUCERS SPEAK FOR IT when, going from the account to its owner at most `MAX_OWNERS` times, an account of the
+ * producers' own is reached, EVERY ACCOUNT ON THE WAY being one its owner speaks for whole (`OWNED_AUTH`): an
+ * account with a key or members of its own on the way ends it, and the answer is no.
+ */
+export const standingAsked = async (account: string, authOf: (account: string) => Promise<string | undefined>, ownerOf: (account: string) => Promise<{ owner: string; auth: string } | undefined>): Promise<Standing> => {
+    let auth = await authOf(account);
+    if (auth === undefined) return { there: false, producers: false };
+    let at = account;
+    for (let owners = 0; ; ++owners) {
+        if (auth === PRODUCERS_AUTH) return { there: true, producers: true };
+        if (auth !== OWNED_AUTH || owners >= MAX_OWNERS) return { there: true, producers: false };
+        const above = await ownerOf(at);
+        if (!above) return { there: true, producers: false };
+        at = above.owner;
+        auth = above.auth;
+    }
+};
+
 // ---------------------------------------------------------------------
 // THE CHAIN'S ANSWERS.
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
+/** An account's name as an owner may have it: a service's second account has a `+` and a digit after its name. */
+const OWNED_NAME = /^[a-z][a-z0-9-]{0,23}(\+[0-9])?$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
@@ -263,6 +305,15 @@ export const roles: RolesHooks = {
         const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`)).getAccount as { authService?: unknown } | null | undefined)?.authService;
         return typeof named === "string" && ACCOUNT.test(named) ? named : undefined;
     },
+    standingOf: (account) =>
+        standingAsked(account, roles.authServiceOf, async (of) => {
+            // (An account's name as the chain writes one, an owner's included: nothing else is put into a question.)
+            if (!OWNED_NAME.test(of)) return undefined;
+            const said = await asked(OWNED_AUTH, `{ owner(account: "${of}") { owner } ownerAuth(account: "${of}") }`);
+            const owner = (said.owner as { owner?: unknown } | null | undefined)?.owner;
+            const auth = said.ownerAuth;
+            return typeof owner === "string" && OWNED_NAME.test(owner) && typeof auth === "string" && ACCOUNT.test(auth) ? { owner, auth } : undefined;
+        }),
     // NOT BUILT: the account service's event 6 is not subscribed to yet. The dock asks the registry again each time
     // a role is entered and each time the panel is opened; a removal between those is not heard.
     onMembersChanged: () => () => undefined,
@@ -296,7 +347,7 @@ export const roles: RolesHooks = {
                     const id = m.id;
                     const asked = m.action as { service?: unknown; method?: unknown; rawData?: unknown } | undefined;
                     const mine = handed.whole.find((a) => a.service === asked?.service && a.method === asked?.method && a.data === asked?.rawData);
-                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 18)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
+                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 24)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
                     void (mine ? request("roles-render", { account: handed.account, actions: [wire(mine)] }) : Promise.resolve(null)).then(
                         (said) => {
                             const line = said as { headline?: unknown; detail?: unknown } | null;

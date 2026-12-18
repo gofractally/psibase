@@ -37,16 +37,17 @@ RECORDING = os.environ.get('TOKENS_RECORDING', '/tmp/tokens-recording.json')
 # The numbers of the service's events (tokens-core, events.rs): 0 token
 # created, 1 its flags set, 2 transferred (every movement: a mint, a burn
 # and the issuer's taking too), 3 supply, 4 icon set, 5 icon removed, 6 a
-# trustee's offer set, 7 an account's state for a token set (8 is not
-# used), 9 what a token's issuer recorded for an account (approved,
-# rejected), 10 an address's orders set (frozen, a standing order), 11 an
-# account accepted a token, 12 what a token proxies, 13 cancelled, 14 a
-# row swept, 15 the token removed, 16 named, 17 a day's totals closed.
+# trustee's offer set, 7 an account's state for a token set, 8 what a
+# token's issuer recorded for an account (approved, rejected), 9 an
+# address's orders set (frozen, a standing order), 10 an account accepted
+# a token, 11 what a token proxies, 12 cancelled, 13 a row swept, 14 the
+# token removed, 15 named, 16 a day's totals closed. Every number from 0
+# to 16 is an event's: none is left out.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
-PROXIES = 12
-OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
-EVENT_COUNT = 18
-PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 12, 13, 15, 16, 17}
+PROXIES = 11
+OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 8, 9, 10
+EVENT_COUNT = 17
+PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 11, 12, 14, 15, 16}
 
 # A token's settings, by bit value: what `setTokenConf` takes (the bits to
 # turn on; nothing turns one off) and what `createWith` takes. The fourth
@@ -632,7 +633,7 @@ class TestTokensLive(unittest.TestCase):
         # Everybody is told a token's totals whenever they change (bob's
         # burn, the three alice destroyed, bob's mint), of a new token
         # (the second and the third), of a token's flags (the first
-        # token's set twice) and of what a token proxies (event 12: the
+        # token's set twice) and of what a token proxies (event 11: the
         # third token's, at its creation with the right to proxy `accept`
         # and when bob turned that on).
         for reader in readers:

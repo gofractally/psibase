@@ -218,6 +218,35 @@ async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
         .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
 }
 
+/// THE TOKEN A TYPED TEXT NAMES (`logic::token_name`), for `find_token`
+/// and for every form's token field: `Ok(None)` where there is no such
+/// token. The inner `Err`: a number written with an account that is not
+/// the issuer of the token of that number (`logic::number_is_of`), which
+/// names no token.
+async fn typed_token(
+    name: &str,
+) -> Result<std::result::Result<Option<api::TokenInfo>, crate::errors::ErrorType>> {
+    match logic::token_name(name)? {
+        logic::TokenName::Number { id, issuer } => {
+            let found = token(id).await?;
+            if let Some(token) = &found {
+                if let Err(not_issuers) =
+                    logic::number_is_of(issuer.as_deref(), id, &token.issuer, &token.label)
+                {
+                    return Ok(Err(not_issuers));
+                }
+            }
+            Ok(Ok(found))
+        }
+        logic::TokenName::Named { issuer, name } => {
+            let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
+            Ok(Ok(logic::token_by_name_from_json(&answer)?.map(
+                |(id, info)| state::token_info(&logic::token_details(id, &info)),
+            )))
+        }
+    }
+}
+
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
     token(id)
         .await?
@@ -310,6 +339,21 @@ const ICON_ROOM: u64 = 1_048_576;
 /// files (`apps/tokens/` + this): one file per token.
 fn icon_path(token: u32) -> String {
     format!("icons/{token}")
+}
+
+/// The Files app's plugin, for the wallet's folder of the user's files.
+fn files() -> ipfs_client_api::apps::api::Proxy<Remote> {
+    ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE))
+}
+
+/// Why an icon is not set by somebody who is not the token's issuer.
+fn icon_not_issuers(name: &str, issuer: &str) -> String {
+    format!("Only a token's issuer sets its icon: {name} is issued by @{issuer}.")
+}
+
+/// Why a cancelled token is given no icon.
+fn icon_of_cancelled(name: &str) -> String {
+    format!("{name} is cancelled: its icon cannot be changed.")
 }
 
 /// One command: recorded as a request, submitted as one transaction of one
@@ -1595,7 +1639,12 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
         ticket::token_chosen(draft, &ctx.spendable)
     };
     if show::is_token_name(&asked) {
-        ctx.token = Tokens.find_token(asked).await?;
+        match typed_token(&asked).await? {
+            Ok(token) => ctx.token = token,
+            // (A number written with an account that is not its issuer:
+            // the field's problem, in the refusal's words.)
+            Err(not_issuers) => ctx.token_problem = Some(not_issuers.to_string()),
+        }
     }
     // What the tables say refuses nothing unless it has its basis.
     ctx.basis = state::basis();
@@ -2160,14 +2209,7 @@ impl ApiHandler for Tokens {
     }
 
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
-        match logic::token_name(&name)? {
-            logic::TokenName::Number(id) => token(id).await,
-            logic::TokenName::Named { issuer, name } => {
-                let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
-                Ok(logic::token_by_name_from_json(&answer)?
-                    .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
-            }
-        }
+        Ok(typed_token(&name).await??)
     }
 
     async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
@@ -4138,11 +4180,24 @@ impl ApiHandler for Tokens {
 
     async fn set_icon(&self, token: u32, image: Vec<u8>, mime: String) -> Result<Receipt> {
         own_view_only()?;
-        signed_in()?;
+        let user = signed_in()?;
         let info = known_token(token).await?;
-        // The wallet's own rule for what a person uploads: the token
-        // service keeps a handle and knows neither size nor type.
+        // The wallet's own rule for what a person uploads (the token
+        // service holds the file's size too, by what the store says of it;
+        // what kind of image it is only the wallet knows).
         logic::check_icon(&image, &mime)?;
+        // WHAT THE CHAIN WOULD REFUSE AND THE WALLET CAN KNOW IS REFUSED
+        // HERE, BEFORE ANYTHING IS STORED: the Files app's plugin stores a
+        // file in a transaction of its own (`app_write`; it has no way to
+        // add its write to another plugin's transaction), so the image is
+        // in the user's files before `setIcon` is sent.
+        let name = show::name_of(&info);
+        if info.issuer != user.to_string() {
+            return Err(Error::new(icon_not_issuers(&name, &info.issuer)));
+        }
+        if info.cancelled != 0 {
+            return Err(Error::new(icon_of_cancelled(&name)));
+        }
         // The handle the content store gives these bytes.
         let handle = logic::icon_handle(&image);
         let size = image.len();
@@ -4151,24 +4206,43 @@ impl ApiHandler for Tokens {
         // nowhere else), one file per token, in place of the one before.
         // Room for it is asked of the user once, in the Files app's own
         // page; until they answer this call ends `needs-user`.
-        let files = || ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE));
         let tier = ipfs_client_api::apps::tier::FILES;
         if !files().app_usage(tier).await?.granted {
             files().app_request(tier, ICON_ROOM).await?;
         }
-        files().app_write(icon_path(token), image).await?;
+        // (What is there now, the icon before this one: put back if the
+        // token is not given the new one.)
+        let path = icon_path(token);
+        let before = files().app_read(path.clone()).await?;
+        files().app_write(path.clone(), image).await?;
         // Then the token is given the handle: the one action of this
         // service.
-        let did = done(
-            format!("Icon set for {} ({size} bytes)", show::name_of(&info)),
-            &[],
-        );
+        let did = done(format!("Icon set for {name} ({size} bytes)"), &[]);
         let receipt = command(
             did,
             format!("set the icon of {}", info.label.clone()),
             Service::pack().setIcon(token, handle),
         )
         .await;
+        // NOT APPLIED: THE USER'S FILES ARE AS THEY WERE. The image just
+        // stored is taken out again, or the file before it put back. (An
+        // outcome that is not known leaves the image: the token may have
+        // been given it.) What the Files app says of that is logged; the
+        // command's own failure is what the person is told.
+        if let Err(failure) = &receipt {
+            if failure.kind() != psibase_client_plugin::kind::UNKNOWN_OUTCOME {
+                let undone = match before {
+                    Some(bytes) => files().app_write(path, bytes).await,
+                    None => files().app_remove(path).await,
+                };
+                if let Err(error) = undone {
+                    psibase_client_plugin::log(&format!(
+                        "the icon file of token {token} could not be put back as it was: {}",
+                        error.text()
+                    ));
+                }
+            }
+        }
         receipt
     }
 
@@ -4182,8 +4256,27 @@ impl ApiHandler for Tokens {
             format!("remove the icon of {}", info.label.clone()),
             Service::pack().removeIcon(token),
         )
-        .await;
-        receipt
+        .await?;
+        // APPLIED: THE IMAGE LEAVES THE USER'S FILES TOO, where the file
+        // the wallet keeps for this token (`icons/<token>`) is still the
+        // image that was the token's icon. Another file there, or none, is
+        // left alone. The icon is removed whatever the Files app says: a
+        // file that could not be taken out is logged.
+        let path = icon_path(token);
+        let kept = match files().app_read(path.clone()).await {
+            Ok(Some(bytes)) if logic::icon_handle(&bytes).as_slice() == info.icon.as_slice() => {
+                files().app_remove(path).await
+            }
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = kept {
+            psibase_client_plugin::log(&format!(
+                "the icon file of token {token} was not taken out of the user's files: {}",
+                error.text()
+            ));
+        }
+        Ok(receipt)
     }
 
     async fn watch(&self, token: u32, on: bool) -> Result<()> {

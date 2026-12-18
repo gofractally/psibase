@@ -799,6 +799,40 @@ TEST_CASE("TokenName and ContentId: their texts through psibase_types()")
       refused("usd-savings", bad);
    // The record under the id is not the value either.
    refused(R"("usd-savings")", R"({"value":"13531888208054955"})");
+
+   // A NUMBER THAT IS NO NAME'S CODE is written as its number, `#<decimal
+   // digits>`, never as the text it decodes to, which is another name's:
+   // 1099522116011 decodes to "usd" and is not the code of "usd" (10488235).
+   // 0 is no name either. `#<digits>` is not read: only a name's text is a
+   // value. (The same number and text as the Rust and browser tests.)
+   {
+      CHECK(psio::number_to_name(1099522116011ull) == "usd");
+      CHECK(psio::name_to_number("usd") == 10488235ull);
+      for (const auto& [number, written] :
+           {std::pair<std::uint64_t, std::string_view>{1099522116011ull, "#1099522116011"},
+            std::pair<std::uint64_t, std::string_view>{0, "#0"},
+            std::pair<std::uint64_t, std::string_view>{~std::uint64_t{0}, "#18446744073709551615"}})
+      {
+         const Named stray{AccountNumber{"mybank"}, TokenName{number}, ContentId{handle}};
+         CHECK_FALSE(stray.name.text().has_value());
+         std::string expected = typed;
+         expected.replace(expected.find("usd-savings"), 11, written);
+         // (Written by the type itself; what it writes does not read back.)
+         std::string written_;
+         REQUIRE(psio::encode_json_checked(psio::ijson{}, stray, written_).ok());
+         CHECK(written_ == expected);
+         std::vector<char> packedStray;
+         REQUIRE(psio::encode_pssz_checked(psio::pssz{}, stray, packedStray).ok());
+         std::string throughSchema;
+         REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{packedStray},
+                                  throughSchema, nullptr, &handlers)
+                     .ok());
+         CHECK(throughSchema == expected);
+         refused("usd-savings", written);
+      }
+      for (std::string_view bad : {"#10488235", "#", "1099522116011"})
+         refused("usd-savings", bad);
+   }
    std::string upper = icon;
    for (char& c : upper)
       c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;

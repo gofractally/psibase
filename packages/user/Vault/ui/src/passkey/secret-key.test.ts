@@ -1,14 +1,14 @@
 // @vitest-environment node
-// A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; passkey.ts `unlockWithSecretKey`; the vault's passkey
-// page, "Other options"). What is typed stands where the passkey's secret stands, and everything made from it is
-// what a passkey with that secret makes. A passkey's own way is not changed by any of it.
+// A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; passkey.ts `unlockWith`; the vault's passkey page, "Other
+// options"). What is typed IS the root of the network it is typed on, and everything made from it is what a passkey
+// with that root here makes. A passkey's own way is not changed by any of it.
 import { readFileSync, readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex, widened } from "./account-keys";
 import { toB64Url } from "./labels";
-import { type PrfResult, type Unlocked, readPasskey, unlockWith, unlockWithSecretKey } from "./passkey";
-import { WORDS, type Ways, asTyped, inPlaceOfPasskey, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
+import { type PrfResult, type Unlocked, readPasskey, unlockWith } from "./passkey";
+import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const HEX = "5a".repeat(64);
@@ -26,7 +26,7 @@ const keysOf = (kept: Pick<Unlocked, "chainId" | "root">, account: string) => {
     return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, kept.root, n, 0n, 0n)) };
 };
 
-// What a secret W of 64 bytes of 0x5a gives on the chain whose id is 32 bytes of 7:
+// What a PASSKEY'S secret W of 64 bytes of 0x5a gives on the chain whose id is 32 bytes of 7:
 // worked out apart from this code (Python's hashlib and plain big-integer curve arithmetic, by the rules at the head
 // of account-keys.ts and signer-rules.ts).
 const GOLDEN = {
@@ -41,7 +41,7 @@ const GOLDEN_STAND_IN = "be8e21c730f60ca5b7ba258cfde5362b58578ae12698821bf9ebe5a
 
 describe("a passkey's own way", () => {
     it("makes the root, the guest key and an account's two keys it always made, and passes on what the passkey said", async () => {
-        const prf: PrfResult = { credentialId: Uint8Array.of(1, 2, 3), secret: bytes(), userId: new TextEncoder().encode("alice1@07"), notes: { accounts: ["alice1@07"] }, notesWritten: false };
+        const prf: PrfResult = { credentialId: Uint8Array.of(1, 2, 3), secret: bytes(), secretIs: "passkey", userId: new TextEncoder().encode("alice1@07"), notes: { accounts: ["alice1@07"] }, notesWritten: false };
         const unlocked = await unlockWith(prf);
         expect(bytesToHex(unlocked.root)).toBe(GOLDEN.root);
         expect(unlocked.guest.publicKey).toBe(GOLDEN.guest);
@@ -81,6 +81,7 @@ describe("a passkey's own way", () => {
         expect(publicKey.extensions.largeBlob).toEqual({ read: true });
         // (The passkey's secret: the first answer, made 64 bytes. What else the device reports is not in it.)
         expect(bytesToHex(got.secret)).toBe(bytesToHex(widened(new Uint8Array(32).fill(0xa1))));
+        expect(got.secretIs).toBe("passkey");
         expect(Array.from(got.credentialId)).toEqual([9, 9]);
 
         // The page gives the request a way to be ended (the visitor chose "Other options" while it waited).
@@ -92,11 +93,23 @@ describe("a passkey's own way", () => {
 });
 
 describe("the key typed in its place", () => {
-    it("makes the same root and the same keys as a passkey whose secret is those bytes", async () => {
-        const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: bytes() });
-        const typed = secretKeyOf(HEX)!;
-        const byKey = await unlockWithSecretKey(inPlaceOfPasskey(typed));
-        expect(bytesToHex(byKey.root)).toBe(bytesToHex(byPasskey.root));
+    it("IS the root: the 64 bytes typed, with nothing hashed and no network put to them", async () => {
+        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(HEX)!));
+        expect(bytesToHex(byKey.root)).toBe(HEX);
+        expect(bytesToHex(byKey.chainId)).toBe(bytesToHex(CHAIN));
+        // (Not what a passkey whose W is those bytes has here: that is this network's hash of them.)
+        const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: bytes(), secretIs: "passkey" });
+        expect(bytesToHex(byPasskey.root)).toBe(GOLDEN.root);
+        expect(bytesToHex(byKey.root)).not.toBe(bytesToHex(byPasskey.root));
+        expect(byKey.guest.publicKey).not.toBe(byPasskey.guest.publicKey);
+        expect(keysOf(byKey, "alice1")).not.toEqual(keysOf(byPasskey, "alice1"));
+    });
+
+    it("makes the root and the keys of the passkey whose root here was shown as that key", async () => {
+        const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: bytes(), secretIs: "passkey" });
+        const shown = exportedSecretKey(byPasskey.root);
+        expect(shown).toBe(GOLDEN.root);
+        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(`0x${shown.toUpperCase()}`)!));
         expect(bytesToHex(byKey.root)).toBe(GOLDEN.root);
         expect(byKey.guest.publicKey).toBe(GOLDEN.guest);
         expect(bytesToHex(byKey.guest.secret)).toBe(bytesToHex(byPasskey.guest.secret));
@@ -107,8 +120,10 @@ describe("the key typed in its place", () => {
 
     it("is wiped when the root is made of it, and wipe() takes the root and the guest key", async () => {
         const typed = secretKeyOf(HEX)!;
-        const unlocked = await unlockWithSecretKey(inPlaceOfPasskey(typed));
+        const unlocked = await unlockWith(inPlaceOfPasskey(typed));
         expect(Array.from(typed)).toEqual(new Array(64).fill(0));
+        // (The root is a copy of what was typed: it is there after the typed bytes are gone.)
+        expect(bytesToHex(unlocked.root)).toBe(HEX);
         unlocked.wipe();
         expect(Array.from(unlocked.root)).toEqual(new Array(64).fill(0));
         expect(Array.from(unlocked.guest.secret)).toEqual(new Array(32).fill(0));
@@ -122,15 +137,15 @@ describe("the key typed in its place", () => {
         expect(bytesToHex(standInId(new Uint8Array(64).fill(0x5b)))).not.toBe(GOLDEN_STAND_IN);
         expect(() => standInId(new Uint8Array(63))).toThrow();
         expect(() => standInId(new Uint8Array(32))).toThrow();
-        const unlocked = await unlockWithSecretKey(inPlaceOfPasskey(bytes()));
+        const unlocked = await unlockWith(inPlaceOfPasskey(bytes()));
         expect(unlocked.credentialId).toBe(toB64Url(id));
     });
 
     it("says of itself only what it is given: the label of the account being made, or nothing; never notes", async () => {
         const label = new TextEncoder().encode("alice1@0707070707070707");
-        const made = await unlockWithSecretKey(inPlaceOfPasskey(bytes(), label));
+        const made = await unlockWith(inPlaceOfPasskey(bytes(), label));
         expect(made.userId).toBe(toB64Url(label));
-        const used = await unlockWithSecretKey(inPlaceOfPasskey(bytes()));
+        const used = await unlockWith(inPlaceOfPasskey(bytes()));
         expect(used.userId).toBeUndefined();
         for (const unlocked of [made, used]) {
             expect(unlocked.notes).toBeUndefined();
@@ -333,7 +348,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         const page = fakeWays();
         const got = passkeyOrKey(page.ways);
         expect(page.did).toEqual(["passkey at once", "link"]);
-        const prf: PrfResult = { credentialId: Uint8Array.of(1), secret: bytes() };
+        const prf: PrfResult = { credentialId: Uint8Array.of(1), secret: bytes(), secretIs: "passkey" };
         page.requests[0].answer(prf);
         const { by, prf: given } = await got;
         expect(by).toBe("passkey");
@@ -361,7 +376,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         expect(page.requests[0].signal.aborted).toBe(true);
         expect(page.did).toEqual(["passkey at once", "link", "key asked"]);
         // (The request answers all the same: what it gave is wiped and is not what comes of this.)
-        const late: PrfResult = { credentialId: Uint8Array.of(1), secret: new Uint8Array(64).fill(0x11) };
+        const late: PrfResult = { credentialId: Uint8Array.of(1), secret: new Uint8Array(64).fill(0x11), secretIs: "passkey" };
         page.requests[0].answer(late);
         await settled();
         expect(Array.from(late.secret)).toEqual(new Array(64).fill(0));
@@ -371,6 +386,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         const { by, prf } = await got;
         expect(by).toBe("key");
         expect(prf.secret).toBe(typed);
+        expect(prf.secretIs).toBe("root");
         expect(bytesToHex(prf.credentialId)).toBe(GOLDEN_STAND_IN);
         expect(prf.userId).toBe(label);
     });
@@ -396,7 +412,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         await settled();
         expect(page.did).toEqual(["passkey at once", "link", "key asked", "passkey from a button", "link"]);
         expect(page.requests[1].signal.aborted).toBe(false);
-        const prf: PrfResult = { credentialId: Uint8Array.of(2), secret: bytes() };
+        const prf: PrfResult = { credentialId: Uint8Array.of(2), secret: bytes(), secretIs: "passkey" };
         page.requests[1].answer(prf);
         expect(await got).toEqual({ by: "passkey", prf });
     });

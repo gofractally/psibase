@@ -29,9 +29,14 @@ struct ResourceRequirement {
 /// The length of the key of an address row of the token service, as the
 /// node stores it: the service's account and the table's number, the
 /// index, then beneficiary, token, trustee, kind and the 64-bit tag.
-const TOKEN_ADDRESS_ROW_KEY: u64 = 40;
+/// (Held to the rows the token service stores by
+/// `tests::storage::a_simple_action_is_priced_by_the_token_services_address_row_as_it_is_stored`.)
+pub(crate) const TOKEN_ADDRESS_ROW_KEY: u64 = 40;
 /// The length of that row's value.
-const TOKEN_ADDRESS_ROW_VALUE: u64 = 40;
+pub(crate) const TOKEN_ADDRESS_ROW_VALUE: u64 = 40;
+/// What the node bills that row as: the disk part of a simple action.
+#[cfg(test)]
+pub(crate) const SIMPLE_ACTION_DISK: u64 = SIMPLE_ACTION_REQ.disk;
 
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
     disk: psibase::storage_cost(TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE),

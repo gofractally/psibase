@@ -514,23 +514,78 @@ export const KEYS_NAME = "Account & keys";
 export const keysPage = (who: string) => `/sign-in.html?${new URLSearchParams({ step: "manage", app: "home", path: address(KEYS_APP), account: who })}`;
 
 /**
- * Where that page may ask the dock to take the tab (its frame may not navigate it): the sign-in page itself in a
- * tab of its own, the vault's passkey page (where a passkey is always used), or the dock. Nowhere else, and never a
- * page of another host.
+ * THE HOSTS OF THIS NETWORK THAT KEEP AN ADDRESS OF THEIR OWN (the owner, 2026-12-17: "all apps need to be done within
+ * home, not own address"). The node answers a whole-page visit to any other app's host by sending the tab to that
+ * app's place in the dock (`home.<network>/@<app>/<path>`), so these are THE ONLY HOSTS OF THE NETWORK the dock ever
+ * hands the tab or a new tab to: the dock itself, the sign-in page's host, the vault, the network's front page, an
+ * invitation's page, and the services a node answers by itself (their names begin `x-`: `x-admin`, `x-signup`).
+ * ONE LIST, the node's own, said here once: every way out of the dock asks `keepsOwnAddress`.
  */
+export const OWN_ADDRESS: readonly string[] = ["home", "supervisor", "vault", "www", "invite"];
+export const keepsOwnAddress = (app: string): boolean => OWN_ADDRESS.includes(app) || /^x-[a-z0-9-]+$/.test(app);
+
 /**
  * WHERE THE APP IN FRONT MAY ASK THE DOCK TO TAKE THE TAB (`leave`; its frame may not navigate it): a page of that
- * app's OWN host, which is where a person who opened the app already is, under the address bar's own word for it.
- * For a page an app shows at the top and never in a frame (an invite's accept page). Never another host.
+ * app's OWN host, and only where that host keeps an address of its own (`keepsOwnAddress`: an invite's accept page,
+ * which is shown at the top and never in a frame). Never another host. For every other app a page of its own is a
+ * place in the dock (`leaveInDock`), and the tab stays.
  */
 export const appMayLeave = (app: string, href: unknown, where: { protocol: string; host: string }): href is string => {
-    if (typeof href !== "string" || href.length > 4096) return false;
+    if (!keepsOwnAddress(app) || typeof href !== "string" || href.length > 4096) return false;
     try {
         return new URL(href).origin === originOf(app, where);
     } catch {
         return false;
     }
 };
+
+/**
+ * THE SAME ASKING BY AN APP THAT KEEPS NO ADDRESS OF ITS OWN: the place it names, a page of that app's own host, is
+ * shown in the dock, in that app's frame. Undefined: the app may leave (`appMayLeave` answers), or the address is not
+ * a page of its own host.
+ */
+export const leaveInDock = (app: string, href: unknown, where: { protocol: string; host: string }): Place | undefined => {
+    if (keepsOwnAddress(app)) return undefined;
+    const at = appAt(href, where);
+    return at && at.app === app ? at : undefined;
+};
+
+/**
+ * WHERE A LINK THAT ASKS FOR A TAB OF ITS OWN GOES (a framed page hands it to the dock: main.ts, "open-link").
+ * - "dock": the address is a place of one of this network's apps (`https://forum.<network>/c/x`, or the dock's own
+ *   address for it, `https://home.<network>/@forum/c/x`). An app's own address is never opened: the app is shown in
+ *   the dock, or a new tab is opened AT THE DOCK'S ADDRESS for that place (`dockAddress`).
+ * - "tab": an ordinary web address, or a host of this network that keeps its own address (`keepsOwnAddress`): a tab
+ *   of its own.
+ * Undefined: not an address, or of a scheme that is neither `https` nor the dock's own.
+ */
+export type LinkWay = ({ way: "dock" } & Place) | { way: "tab"; href: string };
+export const linkWay = (href: unknown, where: { protocol: string; host: string }): LinkWay | undefined => {
+    if (typeof href !== "string" || href.length > MAX_ROUTE) return undefined;
+    let to: URL;
+    try {
+        to = new URL(href);
+    } catch {
+        return undefined;
+    }
+    const at = appAt(href, where);
+    const place = at?.app === DOCK ? placeInDock(at.path) : at && !keepsOwnAddress(at.app) ? at : undefined;
+    if (place) return { way: "dock", ...place };
+    return to.protocol === "https:" || to.protocol === where.protocol ? { way: "tab", href: to.href } : undefined;
+};
+
+/**
+ * THE ADDRESS A NEW TAB IS OPENED AT for `href` (main.ts `ownTab`, the one place the dock opens a tab): the address
+ * itself where it is a tab's (`linkWay`), and THE DOCK'S OWN ADDRESS for the place where it names an app's.
+ * Undefined: no tab.
+ */
+export const tabAddress = (href: unknown, where: { protocol: string; host: string }): string | undefined => {
+    const way = linkWay(href, where);
+    return !way ? undefined : way.way === "tab" ? way.href : dockAddress(way, where);
+};
+
+/** The dock's own whole address for an app's place: what a new tab for it is opened at. */
+export const dockAddress = (place: Place, where: { protocol: string; host: string }): string => `${where.protocol}//${where.host}${address(place.app, place.path)}`;
 
 /**
  * The app of THIS network an address names, and the place in it: `https://forum.<network>/c/x` is Forum at `/c/x`.
@@ -553,6 +608,11 @@ export const appAt = (href: unknown, where: { protocol: string; host: string }):
     return isApp(app) && isRoute(path) ? { app, path } : undefined;
 };
 
+/**
+ * Where "Account & keys" may ask the dock to take the tab (its frame may not navigate it): the sign-in page itself in a
+ * tab of its own, the vault's passkey page (where a passkey is always used), or the dock. Nowhere else, and never a
+ * page of another host. (Each is a host that keeps its own address: `keepsOwnAddress`.)
+ */
 export const keysMayGo = (href: unknown, where: { protocol: string; host: string }): href is string => {
     if (typeof href !== "string" || href.length > 4096) return false;
     let to: URL;

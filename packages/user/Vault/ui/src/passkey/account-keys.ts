@@ -3,13 +3,16 @@
 //
 //   H(purpose, fields...) = SHA-512( u32le(3) || u8(purpose) || chainId[32] || fields... )
 //
-//   W, THE SECRET EVERYTHING IS MADE OF: 64 bytes, arrived at in one of three ways, and no network is in it:
-//     a passkey that answers  : W = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ), where `answer` is
-//                               the passkey's answer to its ONE input, `prfInput()` (`widened`)
-//     a secret key, typed     : W = the 64 bytes typed, as they are (secret-key.ts)
-//     a passkey's password    : W = the 64 bytes of the password, as they are (fallback.ts: a passkey that answers
+//   THE ROOT, WHAT EVERYTHING OF ONE PERSON ON ONE NETWORK IS MADE OF: 64 bytes, arrived at in one of three ways:
+//     a passkey that answers  : W    = SHA-512( "psibase/vault/passkey-secret/v1\n" || answer[32] ), where `answer` is
+//                               the passkey's answer to its ONE input, `prfInput()` (`widened`); no network is in W
+//                               root = H(1, W[64])                     (`rootFrom`: this network's root of the passkey)
+//     a secret key, typed     : root = the 64 bytes typed, as they are (`rootFromSecretKey`; secret-key.ts)
+//     a passkey's password    : root = the 64 bytes of the password, as they are (fallback.ts: a passkey that answers
 //                               nothing works together with a password of 64 random bytes)
-//   root          = H(1, W[64])                                            64 bytes
+//   A SECRET KEY IS THE ROOT OF ONE NETWORK, written as 128 hex characters, and what is shown as a person's secret
+//   key is their root here (secret-key.ts `exportedSecretKey`): it opens their accounts on this network without the
+//   passkey, and nothing of theirs on any other (there the same 64 bytes are the root of accounts nobody has).
 //   owner seed    = H(3, root[64],      account u64le, ownerSeq  u64le)    64 bytes
 //   active seed   = H(4, ownerSeed[64], account u64le, activeSeq u64le)    64 bytes
 //   guest seed    = H(2, root[64])                                         64 bytes
@@ -37,7 +40,7 @@ import { secp256k1PrivateKey } from "./signer-rules";
 
 export const SUITE = 3;
 
-/** How long the secret W, a root and every seed are. */
+/** How long a passkey's secret W, a root and every seed are. */
 export const WIDE = 64;
 
 /**
@@ -50,7 +53,7 @@ const PASSKEY_SECRET_LABEL = utf8ToBytes("psibase/vault/passkey-secret/v1\n");
 
 /**
  * W OF A PASSKEY'S ANSWER: the 32 bytes the passkey gave, made 64. No network is in it: one passkey has one W, and
- * that W typed as a secret key (secret-key.ts `exportedSecretKey`) is the same account everywhere the passkey is.
+ * a root of its own on each network (`rootFrom`). W is never shown and never typed: a secret key is a root.
  * The caller wipes `answer`.
  */
 export const widened = (answer: Uint8Array): Uint8Array => sha512(concatBytes(PASSKEY_SECRET_LABEL, need(answer, 32, "a passkey's answer")));
@@ -101,16 +104,16 @@ const leading32 = (wide: Uint8Array): Uint8Array => {
     return out;
 };
 
-/** The root of W on one network. `secret`: W, however it was arrived at (the head of this file). */
+/** THE ROOT OF A PASSKEY ON ONE NETWORK. `secret`: W, the passkey's answer made 64 bytes (`widened`). */
 export const rootFrom = (chainId: Uint8Array, secret: Uint8Array) =>
     H(chainId, PURPOSE.root, need(secret, WIDE, "passkey secret"));
 
 /**
- * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options").
- * The 64 bytes typed ARE W: they are the input of `rootFrom`, so one secret
- * key, like one passkey, gives a root of its own on every network, and there is one derivation, not two.
+ * THE ROOT OF A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; the vault's passkey page, "Other options"),
+ * and of a passkey's password (fallback.ts): THE 64 BYTES THEMSELVES, a copy of them. Nothing is hashed and no
+ * network goes in: the key is the root of the network it was made on or shown on, and of that network only.
  */
-export const rootFromSecretKey: typeof rootFrom = rootFrom;
+export const rootFromSecretKey = (key: Uint8Array): Uint8Array => need(key, WIDE, "secret key").slice();
 
 export const ownerSeed = (
     chainId: Uint8Array,

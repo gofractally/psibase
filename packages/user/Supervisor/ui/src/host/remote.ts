@@ -412,13 +412,38 @@ export const serveHost = (
      * is gone): the host ENDS, with every plugin instance it started, and `whenEmpty` is told (a worker closes
      * itself: worker.ts). Not while a frame has connected and not yet said who it is. What the plugins saved is in
      * their store; a frame that enters this account again starts them anew.
+     *
+     * NOT IN THE MIDDLE OF A CALL: a call a plugin was given before its page went is not stopped by the page going
+     * (host.ts `underWay`), and what it has left to do by itself (keeping what the node answered in its tables,
+     * `table_apply`; a read it makes after its write) is done first: the host ends when the last such call is
+     * answered and the last such write is kept (`settled`), AND NO LATER THAN `LAST_CALLS_MS` AFTER THE LAST FRAME
+     * WENT. AT THE BOUND it ends as it is: a call still under way is given up where it stands, as every call was
+     * before there was this wait (its page is gone; nobody was to be answered). Until it has ended it is the host:
+     * A FRAME THAT COMES MEANWHILE IS SERVED BY IT, and it does not end.
+     * (What needs the page cannot be finished here whatever is waited: a transaction is signed and sent by the frame
+     * of the page that asked, `submit`; with the frame gone it is refused, "the page … that asked for this is gone".)
      */
+    let emptying: object | undefined;
     const lastGone = () => {
-        if (frames.size > 0 || arriving > 0) return;
+        if (frames.size > 0 || arriving > 0 || emptying) return;
         const ending = host;
-        host = undefined;
-        if (ending) void ending.then((h) => h.end(), () => undefined);
-        whenEmpty?.();
+        const mine = (emptying = {});
+        const end = () => {
+            if (emptying !== mine) return;
+            emptying = undefined;
+            // (A frame has connected meanwhile and not yet said who it is: kept. One that has said so made this
+            // wait void already, at its hello. When it goes, this is asked anew.)
+            if (arriving > 0) return;
+            if (host === ending) {
+                host = undefined;
+                if (ending) void ending.then((h) => h.end(), () => undefined);
+            }
+            whenEmpty?.();
+        };
+        if (!ending) return end();
+        // (A host that could not be made has nothing under way.)
+        void ending.then((h) => h.settled()).then(end, end);
+        clock.setTimeout(end, LAST_CALLS_MS);
     };
 
     const gone = (frame: Connected) => {
@@ -459,6 +484,8 @@ export const serveHost = (
                 first ??= message;
                 greeted = true;
                 frames.add(frame);
+                // (A host that was about to end for want of a frame has one: when this one goes, it is asked anew.)
+                emptying = undefined;
                 whenGone(message.lock, () => gone(frame));
                 // Only a block number is taken, and only upwards (a frame that joins a live host too).
                 const says = statedBlock(message.floor);
@@ -609,6 +636,13 @@ export const serveHost = (
         });
     };
 };
+
+/**
+ * How long a host no frame is on is given to finish the calls under way (remote.ts `lastGone`). A call that needs
+ * nothing but the node answers in a second or two; ten covers a slow node, and is short enough that an account left
+ * (a role switched away from) does not keep its plugins for long.
+ */
+export const LAST_CALLS_MS = 10_000;
 
 /** Two ends in one context: what one posts the other receives, a turn later, in order. */
 export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromHost, ToHost> } => {

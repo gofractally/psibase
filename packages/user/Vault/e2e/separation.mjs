@@ -265,7 +265,9 @@ const searchStorage = async () => {
     const account = u64le(accountNumber(A));
     const answer = Buffer.from(firstSecret, "hex");
     if (answer.length !== 32) throw new Error(`the passkey's answer is ${answer.length} bytes: it is 32`);
-    // (The secret everything is made of: the answer made 64 bytes. Vault ui/src/passkey/account-keys.ts `widened`.)
+    // (W, the passkey's secret: the answer made 64 bytes, of which this network's root is H(1, W). Vault
+    // ui/src/passkey/account-keys.ts `widened`, `rootFrom`. Only a passkey's root is made so: a secret key typed in a
+    // passkey's place, and a passkey's password, are the root as they are.)
     const secret = sha512(Buffer.from("psibase/vault/passkey-secret/v1\n"), answer);
     const rootKey = H(chainId, 1, secret);
     const guestSeed = H(chainId, 2, rootKey);

@@ -392,6 +392,45 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
             "by schema: {text}"
         );
     };
+    // A NUMBER THAT IS NO NAME'S CODE is written as its number,
+    // `#<decimal digits>`, never as the text it decodes to, which is
+    // another name's: 1099522116011 decodes to "usd" and is not the code
+    // of "usd" (10488235). 0 is no name either. `#<digits>` is not read:
+    // only a name's text is a value. (The same number and text as the C++
+    // and browser tests.)
+    assert_eq!(psio::compress_name::number_to_name(1099522116011), "usd");
+    assert_eq!(psio::compress_name::name_to_number("usd"), 10488235);
+    for (number, written) in [
+        (1099522116011u64, "#1099522116011"),
+        (0, "#0"),
+        (u64::MAX, "#18446744073709551615"),
+    ] {
+        let stray = Named {
+            issuer: "mybank".parse().unwrap(),
+            name: TokenName::new(number),
+            icon: ContentId::new(handle),
+        };
+        assert_eq!(stray.name.text(), None);
+        let expected = typed.replacen("usd-savings", written, 1);
+        assert_eq!(psio::to_ijson(&stray), expected);
+        assert_eq!(stray.name.to_string(), written);
+        assert_eq!(
+            serde_json::to_string(&stray.name).unwrap(),
+            format!("\"{written}\"")
+        );
+        let (text, _) = dynamic::pssz_to_json_with::<psio::IJson>(
+            &schema,
+            &root,
+            &psio::to_pssz(&stray),
+            &handlers,
+        )
+        .unwrap();
+        assert_eq!(text, expected);
+        with("usd-savings", written);
+    }
+    for bad in ["#10488235", "#", "1099522116011"] {
+        with("usd-savings", bad);
+    }
     for bad in ["USD", "1usd", "usd--savings", "abcdefghijklmnopqrs", ""] {
         with("usd-savings", bad);
     }
