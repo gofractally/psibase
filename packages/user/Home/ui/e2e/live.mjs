@@ -34,6 +34,7 @@
 //   Home, the account's apps asked by the old call `my_apps` (hooks-live.ts `myApps`)                   -> 2
 //   Home, a store that failed leaves the stage plain (main.ts `draw`: `storeFailed`, `storeSilent` false) -> 1
 //   Home, the fuel bar keeps its green and its tip while the host is not connected (main.ts `fuelLine`)   -> 6
+//   Home, the menu's Roles section read while there is no network, and its failure said (as it was before)  -> 6
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
@@ -449,6 +450,13 @@ const marks = (p = page) =>
             .map((node) => ({ where: node.closest("#me") ? "button" : "menu", off: node.classList.contains("off"), tip: node.title, filled: node.querySelector("i")?.style.width ?? null, colour: getComputedStyle(node.querySelector("i")).backgroundColor })),
     );
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** What the Roles section of the open account's menu says: each role's row, or that there are none, that it waits, or that it could not be read. */
+const rolesSay = (p = page) =>
+    p.evaluate(() =>
+        [...document.querySelectorAll("#panel-me.open #roles-none, #panel-me.open #roles-waiting, #panel-me.open #roles-failed, #panel-me.open .role-row")]
+            .filter((node) => node.getClientRects().length > 0)
+            .map((node) => `${node.id ? node.id.replace("roles-", "") : "role"}: ${(node.textContent ?? "").replace(/\s+/g, " ").trim()}`),
+    );
 /** Home's own page in front, by the bar where an app is in front: the network's button, then its own first row. */
 const toFront = async (p = page) => {
     if (!(await p.locator("#desktop:not([hidden])").isVisible().catch(() => false))) {
@@ -684,6 +692,15 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
     check(showsFuel(was, was.fuel), `before, the bar does not say the fuel in one way: ${JSON.stringify(was)}`);
     const [frontWas, green] = [await front(), await marks()];
     check(green.length > 0 && green.every((m) => !m.off && m.tip === `Fuel: ${was.fuel}%`), `before, the fuel marks are ${JSON.stringify(green)}`);
+    // (The menu is opened and closed by its button once, connected: what its Roles section says is what was last seen.)
+    await openMe();
+    const rolesWas = await until("the menu's Roles section, read", async () => {
+        const now = await rolesSay();
+        return now.length > 0 && !now.some((line) => line.startsWith("waiting")) ? now : undefined;
+    }, MOVES_IN);
+    check(!rolesWas.some((line) => line.startsWith("failed")), `connected, the Roles section says ${JSON.stringify(rolesWas)}`);
+    await press(page, "#me", "the bar's account button", "end");
+    await page.locator("#panel-me.open").waitFor({ state: "hidden", timeout: T });
     let from = heard.length;
     await network(false);
     const grey = await until(`the bar's fuel mark without its green, its tip "No network" (the marks are ${JSON.stringify(await marks())})`, async () => {
@@ -707,6 +724,9 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
     check(inMenu.some((m) => m.where === "menu") && inMenu.every((m) => m.off && m.tip === "No network" && m.filled === `${was.fuel}%`), `with the menu open the fuel marks are ${JSON.stringify(inMenu)}`);
     const dark = await front();
     check(dark.cant.length === 0 && dark.dot === 0, `something else is marked while there is no network: ${JSON.stringify(dark.cant)}, ${dark.dot} notice dot(s) on the account's button`);
+    // (Nor does any other row of the menu say that it could not be read: the Roles section is as last seen.)
+    check(same(await rolesSay(), rolesWas), `the menu's Roles section says ${JSON.stringify(await rolesSay())} while there is no network; it said ${JSON.stringify(rolesWas)}`);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector("#panel-me.open")).opacity === "1", null, { timeout: T });
     check(same(dark.mine, frontWas.mine) && same(dark.list, frontWas.list) && same(dark.said, frontWas.said), `Home's front page changed: ${JSON.stringify({ mine: frontWas.mine, list: frontWas.list, said: frontWas.said })} before, now ${JSON.stringify({ mine: dark.mine, list: dark.list, said: dark.said })}`);
     let asked = [FUEL_APP, WALLET_APP, STORE_APP].flatMap((app) => askedOf(app, page, from));
     check(asked.length === 0, `while there was no network the dock asked: ${said(asked)}`);
@@ -725,6 +745,7 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
         throw new Error(`${e.message}; now ${JSON.stringify(await figures())}, ${JSON.stringify(await front())}`);
     });
     check(after.doc === was.doc, "the page was loaded again");
+    await until(`the menu's Roles section as it was (it says ${JSON.stringify(await rolesSay())})`, async () => same(await rolesSay(), rolesWas), MOVES_IN);
     asked = [FUEL_APP, WALLET_APP, STORE_APP].flatMap((app) => askedOf(app, page, from));
     check(asked.every((m) => m.action === "live"), `connected again the dock asked by a call: ${said(asked)}`);
     noOldCalls();

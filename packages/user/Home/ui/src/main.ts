@@ -2030,6 +2030,8 @@ const onHostState = (app: string, status: string) => {
     const changed = link.said(app, status);
     if (!changed) return;
     if (changed === "back") {
+        // (The page's own host: the Roles section is read again, as it is when the account's panel is opened.)
+        if (app === DOCK_APP) readRoles();
         if (app === FUEL_APP && fuelAgain) {
             fuelCant = undefined;
             fuelAgain();
@@ -2476,9 +2478,13 @@ const appearanceRow = () => {
 // account in use may adopt; entering one makes it the account in use: EVERY OPEN SLOT IS LOADED ANEW and told the
 // role account and the level, never the person; the bar says the role for as long as it lasts.
 
-/** The Roles section is read: the roles of the account in use, and what waits in each. */
+/**
+ * The Roles section is read: the roles of the account in use, and what waits in each. NOT WHILE THE PAGE'S HOST SAYS
+ * IT IS NOT CONNECTED: nothing could answer, and the section stays as last seen (`rolesSection`); it is read when the
+ * host says it is connected again (`onHostState`).
+ */
 const readRoles = () => {
-    if (who) void roleRows.read(inUse(who, rolePath));
+    if (who && !link.down) void roleRows.read(inUse(who, rolePath));
 };
 /**
  * The Roles section as last read: the roles of the account in use, each with what waits; or THAT IT COULD NOT BE READ,
@@ -2807,8 +2813,9 @@ const rolesSection = (): Node[] => {
     const drawn = rolesDrawn(roleRows.known(of), rolePath.length ? roles.nameOf(of) : undefined);
     const head = el("div", { class: "head" }, el("span", {}, rolePath.length ? `Roles of ${roles.nameOf(of)}` : "Roles"));
     const rule = el("div", { class: "rule" });
-    // (Not answered yet: the section keeps its place, and says neither "none" nor that it failed.)
-    if (drawn.draw === "waiting") return [head, el("p", { class: "said", id: "roles-waiting" }, "\u00a0"), rule];
+    // (Not answered yet: the section keeps its place, and says neither "none" nor that it failed. Nor does a read
+    // that failed as the network went say so while the host is not connected: no network has one sign, the fuel bar.)
+    if (drawn.draw === "waiting" || (drawn.draw === "failed" && link.down)) return [head, el("p", { class: "said", id: "roles-waiting" }, "\u00a0"), rule];
     if (drawn.draw === "none") return [head, el("p", { class: "said", id: "roles-none" }, drawn.words), rule];
     if (drawn.draw === "failed") return [head, el("p", { class: "said", id: "roles-failed", role: "status" }, drawn.words), el("button", { class: "item", type: "button", id: "roles-again", "data-do": drawn.again.press }, drawn.again.label), rule];
     const listed = rowsListed(drawn.rows, roles.nameOf);
