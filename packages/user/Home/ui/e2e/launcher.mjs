@@ -21,8 +21,8 @@
 // Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): NOT Safari. A finger is Chromium's
 // injected one; WebKit takes none.
 //
-//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
-//   directory> [WALK_BROWSER=webkit] [VIEW=1280x900] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x900] [SHOTS=<dir>]
+//   [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
 //   WALK_BLOCK=<a file the batch's proxy reads: the hosts it refuses, a line each; "*": all> and, WebKit:
 //   WALK_PROXY=http://127.0.0.1:<port>; Chromium: WALK_RELAYS="*=<port>,appstore.<host>=<port>" (the proxy's relays)
 //       node launcher.mjs <https-port>
@@ -35,11 +35,10 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
-import { chainTool } from "./chain-tool.mjs";
-import { calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, until as untilIn, wide } from "./launcher-steps.mjs";
+import { calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, toScreenOf, until as untilIn, wide } from "./launcher-steps.mjs";
 
 const port = process.argv[2];
-const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "PSIBASE", "CHAIN_DIR", "WALK_BLOCK"].filter((name) => !process.env[name]);
+const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "WALK_BLOCK"].filter((name) => !process.env[name]);
 if (!/^\d+$/.test(port ?? "") || lacking.length) {
     console.error(`not started: ${lacking.length ? `not set: ${lacking.join(", ")}` : "the first argument is the chain's https port"} (see the top of this file)`);
     process.exit(2);
@@ -69,7 +68,6 @@ const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + 
 const A = `lx${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const B = `ly${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const tag = `[${ENGINE} ${VIEW}]`;
-const { P } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
 const BLOCK = process.env.WALK_BLOCK;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // (For the planted-fault runs, launcher-chain-faults.mjs. LAUNCHER_ONLY=own: the steps shared with the dummy page, 2,
@@ -168,7 +166,12 @@ let lastOpened;
 context.on("page", (p) => void (lastOpened = p));
 page = await context.newPage();
 const errors = [];
-const hearErrors = (p) => p.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
+/** What Home's page said of its settings on the console (a write or a read that was not made says why there). */
+const notes = [];
+const hearErrors = (p) => {
+    p.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
+    p.on("console", (message) => /settings/i.test(message.text()) && notes.push(message.text().slice(0, 200)));
+};
 context.on("page", hearErrors);
 hearErrors(page);
 
@@ -353,16 +356,16 @@ const storeSays = (query) =>
         asking.on("error", (e) => reject(new Error(`the store's service could not be asked: ${e.message}`)));
         asking.end(query);
     });
-/** The store's own action, as an account, by the chain's own socket (another device of the person's, as far as this browser can tell). */
-const storeDoes = (account, method, app) => P(["push", "-"], JSON.stringify([{ sender: account, service: STORE_APP, method, data: { account: app } }]));
 
 // ------------------------------------------------------------------ what the shared steps need of Home on a chain
 /** The apps the store lists, as its service says them: account, name, one line. */
 let listed = [];
+/** And every app the walk has a name for: those, and the account's own that the list does not show (the store's word of each: `app`). */
+let named = [];
 /** `t`, for a page that is Home as the account (launcher-steps.mjs says what each is). */
 const targetOf = (p, extra = {}) => {
-    const names = Object.fromEntries(listed.map((card) => [card.account, card.name]));
-    const lines = Object.fromEntries(listed.filter((card) => card.line).map((card) => [card.account, card.line]));
+    const names = Object.fromEntries(named.map((card) => [card.account, card.name]));
+    const lines = Object.fromEntries(named.filter((card) => card.line).map((card) => [card.account, card.line]));
     const t = {
         page: p,
         engine: ENGINE,
@@ -415,25 +418,45 @@ await step(`1. ${A} signs up by the host's invitation and is in Home: the home s
     mine = st.store.apps;
     const shown = await order(page);
     need(same(shown, mine.includes(STORE_APP) ? mine : [...mine, STORE_APP]), `the icons are ${JSON.stringify(shown)}; the dock holds ${JSON.stringify(mine)} as the store's word, and the App Store comes last where it is not among them`);
-    const unnamed = mine.filter((app) => !listed.some((card) => card.account === app && card.name));
+    named = [...listed];
+    for (const app of mine.filter((app) => !listed.some((card) => card.account === app))) {
+        const card = (await storeSays(`{ app(account: "${app}") { card { account name line } } }`)).app?.card;
+        if (card) named.push(card);
+        else {
+            // (One of the account's apps that the store has no page for: called what the bar's own menu of apps calls it.)
+            const name = words(await page.evaluate((app) => document.querySelector(`#panel-net [data-open="${app}"]`)?.textContent ?? "", app));
+            if (name) named.push({ account: app, name, line: "", byMenu: true });
+        }
+    }
+    const unnamed = mine.filter((app) => !named.some((card) => card.account === app && card.name));
     need(unnamed.length === 0, `the store's service gives no name for ${unnamed.join(", ")}: the walk cannot say what their icons should be called`);
     await shot("first");
-    return `${mine.length} apps of the account's (${mine.join(", ")}) and the App Store; the store lists ${listed.length}`;
+    return `${mine.length} apps of the account's (${mine.join(", ")})${mine.includes(STORE_APP) ? ", the App Store among them" : " and the App Store"}; the store lists ${listed.length}${named.some((card) => card.byMenu) ? `; the store has no page for ${named.filter((card) => card.byMenu).map((card) => card.account).join(", ")}: named as the bar's menu names them` : ""}`;
 });
 
-// (The steps move, group and page icons: they need a row of apps. A new account that has fewer is given more, as the
-// person would add them: the store's own action, sent as the account. One listed app is left to be added in the walk.)
+// (The steps move, group and page icons: they need a row of apps. A new account that has fewer adds more, as a person
+// does: the App Store's icon, then "Add" beside each. Two listed apps are left: one for the steps, one for the second tab.)
 const WANTED = NARROW ? 6 : 12;
 const spare = () => listed.map((card) => card.account).filter((app) => app !== STORE_APP && !mine.includes(app));
-await step(`the account has apps enough to arrange (${WANTED}), and the store lists one more to add`, async () => {
+await step(`the account has apps enough to arrange (${WANTED}), and the store lists more to add`, async () => {
     const add = spare().slice(0, Math.max(0, WANTED - mine.length));
-    for (const app of add) storeDoes(A, "add", app);
-    const want = [...mine, ...add];
-    await until("the apps that were added, on the home screen by themselves", async () => same((await homeState()).store.apps, want) && same((await order(page)).filter((key) => key !== STORE_APP), want.filter((key) => key !== STORE_APP)));
-    mine = want;
+    if (add.length) {
+        const t0 = targetOf(page);
+        need((await toScreenOf(t0, STORE_APP)) && (await pressOn(t0, icon(STORE_APP), "the App Store's icon")), "the App Store's icon could not be pressed");
+        need(await t0.storeOpen(), "the App Store's icon did not bring the store's list");
+        for (const app of add) need(await t0.addInStore(app), `"Add" beside ${app} did not make it one of the account's apps`);
+        need(await t0.storeBack(), `the way back ("Home") from the store's list did not bring the home screen`);
+    }
+    // (Each is an icon at once, where the store's word of the account's apps puts it; nothing is loaded again.)
+    const now = await until("the apps that were added, as icons, in the order of the store's word", async () => {
+        const st = await homeState();
+        const shown = await order(page);
+        return add.every((app) => st.store.apps.includes(app)) && same(shown, st.store.apps.includes(STORE_APP) ? st.store.apps : [...st.store.apps, STORE_APP]) && st.store.apps;
+    });
+    mine = now;
     need(spare().length >= 2, `the store lists ${spare().length} app(s) the account has not: two are needed (one for the steps, one for the second tab)`);
     need(mine.filter((app) => app !== STORE_APP).length >= (NARROW ? 5 : 8), `the account has ${mine.length} apps: too few to walk`);
-    return add.length ? `added ${add.join(", ")}: each came to the end of the page by itself` : "it had them";
+    return add.length ? `added ${add.join(", ")} in the store's list: each is an icon; ${mine.length} apps now` : "it had them";
 });
 
 // ------------------------------------------------------------------ 2: the shared steps, and the look
@@ -457,6 +480,7 @@ const keptFirst = (state) => (state.settings?.values?.launcher?.pages?.[0] ?? []
 /** THE FIRST TWO ICONS OF THE FIRST SCREEN CHANGE PLACES, as a person does it: a long-press, a drag, a drop. Edit mode is left on. The two, as they stand now. */
 const swapFirstTwo = async () => {
     const [one, two] = (await screensOf(page))[0];
+    need(await toScreenOf(t, one), "the first screen did not come to the front");
     const at = await seen(t, icon(one), "the first icon");
     need(at, "the first icon is not in sight");
     const to = await page.evaluate((key) => {
@@ -482,6 +506,9 @@ await step("3. WHAT IS KEPT, AND WHEN: while icons are moved, nothing (the setti
     await until("the settings as the account's file has them, or their last write to be over", async () => {
         const s = (await homeState()).settings;
         return !!s && (s.synced ? !s.unwritten : s.unwritten);
+    }).catch(async (e) => {
+        const s = (await homeState()).settings;
+        throw new Error(`${e.message}; the settings: synced ${s?.synced}, unwritten ${s?.unwritten}, remote ${s?.remote}; the file: ${await page.evaluate(() => window.__home.settingsFile().then((hex) => (hex ? `${hex.length / 2} bytes` : "none"), (e) => `not read: ${e?.message ?? e}`))}; writes asked for: ${said(writes(page, writesBefore))}; the page said: ${notes.slice(-6).join(" | ") || "nothing"}`);
     });
     const stepsWrote = writes(page, writesBefore).length;
     // WHAT AN END OF EDIT MODE WITH NO NETWORK LEFT (the steps at 1280 end one so): the layout is in the device's copy,
@@ -543,7 +570,7 @@ await step("3. WHAT IS KEPT, AND WHEN: while icons are moved, nothing (the setti
     const triedOff = writes(page, fromOff).length;
     need(triedOff <= 1, `with no network the write was asked for ${triedOff} times: ${said(writes(page, fromOff))}`);
     // (THE STORE'S LIST WITH NO NETWORK: what it last showed, or its reason; "Add" is not offered.)
-    need(await pressOn(t, icon(STORE_APP), "the App Store's icon, with no network"), "the App Store's icon could not be pressed");
+    need((await toScreenOf(t, STORE_APP)) && (await pressOn(t, icon(STORE_APP), "the App Store's icon, with no network")), "the App Store's icon could not be pressed");
     need(await untilIn(page, () => !document.getElementById("store-screen").hidden), "with no network the App Store's icon did not bring the store's list");
     const offered = await page.evaluate(() => ({ rows: document.querySelectorAll("#store-screen .store-row").length, cant: document.querySelectorAll("#store-screen .item.cant").length, add: [...document.querySelectorAll("#store-screen [data-add]")].filter((button) => button.getClientRects().length).length }));
     need(offered.add === 0 && offered.rows + offered.cant > 0, `with no network the store's list offers "Add" ${offered.add} time(s) (${offered.rows} rows, ${offered.cant} reason)`);
@@ -576,7 +603,7 @@ await step(`4. ${A} adds an app in a SECOND TAB (the App Store's icon there, the
     const t2 = targetOf(second);
     need(same(await screensOf(second), before.screens), `the second tab shows ${JSON.stringify(await screensOf(second))}, not the layout as the first has it`);
     const from = heard.length;
-    need(await pressOn(t2, icon(STORE_APP), "the second tab: the App Store's icon"), "the App Store's icon could not be pressed in the second tab");
+    need((await toScreenOf(t2, STORE_APP)) && (await pressOn(t2, icon(STORE_APP), "the second tab: the App Store's icon")), "the App Store's icon could not be pressed in the second tab");
     need(await t2.storeOpen(), "the second tab: the store's list did not come up");
     need(await t2.addInStore(added), `the second tab: "Add" beside ${added} did not make it one of the account's apps`);
     // (THE FIRST TAB: nothing is pressed in it.)

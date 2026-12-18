@@ -63,6 +63,14 @@ export const until = (page, test, arg) =>
         () => false,
     );
 const onScreen = (page, n) => until(page, (n) => Math.abs(document.getElementById("pager").scrollLeft - n * document.getElementById("pager").clientWidth) < 0.6, n);
+/** The screen an icon stands on is in front: by its dot, where another is. */
+export const toScreenOf = async (t, key) => {
+    const n = (await screensOf(t.page)).findIndex((screen) => screen.includes(key));
+    if (n < 0) return false;
+    const { at, wide } = await screenNow(t.page);
+    if (Math.abs(at - n * wide) >= 0.6) await pressOn(t, `#dots .dot:nth-child(${n + 1})`, `the dot of the screen ${t.names[key] ?? key} stands on`);
+    return onScreen(t.page, n);
+};
 const labelOf = (page, key) => page.evaluate((key) => document.querySelector(`#track .slot[data-key="${key}"] .name`)?.textContent ?? null, key);
 const boxOf = (page, selector) =>
     page.evaluate((selector) => {
@@ -573,7 +581,7 @@ export async function wide(t) {
     }
 
     // ---- the App Store: an icon like any other; "Add" there puts an app at the end of the last page ----
-    if (await pressOn(t, icon(t.store), "the App Store's icon")) {
+    if ((await toScreenOf(t, t.store)) && (await pressOn(t, icon(t.store), "the App Store's icon"))) {
         check(await t.storeOpen(), "the App Store's icon opens the store's list");
         check(await t.addInStore(t.addable), `"Add" beside ${t.names[t.addable]} is pressed, and it is one of the person's apps`);
         await t.storeBack();

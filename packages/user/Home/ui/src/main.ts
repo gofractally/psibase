@@ -2429,13 +2429,30 @@ const takeSettings = () => {
         synced = false;
         drawPanels();
     };
+    /** A write of the file got through, and the store has not kept the device's copy since. */
+    let wroteFile = false;
+    let made: Settings<HomeSettings> | undefined = undefined;
     const mine = (settings = openSettings<HomeSettings>({
         account: who,
         app: DOCK_APP,
         name: "preferences",
         defaults: HOME_SETTINGS,
         clean: cleanSettings,
-        cache: { read: () => localStorage.getItem(key), write: (text) => localStorage.setItem(key, text) },
+        cache: {
+            read: () => localStorage.getItem(key),
+            write: (text) => {
+                localStorage.setItem(key, text);
+                // (THE DEVICE'S COPY IS KEPT AFTER A WRITE OF THE FILE GOT THROUGH, with what is still unwritten then said
+                // in it: that is when the panel's word of where the settings are kept is right again. Not a moment
+                // after the write was asked for: the store marks it written later than that, by more in one engine
+                // than in another.)
+                if (!wroteFile || !made || settings !== made) return;
+                wroteFile = false;
+                if (synced === !made.unwritten) return;
+                synced = !made.unwritten;
+                drawPanels();
+            },
+        },
         // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
         // supervisor's word (the dock's origin), the account is this one, and no key comes here.
         seal: inRole ? undefined : {
@@ -2469,15 +2486,12 @@ const takeSettings = () => {
                     notWritten();
                     throw e;
                 }
-                // (Written: what the panel says of where the settings are kept is right the next time it is drawn.)
-                setTimeout(() => {
-                    if (settings !== mine || synced === !mine.unwritten) return;
-                    synced = !mine.unwritten;
-                    drawPanels();
-                }, 0);
+                // (Written: the store keeps the device's copy next, `cache.write` above.)
+                wroteFile = true;
             },
         },
     }));
+    made = mine;
     synced = false;
     syncedAt = 0;
     // (The file said otherwise than this device had: taken as a choice made here is.)
