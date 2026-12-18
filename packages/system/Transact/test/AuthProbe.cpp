@@ -31,6 +31,21 @@ void AuthProbe::runAsAllowing(Action action, std::vector<ServiceMethod> allowed)
    to<SystemService::Transact>().runAs(std::move(action), std::move(allowed));
 }
 
+void AuthProbe::script(std::vector<Action> actions)
+{
+   auto _ = recurse();
+   for (auto& action : actions)
+   {
+      check(action.sender == getReceiver(), "the script's actions are sent as this service");
+      call(action);
+   }
+}
+
+void AuthProbe::setEcho(AccountNumber account)
+{
+   Tables{getReceiver()}.open<ProbeEchoTable>().put(ProbeEcho{account});
+}
+
 void AuthProbe::bump(AccountNumber account)
 {
    to<SystemService::Accounts>().incAuthSeq(account);
@@ -43,6 +58,8 @@ bool AuthProbe::checkAuthSys(std::uint32_t      flags,
                              ServiceMethod      action,
                              std::vector<Claim> claims)
 {
+   if (Tables{getReceiver(), KvMode::read}.open<ProbeEchoTable>().get(sender))
+      return to<SystemService::Transact>().authorizedAsOwner(sender);
    auto row = Tables{getReceiver(), KvMode::read}.open<ProbeAnswerTable>().get(sender);
    if (!row)
       return false;

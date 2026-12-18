@@ -22,13 +22,23 @@ PSIO_REFLECT(ProbeAnswer, account, asManager, asOwner, isAuth)
 using ProbeAnswerTable = psibase::Table<ProbeAnswer, &ProbeAnswer::account>;
 PSIO_REFLECT_TYPENAME(ProbeAnswerTable)
 
+// An account for which `checkAuthSys` answers what the transaction service
+// says, at that moment, to `authorizedAsOwner(account)`
+struct ProbeEcho
+{
+   psibase::AccountNumber account;
+};
+PSIO_REFLECT(ProbeEcho, account)
+using ProbeEchoTable = psibase::Table<ProbeEcho, &ProbeEcho::account>;
+PSIO_REFLECT_TYPENAME(ProbeEchoTable)
+
 struct AuthProbe : psibase::Service
 {
    // The same code is deployed on both
    static constexpr auto service = psibase::AccountNumber{"auth-prb-m"};
    static constexpr auto second  = psibase::AccountNumber{"auth-prb-o"};
 
-   using Tables = psibase::ServiceTables<ProbeAnswerTable>;
+   using Tables = psibase::ServiceTables<ProbeAnswerTable, ProbeEchoTable>;
 
    // Anyone may set an account's answers: a test's tool
    void setAnswer(psibase::AccountNumber account, bool asManager, bool asOwner, bool isAuth);
@@ -41,6 +51,12 @@ struct AuthProbe : psibase::Service
    void runAsUser(psibase::Action action);
    // `transact::runAs(action, allowed)`, requested by this service
    void runAsAllowing(psibase::Action action, std::vector<psibase::ServiceMethod> allowed);
+   // Sends each action as this service: what an account's own code does.
+   // Every action names this service as its sender.
+   void script(std::vector<psibase::Action> actions);
+   // From now on `checkAuthSys` for `account` answers what the transaction
+   // service says to `authorizedAsOwner(account)` while it asks
+   void setEcho(psibase::AccountNumber account);
    // `accounts::incAuthSeq(account)`, sent by this service
    void bump(psibase::AccountNumber account);
 
@@ -64,6 +80,8 @@ PSIO_REFLECT(AuthProbe,
              method(settings),
              method(runAsUser, action),
              method(runAsAllowing, action, allowed),
+             method(script, actions),
+             method(setEcho, account),
              method(bump, account),
              method(canAuthUserSys, user),
              method(checkAuthSys, flags, sender, action, claims),

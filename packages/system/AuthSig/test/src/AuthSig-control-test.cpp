@@ -10,6 +10,7 @@
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
@@ -335,6 +336,10 @@ TEST_CASE("auth-sig: the active key cannot perform a control action")
    control.emplace_back("setKeys", f.as.setKeys(k1.spec(), k2.spec()));
    control.emplace_back("accounts::setManager", accounts.setManager(AuthAny::service));
    control.emplace_back("transact::runAs", runAs(transact, f.as.setActive(k1.spec()), {}));
+   // The account's code speaks for the account: setting it is the owner key's.
+   transactor<SetCode> setcode{f.alice, SetCode::service};
+   control.emplace_back("setcode::setCode", setcode.setCode(f.alice, 0, 0, std::vector<char>{}));
+   control.emplace_back("setcode::authCode", setcode.authCode(f.alice, Checksum256{1}, 0, 0));
 
    auto before = psio::to_ijson(f.status());
    for (auto& [name, action] : control)
