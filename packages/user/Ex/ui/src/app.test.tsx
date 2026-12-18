@@ -118,6 +118,30 @@ describe("the page", () => {
             vi.useRealTimers();
         }
     });
+    it("an order whose time is 30 days away: the page calls nothing until then, not at once and not on the way (a timer holds 24.8 days at most)", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            const doc = await page("");
+            const { hooks } = await import("#hooks");
+            // one order alone has a time: 30 days from now, with its permission
+            await act(async () => {
+                await hooks.set_expiry(9102n, null, false);
+                await hooks.set_expiry(9107n, null, false);
+                await hooks.set_expiry(9110n, hooks.now() + 30 * 86_400, true);
+            });
+            const tick = vi.spyOn(hooks, "tick");
+            const row = () => doc.querySelector('#acct tr[data-mark="9110"]');
+            await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+            expect([tick.mock.calls.length, row() !== null]).toEqual([0, true]);
+            // a piece of the wait ends on the way (lib/wake.ts): nothing is called then
+            await act(async () => void (await vi.advanceTimersByTimeAsync(25 * 86_400_000)));
+            expect([tick.mock.calls.length, row() !== null]).toEqual([0, true]);
+            await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 86_400_000)));
+            expect([tick.mock.calls.length, row()]).toEqual([1, null]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it("the history says what the person paid: one line a trade, at the average of the match, never an order's own price nor the tape's", async () => {
         const doc = await page("");
         const { hooks } = await import("#hooks");

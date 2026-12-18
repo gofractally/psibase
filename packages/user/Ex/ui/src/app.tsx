@@ -15,6 +15,7 @@ import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./comp
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { HistoryPages, first } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
+import { wakeAt } from "./lib/wake";
 import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
@@ -75,8 +76,8 @@ export function App() {
     }, []);
     useEffect(() => {
         if (next === null) return;
-        const wake = setTimeout(() => void hooks.tick(), Math.max(0, (next - hooks.now()) * 1000) + 200);
-        return () => clearTimeout(wake);
+        // (however far the time is: a timer holds 24.8 days at most, lib/wake.ts)
+        return wakeAt(next, () => hooks.now(), () => void hooks.tick());
     }, [next]);
     // An order seen past its time (the page opened after it, or its cancel did not leave): one call, in which the
     // plugin sends what the person permitted. A browser signs what a page's own call accounts for, and nothing a
