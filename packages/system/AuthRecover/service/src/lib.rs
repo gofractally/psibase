@@ -138,6 +138,8 @@ pub mod service {
 
     #[action]
     fn setRecovery(recovery: AccountNumber) {
+        // The owner's to do (gofractally/psibase#2593)
+        transact::require_owner_authority();
         assert!(
             accounts::Wrapper::call().exists(recovery),
             "Recovery account does not exist"
@@ -171,6 +173,8 @@ pub mod service {
     /// partner.
     #[action]
     fn setKey(key: SubjectPublicKeyInfo) {
+        // The owner's to do (gofractally/psibase#2593)
+        transact::require_owner_authority();
         let sender = get_sender();
         PENDING.with(move |pending| {
             let mut pending = pending.borrow_mut();
@@ -195,6 +199,8 @@ pub mod service {
     /// when the account authorization is updated (similar to staged-tx)
     #[action]
     fn activate() {
+        // The owner's to do (gofractally/psibase#2593)
+        transact::require_owner_authority();
         let sender = get_sender();
         let me = get_service();
         assert!(

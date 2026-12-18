@@ -540,6 +540,8 @@ pub mod service {
             get_sender() == account,
             "a union is changed by the union itself",
         );
+        // The union's owner's to do (gofractally/psibase#2593)
+        psibase::services::transact::require_owner_authority();
         check(!members.is_empty(), "a union has at least one member");
         check(members.len() <= MAX_MEMBERS, "too many members");
         for (i, member) in members.iter().enumerate() {

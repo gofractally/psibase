@@ -375,8 +375,12 @@ pub mod service {
         }
     }
 
-    // The sender's record and the key the transaction was signed with
+    // The sender's record and the key the transaction was signed with, for
+    // an action that changes the record: THE OWNER'S TO DO
+    // (gofractally/psibase#2593), in whichever of the account's slots this
+    // service sits.
     fn load_own() -> (Loaded, Role) {
+        transact::require_owner_authority();
         let loaded = load(get_sender());
         let role = authority(&loaded.record, &transaction_claims());
         (loaded, role)
@@ -517,10 +521,14 @@ pub mod service {
     #[action]
     fn setKeys(owner: KeySpec, active: KeySpec) {
         let sender = get_sender();
-        // An account that uses this service changes its keys through the
-        // owner key and the pending path, never by overwriting the record.
+        // The owner's to do (gofractally/psibase#2593)
+        transact::require_owner_authority();
+        // An account that uses this service, as its manager or as its
+        // owner, changes its keys through the owner key and the pending
+        // path, never by overwriting the record.
         check(
-            accounts::Wrapper::call().getAuthOf(sender) != get_service(),
+            accounts::Wrapper::call().getAuthOf(sender) != get_service()
+                && accounts::Wrapper::call().getOwnerOf(sender) != get_service(),
             "account already uses auth-sig: use setActive or requestOwnerChange",
         );
         let table = AuthTable::read_write();

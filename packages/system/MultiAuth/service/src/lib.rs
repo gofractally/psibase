@@ -1182,6 +1182,8 @@ pub mod service {
             get_sender() == account,
             "an account's record is changed by the account itself",
         );
+        // The account's owner's to do (gofractally/psibase#2593)
+        psibase::services::transact::require_owner_authority();
         let existing = read::record(account);
         if let Some(existing) = &existing {
             check(existing.definer.is_none(), DEFINED);
@@ -1234,6 +1236,8 @@ pub mod service {
                     sender == account,
                     "an account's record is changed by the account itself",
                 );
+                // The account's owner's to do (gofractally/psibase#2593)
+                psibase::services::transact::require_owner_authority();
                 if read::in_force(account) {
                     check(has_control(&record, "setDefiner"), NEEDS_CONTROL);
                 }

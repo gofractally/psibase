@@ -142,6 +142,10 @@ pub mod service {
     #[action]
     fn setOwner(owner: AccountNumber) {
         let _entered = enter();
+        // Who owns the sender here is the sender's owner's to change
+        // (gofractally/psibase#2593), in whichever of its slots this
+        // service sits.
+        transact::require_owner_authority();
         let table = AuthDelegateTable::read_write();
         let record = table.get_index_pk().get(&owner);
         let sender = get_sender();

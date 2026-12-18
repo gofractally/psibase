@@ -66,6 +66,10 @@ namespace SystemService
 
    void AuthDelegate::setOwner(psibase::AccountNumber owner)
    {
+      // Who owns the sender here is the sender's owner's to change
+      // (gofractally/psibase#2593), in whichever of its slots this
+      // service sits.
+      requireOwnerAuthority();
       auto table  = open<AuthDelegateTable>();
       auto record = table.getIndex<0>().get(owner);
       auto sender = getSender();
