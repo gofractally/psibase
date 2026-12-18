@@ -1779,6 +1779,7 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "r-tokens",
  "serde",
  "serde_json",
  "tokens-client-api",
@@ -4756,6 +4757,7 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
+ "r-tokens",
  "serde",
  "serde_json",
 ]
