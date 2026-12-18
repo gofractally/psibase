@@ -271,7 +271,7 @@ fn the_networks_default_grant_is_small_shown_and_ended_by_the_user(
         vec![
             ("home".to_string(), true, 77, false),
             // (Profiles' folder: the network's default, which she decided nothing about.)
-            ("profiles".to_string(), true, 131072, true),
+            ("profiles".to_string(), true, 262144, true),
             ("shop".to_string(), true, 5000, false)
         ]
     );
@@ -297,7 +297,7 @@ fn the_networks_default_grant_is_small_shown_and_ended_by_the_user(
         defaults,
         vec![
             ("home", 65536, true),
-            ("profiles", 131072, true),
+            ("profiles", 262144, true),
             ("shop", 1000, true)
         ]
     );

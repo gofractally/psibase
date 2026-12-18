@@ -128,7 +128,7 @@ it is answered as on the Files host and never as a page of the app: the type its
   calls and only `files` (0) is taken; `x-files` is refused for now.
 - THE DEFAULT (IP-O26): no size below which an app need not ask. Instead a bundled app has
   a small default the user can see and end: today the dock (`home`), 64 KiB, and Profiles
-  (`profiles`), 128 KiB, for the person's picture, set by this package's install. A
+  (`profiles`), 256 KiB, for the person's picture, set by this package's install. A
   PROPOSAL, not the owner's decision.
 - The book's `setAppPath` has no removal and does not make folders; here an empty id
   removes and the folders above the file are made, so that an app's write is one action.
