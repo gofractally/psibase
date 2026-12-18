@@ -1341,7 +1341,14 @@ pub mod service {
             return true;
         }
         let set = read::set_of(&record);
-        let needed = if is_control(action.service, action.method) {
+        // (Asked as the owner about an action the account sends to its
+        // manager, where that is another service: the transaction service
+        // asks the owner about such an action, and it is a change of
+        // control. The account's row is read only for a question asked
+        // as the owner.)
+        let needed = if is_control(action.service, action.method)
+            || (flags & OWNER_FLAG != 0 && sent_to_another_manager(sender, action.service))
+        {
             set.control
         } else {
             set.needed
@@ -1365,9 +1372,29 @@ pub mod service {
         read::record(sender).map_or(Vec::new(), |record| read::set_of(&record).approvers())
     }
 
-    fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
+    /// Whether `service` is the manager of `account` and is not this
+    /// service: an action the account sends there is its owner's, so where
+    /// this service is the owner it is a change of control. (It is true
+    /// only where this service is NOT the account's manager: the threshold
+    /// of what an account under this service sends to it does not move.)
+    fn sent_to_another_manager(account: AccountNumber, service: AccountNumber) -> bool {
+        service != SERVICE
+            && accounts::Wrapper::call().exists(account)
+            && accounts::Wrapper::call().getAuthOf(account) == service
+    }
+
+    fn needed_for_method(
+        sender: AccountNumber,
+        set: &MemberSet,
+        method: &Option<ServiceMethod>,
+    ) -> usize {
         match method {
-            Some(method) if is_control(method.service, method.method) => set.control as usize,
+            Some(method)
+                if is_control(method.service, method.method)
+                    || sent_to_another_manager(sender, method.service) =>
+            {
+                set.control as usize
+            }
             _ => set.needed as usize,
         }
     }
@@ -1381,7 +1408,7 @@ pub mod service {
     ) -> bool {
         read::record(sender).is_some_and(|record| {
             let set = read::set_of(&record);
-            set.count_among(&authorizers) >= needed_for_method(&set, &method)
+            set.count_among(&authorizers) >= needed_for_method(sender, &set, &method)
         })
     }
 
@@ -1395,7 +1422,8 @@ pub mod service {
     ) -> bool {
         read::record(sender).is_some_and(|record| {
             let set = read::set_of(&record);
-            set.count_among(&rejecters) + needed_for_method(&set, &method) > set.approvers().len()
+            set.count_among(&rejecters) + needed_for_method(sender, &set, &method)
+                > set.approvers().len()
         })
     }
 
