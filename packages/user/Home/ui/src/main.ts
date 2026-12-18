@@ -2026,8 +2026,8 @@ const storeAgain = () => {
  * meanwhile is opened again, now and by this word of the host's alone, and the failure is not kept (the answer, or
  * the next failure, says what its place shows).
  */
-const onHostState = (app: string, status: string) => {
-    const changed = link.said(app, status);
+const onHostState = (app: string, status: string, session: number | undefined) => {
+    const changed = link.said(app, status, session);
     if (!changed) return;
     if (changed === "back") {
         // (The page's own host: the Roles section is read again, as it is when the account's panel is opened.)

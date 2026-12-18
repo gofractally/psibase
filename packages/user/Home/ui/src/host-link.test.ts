@@ -31,6 +31,19 @@ describe("the host's own word on the dock's channel to its own plugin", () => {
         expect([link.said("home", "starting"), link.said("home", "stale"), link.down]).toEqual([undefined, undefined, true]);
         expect([link.said("home", "live"), link.down]).toEqual(["back", false]);
     });
+    it("A HOST IS ITS SESSION: a `stale` of ANOTHER session (the channel was moved to a host that could not start: a role that cannot be entered) says nothing of the network; the same session's does", () => {
+        const link = hostLink("home");
+        link.said("home", "live", 4);
+        expect([link.said("home", "stale", 9), link.down]).toEqual([undefined, false]);
+        // (Nor is the host that could not start one that was live: said again, still nothing.)
+        expect([link.said("home", "not live", 9), link.down]).toEqual([undefined, false]);
+        expect([link.said("home", "live", 4), link.said("home", "stale", 4), link.down]).toEqual([undefined, "lost", true]);
+        // (Not connected, and the channel is moved meanwhile: still not connected, until a host says `live`.)
+        expect([link.said("home", "stale", 11), link.down]).toEqual([undefined, true]);
+        expect([link.said("home", "live", 11), link.down]).toEqual(["back", false]);
+        // (A state that names no session is the host's that was live.)
+        expect([link.said("home", "stale"), link.down]).toEqual(["lost", true]);
+    });
     it("a word that is no state of a host changes nothing", () => {
         const link = hostLink("home");
         link.said("home", "live");

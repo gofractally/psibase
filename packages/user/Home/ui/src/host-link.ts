@@ -5,8 +5,10 @@
 // NOT CONNECTED is a host that was live and now says "stale" or "not live" (its connection to the node is lost, or
 // the node is not live), until it says "live" again. A host that was not live says nothing of the network (its
 // plugin could not start: that is the app's own failure, shown in the app's own place), and "starting" is a host
-// that has not been live yet. Nothing here is concluded from a failed request, from the browser's own word, or
-// from a clock.
+// that has not been live yet. A HOST IS ITS SESSION: where the channel was moved to another host (a role entered or
+// left; the state names another session) and THAT one says "stale", it is a host that could not start, not a
+// network that was lost. Nothing here is concluded from a failed request, from the browser's own word, or from a
+// clock.
 //
 // THE PAGE'S OWN HOST is the one behind the dock's channel to its OWN plugin (`down`): the one sign of "no network".
 //
@@ -14,22 +16,28 @@
 // connected (`dark`), the value AS LAST SEEN, whatever its watch said meanwhile; connected, a watch that failed
 // shows its reason and "Try again" there, and no value.
 export const hostLink = (own: string) => {
-    const hosts = new Map<string, { wasLive: boolean; lost: boolean }>();
+    /** Each app's channel: the session of the host that said "live" on it (`true`: it named none; undefined: none has, or another host is being started), and whether that host said since that it is not connected. */
+    const hosts = new Map<string, { live: number | true | undefined; lost: boolean }>();
     const lost = (app: string) => hosts.get(app)?.lost === true;
     return {
         /**
-         * The host's state as the supervisor said it on the dock's channel to `app`'s plugin. What changed by it:
-         * "lost" (that host is not connected any more), "back" (it is connected again), or nothing.
+         * The host's state as the supervisor said it on the dock's channel to `app`'s plugin (`session`: the host's
+         * own number, where the state names one). What changed by it: "lost" (that host is not connected any more),
+         * "back" (it is connected again), or nothing.
          */
-        said(app: string, status: string): "lost" | "back" | undefined {
+        said(app: string, status: string, session?: number): "lost" | "back" | undefined {
             let host = hosts.get(app);
-            if (!host) hosts.set(app, (host = { wasLive: false, lost: false }));
+            if (!host) hosts.set(app, (host = { live: undefined, lost: false }));
             const was = host.lost;
             if (status === "live") {
-                host.wasLive = true;
+                host.live = session ?? true;
                 host.lost = false;
-            } else if (status === "starting") host.wasLive = false;
-            else if (status === "stale" || status === "not live") host.lost ||= host.wasLive;
+            } else if (status === "starting") host.live = undefined;
+            else if (status === "stale" || status === "not live") {
+                // (Another session's: the channel is another host's now, one that has not been live.)
+                if (host.live !== undefined && host.live !== true && session !== undefined && session !== host.live) host.live = undefined;
+                host.lost ||= host.live !== undefined;
+            }
             return was === host.lost ? undefined : host.lost ? "lost" : "back";
         },
         /** The page's own host said it is not connected to the network, and has not said since that it is. */

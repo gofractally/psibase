@@ -333,9 +333,10 @@ export const carrier = (deps: {
     /**
      * THE STATE OF THE HOST, AS THE SUPERVISOR SAYS IT on the dock's own channel to `app`'s plugin, each time it says
      * one: "starting", "live", or (the host's connection to the network is lost, or the node is not live) "stale" or
-     * "not live". Its own word; nothing here concludes it from anything else.
+     * "not live"; with the host's own number (`session`) where the state names one. Its own word; nothing here
+     * concludes it from anything else.
      */
-    hostState?(app: string, status: string): void;
+    hostState?(app: string, status: string, session: number | undefined): void;
     /**
      * The supervisor says that the account's keys which were due to be published with a transaction made here WERE
      * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
@@ -724,7 +725,7 @@ export const carrier = (deps: {
                 const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
                 const runsAs = entered(userOfState(m.payload));
                 const status = said.kind === "state" ? (said.state as { status?: unknown } | undefined)?.status : undefined;
-                if (typeof status === "string") deps.hostState?.(mine.app, status);
+                if (typeof status === "string") deps.hostState?.(mine.app, status, typeof said.state?.session === "number" ? said.state.session : undefined);
                 // THE HOST SAYS IT IS NOT LIVE (its connection to the network is lost, the node is not live, or this
                 // app's plugin could not be started): the live queries open on this channel are over, each told once
                 // with the host's own reason. None is left waiting for an answer nobody will give; whoever opened one

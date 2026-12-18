@@ -247,7 +247,7 @@ describe("the dock's own live query of an app's plugin", () => {
 
     it("THE HOST'S STATE IS HANDED ON AS IT IS SAID, with the app whose channel it was said on: the dock's own channels only, and only what is a state", () => {
         const states: string[] = [];
-        const { carry, posted } = made("alice1", { hostState: (app, status) => void states.push(`${app} ${status}`) });
+        const { carry, posted } = made("alice1", { hostState: (app, status, session) => void states.push(`${app} ${status}${session === undefined ? "" : ` ${session}`}`) });
         const a = heard();
         // (The page's own host says its state on the dock's channel to its OWN plugin: opened by listening, once, with nothing asked and no view named.)
         carry.listen("home");
@@ -262,7 +262,8 @@ describe("the dock's own live query of an app's plugin", () => {
         carry.back(back("dock/home", { kind: "live-end", id: 999, message: "stale" }));
         carry.back(back("dock/home", { kind: "state", state: { user: "alice1", status: 7 } }));
         carry.back(back("home:1:c1", { kind: "state", state: { user: "alice1", status: "stale" } }));
-        expect(states).toEqual(["home starting", "home live", "vserver stale", "home not live"]);
+        // (With the host's own number, where the state names one.)
+        expect(states).toEqual(["home starting 0", "home live 4", "vserver stale", "home not live 4"]);
         carry.forgetOwn();
     });
 
