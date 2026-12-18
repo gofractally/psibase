@@ -188,10 +188,24 @@ showed, and what a file in `found/` shows now, is in `stress/FINDINGS.md`.
 The same driver exports any run as vectors for a chain driver to replay
 (`ex-stress export <strategy> <seed> <steps> <dir>`): one file a world, rule `stress`.
 
-### List (12): `market.last` in `final.queries`
+### List (12): the two readings the vectors hold
 
-`final.queries` has, for every market, `public { market(id: N) { last { quote base } } }`: the
-(quote, base) of the last trade that was not under the N5 minimum at its own price, or null. The
-model's reading of "under the N5 minimum": with `P` the grid price at or under `quote / base`,
-the trade is too small an order at `P` (N5: `base < MINB(P)` or `quote_floor(base, P) = 0`). On a
-chain the index service answers it one block late: a driver sends a block before it reads.
+The model and the service builder read list (12) the same way; the vectors pin it.
+
+1. **A priced trade.** "Under the N5 minimum" is judged at the trade's OWN price:
+   `prints(base, quote, bp)` = `base != 0` and, with `P = back(buy, quote / base)` (N3: the ratio
+   taken down to the grid; no grid price: not priced), NOT `too_small(base, P, bp)` (N5 whole:
+   `base < MINB(P)` or `quote_floor(base, P) = 0`). `ex` decides and hands the flag with the trade
+   to the index service. An unpriced trade is on the tape and in a candle's `base`, `quote` and
+   `trades`, and sets no `last`, `prevClose`, open, high, low or close; if it is the first trade
+   of an interval the candle opens flat at the last price; with no priced trade ever there is no
+   candle. The model holds `last` only (not the candles): `final.queries` has, for every market,
+   `public { market(id: N) { last { quote base } } }`, the (quote, base) of the last priced trade
+   or null. On a chain the index service answers it one block late: a driver sends a block before
+   it reads. Vectors: `events-dust-trade-not-last`, `events-dust-trade-alone`.
+2. **An emptied OPEN generation.** When its last order leaves, the next order at that level
+   starts generation g + 1 (a number is not used twice); ONE `levelChanged` is sent with `R = 0`,
+   `S = 0`, `open = false` and the generation's `acc` unchanged; the sweep's transfers come after
+   the cancel's or claim's own payments, LEVEL -> POOL if anything is left of `R`, then
+   PAID -> POOL if anything is left of `due` (`data.w = "dust"`; a transfer of 0 is not made).
+   Vector: `claim-open-generation-swept`.
