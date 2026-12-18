@@ -1,0 +1,25 @@
+[package]
+name = "ex-model"
+version = "0.29.0"
+edition = "2021"
+publish = false
+description = "The exchange `ex`, stage 1: the pure model of its rules, and the reader, runner and writer of the shared test vectors"
+
+# A workspace of its own: the model depends on no chain crate, and adding it
+# to packages/user would change that workspace's lock. Its own lock holds
+# only versions that packages/user/Cargo.lock already has.
+[workspace]
+
+[features]
+default = ["vectors"]
+# The vector files (JSON) and the scripts that make them. Without it the
+# library has no dependency at all (a plugin compiles the arithmetic in).
+vectors = ["dep:serde_json"]
+
+[dependencies]
+serde_json = { version = "=1.0.145", features = ["preserve_order"], optional = true }
+
+[[bin]]
+name = "ex-vec"
+path = "src/bin/ex_vec.rs"
+required-features = ["vectors"]
