@@ -278,6 +278,11 @@ impl TestNode {
                         });
                     *system.usage.borrow_mut() = usage.clone();
                     threads.usage = usage;
+                    // The names this node answers to, as the node binary
+                    // says them when it starts. One list for the process:
+                    // the first node's (every node of these tests has
+                    // `ROOT` among its names).
+                    psinode_http::handle_request::set_node_hosts(setup.hosts);
                     let mut http =
                         HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
                     if setup.p2p {
