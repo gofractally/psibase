@@ -18,7 +18,6 @@ const order = (a: unknown, b: unknown): number => {
     return x.length - y.length;
 };
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export const fakeIndexedDb = () => {
     const databases = new Map<string, Stores>();
     const later = (run: () => void) => queueMicrotask(run);
