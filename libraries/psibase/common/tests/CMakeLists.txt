@@ -44,6 +44,31 @@ if(DEFINED IS_NATIVE)
     target_compile_definitions(psibase-psio-tests PRIVATE
         PSIBASE_RUST_TWINS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/rust-twins.json")
     target_link_libraries(psibase-psio-tests psibase Catch2::Catch2WithMain Threads::Threads )
+
+    # What must not compile (does_not_compile.cpp). A case is an object that
+    # only its test builds: the test runs the build of that one target and
+    # passes when the compiler stops with the words of the check. The file
+    # without a case is built with everything else.
+    add_library(psibase-does-compile OBJECT does_not_compile.cpp)
+    target_link_libraries(psibase-does-compile psibase)
+    function(psibase_does_not_compile case words)
+        add_library(psibase-does-not-compile-${case} OBJECT EXCLUDE_FROM_ALL does_not_compile.cpp)
+        target_compile_definitions(psibase-does-not-compile-${case} PRIVATE PSIBASE_TEST_${case})
+        target_link_libraries(psibase-does-not-compile-${case} psibase)
+        add_test(
+            NAME n-psibase-does-not-compile-${case}
+            COMMAND ${CMAKE_COMMAND} --build ${ROOT_BINARY_DIR} --target psibase-does-not-compile-${case})
+        # (one build of the tree at a time)
+        set_tests_properties(n-psibase-does-not-compile-${case} PROPERTIES
+            PASS_REGULAR_EXPRESSION "${words}"
+            RESOURCE_LOCK psibase-does-not-compile)
+    endfunction()
+    psibase_does_not_compile(TWO_ACTIONS "two names of one type collide under the supplied hash")
+    psibase_does_not_compile(TWO_HISTORY_EVENTS "two names of one type collide under the supplied hash")
+    psibase_does_not_compile(TWO_MERKLE_EVENTS "two names of one type collide under the supplied hash")
+    psibase_does_not_compile(ACTION_WITHOUT_NUMBER "a reflected method has no number")
+    psibase_does_not_compile(HISTORY_EVENT_WITHOUT_NUMBER "a reflected method has no number")
+    psibase_does_not_compile(MERKLE_EVENT_WITHOUT_NUMBER "a reflected method has no number")
 endif()
 
 if(DEFINED IS_WASM)
