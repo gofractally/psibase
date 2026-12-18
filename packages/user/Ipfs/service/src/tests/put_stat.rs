@@ -495,6 +495,12 @@ fn an_apps_server_answers_one_file_of_its_own_folder_in_a_persons_files_and_no_o
             "sandbox; default-src 'none'"
         )
     );
+    // (`/avatar/` goes through the SDK's `serve_app_file`, `/file/` calls
+    // the store's action itself: the same reply.)
+    assert_eq!(
+        whole(&reply),
+        whole(&ask(&chain, "site-app", "/file/site-app/alice/picture.png"))
+    );
     // A page a person stored is never a page of the app's host: its text, sandboxed.
     let page = ask(&chain, "site-app", "/file/site-app/alice/page.html");
     assert_eq!(
