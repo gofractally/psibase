@@ -1,0 +1,6 @@
+query($first: Int = 2, $after: UInt64) {
+  rows(first: $first, after: $after) {
+    edges { cursor node { id name payload } }
+    pageInfo { hasNextPage endCursor }
+  }
+}

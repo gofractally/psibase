@@ -1,0 +1,2 @@
+# What the example page's build keeps beside it (as packages/.gitignore says for the pages there)
+/ui/.vite-cache
